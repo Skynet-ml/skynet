@@ -13,7 +13,7 @@ from gepa.oa.config import OptimizeAnythingConfig
 from gepa.oa.engines.best_of_n import BestOfNEngine as UpstreamBestOfN
 
 from ....exceptions import ServiceError
-from ....models.blackbox import MAX_SCORER_RUNS, UNCAPPED_PLAN_RUNS
+from ....models.blackbox import UNCAPPED_PLAN_RUNS
 from ..budget_stop import BudgetReached
 from .feedback import emit_candidate
 from .harness_bridge import hashed_kind
@@ -193,7 +193,7 @@ class BestOfNEngine:
             sampled = replace(task, seed_candidate=_escape_backticks(task.seed_candidate))
         # With no scorer-run cap the samples and their validation share a planned size, so the spending
         # budget does not end the run before the validation phase (SKY-1032).
-        planned = min(server.remaining, UNCAPPED_PLAN_RUNS) if server.max_evals >= MAX_SCORER_RUNS else server.remaining
+        planned = min(server.remaining, UNCAPPED_PLAN_RUNS) if server.uncapped else server.remaining
         finalists = _validation_finalists(task, planned)
         sampling = server.lane(planned - finalists * len(task.valset))
         upstream = upstream_server(sampled, sampling, ctx, on_eval=_SampleStream(task, sampling, ctx))

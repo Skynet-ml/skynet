@@ -1394,6 +1394,7 @@ def _run_job(
         on_eval=_progress_listener(progress_callback, capped=job.budget.max_scorer_runs is not None),
         direction=direction,
         score_directions=outcome_rules.get("scores") or {},
+        uncapped=job.budget.max_scorer_runs is None,
     )
     engine_progress = _without_unscored(progress_callback, server)
     seed_candidate = job.seed_candidate

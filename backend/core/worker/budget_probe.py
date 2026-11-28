@@ -87,7 +87,9 @@ def done_calls_from_progress(metrics: dict[str, Any]) -> int | None:
     Returns:
         The count, or ``None`` when the event is not an optimizer bar tick.
     """
-    if planned_calls_from_progress(metrics) is None:
+    # A run with no scorer-run cap sends its bar with an explicit null total (SKY-1032).
+    uncapped_bar = TQDM_TOTAL_KEY in metrics and metrics[TQDM_TOTAL_KEY] is None
+    if not uncapped_bar and planned_calls_from_progress(metrics) is None:
         return None
     return _count(metrics.get(TQDM_N_KEY))
 

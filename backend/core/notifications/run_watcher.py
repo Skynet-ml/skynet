@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..constants import PROGRESS_CANDIDATE, TQDM_N_KEY, TQDM_TOTAL_KEY
+from ..models.blackbox import UNCAPPED_PLAN_RUNS
 from .catalog import BUDGET_NEAR, NEW_BEST, STUCK
 from .notifier import notify_run_budget, notify_run_new_best, notify_run_stuck
 from .preferences import NotificationSettings, notification_settings
@@ -164,8 +165,13 @@ class RunNotificationWatcher:
         """
         settings = self._settings
         total = metrics.get(TQDM_TOTAL_KEY)
-        if isinstance(total, int) and not isinstance(total, bool) and total > 0:
-            self._planned_calls = total
+        capped = isinstance(total, int) and not isinstance(total, bool) and total > 0
+        # A run with no scorer-run cap sends its bar with an explicit null
+        # total. Its stall is measured against the count the engines plan
+        # with, which is also the cap a default run had before (SKY-1032).
+        uncapped = TQDM_TOTAL_KEY in metrics and total is None
+        if capped or uncapped:
+            self._planned_calls = total if capped else UNCAPPED_PLAN_RUNS
             done = metrics.get(TQDM_N_KEY)
             if isinstance(done, int) and not isinstance(done, bool) and done > self._done_calls:
                 self._done_calls = done

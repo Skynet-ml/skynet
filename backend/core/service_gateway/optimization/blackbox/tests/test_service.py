@@ -3599,23 +3599,30 @@ def test_a_run_with_no_scorer_run_cap_scores_against_the_server_ceiling(
 ) -> None:
     """With no scorer-run cap, the run's scorer server counts against ``MAX_SCORER_RUNS`` (SKY-1032).
 
+    The server also says that the run has no cap, and a run with a cap of ``MAX_SCORER_RUNS`` does not.
+
     Args:
         tmp_path: Pytest temporary directory for the run log.
         monkeypatch: Pytest monkeypatch.
     """
-    seen: list[int] = []
+    seen: list[tuple[int, bool]] = []
 
     def strategy(
         _strategy: object, _task: object, server: EvalServer, _ctx: object, *_args: object, **_kwargs: object
     ) -> tuple[Result, list[Any]]:
-        """Record the server's cap and return the seed."""
-        seen.append(server.max_evals)
+        """Record the server's cap and its no-cap flag, and return the seed."""
+        seen.append((server.max_evals, server.uncapped))
         return Result(best_candidate="hello world", best_score=0.5, total_evals=0), []
 
     monkeypatch.setattr(service_mod, "run_strategy", strategy)
     _run(_payload(budget={"max_scorer_runs": None}), artifact_id="uncapped", gepa_log_dir_path=str(tmp_path))
+    _run(
+        _payload(budget={"max_scorer_runs": MAX_SCORER_RUNS}),
+        artifact_id="largest-cap",
+        gepa_log_dir_path=str(tmp_path / "largest-cap"),
+    )
 
-    assert seen == [MAX_SCORER_RUNS]
+    assert seen == [(MAX_SCORER_RUNS, True), (MAX_SCORER_RUNS, False)]
 
 
 def test_progress_with_no_scorer_run_cap_sends_a_count_and_no_total() -> None:

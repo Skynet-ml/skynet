@@ -20,7 +20,7 @@ from gepa.oa.task import Task as UpstreamTask
 from ....billing.usage_tags import LANE_KEY, usage_scope
 from ....constants import PROGRESS_LANE_COMPLETED, PROGRESS_LANE_HANDOFF, PROGRESS_LANE_STARTED
 from ....exceptions import ServiceError
-from ....models.blackbox import MAX_SCORER_RUNS, UNCAPPED_PLAN_RUNS, BlackboxStrategy
+from ....models.blackbox import UNCAPPED_PLAN_RUNS, BlackboxStrategy
 from ....worker.engine_loop import StepDivergedError
 from ..budget_stop import BudgetReached
 from ..cost_ceiling import CostCeilingExceededError
@@ -429,7 +429,7 @@ def run_strategy(
     }
     # With no scorer-run cap the lanes share a planned size, and the continuation gets every run after them,
     # so the spending budget stops the continuation, not the exploration (SKY-1032).
-    planned = min(server.remaining, UNCAPPED_PLAN_RUNS) if server.max_evals >= MAX_SCORER_RUNS else server.remaining
+    planned = min(server.remaining, UNCAPPED_PLAN_RUNS) if server.uncapped else server.remaining
     plan = {"engines": list(engines), "per_lane": planned // (lane_count + 1)}
     plan["continuation"] = server.remaining - lane_count * plan["per_lane"]
     if ctx.record_step is not None:

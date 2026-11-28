@@ -632,7 +632,7 @@ def test_auto_with_no_scorer_run_cap_spends_the_dollar_budget_in_the_continuatio
         auto.run_strategy(
             BlackboxStrategy(),
             Task("seed"),
-            EvalServer(dollar_capped, max_evals=MAX_SCORER_RUNS),
+            EvalServer(dollar_capped, max_evals=MAX_SCORER_RUNS, uncapped=True),
             make_ctx(str(tmp_path)),
             caps=CAPS,
         )
@@ -640,3 +640,46 @@ def test_auto_with_no_scorer_run_cap_spends_the_dollar_budget_in_the_continuatio
     per_lane = UNCAPPED_PLAN_RUNS // (len(AUTO_ENGINES) + 1)
     assert sorted(allowances[:-1]) == sorted((name, per_lane) for name in AUTO_ENGINES)
     assert allowances[-1] == ("gepa", MAX_SCORER_RUNS - len(AUTO_ENGINES) * per_lane)
+
+
+def test_auto_with_the_largest_scorer_run_cap_shares_the_whole_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cap of ``MAX_SCORER_RUNS`` is a cap: the lanes share it, not the planned size of a run with no cap (SKY-1032).
+
+    Args:
+        tmp_path: Artifact directory.
+        monkeypatch: Patch fixture.
+    """
+    allowances: list[tuple[str, int]] = []
+
+    class RecordingEngine(FixtureEngine):
+        """Record each engine's scorer-run allowance and spend one run of it."""
+
+        def run(self, task: Any, server: Any, ctx: EngineContext | None = None) -> Any:
+            """Record the allowance, then score one run.
+
+            Args:
+                task: Scheduler-selected task.
+                server: Scoring allowance.
+                ctx: Run accounting context.
+
+            Returns:
+                Deterministic candidate result.
+            """
+            allowances.append((self.name, server.remaining if ctx is not None else server.budget.remaining))
+            candidate = f"{task.seed_candidate}:{self.name}"
+            return (Result if ctx is not None else UpstreamResult)(candidate, server.evaluate(candidate, {"i": 0})[0], 1)
+
+    monkeypatch.setattr(auto, "get_engine", lambda name, caps: RecordingEngine(name))
+    auto.run_strategy(
+        BlackboxStrategy(),
+        Task("seed"),
+        EvalServer(score, max_evals=MAX_SCORER_RUNS),
+        make_ctx(str(tmp_path)),
+        caps=CAPS,
+    )
+
+    per_lane = MAX_SCORER_RUNS // (len(AUTO_ENGINES) + 1)
+    assert sorted(allowances[:-1]) == sorted((name, per_lane) for name in AUTO_ENGINES)
+    assert allowances[-1][1] == MAX_SCORER_RUNS - len(AUTO_ENGINES) * per_lane
