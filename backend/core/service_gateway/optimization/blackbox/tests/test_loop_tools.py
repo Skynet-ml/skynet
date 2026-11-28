@@ -642,6 +642,27 @@ def test_the_proposer_refusal_says_which_proposer_the_engine_runs(
     assert never not in str(error.value)
 
 
+@pytest.mark.parametrize(("auto", "refused"), [(True, False), (False, True)])
+def test_only_a_host_cli_that_the_user_picked_is_refused(auto: bool, refused: bool) -> None:
+    """Local mode fills in a host CLI for a subscription model, and the loop calls that model itself, so it runs.
+
+    Args:
+        auto: Whether local mode filled in the host CLI.
+        refused: Whether the engine loop refuses the run.
+    """
+    options = SimpleNamespace(
+        proposer=BlackboxProposer(harness="codex", host_cli="codex", host_cli_auto=auto),
+        budget_route=None,
+        reasoning_effort=None,
+    )
+
+    if refused:
+        with pytest.raises(ServiceError, match="cannot apply these settings: host_cli"):
+            loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
+    else:
+        loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(("file_proposer", "refused"), [(True, True), (False, False)])
 def test_proposer_services_are_refused_only_when_the_file_command_runs(file_proposer: bool, refused: bool) -> None:
     """The file's command gets no relay token and no service list, so ``[proposer] services`` with it fails the run.

@@ -297,6 +297,40 @@ def test_the_run_entry_and_the_metric_run_through_the_tree_sandbox_session(
     assert sorted(calls) == [("candidate", True, True), ("metric", False, True)]
 
 
+def test_the_run_entry_runs_without_root_when_root_has_no_capabilities(
+    scored: tuple[RepoScorer, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local Docker's root cannot switch users, so the box user runs the ``[run]`` entry there.
+
+    Args:
+        scored: The scorer and its paths.
+        monkeypatch: Marks the session's root as having no capabilities and records each run.
+    """
+    scorer, _, _ = scored
+    calls: list[tuple[str, bool]] = []
+    run = BoxSession.run
+
+    def recorded(self: BoxSession, command: str, **options: Any) -> Any:
+        """Record the box's role marker and the root flag, then run the command.
+
+        Args:
+            self: The session.
+            command: The command line.
+            **options: The run's options.
+
+        Returns:
+            The command's result.
+        """
+        calls.append(("candidate" if "candidate" in command else "metric", options.get("sudo", False)))
+        return run(self, command, **options)
+
+    monkeypatch.setattr(BoxSession, "run", recorded)
+    monkeypatch.setattr(LocalSubprocessSession, "root_has_capabilities", False, raising=False)
+
+    assert scorer.score("")["score"] == pytest.approx(0.1)
+    assert sorted(calls) == [("candidate", False), ("metric", False)]
+
+
 class _ParkLog:
     """Record the park and unpark calls a scorer makes in its run budget."""
 

@@ -763,7 +763,12 @@ class RepoScorer:
                     # starts the entry as the tree's owner. On Vercel the
                     # wrapper's output files are then root's own in sticky
                     # /tmp, so the entry cannot replace them (SKY-398).
-                    sudo=True,
+                    # Local Docker's root has no capability: it cannot switch
+                    # users or write the box user's 0755 tree, so an entry it
+                    # started could not build in its own tree. There the box
+                    # user runs both, with a pipe stdout, as the protected
+                    # check does. An unknown session keeps root.
+                    sudo=getattr(session, "root_has_capabilities", True),
                 )
         self._check_changes(relay, secrets, candidate)
         try:

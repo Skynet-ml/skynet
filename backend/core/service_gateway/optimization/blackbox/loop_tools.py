@@ -535,7 +535,8 @@ def unsupported_proposer_settings(
         for name, value in (
             ("run_command", not file_proposer and proposer.run_command),
             ("install_command", proposer.install_command),
-            ("host_cli", proposer.host_cli),
+            # Local mode fills in a host CLI for a subscription model; the loop calls that model itself.
+            ("host_cli", proposer.host_cli and not proposer.host_cli_auto),
         )
         if value
     ]
