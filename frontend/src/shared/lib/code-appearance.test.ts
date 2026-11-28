@@ -162,8 +162,23 @@ void test("syntax colors keep their old contrast, or 4.5:1, on a changed line an
   for (const [mode, selector, themes] of MODES) {
     const body = block(selector);
     for (const { id } of themes) {
-      const { bg, ...colors } = codePalette(mode, id);
-      const ground = rgb(bg);
+      const { bg, ...palette } = codePalette(mode, id);
+      let colors: Record<string, string> = palette;
+      let ground = rgb(bg);
+      if (id === "skynet") {
+        // The Skynet review pane paints the globals.css --code-* tokens on --ide-code-bg.
+        colors = Object.fromEntries(
+          [...body.matchAll(/\n\s*--(code-[a-z]+):\s*(#[0-9a-f]{6});/g)].map((m) => [m[1]!, m[2]!]),
+        );
+        assert.ok(Object.keys(colors).length >= 9, `${selector} has too few --code-* tokens`);
+        const ideBg = [
+          ...css.matchAll(new RegExp(`\n\\${selector} \\{\\n\\s*--ide-code-bg:\\s*([^;]+);`, "g")),
+        ];
+        assert.equal(ideBg.length, 1, `${selector} --ide-code-bg`);
+        const value = ideBg[0]![1]!.trim();
+        // A transparent code ground shows the page under it.
+        ground = rgb(value === "transparent" ? token(body, "background") : value);
+      }
       for (const [i, kind, old] of [
         [0, "added", "success"],
         [1, "removed", "danger"],
@@ -283,8 +298,11 @@ void test("diff markers are drawn at full opacity", () => {
   }
 });
 
-void test("the Skynet themes need no diff color rule", () => {
+void test("the Skynet themes and unknown ids need no diff color rule", () => {
   assert.equal(diffColorRules("skynet", "skynet"), "");
+  assert.equal(diffColorRules("nope", "nope"), "");
+  // A dark theme id stored as the light theme is unknown in light mode.
+  assert.equal(diffColorRules("dracula", "skynet"), "");
 });
 
 void test("DiffColorStyle overrides the globals.css diff variables for another theme", () => {

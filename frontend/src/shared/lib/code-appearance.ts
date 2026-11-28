@@ -748,8 +748,11 @@ const diffVars = (mode: "light" | "dark", id: string) => {
 /** Build the CSS rules that set the diff colors for the chosen code themes; the Skynet defaults need none. */
 export function diffColorRules(light: string, dark: string): string {
   const rules: string[] = [];
-  if (light !== "skynet") rules.push(`html:not(.dark){${diffVars("light", light)}}`);
-  if (dark !== "skynet") rules.push(`html.dark{${diffVars("dark", dark)}}`);
+  // An unknown id falls back to the Skynet colors, so it keeps the Skynet tints too.
+  if (light !== "skynet" && Object.hasOwn(LIGHT_DIFF, light))
+    rules.push(`html:not(.dark){${diffVars("light", light)}}`);
+  if (dark !== "skynet" && Object.hasOwn(DARK_DIFF, dark))
+    rules.push(`html.dark{${diffVars("dark", dark)}}`);
   return rules.join("\n");
 }
 
