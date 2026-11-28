@@ -332,7 +332,7 @@
   --code-punct: #a0a1a6;
   --code-function: #8fb8de;
 
-  /* Codex shape (REA, ChatGPT.app 2026-11): the main panel is the darkest
+  /* Desktop shape: the main panel is the darkest
      surface, the sidebar sits one step lighter behind a hairline, and cards
      step clearly up with a lighter 1px border. Kept warm, not neutral gray. */
   --background: #171411;
