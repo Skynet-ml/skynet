@@ -14,7 +14,6 @@ export {
   usageChargedKey,
   usageCostNoteKey,
   findCli,
-  firstReadyCli,
   localCliModels,
   hostCliPatch,
   isCliProvider,
@@ -22,12 +21,10 @@ export {
   RETIRED_AUTO_MODEL,
   subscriptionAgentModel,
   subscriptionCatalogModels,
-  withChosenCli,
   withSupportedHostCli,
   type LocalStatus,
 } from "./lib/subscription-model";
 export {
-  SubscriptionSourcePicker,
   cliLabel,
   HostCliChoice,
   hostCliChoices,

@@ -304,6 +304,39 @@ export function ModelConfigModal({
     onOpenChange(false);
   };
 
+  // The Mac app shows these alone; the web shows them inside the Parameters fold.
+  const thinkingControls = (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <Label>{msg("auto.features.submit.components.modelconfigmodal.8")}</Label>
+        {/* A CLI has no off level: the backend drops "none" and the
+            CLI runs its default, so a CLI model gets no switch. */}
+        {mode !== "subscription" && (
+          <Switch
+            checked={thinkingEnabled}
+            onCheckedChange={setThinking}
+            disabled={thinkingMandatory || (thinkingDefaultOn && harnessRefusesOff)}
+          />
+        )}
+      </div>
+      {!thinkingMandatory && thinkingDefaultOn && harnessRefusesOff && mode !== "subscription" && (
+        <p className="text-xs text-muted-foreground">
+          {msg("submit.model_config.thinking_harness_on")}
+        </p>
+      )}
+      {thinkingEnabled && effortLadder.length > 0 && (
+        <ReasoningEffortControl
+          efforts={effortLadder}
+          stored={storedEffort ?? null}
+          // A model that runs without thinking by default has no
+          // default stop: there, clearing the level turns thinking off.
+          defaultLevel={thinkingDefaultOn ? undefined : defaultEffort(draft.name, effortLadder)}
+          onChange={setEffort}
+        />
+      )}
+    </div>
+  );
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[calc(100dvh-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-h-[85dvh] sm:max-w-2xl">
@@ -437,53 +470,7 @@ export function ModelConfigModal({
 
                   {localMode ? (
                     // Local has the effort alone, so it needs no Parameters fold.
-                    <div className="space-y-4">
-                      {canThink && (
-                        <>
-                          {!effortOnly && <Separator />}
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <Label>
-                                {msg("auto.features.submit.components.modelconfigmodal.8")}
-                              </Label>
-                              {/* A CLI has no off level: the backend drops "none" and the
-                              CLI runs its default, so a CLI model gets no switch. */}
-                              {mode !== "subscription" && (
-                                <Switch
-                                  checked={thinkingEnabled}
-                                  onCheckedChange={setThinking}
-                                  disabled={
-                                    thinkingMandatory || (thinkingDefaultOn && harnessRefusesOff)
-                                  }
-                                />
-                              )}
-                            </div>
-                            {!thinkingMandatory &&
-                              thinkingDefaultOn &&
-                              harnessRefusesOff &&
-                              mode !== "subscription" && (
-                                <p className="text-xs text-muted-foreground">
-                                  {msg("submit.model_config.thinking_harness_on")}
-                                </p>
-                              )}
-                            {thinkingEnabled && effortLadder.length > 0 && (
-                              <ReasoningEffortControl
-                                efforts={effortLadder}
-                                stored={storedEffort ?? null}
-                                // A model that runs without thinking by default has no
-                                // default stop: there, clearing the level turns thinking off.
-                                defaultLevel={
-                                  thinkingDefaultOn
-                                    ? undefined
-                                    : defaultEffort(draft.name, effortLadder)
-                                }
-                                onChange={setEffort}
-                              />
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
+                    <div className="space-y-4">{canThink && thinkingControls}</div>
                   ) : (
                     <Disclosure
                       id={parametersId}
@@ -543,46 +530,7 @@ export function ModelConfigModal({
                         {canThink && (
                           <>
                             {!effortOnly && <Separator />}
-                            <div className="space-y-3">
-                              <div className="flex items-center justify-between">
-                                <Label>
-                                  {msg("auto.features.submit.components.modelconfigmodal.8")}
-                                </Label>
-                                {/* A CLI has no off level: the backend drops "none" and the
-                              CLI runs its default, so a CLI model gets no switch. */}
-                                {mode !== "subscription" && (
-                                  <Switch
-                                    checked={thinkingEnabled}
-                                    onCheckedChange={setThinking}
-                                    disabled={
-                                      thinkingMandatory || (thinkingDefaultOn && harnessRefusesOff)
-                                    }
-                                  />
-                                )}
-                              </div>
-                              {!thinkingMandatory &&
-                                thinkingDefaultOn &&
-                                harnessRefusesOff &&
-                                mode !== "subscription" && (
-                                  <p className="text-xs text-muted-foreground">
-                                    {msg("submit.model_config.thinking_harness_on")}
-                                  </p>
-                                )}
-                              {thinkingEnabled && effortLadder.length > 0 && (
-                                <ReasoningEffortControl
-                                  efforts={effortLadder}
-                                  stored={storedEffort ?? null}
-                                  // A model that runs without thinking by default has no
-                                  // default stop: there, clearing the level turns thinking off.
-                                  defaultLevel={
-                                    thinkingDefaultOn
-                                      ? undefined
-                                      : defaultEffort(draft.name, effortLadder)
-                                  }
-                                  onChange={setEffort}
-                                />
-                              )}
-                            </div>
+                            {thinkingControls}
                           </>
                         )}
                       </div>

@@ -78,30 +78,6 @@ export function findCli(
   return status.clis.find((entry) => entry.id === cli);
 }
 
-/** The first offered CLI that can run models right now, as the subscription source's preselection. */
-export function firstReadyCli(
-  status: LocalStatus | null | undefined,
-  now: Date = new Date(),
-): CliProvider | undefined {
-  // An older backend may still report a CLI the app no longer offers.
-  return status?.clis.find(
-    (cli) => isCliProvider(cli.id) && cliState(cli, now).kind === "ok" && cli.models.length > 0,
-  )?.id;
-}
-
-/**
- * A model config on a newly chosen CLI. The model stays only when that CLI
- * serves it, so a Save never pairs a CLI with a model it cannot run.
- */
-export function withChosenCli<T extends { name: string; cli_provider?: CliProvider | null }>(
-  config: T,
-  cli: CliProvider,
-  status: LocalStatus | null | undefined,
-): T {
-  const served = findCli(status, cli)?.models.includes(config.name);
-  return { ...config, cli_provider: cli, name: served ? config.name : "" };
-}
-
 /** `subscription/<cli>/<catalog-slug>`, the agent-request model shorthand. */
 export function subscriptionModelId(cli: CliProvider, slug: string): string {
   return `${SUBSCRIPTION_MODEL_PREFIX}${cli}/${slug}`;

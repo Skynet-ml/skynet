@@ -22,7 +22,6 @@ const {
   cliState,
   defaultAgentCli,
   findCli,
-  firstReadyCli,
   hostCliPatch,
   isCliProvider,
   isLocalModelRefusal,
@@ -49,7 +48,6 @@ const {
   subscriptionModelId,
   webAgentModel,
   webMenuModels,
-  withChosenCli,
   withSupportedHostCli,
 } = await import("./subscription-model.ts");const { effortsFor, unpickedEffort } = await import("../../../shared/lib/model-efforts.ts");
 
@@ -1042,16 +1040,11 @@ test("no UI locale keeps the old My subscription or My OpenRouter key labels", (
   assert.equal(en["agent.model_menu.group_subscription"], undefined);
 });
 
-test("the model dialog never finds or preselects a CLI the app does not offer", () => {
-  const now = new Date("2026-10-21T10:00:00Z");
+test("the model dialog never finds a CLI the app does not offer", () => {
   const droid = { ...cli(), id: "droid" } as unknown as Cli;
   const codex = cli({ id: "codex", models: ["openai/gpt-5"] });
   assert.equal(findCli(status([droid]), "droid" as never), undefined);
   assert.equal(findCli(status([droid, codex]), "codex"), codex);
-  assert.equal(firstReadyCli(status([droid]), now), undefined);
-  assert.equal(firstReadyCli(status([droid, codex]), now), "codex");
-  assert.equal(firstReadyCli(status([cli({ models: [] }), codex]), now), "codex");
-  assert.equal(firstReadyCli(null, now), undefined);
 });
 
 test("a proposer with a CLI the app does not offer sends no host CLI, and off stays null", () => {
@@ -1065,24 +1058,4 @@ test("a proposer with a CLI the app does not offer sends no host CLI, and off st
     withSupportedHostCli({ harness: "codex", host_cli: null, host_permission: "full_access" }),
     { harness: "codex", host_cli: null },
   );
-});
-
-test("choosing a CLI keeps the model only when that CLI serves it", () => {
-  const codex = cli({ id: "codex", models: ["openai/gpt-5"] });
-  const stale = {
-    name: "droid/glm-4.6",
-    token_source: "subscription" as const,
-    cli_provider: null,
-  };
-  assert.deepEqual(withChosenCli(stale, "codex", status([codex])), {
-    ...stale,
-    cli_provider: "codex",
-    name: "",
-  });
-  const served = { ...stale, name: "openai/gpt-5" };
-  assert.deepEqual(withChosenCli(served, "codex", status([codex])), {
-    ...served,
-    cli_provider: "codex",
-  });
-  assert.equal(withChosenCli(served, "claude", null).name, "");
 });

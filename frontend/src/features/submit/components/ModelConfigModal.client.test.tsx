@@ -449,6 +449,25 @@ void test("in the Mac app, picking a model sets its CLI and Save keeps it", asyn
   }
 });
 
+void test("in the Mac app, a picked thinking CLI model shows the effort control with no Parameters fold", async () => {
+  setLocal(true);
+  const m = await mount({
+    name: "",
+    token_source: "subscription",
+    cli_provider: null,
+  } as ModelConfig);
+  try {
+    assert.equal(dialog().querySelector('[role="slider"]'), null, "no model, no effort control");
+    await pickRow("gpt-6.1");
+    const slider = dialog().querySelector('[role="slider"]');
+    assert.ok(slider, "the effort control shows");
+    assert.equal(slider.getAttribute("aria-valuemax"), String(FULL.length));
+    assert.equal(buttonByText("Parameters"), undefined);
+  } finally {
+    await m.unmount();
+  }
+});
+
 for (const saved of [
   {
     name: "openrouter/anthropic/claude-opus-4.5",
