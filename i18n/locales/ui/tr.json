@@ -3812,8 +3812,8 @@
   "usage_tab.provider": "Sağlayıcınıza ödenen (tahmini)",
   "usage_tab.not_priced": "fiyatsız",
   "usage_tab.total": "Toplam",
-  "usage_tab.cache.cached": "cache'ten gelen girdi",
-  "usage_tab.cache.savings": "cache tasarrufu",
+  "usage_tab.cache.cached": "Önbellekten gelen girdi",
+  "usage_tab.cache.savings": "Önbellek tasarrufu",
   "usage_tab.so_far": "şimdiye kadar",
   "usage_tab.settling": "Kesin tutarlar netleşiyor.",
   "usage_tab.empty_title": "Henüz kullanım yok",
@@ -3835,7 +3835,7 @@
   "tooltip.usage_tab.role.other": "Diğer rollerin hiçbirine uymayan model çağrıları.",
   "tooltip.usage_tab.charged": "{term.appName} tarafından cüzdanınızdan alınan tutar. Kendi anahtarınızla model çağrıları için ücret alınmaz.",
   "tooltip.usage_tab.provider": "Sağlayıcınızın bu çağrılar için kendi anahtarınızdan aldığı ücret. Bu bir tahmindir ve faturayı sağlayıcınız keser.",
-  "tooltip.usage_tab.api_rate": "Bu çağrıların liste API ücretleriyle ne kadar tutacağı. CLI'nin cache dağılımını bildirdiği çağrılarda cache indirimi uygulanır. Aboneliğiniz bunları karşıladı, bu yüzden hiçbir ücret alınmadı.",
+  "tooltip.usage_tab.api_rate": "Bu çağrıların liste API ücretleriyle ne kadar tutacağı. CLI'nin önbellek dağılımını bildirdiği çağrılarda önbellek indirimi uygulanır. Aboneliğiniz bunları karşıladı, bu yüzden hiçbir ücret alınmadı.",
   "tooltip.usage_tab.not_priced": "Bu modelin kayıtlı bir fiyatı yok; çağrıları ve token'ları sayılır ama maliyeti gösterilemez.",
   "tooltip.usage_tab.unattributed": "Bir rolle etiketlenmemiş model çağrıları. Yine de toplama dahil edilir.",
   "usage_tab.role.rounding": "Tam sente yuvarlama",
@@ -4640,9 +4640,9 @@
   "sidebar.filter.owner.mine": "Benimkiler",
   "sidebar.filter.owner.shared": "Benimle paylaşılan",
   "tooltip.usage_tab.col.calls": "Model çağrısı sayısı.",
-  "tooltip.usage_tab.col.input": "Modele gönderilen token'lar; cache token'ları dahil.",
+  "tooltip.usage_tab.col.input": "Modele gönderilen token'lar; önbellekteki token'lar dahil.",
   "tooltip.usage_tab.col.latency": "Her çağrının yanıt alması için geçen ortalama süre.",
   "tooltip.usage_tab.col.output": "Modelin yanıtlarında yazdığı token'lar.",
-  "tooltip.usage_tab.cache.cached": "Sağlayıcının cache'inden okunan girdi token'ları ve tüm girdi token'ları içindeki payları. Cache token'ları daha ucuz olabilir.",
-  "tooltip.usage_tab.cache.savings": "Cache'e yazmanın ek maliyeti düşüldükten sonra cache'in bu çağrılarda sağladığı tasarruf. Yazma maliyeti okumanın sağladığı tasarruftan fazlaysa değer negatiftir."
+  "tooltip.usage_tab.cache.cached": "Sağlayıcının önbelleğinden okunan girdi token'ları ve tüm girdi token'ları içindeki payları. Önbellekteki token'lar daha ucuz olabilir.",
+  "tooltip.usage_tab.cache.savings": "Önbelleğe yazmanın ek maliyeti düşüldükten sonra önbelleğin bu çağrılarda sağladığı tasarruf. Yazma maliyeti okumanın sağladığı tasarruftan fazlaysa değer negatiftir."
 }

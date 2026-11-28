@@ -621,6 +621,13 @@ test("the API-rate tooltip applies cache discounts only where the CLI reported t
     assert.match(he[key]!, /מטמון/, key);
     assert.doesNotMatch(he[key]!, /cache/i, key);
   }
+  const tr = ui("tr");
+  const es = ui("es");
+  for (const key of ["usage_tab.cache.cached", "usage_tab.cache.savings"]) {
+    assert.match(tr[key]!, /önbellek/i, key);
+    assert.match(tr[key]!, /^\p{Lu}/u, key);
+    assert.match(es[key]!, /caché/, key);
+  }
   assert.equal("subscription.cli.droid" in en, false);
   assert.equal("subscription.cli.droid" in he, false);
 });
