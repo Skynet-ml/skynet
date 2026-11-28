@@ -3836,7 +3836,7 @@
   "tooltip.usage_tab.role.other": "Appels de modèle qui ne correspondent à aucun des autres rôles.",
   "tooltip.usage_tab.charged": "Le montant débité de votre portefeuille par {term.appName}. Les appels de modèle avec votre clé ne sont pas facturés.",
   "tooltip.usage_tab.provider": "Ce que votre fournisseur facture à votre propre clé pour ces appels. C'est une estimation, et c'est votre fournisseur qui le facture.",
-  "tooltip.usage_tab.api_rate": "Ce que ces appels coûteraient aux tarifs catalogue de l'API, remises de cache appliquées. Votre abonnement les a couverts, donc rien n'a été facturé.",
+  "tooltip.usage_tab.api_rate": "Ce que ces appels coûteraient aux tarifs catalogue de l'API. Là où la CLI a indiqué la répartition du cache, les remises de cache sont appliquées. Votre abonnement les a couverts, donc rien n'a été facturé.",
   "tooltip.usage_tab.not_priced": "Ce modèle n'a aucun prix enregistré : ses appels et jetons sont comptés, mais son coût ne peut pas être affiché.",
   "tooltip.usage_tab.unattributed": "Appels de modèle qui n'ont pas été étiquetés avec un rôle. Ils comptent quand même dans le total.",
   "usage_tab.role.rounding": "Arrondi au centime entier",
@@ -4645,5 +4645,5 @@
   "tooltip.usage_tab.col.latency": "Le temps moyen que chaque appel a mis pour obtenir une réponse.",
   "tooltip.usage_tab.col.output": "Tokens que le modèle a écrits dans ses réponses.",
   "tooltip.usage_tab.cache.cached": "Tokens d'entrée lus dans le cache du fournisseur, et leur part de tous les tokens d'entrée. Les tokens en cache coûtent moins cher.",
-  "tooltip.usage_tab.cache.savings": "De combien le cache a réduit le coût de ces appels."
+  "tooltip.usage_tab.cache.savings": "Ce que le cache a économisé sur ces appels, après le surcoût des écritures en cache. La valeur est négative quand les écritures ont coûté plus que ce que les lectures ont économisé."
 }

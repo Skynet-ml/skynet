@@ -32,10 +32,11 @@ export interface RunUsageRow {
   calls: number;
   input_tokens: number;
   output_tokens: number;
-  // Parts of input_tokens read from or written to the provider's prompt cache; 0 for calls that recorded no split.
-  cached_input_tokens?: number;
-  cache_write_tokens?: number;
-  // What the cache reads saved against the full input price; display only, null when no price is known.
+  // Parts of input_tokens read from or written to the provider's prompt cache; null when no call recorded a split.
+  cached_input_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  // What the cache saved, net of the write premium, so it can be negative; display only,
+  // null when no call recorded a split or no cache-read price is known.
   cache_savings_cents?: number | null;
   latency_ms_total: number;
   latency_calls: number;

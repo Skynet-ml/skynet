@@ -29,7 +29,7 @@ export interface UsageGroup {
   /** Parts of the input read from and written to the prompt cache. */
   cachedInputTokens: number;
   cacheWriteTokens: number;
-  /** What cache reads saved at API rates; null when no row in the group has a price. */
+  /** What the cache saved at API rates, net of the write premium; null when no row has a cache split and a cache price. */
   cacheSavingsCents: number | null;
   /** Mean response time, or null when no call recorded one. */
   avgLatencyMs: number | null;
@@ -130,6 +130,14 @@ export function usageTotal(rows: readonly RunUsageRow[]): UsageGroup {
   const acc = empty("total", false);
   for (const row of rows) add(acc, row);
   return finish(acc);
+}
+
+/**
+ * True when the table shows the cache columns. Runs recorded before cache
+ * tracking carry no cache data, so they keep the old columns.
+ */
+export function showsCache(total: UsageGroup): boolean {
+  return total.cachedInputTokens > 0 || total.cacheSavingsCents != null;
 }
 
 /** Groupings the run recorded data for. Role is always offered. */

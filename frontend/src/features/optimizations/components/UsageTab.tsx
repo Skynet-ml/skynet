@@ -33,6 +33,7 @@ import {
   availableGroupings,
   groupUsage,
   hasProviderSpend,
+  showsCache,
   UNATTRIBUTED,
   usageTotal,
   type RunUsage,
@@ -473,8 +474,7 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
     g.apiRateCents == null ? empty : formatCentsUsd(g.apiRateCents, locale);
   const empty = <span className="text-muted-foreground/50">{msg("common.empty")}</span>;
   const activity = (g: UsageGroup, value: string) => (g.nonModel ? empty : value);
-  // Runs recorded before cache tracking carry no cache data, so they keep the old columns.
-  const showCache = total.cachedInputTokens > 0 || total.cacheSavingsCents != null;
+  const showCache = showsCache(total);
   const cached = (g: UsageGroup) =>
     g.inputTokens > 0
       ? `${formatCount(g.cachedInputTokens)} · ${Math.round((100 * g.cachedInputTokens) / g.inputTokens)}%`

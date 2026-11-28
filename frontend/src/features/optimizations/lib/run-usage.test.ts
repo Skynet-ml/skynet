@@ -4,6 +4,7 @@ import {
   availableGroupings,
   groupUsage,
   hasProviderSpend,
+  showsCache,
   UNATTRIBUTED,
   usageTotal,
   type RunUsageRow,
@@ -149,5 +150,25 @@ describe("cache totals", () => {
     assert.equal(total.cacheWriteTokens, 150);
     assert.equal(total.cacheSavingsCents, 0.2);
     assert.equal(usageTotal([row({ input_tokens: 5 })]).cacheSavingsCents, null);
+  });
+});
+
+describe("showsCache", () => {
+  it("hides the cache columns for rows with no cache data", () => {
+    const old = row({
+      input_tokens: 1000,
+      cached_input_tokens: null,
+      cache_write_tokens: null,
+      cache_savings_cents: null,
+    });
+    assert.equal(showsCache(usageTotal([old, row({ input_tokens: 5 })])), false);
+  });
+
+  it("shows them for cached reads or a net saving, also a negative one", () => {
+    assert.equal(showsCache(usageTotal([row({ cached_input_tokens: 600 })])), true);
+    assert.equal(
+      showsCache(usageTotal([row({ cache_write_tokens: 400, cache_savings_cents: -0.1 })])),
+      true,
+    );
   });
 });

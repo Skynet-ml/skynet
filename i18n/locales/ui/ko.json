@@ -3836,7 +3836,7 @@
   "tooltip.usage_tab.role.other": "다른 어떤 역할에도 해당하지 않는 모델 호출입니다.",
   "tooltip.usage_tab.charged": "{term.appName}이 지갑에 청구한 금액입니다. 내 키를 사용한 모델 호출에는 요금이 부과되지 않습니다.",
   "tooltip.usage_tab.provider": "이 호출에 대해 제공업체가 자체 키로 청구하는 금액입니다. 추정치이며, 청구는 제공업체가 합니다.",
-  "tooltip.usage_tab.api_rate": "이 호출을 cache 할인을 적용한 API 정가로 계산한 비용입니다. 구독으로 처리했으므로 청구된 금액이 없습니다.",
+  "tooltip.usage_tab.api_rate": "이 호출을 API 정가로 계산한 비용입니다. CLI가 cache 내역을 보고한 호출에는 cache 할인을 적용합니다. 구독으로 처리했으므로 청구된 금액이 없습니다.",
   "tooltip.usage_tab.not_priced": "이 모델은 등록된 가격이 없어 호출과 토큰은 집계되지만 비용은 표시할 수 없습니다.",
   "tooltip.usage_tab.unattributed": "역할 태그가 없는 모델 호출입니다. 합계에는 포함됩니다.",
   "usage_tab.role.rounding": "센트 단위 올림",
@@ -4645,5 +4645,5 @@
   "tooltip.usage_tab.col.latency": "각 호출이 답변을 받기까지 걸린 평균 시간.",
   "tooltip.usage_tab.col.output": "모델이 답변에 쓴 토큰.",
   "tooltip.usage_tab.cache.cached": "공급자의 cache에서 읽은 입력 토큰과 전체 입력 토큰 중 그 비율. cache 토큰은 비용이 더 적습니다.",
-  "tooltip.usage_tab.cache.savings": "cache가 이 호출들의 비용을 얼마나 줄였는지."
+  "tooltip.usage_tab.cache.savings": "cache 쓰기의 추가 비용을 뺀 뒤 cache가 이 호출들에서 절약한 금액입니다. 쓰기 비용이 읽기로 절약한 금액보다 크면 음수입니다."
 }

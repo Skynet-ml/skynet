@@ -699,7 +699,11 @@ export function BlackboxConfigCard({
                   </div>
                 )}
                 <MiniGrid rows={budgetRows} />
-                {paceText && <SlideNote label={msg("usage_tab.pace.title")} text={paceText} />}
+                {paceText && (
+                  <div aria-live="polite">
+                    <SlideNote label={msg("usage_tab.pace.title")} text={paceText} />
+                  </div>
+                )}
               </div>
             )}
 

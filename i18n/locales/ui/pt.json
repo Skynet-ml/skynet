@@ -3836,7 +3836,7 @@
   "tooltip.usage_tab.role.other": "Chamadas ao modelo que não se enquadram em nenhuma das outras funções.",
   "tooltip.usage_tab.charged": "O valor cobrado por {term.appName} da sua carteira. Chamadas ao modelo com sua chave não têm cobrança.",
   "tooltip.usage_tab.provider": "O que o seu fornecedor cobra à sua própria chave por estas chamadas. É uma estimativa, e é o seu fornecedor que a fatura.",
-  "tooltip.usage_tab.api_rate": "Quanto custariam estas chamadas às tarifas de tabela da API, com os descontos de cache aplicados. A sua subscrição cobriu-as, por isso nada foi cobrado.",
+  "tooltip.usage_tab.api_rate": "Quanto custariam estas chamadas às tarifas de tabela da API. Onde a CLI indicou a divisão da cache, os descontos de cache estão aplicados. A sua subscrição cobriu-as, por isso nada foi cobrado.",
   "tooltip.usage_tab.not_priced": "Este modelo não tem preço registado, por isso as chamadas e os tokens contam, mas o custo não pode ser mostrado.",
   "tooltip.usage_tab.unattributed": "Chamadas ao modelo que não foram marcadas com uma função. Continuam a contar para o total.",
   "usage_tab.role.rounding": "Arredondamento ao cêntimo",
@@ -4645,5 +4645,5 @@
   "tooltip.usage_tab.col.latency": "O tempo médio que cada chamada levou para receber uma resposta.",
   "tooltip.usage_tab.col.output": "Tokens que o modelo escreveu nas respostas.",
   "tooltip.usage_tab.cache.cached": "Tokens de entrada lidos do cache do provedor e a parte deles em todos os tokens de entrada. Tokens em cache custam menos.",
-  "tooltip.usage_tab.cache.savings": "Quanto o cache reduziu o custo dessas chamadas."
+  "tooltip.usage_tab.cache.savings": "O que a cache poupou nestas chamadas, depois do custo extra de escrever na cache. É negativo quando as escritas custaram mais do que as leituras pouparam."
 }

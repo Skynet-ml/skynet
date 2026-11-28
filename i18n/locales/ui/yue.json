@@ -3836,7 +3836,7 @@
   "tooltip.usage_tab.role.other": "唔屬於其他任何角色嘅模型呼叫。",
   "tooltip.usage_tab.charged": "{term.appName} 從你錢包收取嘅金額。用自己金鑰呼叫模型唔會收模型費。",
   "tooltip.usage_tab.provider": "你嘅供應商就呢啲呼叫向你自己嘅密鑰收幾多。呢個係估算，由你嘅供應商收費。",
-  "tooltip.usage_tab.api_rate": "呢啲呼叫按 API 牌價、計埋 cache 折扣之後會用幾多錢。你嘅訂閱已經支付，所以冇收任何費用。",
+  "tooltip.usage_tab.api_rate": "呢啲呼叫按 API 牌價會用幾多錢。CLI 有報告 cache 分項嘅呼叫，已經計埋 cache 折扣。你嘅訂閱已經支付，所以冇收任何費用。",
   "tooltip.usage_tab.not_priced": "呢個模型冇價格記錄，所以佢嘅呼叫同 token 會計入，但顯示唔到費用。",
   "tooltip.usage_tab.unattributed": "冇標記角色嘅模型呼叫，仍然計入合計。",
   "usage_tab.role.rounding": "進位到整數仙",
@@ -4645,5 +4645,5 @@
   "tooltip.usage_tab.col.latency": "每次呼叫攞到答覆所用嘅平均時間。",
   "tooltip.usage_tab.col.output": "模型喺答覆入面寫嘅 token。",
   "tooltip.usage_tab.cache.cached": "由供應商 cache 讀取嘅輸入 token，同埋佢哋喺全部輸入 token 入面嘅比例。cache token 平啲。",
-  "tooltip.usage_tab.cache.savings": "cache 令呢啲呼叫嘅成本減咗幾多。"
+  "tooltip.usage_tab.cache.savings": "扣除寫入 cache 嘅額外成本之後，cache 喺呢啲呼叫度慳咗幾多。寫入成本多過讀取慳到嘅錢時，數值會係負數。"
 }

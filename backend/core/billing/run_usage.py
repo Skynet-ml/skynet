@@ -61,8 +61,8 @@ class UsageRow:
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    cached_input_tokens: int = 0
-    cache_write_tokens: int = 0
+    cached_input_tokens: int | None = None
+    cache_write_tokens: int | None = None
     cache_savings_cents: Decimal | None = None
     latency_ms_total: int = 0
     latency_calls: int = 0
@@ -169,7 +169,7 @@ def _cache_split(usage: Mapping[str, Any] | None, input_tokens: int) -> tuple[in
 
 def _cache_priced_usd(
     prices: TokenPrices, input_tokens: int, output_tokens: int, split: tuple[int, int, int]
-) -> tuple[float, float]:
+) -> tuple[float, float | None]:
     """Price one call the way the Paradev usage page does, for display only.
 
     Cache reads cost the model's cache-read rate (a tenth of the input rate when
@@ -184,8 +184,10 @@ def _cache_priced_usd(
         split: ``(cache_read, cache_write_5m, cache_write_1h)`` from :func:`_cache_split`.
 
     Returns:
-        ``(cost, savings)`` in USD; ``savings`` is what the cache reads saved
-        against the full input rate.
+        ``(cost, savings)`` in USD. ``savings`` is the cost without the cache
+        minus ``cost``, so the write premium counts against it and it can be
+        negative. It is ``None`` when the table has no cache-read rate, since
+        billing then charges cache reads at the full input rate.
     """
     read, write_5m, write_1h = split
     read_rate = prices.cache_read if prices.cache_read is not None else prices.prompt * 0.1
@@ -197,7 +199,9 @@ def _cache_priced_usd(
         + write_5m * prices.prompt * 1.25
         + write_1h * prices.prompt * 2
     )
-    return cost, read * (prices.prompt - read_rate)
+    if prices.cache_read is None:
+        return cost, None
+    return cost, input_tokens * prices.prompt + output_tokens * prices.completion - cost
 
 
 def _cents(usd: float) -> Decimal:
@@ -334,15 +338,18 @@ def aggregate(
         row.input_tokens += input_tokens
         row.output_tokens += output_tokens
         split = _cache_split(record.evidence.get("usage"), input_tokens)
-        row.cached_input_tokens += split[0]
-        row.cache_write_tokens += split[1] + split[2]
+        # Calls recorded before the split leave the cache fields None, so old runs keep the old columns.
+        if any(split):
+            row.cached_input_tokens = (row.cached_input_tokens or 0) + split[0]
+            row.cache_write_tokens = (row.cache_write_tokens or 0) + split[1] + split[2]
         # Display only: the API-rate cost and the cache savings never enter charged_units,
         # so credit totals, spend caps and the ledger stay unaffected.
         prices = cached_token_prices(model) if model is not None else None
         usd: float | None = None
         if prices is not None:
             usd, savings = _cache_priced_usd(prices, input_tokens, output_tokens, split)
-            row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)
+            if any(split) and savings is not None:
+                row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)
         if subscription and model is not None:
             # A call with no recorded split keeps its call-time list price.
             if usd is None or not any(split):
@@ -367,6 +374,14 @@ def aggregate(
         )
         row.input_tokens += prompt
         row.output_tokens += completion
+        if cache_read or cache_write:
+            row.cached_input_tokens = (row.cached_input_tokens or 0) + cache_read
+            row.cache_write_tokens = (row.cache_write_tokens or 0) + cache_write
+            prices = cached_token_prices(model) if model is not None else None
+            # The direct usage block reports no 1-hour split, so its writes count as 5-minute ones.
+            savings = _cache_priced_usd(prices, prompt, completion, (cache_read, cache_write, 0))[1] if prices else None
+            if savings is not None:
+                row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)
         if model is not None:
             usd = usage_cost_usd(
                 ModelUsage(model, prompt, completion, cache_read_tokens=cache_read, cache_write_tokens=cache_write)
