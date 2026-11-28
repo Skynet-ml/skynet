@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "検証ケース（1件ずつ）",
   "trajectory.blackbox.cases.renders_label": "レンダリング",
   "trajectory.blackbox.cases.renders_dropped": "ノートの上限で切り捨てられたレンダリング: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "ノートの上限で切り捨てられた名前付きスコア: {n}",
   "trajectory.blackbox.section.code": "コード",
   "trajectory.blackbox.section.text": "テキスト",
   "trajectory.blackbox.section.version": "バージョン",

@@ -2593,11 +2593,12 @@ export interface ReplayStepPage {
 /** One page of a run's step log for one agent; no agent picks the first one. */
 export function getReplaySteps(
   optimizationId: string,
-  options: { agentId?: string | null; afterSeq?: number; limit?: number } = {},
+  options: { agentId?: string | null; afterSeq?: number; since?: string; limit?: number } = {},
   source?: ApiSource,
 ) {
   const q = new URLSearchParams({ after_seq: String(options.afterSeq ?? -1) });
   if (options.agentId) q.set("agent_id", options.agentId);
+  if (options.since) q.set("since", options.since);
   if (options.limit) q.set("limit", String(options.limit));
   return request<ReplayStepPage>(
     `/optimizations/${encodeURIComponent(optimizationId)}/steps?${q.toString()}`,

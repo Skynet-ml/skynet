@@ -52,6 +52,8 @@ export interface CaseResultProps {
   images?: readonly SideImage[];
   /** Images left out of the event by its byte budget. */
   imagesDropped?: number;
+  /** Named scores left out of the event by its cap of named scores. */
+  scoresDropped?: number;
 }
 
 /** A scorer text through the chat renderer, cut to its first lines until the user opens it. */
@@ -106,6 +108,7 @@ export function CaseResult({
   error = null,
   images = [],
   imagesDropped = 0,
+  scoresDropped = 0,
 }: CaseResultProps) {
   const named = Object.entries(scores);
   const note = stripImageLines(feedback ?? "");
@@ -113,7 +116,13 @@ export function CaseResult({
   const dropped = imagesDropped + note.dropped;
   const errorText = error?.trim() ? error : null;
   const empty =
-    status === null && errorText === null && text === null && named.length === 0 && images.length === 0 && dropped === 0;
+    status === null &&
+    errorText === null &&
+    text === null &&
+    named.length === 0 &&
+    images.length === 0 &&
+    dropped === 0 &&
+    scoresDropped === 0;
   return (
     <div className="space-y-3">
       {score !== null ? (
@@ -188,6 +197,12 @@ export function CaseResult({
             ))}
           </ul>
         </div>
+      ) : null}
+
+      {scoresDropped > 0 ? (
+        <p className="m-0 text-[10px] italic text-muted-foreground">
+          {formatMsg("trajectory.blackbox.cases.scores_dropped", { n: scoresDropped })}
+        </p>
       ) : null}
 
       {images.length > 0 ? (

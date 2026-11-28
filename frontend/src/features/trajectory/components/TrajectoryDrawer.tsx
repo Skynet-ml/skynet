@@ -70,7 +70,12 @@ import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/primitives/tabs";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { drawerWidthDefault, replayHidesFiles, type CandidateWindow } from "../lib/replay";
-import { CANDIDATE_TAB_CLASS, CandidateImplementation, TabUnderline } from "./CandidateImplementation";
+import {
+  CANDIDATE_TAB_CLASS,
+  CandidateImplementation,
+  TabUnderline,
+  useCandidateReplay,
+} from "./CandidateImplementation";
 import {
   Sheet,
   SheetContent,
@@ -412,13 +417,14 @@ function NodeBody({
 
   const scored = view.kind === "accepted" && view.pending === null;
   // Keyed on the callback, not the props object, which the panel builds anew each render.
-  // The window it returns is new whenever the candidates change; CandidateImplementation
+  // The window it returns is new whenever the candidates change; useCandidateReplay
   // keys its load on the window's values.
   const windowFor = implementation?.windowFor;
   const workWindow = useMemo(
     () => (windowFor !== undefined && scored ? windowFor(view.rawId) : null),
     [windowFor, scored, view.rawId],
   );
+  const replay = useCandidateReplay(implementation?.optimizationId, implementation?.source, workWindow);
 
   const promptEntries = useMemo(() => Object.entries(view.prompt), [view.prompt]);
   const blackboxParts = useMemo(() => toBlackboxParts(promptEntries), [promptEntries]);
@@ -530,7 +536,7 @@ function NodeBody({
         {/* A repository version is a whole repository; for the owner its files
             say little next to the replay, so a candidate with a replay shows only scores. */}
         {(view.kind === "rejected" || view.pending !== null || promptEntries.length > 0) &&
-        !replayHidesFiles(blackbox.isRepository === true, promptEntries.length > 0, workWindow !== null) ? (
+        !replayHidesFiles(blackbox.isRepository === true, promptEntries.length > 0, replay.shows) ? (
           <Section
             // The file browser carries its own context; a kind word above it
             // would only mislabel a whole repository.
@@ -638,7 +644,7 @@ function NodeBody({
             <CandidateImplementation
               optimizationId={implementation!.optimizationId}
               source={implementation!.source}
-              window={workWindow}
+              replay={replay}
             />
           </TabsContent>
         </Tabs>
@@ -775,6 +781,7 @@ function EntryResult({
       error={entry.error}
       images={entry.images}
       imagesDropped={entry.images_dropped}
+      scoresDropped={entry.scores_dropped}
     />
   );
 }

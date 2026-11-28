@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "حالات التحقق، واحدة في كل مرة",
   "trajectory.blackbox.cases.renders_label": "التصييرات",
   "trajectory.blackbox.cases.renders_dropped": "تصييرات قُطعت بسبب حد الملاحظة: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "درجات مسماة قُطعت بسبب حد الملاحظة: {n}",
   "trajectory.blackbox.section.code": "الكود",
   "trajectory.blackbox.section.text": "نص",
   "trajectory.blackbox.section.version": "الإصدار",

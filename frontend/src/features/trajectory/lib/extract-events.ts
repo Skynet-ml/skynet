@@ -160,6 +160,7 @@ function coerceMinibatch(
   const feedback = metrics.feedback;
   const iteration = metrics.iteration;
   const images_dropped = metrics.images_dropped;
+  const scores_dropped = metrics.scores_dropped;
   const status = coerceStatus(metrics.status);
   if (typeof example_id !== "string") return null;
   // A failed case may have no score; it still shows, as failed.
@@ -177,6 +178,7 @@ function coerceMinibatch(
     candidate_id: typeof metrics.candidate_id === "string" ? metrics.candidate_id : null,
     images: coerceImages(metrics.images),
     images_dropped: typeof images_dropped === "number" && images_dropped > 0 ? images_dropped : 0,
+    scores_dropped: typeof scores_dropped === "number" && scores_dropped > 0 ? scores_dropped : 0,
   };
 }
 

@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "सत्यापन केस, एक बार में एक",
   "trajectory.blackbox.cases.renders_label": "रेंडर",
   "trajectory.blackbox.cases.renders_dropped": "नोट सीमा के कारण कटे रेंडर: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "नोट सीमा के कारण कटे नामित स्कोर: {n}",
   "trajectory.blackbox.section.code": "कोड",
   "trajectory.blackbox.section.text": "टेक्स्ट",
   "trajectory.blackbox.section.version": "संस्करण",

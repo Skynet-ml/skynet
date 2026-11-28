@@ -9,6 +9,7 @@ recorded shard itself and reads only flushed rows and their pack bytes.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
@@ -23,6 +24,9 @@ from .shard_map import MAIN, ShardMap, UnroutableRunError
 BODY_READ_MAX = 256 * 1024
 # Each text field of a step is cut to this many characters, so one huge output cannot fill the response.
 FIELD_MAX = 16 * 1024
+# A ``since`` page starts this many steps before the time, so the first change in the window has the
+# tree before it to compare with.
+SINCE_CONTEXT_STEPS = 20
 
 
 def _run_engine(main: Engine, shards: ShardMap, run_id: str) -> Engine:
@@ -121,6 +125,7 @@ def read_step_page(
     agent_id: str | None,
     after_seq: int,
     limit: int,
+    since: datetime | None = None,
 ) -> dict[str, Any]:
     """Return one page of one agent's flushed steps, oldest first, and the run's agents.
 
@@ -132,6 +137,8 @@ def read_step_page(
         agent_id: The agent to page; ``None`` picks the first agent by id.
         after_seq: Return only steps whose ``seq`` is above this one; ``-1`` for the start.
         limit: The most steps to return.
+        since: Start the page :data:`SINCE_CONTEXT_STEPS` steps before the first step after this time;
+            ``None`` starts after ``after_seq`` only.
 
     Returns:
         ``agents`` (``agent_id`` and ``step_count`` each), ``agent_id``,
@@ -153,6 +160,21 @@ def read_step_page(
         ]
         if agent_id is None and agents:
             agent_id = agents[0]["agent_id"]
+        if since is not None and agent_id is not None:
+            # The newest steps at or before the time; the page starts at the oldest of them.
+            earlier = session.scalars(
+                select(AgentStepModel.seq)
+                .where(
+                    AgentStepModel.run_id == run_id,
+                    AgentStepModel.agent_id == agent_id,
+                    AgentStepModel.seq > after_seq,
+                    AgentStepModel.created_at <= since,
+                )
+                .order_by(AgentStepModel.seq.desc())
+                .limit(SINCE_CONTEXT_STEPS)
+            ).all()
+            if earlier:
+                after_seq = min(earlier) - 1
         rows = (
             session.scalars(
                 select(AgentStepModel)

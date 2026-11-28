@@ -2562,6 +2562,7 @@
   "trajectory.blackbox.cases.carousel_aria": "Validation cases, one at a time",
   "trajectory.blackbox.cases.renders_label": "Renders",
   "trajectory.blackbox.cases.renders_dropped": "Renders cut by the note limit: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "Named scores cut by the note limit: {n}",
   "trajectory.blackbox.cases.parts_label": "Score parts",
   "trajectory.blackbox.cases.lower_is_better": "lower is better",
   "trajectory.case.metric_error": "Scorer failed",

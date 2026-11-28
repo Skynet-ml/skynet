@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "검증 케이스, 한 번에 하나씩",
   "trajectory.blackbox.cases.renders_label": "렌더",
   "trajectory.blackbox.cases.renders_dropped": "노트 제한으로 잘린 렌더: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "노트 제한으로 잘린 이름 있는 점수: {n}",
   "trajectory.blackbox.section.code": "코드",
   "trajectory.blackbox.section.text": "텍스트",
   "trajectory.blackbox.section.version": "버전",

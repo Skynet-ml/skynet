@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "Casi di validazione, uno alla volta",
   "trajectory.blackbox.cases.renders_label": "Render",
   "trajectory.blackbox.cases.renders_dropped": "Render tagliati dal limite della nota: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "Punteggi con nome tagliati dal limite della nota: {n}",
   "trajectory.blackbox.section.code": "Codice",
   "trajectory.blackbox.section.text": "Testo",
   "trajectory.blackbox.section.version": "Versione",

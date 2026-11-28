@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "Validierungsfälle, einer nach dem anderen",
   "trajectory.blackbox.cases.renders_label": "Renderings",
   "trajectory.blackbox.cases.renders_dropped": "Durch das Notizlimit abgeschnittene Renderings: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "Durch das Notizlimit abgeschnittene benannte Scores: {n}",
   "trajectory.blackbox.section.code": "Code",
   "trajectory.blackbox.section.text": "Text",
   "trajectory.blackbox.section.version": "Version",

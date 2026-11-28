@@ -77,6 +77,8 @@ export interface MinibatchEntry {
   images: SideImage[];
   // Renders left out of the event by its byte budget.
   images_dropped: number;
+  // Named scores past the event's cap of named scores.
+  scores_dropped: number;
 }
 
 export interface TrajectoryNode extends CandidateMetrics {

@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "验证案例（逐个查看）",
   "trajectory.blackbox.cases.renders_label": "渲染图",
   "trajectory.blackbox.cases.renders_dropped": "因备注上限被截断的渲染图：{n}",
+  "trajectory.blackbox.cases.scores_dropped": "因备注上限被截断的具名分数：{n}",
   "trajectory.blackbox.section.code": "代码",
   "trajectory.blackbox.section.text": "文本",
   "trajectory.blackbox.section.version": "版本",

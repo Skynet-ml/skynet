@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -222,6 +223,38 @@ def test_steps_page_each_agent_oldest_first(
 
     other = client.get(f"/optimizations/{RUN}/steps", params={"agent_id": "agent-b"}).json()
     assert other["steps"][0]["output"] == "a\n\nwarn"
+
+
+def test_steps_since_start_a_few_steps_before_the_time(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``since`` page skips the old steps and keeps a few steps before the time as context."""
+    for seq in range(100):
+        _commit(step_log, "loop", seq, "command", {"command": f"step {seq}"})
+    step_log.flush()
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    with Session(engine) as session:
+        for seq in range(100):
+            session.execute(
+                update(AgentStepModel)
+                .where(AgentStepModel.run_id == RUN, AgentStepModel.seq == seq)
+                .values(created_at=start + timedelta(minutes=seq))
+            )
+        session.commit()
+    client = _client(engine, objects, monkeypatch)
+
+    since = (start + timedelta(minutes=80, seconds=30)).isoformat()
+    page = client.get(f"/optimizations/{RUN}/steps", params={"since": since, "limit": 5}).json()
+    first = 80 - step_log_reader.SINCE_CONTEXT_STEPS + 1
+    assert [step["seq"] for step in page["steps"]] == list(range(first, first + 5))
+    assert page["has_more"] is True
+
+    late = (start + timedelta(days=1)).isoformat()
+    tail = client.get(f"/optimizations/{RUN}/steps", params={"since": late, "limit": 50}).json()
+    assert tail["steps"][0]["seq"] == 100 - step_log_reader.SINCE_CONTEXT_STEPS
+    early = client.get(f"/optimizations/{RUN}/steps", params={"since": "2020-01-01T00:00:00Z", "limit": 2}).json()
+    assert [step["seq"] for step in early["steps"]] == [0, 1]
+    assert client.get(f"/optimizations/{RUN}/steps", params={"since": "not a time"}).status_code == 422
 
 
 def test_steps_cut_long_fields_and_skip_huge_bodies(
@@ -445,7 +478,7 @@ def test_diff_counts_the_files_past_the_file_cap(
 def test_diff_lists_no_file_that_a_cut_walk_did_not_reach(
     engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A walk cut at the entry cap lists no shared file as added or removed, and still lists a change it reached."""
+    """A walk cut at the entry cap lists the change it reached and no file past the cut."""
     monkeypatch.setattr(tree_diff_reader, "TREE_ENTRIES_MAX", 3)
     trees = TreeStore(step_log)
 
@@ -460,8 +493,8 @@ def test_diff_lists_no_file_that_a_cut_walk_did_not_reach(
         """
         return trees.put_tree(RUN, [TreeEntry(name, "file", trees.put_blob(RUN, body)) for name, body in files.items()])
 
-    base = flat({"a": b"a", "b": b"b", "c": b"c", "d": b"d"})
-    head = flat({"0new": b"0", "a": b"a", "b": b"b2", "c": b"c", "d": b"d"})
+    base = flat({"a": b"a", "b": b"b", "c": b"c", "d": b"d", "e": b"e"})
+    head = flat({"a": b"a", "b": b"b2", "c": b"c", "d": b"d", "e": b"e2", "znew": b"z"})
     step_log.flush()
 
     response = _client(engine, objects, monkeypatch).get(
@@ -471,6 +504,60 @@ def test_diff_lists_no_file_that_a_cut_walk_did_not_reach(
     diff = response.json()
     assert [(f["path"], f["status"]) for f in diff["files"]] == [("b", "modified")]
     assert diff["partial"] is True
+
+
+def test_diff_skips_a_large_folder_that_is_the_same_on_both_sides(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A same-id folder past the entry cap does not count, so the diff still lists the real change in full."""
+    trees = TreeStore(step_log)
+    blob = trees.put_blob(RUN, b"vendored\n")
+    vendor = trees.put_tree(RUN, [TreeEntry(f"lib{n:05}.py", "file", blob) for n in range(25_000)])
+
+    def root(app: bytes) -> str:
+        """Store a root with the shared ``vendor/`` folder and one ``src/app.py``.
+
+        Args:
+            app: The bytes of ``src/app.py``.
+
+        Returns:
+            The root tree id.
+        """
+        src = trees.put_tree(RUN, [TreeEntry("app.py", "file", trees.put_blob(RUN, app))])
+        return trees.put_tree(RUN, [TreeEntry("src", "tree", src), TreeEntry("vendor", "tree", vendor)])
+
+    base, head = root(b"x = 1\n"), root(b"x = 2\n")
+    step_log.flush()
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
+    )
+
+    diff = response.json()
+    assert [(f["path"], f["status"], f["before"], f["after"]) for f in diff["files"]] == [
+        ("src/app.py", "modified", "x = 1\n", "x = 2\n")
+    ]
+    assert (diff["files_omitted"], diff["partial"]) == (0, False)
+
+
+def test_diff_of_a_folder_that_became_a_file_lists_both_sides(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder replaced by a file of the same name lists the folder's files as removed and the file as added."""
+    trees = TreeStore(step_log)
+    folder = trees.put_tree(RUN, [TreeEntry("inner.py", "file", trees.put_blob(RUN, b"in\n"))])
+    base = trees.put_tree(RUN, [TreeEntry("thing", "tree", folder)])
+    head = trees.put_tree(RUN, [TreeEntry("thing", "file", trees.put_blob(RUN, b"file\n"))])
+    step_log.flush()
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
+    )
+
+    assert [(f["path"], f["status"]) for f in response.json()["files"]] == [
+        ("thing", "added"),
+        ("thing/inner.py", "removed"),
+    ]
 
 
 def test_diff_shows_a_file_past_the_text_cap_as_binary(
@@ -499,12 +586,15 @@ def test_diff_of_a_tree_of_only_folders_stops_at_the_entry_cap(
     """Folders count toward the entry cap, so a wide tree with no files stops there and says it is partial."""
     monkeypatch.setattr(tree_diff_reader, "TREE_ENTRIES_MAX", 5)
     trees = TreeStore(step_log)
-    leaf = trees.put_tree(RUN, [TreeEntry("only", "tree", trees.put_tree(RUN, []))])
-    wide = trees.put_tree(RUN, [TreeEntry(f"d{n}", "tree", leaf) for n in range(6)])
+    empty = trees.put_tree(RUN, [])
+    old_leaf = trees.put_tree(RUN, [TreeEntry("only", "tree", empty)])
+    new_leaf = trees.put_tree(RUN, [TreeEntry("only", "tree", trees.put_tree(RUN, [TreeEntry("x", "tree", empty)]))])
+    base = trees.put_tree(RUN, [TreeEntry(f"d{n}", "tree", old_leaf) for n in range(6)])
+    head = trees.put_tree(RUN, [TreeEntry(f"d{n}", "tree", new_leaf) for n in range(6)])
     step_log.flush()
 
     response = _client(engine, objects, monkeypatch).get(
-        f"/optimizations/{RUN}/steps/diff", params={"base": wide, "head": wide}
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
     )
 
     assert response.status_code == 200, response.text
@@ -517,13 +607,26 @@ def test_diff_of_a_deep_chain_of_long_names_stops_at_the_path_budget(
     """The built paths count toward a character budget, so a deep chain of long names stops and says it is partial."""
     monkeypatch.setattr(tree_diff_reader, "TREE_PATH_CHARS_MAX", 2_000)
     trees = TreeStore(step_log)
-    node = trees.put_tree(RUN, [TreeEntry("leaf.py", "file", trees.put_blob(RUN, b"x = 1\n"))])
-    for depth in range(10):
-        node = trees.put_tree(RUN, [TreeEntry(f"{depth}{'d' * 200}", "tree", node)])
+
+    def chain(leaf: bytes) -> str:
+        """Store a deep chain of long folder names over one file and return its root id.
+
+        Args:
+            leaf: The file's bytes.
+
+        Returns:
+            The root tree id.
+        """
+        node = trees.put_tree(RUN, [TreeEntry("leaf.py", "file", trees.put_blob(RUN, leaf))])
+        for depth in range(10):
+            node = trees.put_tree(RUN, [TreeEntry(f"{depth}{'d' * 200}", "tree", node)])
+        return node
+
+    base, head = chain(b"x = 1\n"), chain(b"x = 2\n")
     step_log.flush()
 
     response = _client(engine, objects, monkeypatch).get(
-        f"/optimizations/{RUN}/steps/diff", params={"base": node, "head": node}
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
     )
 
     assert response.status_code == 200, response.text

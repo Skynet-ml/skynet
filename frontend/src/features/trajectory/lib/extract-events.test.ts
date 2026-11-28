@@ -89,6 +89,15 @@ describe("extractMinibatch", () => {
     assert.equal(entry?.images_dropped, 2);
   });
 
+  it("reads the count of named scores past the event's cap", () => {
+    const [entry, older] = extractMinibatch([
+      event("minibatch_feedback", { example_id: "0", score: 0.5, feedback: "ok", scores_dropped: 36 }),
+      event("minibatch_feedback", { example_id: "1", score: 0.5, feedback: "ok" }),
+    ]);
+    assert.equal(entry?.scores_dropped, 36);
+    assert.equal(older?.scores_dropped, 0);
+  });
+
   it("reads DSPy events, which carry no renders, as having none", () => {
     const [entry] = extractMinibatch([
       event("minibatch_feedback", { example_id: "0", score: 1, feedback: "ok" }),

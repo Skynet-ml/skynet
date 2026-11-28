@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "Валідаційні випадки, по одному",
   "trajectory.blackbox.cases.renders_label": "Рендери",
   "trajectory.blackbox.cases.renders_dropped": "Рендери, обрізані лімітом нотатки: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "Іменовані оцінки, обрізані лімітом нотатки: {n}",
   "trajectory.blackbox.section.code": "Код",
   "trajectory.blackbox.section.text": "Текст",
   "trajectory.blackbox.section.version": "Версія",

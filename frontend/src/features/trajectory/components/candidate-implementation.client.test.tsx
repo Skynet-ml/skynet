@@ -58,24 +58,28 @@ registerHooks({
 
 const stepLoads: string[] = [];
 // Each test sets the page that a step load gets. A test can hold a load open.
-let respond: () => Promise<unknown> = async () => page([], false);
+let respond: (url: URL) => Promise<unknown> = async () => page([], false);
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = String(input);
   if (url.includes("/steps")) stepLoads.push(url);
-  return new Response(JSON.stringify(await respond()), { status: 200, headers: { "Content-Type": "application/json" } });
+  const body = await respond(new URL(url, "https://example.test/"));
+  return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 }) as typeof fetch;
 
 function page(steps: unknown[], hasMore: boolean) {
   return { agents: [{ agent_id: "loop", step_count: steps.length }], agent_id: "loop", steps, has_more: hasMore, next_after_seq: steps.length };
 }
 
+const T0 = Date.parse("2026-01-01T00:00:00Z");
+
+/** A command step that ends `seq` minutes after T0. */
 function command(seq: number) {
   return {
     step_id: `s${seq}`,
     seq,
     kind: "command",
     tree_id: null,
-    created_at: `2026-01-01T00:0${seq}:00Z`,
+    created_at: new Date(T0 + seq * 60_000).toISOString().replace(".000Z", "Z"),
     command: `echo ${seq}`,
     output: "",
     response: null,
@@ -86,25 +90,41 @@ function command(seq: number) {
 }
 
 const { createRoot } = await import("react-dom/client");
-const { CandidateImplementation } = await import("./CandidateImplementation");
+const { CandidateImplementation, useCandidateReplay } = await import("./CandidateImplementation");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 after(() => dom.window.close());
 
-const WINDOW = { label: "3", after: "2026-01-01T00:00:00Z", until: "2026-01-01T00:10:00Z", treeId: null, lane: null };
+type Window = { label: string; after: string | null; until: string; treeId: string | null; lane: string | null };
+const WINDOW: Window = { label: "3", after: "2026-01-01T00:00:00Z", until: "2026-01-01T00:10:00Z", treeId: null, lane: null };
 
-async function mount() {
+// The drawer's wiring: it loads the replay and reports `shows`, the flag that hides the files.
+let lastShows: boolean | null = null;
+function Replay({ window }: { window: Window | null }) {
+  const replay = useCandidateReplay("run-1", undefined, window);
+  lastShows = replay.shows;
+  return (
+    <TooltipProvider>
+      <CandidateImplementation optimizationId="run-1" replay={replay} />
+    </TooltipProvider>
+  );
+}
+
+async function mount(window: Window | null = { ...WINDOW }) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () =>
-    root.render(
-      <TooltipProvider>
-        <CandidateImplementation optimizationId="run-1" window={{ ...WINDOW }} />
-      </TooltipProvider>,
-    ),
-  );
+  await React.act(async () => root.render(<Replay window={window} />));
   return { container, root };
+}
+
+/** Wait until the load stops asking for pages. */
+async function settle() {
+  for (let i = 0; i < 100; i++) {
+    const before = stepLoads.length;
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+    if (stepLoads.length === before) return;
+  }
 }
 
 void test("a new window with the same values does not load the steps again", async () => {
@@ -113,8 +133,7 @@ void test("a new window with the same values does not load the steps again", asy
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const show = (window: typeof WINDOW) =>
-    React.act(async () => root.render(<CandidateImplementation optimizationId="run-1" window={window} />));
+  const show = (window: Window) => React.act(async () => root.render(<Replay window={window} />));
 
   await show({ ...WINDOW });
   assert.equal(stepLoads.length, 1, stepLoads.join("\n"));
@@ -151,5 +170,57 @@ void test("an unmount stops the load before the next page", async () => {
   release();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(stepLoads.length, 1, stepLoads.join("\n"));
+  container.remove();
+});
+
+void test("a late candidate in a long run loads only its own window", async () => {
+  stepLoads.length = 0;
+  const all = Array.from({ length: 3000 }, (_, seq) => command(seq));
+  // The mock server honors since and after_seq the way the steps route does.
+  respond = async (url) => {
+    let afterSeq = Number(url.searchParams.get("after_seq"));
+    const since = url.searchParams.get("since");
+    if (since !== null) {
+      const earlier = all.filter((step) => step.seq > afterSeq && Date.parse(step.created_at) <= Date.parse(since));
+      if (earlier.length > 0) afterSeq = earlier.slice(-20)[0]!.seq - 1;
+    }
+    const limit = Number(url.searchParams.get("limit"));
+    const rest = all.filter((step) => step.seq > afterSeq);
+    const steps = rest.slice(0, limit);
+    return { ...page(steps, rest.length > limit), next_after_seq: steps.at(-1)?.seq ?? afterSeq };
+  };
+  const at = (seq: number) => new Date(T0 + seq * 60_000).toISOString();
+  const { container, root } = await mount({ ...WINDOW, after: at(2500), until: at(2503) });
+  await settle();
+  const text = container.textContent ?? "";
+  assert.match(text, /echo 2501/);
+  assert.match(text, /echo 2503/);
+  assert.doesNotMatch(text, /echo 2499\b/);
+  assert.doesNotMatch(text, /too long|too_long/i);
+  assert.ok(stepLoads.length <= 3, stepLoads.join("\n"));
+  assert.match(stepLoads[0]!, /since=/);
+  assert.equal(lastShows, true);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a replay with no agent for the lane does not hide the files", async () => {
+  stepLoads.length = 0;
+  respond = async () => page([command(1), command(2)], false);
+  const { container, root } = await mount({ ...WINDOW, lane: "gepa" });
+  await settle();
+  assert.equal(lastShows, false);
+  assert.equal(stepLoads.length, 1, stepLoads.join("\n"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("no window loads nothing and hides no files", async () => {
+  stepLoads.length = 0;
+  const { container, root } = await mount(null);
+  await settle();
+  assert.equal(stepLoads.length, 0);
+  assert.equal(lastShows, false);
+  await React.act(async () => root.unmount());
   container.remove();
 });

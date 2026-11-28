@@ -107,6 +107,7 @@ def register_replay_routes(router: APIRouter, *, job_store) -> None:
         agent_id: str | None = Query(None, min_length=1, max_length=AGENT_ID_MAX),
         after_seq: int = Query(-1, ge=-1, le=SEQ_MAX),
         limit: int = Query(20, ge=1, le=50),
+        since: Annotated[datetime | None, Query()] = None,
     ) -> ReplayStepPage:
         """Return one page of a run's agent steps after the ``after_seq`` cursor.
 
@@ -116,6 +117,8 @@ def register_replay_routes(router: APIRouter, *, job_store) -> None:
             agent_id: The agent to page; none picks the first agent by id.
             after_seq: The last step ``seq`` the caller holds; ``-1`` for the start.
             limit: The most steps to return in this page.
+            since: Start a few steps before the first step after this time, so a late candidate's
+                window loads without the steps before it.
 
         Returns:
             The run's agents, one page of steps, and the next cursor.
@@ -132,6 +135,7 @@ def register_replay_routes(router: APIRouter, *, job_store) -> None:
             agent_id=agent_id,
             after_seq=after_seq,
             limit=limit,
+            since=since,
         )
         return ReplayStepPage.model_validate(page)
 

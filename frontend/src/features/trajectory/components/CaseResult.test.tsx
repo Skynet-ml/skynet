@@ -25,6 +25,21 @@ void describe("CaseResult", () => {
     assert.doesNotMatch(html, /evil\.example/);
   });
 
+  void it("says how many named scores the event left out", () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <CaseResult score={0.5} scores={{ a: { score: 1, feedback: "", direction: null } }} scoresDropped={36} />
+      </TooltipProvider>,
+    );
+    assert.match(html, /trajectory\.blackbox\.cases\.scores_dropped/);
+    const none = renderToStaticMarkup(
+      <TooltipProvider>
+        <CaseResult score={0.5} />
+      </TooltipProvider>,
+    );
+    assert.doesNotMatch(none, /scores_dropped/);
+  });
+
   void it("drops an older run's data-URL render lines from the scorer text", () => {
     const feedback = 'SCORE: 45/100\nrender_1: "data:image/png;base64,iVBORw0KGgo="\nrender_2: "data:image/png;base64,iVBO';
     assert.deepEqual(stripImageLines(feedback), { text: "SCORE: 45/100", dropped: 2 });

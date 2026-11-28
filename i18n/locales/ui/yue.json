@@ -3228,6 +3228,7 @@
   "trajectory.blackbox.cases.carousel_aria": "驗證案例（逐個睇）",
   "trajectory.blackbox.cases.renders_label": "渲染圖",
   "trajectory.blackbox.cases.renders_dropped": "因備註上限被截走嘅渲染圖：{n}",
+  "trajectory.blackbox.cases.scores_dropped": "因備註上限被截走嘅具名分數：{n}",
   "trajectory.blackbox.section.code": "程式碼",
   "trajectory.blackbox.section.text": "文字",
   "trajectory.blackbox.section.version": "版本",

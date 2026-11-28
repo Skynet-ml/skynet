@@ -265,13 +265,13 @@ export function TabUnderline({ layoutId }: { layoutId: string }) {
 }
 
 /**
- * The loaded steps of the candidate's agent, read in pages until the
- * candidate's window ends. `capped` says the load stopped at
- * REPLAY_LOAD_MAX before the window ended.
+ * The loaded steps of the candidate's agent, read in pages from the
+ * candidate's start until its window ends. `capped` says the load stopped at
+ * REPLAY_LOAD_MAX before the window ended. No window loads nothing.
  */
-function useReplaySteps(optimizationId: string, source: ApiSource | undefined, window: CandidateWindow) {
+function useReplaySteps(optimizationId: string, source: ApiSource | undefined, window: CandidateWindow | null) {
   const [steps, setSteps] = useState<ReplayStep[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(window !== null);
   const [failed, setFailed] = useState(false);
   const [capped, setCapped] = useState(false);
   // Each load takes a new number; pages of a load that is no longer the latest are dropped.
@@ -279,6 +279,16 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
 
   useEffect(() => {
     const request = ++latestRequest.current;
+    if (window === null) {
+      setSteps([]);
+      setLoading(false);
+      setFailed(false);
+      setCapped(false);
+      return;
+    }
+    // The server starts the pages a few steps before the candidate's start,
+    // so a late candidate in a long run loads only its own window.
+    const since = window.after ?? undefined;
     // An unmount (tab switch, drawer close) cancels the load, so it fetches no more pages.
     let cancelled = false;
     let loaded: ReplayStep[] = [];
@@ -290,12 +300,12 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
       setSteps([]);
       try {
         // The first page names the run's agents; no agent id pages the first one by id.
-        let next = await getReplaySteps(optimizationId, { limit: REPLAY_PAGE_SIZE }, source);
+        let next = await getReplaySteps(optimizationId, { since, limit: REPLAY_PAGE_SIZE }, source);
         if (stale()) return;
         const agentId = candidateAgent(next.agents, window.lane);
         if (agentId === null) return;
         if (agentId !== next.agent_id) {
-          next = await getReplaySteps(optimizationId, { agentId, limit: REPLAY_PAGE_SIZE }, source);
+          next = await getReplaySteps(optimizationId, { agentId, since, limit: REPLAY_PAGE_SIZE }, source);
           if (stale()) return;
         }
         for (;;) {
@@ -329,6 +339,57 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
   return { steps, loading, failed, capped };
 }
 
+/** The loaded replay of one candidate: its steps, the step indexes of its work, and the load state. */
+export type CandidateReplay = ReturnType<typeof useCandidateReplay>;
+
+/**
+ * Load the agent work of one candidate. The drawer loads it, so it knows
+ * whether the replay has steps to show before the Implementation tab opens.
+ *
+ * Args:
+ *   optimizationId: The run whose step log holds the work.
+ *   source: The API side that serves the run.
+ *   window: The candidate's place in the step log; null loads nothing.
+ *
+ * Returns:
+ *   The window, its steps and diff bases, the work indexes, the load state,
+ *   and `shows`: true when the full load found steps to show.
+ */
+export function useCandidateReplay(
+  optimizationId: string | undefined,
+  source: ApiSource | undefined,
+  window: CandidateWindow | null,
+) {
+  // The panel builds a new window on each poll that brings new candidates.
+  // Keyed on its values, a poll neither reloads the steps nor stops the replay.
+  const loads = window !== null && optimizationId !== undefined;
+  const label = window?.label ?? "";
+  const after = window?.after ?? null;
+  const until = window?.until ?? "";
+  const treeId = window?.treeId ?? null;
+  const lane = window?.lane ?? null;
+  const stableWindow = useMemo<CandidateWindow | null>(
+    () => (loads ? { label, after, until, treeId, lane } : null),
+    [loads, label, after, until, treeId, lane],
+  );
+  const { steps: loaded, loading, failed, capped } = useReplaySteps(optimizationId ?? "", source, stableWindow);
+  const { steps, bases } = useMemo(
+    () => (stableWindow === null ? { steps: [], bases: [] } : windowSteps(loaded, stableWindow)),
+    [loaded, stableWindow],
+  );
+  const work = useMemo(
+    () =>
+      replayCandidates(steps).flatMap((candidate) =>
+        candidate.work === null
+          ? []
+          : Array.from({ length: candidate.work.end - candidate.work.start }, (_, i) => candidate.work!.start + i),
+      ),
+    [steps],
+  );
+  const shows = work.length > 0 && !loading && !failed && !capped;
+  return { window: stableWindow, steps, bases, work, loading, failed, capped, shows };
+}
+
 const TRANSPORT_BUTTON =
   "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:pointer-events-none disabled:opacity-40";
 
@@ -344,36 +405,20 @@ const TRANSPORT_BUTTON =
  * Args:
  *   optimizationId: The run whose step log holds the work.
  *   source: The API side that serves the run.
- *   window: The candidate's place in the step log.
+ *   replay: The candidate's loaded replay, from useCandidateReplay.
  */
 export function CandidateImplementation({
   optimizationId,
   source,
-  window,
+  replay,
 }: {
   optimizationId: string;
   source?: ApiSource;
-  window: CandidateWindow;
+  replay: CandidateReplay;
 }) {
-  // The panel builds a new window on each poll that brings new candidates.
-  // Keyed on its values, a poll neither reloads the steps nor stops the replay.
-  const { label, after, until, treeId, lane } = window;
-  const stableWindow = useMemo(
-    () => ({ label, after, until, treeId, lane }),
-    [label, after, until, treeId, lane],
-  );
-  const { steps: loaded, loading, failed, capped } = useReplaySteps(optimizationId, source, stableWindow);
-  const { steps, bases } = useMemo(() => windowSteps(loaded, stableWindow), [loaded, stableWindow]);
+  const { steps, bases, work, loading, failed, capped } = replay;
+  const after = replay.window?.after ?? null;
   const [diffCache] = useState(() => new Map<string, ReplayTreeDiff>());
-  const work = useMemo(
-    () =>
-      replayCandidates(steps).flatMap((candidate) =>
-        candidate.work === null
-          ? []
-          : Array.from({ length: candidate.work.end - candidate.work.start }, (_, i) => candidate.work!.start + i),
-      ),
-    [steps],
-  );
   // The backend writes a step when it ends, so a step runs from the end of the
   // step before it; the first one runs from the candidate's start.
   const first = work[0];

@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "Doğrulama vakaları, tek tek",
   "trajectory.blackbox.cases.renders_label": "Render'lar",
   "trajectory.blackbox.cases.renders_dropped": "Not sınırı nedeniyle kesilen render'lar: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "Not sınırı nedeniyle kesilen adlandırılmış puanlar: {n}",
   "trajectory.blackbox.section.code": "Kod",
   "trajectory.blackbox.section.text": "Metin",
   "trajectory.blackbox.section.version": "Sürüm",

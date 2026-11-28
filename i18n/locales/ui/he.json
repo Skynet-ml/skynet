@@ -2834,6 +2834,7 @@
   "trajectory.blackbox.cases.carousel_aria": "מקרי אימות, אחד בכל פעם",
   "trajectory.blackbox.cases.renders_label": "רינדורים",
   "trajectory.blackbox.cases.renders_dropped": "רינדורים שנחתכו בגלל מגבלת ההערה: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "ציונים בעלי שם שנחתכו בגלל מגבלת ההערה: {n}",
   "trajectory.blackbox.cases.parts_label": "רכיבי הציון",
   "trajectory.blackbox.cases.lower_is_better": "נמוך יותר עדיף",
   "trajectory.case.metric_error": "המנקד נכשל",

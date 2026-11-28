@@ -104,49 +104,79 @@ class _Objects:
         return stored if object_id_of(stored) == object_id else None
 
 
-def _flatten(source: _Objects, tree_id: str) -> tuple[dict[str, tuple[str, str]], bool]:
-    """Map every path of a tree to its mode and object id.
+def _changes(
+    source: _Objects, base: str, head: str
+) -> tuple[dict[str, tuple[tuple[str, str] | None, tuple[str, str] | None]], bool]:
+    """Walk two trees together and map each changed file path to its two sides.
 
-    A subtree that appears at several paths is read and decoded once. Its
-    entries still count toward :data:`TREE_ENTRIES_MAX` at every path, so a
-    tree that repeats one folder many times cannot grow the walk past the cap.
-    The total length of the built paths counts toward :data:`TREE_PATH_CHARS_MAX`,
-    so a deep chain of long folder names cannot grow memory past that budget.
+    A subtree with the same object id on both sides holds no change, so the
+    walk skips it and it does not count toward the caps: a large unchanged
+    folder cannot hide a real change. Each name of a folder that differs counts
+    toward :data:`TREE_ENTRIES_MAX`, and its built path toward
+    :data:`TREE_PATH_CHARS_MAX`. A folder that one side cannot read is skipped,
+    so no path in it shows as added or removed only because that side is unknown.
 
     Args:
         source: The object reader.
-        tree_id: The root tree.
+        base: The earlier root tree.
+        head: The later root tree.
 
     Returns:
-        The path map, and whether the walk stopped early (a missing or oversized subtree, the entry cap or the path budget).
+        Each changed file path with its mode and object id on each side (``None`` where the side has no file),
+        and whether the walk stopped early (a missing or oversized subtree, the entry cap or the path budget).
     """
-    files: dict[str, tuple[str, str]] = {}
+    changes: dict[str, tuple[tuple[str, str] | None, tuple[str, str] | None]] = {}
     expanded: dict[str, list[TreeEntry] | None] = {}
-    pending = [("", tree_id)]
+
+    def entries(object_id: str | None) -> list[TreeEntry] | None:
+        """Return one side's folder entries, read once for each object id.
+
+        Args:
+            object_id: The folder's tree id; ``None`` when the side has no folder at this path.
+
+        Returns:
+            The entries (none for a side with no folder), or ``None`` when the tree cannot be read.
+        """
+        if object_id is None:
+            return []
+        if object_id not in expanded:
+            expanded[object_id] = _entries(source, object_id)
+        return expanded[object_id]
+
+    pending: list[tuple[str, str | None, str | None]] = [("", base, head)]
     visited = 0
     path_chars = 0
     partial = False
     while pending:
-        prefix, object_id = pending.pop()
-        if object_id not in expanded:
-            expanded[object_id] = _entries(source, object_id)
-        entries = expanded[object_id]
-        if entries is None:
+        prefix, old_id, new_id = pending.pop()
+        if old_id == new_id:
+            continue
+        old_entries, new_entries = entries(old_id), entries(new_id)
+        if old_entries is None or new_entries is None:
             partial = True
             continue
-        for entry in entries:
+        old_by_name = {entry.name: entry for entry in old_entries}
+        new_by_name = {entry.name: entry for entry in new_entries}
+        for name in sorted(old_by_name.keys() | new_by_name.keys()):
             if visited >= TREE_ENTRIES_MAX:
-                return files, True
+                return changes, True
             visited += 1
-            path_chars += len(prefix) + len(entry.name)
+            path_chars += len(prefix) + len(name)
             if path_chars > TREE_PATH_CHARS_MAX:
-                return files, True
-            path = f"{prefix}{entry.name}"
-            if entry.mode == "tree":
-                pending.append((f"{path}/", entry.object_id))
-            else:
-                files[path] = (entry.mode, entry.object_id)
-    return files, partial
+                return changes, True
+            old, new = old_by_name.get(name), new_by_name.get(name)
+            if old == new:
+                continue
+            path = f"{prefix}{name}"
+            old_tree = old.object_id if old is not None and old.mode == "tree" else None
+            new_tree = new.object_id if new is not None and new.mode == "tree" else None
+            if old_tree is not None or new_tree is not None:
+                pending.append((f"{path}/", old_tree, new_tree))
+            old_file = (old.mode, old.object_id) if old is not None and old.mode != "tree" else None
+            new_file = (new.mode, new.object_id) if new is not None and new.mode != "tree" else None
+            if old_file != new_file:
+                changes[path] = (old_file, new_file)
+    return changes, partial
 
 
 def _entries(source: _Objects, object_id: str) -> list[TreeEntry] | None:
@@ -206,26 +236,17 @@ def read_tree_diff(
 
     Returns:
         ``files`` (``path``, ``status`` of ``added``/``removed``/``modified``, ``before``, ``after``,
-        ``binary``), ``files_omitted`` past the cap, and ``partial`` when a tree could not be read in full.
-        A partial side lists no file as added or removed only because that side did not reach it.
+        ``binary``), ``files_omitted`` past the cap, and ``partial`` when the walk stopped early. The diff
+        lists only the paths that the walk reached on both sides.
     """
     if objects is None:
         return {"files": [], "files_omitted": 0, "partial": True}
     source = _Objects(main, shards, objects, run_id)
-    before, cut_before = _flatten(source, base)
-    after, cut_after = _flatten(source, head)
-    # A cut walk does not reach every path, so a path that its side lacks can exist there.
-    # Such a path counts as changed only when it is on both sides; the result stays partial.
-    changed = sorted(
-        path
-        for path in before.keys() | after.keys()
-        if before.get(path) != after.get(path)
-        and not (cut_before and path not in before)
-        and not (cut_after and path not in after)
-    )
+    changes, partial = _changes(source, base, head)
+    changed = sorted(changes)
     files = []
     for path in changed[:DIFF_FILES_MAX]:
-        old, new = before.get(path), after.get(path)
+        old, new = changes[path]
         old_text, old_binary = _text(source, old)
         new_text, new_binary = _text(source, new)
         files.append(
@@ -240,5 +261,5 @@ def read_tree_diff(
     return {
         "files": files,
         "files_omitted": max(0, len(changed) - DIFF_FILES_MAX),
-        "partial": cut_before or cut_after,
+        "partial": partial,
     }

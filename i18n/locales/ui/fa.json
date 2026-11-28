@@ -1657,6 +1657,7 @@
   "trajectory.blackbox.cases.carousel_aria": "موارد اعتبارسنجی، یکی‌یکی",
   "trajectory.blackbox.cases.renders_label": "رندرها",
   "trajectory.blackbox.cases.renders_dropped": "رندرهایی که به‌خاطر محدودیت یادداشت بریده شدند: {n}",
+  "trajectory.blackbox.cases.scores_dropped": "امتیازهای نام‌دار که به‌خاطر محدودیت یادداشت بریده شدند: {n}",
   "trajectory.blackbox.section.code": "کد",
   "trajectory.blackbox.section.text": "متن",
   "trajectory.blackbox.section.version": "نسخه",
