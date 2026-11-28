@@ -218,7 +218,7 @@ function FileChanges({
           )}
           {diff.files_omitted > 0 && (
             <p className="mt-1.5 text-xs text-muted-foreground">
-              {formatMsg("replay.files.omitted", { n: String(diff.files_omitted) })}
+              {formatMsg("replay.files.omitted", { count: diff.files_omitted })}
             </p>
           )}
           {diff.partial && <p className="mt-1.5 text-xs text-muted-foreground">{msg("replay.files.partial")}</p>}

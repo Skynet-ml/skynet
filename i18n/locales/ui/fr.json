@@ -4645,7 +4645,7 @@
   "replay.files.modified": "Modifié",
   "replay.files.snapshots": "ID des instantanés",
   "replay.files.snapshots.explain": "Les fichiers du dépôt avant et après cette étape.",
-  "replay.files.omitted": "{n} autres fichiers modifiés.",
+  "replay.files.omitted": "{count, plural, one {# autre fichier modifié.} other {# autres fichiers modifiés.}}",
   "replay.files.partial": "Certains fichiers n'ont pas pu être lus, cette liste peut donc être incomplète.",
   "replay.files.removed": "Supprimé",
   "replay.files.title": "Fichiers modifiés à cette étape",

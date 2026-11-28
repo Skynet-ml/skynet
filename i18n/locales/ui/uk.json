@@ -4645,7 +4645,7 @@
   "replay.files.modified": "Змінено",
   "replay.files.snapshots": "ID знімків",
   "replay.files.snapshots.explain": "Файли репозиторію до і після цього кроку.",
-  "replay.files.omitted": "Змінено ще файлів: {n}.",
+  "replay.files.omitted": "{count, plural, one {Змінено ще # файл.} few {Змінено ще # файли.} many {Змінено ще # файлів.} other {Змінено ще # файлу.}}",
   "replay.files.partial": "Деякі файли не вдалося прочитати, тому список може бути неповним.",
   "replay.files.removed": "Видалено",
   "replay.files.title": "Файли, змінені на цьому кроці",

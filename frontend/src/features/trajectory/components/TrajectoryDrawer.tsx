@@ -38,7 +38,6 @@ import {
   type TrajectoryNode,
 } from "../lib/types";
 import { cn } from "@/shared/lib/utils";
-import { Button } from "@/shared/ui/primitives/button";
 import { formatBlackboxScore } from "@/shared/lib";
 import {
   detectRenderKind,

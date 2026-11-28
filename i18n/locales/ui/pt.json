@@ -4645,7 +4645,7 @@
   "replay.files.modified": "Alterado",
   "replay.files.snapshots": "IDs dos snapshots",
   "replay.files.snapshots.explain": "Os arquivos do repositório antes e depois deste passo.",
-  "replay.files.omitted": "Mais {n} arquivos alterados.",
+  "replay.files.omitted": "{count, plural, one {Mais # arquivo alterado.} other {Mais # arquivos alterados.}}",
   "replay.files.partial": "Alguns arquivos não puderam ser lidos, por isso esta lista pode estar incompleta.",
   "replay.files.removed": "Removido",
   "replay.files.title": "Arquivos alterados neste passo",

@@ -4645,7 +4645,7 @@
   "replay.files.modified": "مُعدَّل",
   "replay.files.snapshots": "معرّفات اللقطات",
   "replay.files.snapshots.explain": "ملفات المستودع قبل هذه الخطوة وبعدها.",
-  "replay.files.omitted": "تغيّر {n} ملفات أخرى.",
+  "replay.files.omitted": "{count, plural, zero {لم يتغيّر أي ملف آخر.} one {تغيّر ملف آخر واحد.} two {تغيّر ملفان آخران.} few {تغيّرت # ملفات أخرى.} many {تغيّر # ملفًا آخر.} other {تغيّر # ملف آخر.}}",
   "replay.files.partial": "تعذّرت قراءة بعض الملفات، لذا قد تكون هذه القائمة غير مكتملة.",
   "replay.files.removed": "محذوف",
   "replay.files.title": "الملفات التي تغيّرت في هذه الخطوة",

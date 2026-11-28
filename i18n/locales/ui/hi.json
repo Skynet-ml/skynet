@@ -4645,7 +4645,7 @@
   "replay.files.modified": "बदली गई",
   "replay.files.snapshots": "स्नैपशॉट ID",
   "replay.files.snapshots.explain": "इस कदम से पहले और बाद में रिपॉज़िटरी की फ़ाइलें।",
-  "replay.files.omitted": "{n} और फ़ाइलें बदलीं।",
+  "replay.files.omitted": "{count, plural, one {# और फ़ाइल बदली।} other {# और फ़ाइलें बदलीं।}}",
   "replay.files.partial": "कुछ फ़ाइलें पढ़ी नहीं जा सकीं, इसलिए यह सूची अधूरी हो सकती है।",
   "replay.files.removed": "हटाई गई",
   "replay.files.title": "इस चरण में बदली गई फ़ाइलें",

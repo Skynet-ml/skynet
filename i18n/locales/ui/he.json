@@ -4645,7 +4645,7 @@
   "replay.files.title": "קבצים שהשתנו בצעד הזה",
   "replay.files.loading": "טוען את שינויי הקבצים…",
   "replay.files.failed": "לא ניתן לטעון את שינויי הקבצים.",
-  "replay.files.omitted": "עוד {n} קבצים השתנו.",
+  "replay.files.omitted": "{count, plural, one {עוד קובץ אחד השתנה.} two {עוד שני קבצים השתנו.} other {עוד # קבצים השתנו.}}",
   "replay.files.partial": "חלק מהקבצים לא נקראו, ולכן הרשימה עשויה להיות חלקית.",
   "replay.files.binary": "בינארי או גדול מדי",
   "replay.files.added": "נוסף",

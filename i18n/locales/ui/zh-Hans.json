@@ -4645,7 +4645,7 @@
   "replay.files.modified": "已更改",
   "replay.files.snapshots": "快照 ID",
   "replay.files.snapshots.explain": "此步骤前后的仓库文件。",
-  "replay.files.omitted": "另有 {n} 个文件已更改。",
+  "replay.files.omitted": "{count, plural, other {另有 # 个文件已更改。}}",
   "replay.files.partial": "部分文件无法读取，因此此列表可能不完整。",
   "replay.files.removed": "已删除",
   "replay.files.title": "此步骤中更改的文件",

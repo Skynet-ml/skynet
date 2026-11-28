@@ -4645,7 +4645,7 @@
   "replay.files.modified": "Değiştirildi",
   "replay.files.snapshots": "Anlık görüntü kimlikleri",
   "replay.files.snapshots.explain": "Bu adımdan önce ve sonra deponun dosyaları.",
-  "replay.files.omitted": "{n} dosya daha değişti.",
+  "replay.files.omitted": "{count, plural, one {# dosya daha değişti.} other {# dosya daha değişti.}}",
   "replay.files.partial": "Bazı dosyalar okunamadı, bu yüzden bu liste eksik olabilir.",
   "replay.files.removed": "Kaldırıldı",
   "replay.files.title": "Bu adımda değişen dosyalar",

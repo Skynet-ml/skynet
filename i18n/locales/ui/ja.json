@@ -4645,7 +4645,7 @@
   "replay.files.modified": "変更",
   "replay.files.snapshots": "スナップショット ID",
   "replay.files.snapshots.explain": "このステップの前後のリポジトリのファイルです。",
-  "replay.files.omitted": "ほかに {n} 件のファイルが変更されました。",
+  "replay.files.omitted": "{count, plural, other {ほかに # 件のファイルが変更されました。}}",
   "replay.files.partial": "一部のファイルを読み取れなかったため、この一覧は不完全な場合があります。",
   "replay.files.removed": "削除",
   "replay.files.title": "このステップで変更されたファイル",

@@ -279,8 +279,10 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
 
   useEffect(() => {
     const request = ++latestRequest.current;
+    // An unmount (tab switch, drawer close) cancels the load, so it fetches no more pages.
+    let cancelled = false;
     let loaded: ReplayStep[] = [];
-    const stale = () => isStaleRequest(request, latestRequest.current);
+    const stale = () => cancelled || isStaleRequest(request, latestRequest.current);
     const load = async () => {
       setLoading(true);
       setFailed(false);
@@ -304,6 +306,7 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
             setCapped(true);
             break;
           }
+          if (stale()) return;
           next = await getReplaySteps(
             optimizationId,
             { agentId, afterSeq: next.next_after_seq, limit: REPLAY_PAGE_SIZE },
@@ -318,6 +321,9 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
       }
     };
     void load();
+    return () => {
+      cancelled = true;
+    };
   }, [optimizationId, source, window]);
 
   return { steps, loading, failed, capped };
@@ -524,11 +530,11 @@ export function CandidateImplementation({
           value={count}
           onChange={(e) => seek(Number(e.target.value))}
           aria-label={msg("replay.position")}
-          aria-valuetext={formatMsg("replay.step_of", { n: String(count), total: String(total) })}
+          aria-valuetext={formatMsg("replay.step_of", { current: String(count), total: String(total) })}
           className="mx-1.5 h-1 min-w-0 flex-1 cursor-pointer accent-[var(--primary)]"
         />
         <span className="shrink-0 text-[0.6875rem] tabular-nums text-muted-foreground">
-          {formatMsg("replay.step_of", { n: String(count), total: String(total) })}
+          {formatMsg("replay.step_of", { current: String(count), total: String(total) })}
         </span>
         <HoverTooltip label={msg("replay.speed")}>
           <button

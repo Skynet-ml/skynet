@@ -4645,7 +4645,7 @@
   "replay.files.modified": "Geändert",
   "replay.files.snapshots": "Snapshot-IDs",
   "replay.files.snapshots.explain": "Die Dateien des Repositorys vor und nach diesem Schritt.",
-  "replay.files.omitted": "{n} weitere Dateien geändert.",
+  "replay.files.omitted": "{count, plural, one {# weitere Datei geändert.} other {# weitere Dateien geändert.}}",
   "replay.files.partial": "Einige Dateien konnten nicht gelesen werden, daher ist diese Liste eventuell unvollständig.",
   "replay.files.removed": "Entfernt",
   "replay.files.title": "In diesem Schritt geänderte Dateien",

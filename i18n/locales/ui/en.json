@@ -4645,7 +4645,7 @@
   "replay.files.title": "Files changed in this step",
   "replay.files.loading": "Loading the file changes…",
   "replay.files.failed": "Could not load the file changes.",
-  "replay.files.omitted": "{n} more files changed.",
+  "replay.files.omitted": "{count, plural, one {# more file changed.} other {# more files changed.}}",
   "replay.files.partial": "Some files could not be read, so this list can be incomplete.",
   "replay.files.binary": "Binary or too large",
   "replay.files.added": "Added",

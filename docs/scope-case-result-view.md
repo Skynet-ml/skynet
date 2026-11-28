@@ -16,34 +16,30 @@ Constraints:
 
 ## Decisions log
 
-1. The case view renders the contract only: the score, the feedback and one fixed list of named scores. Delete the Lighthouse parser (`parseNotes`, `NoteBlocks`, `MetricsBlock`, `FindingList`).
+1. The case view renders the contract only: the score, the feedback and one fixed list of named scores. The Lighthouse note parser is deleted.
 2. The `minibatch_feedback` event carries structured fields: `feedback` (the scorer's text only) and `scores` `{name: {score, feedback?, direction?}}`. Delete the `NAMED_SCORE_LINE` regex parse.
 3. Existing runs with flattened text show as plain text through the same renderer. There is no legacy regex path.
 4. A failed case shows a failed state. The event carries `status` (`metric_error` or `run_failed`) and `error`, and `score` may be null. The cell is marked failed. The focused case shows "Scorer failed" or "Run failed" with the error text in place of the feedback. `coerceMinibatch` keeps these events.
-5. The cells shade by rank (lowest to highest in the set), and a minimize run flips the color. Delete the 0..1 rule in `caseShade` and the fixed 0.9/0.5 limits in `scoreTone` and `unitScore`.
+5. The cells shade by rank (lowest to highest in the set), and a minimize run flips the color (`caseShade`). There is no 0..1 rule and no fixed 0.9/0.5 limit.
 6. Case ids stay "Case N" (index + 1). The backend sets ids from the case list index.
-7. One shared `CaseResult` component replaces all four renderers: the drawer case grid, `ReplayStepDetail` `ScoreBlock`, `MinibatchPanel`/`FeedbackBlock`, and `VersionFeedback`.
+7. One shared `CaseResult` component renders the case in the drawer case grid, `MinibatchPanel` and `VersionFeedback`.
 8. The backend keeps the 4096-character cap on each scorer text field: the feedback, the error, each named score's feedback and the merged feedback. The view shows the first 40 lines of a long text and a "Show more" control. The image byte cap stays.
 9. The feedback text and each named-score note render with the chat renderer (`MessageMarkdown`), as in Codex. Codex does not detect the type of unfenced text, so the view does not either. Fenced code gets a highlighted block, and a fence with no language gets a guessed language. A fenced SVG renders as an image. Raw HTML shows as code.
-10. Build it here, in the desktop-live-reload worktree, uncommitted. No Linear issues for now.
+10. The work ships as SKY-1022 (replay a candidate as one chat thread, with the case view) in one PR to `staging`.
 
 ## v1 files
 
 Backend:
-- `backend/core/service_gateway/optimization/blackbox/feedback.py`: `emit_scorer_feedback` emits `feedback`, `scores`, `status`, `error`. Each text field keeps the 4096 cut.
-- `backend/core/service_gateway/optimization/trajectory.py`: keep `MINIBATCH_FEEDBACK_CHAR_CAP`.
-- `backend/core/service_gateway/optimization/blackbox/service.py`: `_mean_named_scores` caps the merged feedback.
-- `backend/core/service_gateway/optimization/blackbox/tests/test_feedback.py`: event-shape tests.
+- `backend/core/service_gateway/optimization/blackbox/feedback.py`: `emit_scorer_feedback` emits `feedback`, `scores`, `status`, `error`. Each text field keeps the 4096 cut. It keeps at most 64 named scores.
+- `backend/core/service_gateway/optimization/blackbox/tests/test_feedback.py` and `tests/test_service.py`: event-shape tests.
 
 Frontend (`frontend/src/features/`):
-- new `trajectory/components/CaseResult.tsx`.
-- `trajectory/lib/extract-events.ts`: `coerceMinibatch` reads the structured fields and keeps failed cases.
+- `trajectory/components/CaseResult.tsx`, with `CaseResult.test.tsx` and `CaseResult.render.test.ts`.
+- `trajectory/lib/case-shade.ts` and its test: the rank shade.
+- `trajectory/lib/extract-events.ts` and its test: `coerceMinibatch` reads the structured fields and keeps failed cases.
 - `trajectory/lib/types.ts`: the `MinibatchEntry` type.
-- `trajectory/components/TrajectoryDrawer.tsx`: the case grid, `caseShade`, `MinibatchPanel`, `FeedbackBlock`, `ScorerNoteBody`.
-- `trajectory/components/ReplayStepDetail.tsx`: `ScoreBlock`.
+- `trajectory/components/TrajectoryDrawer.tsx`: the case grid and `MinibatchPanel`.
 - `optimizations/components/BlackboxFinalScores.tsx`: `VersionFeedback`.
-- delete `trajectory/components/ScorerNotes.tsx` and `trajectory/lib/scorer-note.ts` (and its test).
-- `trajectory/lib/replay.ts`: delete `parseNotes`, `scoreTone`, `unitScore` if no user remains.
 - `i18n/locales/ui/*.json` at the repo root: failed-state and "Show more" strings.
 
 Not yet: no per-scorer layouts, no configurable thresholds, no HTML drawing of feedback.
@@ -54,7 +50,7 @@ Verify:
 - `cd backend && .venv/bin/python -m pytest core/service_gateway/optimization/blackbox/tests/test_feedback.py -q`, and ruff on the touched files.
 - `cd frontend && npx tsc --noEmit -p .`, ESLint on the touched files, `node --test --experimental-strip-types "src/features/trajectory/**/*.test.ts"`.
 - `python3 scripts/generate_i18n.py` and `just check-i18n`.
-- Check RTL. Gilad checks the drawer in the desktop app (Cmd+R).
+- Check RTL. Check the drawer on staging after the merge.
 
 Open questions:
 - Gilad: the "Show more" first part size. The default is 40 lines.

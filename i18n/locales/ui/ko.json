@@ -4645,7 +4645,7 @@
   "replay.files.modified": "변경됨",
   "replay.files.snapshots": "스냅샷 ID",
   "replay.files.snapshots.explain": "이 단계 전후의 저장소 파일입니다.",
-  "replay.files.omitted": "파일 {n}개가 더 변경되었습니다.",
+  "replay.files.omitted": "{count, plural, other {파일 #개가 더 변경되었습니다.}}",
   "replay.files.partial": "일부 파일을 읽지 못해 이 목록이 불완전할 수 있습니다.",
   "replay.files.removed": "제거됨",
   "replay.files.title": "이 단계에서 변경된 파일",
