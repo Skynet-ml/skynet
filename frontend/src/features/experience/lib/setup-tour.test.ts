@@ -54,10 +54,11 @@ test("the last stop is the new-optimization entry finishing opens", () => {
 test("every stop's anchor is on a real part of the app", () => {
   const code = sources(SRC).join("\n");
   for (const stop of SETUP_STOPS) {
-    // The sidebar tags its nav entries through a `setupAnchor` prop.
+    // The sidebar tags its nav entries through a `setupAnchor` prop, and its
+    // Chats tab through a conditional `data-setup`.
     const tagged =
       code.includes(`data-setup="${stop.anchor}"`) ||
-      new RegExp(`setupAnchor=\\{[^}]*"${stop.anchor}"`).test(code);
+      new RegExp(`(setupAnchor|data-setup)=\\{[^}]*"${stop.anchor}"`).test(code);
     assert.ok(tagged, `no data-setup="${stop.anchor}" in the app`);
   }
 });

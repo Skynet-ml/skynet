@@ -10,9 +10,6 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 interface MinimizedPillProps {
   onOpen: () => void;
   active: boolean;
-  statusLabel?: string;
-  /** Rendered inside an AgentPillDock: the dock places it, so don't float. */
-  inline?: boolean;
   /** Overrides the UI-locale name and side, for pages with their own locale (the docs). */
   label?: string;
   dir?: "ltr" | "rtl";
@@ -22,27 +19,23 @@ interface MinimizedPillProps {
 export function MinimizedPill({
   onOpen,
   active,
-  statusLabel,
-  inline = false,
   label,
   dir,
   className,
 }: MinimizedPillProps) {
   const ariaLabel = label ?? msg("auto.features.agent.panel.components.minimizedpill.literal.1");
-  const showLabel = active && Boolean(statusLabel);
 
   return (
     <button
       type="button"
       onClick={onOpen}
-      data-setup="agent"
       aria-label={ariaLabel}
       // Set the writing direction on the pill itself so its logical `end-4`
       // follows the locale (right in LTR/English, left in RTL/Hebrew),
       // independent of whatever direction an ancestor or portal resolves to.
       dir={dir ?? getActiveDir()}
       className={cn(
-        inline ? "relative" : "fixed bottom-4 end-4 z-40",
+        "fixed bottom-4 end-4 z-40",
         "inline-flex min-h-[44px] items-center gap-2 rounded-full",
         "border border-border/60 bg-background/90 backdrop-blur-md",
         "px-3.5 py-2 text-[0.75rem] text-foreground shadow-[var(--shadow-float)]",
@@ -62,9 +55,7 @@ export function MinimizedPill({
         </span>
       </span>
       <span className="truncate max-w-[18ch] leading-none">
-        {showLabel
-          ? statusLabel
-          : (label ?? msg("auto.features.agent.panel.components.minimizedpill.literal.3"))}
+        {label ?? msg("auto.features.agent.panel.components.minimizedpill.literal.3")}
       </span>
     </button>
   );

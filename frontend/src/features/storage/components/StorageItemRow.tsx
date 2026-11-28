@@ -47,12 +47,10 @@ const TYPE_META: Record<
     label: "storage.type.tagging_session",
     href: (id) => `/tagger/${id}`,
   },
-  // Chats live in the slide-over agent panel; ?chat=<id> opens the panel onto
-  // that conversation from whichever route the link is clicked on.
   chat: {
     icon: ChatText,
     label: "storage.type.chat",
-    href: (id) => `?chat=${encodeURIComponent(id)}`,
+    href: (id) => `/chat?chat=${encodeURIComponent(id)}`,
   },
   // Pending uploads are transient wizard rows with no page of their own.
   staged_upload: {

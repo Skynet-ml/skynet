@@ -89,7 +89,7 @@ export function GlobalSearch() {
               label: msg("auto.features.agent.panel.components.minimizedpill.literal.1"),
               keywords: splitKeywords(msg("app.shell.search.kw.open_agent")),
               icon: Robot,
-              run: () => agentPanel.setOpen(true),
+              run: () => router.push("/chat"),
             },
           ]
         : []),
@@ -155,12 +155,12 @@ export function GlobalSearch() {
       keywords: [],
       icon: Sparkle,
       run: () => {
-        agentPanel.setOpen(true);
         queueAgentPrompt(trimmed);
+        router.push("/chat");
       },
     };
     return [...matches, ask];
-  }, [agentPanel, items, query]);
+  }, [agentPanel, items, query, router]);
 
   React.useEffect(() => {
     setActiveIndex(0);

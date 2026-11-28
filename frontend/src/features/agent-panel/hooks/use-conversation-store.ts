@@ -33,6 +33,10 @@ import {
 
 const LAST_SEEN_STORAGE_KEY = "app.agent.conversations.lastSeen";
 
+// The panel and the sidebar's Chats view each hold a store. A change in one
+// tells the others to read the list again, so both show the same chats.
+const CONVERSATIONS_CHANGED_EVENT = "skynet:conversations-changed";
+
 type LastSeenMap = Record<string, string>;
 
 function readLastSeen(): LastSeenMap {
@@ -74,7 +78,7 @@ export interface ConversationStoreState {
   refresh: (params?: ListConversationsParams) => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
   togglePin: (id: string, pinned: boolean) => Promise<void>;
-  remove: (id: string) => Promise<void>;
+  remove: (id: string) => Promise<boolean>;
   upsertFromMeta: (id: string, title: string) => void;
   /** Set a model title, only on a listed row that still shows ``cutTitle``. */
   applyTitle: (id: string, title: string, cutTitle: string) => void;
@@ -102,6 +106,13 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
   // Each chat's cut title that a model title replaced. A later meta event or
   // an older list reply can still carry the cut title; neither may undo it.
   const replacedCutTitles = React.useRef(new Map<string, string>());
+  const instance = React.useRef({});
+
+  const announce = React.useCallback(() => {
+    window.dispatchEvent(
+      new window.CustomEvent(CONVERSATIONS_CHANGED_EVENT, { detail: instance.current }),
+    );
+  }, []);
 
   const refresh = React.useCallback(
     async (params?: ListConversationsParams) => {
@@ -136,6 +147,15 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     void refresh();
   }, [enabled, refresh]);
 
+  React.useEffect(() => {
+    if (!enabled) return;
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent).detail !== instance.current) void refresh();
+    };
+    window.addEventListener(CONVERSATIONS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(CONVERSATIONS_CHANGED_EVENT, onChanged);
+  }, [enabled, refresh]);
+
   const applyPatch = React.useCallback((updated: ConversationSummary) => {
     setConversations((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
   }, []);
@@ -154,6 +174,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       const updated = await patchConversation(id, patch);
       if (updated) {
         applyPatch(updated);
+        announce();
         return;
       }
       // The server may have saved a model title while the rename was in
@@ -167,7 +188,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
         rows.map((row) => (row.id === id && row.title === trimmed ? { ...row, title: restored } : row)),
       );
     },
-    [conversations, applyPatch],
+    [conversations, applyPatch, announce],
   );
 
   const togglePin = React.useCallback(
@@ -179,11 +200,12 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       const updated = await patchConversation(id, { pinned });
       if (updated) {
         applyPatch(updated);
+        announce();
       } else {
         setConversations(prevRows);
       }
     },
-    [conversations, applyPatch],
+    [conversations, applyPatch, announce],
   );
 
   const remove = React.useCallback(
@@ -191,9 +213,11 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       const prevRows = conversations;
       setConversations((rows) => rows.filter((row) => row.id !== id));
       const ok = await deleteConversation(id);
-      if (!ok) setConversations(prevRows);
+      if (ok) announce();
+      else setConversations(prevRows);
+      return ok;
     },
-    [conversations],
+    [conversations, announce],
   );
 
   const upsertFromMeta = React.useCallback((id: string, title: string) => {
@@ -221,7 +245,8 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       };
       return [stub, ...prev];
     });
-  }, []);
+    announce();
+  }, [announce]);
 
   // The title lands seconds after the chat starts. A row the user deleted
   // stays gone, and a row the user renamed (also while the PATCH is in
@@ -232,7 +257,8 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       replacedCutTitles.current.set(id, cutTitle);
       return prev.map((row) => (row.id === id ? { ...row, title } : row));
     });
-  }, []);
+    announce();
+  }, [announce]);
 
   const reloadTitle = React.useCallback(
     async (id: string, cutTitle: string) => {

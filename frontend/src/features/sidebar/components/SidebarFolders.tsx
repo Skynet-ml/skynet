@@ -112,6 +112,15 @@ interface ViewRow {
 function viewRows(): ViewRow[] {
   return [
     {
+      key: "owner",
+      label: msg("sidebar.filter.owner"),
+      options: [
+        { value: "all", label: msg("sidebar.filter.all") },
+        { value: "mine", label: msg("sidebar.filter.owner.mine") },
+        { value: "shared", label: msg("sidebar.filter.owner.shared") },
+      ],
+    },
+    {
       key: "activity",
       label: msg("sidebar.filter.activity"),
       options: [

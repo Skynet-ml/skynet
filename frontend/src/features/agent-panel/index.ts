@@ -1,13 +1,12 @@
 export { GeneralistPanel } from "./components/GeneralistPanel.lazy";
 export { AgentPanelDock } from "./components/AgentPanelDock";
-export { AgentPillDock } from "./components/AgentPillDock";
+export { AgentChatPage } from "./components/AgentChatPage";
 export { MinimizedPill } from "./components/MinimizedPill";
 export { ToolCallRow } from "./components/ToolCallRow";
 export { Carousel, CarouselNav } from "./components/Carousel";
 export {
   GeneralistPanelProvider,
   useGeneralistPanelStateOptional,
-  useHideAgentPill,
 } from "./hooks/use-panel-state";
 export {
   WizardStateProvider,
@@ -24,7 +23,12 @@ export {
   legacySetupChatId,
   runSetupChatId,
 } from "./lib/screen-agent";
-export { deleteConversation } from "./lib/conversation-api";
+export {
+  CONVERSATION_DELETED_EVENT,
+  deleteConversation,
+} from "./lib/conversation-api";
+export { ConversationList } from "./components/ConversationDrawer";
+export { useConversationStore } from "./hooks/use-conversation-store";
 export { queueAgentPrompt } from "./lib/prompt-queue";
 export { dispatchGeneralistEvent } from "./lib/stream-events";
 export type { GeneralistAgentHandlers } from "./lib/stream";

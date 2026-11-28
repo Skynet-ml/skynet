@@ -5,11 +5,14 @@ type ActivityWindow = "all" | "7" | "30" | "90";
 type StatusFilter = "all" | "active" | "success" | "stopped";
 /** Runs of a continuous plan (automations) against one-off runs. */
 type AutomationFilter = "all" | "automated" | "manual";
+/** Runs the caller owns against runs others shared with them. */
+export type OwnerFilter = "all" | "mine" | "shared";
 type GroupBy = "folder" | "none";
 export type SortBy = "recent" | "name";
 
 /** How the sidebar filters, groups and sorts its runs. */
 export interface RunView {
+  owner: OwnerFilter;
   activity: ActivityWindow;
   status: StatusFilter;
   automation: AutomationFilter;
@@ -18,6 +21,7 @@ export interface RunView {
 }
 
 export const DEFAULT_RUN_VIEW: RunView = {
+  owner: "all",
   activity: "all",
   status: "all",
   automation: "all",
@@ -26,6 +30,7 @@ export const DEFAULT_RUN_VIEW: RunView = {
 };
 
 const VIEW_OPTIONS: { [K in keyof RunView]: ReadonlyArray<RunView[K]> } = {
+  owner: ["all", "mine", "shared"],
   activity: ["all", "7", "30", "90"],
   status: ["all", "active", "success", "stopped"],
   automation: ["all", "automated", "manual"],
@@ -53,7 +58,11 @@ export function parseRunView(raw: string | null): RunView {
 
 /** True when any filter (not grouping or sorting) narrows the list. */
 export function isFiltered(view: RunView): boolean {
-  return view.activity !== "all" || view.status !== "all" || view.automation !== "all";
+  return (
+    view.owner !== "all" ||
+    view.activity !== "all" ||
+    view.status !== "all" || view.automation !== "all"
+  );
 }
 
 /** Display name a run row shows, also used to sort by name. */

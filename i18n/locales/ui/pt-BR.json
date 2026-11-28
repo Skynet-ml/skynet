@@ -129,7 +129,6 @@
   "shared.code_editor.running": "Executando…",
   "sidebar.resume.success": "Retomando a execução",
   "sidebar.shared.empty": "Ainda não há execuções compartilhadas aqui",
-  "sidebar.tab.shared": "Compartilhadas",
   "storage.bulk.progress.title": "Excluindo…",
   "storage.category.desc.optimizations": "Execuções de otimização guardadas — incluindo os dados, resultados e registros de cada execução",
   "storage.category.desc.staged_uploads": "Arquivos que carregou para o assistente e que nunca se tornaram numa execução — seguros para eliminar",

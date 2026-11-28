@@ -570,7 +570,7 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
 
 test("a chat deep link waits while the setup is open", () => {
   const text = source(panel);
-  assert.match(text, /if \(inSetup \|\| !chatId \|\| chatDeepLinkRef\.current === chatId\) return;/);
+  assert.match(text, /if \(inSetup \|\| chatDeepLinkRef\.current === chatId\) return;/);
 });
 
 function runKeep(submitted = false) {
