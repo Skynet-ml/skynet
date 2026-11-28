@@ -28,7 +28,6 @@ export function ExpandToggleButton({
       type="button"
       variant="ghost"
       size="icon-sm"
-      autoTooltip={false}
       aria-label={label}
       aria-expanded={expanded}
       aria-controls={controls}

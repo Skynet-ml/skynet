@@ -2,7 +2,6 @@
 
 import { Code } from "@/shared/ui/icons";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/primitives/card";
-import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { LazyCodeEditor as CodeEditor } from "@/shared/ui/lazy-code-editor";
@@ -13,9 +12,6 @@ import { msg } from "@/shared/lib/messages";
 export function CodeTab({ metricCode }: { metricCode: string }) {
   return (
     <div className="space-y-6">
-      <FadeIn>
-        <p className="text-sm text-muted-foreground">{msg("optimization.blackbox.scorer_intro")}</p>
-      </FadeIn>
       {metricCode && (
         <Card>
           <CardHeader>

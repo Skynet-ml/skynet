@@ -4,7 +4,7 @@ import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
-import { ArrowDown, CaretRight, Gauge, Scroll } from "@/shared/ui/icons";
+import { ArrowDown, CaretRight, Scroll } from "@/shared/ui/icons";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Badge } from "@/shared/ui/primitives/badge";
@@ -106,18 +106,15 @@ function VerbosityControl({
   onChange: (verbosity: Verbosity) => void;
 }) {
   return (
-    <div className="inline-flex items-center gap-1.5">
-      <Gauge className="size-3 text-foreground/35" aria-hidden="true" />
-      <Segmented
-        size="sm"
-        label={msg("optimizations.logs.verbosity.aria")}
-        value={active}
-        onChange={(verbosity) => {
-          if (verbosity !== active) onChange(verbosity);
-        }}
-        options={VERBOSITY_OPTIONS.map((o) => ({ value: o.value, label: o.label() }))}
-      />
-    </div>
+    <Segmented
+      size="sm"
+      label={msg("optimizations.logs.verbosity.aria")}
+      value={active}
+      onChange={(verbosity) => {
+        if (verbosity !== active) onChange(verbosity);
+      }}
+      options={VERBOSITY_OPTIONS.map((o) => ({ value: o.value, label: o.label() }))}
+    />
   );
 }
 
@@ -658,11 +655,6 @@ export function LogsTab({
                                   </TableInline>
                                 )}
                               </div>
-                              {log.event && (
-                                <Badge variant="outline" size="sm" className="me-1.5 font-mono">
-                                  {log.event}
-                                </Badge>
-                              )}
                               <span data-log-message>{log.message}</span>
                               {hasFields && (
                                 <button
