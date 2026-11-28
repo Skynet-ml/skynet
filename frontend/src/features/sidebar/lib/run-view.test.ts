@@ -149,3 +149,13 @@ test("a page that fails changes nothing, and a page that lands adds its rows", (
   assert.deepEqual(landed.lists.shared.map((j) => j.optimization_id), ["s1"]);
   assert.deepEqual(landed.done, { shared: true });
 });
+
+test("keeps loaded pinned and active rows that are older than another list's last row", () => {
+  const pinned = { ...job("p", "2026-10-01T00:00:00Z"), pinned: true } as Job;
+  const running = { ...job("r", "2026-10-02T00:00:00Z"), status: "running" } as Job;
+  const mine = [job("m", "2026-11-27T00:00:00Z"), pinned, running, job("old", "2026-10-03T00:00:00Z")];
+  const shared = [job("s1", "2026-11-26T00:00:00Z"), job("s2", "2026-11-25T00:00:00Z")];
+  const { jobs } = mergeRunLists({ mine, shared }, { mine: false, shared: true });
+  // "old" waits for the shared list's next page; the pinned and the running row do not.
+  assert.deepEqual(jobs.map((j) => j.optimization_id), ["m", "s1", "s2", "r", "p"]);
+});

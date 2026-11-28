@@ -78,6 +78,8 @@ function createdAt(job: SidebarJobItem): number {
  * Each list pages on its own. A row older than the last loaded row of a list
  * with more pages waits: that list's next page can hold newer rows, and they
  * would show above it. So a later page only adds rows below the shown ones.
+ * Pinned and active rows never wait: the sidebar shows them above all dated
+ * rows, so no later page can put a row above them.
  *
  * Args:
  *   lists: The caller's own runs, and the runs others shared with the caller.
@@ -100,7 +102,7 @@ export function mergeRunLists(
     cutoff = Math.max(cutoff, Math.min(...lists[list].map(createdAt)));
   }
   const jobs = [...lists.mine, ...shared]
-    .filter((job) => createdAt(job) >= cutoff)
+    .filter((job) => job.pinned || isActiveStatus(job.status) || createdAt(job) >= cutoff)
     .sort((a, b) => createdAt(b) - createdAt(a));
   return { jobs, sharedKeys };
 }
