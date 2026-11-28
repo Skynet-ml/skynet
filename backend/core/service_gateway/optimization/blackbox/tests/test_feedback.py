@@ -137,14 +137,23 @@ def test_silent_scorer_yields_no_text() -> None:
     assert scorer_feedback_text({"render": PNG}) == ""
 
 
-def test_long_feedback_is_not_cut() -> None:
-    """A long feedback reaches the event whole."""
+def test_long_text_fields_are_cut_to_the_cap() -> None:
+    """The feedback, the error and each named score's feedback keep at most the cap of characters."""
     sink: list[tuple[str, dict]] = []
-    long_text = "x" * 20_000
+    cap = trajectory.MINIBATCH_FEEDBACK_CHAR_CAP
+    long_text = "x" * (cap + 50)
+    side_info = {
+        "feedback": long_text,
+        "error": long_text,
+        "scores": {"accuracy": {"score": 0.5, "feedback": long_text}},
+    }
 
-    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=1.0, side_info={"feedback": long_text})
+    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=0.5, side_info=side_info)
 
-    assert sink[0][1]["feedback"] == long_text
+    event = sink[0][1]
+    assert event["feedback"] == "x" * cap
+    assert event["error"] == "x" * cap
+    assert event["scores"]["accuracy"] == {"score": 0.5, "feedback": "x" * cap}
 
 
 def test_scores_only_side_info_still_emits() -> None:

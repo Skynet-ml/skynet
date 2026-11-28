@@ -17,11 +17,14 @@ from sqlalchemy.orm import Session
 from .base import ObjectStore
 from .models import JobModel, TreeObjectModel
 from .shard_map import MAIN, ShardMap
-from .tree_store import decode_tree, object_id_of
+from .tree_store import TreeEntry, decode_tree, object_id_of
 
 _BLOB_HEADER = b"blob\0"
-# The walk stops after this many entries in each tree, so a huge repository cannot stall a request.
+# The walk stops after this many visited entries, files and folders alike, so a huge
+# repository cannot stall a request.
 TREE_ENTRIES_MAX = 20_000
+# A tree object above this many stored bytes is not read; the cap of entries fits well under it.
+TREE_OBJECT_BYTES_MAX = 4 * 1024 * 1024
 # The diff returns at most this many changed files; the rest only count.
 DIFF_FILES_MAX = 100
 # A file above this many stored bytes shows as changed with no text.
@@ -100,36 +103,60 @@ class _Objects:
 def _flatten(source: _Objects, tree_id: str) -> tuple[dict[str, tuple[str, str]], bool]:
     """Map every path of a tree to its mode and object id.
 
+    A subtree that appears at several paths is read and decoded once. Its
+    entries still count toward :data:`TREE_ENTRIES_MAX` at every path, so a
+    tree that repeats one folder many times cannot grow the walk past the cap.
+
     Args:
         source: The object reader.
         tree_id: The root tree.
 
     Returns:
-        The path map, and whether the walk stopped early (a missing subtree or the entry cap).
+        The path map, and whether the walk stopped early (a missing or oversized subtree, or the entry cap).
     """
     files: dict[str, tuple[str, str]] = {}
+    expanded: dict[str, list[TreeEntry] | None] = {}
     pending = [("", tree_id)]
+    visited = 0
     partial = False
     while pending:
         prefix, object_id = pending.pop()
-        stored = source.read(object_id)
-        if stored is None:
-            partial = True
-            continue
-        try:
-            entries = decode_tree(stored)
-        except ValueError:
+        if object_id not in expanded:
+            expanded[object_id] = _entries(source, object_id)
+        entries = expanded[object_id]
+        if entries is None:
             partial = True
             continue
         for entry in entries:
-            if len(files) >= TREE_ENTRIES_MAX:
+            if visited >= TREE_ENTRIES_MAX:
                 return files, True
+            visited += 1
             path = f"{prefix}{entry.name}"
             if entry.mode == "tree":
                 pending.append((f"{path}/", entry.object_id))
             else:
                 files[path] = (entry.mode, entry.object_id)
     return files, partial
+
+
+def _entries(source: _Objects, object_id: str) -> list[TreeEntry] | None:
+    """Read and decode one tree object.
+
+    Args:
+        source: The object reader.
+        object_id: The tree's object id.
+
+    Returns:
+        The tree's entries, or ``None`` when the object is missing, longer than
+        :data:`TREE_OBJECT_BYTES_MAX`, or not a valid tree.
+    """
+    stored = source.read(object_id, TREE_OBJECT_BYTES_MAX)
+    if stored is None:
+        return None
+    try:
+        return decode_tree(stored)
+    except ValueError:
+        return None
 
 
 def _text(source: _Objects, entry: tuple[str, str] | None) -> tuple[str | None, bool]:

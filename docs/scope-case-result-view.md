@@ -12,7 +12,7 @@ Ideal (limit): The scorer returns `{score, feedback?, scores?}`. The view shows 
 
 Constraints:
 - law: the SDK gives only numbers and an optional direction, with no scale. Scorer stdout is capped at 1 MB for each call. Images are capped at 2 MB for each call.
-- recommendation (removed): 0..1 score scale, the Lighthouse note format, the 4096-character feedback cap.
+- recommendation (removed): 0..1 score scale, the Lighthouse note format.
 
 ## Decisions log
 
@@ -23,16 +23,16 @@ Constraints:
 5. The cells shade by rank (lowest to highest in the set), and a minimize run flips the color. Delete the 0..1 rule in `caseShade` and the fixed 0.9/0.5 limits in `scoreTone` and `unitScore`.
 6. Case ids stay "Case N" (index + 1). The backend sets ids from the case list index.
 7. One shared `CaseResult` component replaces all four renderers: the drawer case grid, `ReplayStepDetail` `ScoreBlock`, `MinibatchPanel`/`FeedbackBlock`, and `VersionFeedback`.
-8. The backend does not cap the feedback text length. The 4096 cut goes. The view shows a first part of a long text and a "Show more" control. The image byte cap stays.
+8. The backend keeps the 4096-character cap on each scorer text field: the feedback, the error, each named score's feedback and the merged feedback. The view shows the first 40 lines of a long text and a "Show more" control. The image byte cap stays.
 9. The feedback text and each named-score note render with the chat renderer (`MessageMarkdown`), as in Codex. Codex does not detect the type of unfenced text, so the view does not either. Fenced code gets a highlighted block, and a fence with no language gets a guessed language. A fenced SVG renders as an image. Raw HTML shows as code.
 10. Build it here, in the desktop-live-reload worktree, uncommitted. No Linear issues for now.
 
 ## v1 files
 
 Backend:
-- `backend/core/service_gateway/optimization/blackbox/feedback.py`: `emit_scorer_feedback` emits `feedback`, `scores`, `status`, `error`. Remove the 4096 cut.
-- `backend/core/service_gateway/optimization/trajectory.py`: remove `MINIBATCH_FEEDBACK_CHAR_CAP` if no other user remains.
-- `backend/core/service_gateway/optimization/blackbox/service.py`: follow the cap removal.
+- `backend/core/service_gateway/optimization/blackbox/feedback.py`: `emit_scorer_feedback` emits `feedback`, `scores`, `status`, `error`. Each text field keeps the 4096 cut.
+- `backend/core/service_gateway/optimization/trajectory.py`: keep `MINIBATCH_FEEDBACK_CHAR_CAP`.
+- `backend/core/service_gateway/optimization/blackbox/service.py`: `_mean_named_scores` caps the merged feedback.
 - `backend/core/service_gateway/optimization/blackbox/tests/test_feedback.py`: event-shape tests.
 
 Frontend (`frontend/src/features/`):

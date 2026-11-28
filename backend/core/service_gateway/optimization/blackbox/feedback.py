@@ -15,7 +15,12 @@ from collections.abc import Callable
 from typing import Any
 
 from ....constants import PROGRESS_CANDIDATE, PROGRESS_CASE_SCORED, PROGRESS_MINIBATCH
-from ..trajectory import MINIBATCH_IMAGES_BYTE_CAP, CandidateEvent, current_proposal_iteration
+from ..trajectory import (
+    MINIBATCH_FEEDBACK_CHAR_CAP,
+    MINIBATCH_IMAGES_BYTE_CAP,
+    CandidateEvent,
+    current_proposal_iteration,
+)
 from .protocol import METRIC_ERROR, RUN_FAILED_STATUS, SCORE_DIRECTION_KEY, STATUS_KEY, Candidate, SideInfo
 from .repo_constraints import MINIMIZE
 from .runner import side_info_json_default
@@ -76,9 +81,9 @@ def image_src(value: Any) -> str:
 def scorer_feedback_images(side_info: SideInfo) -> tuple[list[dict[str, str]], int]:
     """Collect the renders a scorer attached, whole, in side-info order.
 
-    Renders travel next to the feedback text rather than inside it, so a
-    PNG never bloats the text. A byte budget still bounds one event: the
-    first renders are kept, the ones past it are counted.
+    Renders travel next to the capped feedback text rather than inside it,
+    so a PNG never gets cut mid-base64. A byte budget still bounds one
+    event: the first renders are kept, the ones past it are counted.
 
     Args:
         side_info: What the scorer returned next to the score.
@@ -137,8 +142,8 @@ def scorer_feedback_text(side_info: SideInfo) -> str:
         side_info: What the scorer returned next to the score.
 
     Returns:
-        The full feedback text; empty when the scorer said nothing beyond
-        images and contract fields.
+        The feedback text, capped at :data:`MINIBATCH_FEEDBACK_CHAR_CAP`;
+        empty when the scorer said nothing beyond images and contract fields.
     """
     notes = without_images(side_info)
     lines: list[str] = []
@@ -151,7 +156,7 @@ def scorer_feedback_text(side_info: SideInfo) -> str:
         if value is None or (isinstance(value, (list, dict)) and not value):
             continue
         lines.append(f"{key}: {value if isinstance(value, str) else _dump(value)}")
-    return "\n".join(line for line in lines if line.strip())
+    return "\n".join(line for line in lines if line.strip())[:MINIBATCH_FEEDBACK_CHAR_CAP]
 
 
 def named_scores(side_info: SideInfo) -> dict[str, dict[str, Any]]:
@@ -232,7 +237,8 @@ def emit_scorer_feedback(
     along whole under ``images``. The scorer contract travels as fields:
     named scores under ``scores``, a ``metric_error`` or ``run_failed``
     status under ``status`` and a crash's text under ``error``; each key
-    is left out when absent.
+    is left out when absent. Every text field is capped at
+    :data:`MINIBATCH_FEEDBACK_CHAR_CAP`.
 
     Args:
         progress_callback: The lane's progress sink, if any.
@@ -249,12 +255,15 @@ def emit_scorer_feedback(
         return
     feedback = scorer_feedback_text(side_info)
     images, images_dropped = scorer_feedback_images(side_info)
-    scores = named_scores(side_info)
+    scores = {
+        name: {**entry, "feedback": entry["feedback"][:MINIBATCH_FEEDBACK_CHAR_CAP]}
+        for name, entry in named_scores(side_info).items()
+    }
     status = side_info.get(STATUS_KEY)
     contract: dict[str, Any] = {
         **({SCORES_KEY: scores} if scores else {}),
         **({STATUS_KEY: status} if status in EVENT_STATUSES else {}),
-        **({ERROR_KEY: str(side_info[ERROR_KEY])} if side_info.get(ERROR_KEY) else {}),
+        **({ERROR_KEY: str(side_info[ERROR_KEY])[:MINIBATCH_FEEDBACK_CHAR_CAP]} if side_info.get(ERROR_KEY) else {}),
     }
     if not feedback and not images and not contract:
         return

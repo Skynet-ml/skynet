@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from ...storage import step_log_reader
+from ...storage import step_log_reader, tree_diff_reader
 from ...storage.models import AgentStepModel, Base, JobModel
 from ...storage.object_store import LocalObjectStore
 from ...storage.shard_map import ShardMap, UnroutableRunError
@@ -425,6 +425,41 @@ def test_diff_lists_changed_files_with_text(
         ("src/img.bin", "modified", None, None, True),
         ("src/new.py", "added", None, "new\n", False),
     ]
+
+
+def test_diff_of_a_tree_of_only_folders_stops_at_the_entry_cap(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Folders count toward the entry cap, so a wide tree with no files stops there and says it is partial."""
+    monkeypatch.setattr(tree_diff_reader, "TREE_ENTRIES_MAX", 5)
+    trees = TreeStore(step_log)
+    leaf = trees.put_tree(RUN, [TreeEntry("only", "tree", trees.put_tree(RUN, []))])
+    wide = trees.put_tree(RUN, [TreeEntry(f"d{n}", "tree", leaf) for n in range(6)])
+    step_log.flush()
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": wide, "head": wide}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"files": [], "files_omitted": 0, "partial": True}
+
+
+def test_diff_skips_a_tree_object_past_the_byte_cap(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tree object longer than the byte cap is not read, and the diff says it is partial."""
+    trees = TreeStore(step_log)
+    base = _tree(trees, {"a.py": b"x = 1\n"})
+    head = _tree(trees, {"a.py": b"x = 2\n"})
+    step_log.flush()
+    monkeypatch.setattr(tree_diff_reader, "TREE_OBJECT_BYTES_MAX", 10)
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
+    )
+
+    assert response.json() == {"files": [], "files_omitted": 0, "partial": True}
 
 
 def test_diff_is_owner_only_and_checks_tree_ids(
