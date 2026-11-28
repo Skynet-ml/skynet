@@ -25,6 +25,10 @@ _BLOB_HEADER = b"blob\0"
 TREE_ENTRIES_MAX = 20_000
 # A tree object above this many stored bytes is not read; the cap of entries fits well under it.
 TREE_OBJECT_BYTES_MAX = 4 * 1024 * 1024
+# The walk stops when the paths it built hold this many characters in total. Each path
+# repeats its parent's prefix, so a deep chain of long names grows with depth even under
+# the cap of entries.
+TREE_PATH_CHARS_MAX = 8_000_000
 # The diff returns at most this many changed files; the rest only count.
 DIFF_FILES_MAX = 100
 # A file above this many stored bytes shows as changed with no text.
@@ -106,18 +110,21 @@ def _flatten(source: _Objects, tree_id: str) -> tuple[dict[str, tuple[str, str]]
     A subtree that appears at several paths is read and decoded once. Its
     entries still count toward :data:`TREE_ENTRIES_MAX` at every path, so a
     tree that repeats one folder many times cannot grow the walk past the cap.
+    The total length of the built paths counts toward :data:`TREE_PATH_CHARS_MAX`,
+    so a deep chain of long folder names cannot grow memory past that budget.
 
     Args:
         source: The object reader.
         tree_id: The root tree.
 
     Returns:
-        The path map, and whether the walk stopped early (a missing or oversized subtree, or the entry cap).
+        The path map, and whether the walk stopped early (a missing or oversized subtree, the entry cap or the path budget).
     """
     files: dict[str, tuple[str, str]] = {}
     expanded: dict[str, list[TreeEntry] | None] = {}
     pending = [("", tree_id)]
     visited = 0
+    path_chars = 0
     partial = False
     while pending:
         prefix, object_id = pending.pop()
@@ -131,6 +138,9 @@ def _flatten(source: _Objects, tree_id: str) -> tuple[dict[str, tuple[str, str]]
             if visited >= TREE_ENTRIES_MAX:
                 return files, True
             visited += 1
+            path_chars += len(prefix) + len(entry.name)
+            if path_chars > TREE_PATH_CHARS_MAX:
+                return files, True
             path = f"{prefix}{entry.name}"
             if entry.mode == "tree":
                 pending.append((f"{path}/", entry.object_id))

@@ -445,6 +445,25 @@ def test_diff_of_a_tree_of_only_folders_stops_at_the_entry_cap(
     assert response.json() == {"files": [], "files_omitted": 0, "partial": True}
 
 
+def test_diff_of_a_deep_chain_of_long_names_stops_at_the_path_budget(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The built paths count toward a character budget, so a deep chain of long names stops and says it is partial."""
+    monkeypatch.setattr(tree_diff_reader, "TREE_PATH_CHARS_MAX", 2_000)
+    trees = TreeStore(step_log)
+    node = trees.put_tree(RUN, [TreeEntry("leaf.py", "file", trees.put_blob(RUN, b"x = 1\n"))])
+    for depth in range(10):
+        node = trees.put_tree(RUN, [TreeEntry(f"{depth}{'d' * 200}", "tree", node)])
+    step_log.flush()
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": node, "head": node}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"files": [], "files_omitted": 0, "partial": True}
+
+
 def test_diff_skips_a_tree_object_past_the_byte_cap(
     engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
