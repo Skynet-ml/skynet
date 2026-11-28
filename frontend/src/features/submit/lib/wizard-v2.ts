@@ -246,8 +246,8 @@ export function initialWizardV2State(
       reflectionModel: null,
       followsDefaults: { taskModel: true, reflectionModel: true },
       extraReflectionModels: [],
-      // Mirrors the backend BlackboxBudget defaults.
-      budget: { max_scorer_runs: maxScorerRuns ?? 200, max_iterations: null },
+      // No scorer-run cap unless Settings sets one: the spending limit stops the run (SKY-1032).
+      budget: { max_scorer_runs: maxScorerRuns, max_iterations: null },
       maxCostCents: null,
       budgetUncapped: false,
       // DEFAULT_PROPOSER without the harness: a harness the user did not pick

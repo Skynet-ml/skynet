@@ -216,6 +216,11 @@ test("a stored legacy repository run clones every setting the wizard holds", () 
   assert.deepEqual(slices.inputs, { mode: "single" });
 });
 
+test("a clone keeps a run's null scorer-run cap, so the clone also has no cap", () => {
+  const budget = { max_scorer_runs: null, max_iterations: null };
+  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, budget }).optimizer.budget, budget);
+});
+
 test("a clone of a run without a stored harness picks none, so the file's proposer still applies", () => {
   const { harness: _harness, ...proposer } = LEGACY_REPO_RUN.proposer;
   const slices = cloneToSlices({ ...LEGACY_REPO_RUN, proposer });

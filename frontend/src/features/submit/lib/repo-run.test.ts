@@ -106,6 +106,13 @@ test("a repository run never sends the retired stop score, also from a clone or 
   assert.equal("stop_at_score" in fresh.budget, false);
 });
 
+test("a fresh repository run sends no scorer-run cap as an explicit null, so the server default does not apply", () => {
+  const request = repoRunRequest(repoState(), options);
+  assert.ok(request);
+  assert.equal(request.budget.max_scorer_runs, null);
+  assert.equal(JSON.parse(JSON.stringify(request)).budget.max_scorer_runs, null);
+});
+
 test("a repository run sends the chosen sandbox provider and omits it when none is chosen", () => {
   const unset = repoRunRequest(repoState(), options);
   assert.ok(unset);
