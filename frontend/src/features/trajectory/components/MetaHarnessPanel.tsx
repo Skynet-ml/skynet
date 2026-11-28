@@ -32,6 +32,7 @@ import { AgentRunViewer } from "./AgentRunViewer";
 import { MetaHarnessClimb } from "./MetaHarnessClimb";
 import { TimelineScrubber } from "./TimelineScrubber";
 import { TrajectoryDrawer, type DrawerSelection } from "./TrajectoryDrawer";
+import { candidateWindow } from "../lib/replay";
 
 const NEWEST_HIGHLIGHT_MS = 2200;
 
@@ -64,6 +65,8 @@ export interface MetaHarnessPanelProps {
   blackbox: BlackboxTrajectoryContext;
   // Where the run lives; the agent-run drawer reads from the same backend.
   source?: ApiSource;
+  // Whether the viewer can open the run's step log (see canReplay).
+  replay?: boolean;
 }
 
 /**
@@ -74,7 +77,7 @@ export interface MetaHarnessPanelProps {
  * with the best so far as a staircase, and a version's drawer shows how it did
  * case by case, each score opening the agent run behind it.
  */
-export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessPanelProps) {
+export function MetaHarnessPanel({ job, engine, blackbox, source, replay = false }: MetaHarnessPanelProps) {
   const live = isLive(job);
   const optimizationId = job.optimization_id;
   const minimize = minimizesRun(job);
@@ -192,6 +195,10 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
     setDrawerOpen(true);
   }, []);
 
+  const windowFor = useCallback(
+    (candidateId: string) => candidateWindow(candidates, candidateId, displayCandidateId(candidateId)),
+    [candidates],
+  );
   const handleOpenRun = useCallback((run: AgentRunSummary) => {
     setOpenRun(run);
     setRunOpen(true);
@@ -289,9 +296,11 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
             open={drawerOpen}
             onOpenChange={setDrawerOpen}
             minibatch={minibatch}
+            minimize={minimize}
             blackbox={blackbox}
             caseRuns={caseRuns}
             onOpenRun={handleOpenRun}
+            implementation={replay ? { optimizationId: job.optimization_id, source, windowFor } : undefined}
           />
           <div ref={liveRegionRef} role="status" aria-live="polite" className="sr-only" />
         </CardContent>

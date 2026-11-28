@@ -18,7 +18,9 @@ import {
 } from "../lib/extract-events";
 import { layoutTrajectory, minimizesRun } from "../lib/layout";
 import { rememberTrajectoryView } from "../lib/climb-view-hint";
-import type { BlackboxTrajectoryContext } from "../lib/types";
+import { candidateWindow } from "../lib/replay";
+import { displayCandidateId, type BlackboxTrajectoryContext } from "../lib/types";
+import type { ApiSource } from "@/shared/lib/api-route";
 import { TimelineScrubber } from "./TimelineScrubber";
 import { TrajectoryTree } from "./TrajectoryTree";
 import { TrajectoryDrawer, type DrawerSelection } from "./TrajectoryDrawer";
@@ -40,9 +42,13 @@ export interface TrajectoryPanelProps {
   // Run configuration of a black-box run, forwarded to the drawer so it names
   // candidates by kind and shows per-case scores only when cases exist.
   blackbox: BlackboxTrajectoryContext;
+  // Where the run lives, for the step log reads.
+  source?: ApiSource;
+  // Whether the viewer can open the run's step log (see canReplay).
+  replay?: boolean;
 }
 
-export function TrajectoryPanel({ job, blackbox }: TrajectoryPanelProps) {
+export function TrajectoryPanel({ job, blackbox, source, replay = false }: TrajectoryPanelProps) {
   const live = isLive(job);
   const minimize = minimizesRun(job);
   const { candidates, rejected, minibatch } = useMemo(() => {
@@ -164,6 +170,11 @@ export function TrajectoryPanel({ job, blackbox }: TrajectoryPanelProps) {
     setDrawerOpen(true);
   }, []);
 
+  const windowFor = useCallback(
+    (candidateId: string) => candidateWindow(candidates, candidateId, displayCandidateId(candidateId)),
+    [candidates],
+  );
+
   if (candidates.length === 0) return null;
 
   return (
@@ -223,7 +234,9 @@ export function TrajectoryPanel({ job, blackbox }: TrajectoryPanelProps) {
             open={drawerOpen}
             onOpenChange={setDrawerOpen}
             minibatch={minibatch}
+            minimize={minimize}
             blackbox={blackbox}
+            implementation={replay ? { optimizationId: job.optimization_id, source, windowFor } : undefined}
           />
           <div ref={liveRegionRef} role="status" aria-live="polite" className="sr-only" />
         </CardContent>

@@ -27,6 +27,9 @@ export interface CandidateMetrics {
   discovered_at_evals: number;
   iteration: number | null;
   timestamp: string;
+  // The Auto lane tag of the event (`<phase>-<engine>`); it names the lane's
+  // step-log agent. Absent outside Auto.
+  lane?: string | null;
 }
 
 export interface RejectedMetrics {
@@ -43,10 +46,25 @@ export interface RejectedMetrics {
   per_example_proposal: PerExampleScore[];
 }
 
-export interface MinibatchEntry {
-  example_id: string;
+// One named score of a scorer result: `{name: {score, feedback?, direction?}}`.
+export interface NamedCaseScore {
   score: number;
   feedback: string;
+  // Only "minimize" is ever sent; absent means higher is better.
+  direction: "minimize" | null;
+}
+
+export type CaseStatus = "metric_error" | "run_failed";
+
+export interface MinibatchEntry {
+  example_id: string;
+  // null when the case failed before it got a score (see status).
+  score: number | null;
+  // The scorer's own text. Older events flattened the named scores into it.
+  feedback: string;
+  scores: Record<string, NamedCaseScore>;
+  status: CaseStatus | null;
+  error: string | null;
   sequence: number;
   // GEPA iteration the reflective propose() was on when this feedback fired.
   // null when the event predates iteration plumbing or fires outside a
@@ -59,6 +77,8 @@ export interface MinibatchEntry {
   images: SideImage[];
   // Renders left out of the event by its byte budget.
   images_dropped: number;
+  // Named scores past the event's cap of named scores.
+  scores_dropped: number;
 }
 
 export interface TrajectoryNode extends CandidateMetrics {
@@ -85,8 +105,11 @@ export interface BlackboxTrajectoryContext {
   // Scorer-attached renders keyed by candidate (see blackboxCandidateKey),
   // from the run's version history — present once the run has finished.
   rendersByText: ReadonlyMap<string, ReadonlyArray<{ key: string; src: string }>>;
-  // A repository run's candidate is a patch, browsed as files; the run page
-  // supplies the browser so the drawer shows the same one as the Versions tab.
+  // A repository run's candidate is a whole repository. For the run's owner
+  // the drawer shows a candidate's replay in place of its files; a candidate
+  // with no replay (rejected or still scoring) keeps its files.
+  isRepository?: boolean;
+  // A repository run's candidate is a patch, browsed as files.
   renderRepoVersion?: (
     prompt: Record<string, string>,
     parentPrompt: Record<string, string>,

@@ -21,7 +21,7 @@ from ..trajectory import (
     CandidateEvent,
     current_proposal_iteration,
 )
-from .protocol import SCORE_DIRECTION_KEY, Candidate, SideInfo
+from .protocol import METRIC_ERROR, RUN_FAILED_STATUS, SCORE_DIRECTION_KEY, STATUS_KEY, Candidate, SideInfo
 from .repo_constraints import MINIMIZE
 from .runner import side_info_json_default
 
@@ -31,6 +31,14 @@ logger = logging.getLogger(__name__)
 FEEDBACK_KEY = "feedback"
 # Named scores, ``{name: {"score", "feedback"}}``, live under this key.
 SCORES_KEY = "scores"
+# A feedback event keeps at most this many named scores, each name cut to this length,
+# so a scorer's huge ``scores`` map cannot blow up every case's event (SKY-1022).
+NAMED_SCORES_MAX = 64
+SCORE_NAME_CHAR_CAP = 200
+# A crashed metric or a failed ``[run]`` entry reports its text under this key.
+ERROR_KEY = "error"
+# The feedback event carries these statuses as a field; other values stay text.
+EVENT_STATUSES = (METRIC_ERROR, RUN_FAILED_STATUS)
 # GEPA reads ``scores`` as plain numbers for its objective frontier, so the
 # named scores' feedback travels to its reflection under this key instead.
 SCORE_FEEDBACK_KEY = "Feedback per score"
@@ -130,22 +138,27 @@ def scorer_feedback_text(side_info: SideInfo) -> str:
     """Flatten the scorer's non-image side info into one feedback text.
 
     A ``feedback`` string leads verbatim; every other entry becomes a
-    ``key: value`` line with non-strings JSON-encoded, so a crash's
-    ``error`` and ad-hoc diagnostics reach the tree too.
+    ``key: value`` line with non-strings JSON-encoded, so ad-hoc
+    diagnostics reach the tree too. The contract keys ``scores`` and
+    ``error``, and a ``status`` in :data:`EVENT_STATUSES`, travel as their
+    own event fields instead; any other ``status`` stays a text line.
 
     Args:
         side_info: What the scorer returned next to the score.
 
     Returns:
         The feedback text, capped at :data:`MINIBATCH_FEEDBACK_CHAR_CAP`;
-        empty when the scorer said nothing beyond images.
+        empty when the scorer said nothing beyond images and contract fields.
     """
     notes = without_images(side_info)
     lines: list[str] = []
     feedback = notes.pop(FEEDBACK_KEY, None)
     if feedback is not None:
         lines.append(feedback if isinstance(feedback, str) else _dump(feedback))
-    lines.extend(named_score_lines(notes.pop(SCORES_KEY, None)))
+    for key in (SCORES_KEY, ERROR_KEY):
+        notes.pop(key, None)
+    if notes.get(STATUS_KEY) in EVENT_STATUSES:
+        notes.pop(STATUS_KEY)
     for key, value in notes.items():
         if value is None or (isinstance(value, (list, dict)) and not value):
             continue
@@ -175,23 +188,6 @@ def named_scores(side_info: SideInfo) -> dict[str, dict[str, Any]]:
         elif isinstance(entry, int | float) and not isinstance(entry, bool):
             named[str(name)] = {"score": float(entry), "feedback": ""}
     return named
-
-
-def named_score_lines(raw: Any) -> list[str]:
-    """Render named scores as one ``name: score — feedback`` line each.
-
-    Args:
-        raw: A side info's ``scores`` value.
-
-    Returns:
-        One line per named score, in the scorer's order; a minimize score says lower is better.
-    """
-    return [
-        f"{name}: {entry['score']:.4g}"
-        + (" (lower is better)" if entry.get(SCORE_DIRECTION_KEY) == MINIMIZE else "")
-        + (f" — {entry['feedback']}" if entry["feedback"] else "")
-        for name, entry in named_scores({SCORES_KEY: raw}).items()
-    ]
 
 
 def gepa_side_info(side_info: SideInfo) -> SideInfo:
@@ -244,8 +240,14 @@ def emit_scorer_feedback(
     """Forward one scorer call as a mini-batch feedback event, if it said anything.
 
     The event carries the proposal iteration the call belongs to, so the
-    drawer can show a candidate the feedback that led to it. Renders ride along whole under
-    ``images``, outside the feedback text cap.
+    drawer can show a candidate the feedback that led to it. Renders ride
+    along whole under ``images``. The scorer contract travels as fields:
+    named scores under ``scores``, a ``metric_error`` or ``run_failed``
+    status under ``status`` and a crash's text under ``error``; each key
+    is left out when absent. Every text field is capped at
+    :data:`MINIBATCH_FEEDBACK_CHAR_CAP`. Only the first :data:`NAMED_SCORES_MAX`
+    named scores travel, each name cut to :data:`SCORE_NAME_CHAR_CAP`;
+    ``scores_dropped`` counts the rest when there are any.
 
     Args:
         progress_callback: The lane's progress sink, if any.
@@ -262,7 +264,21 @@ def emit_scorer_feedback(
         return
     feedback = scorer_feedback_text(side_info)
     images, images_dropped = scorer_feedback_images(side_info)
-    if not feedback and not images:
+    named = list(named_scores(side_info).items())
+    scores = {
+        name[:SCORE_NAME_CHAR_CAP]: {**entry, "feedback": entry["feedback"][:MINIBATCH_FEEDBACK_CHAR_CAP]}
+        for name, entry in named[:NAMED_SCORES_MAX]
+    }
+    # Two names that share their first SCORE_NAME_CHAR_CAP characters keep one entry.
+    scores_dropped = len(named) - len(scores)
+    status = side_info.get(STATUS_KEY)
+    contract: dict[str, Any] = {
+        **({SCORES_KEY: scores} if scores else {}),
+        **({"scores_dropped": scores_dropped} if scores_dropped else {}),
+        **({STATUS_KEY: status} if status in EVENT_STATUSES else {}),
+        **({ERROR_KEY: str(side_info[ERROR_KEY])[:MINIBATCH_FEEDBACK_CHAR_CAP]} if side_info.get(ERROR_KEY) else {}),
+    }
+    if not feedback and not images and not contract:
         return
     if iteration is None:
         iteration = current_proposal_iteration()
@@ -273,6 +289,7 @@ def emit_scorer_feedback(
                 "example_id": example_id,
                 "score": score,
                 "feedback": feedback,
+                **contract,
                 "iteration": iteration,
                 "images": images,
                 "images_dropped": images_dropped,

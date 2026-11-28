@@ -1629,6 +1629,17 @@ def test_final_run_without_cases_scores_the_version_once() -> None:
     }
 
 
+def test_merged_named_score_feedback_is_cut_to_the_cap() -> None:
+    """The merged feedback of a named score keeps at most the cap of characters."""
+    cap = service_mod.MINIBATCH_FEEDBACK_CHAR_CAP
+    side_infos = [{"scores": {"accuracy": {"score": 1.0, "feedback": "x" * cap}}} for _ in range(2)]
+
+    merged = service_mod._mean_named_scores(side_infos)
+
+    assert len(merged["accuracy"].feedback) == cap
+    assert merged["accuracy"].feedback.startswith("Case 1: x")
+
+
 def test_final_run_averages_named_scores_over_cases() -> None:
     """Each named score is the mean over the cases, and its feedback says what each case found."""
 

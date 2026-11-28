@@ -9,6 +9,7 @@ recorded shard itself and reads only flushed rows and their pack bytes.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
@@ -23,6 +24,9 @@ from .shard_map import MAIN, ShardMap, UnroutableRunError
 BODY_READ_MAX = 256 * 1024
 # Each text field of a step is cut to this many characters, so one huge output cannot fill the response.
 FIELD_MAX = 16 * 1024
+# A ``since`` page starts this many steps before the time, so the first change in the window has the
+# tree before it to compare with.
+SINCE_CONTEXT_STEPS = 20
 
 
 def _run_engine(main: Engine, shards: ShardMap, run_id: str) -> Engine:
@@ -80,15 +84,16 @@ def _fields(kind: str, body: dict[str, Any]) -> dict[str, Any]:
     """Pick the command, output and model response out of a step body.
 
     The step body has no fixed schema: each writer stores its own keys, so
-    the reader takes the common ones and shows a model body that has no
-    ``response`` key as JSON.
+    the reader takes the common ones. A model body shows its ``text``, or the
+    whole body as JSON when it has neither ``response`` nor ``text``.
 
     Args:
         kind: ``command`` or ``model``.
         body: The step body.
 
     Returns:
-        ``command``, ``output``, ``response`` (each capped) and ``truncated``.
+        ``command``, ``output``, ``response`` (each capped), ``truncated``, and the
+        ``call`` name and ``exit_code`` when the body has them.
     """
     output = _text(body.get("output"))
     if output is None:
@@ -96,7 +101,8 @@ def _fields(kind: str, body: dict[str, Any]) -> dict[str, Any]:
         output = "\n".join(streams) if streams else None
     response = _text(body.get("response"))
     if response is None and kind == "model":
-        response = _text(body)
+        response = _text(body.get("text")) if isinstance(body.get("text"), str) else _text(body)
+    exit_code = body.get("exit_code")
     command, cut_command = _cap(_text(body.get("command")))
     output, cut_output = _cap(output)
     response, cut_response = _cap(response)
@@ -105,6 +111,8 @@ def _fields(kind: str, body: dict[str, Any]) -> dict[str, Any]:
         "output": output,
         "response": response,
         "truncated": cut_command or cut_output or cut_response,
+        "call": body["call"] if isinstance(body.get("call"), str) else None,
+        "exit_code": exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None,
     }
 
 
@@ -117,6 +125,7 @@ def read_step_page(
     agent_id: str | None,
     after_seq: int,
     limit: int,
+    since: datetime | None = None,
 ) -> dict[str, Any]:
     """Return one page of one agent's flushed steps, oldest first, and the run's agents.
 
@@ -128,6 +137,8 @@ def read_step_page(
         agent_id: The agent to page; ``None`` picks the first agent by id.
         after_seq: Return only steps whose ``seq`` is above this one; ``-1`` for the start.
         limit: The most steps to return.
+        since: Start the page :data:`SINCE_CONTEXT_STEPS` steps before the first step after this time;
+            ``None`` starts after ``after_seq`` only.
 
     Returns:
         ``agents`` (``agent_id`` and ``step_count`` each), ``agent_id``,
@@ -149,6 +160,21 @@ def read_step_page(
         ]
         if agent_id is None and agents:
             agent_id = agents[0]["agent_id"]
+        if since is not None and agent_id is not None:
+            # The newest steps at or before the time; the page starts at the oldest of them.
+            earlier = session.scalars(
+                select(AgentStepModel.seq)
+                .where(
+                    AgentStepModel.run_id == run_id,
+                    AgentStepModel.agent_id == agent_id,
+                    AgentStepModel.seq > after_seq,
+                    AgentStepModel.created_at <= since,
+                )
+                .order_by(AgentStepModel.seq.desc())
+                .limit(SINCE_CONTEXT_STEPS)
+            ).all()
+            if earlier:
+                after_seq = min(earlier) - 1
         rows = (
             session.scalars(
                 select(AgentStepModel)
@@ -188,7 +214,14 @@ def read_step_page(
         if isinstance(body, dict):
             fields = _fields(record["kind"], body)
         else:
-            fields = {"command": None, "output": None, "response": None, "truncated": length > BODY_READ_MAX}
+            fields = {
+                "command": None,
+                "output": None,
+                "response": None,
+                "truncated": length > BODY_READ_MAX,
+                "call": None,
+                "exit_code": None,
+            }
         steps.append({**record, **fields})
     return {
         "agents": agents,
