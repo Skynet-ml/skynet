@@ -255,7 +255,8 @@
   /* Diff colors follow the Codex model: one base pair for each code theme
      (DiffColorStyle sets it), and every surface mixes from that pair. The
      tint shares keep each Skynet syntax color at or above its contrast on
-     the old success and danger tints (code-appearance.test.ts checks it). */
+     the old success and danger tints (code-appearance.test.ts checks it).
+     The other themes get lower shares (THEME_DIFF_TINTS in code-appearance.ts). */
   --diff-added: #00a240;
   --diff-removed: #ba2623;
   --diff-added-bg: color-mix(in srgb, var(--diff-added) 10%, transparent);

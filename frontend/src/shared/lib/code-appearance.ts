@@ -713,6 +713,15 @@ const DARK_DIFF: Record<string, readonly [string, string]> = {
   matrix: ["#00ff41", "#ff3b3b"],
 };
 
+// The other themes' diff pairs are more vivid than the Skynet pair, so their
+// line (bg) and word (emphasis) tints use lower shares, in percent. Each syntax
+// color keeps its contrast on the old success and danger tints, or 4.5:1
+// (code-appearance.test.ts checks it). The Skynet shares are in globals.css.
+export const THEME_DIFF_TINTS = {
+  light: { added: { bg: 6, emphasis: 18 }, removed: { bg: 5, emphasis: 15 } },
+  dark: { added: { bg: 6, emphasis: 18 }, removed: { bg: 8, emphasis: 24 } },
+} as const;
+
 /** Find a theme's added and removed diff colors, or the default pair for an unknown id. */
 export function diffColors(mode: "light" | "dark", id: string): readonly [string, string] {
   const map = mode === "light" ? LIGHT_DIFF : DARK_DIFF;

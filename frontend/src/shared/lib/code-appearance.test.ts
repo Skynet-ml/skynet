@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { DARK_THEMES, LIGHT_THEMES, codePalette, diffColors } from "./code-appearance.ts";
+import {
+  DARK_THEMES,
+  LIGHT_THEMES,
+  THEME_DIFF_TINTS,
+  codePalette,
+  diffColors,
+} from "./code-appearance.ts";
 
 void test("an unknown theme id gets the default diff pair", () => {
   assert.deepEqual(diffColors("light", "nope"), ["#00a240", "#ba2623"]);
@@ -44,6 +50,23 @@ const mixPercent = (value: string) => {
   assert.ok(m, `unexpected mix: ${value}`);
   return Number(m[1]) / 100;
 };
+// A theme's line and word tint shares: globals.css holds the Skynet ones, and
+// DiffColorStyle writes THEME_DIFF_TINTS for every other theme.
+const tintShares = (
+  body: string,
+  mode: "light" | "dark",
+  id: string,
+  kind: "added" | "removed",
+) => {
+  if (id !== "skynet") {
+    const { bg, emphasis } = THEME_DIFF_TINTS[mode][kind];
+    return { tint: bg / 100, word: emphasis / 100 };
+  }
+  return {
+    tint: mixPercent(token(body, `diff-${kind}-bg`)),
+    word: mixPercent(token(body, `diff-${kind}-emphasis`)),
+  };
+};
 
 type Rgb = [number, number, number];
 const rgb = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
@@ -75,14 +98,11 @@ function* surfaces() {
     const page = rgb(token(body, "background"));
     const foreground = rgb(token(body, "foreground"));
     for (const [i, kind] of (["added", "removed"] as const).entries()) {
-      const shares = {
-        text: mixPercent(token(body, `diff-${kind}-text`)),
-        tint: mixPercent(token(body, `diff-${kind}-bg`)),
-        word: mixPercent(token(body, `diff-${kind}-emphasis`)),
-      };
+      const textShare = mixPercent(token(body, `diff-${kind}-text`));
       assert.match(token(body, `diff-${kind}-text`), /var\(--foreground\)\)$/);
       for (const { id } of themes) {
         const base = rgb(diffColors(mode, id)[i]!);
+        const shares = tintShares(body, mode, id, kind);
         for (const [where, ground] of [
           ["page", page],
           ["code", rgb(codePalette(mode, id).bg)],
@@ -95,7 +115,7 @@ function* surfaces() {
             kind,
             where,
             foreground,
-            text: mix(base, foreground, shares.text),
+            text: mix(base, foreground, textShare),
             ground,
             line,
             // The review gutter adds a black inset shade over the line tint.
@@ -137,29 +157,35 @@ const dimShare = (value: string) => {
   return Number(m[1]);
 };
 
-void test("Skynet syntax colors keep their old contrast on a changed line and word", () => {
-  for (const [mode, selector] of MODES) {
+void test("syntax colors keep their old contrast, or 4.5:1, on a changed line and word", () => {
+  for (const [mode, selector, themes] of MODES) {
     const body = block(selector);
-    const { bg, ...colors } = codePalette(mode, "skynet");
-    const ground = rgb(bg);
-    for (const [i, kind, old] of [
-      [0, "added", "success"],
-      [1, "removed", "danger"],
-    ] as const) {
-      const oldBase = rgb(token(body, old));
-      const oldLine = mix(oldBase, ground, dimShare(token(body, `${old}-dim`)));
-      const oldWord = mix(oldBase, oldLine, OLD_WORD_SHARE);
-      const base = rgb(diffColors(mode, "skynet")[i]!);
-      const line = mix(base, ground, mixPercent(token(body, `diff-${kind}-bg`)));
-      const word = mix(base, line, mixPercent(token(body, `diff-${kind}-emphasis`)));
-      for (const [name, hex] of Object.entries(colors)) {
-        const c = rgb(hex);
-        for (const [where, now, before] of [
-          ["line", line, oldLine],
-          ["word", word, oldWord],
-        ] as const) {
-          const [n, o] = [contrast(c, now), contrast(c, before)];
-          assert.ok(n >= o, `${mode} ${kind} ${name} on a ${where}: ${n.toFixed(2)} < ${o.toFixed(2)}`);
+    for (const { id } of themes) {
+      const { bg, ...colors } = codePalette(mode, id);
+      const ground = rgb(bg);
+      for (const [i, kind, old] of [
+        [0, "added", "success"],
+        [1, "removed", "danger"],
+      ] as const) {
+        const oldBase = rgb(token(body, old));
+        const oldLine = mix(oldBase, ground, dimShare(token(body, `${old}-dim`)));
+        const oldWord = mix(oldBase, oldLine, OLD_WORD_SHARE);
+        const base = rgb(diffColors(mode, id)[i]!);
+        const shares = tintShares(body, mode, id, kind);
+        const line = mix(base, ground, shares.tint);
+        const word = mix(base, line, shares.word);
+        for (const [name, hex] of Object.entries(colors)) {
+          const c = rgb(hex);
+          for (const [where, now, before] of [
+            ["line", line, oldLine],
+            ["word", word, oldWord],
+          ] as const) {
+            const [n, o] = [contrast(c, now), contrast(c, before)];
+            assert.ok(
+              n >= Math.min(o, 4.5),
+              `${mode} ${id} ${kind} ${name} on a ${where}: ${n.toFixed(2)} < ${o.toFixed(2)}`,
+            );
+          }
         }
       }
     }
@@ -167,21 +193,24 @@ void test("Skynet syntax colors keep their old contrast on a changed line and wo
 });
 
 void test("a changed word is clearly stronger than its line tint", () => {
-  for (const [, selector] of MODES) {
+  for (const [mode, selector] of MODES) {
     const body = block(selector);
-    for (const kind of ["added", "removed"]) {
-      const line = mixPercent(token(body, `diff-${kind}-bg`));
-      const word = 1 - (1 - line) * (1 - mixPercent(token(body, `diff-${kind}-emphasis`)));
-      assert.ok(word - line >= 0.1, `${selector} ${kind}: word ${word} vs line ${line}`);
+    for (const id of ["skynet", "other"]) {
+      for (const kind of ["added", "removed"] as const) {
+        const { tint: line, word: share } = tintShares(body, mode, id, kind);
+        const word = 1 - (1 - line) * (1 - share);
+        assert.ok(word - line >= 0.1, `${mode} ${id} ${kind}: word ${word} vs line ${line}`);
+      }
     }
   }
 });
 
 void test("a removed line in the editor reaches 4.5:1 on its tint", () => {
   const editor = source("../../features/submit/agentic-ide/review/editor.tsx");
-  const m = /"\.cm-ide-del": \{[^}]*?color: "color-mix\(in srgb, var\(--foreground\) (\d+)%, transparent\)"/.exec(
-    editor,
-  );
+  const m =
+    /"\.cm-ide-del": \{[^}]*?color: "color-mix\(in srgb, var\(--foreground\) (\d+)%, transparent\)"/.exec(
+      editor,
+    );
   assert.ok(m, "the .cm-ide-del text color is not a foreground mix");
   const share = Number(m[1]) / 100;
   for (const s of surfaces()) {
