@@ -4,7 +4,7 @@ import * as React from "react";
 
 /**
  * Mark the chat on view seen when its turn ends, when the user switches to
- * another chat, and when the chat stops showing.
+ * another chat, and when the chat stops showing. A hidden chat is never marked.
  *
  * The server moves a chat's ``updated_at`` when it saves the reply, after the
  * turn's first meta event marked the chat seen. Without a later mark, a chat
@@ -27,9 +27,11 @@ export function useSeenOnLeave(
     const was = prev.current;
     prev.current = { id: shownId, busy, shown };
     if (!was.id) return;
+    // A chat that does not show was not seen: its reply must stay unread.
+    if (!was.shown) return;
     const switched = was.id !== shownId;
     const turnEnded = was.busy && !busy;
-    const hidden = was.shown && !shown;
+    const hidden = !shown;
     if (switched || turnEnded || hidden) markSeen(was.id);
   }, [shownId, busy, shown, markSeen]);
 }

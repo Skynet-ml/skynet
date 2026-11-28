@@ -38,6 +38,17 @@ test("the chat on view is marked seen when its turn ends, on a switch, and when 
     assert.deepEqual(seen, ["a", "a"]);
     await show({ id: "b", busy: false, shown: false });
     assert.deepEqual(seen, ["a", "a", "b"]);
+
+    // A turn that ends, or a switch, while no chat shows marks nothing.
+    await show({ id: "b", busy: true, shown: true });
+    await show({ id: "b", busy: true, shown: false });
+    assert.deepEqual(seen, ["a", "a", "b", "b"]);
+    await show({ id: "b", busy: false, shown: false });
+    await show({ id: "c", busy: false, shown: false });
+    assert.deepEqual(seen, ["a", "a", "b", "b"]);
+    // Showing a chat again does not mark the one picked while hidden.
+    await show({ id: "c", busy: false, shown: true });
+    assert.deepEqual(seen, ["a", "a", "b", "b"]);
   } finally {
     await React.act(async () => root.unmount());
   }
