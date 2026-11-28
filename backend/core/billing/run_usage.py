@@ -9,6 +9,7 @@ stage, candidate and kind; the client regroups them by any of those.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -168,24 +169,33 @@ def _cache_split(usage: Mapping[str, Any] | None, input_tokens: int) -> tuple[in
     return read, write_5m, min(write_1h, input_tokens - read - write_5m)
 
 
-def _write_1h_rate(model: str | None) -> float | None:
+def _write_1h_rate(model: str | None, input_rate: float) -> float | None:
     """Read a model's 1-hour cache-write rate from LiteLLM's static price table.
 
-    Retries without the provider prefix, as :func:`pricing._static_prices` does.
+    Retries with the bare model id, and with the dots between digits as dashes,
+    since OpenRouter slugs (``anthropic/claude-haiku-4.5``) differ from
+    LiteLLM keys (``claude-haiku-4-5``).
 
     Args:
         model: Fully-qualified or bare model id, or ``None``.
+        input_rate: The model's input rate per token.
 
     Returns:
-        The USD rate per token, or ``None`` when the table has no positive 1-hour rate.
+        The USD rate per token. Anthropic models with no table rate get 2x the
+        input rate, Anthropic's 1-hour write price. Otherwise ``None`` when the
+        table has no positive 1-hour rate.
     """
     if not model:
         return None
-    meta = litellm.model_cost.get(model)
-    if meta is None and "/" in model:
-        meta = litellm.model_cost.get(model.split("/", 1)[1])
-    rate = meta.get("cache_creation_input_token_cost_above_1hr") if isinstance(meta, Mapping) else None
-    return float(rate) if isinstance(rate, int | float) and rate > 0 else None
+    bare = model.rsplit("/", 1)[-1]
+    for key in (model, bare, re.sub(r"(?<=\d)\.(?=\d)", "-", bare)):
+        meta = litellm.model_cost.get(key)
+        rate = meta.get("cache_creation_input_token_cost_above_1hr") if isinstance(meta, Mapping) else None
+        if isinstance(rate, int | float) and rate > 0:
+            return float(rate)
+    if bare.startswith("claude") or model.startswith("anthropic/"):
+        return 2 * input_rate
+    return None
 
 
 def _cache_priced_usd(
@@ -390,7 +400,11 @@ def aggregate(
         usd: float | None = None
         if prices is not None:
             usd, savings = _cache_priced_usd(
-                prices, input_tokens, output_tokens, split, _write_1h_rate(priced_model) if split[2] else None
+                prices,
+                input_tokens,
+                output_tokens,
+                split,
+                _write_1h_rate(priced_model, prices.prompt) if split[2] else None,
             )
             if any(split) and savings is not None:
                 row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)

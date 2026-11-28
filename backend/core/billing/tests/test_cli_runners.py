@@ -220,8 +220,12 @@ def test_claude_splits_cache_writes_by_lifetime(tmp_path: Path) -> None:
 
 
 def test_claude_write_total_without_a_split_counts_as_one_hour_writes(tmp_path: Path) -> None:
-    """Count a write total with no lifetime split as 1-hour writes, the lifetime Skynet asks for."""
-    usage = {key: value for key, value in CLAUDE_SUCCESS["usage"].items() if key != "cache_creation"}
+    """Count a write total with an all-zero lifetime split as 1-hour writes, the lifetime Skynet asks for."""
+    usage = {
+        **CLAUDE_SUCCESS["usage"],
+        "cache_creation_input_tokens": 2275,
+        "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+    }
     fake_cli(tmp_path, "claude", printing({**CLAUDE_SUCCESS, "usage": usage}))
     completion = cli_runners.run_claude("claude-haiku-4-5", "ping", None, local_settings(tmp_path), tmp_path)
     assert (completion.cache_write_5m_tokens, completion.cache_write_1h_tokens) == (0, 2275)

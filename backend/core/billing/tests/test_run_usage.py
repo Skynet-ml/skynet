@@ -599,6 +599,20 @@ def test_one_hour_writes_without_a_one_hour_rate_use_the_write_rate(monkeypatch:
         assert row.cache_savings_cents == pytest.approx(Decimal(str(saving)) / Decimal("0.01"))
 
 
+def test_one_hour_rate_reads_the_real_table_for_an_openrouter_slug() -> None:
+    """Find the 1-hour rate of a dotted OpenRouter slug in the real LiteLLM table."""
+    meta = run_usage_module.litellm.model_cost.get("claude-haiku-4-5", {})
+    expected = meta.get("cache_creation_input_token_cost_above_1hr") or 2 * 1e-6
+    assert run_usage_module._write_1h_rate("anthropic/claude-haiku-4.5", 1e-6) == pytest.approx(expected)
+
+
+def test_anthropic_model_without_a_one_hour_rate_uses_twice_the_input_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Price 1-hour writes of an Anthropic model missing from the table at 2x the input rate."""
+    monkeypatch.setattr(run_usage_module.litellm, "model_cost", {})
+    assert run_usage_module._write_1h_rate("anthropic/claude-opus-4.7", 5e-6) == pytest.approx(10e-6)
+    assert run_usage_module._write_1h_rate("openai/gpt-4o-mini", 5e-6) is None
+
+
 def test_cache_read_uses_the_model_cache_rate_when_known(monkeypatch: pytest.MonkeyPatch) -> None:
     """Price cache reads at the table's own cache-read rate when it has one."""
     prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6)
