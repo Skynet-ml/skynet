@@ -258,8 +258,12 @@
   --diff-removed: #ba2623;
   --diff-added-bg: color-mix(in srgb, var(--diff-added) 12%, transparent);
   --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 12%, transparent);
-  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 15%, transparent);
-  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 15%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 30%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 30%, transparent);
+  /* Text in a diff color mixes toward the foreground so it reaches 4.5:1 in
+     every code theme (code-appearance.test.ts checks it). */
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #9a6510;
   --warning-dim: rgba(154, 101, 16, 0.1);
   --warning-border: rgba(154, 101, 16, 0.25);
@@ -394,8 +398,10 @@
   --diff-removed: #fa423e;
   --diff-added-bg: color-mix(in srgb, var(--diff-added) 20%, transparent);
   --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 20%, transparent);
-  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 20%, transparent);
-  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 35%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 35%, transparent);
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 60%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 60%, var(--foreground));
   --warning: #e0a84a;
   --warning-dim: rgba(224, 168, 74, 0.15);
   --warning-border: rgba(224, 168, 74, 0.4);

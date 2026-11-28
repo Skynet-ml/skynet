@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { DARK_THEMES, LIGHT_THEMES, diffColors } from "./code-appearance.ts";
@@ -23,6 +24,84 @@ void test("every code theme has its own diff pair", () => {
     for (const { id } of themes) {
       if (id === "skynet") continue;
       assert.notDeepEqual(diffColors(mode, id), fallback, `${mode} theme ${id} has no diff pair`);
+    }
+  }
+});
+
+// Read the tokens from globals.css, so a change to a mix percentage is checked too.
+const css = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
+const block = (selector: string) => {
+  const start = css.indexOf(`\n${selector} {`);
+  return css.slice(start, css.indexOf("\n}", start));
+};
+const token = (body: string, name: string) => {
+  const m = new RegExp(`\\n\\s*--${name}:\\s*([^;]+);`).exec(body);
+  assert.ok(m, `--${name} is missing`);
+  return m[1]!.trim();
+};
+const mixPercent = (value: string) => {
+  const m = /^color-mix\(in srgb, var\(--diff-(?:added|removed)\) (\d+)%, (.+)\)$/.exec(value);
+  assert.ok(m, `unexpected mix: ${value}`);
+  return Number(m[1]) / 100;
+};
+
+type Rgb = [number, number, number];
+const rgb = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
+const mix = (a: Rgb, b: Rgb, p: number): Rgb => a.map((v, i) => v * p + b[i]! * (1 - p)) as Rgb;
+const luminance = (c: Rgb) => {
+  const [r, g, b] = c.map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+};
+const contrast = (a: Rgb, b: Rgb) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+};
+
+void test("diff text reaches 4.5:1 in every code theme, on the page and on a tinted line", () => {
+  for (const [mode, selector, themes, gutterShade] of [
+    ["light", ":root", LIGHT_THEMES, 0.05],
+    ["dark", ".dark", DARK_THEMES, 0.3],
+  ] as const) {
+    const body = block(selector);
+    const background = rgb(token(body, "background"));
+    const foreground = rgb(token(body, "foreground"));
+    for (const [i, kind] of (["added", "removed"] as const).entries()) {
+      const textMix = token(body, `diff-${kind}-text`);
+      assert.match(textMix, /var\(--foreground\)\)$/);
+      const textShare = mixPercent(textMix);
+      const tintShare = mixPercent(token(body, `diff-${kind}-bg`));
+      for (const { id } of themes) {
+        const base = rgb(diffColors(mode, id)[i]!);
+        const text = mix(base, foreground, textShare);
+        const tinted = mix(base, background, tintShare);
+        // The review gutter adds a black inset shade over the line tint.
+        const gutter = mix([0, 0, 0], tinted, gutterShade);
+        for (const [where, surface] of [
+          ["page", background],
+          ["tinted line", tinted],
+          ["gutter", gutter],
+        ] as const) {
+          const ratio = contrast(text, surface);
+          assert.ok(
+            ratio >= 4.5,
+            `${mode} ${id} ${kind} text on the ${where}: ${ratio.toFixed(2)}:1`,
+          );
+        }
+      }
+    }
+  }
+});
+
+void test("a changed word is clearly stronger than its line tint", () => {
+  for (const selector of [":root", ".dark"]) {
+    const body = block(selector);
+    for (const kind of ["added", "removed"]) {
+      const line = mixPercent(token(body, `diff-${kind}-bg`));
+      const word = mixPercent(token(body, `diff-${kind}-emphasis`));
+      assert.ok(Math.round((word - line) * 100) >= 10, `${selector} ${kind}: word ${word} vs line ${line}`);
     }
   }
 });
