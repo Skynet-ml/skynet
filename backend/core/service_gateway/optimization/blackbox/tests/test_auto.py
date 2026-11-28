@@ -669,7 +669,9 @@ def test_auto_with_the_largest_scorer_run_cap_shares_the_whole_cap(
             """
             allowances.append((self.name, server.remaining if ctx is not None else server.budget.remaining))
             candidate = f"{task.seed_candidate}:{self.name}"
-            return (Result if ctx is not None else UpstreamResult)(candidate, server.evaluate(candidate, {"i": 0})[0], 1)
+            return (Result if ctx is not None else UpstreamResult)(
+                candidate, server.evaluate(candidate, {"i": 0})[0], 1
+            )
 
     monkeypatch.setattr(auto, "get_engine", lambda name, caps: RecordingEngine(name))
     auto.run_strategy(
