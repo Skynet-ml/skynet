@@ -108,6 +108,7 @@ import {
   newlyShownLists,
   pagedLists,
   pollLists,
+  streamActive,
   type RunView,
 } from "../lib/run-view";
 import { ROW_MOTION, rowTransition } from "../lib/row-motion";
@@ -361,18 +362,18 @@ export function Sidebar() {
       // Drop the response if the user has since switched sides: applying it
       // would replace the newer list with stale rows.
       if (!isCurrentSide(web)) return;
-      if (mine) hostedRetry.failed(mine.hostedFailed);
-      const next = {
-        mine: mine?.items ?? loadedItemsRef.current.mine,
-        shared: shared?.items ?? loadedItemsRef.current.shared,
-      };
-      setLists(next);
+      if (mine || shared) hostedRetry.failed((mine?.hostedFailed ?? false) || (shared?.hostedFailed ?? false));
+      // A functional update keeps a page that loadMore landed during this fetch.
+      setLists((prev) => {
+        const next = { mine: mine?.items ?? prev.mine, shared: shared?.items ?? prev.shared };
+        loadedItemsRef.current = next;
+        return next;
+      });
       setJobsSide(web);
       setListsDone((prev) => ({
         mine: mine ? allLoaded(mine.items, mine.totals) : prev.mine,
         shared: shared ? allLoaded(shared.items, shared.totals) : prev.shared,
       }));
-      loadedItemsRef.current = next;
     } catch (err) {
       console.warn("sidebar fetch failed:", err);
       if (isCurrentSide(web)) setJobsSide(web);
@@ -455,12 +456,16 @@ export function Sidebar() {
     [lists, paged],
   );
   // The Dashboard badge counts the caller's own active runs; the live stream
-  // also runs for an active shared run.
+  // also runs for an active shared run while the polls read the shared list.
   const activeCount = React.useMemo(
     () => lists.mine.filter((j) => isActiveStatus(j.status)).length,
     [lists.mine],
   );
-  const anyActive = activeCount > 0 || lists.shared.some((j) => isActiveStatus(j.status));
+  const anyActive = streamActive(
+    view.owner,
+    activeCount > 0,
+    lists.shared.some((j) => isActiveStatus(j.status)),
+  );
   React.useEffect(() => {
     ownActiveRef.current = activeCount > 0;
   }, [activeCount]);

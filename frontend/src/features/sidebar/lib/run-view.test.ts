@@ -17,6 +17,7 @@ const {
   pagedLists,
   parseRunView,
   pollLists,
+  streamActive,
 } =
   await jiti.import<typeof import("./run-view.ts")>("./run-view");
 
@@ -58,6 +59,14 @@ test("a poll reads only the lists the owner filter shows", () => {
   assert.deepEqual(pollLists("shared", false), { mine: false, shared: true });
   // An active owned run keeps the Dashboard badge live.
   assert.deepEqual(pollLists("shared", true), { mine: true, shared: true });
+});
+
+test("only a polled list keeps the live stream open", () => {
+  assert.equal(streamActive("mine", false, true), false);
+  assert.equal(streamActive("all", false, true), true);
+  assert.equal(streamActive("shared", false, true), true);
+  assert.equal(streamActive("mine", true, false), true);
+  assert.equal(streamActive("all", false, false), false);
 });
 
 test("a new owner filter reads at once only the lists the old filter's polls skipped", () => {

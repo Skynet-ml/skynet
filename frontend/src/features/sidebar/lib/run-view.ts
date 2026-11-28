@@ -121,6 +121,24 @@ export function pollLists(owner: OwnerFilter, ownActive: boolean): { mine: boole
 }
 
 /**
+ * Decide whether the sidebar keeps the live runs stream open.
+ *
+ * A list that the polls skip holds stale rows, so its active runs must not
+ * keep the stream open.
+ *
+ * Args:
+ *   owner: The view's owner filter.
+ *   ownActive: Whether one of the caller's own runs is active.
+ *   sharedActive: Whether a row in the shared list is active.
+ *
+ * Returns:
+ *   True when a polled list holds an active run.
+ */
+export function streamActive(owner: OwnerFilter, ownActive: boolean, sharedActive: boolean): boolean {
+  return ownActive || (pollLists(owner, ownActive).shared && sharedActive);
+}
+
+/**
  * Pick the run lists the sidebar pages: the lists the owner filter shows that have more pages.
  *
  * A hidden list must not page, and its unloaded pages must not hold back
