@@ -595,7 +595,7 @@ test("a subscription run with an unpriced model shows no partial API-rate amount
   );
 });
 
-test("the API-rate texts say list rates without cache discounts", () => {
+test("the API-rate tooltip says list rates with cache discounts applied", () => {
   const ui = (locale: string) =>
     JSON.parse(
       readFileSync(
@@ -604,14 +604,9 @@ test("the API-rate texts say list rates without cache discounts", () => {
       ),
     ) as Record<string, string>;
   const en = ui("en");
-  assert.match(
-    en["usage_tab.subscription_api_rates_note_local"]!,
-    /list API rates, without cache discounts/,
-  );
-  assert.match(en["tooltip.usage_tab.api_rate"]!, /list API rates, without cache discounts/);
+  assert.match(en["tooltip.usage_tab.api_rate"]!, /list API rates, with cache discounts applied/);
   const he = ui("he");
-  assert.match(he["usage_tab.subscription_api_rates_note_local"]!, /ללא הנחות מטמון/);
-  assert.match(he["tooltip.usage_tab.api_rate"]!, /ללא הנחות מטמון/);
+  assert.match(he["tooltip.usage_tab.api_rate"]!, /כולל הנחות cache/);
   assert.equal("subscription.cli.droid" in en, false);
   assert.equal("subscription.cli.droid" in he, false);
 });
