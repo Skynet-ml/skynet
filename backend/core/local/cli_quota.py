@@ -514,8 +514,10 @@ def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[
     # codex-cli 0.163.0 signed out: account/read gives ``account: null`` with
     # ``requiresOpenaiAuth: true``, and the rate-limit read fails with
     # "codex account authentication required to read rate limits".
+    # An API-key sign-in gets "chatgpt authentication required ...", which is
+    # not signed out, so only the exact Codex text counts.
     signed_out = (isinstance(read, dict) and account is None and read.get("requiresOpenaiAuth") is True) or (
-        isinstance(message, str) and "auth" in message.lower()
+        isinstance(message, str) and "codex account authentication required" in message
     )
     return (
         limits if isinstance(limits, dict) else None,

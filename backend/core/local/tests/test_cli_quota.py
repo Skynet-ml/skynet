@@ -39,7 +39,13 @@ def _no_cache():
     cli_quota.clear_quota_cache()
 
 
-def _fake_codex(directory: Path, answer: dict[str, Any] | None, account: dict[str, Any] | None = None) -> Settings:
+def _fake_codex(
+    directory: Path,
+    answer: dict[str, Any] | None,
+    account: dict[str, Any] | None = None,
+    *,
+    limits_error: str | None = None,
+) -> Settings:
     """Write a fake ``codex app-server`` that answers the rate-limit read.
 
     Args:
@@ -48,6 +54,8 @@ def _fake_codex(directory: Path, answer: dict[str, Any] | None, account: dict[st
         account: The ``result`` of the account read (request 3), or ``None``
             to answer it with an error like an older codex. It comes after
             the rate-limit answer, as a real codex may send them.
+        limits_error: When set, request 2 gets an error with this message
+            in place of ``answer``.
 
     Returns:
         Settings whose ``codex_bin`` is the fake.
@@ -58,6 +66,7 @@ def _fake_codex(directory: Path, answer: dict[str, Any] | None, account: dict[st
         "import json, sys\n"
         f"answer = {json.dumps(answer)!r}\n"
         f"account = {json.dumps(account)!r}\n"
+        f"limits_error = {limits_error!r}\n"
         "for line in sys.stdin:\n"
         "    message = json.loads(line)\n"
         "    if message.get('id') == 1:\n"
@@ -69,7 +78,9 @@ def _fake_codex(directory: Path, answer: dict[str, Any] | None, account: dict[st
         "        if json.loads(answer) is None:\n"
         "            sys.exit(1)\n"
         "        print('not json', flush=True)\n"
-        "        print(json.dumps({'id': 2, 'result': json.loads(answer)}), flush=True)\n"
+        "        reply = {'id': 2, 'error': {'code': -32600, 'message': limits_error}} if limits_error"
+        " else {'id': 2, 'result': json.loads(answer)}\n"
+        "        print(json.dumps(reply), flush=True)\n"
         "        print(json.dumps(late), flush=True)\n",
         encoding="utf-8",
     )
@@ -144,6 +155,23 @@ def test_signed_out_codex_asks_to_reconnect_and_drops_the_last_good_quota(
     quota = cli_quota._cached_quota("codex", lambda: cli_quota.read_codex_quota(signed_out))
     assert quota["status"] == "reconnect"
     assert "codex" not in cli_quota._last_good
+
+
+def test_codex_with_an_api_key_sign_in_is_unavailable_not_signed_out(tmp_path: Path) -> None:
+    """An API-key sign-in has no ChatGPT rate limits, and that is no reason to ask for a new sign-in."""
+    settings = _fake_codex(
+        tmp_path,
+        {},
+        {"account": {"type": "apiKey"}, "requiresOpenaiAuth": False},
+        limits_error="chatgpt authentication required to read rate limits",
+    )
+    assert cli_quota.read_codex_quota(settings)["status"] == "unavailable"
+
+
+def test_codex_rate_limit_sign_in_error_asks_to_reconnect(tmp_path: Path) -> None:
+    """The exact signed-out text from the rate-limit read gives ``reconnect``, also when the account read fails."""
+    settings = _fake_codex(tmp_path, {}, limits_error="codex account authentication required to read rate limits")
+    assert cli_quota.read_codex_quota(settings)["status"] == "reconnect"
 
 
 def test_claude_reads_both_windows_and_sends_the_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
