@@ -82,6 +82,8 @@
   "submit.v2.optimizer.budget.max_runs": "Exécutions du scoreur max.",
   "submit.v2.optimizer.budget.max_runs.guided": "Essais max.",
   "submit.v2.optimizer.budget.min_runs": "Cet optimiseur nécessite au moins {p1} exécutions du scoreur.",
+  "submit.v2.optimizer.budget.no_run_limit": "Aucune limite d’exécutions. La limite de dépense arrête l’exécution.",
+  "submit.v2.optimizer.budget.no_limit": "Aucune limite",
   "submit.v2.optimizer.budget.min_runs.guided": "Autorisez au moins {p1} essais.",
   "submit.v2.optimizer.budget.title": "Budget",
   "submit.v2.optimizer.budget.title.guided": "Combien dépenser",

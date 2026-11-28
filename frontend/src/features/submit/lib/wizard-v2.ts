@@ -256,7 +256,6 @@ export function initialWizardV2State(
         max_candidates_per_iter: 3,
         ralph: true,
         max_no_eval_seconds: 1_800,
-        max_tool_calls: 100,
       },
       shinka: null,
       sandboxProvider: null,

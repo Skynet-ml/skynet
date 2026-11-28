@@ -417,7 +417,7 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         config: OptimizeAnythingConfig,
         ctx: EngineContext,
         *,
-        max_tool_calls: int,
+        max_tool_calls: int | None,
         proposer: loop_tools.FileProposer | None = None,
     ) -> None:
         """Build the native engine and bind the context.
@@ -425,7 +425,7 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         Args:
             config: The native engine's config.
             ctx: The engine loop's context, with its model, command and tree calls.
-            max_tool_calls: The tool calls one round's session may start.
+            max_tool_calls: The tool calls one round's session may start; ``None`` sets no cap.
             proposer: The contract file's command, which makes each repository round's version in place of the
                 tool loop; ``None`` runs the tool loop.
         """
@@ -724,7 +724,7 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         last_used = start_used
         while True:
             # A session at the cap would pay for a reply whose tool calls it could not run.
-            if tool_calls >= self._max_tool_calls:
+            if self._max_tool_calls is not None and tool_calls >= self._max_tool_calls:
                 killed = True
                 break
             if max_budget_usd is not None and float(spent) / 100 >= max_budget_usd:
@@ -776,7 +776,7 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
                 break
             for call in reply.tool_calls:
                 tool_calls += 1
-                if tool_calls > self._max_tool_calls:
+                if self._max_tool_calls is not None and tool_calls > self._max_tool_calls:
                     killed = True
                     break
                 if self._repo is None and call.get("name") == EVALUATE_TOOL["name"]:

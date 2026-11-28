@@ -51,6 +51,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     23: {"blackbox": "e87133d61d8c74a2"},
     # target.repo.draft_deleted: the folder files the setup shell deleted (SKY-997).
     24: {"blackbox": "d70b43449d3621dd"},
+    # budget.max_scorer_runs and proposer.max_tool_calls became optional: a run may cap only dollars (SKY-1032).
+    25: {"blackbox": "5bd66677ba7da53f"},
 }
 
 

@@ -43,7 +43,6 @@ from gepa.oa.task import Task as UpstreamTask
 
 from .... import run_log
 from ....exceptions import ServiceError
-from ....models.blackbox import BlackboxProposer
 from ....worker.engine_loop import ModelCallFailedError
 from . import loop_tools, native_engines, sandbox_log
 from .feedback import emit_candidate, emit_case_scored, emit_scorer_feedback
@@ -315,7 +314,7 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         Args:
             config: The native engine's config.
             ctx: The engine loop's context, with its model, command and tree calls.
-            max_tool_calls: The most tool calls in one session; ``None`` takes the proposer default.
+            max_tool_calls: The most tool calls in one session; ``None`` sets no cap.
             proposer: The contract file's command, which makes each repository candidate in place of the tool
                 loop; ``None`` runs the tool loop.
         """
@@ -327,7 +326,7 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         # so they never go back up over the tree, where the agent may have changed or deleted them since.
         self._pulled: set[str] = set()
         self._oversize: set[str] = set()
-        self._max_tool_calls = BlackboxProposer().max_tool_calls if max_tool_calls is None else max_tool_calls
+        self._max_tool_calls = max_tool_calls
         self._repo = ctx.repo_seed
         if self._repo is not None:
             # A session leaves one tree, so a repository iteration has one candidate.
@@ -492,7 +491,8 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
             # A reply with tool calls runs at least one command, so the command cap also bounds the turns.
             # A session at a cap ends as out of budget, so its iteration still reads ``pending_eval.json``, and the
             # run does not stop.
-            if commands >= self._max_tool_calls or loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
+            capped = self._max_tool_calls is not None and commands >= self._max_tool_calls
+            if capped or loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
                 exhausted = True
                 break
             reply, failed_cents = loop_tools.call_model(ctx, messages, [tool], spent, remaining_cost)
@@ -524,7 +524,7 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
             if not reply.tool_calls:
                 break
             for call in reply.tool_calls:
-                if commands >= self._max_tool_calls:
+                if self._max_tool_calls is not None and commands >= self._max_tool_calls:
                     exhausted = True
                     break
                 commands += 1

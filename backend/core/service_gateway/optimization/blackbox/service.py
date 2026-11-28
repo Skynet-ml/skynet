@@ -61,6 +61,7 @@ from ....models.blackbox import (
     BLACKBOX_REPO_ENGINES,
     BLACKBOX_STRATEGY_AUTO,
     BLACKBOX_TARGET_REPO,
+    MAX_SCORER_RUNS,
     TARGET_RETIRED,
     BlackboxBudget,
     BlackboxCandidateNode,
@@ -519,7 +520,8 @@ def validate_job(payload: BlackboxRunRequest | JobSpec, *, api_bases: dict[str, 
     # state one here.
     if payload.max_cost_cents is None and payload.execution_budget_id is None:
         raise ServiceError("Set a total spending budget before starting an upstream agent proposer.")
-    if payload.strategy.mode == "auto" and payload.budget.max_scorer_runs < len(AUTO_ENGINES) + 1:
+    runs = payload.budget.max_scorer_runs
+    if payload.strategy.mode == "auto" and runs is not None and runs < len(AUTO_ENGINES) + 1:
         raise ServiceError(f"Auto needs at least {len(AUTO_ENGINES) + 1} scorer runs.")
 
 
@@ -1372,7 +1374,7 @@ def _run_job(
     direction = outcome_rules.get("direction") or MAXIMIZE
     server = EvalServer(
         warn_once_without_feedback(scorer),
-        max_evals=job.budget.max_scorer_runs,
+        max_evals=job.budget.max_scorer_runs or MAX_SCORER_RUNS,
         on_eval=_progress_listener(progress_callback),
         direction=direction,
         score_directions=outcome_rules.get("scores") or {},
@@ -1504,7 +1506,7 @@ def _run_job(
         "optimizing: mode=%s engine=%s, budget %d scorer run(s)%s",
         job.strategy.mode,
         job.strategy.engine or BLACKBOX_STRATEGY_AUTO,
-        job.budget.max_scorer_runs,
+        server.max_evals,
         iterations,
     )
     selection_scope = "validation" if splits.val else "training"

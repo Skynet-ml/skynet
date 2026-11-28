@@ -82,6 +82,8 @@
   "submit.v2.optimizer.budget.max_runs": "評分器最多運行次數",
   "submit.v2.optimizer.budget.max_runs.guided": "最多嘗試次數",
   "submit.v2.optimizer.budget.min_runs": "呢個優化器最少需要 {p1} 次評分器運行。",
+  "submit.v2.optimizer.budget.no_run_limit": "冇運行次數上限。開支上限會停止運行。",
+  "submit.v2.optimizer.budget.no_limit": "冇上限",
   "submit.v2.optimizer.budget.min_runs.guided": "請最少容許 {p1} 次嘗試。",
   "submit.v2.optimizer.budget.title": "預算",
   "submit.v2.optimizer.budget.title.guided": "使幾多",

@@ -477,7 +477,6 @@ _META_HARNESS_SETTINGS = TOOL_LOOP_SETTINGS | {"max_candidates_per_iter"}
 _AUTO_SETTINGS = _AUTORESEARCH_SETTINGS | _META_HARNESS_SETTINGS
 _MODEL_ONLY_SETTINGS = frozenset({"reasoning_effort"})
 _SHINKA_AGENT_SETTINGS = frozenset({"max_tool_calls", "mcp", "reasoning_effort"})
-_DEFAULT_MAX_TOOL_CALLS = BlackboxProposer().max_tool_calls
 # The submit wizard sends these values in every run (frontend/src/features/submit/lib/wizard-v2.ts), and a run
 # request can leave a value unset, so only another value is a choice that an engine would drop.
 _DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,), "max_no_eval_seconds": (None, 1_800)}
@@ -543,8 +542,8 @@ def unsupported_proposer_settings(
     # Repository staging sets the custom harness for the file's command.
     if proposer.harness != (BLACKBOX_HARNESS_CUSTOM if file_proposer else BLACKBOX_HARNESS_CODEX):
         refused.append("harness")
-    # Only a value other than the default is a choice, and the wizard sends the default.
-    if "max_tool_calls" not in supports and proposer.max_tool_calls != _DEFAULT_MAX_TOOL_CALLS:
+    # Only a set cap is a choice; the default is no cap.
+    if "max_tool_calls" not in supports and proposer.max_tool_calls is not None:
         refused.append("max_tool_calls")
     refused.extend(
         name

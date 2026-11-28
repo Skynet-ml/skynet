@@ -82,6 +82,8 @@
   "submit.v2.optimizer.budget.max_runs": "Esecuzioni dello scorer max",
   "submit.v2.optimizer.budget.max_runs.guided": "Tentativi max",
   "submit.v2.optimizer.budget.min_runs": "Questo ottimizzatore richiede almeno {p1} esecuzioni dello scorer.",
+  "submit.v2.optimizer.budget.no_run_limit": "Nessun limite di esecuzioni. Il limite di spesa ferma l’esecuzione.",
+  "submit.v2.optimizer.budget.no_limit": "Nessun limite",
   "submit.v2.optimizer.budget.min_runs.guided": "Consenti almeno {p1} tentativi.",
   "submit.v2.optimizer.budget.title": "Budget",
   "submit.v2.optimizer.budget.title.guided": "Quanto spendere",

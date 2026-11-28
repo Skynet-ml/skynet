@@ -125,7 +125,7 @@ test("a repository run sends no harness until the user picks one (SKY-753)", () 
   const fresh = repoRunRequest(repoState(), options);
   assert.ok(fresh?.proposer);
   assert.equal("harness" in fresh.proposer, false);
-  assert.equal(fresh.proposer.max_tool_calls, 100);
+  assert.equal(fresh.proposer.max_tool_calls, undefined);
 
   const state = repoState();
   state.optimizer.proposer = { ...state.optimizer.proposer, harness: "pi" };
@@ -163,7 +163,7 @@ test("the default harness item drops the picked harness and host CLI again (SKY-
   state.optimizer.proposer = pickHarness(state.optimizer.proposer, HARNESS_DEFAULT_PICK);
   assert.equal("harness" in state.optimizer.proposer, false);
   assert.equal("host_cli" in state.optimizer.proposer, false);
-  assert.equal(state.optimizer.proposer.max_tool_calls, 100);
+  assert.equal(state.optimizer.proposer.max_tool_calls, undefined);
   assert.equal(harnessPickerValue(state.optimizer.proposer), "");
   // With no harness, the repository's [proposer] entry runs again.
   assert.equal("harness" in repoRunRequest(state, options)!.proposer!, false);

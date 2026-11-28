@@ -663,6 +663,24 @@ def test_only_a_host_cli_that_the_user_picked_is_refused(auto: bool, refused: bo
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(("max_tool_calls", "refused"), [(None, False), (50, True)])
+def test_only_a_set_tool_call_cap_is_refused_by_an_engine_without_one(
+    max_tool_calls: int | None, refused: bool
+) -> None:
+    """No tool-call cap is the default (SKY-1032), so only a set cap is a choice that a model-only engine drops.
+
+    Args:
+        max_tool_calls: The proposer's tool-call cap.
+        refused: Whether the engine refuses the cap.
+    """
+    proposer = BlackboxProposer(max_tool_calls=max_tool_calls)
+
+    names = loop_tools.unsupported_proposer_settings(proposer, supports=loop_tools.proposer_support("best_of_n"))
+
+    assert ("max_tool_calls" in names) is refused
+    assert BlackboxProposer().max_tool_calls is None
+
+
 @pytest.mark.parametrize(("file_proposer", "refused"), [(True, True), (False, False)])
 def test_proposer_services_are_refused_only_when_the_file_command_runs(file_proposer: bool, refused: bool) -> None:
     """The file's command gets no relay token and no service list, so ``[proposer] services`` with it fails the run.

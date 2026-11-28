@@ -82,6 +82,8 @@
   "submit.v2.optimizer.budget.max_runs": "अधिकतम स्कोरर रन",
   "submit.v2.optimizer.budget.max_runs.guided": "अधिकतम प्रयास",
   "submit.v2.optimizer.budget.min_runs": "इस ऑप्टिमाइज़र को कम से कम {p1} स्कोरर रन चाहिए।",
+  "submit.v2.optimizer.budget.no_run_limit": "रन की कोई सीमा नहीं। खर्च की सीमा रन को रोकती है।",
+  "submit.v2.optimizer.budget.no_limit": "कोई सीमा नहीं",
   "submit.v2.optimizer.budget.min_runs.guided": "कम से कम {p1} प्रयासों की अनुमति दें।",
   "submit.v2.optimizer.budget.title": "बजट",
   "submit.v2.optimizer.budget.title.guided": "कितना खर्च करें",

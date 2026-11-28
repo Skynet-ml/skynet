@@ -66,7 +66,6 @@ import {
 import { fileProposerCommand } from "../../lib/wizard-v2";
 import { Disclosure } from "../Disclosure";
 import { ModelConfigModal } from "../ModelConfigModal";
-import { MaxToolCallsField } from "../blackbox/MaxToolCallsField";
 import { ModelRoleRow } from "../blackbox/ModelRoleRow";
 import { ShinkaSettingsPanel } from "../blackbox/ShinkaSettingsPanel";
 import { Field, StepCard } from "../blackbox/shared";
@@ -390,11 +389,6 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
                 />
               </Field>
             )}
-            <MaxToolCallsField
-              id="v2-proposer-tool-calls"
-              value={proposer.max_tool_calls}
-              onChange={(value) => updateProposer({ max_tool_calls: value })}
-            />
             {isLocalMode() && (
               <Field label={msg("host_agent.cli.label")} htmlFor="v2-proposer-host-cli">
                 <Select
@@ -432,8 +426,6 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
           onChange={(next) => patchOptimizer({ shinka: next })}
           open={shinkaOpen}
           onOpenChange={setShinkaOpen}
-          maxToolCalls={proposer.max_tool_calls}
-          onMaxToolCallsChange={(value) => updateProposer({ max_tool_calls: value })}
           label={t(
             resolved === "auto"
               ? "submit.v2.optimizer.shinka.title_auto"

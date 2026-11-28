@@ -12,7 +12,8 @@ import { Field, StepCard } from "../blackbox/shared";
 import { v2Msg } from "./ArtifactConfirmCard";
 
 /**
- * Step 3's budget: how many scorer runs the optimizer may spend, the
+ * Step 3's budget: how many scorer runs the optimizer may spend (an empty
+ * field sets no run limit, so the spending limit stops the run), the
  * iteration cap where the engine honours one, and the spending limit with
  * the least it can be. The score that ends the run early is `[outcome] target`
  * in ascent.toml.
@@ -43,16 +44,21 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
         >
           <NumberInput
             id="v2-max-runs"
-            value={budget.max_scorer_runs}
+            value={budget.max_scorer_runs ?? ""}
             onChange={(value) => patchBudget({ max_scorer_runs: value })}
+            onClear={() => patchBudget({ max_scorer_runs: null })}
             min={minRuns}
             max={100000}
             step={10}
           />
-          {budget.max_scorer_runs < minRuns && (
-            <p className="text-xs text-[var(--warning)]" role="status">
-              {t("submit.v2.optimizer.budget.min_runs", { p1: String(minRuns) })}
-            </p>
+          {budget.max_scorer_runs == null ? (
+            <p className="text-xs text-muted-foreground">{t("submit.v2.optimizer.budget.no_run_limit")}</p>
+          ) : (
+            budget.max_scorer_runs < minRuns && (
+              <p className="text-xs text-[var(--warning)]" role="status">
+                {t("submit.v2.optimizer.budget.min_runs", { p1: String(minRuns) })}
+              </p>
+            )
           )}
         </Field>
         {iterationLimit && (

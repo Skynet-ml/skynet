@@ -4017,6 +4017,8 @@
   "submit.v2.optimizer.budget.max_runs": "מקסימום הרצות ניקוד",
   "submit.v2.optimizer.budget.max_runs.guided": "מקסימום ניסיונות",
   "submit.v2.optimizer.budget.min_runs": "האופטימייזר הזה צריך לפחות {p1} הרצות ניקוד.",
+  "submit.v2.optimizer.budget.no_run_limit": "אין מגבלת הרצות. מגבלת ההוצאה עוצרת את האופטימיזציה.",
+  "submit.v2.optimizer.budget.no_limit": "ללא מגבלה",
   "submit.v2.optimizer.budget.min_runs.guided": "צריך לאפשר לפחות {p1} ניסיונות.",
   "submit.v2.optimizer.budget.max_iterations": "מקסימום איטרציות",
   "submit.v2.optimizer.budget.max_iterations.guided": "מקסימום סבבים",

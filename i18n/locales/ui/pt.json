@@ -82,6 +82,8 @@
   "submit.v2.optimizer.budget.max_runs": "Máx. de execuções do avaliador",
   "submit.v2.optimizer.budget.max_runs.guided": "Máx. de tentativas",
   "submit.v2.optimizer.budget.min_runs": "Este otimizador precisa de pelo menos {p1} execuções do avaliador.",
+  "submit.v2.optimizer.budget.no_run_limit": "Sem limite de execuções. O limite de gastos para a execução.",
+  "submit.v2.optimizer.budget.no_limit": "Sem limite",
   "submit.v2.optimizer.budget.min_runs.guided": "Permita pelo menos {p1} tentativas.",
   "submit.v2.optimizer.budget.title": "Orçamento",
   "submit.v2.optimizer.budget.title.guided": "Quanto gastar",

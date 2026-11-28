@@ -34,12 +34,10 @@ def test_guest_event_framing_and_protocol_keep_their_image_names() -> None:
     """The guest frames events with the prefix older images print and the worker parses."""
     assert isolated_runner.EVENT_PREFIX == "SKYNET_JOB_EVENT "
     assert vercel_dspy.EVENT_PREFIX == isolated_runner.EVENT_PREFIX
-    assert SANDBOX_PROTOCOL == 24
+    assert SANDBOX_PROTOCOL == 25
     # A bump must decide again which older images can read the new request. An
-    # image before 23 refuses a local folder source (SKY-990). An image before
-    # 24 never sees draft_deleted, because staging removes it (SKY-997), but
-    # only the current protocol stays readable.
-    assert {24} == READABLE_PROTOCOLS
+    # image before 25 refuses a null scorer-run or tool-call cap (SKY-1032).
+    assert {25} == READABLE_PROTOCOLS
 
 
 def test_payload_route_keys_keep_their_image_names() -> None:

@@ -191,12 +191,17 @@ STORED_PAYLOAD_CONTEXT = {STORED_PAYLOAD_KEY: True}
 
 # Hard stops for a run. ``max_scorer_runs`` caps optimizer-driven scorer
 # calls (the final run that re-scores the starting point and the winner is
-# outside the cap);
+# outside the cap). ``None`` sets no scorer-run cap, so the run's total
+# spending budget is its stop; the scorer server then counts against
+# ``MAX_SCORER_RUNS``, because the engines plan with a finite number;
 # ``max_iterations`` caps proposer rounds for the engines that iterate
 # (Meta-Harness, AutoSaddler, ShinkaEvolve generations). The stop score is
 # ``[outcome] target`` in the repository's ascent.toml (SKY-691).
+MAX_SCORER_RUNS = 100_000
+
+
 class BlackboxBudget(BaseModel):
-    max_scorer_runs: int = Field(default=200, ge=1, le=100_000)
+    max_scorer_runs: int | None = Field(default=200, ge=1, le=MAX_SCORER_RUNS)
     max_iterations: int | None = Field(default=None, ge=1, le=1_000)
 
     # A private attribute is not a field: it stays out of ``model_dump()``,
@@ -601,9 +606,10 @@ class BlackboxTarget(BaseModel):
 # AutoResearch, AutoSaddler and the Auto lanes built from them). Any harness
 # Skynet offers for agent targets can be the proposer; the engine knobs mirror
 # the upstream engine configs and are ignored by engines that lack them.
-# ``max_tool_calls`` caps the tool calls one proposer session may make: the
-# harness is stopped once it starts one more, and the edits it already made
-# stand. It also bounds each ShinkaEvolve agent-editor session. Harnesses whose
+# ``max_tool_calls`` optionally caps the tool calls one proposer session may
+# make: the harness is stopped once it starts one more, and the edits it
+# already made stand. It also bounds each ShinkaEvolve agent-editor session.
+# The default is no cap; the app offers no setting for it. Harnesses whose
 # output reports no tool calls as they happen (a custom command) are not capped.
 # ``host_cli`` offers only Codex and Claude Code: Droid has no flag that skips
 # the user's own config, hooks and MCP servers, so it cannot run isolated.
@@ -614,7 +620,7 @@ class BlackboxProposer(BaseModel):
     max_candidates_per_iter: int | None = Field(default=None, ge=1, le=8)
     ralph: bool = True
     max_no_eval_seconds: float | None = Field(default=None, gt=0, le=7_200)
-    max_tool_calls: int = Field(default=100, ge=1, le=1000)
+    max_tool_calls: int | None = Field(default=None, ge=1, le=1000)
     host_cli: Literal["codex", "claude"] | None = None
     host_permission: Literal["workspace_only", "full_access"] = "workspace_only"
     # Input only: the serializer below writes the mark from ``model_fields_set``.

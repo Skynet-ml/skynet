@@ -82,6 +82,8 @@
   "submit.v2.optimizer.budget.max_runs": "Макс. запусков оценщика",
   "submit.v2.optimizer.budget.max_runs.guided": "Макс. попыток",
   "submit.v2.optimizer.budget.min_runs": "Этому оптимизатору нужно не меньше {p1} запусков оценщика.",
+  "submit.v2.optimizer.budget.no_run_limit": "Без лимита запусков. Лимит расходов останавливает запуск.",
+  "submit.v2.optimizer.budget.no_limit": "Без лимита",
   "submit.v2.optimizer.budget.min_runs.guided": "Разрешите не меньше {p1} попыток.",
   "submit.v2.optimizer.budget.title": "Бюджет",
   "submit.v2.optimizer.budget.title.guided": "Сколько потратить",

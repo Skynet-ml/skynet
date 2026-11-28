@@ -82,6 +82,8 @@
   "submit.v2.optimizer.budget.max_runs": "スコアラーの最大実行回数",
   "submit.v2.optimizer.budget.max_runs.guided": "最大試行回数",
   "submit.v2.optimizer.budget.min_runs": "このオプティマイザーには少なくとも {p1} 回のスコアラー実行が必要です。",
+  "submit.v2.optimizer.budget.no_run_limit": "実行回数の上限なし。支出上限で実行が止まります。",
+  "submit.v2.optimizer.budget.no_limit": "上限なし",
   "submit.v2.optimizer.budget.min_runs.guided": "少なくとも {p1} 回の試行を許可してください。",
   "submit.v2.optimizer.budget.title": "予算",
   "submit.v2.optimizer.budget.title.guided": "かける費用",

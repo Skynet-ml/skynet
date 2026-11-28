@@ -82,6 +82,8 @@
   "submit.v2.optimizer.budget.max_runs": "최대 스코어러 실행 횟수",
   "submit.v2.optimizer.budget.max_runs.guided": "최대 시도 횟수",
   "submit.v2.optimizer.budget.min_runs": "이 옵티마이저는 최소 {p1}회의 스코어러 실행이 필요합니다.",
+  "submit.v2.optimizer.budget.no_run_limit": "실행 횟수 제한 없음. 지출 한도가 실행을 멈춥니다.",
+  "submit.v2.optimizer.budget.no_limit": "제한 없음",
   "submit.v2.optimizer.budget.min_runs.guided": "최소 {p1}회 시도를 허용하세요.",
   "submit.v2.optimizer.budget.title": "예산",
   "submit.v2.optimizer.budget.title.guided": "사용할 비용",
