@@ -83,6 +83,7 @@
   "submit.v2.optimizer.budget.max_runs.guided": "Max. Versuche",
   "submit.v2.optimizer.budget.min_runs": "Dieser Optimierer braucht mindestens {p1} Bewertungsläufe.",
   "submit.v2.optimizer.budget.no_run_limit": "Kein Lauflimit. Das Ausgabenlimit stoppt den Lauf.",
+  "submit.v2.optimizer.budget.no_run_limit_uncapped": "Kein Lauflimit und kein Ausgabenlimit. Der Lauf läuft weiter, bis er fertig ist oder gestoppt wird.",
   "submit.v2.optimizer.budget.no_limit": "Kein Limit",
   "submit.v2.optimizer.budget.min_runs.guided": "Erlauben Sie mindestens {p1} Versuche.",
   "submit.v2.optimizer.budget.title": "Budget",

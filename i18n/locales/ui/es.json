@@ -83,6 +83,7 @@
   "submit.v2.optimizer.budget.max_runs.guided": "Intentos máx.",
   "submit.v2.optimizer.budget.min_runs": "Este optimizador necesita al menos {p1} ejecuciones del puntuador.",
   "submit.v2.optimizer.budget.no_run_limit": "Sin límite de ejecuciones. El límite de gasto detiene la ejecución.",
+  "submit.v2.optimizer.budget.no_run_limit_uncapped": "Sin límite de ejecuciones ni límite de gasto. La ejecución continúa hasta que termina o la detienes.",
   "submit.v2.optimizer.budget.no_limit": "Sin límite",
   "submit.v2.optimizer.budget.min_runs.guided": "Permite al menos {p1} intentos.",
   "submit.v2.optimizer.budget.title": "Presupuesto",

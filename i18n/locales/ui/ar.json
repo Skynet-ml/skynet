@@ -83,6 +83,7 @@
   "submit.v2.optimizer.budget.max_runs.guided": "الحد الأقصى للمحاولات",
   "submit.v2.optimizer.budget.min_runs": "يحتاج هذا المُحسِّن إلى {p1} تشغيلات للمُقيِّم على الأقل.",
   "submit.v2.optimizer.budget.no_run_limit": "لا حد لعدد التشغيلات. حد الإنفاق يوقف التشغيل.",
+  "submit.v2.optimizer.budget.no_run_limit_uncapped": "لا حد لعدد التشغيلات ولا حد للإنفاق. يستمر التشغيل حتى ينتهي أو توقفه.",
   "submit.v2.optimizer.budget.no_limit": "بلا حد",
   "submit.v2.optimizer.budget.min_runs.guided": "اسمح بـ {p1} محاولات على الأقل.",
   "submit.v2.optimizer.budget.title": "الميزانية",

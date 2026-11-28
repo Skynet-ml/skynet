@@ -13,7 +13,7 @@ import { v2Msg } from "./ArtifactConfirmCard";
 
 /**
  * Step 3's budget: how many scorer runs the optimizer may spend (an empty
- * field sets no run limit, so the spending limit stops the run), the
+ * field sets no run limit, so the spending limit stops the run, when there is one), the
  * iteration cap where the engine honours one, and the spending limit with
  * the least it can be. The score that ends the run early is `[outcome] target`
  * in ascent.toml.
@@ -52,7 +52,14 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
             step={10}
           />
           {budget.max_scorer_runs == null ? (
-            <p className="text-xs text-muted-foreground">{t("submit.v2.optimizer.budget.no_run_limit")}</p>
+            <p className="text-xs text-muted-foreground">
+              {/* With no spending limit either, no limit stops the run, so the text does not name one. */}
+              {t(
+                ctx.budgetUncapped
+                  ? "submit.v2.optimizer.budget.no_run_limit_uncapped"
+                  : "submit.v2.optimizer.budget.no_run_limit",
+              )}
+            </p>
           ) : (
             budget.max_scorer_runs < minRuns && (
               <p className="text-xs text-[var(--warning)]" role="status">

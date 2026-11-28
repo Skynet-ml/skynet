@@ -4018,6 +4018,7 @@
   "submit.v2.optimizer.budget.max_runs.guided": "Max tries",
   "submit.v2.optimizer.budget.min_runs": "This optimizer needs at least {p1} scorer runs.",
   "submit.v2.optimizer.budget.no_run_limit": "No run limit. The spending limit stops the run.",
+  "submit.v2.optimizer.budget.no_run_limit_uncapped": "No run limit and no spending limit. The run continues until it finishes or you stop it.",
   "submit.v2.optimizer.budget.no_limit": "No limit",
   "submit.v2.optimizer.budget.min_runs.guided": "Allow at least {p1} tries.",
   "submit.v2.optimizer.budget.max_iterations": "Max iterations",

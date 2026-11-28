@@ -6,6 +6,7 @@ import { ModelConfigModal, optimizerLabel } from "@/features/submit";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { CatalogModel, ModelConfig } from "@/shared/types/api";
 import {
   BLACKBOX_OPTIMIZERS,
@@ -142,7 +143,14 @@ export function OptimizationDefaults() {
             {msg("settings.optimization.max_runs.description")}
             {/* Like the wizard: with no saved value a new run has no scorer-run cap (SKY-1032). */}
             {prefs.optimizerMaxRuns == null && (
-              <span className="block">{msg("submit.v2.optimizer.budget.no_run_limit")}</span>
+              <span className="block">
+                {/* The Mac app has no spending limit, so its text does not name one. */}
+                {msg(
+                  isLocalMode()
+                    ? "submit.v2.optimizer.budget.no_run_limit_uncapped"
+                    : "submit.v2.optimizer.budget.no_run_limit",
+                )}
+              </span>
             )}
           </>
         }

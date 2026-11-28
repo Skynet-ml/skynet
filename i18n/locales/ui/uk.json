@@ -83,6 +83,7 @@
   "submit.v2.optimizer.budget.max_runs.guided": "Макс. спроб",
   "submit.v2.optimizer.budget.min_runs": "Цьому оптимізатору потрібно щонайменше {p1} запусків оцінювача.",
   "submit.v2.optimizer.budget.no_run_limit": "Без ліміту запусків. Ліміт витрат зупиняє запуск.",
+  "submit.v2.optimizer.budget.no_run_limit_uncapped": "Без ліміту запусків і ліміту витрат. Запуск триває, доки не завершиться або доки ви його не зупините.",
   "submit.v2.optimizer.budget.no_limit": "Без ліміту",
   "submit.v2.optimizer.budget.min_runs.guided": "Дозвольте щонайменше {p1} спроб.",
   "submit.v2.optimizer.budget.title": "Бюджет",

@@ -22,23 +22,41 @@ const { UserPrefsProvider } = await import("../hooks/use-user-prefs");
 const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
 const { OptimizationDefaults } = await import("./OptimizationDefaults");
 
+function render(): string {
+  return renderToStaticMarkup(
+    <SessionProvider session={null}>
+      <SettingsModalProvider>
+        <ByokKeysProvider>
+          <TooltipProvider>
+            <UserPrefsProvider>
+              <OptimizationDefaults />
+            </UserPrefsProvider>
+          </TooltipProvider>
+        </ByokKeysProvider>
+      </SettingsModalProvider>
+    </SessionProvider>,
+  );
+}
+
 void describe("OptimizationDefaults", () => {
   void it("shows no scorer-run cap when no default is saved, like the wizard (SKY-1032)", () => {
-    const html = renderToStaticMarkup(
-      <SessionProvider session={null}>
-        <SettingsModalProvider>
-          <ByokKeysProvider>
-            <TooltipProvider>
-              <UserPrefsProvider>
-                <OptimizationDefaults />
-              </UserPrefsProvider>
-            </TooltipProvider>
-          </ByokKeysProvider>
-        </SettingsModalProvider>
-      </SessionProvider>,
-    );
+    const html = render();
     assert.match(html, /id="settings-optimizer-max-runs"[^>]*value=""/);
-    assert.match(html, /submit\.v2\.optimizer\.budget\.no_run_limit/);
+    // The UI catalog does not load under jiti, so its strings render as their keys.
+    assert.match(html, /submit\.v2\.optimizer\.budget\.no_run_limit</);
     assert.doesNotMatch(html, /value="200"/);
+  });
+
+  void it("does not name a spending limit in the Mac app, which has none", () => {
+    const previousMode = process.env.APP_LOCAL_MODE;
+    process.env.APP_LOCAL_MODE = "1";
+    try {
+      const html = render();
+      assert.match(html, /submit\.v2\.optimizer\.budget\.no_run_limit_uncapped</);
+      assert.doesNotMatch(html, /submit\.v2\.optimizer\.budget\.no_run_limit</);
+    } finally {
+      if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;
+      else process.env.APP_LOCAL_MODE = previousMode;
+    }
   });
 });

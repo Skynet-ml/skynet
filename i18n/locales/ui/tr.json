@@ -83,6 +83,7 @@
   "submit.v2.optimizer.budget.max_runs.guided": "Maks. deneme",
   "submit.v2.optimizer.budget.min_runs": "Bu optimize edici en az {p1} puanlayıcı çalıştırması gerektirir.",
   "submit.v2.optimizer.budget.no_run_limit": "Çalıştırma sınırı yok. Harcama sınırı çalıştırmayı durdurur.",
+  "submit.v2.optimizer.budget.no_run_limit_uncapped": "Çalıştırma sınırı ve harcama sınırı yok. Çalıştırma, bitene veya siz durdurana kadar sürer.",
   "submit.v2.optimizer.budget.no_limit": "Sınır yok",
   "submit.v2.optimizer.budget.min_runs.guided": "En az {p1} denemeye izin verin.",
   "submit.v2.optimizer.budget.title": "Bütçe",

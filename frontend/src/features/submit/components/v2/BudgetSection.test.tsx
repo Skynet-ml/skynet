@@ -56,8 +56,15 @@ void describe("BudgetSection", () => {
   void it("shows a fresh run's empty scorer-run field as no run limit (SKY-1032)", () => {
     const html = render(initialWizardV2State("expert"));
     // The UI catalog does not load under jiti, so its strings render as their keys.
-    assert.match(html, /submit\.v2\.optimizer\.budget\.no_run_limit/);
+    assert.match(html, /submit\.v2\.optimizer\.budget\.no_run_limit</);
     assert.match(html, /id="v2-max-runs"[^>]*value=""/);
+  });
+
+  void it("does not name a spending limit when the run has no spending limit either", () => {
+    const state = initialWizardV2State("expert");
+    const html = render({ ...state, optimizer: { ...state.optimizer, budgetUncapped: true } });
+    assert.match(html, /submit\.v2\.optimizer\.budget\.no_run_limit_uncapped</);
+    assert.doesNotMatch(html, /submit\.v2\.optimizer\.budget\.no_run_limit</);
   });
 
   void it("shows a set scorer-run cap and no no-limit text", () => {
