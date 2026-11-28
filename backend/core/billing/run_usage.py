@@ -170,12 +170,12 @@ def _cache_split(usage: Mapping[str, Any] | None, input_tokens: int) -> tuple[in
 def _cache_priced_usd(
     prices: TokenPrices, input_tokens: int, output_tokens: int, split: tuple[int, int, int]
 ) -> tuple[float, float | None]:
-    """Price one call the way the Paradev usage page does, for display only.
+    """Price one call with the cache split, at the rates billing uses, for display only.
 
-    Cache reads cost the model's cache-read rate, or the full input rate when
-    the table has none (as billing charges them then), 5-minute writes 1.25
-    times the input rate and 1-hour writes twice it. Billing never uses this; it prices with
-    :func:`pricing.usage_cost_usd`.
+    Cache reads cost the model's cache-read rate and cache writes its
+    cache-write rate, each the full input rate when the table has none, as in
+    :func:`pricing.usage_cost_usd`. The table has one write rate, so 5-minute
+    and 1-hour writes share it. Billing never uses this function.
 
     Args:
         prices: The model's per-token prices.
@@ -191,13 +191,13 @@ def _cache_priced_usd(
     """
     read, write_5m, write_1h = split
     read_rate = prices.cache_read if prices.cache_read is not None else prices.prompt
+    write_rate = prices.cache_write if prices.cache_write is not None else prices.prompt
     uncached = input_tokens - read - write_5m - write_1h
     cost = (
         uncached * prices.prompt
         + output_tokens * prices.completion
         + read * read_rate
-        + write_5m * prices.prompt * 1.25
-        + write_1h * prices.prompt * 2
+        + (write_5m + write_1h) * write_rate
     )
     if prices.cache_read is None:
         return cost, None
@@ -378,7 +378,6 @@ def aggregate(
             row.cached_input_tokens = (row.cached_input_tokens or 0) + cache_read
             row.cache_write_tokens = (row.cache_write_tokens or 0) + cache_write
             prices = cached_token_prices(model) if model is not None else None
-            # The direct usage block reports no 1-hour split, so its writes count as 5-minute ones.
             savings = _cache_priced_usd(prices, prompt, completion, (cache_read, cache_write, 0))[1] if prices else None
             if savings is not None:
                 row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)

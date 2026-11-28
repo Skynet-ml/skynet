@@ -4644,6 +4644,6 @@
   "tooltip.usage_tab.col.input": "傳俾模型嘅 token，包括 cache 入面嘅 token。",
   "tooltip.usage_tab.col.latency": "每次呼叫攞到答覆所用嘅平均時間。",
   "tooltip.usage_tab.col.output": "模型喺答覆入面寫嘅 token。",
-  "tooltip.usage_tab.cache.cached": "由供應商 cache 讀取嘅輸入 token，同埋佢哋喺全部輸入 token 入面嘅比例。cache token 平啲。",
+  "tooltip.usage_tab.cache.cached": "由供應商 cache 讀取嘅輸入 token，同埋佢哋喺全部輸入 token 入面嘅比例。cache token 可能會平啲。",
   "tooltip.usage_tab.cache.savings": "扣除寫入 cache 嘅額外成本之後，cache 喺呢啲呼叫度慳咗幾多。寫入成本多過讀取慳到嘅錢時，數值會係負數。"
 }

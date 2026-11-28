@@ -4644,6 +4644,6 @@
   "tooltip.usage_tab.col.input": "发送给模型的 token，包括 cache 中的 token。",
   "tooltip.usage_tab.col.latency": "每次调用获得回答所用的平均时间。",
   "tooltip.usage_tab.col.output": "模型在回答中写出的 token。",
-  "tooltip.usage_tab.cache.cached": "从提供商 cache 读取的输入 token，以及它们在全部输入 token 中的占比。cache token 更便宜。",
+  "tooltip.usage_tab.cache.cached": "从提供商 cache 读取的输入 token，以及它们在全部输入 token 中的占比。cache token 可能更便宜。",
   "tooltip.usage_tab.cache.savings": "扣除写入 cache 的额外成本后，cache 在这些调用上节省的金额。写入成本高于读取节省的金额时，该值为负数。"
 }

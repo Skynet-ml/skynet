@@ -3614,7 +3614,7 @@
   "tooltip.usage_tab.col.cost": "What these calls charged your wallet.",
   "tooltip.usage_tab.col.calls": "The number of model calls.",
   "tooltip.usage_tab.col.input": "Tokens sent to the model, cached tokens included.",
-  "tooltip.usage_tab.cache.cached": "Input tokens read from the provider's cache, and their share of all input tokens. Cached tokens cost less.",
+  "tooltip.usage_tab.cache.cached": "Input tokens read from the provider's cache, and their share of all input tokens. Cached tokens can cost less.",
   "tooltip.usage_tab.col.output": "Tokens the model wrote in its answers.",
   "tooltip.usage_tab.cache.savings": "What the cache saved on these calls, after the extra cost of writing to the cache. It is negative when the writes cost more than the reads saved.",
   "tooltip.usage_tab.col.latency": "The average time each call took to get an answer.",

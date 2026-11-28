@@ -4644,6 +4644,6 @@
   "tooltip.usage_tab.col.input": "モデルに送ったトークン。cache のトークンも含みます。",
   "tooltip.usage_tab.col.latency": "各呼び出しが回答を得るまでにかかった平均時間。",
   "tooltip.usage_tab.col.output": "モデルが回答で書いたトークン。",
-  "tooltip.usage_tab.cache.cached": "プロバイダーの cache から読み込んだ入力トークンと、全入力トークンに占める割合。cache のトークンは安くなります。",
+  "tooltip.usage_tab.cache.cached": "プロバイダーの cache から読み込んだ入力トークンと、全入力トークンに占める割合。cache のトークンは安くなる場合があります。",
   "tooltip.usage_tab.cache.savings": "cache への書き込みの追加費用を差し引いた後、cache がこれらの呼び出しで節約した額。書き込みの費用が読み取りの節約を上回るとマイナスになります。"
 }

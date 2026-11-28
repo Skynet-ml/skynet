@@ -4644,6 +4644,6 @@
   "tooltip.usage_tab.col.input": "मॉडल को भेजे गए टोकन, cache वाले टोकन सहित।",
   "tooltip.usage_tab.col.latency": "हर कॉल को जवाब मिलने में लगा औसत समय।",
   "tooltip.usage_tab.col.output": "मॉडल ने अपने जवाबों में जो टोकन लिखे।",
-  "tooltip.usage_tab.cache.cached": "प्रदाता के cache से पढ़े गए इनपुट टोकन, और सभी इनपुट टोकन में उनका हिस्सा। cache वाले टोकन सस्ते होते हैं।",
+  "tooltip.usage_tab.cache.cached": "प्रदाता के cache से पढ़े गए इनपुट टोकन, और सभी इनपुट टोकन में उनका हिस्सा। cache वाले टोकन सस्ते हो सकते हैं।",
   "tooltip.usage_tab.cache.savings": "cache में लिखने की अतिरिक्त लागत के बाद, cache ने इन कॉल पर कितनी बचत की। जब लिखने की लागत पढ़ने की बचत से ज़्यादा हो, तो यह ऋणात्मक होती है।"
 }

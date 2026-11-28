@@ -493,13 +493,20 @@ def _cli_call(**split: int) -> dict[str, Any]:
     return evidence
 
 
-def test_subscription_call_prices_the_cache_split_like_paradev(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Price reads at full input with no cache-read rate, 5-minute writes at 1.25x and 1-hour at 2x, display only."""
+def _billing_cents(prices: TokenPrices, read: int = 0, write: int = 0) -> Decimal:
+    """Price a 1000-in, 20-out call the way billing does, in cents."""
+    usage = ModelUsage("m", 1000, 20, cache_read_tokens=read, cache_write_tokens=write)
+    return Decimal(str(usage_cost_usd(usage, prices=prices))) / Decimal("0.01")
+
+
+def test_subscription_call_prices_the_cache_split_like_billing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Price reads and writes at full input when the table has no cache rates, as billing does, for display only."""
     monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: _PRICES)
     evidence = _cli_call(cache_read_tokens=600, cache_write_5m_tokens=100, cache_write_1h_tokens=50)
     (row,) = aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=evidence)], proposer=False)
-    cost = 250 * 4e-6 + 20 * 10e-6 + 600 * 4e-6 + 100 * 5e-6 + 50 * 8e-6
+    cost = 1000 * 4e-6 + 20 * 10e-6
     assert row.api_rate_cents == pytest.approx(Decimal(str(cost)) / Decimal("0.01"))
+    assert row.api_rate_cents == pytest.approx(_billing_cents(_PRICES, read=600, write=150))
     assert (row.input_tokens, row.cached_input_tokens, row.cache_write_tokens) == (1000, 600, 150)
     assert row.charged_units == 0
 
@@ -515,24 +522,36 @@ def test_no_cache_read_price_reports_no_savings(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_cache_savings_are_net_of_the_write_premium(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Subtract the extra cost of cache writes from what the reads saved."""
-    prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6)
+    """Subtract the extra cost of cache writes, at the billing write rate, from what the reads saved."""
+    prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6, cache_write=5e-6)
     monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: prices)
     evidence = _cli_call(cache_read_tokens=600, cache_write_5m_tokens=100, cache_write_1h_tokens=50)
     (row,) = aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=evidence)], proposer=False)
-    net = 600 * 3e-6 - 100 * 4e-6 * 0.25 - 50 * 4e-6
+    net = 600 * 3e-6 - 150 * 1e-6
     assert row.cache_savings_cents == pytest.approx(Decimal(str(net)) / Decimal("0.01"))
+    assert row.cache_savings_cents == pytest.approx(
+        _billing_cents(prices) - _billing_cents(prices, read=600, write=150)
+    )
 
 
 def test_writes_only_call_has_negative_savings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Show the write premium as a negative saving when the call read nothing from the cache."""
-    prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6)
+    prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6, cache_write=5e-6)
     monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: prices)
     evidence = _cli_call(cache_read_tokens=0, cache_write_5m_tokens=400, cache_write_1h_tokens=100)
     (row,) = aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=evidence)], proposer=False)
     assert row.cache_savings_cents is not None
     assert row.cache_savings_cents < 0
-    assert row.cache_savings_cents == pytest.approx(Decimal(str(-(400 * 1e-6 + 100 * 4e-6))) / Decimal("0.01"))
+    assert row.cache_savings_cents == pytest.approx(Decimal(str(-500 * 1e-6)) / Decimal("0.01"))
+
+
+def test_writes_at_the_input_rate_save_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Show zero savings for a writes-only call when the write rate equals the input rate."""
+    prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6, cache_write=4e-6)
+    monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: prices)
+    evidence = _cli_call(cache_read_tokens=0, cache_write_5m_tokens=400, cache_write_1h_tokens=100)
+    (row,) = aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=evidence)], proposer=False)
+    assert row.cache_savings_cents == pytest.approx(Decimal(0))
 
 
 def test_cache_read_uses_the_model_cache_rate_when_known(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -625,6 +644,7 @@ def test_direct_proposer_usage_keeps_its_cache_split(monkeypatch: pytest.MonkeyP
     """Show the cached input, cache writes and net savings of proposer calls on the owner's own key."""
     prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6)
     monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: prices)
+    monkeypatch.setattr(pricing, "model_token_prices", lambda _model: prices)
     usage = {
         "model": "claude-sonnet-4-5",
         "calls": 2,
@@ -635,8 +655,10 @@ def test_direct_proposer_usage_keeps_its_cache_split(monkeypatch: pytest.MonkeyP
     }
     (row,) = aggregate([], proposer=True, direct_usage=[usage])
     assert (row.input_tokens, row.cached_input_tokens, row.cache_write_tokens) == (1000, 600, 100)
-    net = 600 * 3e-6 - 100 * 4e-6 * 0.25
-    assert row.cache_savings_cents == pytest.approx(Decimal(str(net)) / Decimal("0.01"))
+    assert row.cache_savings_cents == pytest.approx(Decimal(str(600 * 3e-6)) / Decimal("0.01"))
+    uncached = Decimal(str(1000 * 4e-6 + 50 * 10e-6)) / Decimal("0.01")
+    assert row.provider_cents is not None
+    assert row.cache_savings_cents == pytest.approx(uncached - row.provider_cents)
     assert row.charged_units == 0
 
 

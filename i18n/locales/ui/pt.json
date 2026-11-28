@@ -4644,6 +4644,6 @@
   "tooltip.usage_tab.col.input": "Tokens enviados ao modelo, incluindo os do cache.",
   "tooltip.usage_tab.col.latency": "O tempo médio que cada chamada levou para receber uma resposta.",
   "tooltip.usage_tab.col.output": "Tokens que o modelo escreveu nas respostas.",
-  "tooltip.usage_tab.cache.cached": "Tokens de entrada lidos do cache do provedor e a parte deles em todos os tokens de entrada. Tokens em cache custam menos.",
+  "tooltip.usage_tab.cache.cached": "Tokens de entrada lidos do cache do provedor e a parte deles em todos os tokens de entrada. Tokens em cache podem custar menos.",
   "tooltip.usage_tab.cache.savings": "O que a cache poupou nestas chamadas, depois do custo extra de escrever na cache. É negativo quando as escritas custaram mais do que as leituras pouparam."
 }

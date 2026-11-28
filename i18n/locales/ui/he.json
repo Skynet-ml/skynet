@@ -3614,7 +3614,7 @@
   "tooltip.usage_tab.col.cost": "מה שהקריאות האלה חייבו מהארנק שלך.",
   "tooltip.usage_tab.col.calls": "מספר הקריאות למודל.",
   "tooltip.usage_tab.col.input": "טוקנים שנשלחו למודל, כולל טוקנים מ-cache.",
-  "tooltip.usage_tab.cache.cached": "טוקני קלט שנקראו מה-cache של הספק, והחלק שלהם מכל טוקני הקלט. טוקנים מ-cache עולים פחות.",
+  "tooltip.usage_tab.cache.cached": "טוקני קלט שנקראו מה-cache של הספק, והחלק שלהם מכל טוקני הקלט. טוקנים מ-cache יכולים לעלות פחות.",
   "tooltip.usage_tab.col.output": "טוקנים שהמודל כתב בתשובות שלו.",
   "tooltip.usage_tab.cache.savings": "כמה ה-cache חסך בקריאות האלה, אחרי העלות הנוספת של הכתיבה ל-cache. הסכום שלילי כשהכתיבה עלתה יותר ממה שהקריאה חסכה.",
   "tooltip.usage_tab.col.latency": "הזמן הממוצע שלקח לכל קריאה לקבל תשובה.",

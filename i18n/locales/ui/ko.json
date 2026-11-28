@@ -4644,6 +4644,6 @@
   "tooltip.usage_tab.col.input": "모델에 보낸 토큰으로, cache 토큰도 포함합니다.",
   "tooltip.usage_tab.col.latency": "각 호출이 답변을 받기까지 걸린 평균 시간.",
   "tooltip.usage_tab.col.output": "모델이 답변에 쓴 토큰.",
-  "tooltip.usage_tab.cache.cached": "공급자의 cache에서 읽은 입력 토큰과 전체 입력 토큰 중 그 비율. cache 토큰은 비용이 더 적습니다.",
+  "tooltip.usage_tab.cache.cached": "공급자의 cache에서 읽은 입력 토큰과 전체 입력 토큰 중 그 비율. cache 토큰은 비용이 더 적을 수 있습니다.",
   "tooltip.usage_tab.cache.savings": "cache 쓰기의 추가 비용을 뺀 뒤 cache가 이 호출들에서 절약한 금액입니다. 쓰기 비용이 읽기로 절약한 금액보다 크면 음수입니다."
 }
