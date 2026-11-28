@@ -3,7 +3,7 @@ import { test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 
-const { useSeenOnLeave } = await import("./use-seen-on-leave.ts");
+const { useResyncOnTurnEnd, useSeenOnLeave } = await import("./use-seen-on-leave.ts");
 const { createRoot } = await import("react-dom/client");
 
 interface Props {
@@ -38,6 +38,41 @@ test("the chat on view is marked seen when its turn ends, on a switch, and when 
     assert.deepEqual(seen, ["a", "a"]);
     await show({ id: "b", busy: false, shown: false });
     assert.deepEqual(seen, ["a", "a", "b"]);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("the chat lists are read again when any chat's turn ends, also one not on view", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  let reads = 0;
+  const resync = () => {
+    reads += 1;
+  };
+  function Probe({ busy }: { busy: ReadonlySet<string> }) {
+    useResyncOnTurnEnd(busy, resync);
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const show = (ids: string[]) =>
+    React.act(async () => root.render(React.createElement(Probe, { busy: new Set(ids) })));
+  try {
+    await show([]);
+    await show(["a"]);
+    await show(["a", "b"]);
+    assert.equal(reads, 0);
+    // "b" runs in the background while "a" is on view.
+    await show(["a"]);
+    assert.equal(reads, 1);
+    await show([]);
+    assert.equal(reads, 2);
+    await show([]);
+    assert.equal(reads, 2);
   } finally {
     await React.act(async () => root.unmount());
   }

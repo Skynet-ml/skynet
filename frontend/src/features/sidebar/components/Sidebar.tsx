@@ -105,6 +105,7 @@ import {
   filterByOwner,
   mergeRunLists,
   parseRunView,
+  newlyShownLists,
   pollLists,
   type RunView,
 } from "../lib/run-view";
@@ -329,9 +330,6 @@ export function Sidebar() {
   // The polls read only the lists the owner filter shows.
   const ownerRef = React.useRef(view.owner);
   const ownActiveRef = React.useRef(false);
-  React.useEffect(() => {
-    ownerRef.current = view.owner;
-  }, [view.owner]);
   const fetchData = React.useCallback(async (read: { mine: boolean; shared: boolean } = BOTH_LISTS) => {
     void fetchFolders();
     try {
@@ -378,6 +376,12 @@ export function Sidebar() {
       if (isCurrentSide(web)) setJobsSide(web);
     }
   }, [listPage, fetchFolders, hostedRetry.failed, web, isCurrentSide]);
+
+  React.useEffect(() => {
+    const read = newlyShownLists(ownerRef.current, view.owner, ownActiveRef.current);
+    ownerRef.current = view.owner;
+    if (read) void fetchData(read);
+  }, [view.owner, fetchData]);
 
   React.useEffect(() => {
     // Dep change (login / admin toggle) — reset depth so the next fetch

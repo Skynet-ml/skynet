@@ -33,3 +33,28 @@ export function useSeenOnLeave(
     if (switched || turnEnded || hidden) markSeen(was.id);
   }, [shownId, busy, shown, markSeen]);
 }
+
+/**
+ * Read the chat lists again when a chat's turn ends.
+ *
+ * The server moves ``updated_at`` when it saves the reply, and no event tells
+ * the stores. Without a new read, a chat that finished while the user looked at
+ * another one keeps its old time and shows no unread dot.
+ *
+ * Args:
+ *   busyIds: The chats with a turn running or queued.
+ *   resync: Reads the lists again.
+ */
+export function useResyncOnTurnEnd(busyIds: ReadonlySet<string>, resync: () => void): void {
+  const prev = React.useRef(busyIds);
+  React.useEffect(() => {
+    const was = prev.current;
+    prev.current = busyIds;
+    for (const id of was) {
+      if (!busyIds.has(id)) {
+        resync();
+        return;
+      }
+    }
+  }, [busyIds, resync]);
+}

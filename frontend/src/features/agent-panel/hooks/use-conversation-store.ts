@@ -117,6 +117,8 @@ export interface ConversationStoreState {
    *  Resolves true when the model title is there. */
   reloadTitle: (id: string, cutTitle: string) => Promise<boolean>;
   markSeen: (id: string) => void;
+  /** Read the list again here and in every other store, as after a saved reply. */
+  resync: () => void;
 }
 
 export interface UseConversationStoreArgs {
@@ -311,6 +313,11 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
 
   const markSeen = markSeenShared;
 
+  const resync = React.useCallback(() => {
+    void refresh(lastParams.current);
+    announce();
+  }, [refresh, announce]);
+
   const unreadIds = React.useMemo(() => {
     const out = new Set<string>();
     for (const row of conversations) {
@@ -337,5 +344,6 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     applyTitle,
     reloadTitle,
     markSeen,
+    resync,
   };
 }

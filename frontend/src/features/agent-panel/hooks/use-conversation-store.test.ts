@@ -372,3 +372,49 @@ test("a change another store announces keeps this store's search, and an older l
     await React.act(async () => root.unmount());
   }
 });
+
+test("a resync after a saved reply reads every store's list again, so the sidebar shows the chat unread", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  dom.window.localStorage.clear();
+  let updatedAt = "2026-01-01T00:00:00Z";
+  const asked: string[] = [];
+  Object.assign(globalThis, {
+    storeTestWeb: true,
+    storeTestList: async () => {
+      asked.push("list");
+      return [
+        { id: "b", title: "b", pinned: false, archivedAt: null, createdAt: updatedAt, updatedAt, preview: null },
+      ];
+    },
+  });
+  const stores: Record<string, ReturnType<typeof useConversationStore>> = {};
+  function Probe({ name }: { name: string }) {
+    stores[name] = useConversationStore({ enabled: true });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await React.act(async () =>
+      root.render([
+        React.createElement(Probe, { key: "panel", name: "panel" }),
+        React.createElement(Probe, { key: "sidebar", name: "sidebar" }),
+      ]),
+    );
+    await React.act(async () => stores.panel!.markSeen("b"));
+    assert.equal(stores.sidebar!.unreadIds.has("b"), false);
+
+    // The server saves the reply after the user left the chat.
+    updatedAt = new Date(Date.now() + 60_000).toISOString();
+    asked.length = 0;
+    await React.act(async () => stores.panel!.resync());
+    assert.equal(asked.length, 2);
+    assert.equal(stores.sidebar!.unreadIds.has("b"), true);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});

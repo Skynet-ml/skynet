@@ -7,7 +7,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, {
   alias: { "@/": `${path.join(process.cwd(), "src")}/` },
 });
-const { DEFAULT_RUN_VIEW, filterByOwner, isFiltered, mergeRunLists, parseRunView, pollLists } =
+const { DEFAULT_RUN_VIEW, filterByOwner, isFiltered, mergeRunLists, newlyShownLists, parseRunView, pollLists } =
   await jiti.import<typeof import("./run-view.ts")>("./run-view");
 
 type Job = Parameters<typeof mergeRunLists>[0]["mine"][number];
@@ -48,6 +48,16 @@ test("a poll reads only the lists the owner filter shows", () => {
   assert.deepEqual(pollLists("shared", false), { mine: false, shared: true });
   // An active owned run keeps the Dashboard badge live.
   assert.deepEqual(pollLists("shared", true), { mine: true, shared: true });
+});
+
+test("a new owner filter reads at once only the lists the old filter's polls skipped", () => {
+  assert.deepEqual(newlyShownLists("mine", "shared", false), { mine: false, shared: true });
+  assert.deepEqual(newlyShownLists("mine", "all", false), { mine: false, shared: true });
+  assert.deepEqual(newlyShownLists("shared", "mine", false), { mine: true, shared: false });
+  assert.equal(newlyShownLists("all", "mine", false), null);
+  assert.equal(newlyShownLists("mine", "mine", false), null);
+  // An active owned run kept the owned list live under "shared".
+  assert.equal(newlyShownLists("shared", "mine", true), null);
 });
 
 test("the owner filter keeps all, only owned, or only shared runs", () => {

@@ -121,6 +121,29 @@ export function pollLists(owner: OwnerFilter, ownActive: boolean): { mine: boole
 }
 
 /**
+ * Pick the run lists a new owner filter shows that the polls under the old one skipped.
+ *
+ * Args:
+ *   was: The old owner filter.
+ *   owner: The new owner filter.
+ *   ownActive: Whether one of the caller's own runs is active.
+ *
+ * Returns:
+ *   The lists to read at once, as they can be one poll interval old, or null
+ *   when the polls already kept every shown list live.
+ */
+export function newlyShownLists(
+  was: OwnerFilter,
+  owner: OwnerFilter,
+  ownActive: boolean,
+): { mine: boolean; shared: boolean } | null {
+  const before = pollLists(was, ownActive);
+  const now = pollLists(owner, ownActive);
+  const read = { mine: now.mine && !before.mine, shared: now.shared && !before.shared };
+  return read.mine || read.shared ? read : null;
+}
+
+/**
  * Keep the runs the owner filter shows.
  *
  * Args:
