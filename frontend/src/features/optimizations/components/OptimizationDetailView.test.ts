@@ -108,6 +108,7 @@ const { CancelRunButton, detailTabHref, levelShowsDetailTab, runHeaderActions } 
       isShare: boolean,
       levelAllows: boolean,
       linkedTab: string,
+      currentTab: string,
     ) => boolean;
     CancelRunButton: React.ComponentType<{ id: string; source: "local"; onCancelled: () => void }>;
     runHeaderActions: (args: {
@@ -260,16 +261,43 @@ void describe("the detail tab lives in the URL (SKY-1031)", () => {
     );
   });
 
-  void it("a gated tab stays only when it is the first linked tab or the view is a share", () => {
-    assert.equal(levelShowsDetailTab("config", false, false, "config"), true, "first linked tab");
-    assert.equal(levelShowsDetailTab("config", false, false, "overview"), false, "gated");
-    assert.equal(levelShowsDetailTab("config", true, false, "overview"), true, "share view");
-    assert.equal(levelShowsDetailTab("logs", false, true, "config"), true, "level allows");
+  void it("a gated tab shows only when it is linked, in the URL now, or in a share view", () => {
+    assert.equal(
+      levelShowsDetailTab("config", false, false, "config", "logs"),
+      true,
+      "first linked tab",
+    );
+    assert.equal(
+      levelShowsDetailTab("config", false, false, "overview", "overview"),
+      false,
+      "gated",
+    );
+    assert.equal(
+      levelShowsDetailTab("config", true, false, "overview", "overview"),
+      true,
+      "share view",
+    );
+    assert.equal(
+      levelShowsDetailTab("logs", false, true, "config", "config"),
+      true,
+      "level allows",
+    );
+    // Back after a remount: the page opened on Overview, then Back set ?tab=code.
+    assert.equal(
+      levelShowsDetailTab("code", false, false, "overview", "code"),
+      true,
+      "the URL tab after Back",
+    );
   });
 
   void it("captures the first linked tab once, so a later click keeps it", () => {
     const source = readFileSync(new URL("./OptimizationDetailView.tsx", import.meta.url), "utf8");
     assert.match(source, /const \[linkedDetailTab\] = useState\(detailTab\);/);
     assert.ok(!source.includes("const linkedDetailTab ="), "no per-render linked tab");
+    assert.match(
+      source.replace(/\s+/g, " "),
+      /levelShowsDetailTab\(tab, isShare, levelTabGate\(tab\), linkedDetailTab, detailTab\)/,
+      "the view passes the URL tab",
+    );
   });
 });

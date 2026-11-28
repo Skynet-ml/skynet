@@ -137,6 +137,8 @@ export function detailTabHref(pathname: string, search: string, tab: string): st
  *   levelAllows: The experience level allows the tab.
  *   linkedTab: The tab the page first opened on. A deep link to a gated tab
  *     keeps it in the row after the user clicks another tab.
+ *   currentTab: The tab the URL names now. Back and Forward change it without
+ *     a remount, so a gated tab they open must still show with its content.
  *
  * Returns:
  *   True when the tab row shows the tab.
@@ -146,8 +148,9 @@ export function levelShowsDetailTab(
   isShare: boolean,
   levelAllows: boolean,
   linkedTab: string,
+  currentTab: string,
 ): boolean {
-  return isShare || levelAllows || tab === linkedTab;
+  return isShare || levelAllows || tab === linkedTab || tab === currentTab;
 }
 
 /**
@@ -913,7 +916,7 @@ export function OptimizationDetailView({
   // The level trims desk tabs, but a deep link to one still opens it: the
   // linked tab is kept rather than stranding the link on Overview.
   const levelShowsTab = (tab: string) =>
-    levelShowsDetailTab(tab, isShare, levelTabGate(tab), linkedDetailTab);
+    levelShowsDetailTab(tab, isShare, levelTabGate(tab), linkedDetailTab, detailTab);
   const showLogsTab = levelShowsTab("logs");
   const showBestVersionTab = jobIsBlackbox && !!job.blackbox_result;
   // A remote-scorer black-box run has no code to show at all.
