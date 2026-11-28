@@ -3954,6 +3954,7 @@
   "submit.v2.optimizer.source.list_aria": "מקורות עבור {p1}",
   "submit.v2.optimizer.plan.desc": "בחרו איך {term.appName} ישפר את המשימה וכמה ניסיונות מותר לו. המודלים נלקחים מברירות המחדל שלכם.",
   "submit.v2.optimizer.plan.settings": "שינוי ברירות המחדל בהגדרות",
+  "submit.v2.optimizer.budget.header": "קבעו את הסכום המרבי שההרצה יכולה להוציא. היא נעצרת בגבול הזה ושומרת את הגרסה הטובה ביותר שמצאה.",
   "submit.v2.optimizer.unavailable": "לא זמין להרצה בשרת כרגע.",
   "submit.v2.optimizer.unavailable.guided": "לא זמין כרגע.",
   "submit.v2.optimizer.sandbox_unavailable": "סביבת ההרצה המבודדת לא זמינה, ולכן אי אפשר להתחיל הרצות כרגע.",

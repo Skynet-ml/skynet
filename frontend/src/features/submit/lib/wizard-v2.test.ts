@@ -33,7 +33,7 @@ const {
   workspacePathIssue,
   writeWorkspaceFile,
 } = await import("./wizard-v2.ts");
-const { stepPages } = await import("./wizard-pages.ts");
+const { optimizerHeaderKey, stepPages } = await import("./wizard-pages.ts");
 const { agentRepoFields, isLocalRepo, repoIssue, sandboxCatalogForRepo, withLocalFolder } = await import("./wizard-v2.ts");
 
 // A repository run whose interview found it needs data, so every step shows.
@@ -220,14 +220,21 @@ test("Inputs is one screen, before and after data arrives", () => {
   assert.deepEqual(stepPages("inputs", readyState("expert")), ["source"]);
 });
 
-test("Optimizer screens: Standard sees one plan screen, Expert and a blocked Guided the three", () => {
-  assert.deepEqual(stepPages("optimizer", readyState("standard")), ["plan"]);
+test("Optimizer screens: Standard sees the plan and budget screens, Expert and a blocked Guided the three", () => {
+  assert.deepEqual(stepPages("optimizer", readyState("standard")), ["plan", "budget"]);
   assert.deepEqual(stepPages("optimizer", readyState("expert")), ["optimizer", "models", "budget"]);
   assert.deepEqual(stepPages("optimizer", readyState("guided", false)), [
     "optimizer",
     "models",
     "budget",
   ]);
+});
+
+test("the optimizer header copy follows the screen on view", () => {
+  assert.equal(optimizerHeaderKey("plan"), "submit.v2.optimizer.plan.desc");
+  assert.equal(optimizerHeaderKey("budget"), "submit.v2.optimizer.budget.header");
+  assert.equal(optimizerHeaderKey("optimizer"), "submit.v2.optimizer.desc");
+  assert.equal(optimizerHeaderKey("models"), "submit.v2.optimizer.desc");
 });
 
 test("switching to Guided on the Optimizer step moves on to the next step", () => {
@@ -250,7 +257,7 @@ test("switching level keeps every answer and re-lays out the current step", () =
   const expert = withLevel(onOptimizer, "expert", false);
   assert.equal(expert.step, "optimizer");
   assert.deepEqual({ ...expert, level: "standard" }, onOptimizer);
-  assert.deepEqual(stepPages("optimizer", onOptimizer), ["plan"]);
+  assert.deepEqual(stepPages("optimizer", onOptimizer), ["plan", "budget"]);
   assert.deepEqual(stepPages("optimizer", expert), ["optimizer", "models", "budget"]);
 
   const onMetric = { ...readyState("guided"), step: "metric" as const };

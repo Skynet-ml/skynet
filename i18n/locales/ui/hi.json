@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "{p1} के स्रोत",
   "submit.v2.optimizer.plan.desc": "चुनें कि {term.appName} आपके कार्य को कैसे बेहतर करे और कितनी कोशिशें करे। मॉडल आपके डिफ़ॉल्ट से आते हैं।",
   "submit.v2.optimizer.plan.settings": "सेटिंग्स में डिफ़ॉल्ट बदलें",
+  "submit.v2.optimizer.budget.header": "तय करें कि यह रन अधिकतम कितना खर्च कर सकता है। यह उस सीमा पर रुक जाता है और मिला हुआ सबसे अच्छा संस्करण रखता है।",
   "submit.v2.optimizer.picker.desc": "ऑप्टिमाइज़र नए संस्करण प्रस्तावित करता है और सबसे ज़्यादा स्कोर वाला रखता है।",
   "submit.v2.optimizer.picker.desc.guided": "नए संस्करण आज़माने और सबसे अच्छा रखने का तरीका।",
   "submit.v2.optimizer.picker.label": "ऑप्टिमाइज़र",

@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "{p1} kaynakları",
   "submit.v2.optimizer.plan.desc": "{term.appName}'in görevinizi nasıl iyileştireceğini ve ne kadar deneyebileceğini seçin. Modeller varsayılanlarınızdan gelir.",
   "submit.v2.optimizer.plan.settings": "Varsayılanları Ayarlar'da değiştirin",
+  "submit.v2.optimizer.budget.header": "Bu çalıştırmanın en fazla ne kadar harcayabileceğini belirleyin. Bu sınırda durur ve bulduğu en iyi sürümü saklar.",
   "submit.v2.optimizer.picker.desc": "Optimize edici yeni sürümler önerir ve en yüksek puanlıları tutar.",
   "submit.v2.optimizer.picker.desc.guided": "Bu, yeni sürümler deneyen ve en iyisini tutan yöntemdir.",
   "submit.v2.optimizer.picker.label": "Optimize ediciler",

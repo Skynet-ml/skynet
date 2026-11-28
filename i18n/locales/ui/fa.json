@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "منابع {p1}",
   "submit.v2.optimizer.plan.desc": "انتخاب کنید {term.appName} چگونه وظیفه‌تان را بهبود دهد و چقدر اجازهٔ تلاش داشته باشد. مدل‌ها از پیش‌فرض‌های شما می‌آیند.",
   "submit.v2.optimizer.plan.settings": "تغییر پیش‌فرض‌ها در تنظیمات",
+  "submit.v2.optimizer.budget.header": "حداکثر مبلغی را که این اجرا می‌تواند خرج کند تعیین کنید. اجرا در این سقف متوقف می‌شود و بهترین نسخه‌ای را که یافته نگه می‌دارد.",
   "submit.v2.optimizer.picker.desc": "بهینه‌ساز نسخه‌های تازه پیشنهاد می‌دهد و آنکه بالاترین امتیاز را دارد نگه می‌دارد.",
   "submit.v2.optimizer.picker.desc.guided": "روش امتحان نسخه‌های تازه و نگه داشتن بهترین.",
   "submit.v2.optimizer.picker.label": "بهینه‌ساز",

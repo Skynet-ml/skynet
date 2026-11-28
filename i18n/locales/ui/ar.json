@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "مصادر {p1}",
   "submit.v2.optimizer.plan.desc": "اختر كيف يُحسّن {term.appName} مهمتك وكم محاولة يُسمح له بها. النماذج مأخوذة من إعداداتك الافتراضية.",
   "submit.v2.optimizer.plan.settings": "تغيير الإعدادات الافتراضية في الإعدادات",
+  "submit.v2.optimizer.budget.header": "حدّد أقصى مبلغ يمكن أن ينفقه هذا التشغيل. يتوقف عند هذا الحد ويحتفظ بأفضل نسخة وجدها.",
   "submit.v2.optimizer.picker.desc": "يقترح المُحسِّن نسخًا جديدة ويحتفظ بصاحبة أعلى درجة.",
   "submit.v2.optimizer.picker.desc.guided": "طريقة تجربة النسخ الجديدة والاحتفاظ بأفضلها.",
   "submit.v2.optimizer.picker.label": "المُحسِّن",

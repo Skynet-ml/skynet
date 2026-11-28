@@ -59,7 +59,7 @@ const STEP_VIEWS: Record<WizardStepId, (page: number, back: () => void) => React
 const FIRST_PAGES: Record<WizardStepId, number> = { task: 0, inputs: 0, optimizer: 0, metric: 0 };
 
 // The screens that set the spending limit, as `budgetContinueBlock` knows them.
-const LIMIT_SCREENS = ["budget", "plan"] as const;
+const LIMIT_SCREENS = ["budget"] as const;
 
 // One toast per shortfall, however often Continue is pressed.
 const SHORTFALL_TOAST_ID = "submit-budget-shortfall";

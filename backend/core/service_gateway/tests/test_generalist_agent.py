@@ -28,6 +28,7 @@ from core.service_gateway.agents.code import AgentStoppedError, _agent_error_pay
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
+    _SCREEN_ORDER,
     AUTOMATIC_TURN_PREFIX,
     CLONE_FOCUS,
     GENERALIST_SYSTEM_PROMPT,
@@ -197,7 +198,7 @@ def test_screen_refusal_names_each_fields_screen() -> None:
     patch = {"spending_limit_usd": 5, "repository": "acme/bot", "nonsense": 1}
     err = validate_wizard_screen("update_wizard_state", patch, WizardState(wizard_screen="brief"))
     assert err is not None
-    assert "spending_limit_usd is on the plan or budget screen" in err
+    assert "spending_limit_usd is on the budget screen" in err
     assert "repository is on the artifact screen" in err
     assert "nonsense is on no wizard screen" in err
     assert "nothing was saved" in err
@@ -215,18 +216,21 @@ def test_screen_refuses_every_write_after_a_move() -> None:
     assert "task_objective" in err
 
 
-def test_screen_plan_takes_engine_models_and_budget() -> None:
-    """Standard's one plan screen holds the engine, the models and the budget."""
+def test_screen_plan_takes_engine_and_models_but_not_the_budget() -> None:
+    """Standard's plan screen holds the engine and the models; the budget has its own screen."""
     patch = {
         "optimizer_choice": "auto",
         "model_config": {"name": "openai/gpt-4o"},
         "reflection_model_config": {"name": "openai/gpt-4o"},
-        "spending_limit_usd": 5.0,
     }
-    assert validate_wizard_screen("update_wizard_state", patch, WizardState(wizard_screen="plan")) is None
-    err = validate_wizard_screen("update_wizard_state", patch, WizardState(wizard_screen="optimizer"))
+    plan = WizardState(wizard_screen="plan")
+    assert validate_wizard_screen("update_wizard_state", patch, plan) is None
+    err = validate_wizard_screen("update_wizard_state", {**patch, "spending_limit_usd": 5.0}, plan)
     assert err is not None
     assert "spending_limit_usd" in err
+    err = validate_wizard_screen("update_wizard_state", patch, WizardState(wizard_screen="optimizer"))
+    assert err is not None
+    assert "model_config" in err
 
 
 def test_screen_allows_only_screenless_fields_on_a_screen_without_fields() -> None:
@@ -453,7 +457,7 @@ async def test_scoped_tool_refuses_an_off_screen_field_by_name() -> None:
     # pi_react calls tools from a worker thread; the wrapper waits on the loop.
     result = await asyncio.to_thread(tool, spending_limit_usd=5)
     assert isinstance(result, str)
-    assert "spending_limit_usd is on the plan or budget screen" in result
+    assert "spending_limit_usd is on the budget screen" in result
 
 
 @pytest.mark.asyncio
@@ -542,7 +546,6 @@ _FULL_SNAPSHOT: dict[str, Any] = {
                 "optimizer_choice",
                 "model_config",
                 "model_configured",
-                "max_cost_cents",
                 "task_objective",
                 "data_mode",
             },
@@ -1126,14 +1129,24 @@ def test_budget_screen_refuses_a_limit_below_the_estimate(patch: dict[str, Any],
         assert "$3.70" in problems[0]
 
 
-@pytest.mark.parametrize("screen", ["plan", "budget"])
-def test_spending_screens_ask_the_user_for_the_limit(screen: str) -> None:
-    """Both screens that hold the spending limit tell the agent to ask, not pick one."""
-    focus = SCREEN_FOCUS[screen]
+def test_budget_screen_asks_the_user_for_the_limit() -> None:
+    """The one screen that holds the spending limit tells the agent to ask, not pick one."""
+    assert "spending_floor_cents" not in SCREEN_FOCUS["plan"]
+    focus = SCREEN_FOCUS["budget"]
     assert "only the user decides it" in focus
     assert "spending_floor_cents" in focus
     assert "wait for the answer" in focus
     assert "do not ask whether to continue" in focus
+
+
+def test_screen_order_puts_the_plan_before_the_budget() -> None:
+    """Standard walks the plan screen, then the budget screen (SKY-1029)."""
+    assert _SCREEN_ORDER.index("plan") < _SCREEN_ORDER.index("budget")
+
+
+def test_budget_focus_names_no_model_or_optimizer_change() -> None:
+    """The budget screen cannot change models or the optimizer, so its focus does not mention it."""
+    assert "changed models" not in SCREEN_FOCUS["budget"]
 
 
 def _wizard_tool() -> dspy.Tool:

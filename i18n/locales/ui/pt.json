@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "Fontes de {p1}",
   "submit.v2.optimizer.plan.desc": "Escolha como o {term.appName} melhora sua tarefa e quanto pode tentar. Os modelos vêm dos seus padrões.",
   "submit.v2.optimizer.plan.settings": "Alterar os padrões nas Configurações",
+  "submit.v2.optimizer.budget.header": "Defina quanto esta execução pode gastar no máximo. Para nesse limite e mantém a melhor versão que encontrou.",
   "submit.v2.optimizer.picker.desc": "O otimizador propõe novas versões e mantém as que têm melhor pontuação.",
   "submit.v2.optimizer.picker.desc.guided": "É o método que experimenta novas versões e fica com a melhor.",
   "submit.v2.optimizer.picker.label": "Otimizadores",

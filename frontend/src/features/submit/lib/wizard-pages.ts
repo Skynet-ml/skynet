@@ -20,14 +20,22 @@ export type WizardPageId =
 const OPTIMIZER_SCREENS: readonly WizardPageId[] = ["optimizer", "models", "budget"];
 
 /**
- * Standard picks the engine and the budget on one screen, with the models
- * taken from the defaults; Expert walks the engine, models and budget screens.
+ * Standard picks the engine on one screen, with the models taken from the
+ * defaults, then the budget on its own screen; Expert walks the engine,
+ * models and budget screens.
  * Guided skips the step, and when it must show it (the defaults can't run) it
  * gets Expert's screens so every choice is in reach.
  */
 function optimizerPages(state: WizardV2State): readonly WizardPageId[] {
   if (!state.inputs.mode) return ["optimizer"];
-  return state.level === "standard" ? ["plan"] : OPTIMIZER_SCREENS;
+  return state.level === "standard" ? ["plan", "budget"] : OPTIMIZER_SCREENS;
+}
+
+/** The optimizer step's header copy for the screen on view. */
+export function optimizerHeaderKey(screen: WizardPageId | undefined): string {
+  if (screen === "plan") return "submit.v2.optimizer.plan.desc";
+  if (screen === "budget") return "submit.v2.optimizer.budget.header";
+  return "submit.v2.optimizer.desc";
 }
 
 /** The screens of one step, in order. Screens that need earlier answers appear once they exist. */
