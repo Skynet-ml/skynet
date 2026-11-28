@@ -6,8 +6,8 @@ windows. This is the whole account's use, not only Skynet's.
 - Claude: the module reads the Claude Code sign-in from
   ``~/.claude/.credentials.json`` or, on macOS, the Keychain item for the
   user's account (another item with the same service can hold only MCP
-  sign-ins), and asks
-  Claude's usage endpoint, the same source that Claude's ``/usage`` reads.
+  sign-ins), and asks Claude's usage endpoint, the same source that
+  Claude's ``/usage`` reads.
   An expired sign-in makes the module run ``claude -p /cost`` once. That
   local command starts no model turn, and Claude Code refreshes and stores
   its own token. Skynet never sends or writes the refresh token. When the
@@ -51,6 +51,10 @@ _CLAUDE_WINDOWS = (("5h", "five_hour"), ("7d", "seven_day"))
 _CODEX_WINDOWS = {300: "5h", 10080: "7d"}
 _TIMEOUT_SECONDS = 10.0
 _CACHE_SECONDS = 30.0
+# An ``unavailable`` read shows the last good quota only this long after
+# that good read, so a Mac that was offline overnight does not show old
+# numbers as current.
+_GOOD_QUOTA_SECONDS = 15 * 60.0
 _REFRESH_TIMEOUT_SECONDS = 60.0
 # A signed-out CLI stays signed out, so the polled usage tab must not start a
 # Claude Code process on each read.
@@ -58,6 +62,8 @@ _REFRESH_RETRY_SECONDS = 300.0
 
 _cache_lock = threading.Lock()
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
+# The last ``ok`` read of each CLI, with the monotonic time of that read.
+_last_good: dict[str, tuple[float, dict[str, Any]]] = {}
 # Grows on each clear, so a read that started before a clear does not store
 # its old answer after it.
 _cache_generation = 0
@@ -539,6 +545,7 @@ def use_codex_reset(settings: Settings) -> str:
     with _cache_lock:
         _cache_generation += 1
         _cache.pop("codex", None)
+        _last_good.pop("codex", None)
     result = answers.get(2, {}).get("result")
     outcome = result.get("outcome") if isinstance(result, dict) else None
     return outcome if outcome in _CODEX_RESET_OUTCOMES else "error"
@@ -611,7 +618,9 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
 
     An ``unavailable`` read keeps the last good quota. Claude's usage
     endpoint answers 429 for minutes after a burst of reads, and old
-    numbers help the user more than an empty panel.
+    numbers help the user more than an empty panel. The good quota stays
+    only for ``_GOOD_QUOTA_SECONDS`` after its own read, and only while
+    none of its limits passed its reset time.
 
     Args:
         cli: The CLI id.
@@ -627,12 +636,40 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
         if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
             return cached[1]
         quota = reader()
-        if quota["status"] == "unavailable" and cached is not None and cached[1]["status"] == "ok":
-            quota = cached[1]
+        now = time.monotonic()
         with _cache_lock:
-            if generation == _cache_generation:
-                _cache[cli] = (time.monotonic(), quota)
+            if generation != _cache_generation:
+                return quota
+            if quota["status"] == "ok":
+                _last_good[cli] = (now, quota)
+            elif quota["status"] == "reconnect":
+                _last_good.pop(cli, None)
+            else:
+                good = _last_good.get(cli)
+                if good is not None and now - good[0] < _GOOD_QUOTA_SECONDS and not _reset_passed(good[1]):
+                    quota = good[1]
+            _cache[cli] = (now, quota)
         return quota
+
+
+def _reset_passed(quota: dict[str, Any]) -> bool:
+    """Tell whether a window or model limit of a quota passed its reset time.
+
+    Args:
+        quota: A quota document.
+
+    Returns:
+        ``True`` when at least one ``resets_at`` is in the past.
+    """
+    now = datetime.now(UTC)
+    for item in (*quota["windows"], *quota.get("models", [])):
+        try:
+            resets_at = item.get("resets_at")
+            if resets_at is not None and datetime.fromisoformat(resets_at) <= now:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
@@ -663,4 +700,5 @@ def clear_quota_cache() -> None:
     with _cache_lock:
         _cache_generation += 1
         _cache.clear()
+        _last_good.clear()
         _last_refresh.clear()

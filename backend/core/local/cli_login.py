@@ -111,7 +111,8 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
 
     Returns:
         ``{status, url, seconds_left}``. ``status`` is ``started``, or
-        ``error`` when the CLI did not start or exited at once. ``url`` is the
+        ``error`` when the CLI did not start, or exited before it printed
+        a sign-in page, whatever its exit code. ``url`` is the
         sign-in page, or ``None`` when the CLI printed none. ``seconds_left``
         is the time until Skynet stops this sign-in, or ``None`` on ``error``.
         A second call while the first sign-in runs gets that sign-in's time
@@ -145,9 +146,11 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
     found.wait(url_wait)
     if state["url"] is None:
         try:
-            code = process.wait(timeout=1)
+            process.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            code = None
-        if code not in (None, 0):
+            pass
+        else:
+            # Exit 0 can mean "already signed in"; ``_watch`` clears the quota
+            # cache either way, so the next read shows the real state.
             return {"status": "error", "url": None, "seconds_left": None}
     return _started(state)

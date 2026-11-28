@@ -306,6 +306,49 @@ def test_an_unavailable_read_keeps_the_last_good_quota(monkeypatch: pytest.Monke
     assert cli_quota._cached_quota("codex", lambda: {"status": "unavailable", "windows": []})["status"] == "unavailable"
 
 
+def _good_quota(resets_at: str | None) -> dict[str, Any]:
+    """Build a good quota with one window.
+
+    Args:
+        resets_at: The window's reset time.
+
+    Returns:
+        An ``ok`` quota document.
+    """
+    return {"status": "ok", "windows": [{"window": "5h", "used_percent": 10.0, "resets_at": resets_at}], "models": []}
+
+
+def test_an_unavailable_read_drops_a_good_quota_whose_reset_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A good quota whose window reset already passed is stale, so the failed read shows ``unavailable``."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    cli_quota._cached_quota("claude", lambda: _good_quota("2020-01-01T00:00:00+00:00"))
+    later = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
+    assert later["status"] == "unavailable"
+
+
+def test_an_unavailable_read_drops_a_good_quota_older_than_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A good quota older than the age limit is stale, so the failed read shows ``unavailable``."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    now = [1_000.0]
+    monkeypatch.setattr(cli_quota.time, "monotonic", lambda: now[0])
+    good = _good_quota("2030-01-01T00:00:00+00:00")
+    cli_quota._cached_quota("claude", lambda: good)
+    now[0] += cli_quota._GOOD_QUOTA_SECONDS - 1
+    assert cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []}) == good
+    # The reuse above does not renew the good read's age.
+    now[0] += 2
+    later = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
+    assert later["status"] == "unavailable"
+
+
+def test_an_unavailable_read_keeps_a_fresh_good_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recent good quota whose reset is still ahead stays on screen after a failed read."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    good = _good_quota("2030-01-01T00:00:00+00:00")
+    cli_quota._cached_quota("claude", lambda: good)
+    assert cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []}) == good
+
+
 def test_a_read_that_spans_a_clear_does_not_store_its_old_answer() -> None:
     """A sign-in that ends while a read runs keeps that read's old ``reconnect`` out of the cache."""
     cli_quota.clear_quota_cache()

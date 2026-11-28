@@ -120,6 +120,21 @@ def test_login_fails_when_the_cli_is_missing_or_exits_with_an_error(tmp_path: Pa
     }
 
 
+def test_login_that_exits_cleanly_without_a_url_is_an_error(tmp_path: Path) -> None:
+    """A CLI that exits with code 0 before it prints a URL gives ``error``, and still drops the cached quota."""
+    cli_quota._cache["claude"] = (time.monotonic(), {"status": "reconnect", "windows": []})
+    settings, _log = _fake_cli(tmp_path, "sys.exit(0)\n")
+    assert cli_login.start_cli_login("claude", settings, url_wait=5) == {
+        "status": "error",
+        "url": None,
+        "seconds_left": None,
+    }
+    deadline = time.monotonic() + 5
+    while "claude" in cli_quota._cache and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert "claude" not in cli_quota._cache
+
+
 def test_login_commands_are_a_fixed_allowlist() -> None:
     """Only the two known CLIs have a sign-in command, and each command has fixed arguments."""
     assert cli_login.LOGIN_ARGS == {"claude": ["auth", "login"], "codex": ["login"]}
