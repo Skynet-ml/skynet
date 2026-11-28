@@ -116,6 +116,7 @@ import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
+import { useSeenOnLeave } from "../hooks/use-seen-on-leave";
 import {
   CONVERSATION_DELETED_EVENT,
   getConversation,
@@ -894,8 +895,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => {
     reportChats(shownChatId, agent.busyConversationIds);
   }, [reportChats, shownChatId, agent.busyConversationIds]);
+  useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen);
 
-  // The sidebar's Chats view deletes through its own store; drop the live session here too.
+  // The sidebar's Chats view deletes through its own store. It asks first, so the
+  // stream stops before the delete request, as a running turn would save to the chat.
   React.useEffect(() => {
     const onDeleted = (e: Event) => {
       const id = (e as CustomEvent<string>).detail;

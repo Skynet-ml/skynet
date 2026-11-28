@@ -67,28 +67,57 @@ export function isFiltered(view: RunView): boolean {
   );
 }
 
+/** The time a run was created, in ms; 0 when it is missing or bad. */
+function createdAt(job: SidebarJobItem): number {
+  return Date.parse(job.created_at ?? "") || 0;
+}
+
 /**
  * Merge the owned and the shared run lists into the one list the sidebar shows.
  *
+ * Each list pages on its own. A row older than the last loaded row of a list
+ * with more pages waits: that list's next page can hold newer rows, and they
+ * would show above it. So a later page only adds rows below the shown ones.
+ *
  * Args:
  *   lists: The caller's own runs, and the runs others shared with the caller.
+ *   more: For each list, whether the server has more pages of it.
  *
  * Returns:
  *   The merged runs, newest first, and the keys of the shared runs that are
  *   not also in the owned list.
  */
-export function mergeRunLists(lists: {
-  mine: SidebarJobItem[];
-  shared: SidebarJobItem[];
-}): { jobs: SidebarJobItem[]; sharedKeys: Set<string> } {
+export function mergeRunLists(
+  lists: { mine: SidebarJobItem[]; shared: SidebarJobItem[] },
+  more: { mine: boolean; shared: boolean } = { mine: false, shared: false },
+): { jobs: SidebarJobItem[]; sharedKeys: Set<string> } {
   const mineKeys = new Set(lists.mine.map(runKey));
   const sharedKeys = new Set(lists.shared.map(runKey).filter((key) => !mineKeys.has(key)));
   const shared = lists.shared.filter((job) => sharedKeys.has(runKey(job)));
-  if (shared.length === 0) return { jobs: lists.mine, sharedKeys };
-  const jobs = [...lists.mine, ...shared].sort(
-    (a, b) => (Date.parse(b.created_at ?? "") || 0) - (Date.parse(a.created_at ?? "") || 0),
-  );
+  let cutoff = -Infinity;
+  for (const list of ["mine", "shared"] as const) {
+    if (!more[list] || lists[list].length === 0) continue;
+    cutoff = Math.max(cutoff, Math.min(...lists[list].map(createdAt)));
+  }
+  const jobs = [...lists.mine, ...shared]
+    .filter((job) => createdAt(job) >= cutoff)
+    .sort((a, b) => createdAt(b) - createdAt(a));
   return { jobs, sharedKeys };
+}
+
+/**
+ * Pick the run lists a poll reads: only the lists the owner filter shows.
+ *
+ * Args:
+ *   owner: The view's owner filter.
+ *   ownActive: Whether one of the caller's own runs is active. The Dashboard
+ *     badge counts those runs, so the owned list stays live while one runs.
+ *
+ * Returns:
+ *   Whether to read the owned list and the shared list.
+ */
+export function pollLists(owner: OwnerFilter, ownActive: boolean): { mine: boolean; shared: boolean } {
+  return { mine: owner !== "shared" || ownActive, shared: owner !== "mine" };
 }
 
 /**

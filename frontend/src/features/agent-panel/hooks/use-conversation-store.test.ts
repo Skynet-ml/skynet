@@ -6,7 +6,7 @@ import { JSDOM } from "jsdom";
 
 const stubs: Record<string, string> = {
   "../lib/conversation-api":
-    "export const listConversations = () => globalThis.storeTestList();" +
+    "export const listConversations = (...a) => globalThis.storeTestList(...a);" +
     "export const deleteConversation = async () => true;" +
     "export const getConversation = (...a) => globalThis.storeTestGet(...a);" +
     "export const patchConversation = (...a) => globalThis.storeTestPatch ? globalThis.storeTestPatch(...a) : Promise.resolve(null);",
@@ -305,6 +305,70 @@ test("two stores share one seen map, so a chat one store marks seen is not lost 
     assert.equal(stores.a!.unreadIds.size, 0);
     assert.equal(stores.b!.unreadIds.size, 0);
   } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("a change another store announces keeps this store's search, and an older list reply loses", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const row = (id: string) => ({
+    id,
+    title: id,
+    pinned: false,
+    archivedAt: null,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    preview: null,
+  });
+  const asked: Array<{ q?: string } | undefined> = [];
+  const pending: Array<(rows: ReturnType<typeof row>[]) => void> = [];
+  let hold = false;
+  Object.assign(globalThis, {
+    storeTestWeb: true,
+    storeTestList: (params?: { q?: string }) => {
+      asked.push(params);
+      if (hold) return new Promise((resolve) => pending.push(resolve));
+      return Promise.resolve(params?.q ? [row(`match-${params.q}`)] : [row("x"), row("y")]);
+    },
+    storeTestPatch: async (id: string) => ({ ...row(id), pinned: true }),
+  });
+  const stores: Record<string, ReturnType<typeof useConversationStore>> = {};
+  function Probe({ name }: { name: string }) {
+    stores[name] = useConversationStore({ enabled: true });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const ids = (name: string) => stores[name]!.conversations.map((r) => r.id);
+  try {
+    await React.act(async () =>
+      root.render([
+        React.createElement(Probe, { key: "a", name: "a" }),
+        React.createElement(Probe, { key: "b", name: "b" }),
+      ]),
+    );
+    await React.act(async () => stores.a!.refresh({ q: "find" }));
+    assert.deepEqual(ids("a"), ["match-find"]);
+    asked.length = 0;
+    await React.act(async () => stores.b!.togglePin("x", true));
+    assert.deepEqual(asked, [{ q: "find" }]);
+    assert.deepEqual(ids("a"), ["match-find"]);
+
+    hold = true;
+    await React.act(async () => {
+      void stores.a!.refresh({ q: "old" });
+      void stores.a!.refresh({ q: "new" });
+    });
+    await React.act(async () => pending[1]!([row("match-new")]));
+    await React.act(async () => pending[0]!([row("match-old")]));
+    assert.deepEqual(ids("a"), ["match-new"]);
+    assert.equal(stores.a!.loading, false);
+  } finally {
+    delete (globalThis as { storeTestPatch?: unknown }).storeTestPatch;
     await React.act(async () => root.unmount());
   }
 });

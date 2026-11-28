@@ -190,6 +190,7 @@ export function ConversationList({
         </div>
       ))}
       <RenameDialog
+        key={renaming?.id ?? "closed"}
         row={renaming}
         onClose={() => setRenaming(null)}
         onSave={(title) => {
@@ -215,7 +216,8 @@ export function ConversationList({
 }
 
 /**
- * The "Rename chat" dialog.
+ * The "Rename chat" dialog. The list keys it by chat id, so each open starts
+ * with that chat's full title in the draft and the focus selects all of it.
  *
  * Args:
  *   row: The chat to rename, or null when the dialog is closed.
@@ -231,10 +233,7 @@ function RenameDialog({
   onClose: () => void;
   onSave: (title: string) => void;
 }) {
-  const [draft, setDraft] = React.useState("");
-  React.useEffect(() => {
-    if (row) setDraft(row.title);
-  }, [row]);
+  const [draft, setDraft] = React.useState(row?.title ?? "");
   const trimmed = draft.trim();
   return (
     <Dialog open={row !== null} onOpenChange={(open) => !open && onClose()}>
@@ -285,6 +284,11 @@ interface RowProps {
   onDelete: () => void;
 }
 
+// Hidden actions must not take clicks. Touch screens have no hover, so they
+// always show the actions there (the age gives way to them).
+const ROW_ACTIONS_CLASS =
+  "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100";
+
 const HOVER_BUTTON_CLASS =
   "size-6 rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground";
 
@@ -310,7 +314,7 @@ function ConversationRow({
         onClick={() => onPick(row.id)}
         aria-current={active ? "page" : undefined}
         className={cn(
-          "flex h-[30px] w-full cursor-pointer items-center gap-1.5 rounded-lg ps-2 pe-2 text-start text-sm transition-colors duration-100",
+          "flex h-11 w-full lg:h-[30px] cursor-pointer items-center gap-1.5 rounded-lg ps-2 pe-2 text-start text-sm transition-colors duration-100",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
           active
             ? "bg-accent text-foreground"
@@ -347,7 +351,7 @@ function ConversationRow({
         <span
           className={cn(
             "shrink-0 text-xs tabular-nums text-muted-foreground",
-            "group-hover/row:invisible group-focus-within/row:invisible",
+            "pointer-coarse:hidden group-hover/row:invisible group-focus-within/row:invisible",
             menuOpen && "invisible",
           )}
         >
@@ -357,8 +361,8 @@ function ConversationRow({
       <div
         className={cn(
           "absolute inset-y-0 end-1 flex items-center gap-0.5",
-          "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100",
-          menuOpen && "opacity-100",
+          ROW_ACTIONS_CLASS,
+          menuOpen && "pointer-events-auto opacity-100",
         )}
       >
         <Button

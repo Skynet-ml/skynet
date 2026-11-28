@@ -7,7 +7,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, {
   alias: { "@/": `${path.join(process.cwd(), "src")}/` },
 });
-const { DEFAULT_RUN_VIEW, filterByOwner, isFiltered, mergeRunLists, parseRunView } =
+const { DEFAULT_RUN_VIEW, filterByOwner, isFiltered, mergeRunLists, parseRunView, pollLists } =
   await jiti.import<typeof import("./run-view.ts")>("./run-view");
 
 type Job = Parameters<typeof mergeRunLists>[0]["mine"][number];
@@ -22,10 +22,32 @@ test("the shared list adds only runs the caller does not own, newest first", () 
   assert.deepEqual([...sharedKeys], ["local:c"]);
 });
 
-test("without shared runs the owned list stays as the server sent it", () => {
+test("without shared runs the owned list sorts the same way, newest first", () => {
   const mine = [job("b", "2026-11-01T00:00:00Z"), job("a", "2026-11-03T00:00:00Z")];
   const { jobs } = mergeRunLists({ mine, shared: [] });
-  assert.equal(jobs, mine);
+  assert.deepEqual(jobs.map((j) => j.optimization_id), ["a", "b"]);
+});
+
+test("a later page of one list adds rows only below the rows already shown", () => {
+  const firstMine = [job("m1", "2026-11-10T00:00:00Z"), job("m2", "2026-11-08T00:00:00Z")];
+  const shared = [job("s1", "2026-11-09T00:00:00Z"), job("s2", "2026-11-01T00:00:00Z")];
+  const first = mergeRunLists({ mine: firstMine, shared }, { mine: true, shared: false });
+  // s2 is older than the last loaded owned row, and the owned list has more pages.
+  assert.deepEqual(first.jobs.map((j) => j.optimization_id), ["m1", "s1", "m2"]);
+
+  const mine = [...firstMine, job("m3", "2026-11-05T00:00:00Z")];
+  const next = mergeRunLists({ mine, shared }, { mine: false, shared: false });
+  const ids = next.jobs.map((j) => j.optimization_id);
+  assert.deepEqual(ids.slice(0, first.jobs.length), first.jobs.map((j) => j.optimization_id));
+  assert.deepEqual(ids, ["m1", "s1", "m2", "m3", "s2"]);
+});
+
+test("a poll reads only the lists the owner filter shows", () => {
+  assert.deepEqual(pollLists("all", false), { mine: true, shared: true });
+  assert.deepEqual(pollLists("mine", false), { mine: true, shared: false });
+  assert.deepEqual(pollLists("shared", false), { mine: false, shared: true });
+  // An active owned run keeps the Dashboard badge live.
+  assert.deepEqual(pollLists("shared", true), { mine: true, shared: true });
 });
 
 test("the owner filter keeps all, only owned, or only shared runs", () => {

@@ -15,7 +15,8 @@
 // Unread tracking: a localStorage-backed map of conversation_id → last-seen
 // ISO timestamp. A row is "unread" when its server ``updated_at`` is newer
 // than the local last-seen value (or no last-seen exists). Caller marks a
-// conversation seen on pick + on every conversation_meta for the active row.
+// conversation seen on pick, on every conversation_meta for the active row,
+// and when the shown chat's turn ends or the user leaves it (use-seen-on-leave).
 
 import * as React from "react";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
@@ -144,12 +145,20 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     );
   }, []);
 
+  // The last list params (the search query), so a refresh that another store
+  // asks for keeps the search the user typed here.
+  const lastParams = React.useRef<ListConversationsParams | undefined>(undefined);
+  // Only the newest list request may write the rows; an older reply can come last.
+  const listSeq = React.useRef(0);
+
   const refresh = React.useCallback(
     async (params?: ListConversationsParams) => {
       if (!enabled) return;
+      lastParams.current = params;
+      const seq = ++listSeq.current;
       setLoading(true);
       const rows = await listConversations(params);
-      if (!isCurrentSide(web)) return;
+      if (!isCurrentSide(web) || seq !== listSeq.current) return;
       setLoading(false);
       // A list that left before a model title came back still holds the cut
       // title; keep the model title on those rows.
@@ -174,13 +183,13 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
 
   React.useEffect(() => {
     if (!enabled) return;
-    void refresh();
+    void refresh(lastParams.current);
   }, [enabled, refresh]);
 
   React.useEffect(() => {
     if (!enabled) return;
     const onChanged = (e: Event) => {
-      if ((e as CustomEvent).detail !== instance.current) void refresh();
+      if ((e as CustomEvent).detail !== instance.current) void refresh(lastParams.current);
     };
     window.addEventListener(CONVERSATIONS_CHANGED_EVENT, onChanged);
     return () => window.removeEventListener(CONVERSATIONS_CHANGED_EVENT, onChanged);

@@ -37,7 +37,7 @@ const MODES = [
  * icon makes one small hop. With reduced motion the thumb moves without the glide.
  *
  * Args:
- *   mode: The shown mode.
+ *   mode: The shown mode; null selects no segment, while the mode is unknown.
  *   onChange: Called with the mode the user picks.
  *   className: Extra classes for the track.
  */
@@ -46,7 +46,7 @@ export function SidebarModeToggle({
   onChange,
   className,
 }: {
-  mode: SidebarMode;
+  mode: SidebarMode | null;
   onChange: (next: SidebarMode) => void;
   className?: string;
 }) {
@@ -106,8 +106,9 @@ export function SidebarModeToggle({
 }
 
 /**
- * Delete a chat, then tell the panel, so it drops the chat's live session.
- * A failed delete keeps the chat, so the panel hears nothing.
+ * Tell the panel to stop the chat's live stream, then delete the chat.
+ * The stream stops first, so no running turn saves to a chat the server
+ * deletes. A failed delete keeps the chat in the list; it opens again from the server.
  *
  * Args:
  *   id: The chat to delete.
@@ -117,9 +118,8 @@ export function SidebarModeToggle({
  *   Whether the chat is gone.
  */
 export async function deleteChat(id: string, remove: (id: string) => Promise<boolean>): Promise<boolean> {
-  if (!(await remove(id))) return false;
   window.dispatchEvent(new CustomEvent(CONVERSATION_DELETED_EVENT, { detail: id }));
-  return true;
+  return remove(id);
 }
 
 /**

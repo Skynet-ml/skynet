@@ -26,6 +26,7 @@ import {
   isGeneralistAgentEnabled,
 } from "@/features/agent-panel";
 import { IntakeHost } from "@/features/experience";
+import { ChatHistoryButton } from "@/features/sidebar";
 
 // The rail's surface holds its place (the width .app-main already reserves)
 // while the chunk loads, so the md+ rail doesn't pop in beside the page.
@@ -133,6 +134,8 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
   const dir = dirForLocale(locale);
   const isRtl = dir === "rtl";
   const generalistEnabled = isGeneralistAgentEnabled();
+  // A collapsed sidebar hides the chat list, so /chat needs another way to it.
+  const chatHistory = generalistEnabled && pathname === "/chat" ? <ChatHistoryButton /> : null;
   const progressRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
@@ -199,7 +202,9 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         <div className="flex items-center gap-2 cursor-default">
           {/* The toggle and Back/Forward sit above the sidebar, at the
               inline-start edge: here in LTR, in the end group in RTL. */}
-          {!isRtl && <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />}
+          {!isRtl && (
+            <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} collapsedExtra={chatHistory} />
+          )}
         </div>
 
         <div className="flex flex-1 justify-center px-2">
@@ -207,7 +212,9 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         </div>
 
         <div className="flex items-center gap-1.5" dir={dir}>
-          {isRtl && <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />}
+          {isRtl && (
+            <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} collapsedExtra={chatHistory} />
+          )}
           <BalanceChip />
           <ResourceModeSwitch />
           <NotificationBell />

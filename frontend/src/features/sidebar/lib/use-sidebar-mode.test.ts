@@ -8,7 +8,7 @@ const { createRoot } = await import("react-dom/client");
 
 type Mode = ReturnType<typeof useSidebarMode>;
 
-async function mount(chatsEnabled: boolean, saved?: string) {
+async function mount(chatsEnabled: boolean, saved?: string, seen: Array<Mode[0]> = []) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
@@ -20,6 +20,7 @@ async function mount(chatsEnabled: boolean, saved?: string) {
   const state: { current?: Mode } = {};
   function Probe() {
     state.current = useSidebarMode(chatsEnabled);
+    seen.push(state.current[0]);
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
@@ -39,10 +40,12 @@ test("the sidebar opens on Chats, and a pick persists", async () => {
   }
 });
 
-test("a saved Optimizations choice comes back", async () => {
-  const { state, unmount } = await mount(true, "optimizations");
+test("a saved Optimizations choice comes back on the first render, with no Chats frame", async () => {
+  const seen: Array<Mode[0]> = [];
+  const { state, unmount } = await mount(true, "optimizations", seen);
   try {
     assert.equal(state.current![0], "optimizations");
+    assert.deepEqual([...new Set(seen)], ["optimizations"]);
   } finally {
     await unmount();
   }
@@ -76,4 +79,15 @@ test("with the agent off the mode is Optimizations, also with a saved Chats choi
   } finally {
     await unmount();
   }
+});
+
+test("the server render knows no mode, so no view loads its list", async () => {
+  const { renderToString } = await import("react-dom/server");
+  const seen: Array<Mode[0]> = [];
+  function Probe() {
+    seen.push(useSidebarMode(true)[0]);
+    return null;
+  }
+  renderToString(React.createElement(Probe));
+  assert.deepEqual(seen, [null]);
 });

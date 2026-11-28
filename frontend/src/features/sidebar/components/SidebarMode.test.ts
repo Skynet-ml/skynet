@@ -27,22 +27,20 @@ const { CONVERSATION_DELETED_EVENT } = await jiti.import<{ CONVERSATION_DELETED_
   "@/features/agent-panel",
 );
 
-test("the panel hears of a delete only after the server deleted the chat", async () => {
+test("the panel stops the chat's stream before the delete request goes out", async () => {
   const dom = new JSDOM("", { url: "https://desktop.test" });
   Object.assign(globalThis, { window: dom.window, CustomEvent: dom.window.CustomEvent });
-  const heard: string[] = [];
-  window.addEventListener(CONVERSATION_DELETED_EVENT, (e) => heard.push((e as CustomEvent<string>).detail));
   const order: string[] = [];
-
-  assert.equal(await deleteChat("kept", async () => false), false);
-  assert.deepEqual(heard, []);
+  window.addEventListener(CONVERSATION_DELETED_EVENT, (e) =>
+    order.push(`abort:${(e as CustomEvent<string>).detail}`),
+  );
 
   const gone = await deleteChat("gone", async (id) => {
-    order.push(`remove:${id}`);
-    assert.deepEqual(heard, []);
+    order.push(`delete:${id}`);
     return true;
   });
   assert.equal(gone, true);
-  assert.deepEqual(order, ["remove:gone"]);
-  assert.deepEqual(heard, ["gone"]);
+  assert.deepEqual(order, ["abort:gone", "delete:gone"]);
+
+  assert.equal(await deleteChat("kept", async () => false), false);
 });

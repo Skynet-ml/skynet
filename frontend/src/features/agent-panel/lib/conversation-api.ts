@@ -21,7 +21,7 @@ import { parseStoredMedia } from "./stored-media";
 // and freezes the build-time localhost fallback. See shared/lib/api.ts.
 const apiBase = () => getRuntimeEnv().apiUrl;
 
-/** Sent with a chat id when the sidebar deletes a chat, so the panel drops its live session. */
+/** Sent with a chat id just before the sidebar deletes a chat, so the panel stops and drops its live session. */
 export const CONVERSATION_DELETED_EVENT = "skynet:conversation-deleted";
 
 export interface ConversationSummary {

@@ -105,6 +105,7 @@ import {
   filterByOwner,
   mergeRunLists,
   parseRunView,
+  pollLists,
   type RunView,
 } from "../lib/run-view";
 import { ROW_MOTION, rowTransition } from "../lib/row-motion";
@@ -147,6 +148,7 @@ type RunList = "mine" | "shared";
 type RunLists = Record<RunList, SidebarJobItem[]>;
 const RUN_LISTS: readonly RunList[] = ["mine", "shared"];
 const NO_RUNS: RunLists = { mine: [], shared: [] };
+const BOTH_LISTS = { mine: true, shared: true } as const;
 
 /** Clamp a candidate sidebar width to the resizable range, rounded to a whole px. */
 function clampSidebarWidth(n: number): number {
@@ -324,24 +326,27 @@ export function Sidebar() {
           }),
     [isAdmin, sessionUser],
   );
-  // The polls skip the shared list while the owner filter hides it.
+  // The polls read only the lists the owner filter shows.
   const ownerRef = React.useRef(view.owner);
+  const ownActiveRef = React.useRef(false);
   React.useEffect(() => {
     ownerRef.current = view.owner;
   }, [view.owner]);
-  const fetchData = React.useCallback(async (withShared = true) => {
+  const fetchData = React.useCallback(async (read: { mine: boolean; shared: boolean } = BOTH_LISTS) => {
     void fetchFolders();
     try {
       // A linked Mac lists the side picked in the header. A failed or
-      // skipped shared list keeps the shared rows already shown.
+      // skipped list keeps the rows already shown.
       const [mine, shared] = await Promise.all([
-        loadRuns(
-          (source) =>
-            listPage("mine", source, refreshLimit(loadedItemsRef.current.mine, source, PAGE_SIZE, 200), 0),
-          web,
-          !web,
-        ),
-        withShared
+        read.mine
+          ? loadRuns(
+              (source) =>
+                listPage("mine", source, refreshLimit(loadedItemsRef.current.mine, source, PAGE_SIZE, 200), 0),
+              web,
+              !web,
+            )
+          : null,
+        read.shared
           ? loadRuns(
               (source) =>
                 listPage("shared", source, refreshLimit(loadedItemsRef.current.shared, source, PAGE_SIZE, 200), 0),
@@ -356,12 +361,15 @@ export function Sidebar() {
       // Drop the response if the user has since switched sides: applying it
       // would replace the newer list with stale rows.
       if (!isCurrentSide(web)) return;
-      hostedRetry.failed(mine.hostedFailed);
-      const next = { mine: mine.items, shared: shared?.items ?? loadedItemsRef.current.shared };
+      if (mine) hostedRetry.failed(mine.hostedFailed);
+      const next = {
+        mine: mine?.items ?? loadedItemsRef.current.mine,
+        shared: shared?.items ?? loadedItemsRef.current.shared,
+      };
       setLists(next);
       setJobsSide(web);
       setListsDone((prev) => ({
-        mine: allLoaded(mine.items, mine.totals),
+        mine: mine ? allLoaded(mine.items, mine.totals) : prev.mine,
         shared: shared ? allLoaded(shared.items, shared.totals) : prev.shared,
       }));
       loadedItemsRef.current = next;
@@ -377,7 +385,7 @@ export function Sidebar() {
     loadedItemsRef.current = NO_RUNS;
     void fetchData();
     const tick = () => {
-      if (document.visibilityState === "visible") void fetchData(ownerRef.current !== "mine");
+      if (document.visibilityState === "visible") void fetchData(pollLists(ownerRef.current, ownActiveRef.current));
     };
     const interval = setInterval(tick, 30000);
     // Catch up immediately when the tab becomes visible after being hidden.
@@ -444,7 +452,10 @@ export function Sidebar() {
     }
   }, [loadedAll, listsDone, lists, listPage, web, isCurrentSide]);
 
-  const { jobs, sharedKeys } = React.useMemo(() => mergeRunLists(lists), [lists]);
+  const { jobs, sharedKeys } = React.useMemo(
+    () => mergeRunLists(lists, { mine: !listsDone.mine, shared: !listsDone.shared }),
+    [lists, listsDone],
+  );
   // The Dashboard badge counts the caller's own active runs; the live stream
   // also runs for an active shared run.
   const activeCount = React.useMemo(
@@ -452,13 +463,19 @@ export function Sidebar() {
     [lists.mine],
   );
   const anyActive = activeCount > 0 || lists.shared.some((j) => isActiveStatus(j.status));
+  React.useEffect(() => {
+    ownActiveRef.current = activeCount > 0;
+  }, [activeCount]);
   // Live updates while jobs are active: subscribe to the shared dashboard SSE
   // stream (3s server cadence) so the running badge and per-job status pills
   // refresh within seconds of a job finishing instead of waiting up to 30s for
   // the background poll above. The 30s poll stays the baseline for the idle
   // case — it also catches jobs created in other sessions and re-opens the
   // shared stream by flipping ``activeCount`` above.
-  useJobsStream({ active: anyActive, onTick: () => void fetchData(ownerRef.current !== "mine") });
+  useJobsStream({
+    active: anyActive,
+    onTick: () => void fetchData(pollLists(ownerRef.current, ownActiveRef.current)),
+  });
 
   // Infinite-scroll sentinel. The sidebar scrolls in its own container
   // (``listRef``), so the observer's root must point at that element — not
