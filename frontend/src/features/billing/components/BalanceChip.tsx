@@ -1,6 +1,7 @@
 "use client";
 
-import { CreditCard, Plus } from "@/shared/ui/icons";
+import { Plus } from "@/shared/ui/icons";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -11,7 +12,7 @@ import { useBalance } from "../providers/balance-provider";
 import { formatCentsUsd } from "../lib/wallet";
 
 /**
- * Header balance chip: the spendable balance, with the Billing tab's icon.
+ * Header balance chip: the spendable balance, with a tooltip.
  * A click opens Billing in settings.
  */
 export function BalanceChip({ className }: { className?: string }) {
@@ -41,34 +42,36 @@ export function BalanceChip({ className }: { className?: string }) {
     : empty
       ? msg("billing.chip.empty")
       : formatCentsUsd(totalCents, locale);
-  const Icon = empty ? Plus : CreditCard;
 
   return (
-    <button
-      type="button"
-      onClick={() => openTo("billing")}
-      aria-label={formatMsg("billing.chip.aria", { p1: label })}
-      aria-busy={syncing || undefined}
-      data-setup="balance"
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors duration-200 cursor-pointer any-pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
-        empty
-          ? "border-primary-fill bg-primary-fill text-primary-foreground hover:border-primary hover:bg-primary"
-          : "border-border/70 hover:bg-accent",
-        !empty && (available && status === "healthy" ? "text-foreground" : "text-muted-foreground"),
-        className,
-      )}
-    >
-      <Icon
-        className={cn("size-3.5", !empty && status === "healthy" && available && "text-primary")}
-        aria-hidden="true"
-      />
-      <span
-        dir={available && !empty ? "ltr" : undefined}
-        className={cn("tabular-nums", syncing && "animate-pulse text-muted-foreground")}
-      >
-        {label}
-      </span>
-    </button>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={() => openTo("billing")}
+          aria-label={formatMsg("billing.chip.aria", { p1: label })}
+          aria-busy={syncing || undefined}
+          data-setup="balance"
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors duration-200 cursor-pointer any-pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+            empty
+              ? "border-primary-fill bg-primary-fill text-primary-foreground hover:border-primary hover:bg-primary"
+              : "border-border/70 hover:bg-accent",
+            !empty &&
+              (available && status === "healthy" ? "text-foreground" : "text-muted-foreground"),
+            className,
+          )}
+        >
+          {empty && <Plus className="size-3.5" aria-hidden="true" />}
+          <span
+            dir={available && !empty ? "ltr" : undefined}
+            className={cn("tabular-nums", syncing && "animate-pulse text-muted-foreground")}
+          >
+            {label}
+          </span>
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{msg("billing.chip.tooltip")}</TooltipContent>
+    </Tooltip>
   );
 }

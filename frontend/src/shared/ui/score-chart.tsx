@@ -10,6 +10,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { formatBlackboxScore } from "@/shared/lib/formatters";
 import { detectRenderKind, RENDER_KIND_LABEL } from "@/shared/lib/candidate-render";
 import {
   CHART_TOOLTIP_CARD_CLASS,
@@ -51,7 +52,7 @@ function pointLabel(artifact: ScoreChartArtifact, label: string): string {
     : formatMsg("shared.score_chart.version", { label });
 }
 
-function ScoreChartTooltip({
+export function ScoreChartTooltip({
   active,
   payload,
   label,
@@ -72,7 +73,7 @@ function ScoreChartTooltip({
             <span className={CHART_TOOLTIP_SWATCH_CLASS} style={{ backgroundColor: p.color }} />
             <span className="text-xs">{p.name}:</span>
             <span className={CHART_TOOLTIP_VALUE_CLASS} dir="ltr">
-              {typeof p.value === "number" ? p.value.toFixed(1) : "—"}
+              {formatBlackboxScore(p.value)}
             </span>
           </div>
         ))}
