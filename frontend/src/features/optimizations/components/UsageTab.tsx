@@ -30,6 +30,7 @@ import type { OptimizationStatusResponse } from "@/shared/types/api";
 import { cn } from "@/shared/lib/utils";
 import {
   availableGroupings,
+  formatCachedInput,
   groupUsage,
   hasProviderSpend,
   showsCache,
@@ -488,10 +489,7 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
     g.apiRateCents == null ? empty : formatCentsUsd(g.apiRateCents, locale);
   const empty = <span className="text-muted-foreground/50">{msg("common.empty")}</span>;
   const activity = (g: UsageGroup, value: string) => (g.nonModel ? empty : value);
-  const cached = (g: UsageGroup) =>
-    g.inputTokens > 0
-      ? `${formatCount(g.cachedInputTokens)} · ${Math.round((100 * g.cachedInputTokens) / g.inputTokens)}%`
-      : formatCount(g.cachedInputTokens);
+  const cached = (g: UsageGroup) => formatCachedInput(g, locale);
   const savings = (g: UsageGroup) =>
     g.cacheSavingsCents == null ? empty : formatCentsUsd(g.cacheSavingsCents, locale);
   const costKey = splitCost ? usageChargedKey(isLocalMode()) : "usage_tab.col.cost";

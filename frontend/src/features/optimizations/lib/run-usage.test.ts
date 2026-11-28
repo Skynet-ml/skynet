@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   availableGroupings,
+  formatCachedInput,
   groupUsage,
   hasProviderSpend,
   showsCache,
@@ -136,12 +137,11 @@ describe("apiRateCents", () => {
 });
 
 describe("cache totals", () => {
-  it("sums cached input, cache writes and savings, and reads old rows as no cache", () => {
+  it("sums cached input and savings, and reads old rows as no cache", () => {
     const total = usageTotal([
       row({
         input_tokens: 1000,
         cached_input_tokens: 600,
-        cache_write_tokens: 150,
         cache_savings_cents: 0.2,
       }),
       row({ input_tokens: 500 }),
@@ -149,6 +149,22 @@ describe("cache totals", () => {
     assert.equal(total.cachedInputTokens, 600);
     assert.equal(total.cacheSavingsCents, 0.2);
     assert.equal(usageTotal([row({ input_tokens: 5 })]).cacheSavingsCents, null);
+  });
+});
+
+describe("formatCachedInput", () => {
+  it("writes the count and share in the locale's digits and percent sign", () => {
+    const total = usageTotal([row({ input_tokens: 2000, cached_input_tokens: 1600 })]);
+    assert.equal(formatCachedInput(total, "en"), "1,600 · 80%");
+    assert.equal(formatCachedInput(total, "tr"), "1.600 · %80");
+    const fa = formatCachedInput(total, "fa");
+    assert.match(fa, /[۰-۹]/);
+    assert.doesNotMatch(fa, /[0-9%]/);
+    assert.match(fa, /٪/);
+  });
+
+  it("writes only the count when the group has no input", () => {
+    assert.equal(formatCachedInput(usageTotal([row({ input_tokens: 0 })]), "en"), "0");
   });
 });
 

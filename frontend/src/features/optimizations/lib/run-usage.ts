@@ -129,6 +129,14 @@ export function usageTotal(rows: readonly RunUsageRow[]): UsageGroup {
   return finish(acc);
 }
 
+/** Format a group's cached input as a count and its share of all input, in the locale's digits and percent sign. */
+export function formatCachedInput(group: UsageGroup, locale: string): string {
+  const count = new Intl.NumberFormat(locale).format(group.cachedInputTokens);
+  if (group.inputTokens <= 0) return count;
+  const share = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
+  return `${count} · ${share.format(group.cachedInputTokens / group.inputTokens)}`;
+}
+
 /**
  * True when the table shows the cache columns. Runs recorded before cache
  * tracking carry no cache data, so they keep the old columns.
