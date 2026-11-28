@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "Nessun punteggio",
   "auto.features.optimizations.components.overviewtab.template.2": "L'{p1} è stata annullata — questo è lo stato al momento dell'annullamento.",
   "auto.features.optimizations.components.overviewtab.template.3": "L'{p1} non è riuscita.",
-  "auto.features.optimizations.components.overviewtab.template.4": "I risultati dell'{p1} e i punteggi di prestazione.",
   "auto.features.optimizations.constants.literal.1": "Convalida",
   "auto.features.optimizations.constants.literal.3": "Valutazione",
   "auto.features.sidebar.components.sidebar.10": "Elimina",

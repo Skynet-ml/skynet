@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "لا توجد نتيجة",
   "auto.features.optimizations.components.overviewtab.template.2": "أُلغي {p1} — هذه هي الحالة لحظة إلغائه.",
   "auto.features.optimizations.components.overviewtab.template.3": "فشل {p1}.",
-  "auto.features.optimizations.components.overviewtab.template.4": "نتائج {p1} ونتائج الأداء.",
   "auto.features.optimizations.constants.literal.1": "تحقّق",
   "auto.features.optimizations.constants.literal.3": "التقييم",
   "auto.features.sidebar.components.sidebar.10": "حذف",

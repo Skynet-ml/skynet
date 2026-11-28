@@ -3,8 +3,9 @@
 import { notifyCopied } from "@/shared/lib/notify";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
   XCircle,
@@ -94,6 +95,20 @@ import { useStreamWithPollFallback } from "@/shared/hooks/use-stream-with-poll-f
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 
 const BLACKBOX_LOG_FETCH_DELAY_MS = 3000;
+// One underline for the whole tab row: motion moves it from the old tab to
+// the new one, so it slides the full distance instead of popping.
+function DetailTabUnderline() {
+  const reduceMotion = useReducedMotion();
+  return (
+    <motion.span
+      layoutId="detail-tab-underline"
+      transition={reduceMotion ? { duration: 0 } : { type: "tween", duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+      className="pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 bg-primary"
+      aria-hidden="true"
+    />
+  );
+}
+
 /**
  * Records the Overview's block heights for this view's next loading skeleton,
  * again whenever they change (a live run grows, a chart lands).
@@ -433,7 +448,21 @@ export function OptimizationDetailView({
   const shareCanInteract = isShare && shareRole != null;
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [detailTab, setDetailTab] = useState(() => requestedDetailTab(searchParams.get("tab")));
+  const pathname = usePathname();
+  // The tab lives in the URL, so each switch is a history entry and Back and
+  // Forward step through tabs like the desktop app's other navigation.
+  const detailTab = requestedDetailTab(searchParams.get("tab"));
+  const setDetailTab = useCallback(
+    (tab: string) => {
+      if (tab === detailTab) return;
+      const query = new URLSearchParams(searchParams.toString());
+      if (tab === "overview") query.delete("tab");
+      else query.set("tab", tab);
+      const qs = query.toString();
+      router.push(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    },
+    [detailTab, pathname, router, searchParams],
+  );
   // Phones get the view-first subset: Overview, Best version, Logs, Usage and
   // cost. Data/Code/LM activity/Config are desk work; a deep link to one of
   // those tabs lands on Overview instead of an empty pane.
@@ -1096,7 +1125,7 @@ export function OptimizationDetailView({
 
       {(() => {
         const tabCls =
-          "relative min-h-[44px] shrink-0 flex-none px-2.5 sm:px-4 py-2.5 rounded-none border-b-2 border-transparent text-foreground/70 hover:text-foreground data-[state=active]:border-transparent data-[state=active]:border-b-primary data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none transition-all duration-200 text-xs sm:text-sm";
+          "relative min-h-[44px] shrink-0 flex-none px-2.5 sm:px-4 py-2.5 rounded-none border-b-2 border-transparent text-foreground/70 hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:shadow-none transition-all duration-200 text-xs sm:text-sm";
         const pingActive = isActive;
         return (
           <Tabs value={activeDetailTab} onValueChange={setDetailTab} data-detail-tabs="">
@@ -1143,24 +1172,28 @@ export function OptimizationDetailView({
               className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar"
             >
               <TabsTrigger value="overview" className={tabCls}>
+                {activeDetailTab === "overview" && <DetailTabUnderline />}
                 <TrendUp className="size-3.5" />
                 {msg("auto.app.optimizations.id.page.14")}
                 {pingActive && <PingDot className="ms-1" />}
               </TabsTrigger>
               {showBestVersionTab && (
                 <TabsTrigger value="best" className={tabCls}>
+                  {activeDetailTab === "best" && <DetailTabUnderline />}
                   <Package className="size-3.5" />
                   {msg("optimization.artifact.tab")}
                 </TabsTrigger>
               )}
               {!isPhone && showCodeTab && (
                 <TabsTrigger value="code" className={tabCls}>
+                  {activeDetailTab === "code" && <DetailTabUnderline />}
                   <Code className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.17")}
                 </TabsTrigger>
               )}
               {showLogsTab && (
                 <TabsTrigger value="logs" className={tabCls}>
+                  {activeDetailTab === "logs" && <DetailTabUnderline />}
                   <Terminal className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.18")}
                   {pingActive && <PingDot className="ms-1" />}
@@ -1168,6 +1201,7 @@ export function OptimizationDetailView({
               )}
               {showUsageTab && (
                 <TabsTrigger value="usage" className={tabCls}>
+                  {activeDetailTab === "usage" && <DetailTabUnderline />}
                   <Coins className="size-3.5" />
                   {msg("usage_tab.title")}
                   {pingActive && <PingDot className="ms-1" />}
@@ -1175,12 +1209,14 @@ export function OptimizationDetailView({
               )}
               {!isPhone && showContinuousTab && (
                 <TabsTrigger value="continuous" className={tabCls}>
+                  {activeDetailTab === "continuous" && <DetailTabUnderline />}
                   <Repeat className="size-3.5" />
                   {msg("continuous_tab.title")}
                 </TabsTrigger>
               )}
               {!isPhone && showConfigTab && (
                 <TabsTrigger value="config" className={tabCls}>
+                  {activeDetailTab === "config" && <DetailTabUnderline />}
                   <Gear className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.19")}
                 </TabsTrigger>

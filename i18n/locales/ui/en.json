@@ -1014,7 +1014,6 @@
   "optimization.overview.no_score": "No score",
   "auto.features.optimizations.components.overviewtab.template.2": "The {p1} was cancelled — this is the state at the moment it was cancelled.",
   "auto.features.optimizations.components.overviewtab.template.3": "The {p1} failed.",
-  "auto.features.optimizations.components.overviewtab.template.4": "The {p1} results and performance scores.",
   "auto.features.optimizations.constants.literal.1": "Validation",
   "auto.features.optimizations.constants.literal.3": "Evaluation",
   "auto.features.sidebar.components.sidebar.10": "Delete",

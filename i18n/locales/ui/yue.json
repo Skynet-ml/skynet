@@ -1698,7 +1698,6 @@
   "optimization.overview.no_score": "冇分數",
   "auto.features.optimizations.components.overviewtab.template.2": "{p1} 已被取消 — 呢個係取消時嘅狀態。",
   "auto.features.optimizations.components.overviewtab.template.3": "{p1} 失敗咗。",
-  "auto.features.optimizations.components.overviewtab.template.4": "{p1} 結果同效能分數。",
   "auto.features.optimizations.constants.literal.1": "驗證",
   "auto.features.optimizations.constants.literal.3": "評估",
   "auto.features.sidebar.components.sidebar.10": "刪除",

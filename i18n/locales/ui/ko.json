@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "점수 없음",
   "auto.features.optimizations.components.overviewtab.template.2": "{p1}이(가) 취소되었습니다 — 취소된 시점의 상태입니다.",
   "auto.features.optimizations.components.overviewtab.template.3": "{p1}이(가) 실패했습니다.",
-  "auto.features.optimizations.components.overviewtab.template.4": "{p1} 결과 및 성능 점수입니다.",
   "auto.features.optimizations.constants.literal.1": "검증",
   "auto.features.optimizations.constants.literal.3": "평가",
   "auto.features.sidebar.components.sidebar.10": "삭제",
