@@ -442,6 +442,37 @@ def test_diff_counts_the_files_past_the_file_cap(
     assert (diff["files_omitted"], diff["partial"]) == (1, False)
 
 
+def test_diff_lists_no_file_that_a_cut_walk_did_not_reach(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk cut at the entry cap lists no shared file as added or removed, and still lists a change it reached."""
+    monkeypatch.setattr(tree_diff_reader, "TREE_ENTRIES_MAX", 3)
+    trees = TreeStore(step_log)
+
+    def flat(files: dict[str, bytes]) -> str:
+        """Store a tree of top-level files and return its id.
+
+        Args:
+            files: Each file's name and content.
+
+        Returns:
+            The tree's object id.
+        """
+        return trees.put_tree(RUN, [TreeEntry(name, "file", trees.put_blob(RUN, body)) for name, body in files.items()])
+
+    base = flat({"a": b"a", "b": b"b", "c": b"c", "d": b"d"})
+    head = flat({"0new": b"0", "a": b"a", "b": b"b2", "c": b"c", "d": b"d"})
+    step_log.flush()
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
+    )
+
+    diff = response.json()
+    assert [(f["path"], f["status"]) for f in diff["files"]] == [("b", "modified")]
+    assert diff["partial"] is True
+
+
 def test_diff_shows_a_file_past_the_text_cap_as_binary(
     engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

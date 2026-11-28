@@ -207,13 +207,22 @@ def read_tree_diff(
     Returns:
         ``files`` (``path``, ``status`` of ``added``/``removed``/``modified``, ``before``, ``after``,
         ``binary``), ``files_omitted`` past the cap, and ``partial`` when a tree could not be read in full.
+        A partial side lists no file as added or removed only because that side did not reach it.
     """
     if objects is None:
         return {"files": [], "files_omitted": 0, "partial": True}
     source = _Objects(main, shards, objects, run_id)
     before, cut_before = _flatten(source, base)
     after, cut_after = _flatten(source, head)
-    changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+    # A cut walk does not reach every path, so a path that its side lacks can exist there.
+    # Such a path counts as changed only when it is on both sides; the result stays partial.
+    changed = sorted(
+        path
+        for path in before.keys() | after.keys()
+        if before.get(path) != after.get(path)
+        and not (cut_before and path not in before)
+        and not (cut_after and path not in after)
+    )
     files = []
     for path in changed[:DIFF_FILES_MAX]:
         old, new = before.get(path), after.get(path)
