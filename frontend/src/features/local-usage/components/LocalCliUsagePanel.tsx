@@ -27,8 +27,8 @@ import {
   formatPercent,
   formatReset,
   formatTime,
+  signInFrom,
   signInPollActive,
-  SIGN_IN_MAX_MS,
   SIGN_IN_POLL_MS,
   type CliAccount,
   type CliCredits,
@@ -276,7 +276,7 @@ function SignIn({ cli, onSignIn }: { cli: CliProvider; onSignIn?: () => Promise<
   // The backend stops a sign-in that nobody finishes, so the waiting note goes with it.
   useEffect(() => {
     if (result?.status !== "started") return;
-    const timer = window.setTimeout(() => setResult(null), SIGN_IN_MAX_MS);
+    const timer = window.setTimeout(() => setResult(null), result.seconds_left * 1_000);
     return () => window.clearTimeout(timer);
   }, [result]);
   if (!onSignIn) {
@@ -289,7 +289,7 @@ function SignIn({ cli, onSignIn }: { cli: CliProvider; onSignIn?: () => Promise<
   }
   const start = async () => {
     setPending(true);
-    const next = await onSignIn().catch((): CliLoginResult => ({ status: "error", url: null }));
+    const next = await onSignIn().catch((): CliLoginResult => ({ status: "error", url: null, seconds_left: null }));
     setPending(false);
     setResult(next);
   };
@@ -438,9 +438,9 @@ export function LocalCliUsagePanel() {
   const [signIn, setSignIn] = useState<CliSignIn | null>(null);
   // The cleanup clears both timers, so a new sign-in or an unmount leaves no old timer behind.
   useEffect(() => {
-    if (!signInPollActive(report, signIn, Date.now())) return;
+    if (signIn === null || !signInPollActive(report, signIn, Date.now())) return;
     const poll = window.setInterval(reload, SIGN_IN_POLL_MS);
-    const stop = window.setTimeout(() => setSignIn(null), signIn.startedAt + SIGN_IN_MAX_MS - Date.now());
+    const stop = window.setTimeout(() => setSignIn(null), signIn.endsAt - Date.now());
     return () => {
       window.clearInterval(poll);
       window.clearTimeout(stop);
@@ -455,7 +455,7 @@ export function LocalCliUsagePanel() {
   const onSignIn = async (cli: CliProvider) => {
     const result = await postCliLogin(cli);
     if (result.status === "started") {
-      setSignIn({ cli, startedAt: Date.now() });
+      setSignIn(signInFrom(cli, result, Date.now()));
     }
     return result;
   };

@@ -47,30 +47,31 @@ export interface CliCredits {
   resets_expire_at: string | null;
 }
 
-/** The CLI's own sign-in, started from the app. `url` is the sign-in page the CLI printed. */
-export interface CliLoginResult {
-  status: "started" | "error";
-  url: string | null;
-}
+/**
+ * The CLI's own sign-in, started from the app. `url` is the sign-in page the CLI printed.
+ * `seconds_left` is the time until the backend stops that sign-in; a second click gets the first one's time left.
+ */
+export type CliLoginResult =
+  | { status: "started"; url: string | null; seconds_left: number }
+  | { status: "error"; url: null; seconds_left: null };
 
 // While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
 export const SIGN_IN_POLL_MS = 3_000;
-// The backend stops a sign-in that nobody finishes after 10 minutes.
-export const SIGN_IN_MAX_MS = 600_000;
 
-/** A sign-in the app started; `startedAt` is in epoch milliseconds. */
+/** A sign-in the app started; `endsAt` is when the backend stops it, in epoch milliseconds. */
 export interface CliSignIn {
   cli: CliProvider;
-  startedAt: number;
+  endsAt: number;
 }
 
-/** Whether the panel still polls fast: the CLI still reports signed out, and the sign-in is not past its limit. */
-export function signInPollActive(
-  report: CliUsageReport | null,
-  signIn: CliSignIn | null,
-  now: number,
-): signIn is CliSignIn {
-  if (signIn === null || now - signIn.startedAt >= SIGN_IN_MAX_MS) return false;
+/** The sign-in that a `started` answer describes, ending when the backend stops it. */
+export function signInFrom(cli: CliProvider, result: { seconds_left: number }, now: number): CliSignIn {
+  return { cli, endsAt: now + result.seconds_left * 1_000 };
+}
+
+/** Whether the panel still polls fast: the CLI still reports signed out, and the backend did not stop the sign-in. */
+export function signInPollActive(report: CliUsageReport | null, signIn: CliSignIn, now: number): boolean {
+  if (now >= signIn.endsAt) return false;
   return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status === "reconnect";
 }
 

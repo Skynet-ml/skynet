@@ -56,9 +56,13 @@ def test_login_returns_the_printed_url_and_reuses_the_running_login(tmp_path: Pa
         "print('Opening browser to sign in', flush=True)\nprint('visit: https://example.test/a?b=1', flush=True)\ntime.sleep(30)\n",
     )
     first = cli_login.start_cli_login("claude", settings, url_wait=5)
+    time.sleep(0.05)
     second = cli_login.start_cli_login("claude", settings, url_wait=5)
-    assert first == {"status": "started", "url": "https://example.test/a?b=1"}
-    assert second == first
+    assert first["status"] == second["status"] == "started"
+    assert first["url"] == second["url"] == "https://example.test/a?b=1"
+    # The second click gets the first sign-in's time left, not a new 600 s.
+    assert cli_login._LOGIN_SECONDS - 5 < first["seconds_left"] <= cli_login._LOGIN_SECONDS
+    assert second["seconds_left"] < first["seconds_left"]
     assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [["auth", "login"]]
 
 
@@ -107,9 +111,13 @@ def test_timeout_stops_the_cli_and_the_child_that_shares_its_output(
 def test_login_fails_when_the_cli_is_missing_or_exits_with_an_error(tmp_path: Path) -> None:
     """A missing binary, or a CLI that fails before it prints a URL, gives ``error``."""
     missing = Settings(claude_bin=str(tmp_path / "no-such-claude"))
-    assert cli_login.start_cli_login("claude", missing) == {"status": "error", "url": None}
+    assert cli_login.start_cli_login("claude", missing) == {"status": "error", "url": None, "seconds_left": None}
     settings, _log = _fake_cli(tmp_path, "sys.exit(2)\n")
-    assert cli_login.start_cli_login("claude", settings, url_wait=5) == {"status": "error", "url": None}
+    assert cli_login.start_cli_login("claude", settings, url_wait=5) == {
+        "status": "error",
+        "url": None,
+        "seconds_left": None,
+    }
 
 
 def test_login_commands_are_a_fixed_allowlist() -> None:
@@ -130,7 +138,7 @@ def test_codex_login_runs_codex_login_only(tmp_path: Path) -> None:
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     result = cli_login.start_cli_login("codex", Settings(codex_bin=str(script)), url_wait=5)
-    assert result == {"status": "started", "url": "https://example.test/codex"}
+    assert (result["status"], result["url"]) == ("started", "https://example.test/codex")
     deadline = time.monotonic() + 5
     while not log.exists() and time.monotonic() < deadline:
         time.sleep(0.02)

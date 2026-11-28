@@ -76,7 +76,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            ``{status, url}`` from :func:`start_cli_login`.
+            ``{status, url, seconds_left}`` from :func:`start_cli_login`.
         """
         del user
         return start_cli_login(cli, settings)

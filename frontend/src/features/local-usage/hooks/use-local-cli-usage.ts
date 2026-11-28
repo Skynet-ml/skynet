@@ -36,7 +36,7 @@ export async function postCliLogin(cli: CliProvider): Promise<CliLoginResult> {
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/login`, {
     method: "POST",
   });
-  if (!res.ok) return { status: "error", url: null };
+  if (!res.ok) return { status: "error", url: null, seconds_left: null };
   return (await res.json()) as CliLoginResult;
 }
 

@@ -13,8 +13,8 @@ import { JSDOM } from "jsdom";
 import { resolveResourceMode } from "@/shared/lib/resource-mode";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import {
-  SIGN_IN_MAX_MS,
   SIGN_IN_POLL_MS,
+  signInFrom,
   signInPollActive,
   usageTabExpands,
   type CliUsageReport,
@@ -102,7 +102,7 @@ void describe("LocalCliUsageView", () => {
   void it("offers an in-app sign-in button in place of the terminal command when sign-in is wired", () => {
     const html = render({
       report: withQuota("claude", { status: "reconnect", windows: [] }),
-      onSignIn: () => Promise.resolve({ status: "started", url: null }),
+      onSignIn: () => Promise.resolve({ status: "started", url: null, seconds_left: 600 }),
     });
     assert.match(html, /localUsage\.signedOut/);
     assert.match(html, /localUsage\.signIn</);
@@ -219,27 +219,31 @@ void describe("LocalCliUsageView", () => {
 
 void describe("signInPollActive", () => {
   const signedOut = withQuota("claude", { status: "reconnect", windows: [] });
-  const signIn = { cli: "claude" as const, startedAt: 1_000 };
+  const signIn = signInFrom("claude", { seconds_left: 600 }, 1_000);
 
   void it("polls every 3 s while the CLI that signs in still reports signed out", () => {
     assert.equal(SIGN_IN_POLL_MS, 3_000);
     assert.equal(signInPollActive(signedOut, signIn, 1_000), true);
-    assert.equal(signInPollActive(signedOut, signIn, 1_000 + SIGN_IN_MAX_MS - 1), true);
+    assert.equal(signInPollActive(signedOut, signIn, 1_000 + 600_000 - 1), true);
   });
 
   void it("stops when the status becomes ok", () => {
     assert.equal(signInPollActive(withQuota("claude", { status: "ok", windows: [] }), signIn, 1_000), false);
   });
 
-  void it("stops at 600 s", () => {
-    assert.equal(SIGN_IN_MAX_MS, 600_000);
-    assert.equal(signInPollActive(signedOut, signIn, 1_000 + SIGN_IN_MAX_MS), false);
+  void it("stops when the backend stops the sign-in", () => {
+    assert.equal(signInPollActive(signedOut, signIn, 1_000 + 600_000), false);
   });
 
-  void it("does not poll with no sign-in, no report, or another CLI's sign-in", () => {
-    assert.equal(signInPollActive(signedOut, null, 1_000), false);
+  void it("stops at the first sign-in's end after a second click, which gets the time left", () => {
+    const again = signInFrom("claude", { seconds_left: 100 }, 500_000);
+    assert.equal(signInPollActive(signedOut, again, 599_999), true);
+    assert.equal(signInPollActive(signedOut, again, 600_000), false);
+  });
+
+  void it("does not poll with no report, or for another CLI's sign-in", () => {
     assert.equal(signInPollActive(null, signIn, 1_000), false);
-    assert.equal(signInPollActive(signedOut, { cli: "codex", startedAt: 1_000 }, 1_000), false);
+    assert.equal(signInPollActive(signedOut, signInFrom("codex", { seconds_left: 600 }, 1_000), 1_000), false);
   });
 });
 
@@ -256,7 +260,7 @@ void describe("usageTabExpands", () => {
 });
 
 void describe("SignIn waiting note", () => {
-  void it("goes away when the sign-in time limit ends and the CLI still reports signed out", async () => {
+  void it("goes away when the backend stops the first sign-in, also after a second click", async () => {
     const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
     Object.assign(globalThis, {
       window: dom.window,
@@ -274,10 +278,32 @@ void describe("SignIn waiting note", () => {
     });
     const { createRoot } = await import("react-dom/client");
     const { act } = await import("react");
-    mock.timers.enable({ apis: ["setTimeout"] });
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+    // Like the backend: the first click starts a 600 s sign-in, and a later click gets its time left.
+    let endsAt: number | null = null;
+    const onSignIn = () => {
+      endsAt ??= Date.now() + 600_000;
+      return Promise.resolve({
+        status: "started" as const,
+        url: "https://example.test/login",
+        seconds_left: (endsAt - Date.now()) / 1_000,
+      });
+    };
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
+    const click = async () => {
+      const button = [...container.querySelectorAll("button")].find((item) => item.textContent === "localUsage.signIn");
+      assert.ok(button);
+      await act(async () => {
+        button.click();
+      });
+    };
+    const tick = async (ms: number) => {
+      await act(async () => {
+        mock.timers.tick(ms);
+      });
+    };
     try {
       await act(async () => {
         root.render(
@@ -286,24 +312,18 @@ void describe("SignIn waiting note", () => {
               report={withQuota("claude", { status: "reconnect", windows: [] })}
               loading={false}
               failed={false}
-              onSignIn={() => Promise.resolve({ status: "started", url: "https://example.test/login" })}
+              onSignIn={onSignIn}
             />
           </TooltipProvider>,
         );
       });
-      const button = [...container.querySelectorAll("button")].find((item) => item.textContent === "localUsage.signIn");
-      assert.ok(button);
-      await act(async () => {
-        button.click();
-      });
+      await click();
       assert.match(container.innerHTML, /localUsage\.signInWaiting/);
-      await act(async () => {
-        mock.timers.tick(SIGN_IN_MAX_MS - 1);
-      });
+      await tick(500_000);
+      await click();
+      await tick(99_999);
       assert.match(container.innerHTML, /localUsage\.signInWaiting/);
-      await act(async () => {
-        mock.timers.tick(1);
-      });
+      await tick(1);
       assert.doesNotMatch(container.innerHTML, /localUsage\.signInWaiting/);
       assert.doesNotMatch(container.innerHTML, /localUsage\.signInLink/);
     } finally {

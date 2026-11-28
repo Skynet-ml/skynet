@@ -16,6 +16,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from typing import Any
 
 from ..config import Settings
@@ -88,6 +89,18 @@ def _stop(process: subprocess.Popen[str], done: threading.Event) -> None:
         _signal_group(process, signal.SIGKILL)
 
 
+def _started(state: dict[str, Any]) -> dict[str, Any]:
+    """Return the answer for a sign-in that runs.
+
+    Args:
+        state: The sign-in's ``url`` and ``ends`` (monotonic stop time).
+
+    Returns:
+        ``{status, url, seconds_left}`` with ``status`` ``started``.
+    """
+    return {"status": "started", "url": state["url"], "seconds_left": max(0.0, state["ends"] - time.monotonic())}
+
+
 def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _URL_WAIT_SECONDS) -> dict[str, Any]:
     """Start the CLI's sign-in, or return the one that already runs.
 
@@ -97,14 +110,17 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
         url_wait: How long to wait for the CLI to print its URL.
 
     Returns:
-        ``{status, url}``. ``status`` is ``started``, or ``error`` when the
-        CLI did not start or exited at once. ``url`` is the sign-in page, or
-        ``None`` when the CLI printed none.
+        ``{status, url, seconds_left}``. ``status`` is ``started``, or
+        ``error`` when the CLI did not start or exited at once. ``url`` is the
+        sign-in page, or ``None`` when the CLI printed none. ``seconds_left``
+        is the time until Skynet stops this sign-in, or ``None`` on ``error``.
+        A second call while the first sign-in runs gets that sign-in's time
+        left, so the app never waits past the real stop.
     """
     with _lock:
         running = _logins.get(cli)
         if running is not None and running[0].poll() is None:
-            return {"status": "started", "url": running[1]["url"]}
+            return _started(running[1])
         try:
             process = subprocess.Popen(
                 [cli_binary(cli, settings), *LOGIN_ARGS[cli]],
@@ -117,8 +133,8 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
                 start_new_session=True,
             )
         except OSError:
-            return {"status": "error", "url": None}
-        state: dict[str, Any] = {"url": None}
+            return {"status": "error", "url": None, "seconds_left": None}
+        state: dict[str, Any] = {"url": None, "ends": time.monotonic() + _LOGIN_SECONDS}
         _logins[cli] = (process, state)
     found = threading.Event()
     done = threading.Event()
@@ -133,5 +149,5 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
         except subprocess.TimeoutExpired:
             code = None
         if code not in (None, 0):
-            return {"status": "error", "url": None}
-    return {"status": "started", "url": state["url"]}
+            return {"status": "error", "url": None, "seconds_left": None}
+    return _started(state)
