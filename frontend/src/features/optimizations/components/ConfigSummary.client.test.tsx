@@ -142,22 +142,22 @@ for (const type of ["blackbox"] as const) {
     const m = await mount(type);
     try {
       const tabs = [...m.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-      assert.equal(tabs.length, 5);
+      assert.equal(tabs.length, 6);
       assert.equal(tabs[0]!.getAttribute("aria-selected"), "true");
       assert.match(m.host.textContent!, /Saved configuration name/);
       assert.ok(m.host.textContent!.includes("Saved description ".repeat(35)));
       assert.ok(!m.host.querySelector('[aria-current="step"]'));
       assert.ok(!m.host.innerHTML.includes("min-h-40"));
-      await React.act(async () => tabs[2]!.click());
+      await React.act(async () => tabs[3]!.click());
       await React.act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 60));
       });
       const panel = m.host.querySelector('[role="tabpanel"]')!;
-      assert.equal(panel.getAttribute("aria-labelledby"), tabs[2]!.id);
+      assert.equal(panel.getAttribute("aria-labelledby"), tabs[3]!.id);
       for (const value of ["0.37", "731", "https://models.example.test/v1"])
         assert.ok(panel.textContent!.includes(value), value);
       assert.ok(panel.querySelector("[inert]"));
-      await key(tabs[2]!, "End");
+      await key(tabs[3]!, "End");
       assert.equal(tabs.at(-1)!.getAttribute("aria-selected"), "true");
       assert.ok(document.activeElement === tabs.at(-1));
       await key(tabs.at(-1)!, "Home");

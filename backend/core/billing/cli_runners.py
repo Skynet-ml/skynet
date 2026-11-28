@@ -96,13 +96,21 @@ _TRANSIENT_TEXT = re.compile(
 
 @dataclass(frozen=True)
 class CliCompletion:
-    """One finished CLI answer and the usage the CLI reported for it."""
+    """One finished CLI answer and the usage the CLI reported for it.
+
+    ``prompt_tokens`` is all input. The ``cache_*`` fields are the parts of it
+    that the provider read from or wrote to its prompt cache; they are kept
+    for the Usage tab only and never change a charge.
+    """
 
     text: str
     prompt_tokens: int
     completion_tokens: int
     model_ms: int | None
     raw: dict[str, Any] = field(default_factory=dict)
+    cache_read_tokens: int = 0
+    cache_write_5m_tokens: int = 0
+    cache_write_1h_tokens: int = 0
 
 
 class SubscriptionRateLimitedError(Exception):
@@ -510,6 +518,12 @@ def run_claude(
         + _int(usage.get("cache_read_input_tokens"))
         + _int(usage.get("cache_creation_input_tokens"))
     )
+    # Claude Code splits cache writes by lifetime when it can; else it gives one total, priced as 5-minute writes.
+    creation = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+    write_5m = _int(creation.get("ephemeral_5m_input_tokens"))
+    write_1h = _int(creation.get("ephemeral_1h_input_tokens"))
+    if write_5m + write_1h == 0:
+        write_5m = _int(usage.get("cache_creation_input_tokens"))
     api_ms = raw.get("duration_api_ms")
     return CliCompletion(
         text=text,
@@ -517,6 +531,9 @@ def run_claude(
         completion_tokens=_int(usage.get("output_tokens")),
         model_ms=_int(api_ms) if isinstance(api_ms, int | float) and api_ms > 0 else None,
         raw=raw,
+        cache_read_tokens=_int(usage.get("cache_read_input_tokens")),
+        cache_write_5m_tokens=write_5m,
+        cache_write_1h_tokens=write_1h,
     )
 
 
@@ -772,6 +789,8 @@ def _codex_turn(
         completion_tokens=_int(usage.get("outputTokens")),
         model_ms=round((times["finished"] - times.get("started", times["finished"])) * 1000),
         raw={"usage": usage},
+        # inputTokens already counts the cached part; the app server reports no cache writes.
+        cache_read_tokens=min(_int(usage.get("cachedInputTokens")), _int(usage.get("inputTokens"))),
     )
 
 

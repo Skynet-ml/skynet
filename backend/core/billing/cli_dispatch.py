@@ -980,6 +980,11 @@ class CliDispatcher:
             "model_ms": completion.model_ms,
             "token_source": "subscription",
             "cli_provider": provider,
+            # Display only: the Usage tab prices the cache split. These names differ
+            # from the provider fields that model history reads, so no count changes.
+            "cache_read_tokens": completion.cache_read_tokens,
+            "cache_write_5m_tokens": completion.cache_write_5m_tokens,
+            "cache_write_1h_tokens": completion.cache_write_1h_tokens,
         }
 
     def _success(

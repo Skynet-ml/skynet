@@ -133,3 +133,21 @@ describe("apiRateCents", () => {
     assert.equal(usageTotal([unpriced]).apiRateCents, null);
   });
 });
+
+describe("cache totals", () => {
+  it("sums cached input, cache writes and savings, and reads old rows as no cache", () => {
+    const total = usageTotal([
+      row({
+        input_tokens: 1000,
+        cached_input_tokens: 600,
+        cache_write_tokens: 150,
+        cache_savings_cents: 0.2,
+      }),
+      row({ input_tokens: 500 }),
+    ]);
+    assert.equal(total.cachedInputTokens, 600);
+    assert.equal(total.cacheWriteTokens, 150);
+    assert.equal(total.cacheSavingsCents, 0.2);
+    assert.equal(usageTotal([row({ input_tokens: 5 })]).cacheSavingsCents, null);
+  });
+});

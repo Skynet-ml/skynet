@@ -190,6 +190,11 @@ def test_claude_uses_the_subscription_and_reads_usage(tmp_path: Path) -> None:
     completion = cli_runners.run_claude("claude-haiku-4-5", "ping", None, local_settings(tmp_path), tmp_path)
     assert completion.text == "pong"
     assert completion.prompt_tokens == 2 + 2275 + 649
+    assert (completion.cache_read_tokens, completion.cache_write_5m_tokens, completion.cache_write_1h_tokens) == (
+        649,
+        2275,
+        0,
+    )
     assert completion.completion_tokens == 4
     assert completion.model_ms == 1326
     [call] = calls(tmp_path, "claude")
@@ -200,6 +205,18 @@ def test_claude_uses_the_subscription_and_reads_usage(tmp_path: Path) -> None:
         assert flag in call["argv"]
     assert call["stdin"] == "ping"
     assert not set(API_KEYS) & set(call["env"])
+
+
+def test_claude_splits_cache_writes_by_lifetime(tmp_path: Path) -> None:
+    """Read 5-minute and 1-hour cache writes apart when the CLI reports them apart."""
+    usage = {
+        **CLAUDE_SUCCESS["usage"],
+        "cache_creation": {"ephemeral_5m_input_tokens": 275, "ephemeral_1h_input_tokens": 2000},
+    }
+    fake_cli(tmp_path, "claude", printing({**CLAUDE_SUCCESS, "usage": usage}))
+    completion = cli_runners.run_claude("claude-haiku-4-5", "ping", None, local_settings(tmp_path), tmp_path)
+    assert completion.prompt_tokens == 2 + 2275 + 649
+    assert (completion.cache_write_5m_tokens, completion.cache_write_1h_tokens) == (275, 2000)
 
 
 def test_claude_marks_the_repeated_prefix_for_the_cache(tmp_path: Path) -> None:
@@ -455,6 +472,7 @@ def test_codex_runs_one_turn_over_the_app_server(tmp_path: Path) -> None:
     completion = cli_runners.run_codex("gpt-5.6-luna", "ping", None, local_settings(tmp_path), tmp_path)
     assert completion.text == "pong"
     assert (completion.prompt_tokens, completion.completion_tokens) == (29250, 43)
+    assert (completion.cache_read_tokens, completion.cache_write_5m_tokens) == (13184, 0)
     assert completion.model_ms is not None
     [call] = calls(tmp_path, "codex")
     assert call["argv"][0] == "app-server"

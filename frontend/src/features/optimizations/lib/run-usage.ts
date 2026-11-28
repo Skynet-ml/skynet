@@ -26,6 +26,11 @@ export interface UsageGroup {
   calls: number;
   inputTokens: number;
   outputTokens: number;
+  /** Parts of the input read from and written to the prompt cache. */
+  cachedInputTokens: number;
+  cacheWriteTokens: number;
+  /** What cache reads saved at API rates; null when no row in the group has a price. */
+  cacheSavingsCents: number | null;
   /** Mean response time, or null when no call recorded one. */
   avgLatencyMs: number | null;
   /** Every call in the group lacked a price. */
@@ -70,6 +75,9 @@ function empty(key: string, nonModel: boolean): Accumulator {
     calls: 0,
     inputTokens: 0,
     outputTokens: 0,
+    cachedInputTokens: 0,
+    cacheWriteTokens: 0,
+    cacheSavingsCents: null,
     pendingCalls: 0,
     latencyTotal: 0,
     latencyCalls: 0,
@@ -84,6 +92,10 @@ function add(acc: Accumulator, row: RunUsageRow): void {
   acc.calls += row.calls;
   acc.inputTokens += row.input_tokens;
   acc.outputTokens += row.output_tokens;
+  acc.cachedInputTokens += row.cached_input_tokens ?? 0;
+  acc.cacheWriteTokens += row.cache_write_tokens ?? 0;
+  if (row.cache_savings_cents != null)
+    acc.cacheSavingsCents = (acc.cacheSavingsCents ?? 0) + row.cache_savings_cents;
   acc.pendingCalls += row.pending_calls;
   acc.latencyTotal += row.latency_ms_total;
   acc.latencyCalls += row.latency_calls;

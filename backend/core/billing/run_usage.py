@@ -22,6 +22,7 @@ from ..provider_registry import BYOK_TO_LITELLM_PROVIDER
 from ..storage.models import ExecutionBudgetModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
 from .budget_amounts import CENT_SCALE, cents_from_units
 from .model_dispatch import usage_charge
+from .openrouter_prices import TokenPrices
 from .operation_pricing import UnpricedOperationError, exact_nonnegative
 from .pricing import CENT_USD_VALUE, ModelUsage, cached_token_prices, known_token_prices, usage_cost_usd
 from .usage_tags import CALLER_PROPOSER, CALLER_REFLECTION
@@ -60,6 +61,9 @@ class UsageRow:
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_savings_cents: Decimal | None = None
     latency_ms_total: int = 0
     latency_calls: int = 0
     unpriced_calls: int = 0
@@ -127,6 +131,85 @@ def _tokens(usage: Mapping[str, Any] | None) -> tuple[int, int]:
     # Anthropic reports cached input apart from ``input_tokens``; Responses folds it in.
     cached = _int(usage.get("cache_read_input_tokens")) + _int(usage.get("cache_creation_input_tokens"))
     return _int(usage.get("input_tokens")) + cached, _int(usage.get("output_tokens"))
+
+
+def _cache_split(usage: Mapping[str, Any] | None, input_tokens: int) -> tuple[int, int, int]:
+    """Read the cached part of a call's input from any provider usage shape.
+
+    Args:
+        usage: The call's recorded usage block, or ``None``.
+        input_tokens: The call's total input, from :func:`_tokens`.
+
+    Returns:
+        ``(cache_read, cache_write_5m, cache_write_1h)`` tokens, each a part of
+        ``input_tokens``; all zero when the call recorded no split (calls
+        recorded before the CLI dispatcher kept it, for example).
+    """
+    if not isinstance(usage, Mapping):
+        return 0, 0, 0
+    if "cache_read_tokens" in usage:
+        read = _int(usage.get("cache_read_tokens"))
+        write_5m, write_1h = _int(usage.get("cache_write_5m_tokens")), _int(usage.get("cache_write_1h_tokens"))
+    else:
+        details = next(
+            (
+                d
+                for d in (usage.get("prompt_tokens_details"), usage.get("input_tokens_details"))
+                if isinstance(d, Mapping)
+            ),
+            {},
+        )
+        read = _int(details.get("cached_tokens")) or _int(usage.get("cache_read_input_tokens"))
+        write_5m = _int(details.get("cache_write_tokens")) or _int(usage.get("cache_creation_input_tokens"))
+        write_1h = 0
+    read = min(read, input_tokens)
+    write_5m = min(write_5m, input_tokens - read)
+    return read, write_5m, min(write_1h, input_tokens - read - write_5m)
+
+
+def _cache_priced_usd(
+    prices: TokenPrices, input_tokens: int, output_tokens: int, split: tuple[int, int, int]
+) -> tuple[float, float]:
+    """Price one call the way the Paradev usage page does, for display only.
+
+    Cache reads cost the model's cache-read rate (a tenth of the input rate when
+    the table has none), 5-minute writes 1.25 times the input rate and 1-hour
+    writes twice it. Billing never uses this; it prices with
+    :func:`pricing.usage_cost_usd`.
+
+    Args:
+        prices: The model's per-token prices.
+        input_tokens: All input tokens, cached ones included.
+        output_tokens: Output tokens.
+        split: ``(cache_read, cache_write_5m, cache_write_1h)`` from :func:`_cache_split`.
+
+    Returns:
+        ``(cost, savings)`` in USD; ``savings`` is what the cache reads saved
+        against the full input rate.
+    """
+    read, write_5m, write_1h = split
+    read_rate = prices.cache_read if prices.cache_read is not None else prices.prompt * 0.1
+    uncached = input_tokens - read - write_5m - write_1h
+    cost = (
+        uncached * prices.prompt
+        + output_tokens * prices.completion
+        + read * read_rate
+        + write_5m * prices.prompt * 1.25
+        + write_1h * prices.prompt * 2
+    )
+    return cost, read * (prices.prompt - read_rate)
+
+
+def _cents(usd: float) -> Decimal:
+    """Convert a display amount in USD to cents.
+
+    Args:
+        usd: The amount.
+
+    Returns:
+        The amount in cents.
+    """
+    return Decimal(str(usd)) / Decimal(str(CENT_USD_VALUE))
 
 
 def _byok_provider_cents(record: OperationRecord) -> Decimal | None:
@@ -250,14 +333,22 @@ def aggregate(
         input_tokens, output_tokens = _tokens(record.evidence.get("usage"))
         row.input_tokens += input_tokens
         row.output_tokens += output_tokens
-        # Display only: what the subscription's tokens would cost at API rates. It never enters
-        # charged_units, so credit totals, spend caps and the ledger stay unaffected.
+        split = _cache_split(record.evidence.get("usage"), input_tokens)
+        row.cached_input_tokens += split[0]
+        row.cache_write_tokens += split[1] + split[2]
+        # Display only: the API-rate cost and the cache savings never enter charged_units,
+        # so credit totals, spend caps and the ledger stay unaffected.
+        prices = cached_token_prices(model) if model is not None else None
+        usd: float | None = None
+        if prices is not None:
+            usd, savings = _cache_priced_usd(prices, input_tokens, output_tokens, split)
+            row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)
         if subscription and model is not None:
-            usd = _subscription_api_rate_usd(record.evidence.get("usage"), model, input_tokens, output_tokens)
+            # A call with no recorded split keeps its call-time list price.
+            if usd is None or not any(split):
+                usd = _subscription_api_rate_usd(record.evidence.get("usage"), model, input_tokens, output_tokens)
             if usd is not None:
-                row.api_rate_cents = (row.api_rate_cents or Decimal(0)) + Decimal(str(usd)) / Decimal(
-                    str(CENT_USD_VALUE)
-                )
+                row.api_rate_cents = (row.api_rate_cents or Decimal(0)) + _cents(usd)
         latency = record.evidence.get("latency_ms")
         if isinstance(latency, int) and latency >= 0:
             row.latency_ms_total += latency
@@ -565,5 +656,7 @@ def serialize(rows: Iterable[UsageRow]) -> list[dict[str, Any]]:
         document["provider_cents"] = None if provider is None else float(round(provider, 4))
         api_rate = document.pop("api_rate_cents")
         document["api_rate_cents"] = None if api_rate is None else float(round(api_rate, 4))
+        savings = document.pop("cache_savings_cents")
+        document["cache_savings_cents"] = None if savings is None else float(round(savings, 4))
         result.append(document)
     return result

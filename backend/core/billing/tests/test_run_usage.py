@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from core.api.routers.optimizations.usage import run_usage
 from core.billing import pricing
+from core.billing import run_usage as run_usage_module
 from core.billing.budget_amounts import cent_units
 from core.billing.openrouter_prices import TokenPrices
 from core.billing.pricing import ModelUsage, known_token_prices, usage_cost_usd
@@ -480,6 +481,75 @@ def test_usage_cost_uses_the_given_prices_without_a_lookup(monkeypatch: pytest.M
     monkeypatch.setattr(pricing, "live_prices", fail)
     prices = TokenPrices(prompt=1e-6, completion=2e-6)
     assert usage_cost_usd(ModelUsage("acme/no-such-model-xyz", 100, 20), prices=prices) == pytest.approx(1.4e-4)
+
+
+_PRICES = TokenPrices(prompt=4e-6, completion=10e-6)
+
+
+def _cli_call(**split: int) -> dict[str, Any]:
+    """Build subscription call evidence as the CLI dispatcher records it, with a cache split."""
+    evidence = _subscription_call(cost=0.5)
+    evidence["usage"] = {**evidence["usage"], "prompt_tokens": 1000, "completion_tokens": 20, **split}
+    return evidence
+
+
+def test_subscription_call_prices_the_cache_split_like_paradev(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Price reads at a tenth of input, 5-minute writes at 1.25x and 1-hour writes at 2x, for display only."""
+    monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: _PRICES)
+    evidence = _cli_call(cache_read_tokens=600, cache_write_5m_tokens=100, cache_write_1h_tokens=50)
+    (row,) = aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=evidence)], proposer=False)
+    cost = 250 * 4e-6 + 20 * 10e-6 + 600 * 0.4e-6 + 100 * 5e-6 + 50 * 8e-6
+    assert row.api_rate_cents == pytest.approx(Decimal(str(cost)) / Decimal("0.01"))
+    assert row.cache_savings_cents == pytest.approx(Decimal(str(600 * 3.6e-6)) / Decimal("0.01"))
+    assert (row.input_tokens, row.cached_input_tokens, row.cache_write_tokens) == (1000, 600, 150)
+    assert row.charged_units == 0
+
+
+def test_cache_read_uses_the_model_cache_rate_when_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Price cache reads at the table's own cache-read rate when it has one."""
+    prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6)
+    monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: prices)
+    (row,) = aggregate(
+        [_op(policy=_SUBSCRIPTION, cents="0", evidence=_cli_call(cache_read_tokens=1000))], proposer=False
+    )
+    assert row.cache_savings_cents == pytest.approx(Decimal(str(1000 * 3e-6)) / Decimal("0.01"))
+
+
+def test_old_subscription_call_without_a_split_shows_no_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the call-time cost and show zero cached tokens and zero savings for a call with no split."""
+    monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: _PRICES)
+    (row,) = aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=_subscription_call(cost=0.5))], proposer=False)
+    assert row.api_rate_cents == Decimal(50)
+    assert (row.cached_input_tokens, row.cache_write_tokens, row.cache_savings_cents) == (0, 0, Decimal(0))
+
+
+def test_provider_cache_shapes_count_as_cached_input() -> None:
+    """Read cached input from OpenAI details and Anthropic fields, and never charge for it."""
+    openai = {
+        **_call(),
+        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "prompt_tokens_details": {"cached_tokens": 40}},
+    }
+    anthropic = {
+        **_call(),
+        "usage": {
+            "input_tokens": 10,
+            "cache_read_input_tokens": 60,
+            "cache_creation_input_tokens": 30,
+            "output_tokens": 5,
+        },
+    }
+    rows = aggregate([_op(evidence=openai), _op(evidence=anthropic)], proposer=False)
+    (row,) = rows
+    assert (row.input_tokens, row.cached_input_tokens, row.cache_write_tokens) == (200, 100, 30)
+    assert row.charged_units == 2 * cent_units("1")
+    assert row.api_rate_cents is None
+
+
+def test_unpriced_model_has_no_cache_savings() -> None:
+    """Show no savings amount for a model no price table knows."""
+    (row,) = aggregate([_op(evidence=_call("acme/no-such-model-xyz"))], proposer=False)
+    assert row.cache_savings_cents is None
+    assert serialize([row])[0]["cache_savings_cents"] is None
 
 
 def test_only_subscription_calls_get_an_api_rate() -> None:
