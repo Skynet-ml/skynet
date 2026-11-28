@@ -234,10 +234,10 @@ def _claude_credentials() -> dict[str, Any] | None:
     # Claude Code stores its sign-in under the user's account name. Other
     # writers can leave a same-named item (account "unknown", MCP sign-ins
     # only), and a lookup without ``-a`` may return that one first.
-    for account in ([getpass.getuser()], []):
+    for account in (["-a", getpass.getuser()], []):
         try:
             result = subprocess.run(
-                ["security", "find-generic-password", "-s", _CLAUDE_KEYCHAIN_SERVICE, *_flag("-a", account), "-w"],
+                ["security", "find-generic-password", "-s", _CLAUDE_KEYCHAIN_SERVICE, *account, "-w"],
                 capture_output=True,
                 text=True,
                 timeout=_TIMEOUT_SECONDS,
@@ -249,19 +249,6 @@ def _claude_credentials() -> dict[str, Any] | None:
         if oauth is not None:
             return oauth
     return None
-
-
-def _flag(name: str, values: list[str]) -> list[str]:
-    """Return ``[name, value]`` for one value, or nothing when there is none.
-
-    Args:
-        name: The command-line flag.
-        values: An empty list, or a list with the flag's one value.
-
-    Returns:
-        The arguments to add to the command.
-    """
-    return [name, *values] if values else []
 
 
 def _oauth(text: str) -> dict[str, Any] | None:

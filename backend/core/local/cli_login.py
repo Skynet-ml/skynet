@@ -9,7 +9,10 @@ when the CLI exits, so the next read shows the new sign-in.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import signal
 import subprocess
 import tempfile
 import threading
@@ -25,19 +28,23 @@ LOGIN_ARGS: dict[CliProvider, list[str]] = {"claude": ["auth", "login"], "codex"
 # A sign-in that nobody finishes stops after this time, so no CLI waits forever.
 _LOGIN_SECONDS = 600.0
 _URL_WAIT_SECONDS = 15.0
+_STOP_GRACE_SECONDS = 5.0
 _URL = re.compile(r"https://\S+")
 
 _lock = threading.Lock()
 _logins: dict[str, tuple[subprocess.Popen[str], dict[str, Any]]] = {}
 
 
-def _watch(process: subprocess.Popen[str], state: dict[str, Any], found: threading.Event) -> None:
+def _watch(
+    process: subprocess.Popen[str], state: dict[str, Any], found: threading.Event, done: threading.Event
+) -> None:
     """Read the CLI's output for the sign-in URL, then clear the quota cache when it exits.
 
     Args:
         process: The running sign-in command.
         state: Gets ``url`` when the CLI prints one.
         found: Set when the URL is known or the output ends.
+        done: Set after the CLI exits and the quota cache is clear.
     """
     for line in process.stdout or ():
         match = _URL.search(line)
@@ -47,6 +54,38 @@ def _watch(process: subprocess.Popen[str], state: dict[str, Any], found: threadi
     found.set()
     process.wait()
     clear_quota_cache()
+    done.set()
+
+
+def _signal_group(process: subprocess.Popen[str], sig: signal.Signals) -> None:
+    """Send ``sig`` to the sign-in's whole process group.
+
+    Args:
+        process: The sign-in command, which leads its own process group.
+        sig: The signal to send.
+    """
+    # macOS answers EPERM, not ESRCH, for a group whose processes all exited
+    # but are not reaped yet.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, sig)
+
+
+def _stop(process: subprocess.Popen[str], done: threading.Event) -> None:
+    """Stop a sign-in that nobody finished, with every process it started.
+
+    The npm ``codex`` wrapper starts the real binary as a child that shares
+    its output pipe. A signal to the wrapper only leaves that child alive, and
+    the pipe never closes, so the whole group gets the signal.
+
+    Args:
+        process: The sign-in command.
+        done: Set when every process closed the output and the cache is clear.
+    """
+    if done.is_set():
+        return
+    _signal_group(process, signal.SIGTERM)
+    if not done.wait(_STOP_GRACE_SECONDS):
+        _signal_group(process, signal.SIGKILL)
 
 
 def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _URL_WAIT_SECONDS) -> dict[str, Any]:
@@ -75,14 +114,16 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
                 text=True,
                 cwd=tempfile.gettempdir(),
                 env=cli_env(),
+                start_new_session=True,
             )
         except OSError:
             return {"status": "error", "url": None}
         state: dict[str, Any] = {"url": None}
         _logins[cli] = (process, state)
     found = threading.Event()
-    threading.Thread(target=_watch, args=(process, state, found), daemon=True, name=f"{cli}-login").start()
-    timer = threading.Timer(_LOGIN_SECONDS, process.kill)
+    done = threading.Event()
+    threading.Thread(target=_watch, args=(process, state, found, done), daemon=True, name=f"{cli}-login").start()
+    timer = threading.Timer(_LOGIN_SECONDS, _stop, args=(process, done))
     timer.daemon = True
     timer.start()
     found.wait(url_wait)

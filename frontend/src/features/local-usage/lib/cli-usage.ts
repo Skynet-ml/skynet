@@ -52,6 +52,27 @@ export interface CliLoginResult {
   url: string | null;
 }
 
+// While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
+export const SIGN_IN_POLL_MS = 3_000;
+// The backend stops a sign-in that nobody finishes after 10 minutes.
+export const SIGN_IN_MAX_MS = 600_000;
+
+/** A sign-in the app started; `startedAt` is in epoch milliseconds. */
+export interface CliSignIn {
+  cli: CliProvider;
+  startedAt: number;
+}
+
+/** Whether the panel still polls fast: the CLI still reports signed out, and the sign-in is not past its limit. */
+export function signInPollActive(
+  report: CliUsageReport | null,
+  signIn: CliSignIn | null,
+  now: number,
+): signIn is CliSignIn {
+  if (signIn === null || now - signIn.startedAt >= SIGN_IN_MAX_MS) return false;
+  return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status === "reconnect";
+}
+
 /** What Codex answered when the user used a limit reset; `error` means no clear answer. */
 export type CodexResetOutcome =
   | "reset"

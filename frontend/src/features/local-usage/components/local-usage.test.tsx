@@ -10,7 +10,13 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { setClientLocale } from "@/shared/lib/runtime-locale";
-import type { CliUsageReport, CliUsageTotals } from "../lib/cli-usage";
+import {
+  SIGN_IN_MAX_MS,
+  SIGN_IN_POLL_MS,
+  signInPollActive,
+  type CliUsageReport,
+  type CliUsageTotals,
+} from "../lib/cli-usage";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
@@ -205,5 +211,31 @@ void describe("LocalCliUsageView", () => {
 
   void it("shows an error row when the load fails", () => {
     assert.match(render({ failed: true }), /localUsage\.loadFailed/);
+  });
+});
+
+void describe("signInPollActive", () => {
+  const signedOut = withQuota("claude", { status: "reconnect", windows: [] });
+  const signIn = { cli: "claude" as const, startedAt: 1_000 };
+
+  void it("polls every 3 s while the CLI that signs in still reports signed out", () => {
+    assert.equal(SIGN_IN_POLL_MS, 3_000);
+    assert.equal(signInPollActive(signedOut, signIn, 1_000), true);
+    assert.equal(signInPollActive(signedOut, signIn, 1_000 + SIGN_IN_MAX_MS - 1), true);
+  });
+
+  void it("stops when the status becomes ok", () => {
+    assert.equal(signInPollActive(withQuota("claude", { status: "ok", windows: [] }), signIn, 1_000), false);
+  });
+
+  void it("stops at 600 s", () => {
+    assert.equal(SIGN_IN_MAX_MS, 600_000);
+    assert.equal(signInPollActive(signedOut, signIn, 1_000 + SIGN_IN_MAX_MS), false);
+  });
+
+  void it("does not poll with no sign-in, no report, or another CLI's sign-in", () => {
+    assert.equal(signInPollActive(signedOut, null, 1_000), false);
+    assert.equal(signInPollActive(null, signIn, 1_000), false);
+    assert.equal(signInPollActive(signedOut, { cli: "codex", startedAt: 1_000 }, 1_000), false);
   });
 });

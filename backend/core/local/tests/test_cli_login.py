@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import stat
 import sys
 import time
@@ -21,7 +23,7 @@ def _no_logins():
     cli_quota.clear_quota_cache()
     yield
     for process, _state in cli_login._logins.values():
-        process.kill()
+        cli_login._signal_group(process, signal.SIGKILL)
     cli_login._logins.clear()
 
 
@@ -66,6 +68,37 @@ def test_login_exit_clears_the_quota_cache(tmp_path: Path) -> None:
     settings, _log = _fake_cli(tmp_path, "print('https://example.test/x', flush=True)\n")
     assert cli_login.start_cli_login("claude", settings, url_wait=5)["status"] == "started"
     deadline = time.monotonic() + 5
+    while "claude" in cli_quota._cache and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert "claude" not in cli_quota._cache
+
+
+def test_timeout_stops_the_cli_and_the_child_that_shares_its_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sign-in that nobody finishes stops its child too, like the real binary under the npm Codex wrapper."""
+    monkeypatch.setattr(cli_login, "_LOGIN_SECONDS", 0.5)
+    cli_quota._cache["claude"] = (time.monotonic(), {"status": "reconnect", "windows": []})
+    pid_file = tmp_path / "child.pid"
+    settings, _log = _fake_cli(
+        tmp_path,
+        "import subprocess\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "print('https://example.test/x', flush=True)\n"
+        "time.sleep(60)\n",
+    )
+    assert cli_login.start_cli_login("claude", settings, url_wait=5)["status"] == "started"
+    child = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 10
+    alive = True
+    while alive and time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            alive = False
+    assert not alive
     while "claude" in cli_quota._cache and time.monotonic() < deadline:
         time.sleep(0.02)
     assert "claude" not in cli_quota._cache

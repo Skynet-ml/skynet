@@ -27,11 +27,15 @@ import {
   formatPercent,
   formatReset,
   formatTime,
+  signInPollActive,
+  SIGN_IN_MAX_MS,
+  SIGN_IN_POLL_MS,
   type CliAccount,
   type CliCredits,
   type CliLoginResult,
   type CliModelLimit,
   type CliProductShare,
+  type CliSignIn,
   type CliQuotaWindow,
   type CliUsageEntry,
   type CliUsageReport,
@@ -48,11 +52,6 @@ const WINDOW_KEYS: Record<CliUsageWindow, MessageKey> = {
 
 // The backend refreshes an expired sign-in itself; this command is only for a CLI that is signed out.
 const LOGIN_COMMAND: Record<CliProvider, string> = { claude: "claude auth login", codex: "codex login" };
-
-// While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
-const SIGN_IN_POLL_MS = 3_000;
-// The backend stops a sign-in that nobody finishes after 10 minutes.
-const SIGN_IN_MAX_MS = 600_000;
 
 const PANEL_ID = "local-cli-usage-panel";
 
@@ -430,15 +429,17 @@ export function LocalCliUsageView({
 /** How much of the local CLI subscriptions the user used. Renders nothing outside local mode. */
 export function LocalCliUsagePanel() {
   const { report, loading, failed, reload } = useLocalCliUsage();
-  const [signingIn, setSigningIn] = useState<CliProvider | null>(null);
-  // Poll fast only while the CLI that signs in still reports signed out.
-  const waiting =
-    signingIn !== null && report?.clis.find((item) => item.cli === signingIn)?.quota.status === "reconnect";
+  const [signIn, setSignIn] = useState<CliSignIn | null>(null);
+  // The cleanup clears both timers, so a new sign-in or an unmount leaves no old timer behind.
   useEffect(() => {
-    if (!waiting) return;
-    const timer = window.setInterval(reload, SIGN_IN_POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [waiting, reload]);
+    if (!signInPollActive(report, signIn, Date.now())) return;
+    const poll = window.setInterval(reload, SIGN_IN_POLL_MS);
+    const stop = window.setTimeout(() => setSignIn(null), signIn.startedAt + SIGN_IN_MAX_MS - Date.now());
+    return () => {
+      window.clearInterval(poll);
+      window.clearTimeout(stop);
+    };
+  }, [report, signIn, reload]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
     const outcome = await postCodexReset();
@@ -448,8 +449,7 @@ export function LocalCliUsagePanel() {
   const onSignIn = async (cli: CliProvider) => {
     const result = await postCliLogin(cli);
     if (result.status === "started") {
-      setSigningIn(cli);
-      window.setTimeout(() => setSigningIn((current) => (current === cli ? null : current)), SIGN_IN_MAX_MS);
+      setSignIn({ cli, startedAt: Date.now() });
     }
     return result;
   };
