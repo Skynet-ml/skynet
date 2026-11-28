@@ -1577,8 +1577,9 @@ _SCREEN_SNAPSHOT_EXTRAS: dict[str, frozenset[str]] = {
 }
 
 
-# Screens in wizard order. ``plan`` (Standard) and ``optimizer`` / ``models``
-# / ``budget`` (Expert) never show in the same run, so one order fits both.
+# Screens in wizard order. Standard shows ``plan`` then ``budget``; Expert
+# shows ``optimizer``, ``models`` then ``budget``. ``plan`` and the Expert
+# engine and model screens never show in the same run, so one order fits both.
 _SCREEN_ORDER: tuple[str, ...] = (
     "brief",
     "artifact",
@@ -2807,8 +2808,7 @@ _ASK_FOR_BUDGET = (
     "Unless the user already named an amount (in this chat or in ``notes_from_earlier_screens``), ask how "
     "much they want to spend: give the minimum (``spending_floor_cents``, what the run needs to "
     "start; it spends up to the limit and stops there with its best version) and their balance from ``get_wallet_for_agent``, and wait for the answer before setting it "
-    "or continuing. If you changed models or the optimizer in this turn, the minimum you were given is out "
-    "of date: point to the minimum on the screen instead of quoting a number. Never set it below that "
+    "or continuing. Never set it below that "
     "minimum; if the user wants less, say the run needs at least that. Once the user names an amount at or "
     "above the minimum, set it and call ``continue_to_next_screen`` in the same turn; do not ask whether to "
     "continue."

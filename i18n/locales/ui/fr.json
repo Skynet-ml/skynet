@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "Sources de {p1}",
   "submit.v2.optimizer.plan.desc": "Choisissez comment {term.appName} améliore votre tâche et combien d'essais il peut faire. Les modèles viennent de vos valeurs par défaut.",
   "submit.v2.optimizer.plan.settings": "Modifier les valeurs par défaut dans les Paramètres",
+  "submit.v2.optimizer.budget.header": "Indiquez combien cette exécution peut dépenser au maximum. Elle s'arrête à cette limite et garde la meilleure version trouvée.",
   "submit.v2.optimizer.picker.desc": "L'optimiseur propose de nouvelles versions et garde celles qui obtiennent les meilleurs scores.",
   "submit.v2.optimizer.picker.desc.guided": "C'est la méthode qui essaie de nouvelles versions et garde la meilleure.",
   "submit.v2.optimizer.picker.label": "Optimiseurs",

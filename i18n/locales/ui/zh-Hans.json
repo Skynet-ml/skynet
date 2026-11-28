@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "{p1} 的来源",
   "submit.v2.optimizer.plan.desc": "选择 {term.appName} 如何改进你的任务，以及可以尝试多少次。模型来自你的默认设置。",
   "submit.v2.optimizer.plan.settings": "在设置中更改默认值",
+  "submit.v2.optimizer.budget.header": "设置本次运行最多可以花费多少。达到上限时停止，并保留找到的最佳版本。",
   "submit.v2.optimizer.picker.desc": "优化器提出新版本，并保留得分最高的版本。",
   "submit.v2.optimizer.picker.desc.guided": "尝试新版本并保留最佳版本的方法。",
   "submit.v2.optimizer.picker.label": "优化器",

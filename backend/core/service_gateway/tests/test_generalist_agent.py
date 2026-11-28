@@ -28,6 +28,7 @@ from core.service_gateway.agents.code import AgentStoppedError, _agent_error_pay
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
+    _SCREEN_ORDER,
     AUTOMATIC_TURN_PREFIX,
     CLONE_FOCUS,
     GENERALIST_SYSTEM_PROMPT,
@@ -1136,6 +1137,16 @@ def test_budget_screen_asks_the_user_for_the_limit() -> None:
     assert "spending_floor_cents" in focus
     assert "wait for the answer" in focus
     assert "do not ask whether to continue" in focus
+
+
+def test_screen_order_puts_the_plan_before_the_budget() -> None:
+    """Standard walks the plan screen, then the budget screen (SKY-1029)."""
+    assert _SCREEN_ORDER.index("plan") < _SCREEN_ORDER.index("budget")
+
+
+def test_budget_focus_names_no_model_or_optimizer_change() -> None:
+    """The budget screen cannot change models or the optimizer, so its focus does not mention it."""
+    assert "changed models" not in SCREEN_FOCUS["budget"]
 
 
 def _wizard_tool() -> dspy.Tool:

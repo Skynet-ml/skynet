@@ -3946,6 +3946,7 @@
   "submit.v2.optimizer.source.list_aria": "Sources for {p1}",
   "submit.v2.optimizer.plan.desc": "Choose how {term.appName} improves your task and how much it may try. The models come from your defaults.",
   "submit.v2.optimizer.plan.settings": "Change defaults in Settings",
+  "submit.v2.optimizer.budget.header": "Set the most this run may spend. It stops at that limit and keeps the best version it found.",
   "submit.v2.optimizer.unavailable": "Can't run on this server right now.",
   "submit.v2.optimizer.unavailable.guided": "Not available right now.",
   "submit.v2.optimizer.sandbox_unavailable": "The code sandbox isn't available, so runs can't start right now.",

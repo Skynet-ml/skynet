@@ -31,6 +31,13 @@ function optimizerPages(state: WizardV2State): readonly WizardPageId[] {
   return state.level === "standard" ? ["plan", "budget"] : OPTIMIZER_SCREENS;
 }
 
+/** The optimizer step's header copy for the screen on view. */
+export function optimizerHeaderKey(screen: WizardPageId | undefined): string {
+  if (screen === "plan") return "submit.v2.optimizer.plan.desc";
+  if (screen === "budget") return "submit.v2.optimizer.budget.header";
+  return "submit.v2.optimizer.desc";
+}
+
 /** The screens of one step, in order. Screens that need earlier answers appear once they exist. */
 export function stepPages(step: WizardStepId, state: WizardV2State): readonly WizardPageId[] {
   switch (step) {

@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "{p1} 嘅來源",
   "submit.v2.optimizer.plan.desc": "揀 {term.appName} 點樣改善你嘅任務，同可以試幾多次。模型會用你嘅預設。",
   "submit.v2.optimizer.plan.settings": "喺設定改預設",
+  "submit.v2.optimizer.budget.header": "設定今次運行最多可以使幾多錢。去到上限就會停，並保留搵到嘅最好版本。",
   "submit.v2.optimizer.picker.desc": "優化器提出新版本，保留得分最高嗰個。",
   "submit.v2.optimizer.picker.desc.guided": "試新版本同保留最好嗰個嘅方法。",
   "submit.v2.optimizer.picker.label": "優化器",

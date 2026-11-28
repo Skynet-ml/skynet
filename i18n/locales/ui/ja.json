@@ -134,6 +134,7 @@
   "submit.v2.optimizer.source.list_aria": "{p1} の出典",
   "submit.v2.optimizer.plan.desc": "{term.appName} がタスクをどう改善し、どれだけ試せるかを選びます。モデルはデフォルト設定から使われます。",
   "submit.v2.optimizer.plan.settings": "デフォルトは設定で変更",
+  "submit.v2.optimizer.budget.header": "この実行で使える上限額を設定します。上限に達すると停止し、見つけた最良のバージョンを残します。",
   "submit.v2.optimizer.picker.desc": "オプティマイザーは新しいバージョンを提案し、最もスコアの高いものを残します。",
   "submit.v2.optimizer.picker.desc.guided": "新しいバージョンを試し、最良のものを残す方法です。",
   "submit.v2.optimizer.picker.label": "オプティマイザー",

@@ -6,7 +6,7 @@ import { useSettingsModal } from "@/features/settings";
 import { Warning } from "@/shared/ui/icons";
 
 import { useWizardV2 } from "../../hooks/use-unified-wizard";
-import { stepPages } from "../../lib/wizard-pages";
+import { optimizerHeaderKey, stepPages } from "../../lib/wizard-pages";
 import { optimizerModelsReady } from "../../lib/wizard-v2";
 import { AgentFieldLock } from "./AgentFieldLock";
 import { v2Msg } from "./ArtifactConfirmCard";
@@ -51,7 +51,7 @@ export function OptimizerStep({ page }: { page: number }) {
             {t("submit.v2.optimizer.title")}
           </h3>
           <p className="text-sm text-muted-foreground">
-            {t(shown === "plan" ? "submit.v2.optimizer.plan.desc" : "submit.v2.optimizer.desc")}
+            {t(optimizerHeaderKey(shown))}
             {shown === "plan" && (
               <>
                 {" "}
