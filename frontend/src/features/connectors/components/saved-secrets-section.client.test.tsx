@@ -61,19 +61,30 @@ function type(input: HTMLInputElement, text: string) {
   input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 }
 
-/** Mount the section, fill the form, and give the parts back. */
+/** Find a button by its text or aria-label. */
+function button(container: HTMLElement, label: string) {
+  const found = [...container.querySelectorAll("button")].find(
+    (el) => el.textContent === label || el.getAttribute("aria-label") === label,
+  );
+  assert.ok(found, `no button "${label}"`);
+  return found;
+}
+
+/** Mount the section, open the form with "Add secret", and give the parts back. */
 async function mount() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   await React.act(async () => root.render(<SavedSecretsSection />));
+  assert.equal(container.querySelector("form"), null);
+  await React.act(async () => button(container, "Add secret").click());
   const field = (id: string) => container.querySelector<HTMLInputElement>(`#${id}`)!;
   const save = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const unmount = async () => {
     await React.act(async () => root.unmount());
     container.remove();
   };
-  return { field, save, unmount };
+  return { container, field, save, unmount };
 }
 
 void test("a secret with no host can be saved and sends no host (SKY-994)", async () => {
@@ -128,6 +139,51 @@ void test("a host that is not a host name disables Save (SKY-994)", async () => 
     assert.equal(save.disabled, false);
     await React.act(async () => save.click());
     assert.deepEqual(puts[0]!.allowed_hosts, ["maps.googleapis.com"]);
+  } finally {
+    await unmount();
+  }
+});
+
+void test("Edit fills the name and host, and saving replaces that host (SKY-1024)", async () => {
+  saved = [{ id: "s-1", name: "MAPS_KEY", allowed_hosts: ["maps.googleapis.com", "*.example.com"] } as SavedSecret];
+  puts.length = 0;
+  const { container, field, unmount } = await mount();
+  try {
+    await React.act(async () => button(container, "Cancel").click());
+    assert.equal(container.querySelector("form"), null);
+    await React.act(async () => button(container, "Edit MAPS_KEY").click());
+    assert.equal(field("saved-secret-name").value, "MAPS_KEY");
+    assert.equal(field("saved-secret-host").value, "maps.googleapis.com");
+    assert.equal(field("saved-secret-value").value, "");
+    await React.act(async () => {
+      type(field("saved-secret-value"), "new-value");
+      type(field("saved-secret-host"), "*.api.example.com");
+    });
+    await React.act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    assert.deepEqual(puts[0], {
+      name: "MAPS_KEY",
+      value: "new-value",
+      allowed_hosts: ["*.example.com", "*.api.example.com"],
+    });
+    assert.equal(container.querySelector("form"), null);
+  } finally {
+    await unmount();
+  }
+});
+
+void test("a wide host such as *.com disables Save (SKY-1024)", async () => {
+  saved = [];
+  puts.length = 0;
+  const { field, save, unmount } = await mount();
+  try {
+    for (const host of ["*", "*.com", "localhost", "api\\d+\\.example\\.com"]) {
+      await React.act(async () => {
+        type(field("saved-secret-name"), "MAPS_KEY");
+        type(field("saved-secret-value"), "test-value");
+        type(field("saved-secret-host"), host);
+      });
+      assert.equal(save.disabled, true, host);
+    }
   } finally {
     await unmount();
   }

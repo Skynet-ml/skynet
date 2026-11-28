@@ -134,9 +134,36 @@ def test_save_without_hosts_approves_no_host() -> None:
     assert client.put("/secrets", json={"name": "TOKEN", "value": "v"}).json()["allowed_hosts"] == []
 
 
-@pytest.mark.parametrize("host", ["*", "*.com", "http://api.example.com", "api.example.com/path", "bad host"])
+@pytest.mark.parametrize("host", ["*.example.com", "*.api.example.com"])
+def test_save_takes_a_suffix_of_two_or_more_labels(host: str) -> None:
+    """``*.`` and a suffix of two or more labels saves (SKY-1024)."""
+    client = _client(_MemStore(), _ALICE)
+    saved = client.put("/secrets", json={"name": "TOKEN", "value": "v", "allowed_hosts": [host]})
+    assert saved.status_code == 200
+    assert saved.json()["allowed_hosts"] == [host]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "*",
+        "*.com",
+        "*.co",
+        "localhost",
+        "*.*.example.com",
+        ".example.com",
+        r"api\d+\.example\.com",
+        "api.example.(com|org)",
+        "http://api.example.com",
+        "api.example.com/path",
+        "bad host",
+    ],
+)
 def test_save_refuses_a_bad_host(host: str) -> None:
-    """An approved host must be an exact host or ``*.suffix``, and the error does not echo the value."""
+    """An approved host must be an exact host or ``*.`` and a suffix of two or more labels, never a regex.
+
+    The error does not echo the value (SKY-1024).
+    """
     client = _client(_MemStore(), _ALICE)
     response = client.put("/secrets", json={"name": "TOKEN", "value": "v-sentinel", "allowed_hosts": [host]})
     assert response.status_code == 422
