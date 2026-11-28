@@ -313,6 +313,7 @@ def test_a_read_that_spans_a_clear_does_not_store_its_old_answer() -> None:
     started = threading.Event()
 
     def reader() -> dict[str, Any]:
+        """Block until the test releases the read, then answer signed out."""
         started.set()
         release.wait(5)
         return {"status": "reconnect", "windows": []}
@@ -335,6 +336,7 @@ def test_a_read_that_spans_a_codex_reset_does_not_store_its_old_answer(monkeypat
     started = threading.Event()
 
     def reader() -> dict[str, Any]:
+        """Block until the test releases the read, then answer the quota from before the reset."""
         started.set()
         release.wait(5)
         return {"status": "ok", "windows": [{"window": "5h", "used_percent": 100.0, "resets_at": None}]}
