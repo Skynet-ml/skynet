@@ -126,9 +126,16 @@ def test_an_unknown_status_is_not_a_field() -> None:
     """Only the protocol's failure statuses become the ``status`` field; others stay ad-hoc text."""
     sink: list[tuple[str, dict]] = []
 
-    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=1.0, side_info={"status": "ok"})
+    emit_scorer_feedback(
+        lambda e, m: sink.append((e, m)),
+        example_id="1",
+        score=1.0,
+        side_info={"feedback": "x", "status": "partial"},
+    )
 
-    assert sink == []
+    (event,) = sink
+    assert event[1]["feedback"] == "x\nstatus: partial"
+    assert "status" not in event[1]
 
 
 def test_silent_scorer_yields_no_text() -> None:

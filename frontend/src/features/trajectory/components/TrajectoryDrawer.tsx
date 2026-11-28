@@ -70,7 +70,7 @@ import { Carousel, CarouselNav } from "@/features/agent-panel";
 import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/primitives/tabs";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { drawerWidthDefault, type CandidateWindow } from "../lib/replay";
+import { drawerWidthDefault, replayHidesFiles, type CandidateWindow } from "../lib/replay";
 import { CANDIDATE_TAB_CLASS, CandidateImplementation, TabUnderline } from "./CandidateImplementation";
 import {
   Sheet,
@@ -332,7 +332,9 @@ export function TrajectoryDrawer({
   implementation,
 }: TrajectoryDrawerProps) {
   const isRtl = getActiveDir() === "rtl";
-  const start = drawerWidthDefault(Boolean(blackbox.renderRepoVersion));
+  // The owner's drawer holds the replay; the file browser opens wide only without it.
+  const fileBrowser = Boolean(blackbox.renderRepoVersion) && !blackbox.isRepository;
+  const start = drawerWidthDefault(fileBrowser);
   const [width, setWidth] = useDrawerWidth(start.key, start.px);
   const widthStyle = { "--drawer-w": `${width}px` } as CSSProperties;
   if (selection === null) {
@@ -360,7 +362,7 @@ export function TrajectoryDrawer({
         side={isRtl ? "left" : "right"}
         className={cn(
           "w-full overflow-hidden flex flex-col",
-          blackbox.renderRepoVersion ? "sm:max-w-2xl" : "sm:max-w-md",
+          fileBrowser ? "sm:max-w-2xl" : "sm:max-w-md",
           DRAWER_WIDTH_CLASS,
         )}
         style={widthStyle}
@@ -524,9 +526,9 @@ function NodeBody({
         ) : null}
 
         {/* A repository version is a whole repository; for the owner its files
-            say little next to the replay, so the drawer shows only scores. */}
+            say little next to the replay, so a candidate with a replay shows only scores. */}
         {(view.kind === "rejected" || view.pending !== null || promptEntries.length > 0) &&
-        !(blackbox.isRepository && promptEntries.length > 0) ? (
+        !replayHidesFiles(blackbox.isRepository === true, promptEntries.length > 0, workWindow !== null) ? (
           <Section
             // The file browser carries its own context; a kind word above it
             // would only mislabel a whole repository.

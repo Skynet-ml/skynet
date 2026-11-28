@@ -12,9 +12,10 @@ import {
   inWindow,
   isStaleRequest,
   passedWindow,
-  priorScores,
+  replayHidesFiles,
   stepSpans,
   thinkingMs,
+  windowSteps,
   shortTreeId,
   stepCategory,
   replayCandidates,
@@ -119,9 +120,29 @@ describe("candidate window", () => {
     assert.equal(inWindow(step("2026-01-01T00:05:00Z"), first), true);
     assert.equal(inWindow(step("2026-01-01T00:10:01Z"), first), true);
     assert.equal(inWindow(step("2026-01-01T00:10:05Z"), first), false);
-    assert.equal(inWindow(step("2026-01-01T00:15:00Z", "t0"), first), true);
+    assert.equal(inWindow(step("2026-01-01T00:15:00Z", "t0"), first), false);
     assert.equal(inWindow(step("2026-01-01T00:10:00Z"), second), false);
     assert.equal(inWindow(step("2026-01-01T00:15:00Z"), second), true);
+  });
+
+  it("takes an earlier step on the candidate's tree, but not the next candidate's steps on it", () => {
+    const window = { label: "1", after: "2026-01-01T00:10:00Z", until: "2026-01-01T00:20:00Z", treeId: "t1", lane: null };
+    const step = (created_at: string) => ({ created_at, tree_id: "t1" });
+    assert.equal(inWindow(step("2026-01-01T00:05:00Z"), window), true);
+    // The next candidate reads the files (cat, pytest) on this tree before its first edit.
+    assert.equal(inWindow(step("2026-01-01T00:25:00Z"), window), false);
+  });
+
+  it("compares the window's first write with the tree before the window", () => {
+    const window = { label: "1", after: "2026-01-01T00:10:00Z", until: "2026-01-01T00:20:00Z", treeId: null, lane: null };
+    const loaded = [
+      { created_at: "2026-01-01T00:05:00Z", tree_id: "T1", call: null },
+      { created_at: "2026-01-01T00:10:00Z", tree_id: "EMPTY", call: "evaluate" },
+      { created_at: "2026-01-01T00:12:00Z", tree_id: "T2", call: null },
+    ];
+    const { steps, bases } = windowSteps(loaded, window);
+    assert.deepEqual(steps, [loaded[2]]);
+    assert.deepEqual(bases, ["T1"]);
   });
 
   it("knows the window is loaded once a step is past its end", () => {
@@ -129,14 +150,6 @@ describe("candidate window", () => {
     assert.equal(passedWindow([], first), false);
     assert.equal(passedWindow([{ created_at: "2026-01-01T00:09:00Z" }], first), false);
     assert.equal(passedWindow([{ created_at: "2026-01-01T00:11:00Z" }], first), true);
-  });
-});
-
-describe("replay scores", () => {
-  it("finds the last and the best earlier score", () => {
-    const steps = [{ score: 0.5 }, { score: null }, { score: 0.8 }, { score: 0.6 }, { score: 0.9 }];
-    assert.deepEqual(priorScores(steps, 4), { previous: 0.6, best: 0.8 });
-    assert.deepEqual(priorScores(steps, 0), { previous: null, best: null });
   });
 });
 
@@ -190,5 +203,15 @@ describe("drawer width", () => {
   it("opens wide for the file browser and narrow for the replay", () => {
     assert.deepEqual(drawerWidthDefault(true), { key: "app.trajectory.drawer.width.files", px: 1080 });
     assert.deepEqual(drawerWidthDefault(false), { key: "app.trajectory.drawer.width", px: 520 });
+  });
+});
+
+describe("replay files", () => {
+  it("hides a repository candidate's files only when the owner has its replay", () => {
+    assert.equal(replayHidesFiles(true, true, true), true);
+    // A rejected or still-scoring candidate has no replay window.
+    assert.equal(replayHidesFiles(true, true, false), false);
+    assert.equal(replayHidesFiles(false, true, true), false);
+    assert.equal(replayHidesFiles(true, false, true), false);
   });
 });

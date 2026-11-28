@@ -142,6 +142,20 @@ export function drawerWidthDefault(fileBrowser: boolean): { key: string; px: num
     : { key: "app.trajectory.drawer.width", px: 520 };
 }
 
+/**
+ * Whether a candidate's replay takes the place of its repository files. Only
+ * the owner of a repository run sees the replay, and only a scored candidate
+ * has one; every other candidate keeps its files.
+ *
+ * Args:
+ *   isRepository: Whether the viewer owns a repository run (see canReplay).
+ *   hasFiles: Whether the candidate has files to show.
+ *   hasReplay: Whether the candidate has a replay window.
+ */
+export function replayHidesFiles(isRepository: boolean, hasFiles: boolean, hasReplay: boolean): boolean {
+  return isRepository && hasFiles && hasReplay;
+}
+
 /** The steps that made and scored one candidate. */
 export interface CandidateWindow {
   /** The candidate's display id. */
@@ -189,34 +203,49 @@ export function candidateWindow(
   };
 }
 
-/** Whether a step belongs to a candidate: in its time window, or on its tree. */
+/**
+ * Whether a step belongs to a candidate: in its time window, or on its tree
+ * before the window ends. The next candidate starts on this candidate's tree,
+ * so a later step on the same tree is the next candidate's work.
+ */
 export function inWindow(step: Pick<ReplayStep, "created_at" | "tree_id">, window: CandidateWindow): boolean {
-  if (window.treeId !== null && step.tree_id === window.treeId) return true;
   const at = Date.parse(step.created_at);
+  if (at > Date.parse(window.until) + WINDOW_SLACK_MS) return false;
+  if (window.treeId !== null && step.tree_id === window.treeId) return true;
   const after = window.after === null ? -Infinity : Date.parse(window.after);
-  return at > after && at <= Date.parse(window.until) + WINDOW_SLACK_MS;
+  return at > after;
+}
+
+/**
+ * The steps of a candidate's window, each with its diff base. The base comes
+ * from every loaded step, so the candidate's first write compares with the
+ * tree that the step before the window left.
+ *
+ * Args:
+ *   steps: The loaded steps, oldest first.
+ *   window: The candidate's window.
+ *
+ * Returns:
+ *   The window's steps, and the diff base of each one.
+ */
+export function windowSteps<T extends Pick<ReplayStep, "created_at" | "tree_id" | "call">>(
+  steps: readonly T[],
+  window: CandidateWindow,
+): { steps: T[]; bases: Array<string | null> } {
+  const shown: T[] = [];
+  const bases: Array<string | null> = [];
+  steps.forEach((step, i) => {
+    if (!inWindow(step, window)) return;
+    shown.push(step);
+    bases.push(diffBase(steps, i));
+  });
+  return { steps: shown, bases };
 }
 
 /** Whether every step of a window is loaded: a loaded step is already past its end. */
 export function passedWindow(steps: ReadonlyArray<Pick<ReplayStep, "created_at">>, window: CandidateWindow): boolean {
   const last = steps[steps.length - 1];
   return last !== undefined && Date.parse(last.created_at) > Date.parse(window.until) + WINDOW_SLACK_MS;
-}
-
-/** The scores before a step: the last one, and the best one. */
-export function priorScores(
-  steps: ReadonlyArray<Pick<ReplayStep, "score">>,
-  index: number,
-): { previous: number | null; best: number | null } {
-  let previous: number | null = null;
-  let best: number | null = null;
-  for (let i = 0; i < index; i++) {
-    const score = steps[i]?.score;
-    if (score == null) continue;
-    previous = score;
-    best = best === null ? score : Math.max(best, score);
-  }
-  return { previous, best };
 }
 
 /** The time from a start to a moment, as m:ss or h:mm:ss. */

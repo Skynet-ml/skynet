@@ -135,8 +135,9 @@ def scorer_feedback_text(side_info: SideInfo) -> str:
 
     A ``feedback`` string leads verbatim; every other entry becomes a
     ``key: value`` line with non-strings JSON-encoded, so ad-hoc
-    diagnostics reach the tree too. The contract keys ``scores``,
-    ``status`` and ``error`` travel as their own event fields instead.
+    diagnostics reach the tree too. The contract keys ``scores`` and
+    ``error``, and a ``status`` in :data:`EVENT_STATUSES`, travel as their
+    own event fields instead; any other ``status`` stays a text line.
 
     Args:
         side_info: What the scorer returned next to the score.
@@ -150,8 +151,10 @@ def scorer_feedback_text(side_info: SideInfo) -> str:
     feedback = notes.pop(FEEDBACK_KEY, None)
     if feedback is not None:
         lines.append(feedback if isinstance(feedback, str) else _dump(feedback))
-    for key in (SCORES_KEY, STATUS_KEY, ERROR_KEY):
+    for key in (SCORES_KEY, ERROR_KEY):
         notes.pop(key, None)
+    if notes.get(STATUS_KEY) in EVENT_STATUSES:
+        notes.pop(STATUS_KEY)
     for key, value in notes.items():
         if value is None or (isinstance(value, (list, dict)) and not value):
             continue

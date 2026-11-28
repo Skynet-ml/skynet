@@ -70,11 +70,10 @@ function OverviewTabImpl({
       return hasFeedback ? <VersionFeedback sideInfo={version.sideInfo} /> : null;
     };
     if (!isRepo) return { ...context, renderVersionFeedback };
-    if (replay) return { ...context, renderVersionFeedback, isRepository: true };
-    // A viewer without the replay keeps the candidate's files.
     return {
       ...context,
       renderVersionFeedback,
+      isRepository: replay,
       renderRepoVersion: (prompt: Record<string, string>) => (
         <RepoCandidateBrowser
           optimizationId={job.optimization_id}

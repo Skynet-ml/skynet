@@ -18,17 +18,15 @@ import {
   REPLAY_PAGE_SIZE,
   REPLAY_SPEEDS,
   candidateAgent,
-  diffBase,
   elapsedSince,
   firstLine,
-  inWindow,
   isStaleRequest,
   passedWindow,
-  priorScores,
   replayCandidates,
   stepCategory,
   stepSpans,
   thinkingMs,
+  windowSteps,
   type CandidateWindow,
   type ReplaySpeed,
   type StepCategory,
@@ -64,30 +62,22 @@ function seconds(ms: number): string {
  * opens to what the step did.
  */
 function ThreadStep({
-  steps,
-  index,
+  step,
+  base,
   optimizationId,
   source,
   diffCache,
 }: {
-  steps: readonly ReplayStep[];
-  index: number;
+  step: ReplayStep;
+  /** The tree the step's file changes compare against (see diffBase). */
+  base: string | null;
   optimizationId: string;
   source?: ApiSource;
   diffCache: Map<string, ReplayTreeDiff>;
 }) {
-  const step = steps[index]!;
   const category = stepCategory(step);
-  const base = diffBase(steps, index);
   const detail = (shown: ReplayStep) => (
-    <ReplayStepDetail
-      step={shown}
-      base={base}
-      optimizationId={optimizationId}
-      source={source}
-      diffCache={diffCache}
-      prior={priorScores(steps, index)}
-    />
+    <ReplayStepDetail step={shown} base={base} optimizationId={optimizationId} source={source} diffCache={diffCache} />
   );
 
   if (category === "model" && step.response != null) {
@@ -210,8 +200,8 @@ function LiveStep({ step, elapsed, ms, active }: { step: ReplayStep; elapsed: nu
  * start, and the step. Memoized, so the live clock re-renders only the live row.
  */
 const StepItem = memo(function StepItem({
-  steps,
-  index,
+  step,
+  base,
   optimizationId,
   source,
   diffCache,
@@ -222,8 +212,8 @@ const StepItem = memo(function StepItem({
   ms,
   active,
 }: {
-  steps: readonly ReplayStep[];
-  index: number;
+  step: ReplayStep;
+  base: string | null;
   optimizationId: string;
   source?: ApiSource;
   diffCache: Map<string, ReplayTreeDiff>;
@@ -237,7 +227,6 @@ const StepItem = memo(function StepItem({
   active: boolean;
 }) {
   const reduce = useReducedMotion();
-  const step = steps[index]!;
   return (
     <motion.div
       initial={enter && !reduce ? { opacity: 0, y: 6 } : false}
@@ -257,8 +246,8 @@ const StepItem = memo(function StepItem({
           <LiveStep step={step} elapsed={elapsed} ms={ms} active={active} />
         ) : (
           <ThreadStep
-            steps={steps}
-            index={index}
+            step={step}
+            base={base}
             optimizationId={optimizationId}
             source={source}
             diffCache={diffCache}
@@ -373,7 +362,7 @@ export function CandidateImplementation({
   window: CandidateWindow;
 }) {
   const { steps: loaded, loading, failed, capped } = useReplaySteps(optimizationId, source, window);
-  const steps = useMemo(() => loaded.filter((step) => inWindow(step, window)), [loaded, window]);
+  const { steps, bases } = useMemo(() => windowSteps(loaded, window), [loaded, window]);
   const [diffCache] = useState(() => new Map<string, ReplayTreeDiff>());
   const work = useMemo(
     () =>
@@ -565,8 +554,8 @@ export function CandidateImplementation({
             return (
               <StepItem
                 key={steps[index]!.step_id}
-                steps={steps}
-                index={index}
+                step={steps[index]!}
+                base={bases[index] ?? null}
                 optimizationId={optimizationId}
                 source={source}
                 diffCache={diffCache}

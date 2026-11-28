@@ -11,14 +11,12 @@ import {
   type ReplayTreeDiff,
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { formatScore } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ChangeCounts, DiffView } from "@/shared/ui/repo-files/repo-files";
 import { countChanges, fullDiffRows, numberRows } from "@/shared/ui/repo-files/diff-rows";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { shortTreeId, stepCategory } from "../lib/replay";
-import { CaseResult } from "./CaseResult";
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
@@ -68,47 +66,6 @@ function TerminalBlock({ command, output, exitCode }: { command: string | null; 
           {output}
         </motion.pre>
       )}
-    </div>
-  );
-}
-
-// A change smaller than the shown precision reads as no change.
-const SAME_SCORE = 0.0005;
-
-/** The change from the previous score, and a mark when the score beats every earlier one. */
-function ScoreChange({ score, previous, best }: { score: number; previous: number | null; best: number | null }) {
-  if (previous === null) return null;
-  const diff = score - previous;
-  const same = Math.abs(diff) < SAME_SCORE;
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-xs">
-      <span
-        className={cn(
-          "rounded-md px-1.5 py-0.5 font-mono font-medium tabular-nums",
-          same
-            ? "bg-muted text-muted-foreground"
-            : diff > 0
-              ? "bg-[var(--success-dim)] text-[var(--success)]"
-              : "bg-[var(--danger-dim)] text-[var(--danger)]",
-        )}
-        dir="ltr"
-      >
-        {same ? "±0" : `${diff > 0 ? "+" : "−"}${formatScore(Math.abs(diff))}`}
-      </span>
-      <span className="text-muted-foreground">{msg("replay.score.vs_previous")}</span>
-      {best !== null && score > best + SAME_SCORE && (
-        <span className="rounded-md bg-primary/12 px-1.5 py-0.5 font-medium text-primary">{msg("replay.score.best")}</span>
-      )}
-    </div>
-  );
-}
-
-/** A scorer call: its result, then the change from the score before. */
-function ScoreBlock({ step, previous, best }: { step: ReplayStep; previous: number | null; best: number | null }) {
-  return (
-    <div className="space-y-3">
-      <CaseResult score={step.score} feedback={step.output} />
-      {step.score != null && <ScoreChange score={step.score} previous={previous} best={best} />}
     </div>
   );
 }
@@ -273,8 +230,8 @@ function FileChanges({
 
 /**
  * The body of one replay step, laid out by what the step did: a terminal for
- * a command, a large score for a scorer call, prose for model reasoning, and
- * the changed files when the step's tree differs from the one before.
+ * a command, prose for model reasoning, and the changed files when the step's
+ * tree differs from the one before.
  */
 export function ReplayStepDetail({
   step,
@@ -282,7 +239,6 @@ export function ReplayStepDetail({
   optimizationId,
   source,
   diffCache,
-  prior,
 }: {
   step: ReplayStep;
   /** The tree to compare with, or null when the step changed no files. */
@@ -290,8 +246,6 @@ export function ReplayStepDetail({
   optimizationId: string;
   source?: ApiSource;
   diffCache: Map<string, ReplayTreeDiff>;
-  /** The run's last and best scores before this step. */
-  prior: { previous: number | null; best: number | null };
 }) {
   const category = stepCategory(step);
   const empty = step.command == null && step.output == null && step.response == null && step.score == null;
@@ -300,7 +254,6 @@ export function ReplayStepDetail({
       {category === "command" && (step.command != null || step.output != null) && (
         <TerminalBlock command={step.command} output={step.output} exitCode={step.exit_code} />
       )}
-      {category === "score" && <ScoreBlock step={step} previous={prior.previous} best={prior.best} />}
       {category === "call" && step.output != null && (
         <div>
           <Label>{msg("replay.output")}</Label>

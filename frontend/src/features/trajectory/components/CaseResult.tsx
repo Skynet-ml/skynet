@@ -14,6 +14,25 @@ const CASE_TEXT_LINES = 40;
 // Links stay text: a scorer can write any URL.
 const NO_LINKS = () => false;
 
+// Older runs let renders into the note as `key: "data:image/…;base64,…"`
+// lines, and the note's character cap cut most of them mid-base64.
+const IMAGE_LINE = /^[\w.-]+:\s*"?data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]*"?\s*$/;
+
+/**
+ * Take the data-URL image lines out of a scorer text.
+ *
+ * Args:
+ *   text: The scorer text.
+ *
+ * Returns:
+ *   The text without those lines, and how many lines it lost.
+ */
+export function stripImageLines(text: string): { text: string; dropped: number } {
+  const lines = text.split("\n");
+  const kept = lines.filter((line) => !IMAGE_LINE.test(line));
+  return { text: kept.join("\n"), dropped: lines.length - kept.length };
+}
+
 const LABEL_CLASS = "text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground";
 
 /** One scorer result, as the scorer SDK returns it: `{score, feedback?, scores?}`. */
@@ -88,8 +107,10 @@ export function CaseResult({
   imagesDropped = 0,
 }: CaseResultProps) {
   const named = Object.entries(scores);
-  const text = feedback?.trim() ? feedback : null;
-  const empty = status === null && text === null && named.length === 0 && images.length === 0;
+  const note = stripImageLines(feedback ?? "");
+  const text = note.text.trim() ? note.text : null;
+  const dropped = imagesDropped + note.dropped;
+  const empty = status === null && text === null && named.length === 0 && images.length === 0 && dropped === 0;
   return (
     <div className="space-y-3">
       {score !== null ? (
@@ -175,9 +196,9 @@ export function CaseResult({
           </ul>
         </div>
       ) : null}
-      {imagesDropped > 0 ? (
+      {dropped > 0 ? (
         <p className="m-0 text-[10px] italic text-muted-foreground">
-          {formatMsg("trajectory.blackbox.cases.renders_dropped", { n: imagesDropped })}
+          {formatMsg("trajectory.blackbox.cases.renders_dropped", { n: dropped })}
         </p>
       ) : null}
 

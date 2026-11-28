@@ -104,10 +104,10 @@ export interface BlackboxTrajectoryContext {
   // from the run's version history — present once the run has finished.
   rendersByText: ReadonlyMap<string, ReadonlyArray<{ key: string; src: string }>>;
   // A repository run's candidate is a whole repository. For the run's owner
-  // the drawer shows its scores and its replay, not its files.
+  // the drawer shows a candidate's replay in place of its files; a candidate
+  // with no replay (rejected or still scoring) keeps its files.
   isRepository?: boolean;
-  // A repository run's candidate is a patch, browsed as files; the run page
-  // supplies the browser to a viewer who cannot open the replay.
+  // A repository run's candidate is a patch, browsed as files.
   renderRepoVersion?: (
     prompt: Record<string, string>,
     parentPrompt: Record<string, string>,
