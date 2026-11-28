@@ -377,3 +377,53 @@ def test_codex_reset_route_gives_the_outcome(engine, monkeypatch: pytest.MonkeyP
     assert response.status_code == 200
     assert response.json() == {"outcome": "reset"}
     assert len(calls) == 1
+
+
+def test_login_route_is_404_outside_local_mode(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted deployments answer 404 and never start a CLI sign-in."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(local_cli_usage_router, "start_cli_login", lambda *_a: pytest.fail("login ran"))
+    assert _client(engine).post("/local/cli-usage/claude/login").status_code == 404
+
+
+def test_login_route_starts_the_named_cli_only(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In local mode the route starts the named CLI's sign-in, and refuses a CLI it does not know."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        local_cli_usage_router,
+        "start_cli_login",
+        lambda cli, _s: calls.append(cli) or {"status": "started", "url": "https://example.test"},
+    )
+    client = _client(engine)
+    response = client.post("/local/cli-usage/codex/login")
+    assert response.status_code == 200
+    assert response.json() == {"status": "started", "url": "https://example.test"}
+    assert client.post("/local/cli-usage/gemini/login").status_code == 422
+    assert calls == ["codex"]
+
+
+def test_login_route_needs_a_signed_in_user(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request with no sign-in is refused and starts no CLI."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "start_cli_login", lambda *_a: pytest.fail("login ran"))
+    app = FastAPI()
+    app.include_router(create_local_cli_usage_router(job_store=SimpleNamespace(engine=engine)))
+    assert TestClient(app).post("/local/cli-usage/claude/login").status_code == 401
+
+
+def test_login_route_takes_no_command_from_the_request(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Extra path text, a query or a body cannot add arguments: the route passes only the CLI id."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        local_cli_usage_router,
+        "start_cli_login",
+        lambda *args: calls.append(args) or {"status": "started", "url": None},
+    )
+    client = _client(engine)
+    assert client.post("/local/cli-usage/claude --help/login").status_code == 422
+    assert client.post("/local/cli-usage/..%2Fbin%2Fsh/login").status_code in (404, 422)
+    response = client.post("/local/cli-usage/claude/login?args=--help", json={"args": ["--help"]})
+    assert response.status_code == 200
+    assert calls == [("claude", settings)]

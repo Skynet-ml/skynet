@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -38,7 +39,13 @@ def _no_cache():
     cli_quota.clear_quota_cache()
 
 
-def _fake_codex(directory: Path, answer: dict[str, Any] | None, account: dict[str, Any] | None = None) -> Settings:
+def _fake_codex(
+    directory: Path,
+    answer: dict[str, Any] | None,
+    account: dict[str, Any] | None = None,
+    *,
+    limits_error: str | None = None,
+) -> Settings:
     """Write a fake ``codex app-server`` that answers the rate-limit read.
 
     Args:
@@ -47,6 +54,8 @@ def _fake_codex(directory: Path, answer: dict[str, Any] | None, account: dict[st
         account: The ``result`` of the account read (request 3), or ``None``
             to answer it with an error like an older codex. It comes after
             the rate-limit answer, as a real codex may send them.
+        limits_error: When set, request 2 gets an error with this message
+            in place of ``answer``.
 
     Returns:
         Settings whose ``codex_bin`` is the fake.
@@ -57,6 +66,7 @@ def _fake_codex(directory: Path, answer: dict[str, Any] | None, account: dict[st
         "import json, sys\n"
         f"answer = {json.dumps(answer)!r}\n"
         f"account = {json.dumps(account)!r}\n"
+        f"limits_error = {limits_error!r}\n"
         "for line in sys.stdin:\n"
         "    message = json.loads(line)\n"
         "    if message.get('id') == 1:\n"
@@ -68,7 +78,9 @@ def _fake_codex(directory: Path, answer: dict[str, Any] | None, account: dict[st
         "        if json.loads(answer) is None:\n"
         "            sys.exit(1)\n"
         "        print('not json', flush=True)\n"
-        "        print(json.dumps({'id': 2, 'result': json.loads(answer)}), flush=True)\n"
+        "        reply = {'id': 2, 'error': {'code': -32600, 'message': limits_error}} if limits_error"
+        " else {'id': 2, 'result': json.loads(answer)}\n"
+        "        print(json.dumps(reply), flush=True)\n"
         "        print(json.dumps(late), flush=True)\n",
         encoding="utf-8",
     )
@@ -130,6 +142,36 @@ def test_codex_without_an_answer_is_unavailable(tmp_path: Path) -> None:
     assert cli_quota.read_codex_quota(_fake_codex(tmp_path, None))["status"] == "unavailable"
     missing = Settings(codex_bin=str(tmp_path / "no-such-codex"))
     assert cli_quota.read_codex_quota(missing) == {"status": "unavailable", "windows": [], "account": None, **EMPTY}
+
+
+def test_signed_out_codex_asks_to_reconnect_and_drops_the_last_good_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Codex with no account gives ``reconnect``, and the panel stops showing its old good quota."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    cli_quota._cached_quota("codex", lambda: _good_quota("2030-01-01T00:00:00+00:00"))
+    assert "codex" in cli_quota._last_good
+    signed_out = _fake_codex(tmp_path, {}, {"account": None, "requiresOpenaiAuth": True})
+    quota = cli_quota._cached_quota("codex", lambda: cli_quota.read_codex_quota(signed_out))
+    assert quota["status"] == "reconnect"
+    assert "codex" not in cli_quota._last_good
+
+
+def test_codex_with_an_api_key_sign_in_is_unavailable_not_signed_out(tmp_path: Path) -> None:
+    """An API-key sign-in has no ChatGPT rate limits, and that is no reason to ask for a new sign-in."""
+    settings = _fake_codex(
+        tmp_path,
+        {},
+        {"account": {"type": "apiKey"}, "requiresOpenaiAuth": False},
+        limits_error="chatgpt authentication required to read rate limits",
+    )
+    assert cli_quota.read_codex_quota(settings)["status"] == "unavailable"
+
+
+def test_codex_rate_limit_sign_in_error_asks_to_reconnect(tmp_path: Path) -> None:
+    """The exact signed-out text from the rate-limit read gives ``reconnect``, also when the account read fails."""
+    settings = _fake_codex(tmp_path, {}, limits_error="codex account authentication required to read rate limits")
+    assert cli_quota.read_codex_quota(settings)["status"] == "reconnect"
 
 
 def test_claude_reads_both_windows_and_sends_the_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,6 +281,34 @@ def test_refresh_fails_when_claude_fails_or_is_missing(tmp_path: Path) -> None:
     assert cli_quota.refresh_claude_sign_in(Settings(claude_bin=str(tmp_path / "no-such-claude"))) is False
 
 
+def test_claude_keychain_prefers_the_user_account_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Keychain read asks for the user's account first, so an MCP-only item does not hide the sign-in."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(cli_quota.sys, "platform", "darwin")
+    monkeypatch.setattr(cli_quota.getpass, "getuser", lambda: "someone")
+    items = {
+        "someone": json.dumps({"claudeAiOauth": {"accessToken": "synthetic"}}),
+        None: json.dumps({"mcpOAuth": {}}),
+    }
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        """Answer like ``security``: with ``-a`` the named item, without it the MCP-only item."""
+        calls.append(args)
+        account = args[args.index("-a") + 1] if "-a" in args else None
+        return subprocess.CompletedProcess(args, 0, stdout=items[account], stderr="")
+
+    monkeypatch.setattr(cli_quota.subprocess, "run", run)
+    assert cli_quota._claude_credentials() == {"accessToken": "synthetic"}
+    assert calls[0][calls[0].index("-a") + 1] == "someone"
+
+    items["someone"] = ""
+    calls.clear()
+    assert cli_quota._claude_credentials() is None
+    assert len(calls) == 2
+    assert "-a" not in calls[1]
+
+
 def test_claude_server_error_is_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A server error or a network error gives ``unavailable``."""
     _credentials(tmp_path, monkeypatch, {"accessToken": "synthetic"})
@@ -265,6 +335,110 @@ def test_quotas_are_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     assert first == second
     assert set(first) == {"claude", "codex"}
     assert sorted(calls) == ["claude", "codex"]
+
+
+def test_an_unavailable_read_keeps_the_last_good_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rate-limited read after a good one shows the good one, and a read with no good one stays unavailable."""
+    good = {"status": "ok", "windows": [{"window": "5h", "used_percent": 10.0, "resets_at": None}]}
+    answers = [good, {"status": "unavailable", "windows": []}]
+    assert cli_quota._cached_quota("claude", lambda: answers.pop(0)) == good
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    assert cli_quota._cached_quota("claude", lambda: answers.pop(0)) == good
+    assert cli_quota._cached_quota("codex", lambda: {"status": "unavailable", "windows": []})["status"] == "unavailable"
+
+
+def _good_quota(resets_at: str | None) -> dict[str, Any]:
+    """Build a good quota with one window.
+
+    Args:
+        resets_at: The window's reset time.
+
+    Returns:
+        An ``ok`` quota document.
+    """
+    return {"status": "ok", "windows": [{"window": "5h", "used_percent": 10.0, "resets_at": resets_at}], "models": []}
+
+
+def test_an_unavailable_read_drops_a_good_quota_whose_reset_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A good quota whose window reset already passed is stale, so the failed read shows ``unavailable``."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    cli_quota._cached_quota("claude", lambda: _good_quota("2020-01-01T00:00:00+00:00"))
+    later = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
+    assert later["status"] == "unavailable"
+
+
+def test_an_unavailable_read_drops_a_good_quota_older_than_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A good quota older than the age limit is stale, so the failed read shows ``unavailable``."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    now = [1_000.0]
+    monkeypatch.setattr(cli_quota.time, "monotonic", lambda: now[0])
+    good = _good_quota("2030-01-01T00:00:00+00:00")
+    cli_quota._cached_quota("claude", lambda: good)
+    now[0] += cli_quota._GOOD_QUOTA_SECONDS - 1
+    assert cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []}) == good
+    # The reuse above does not renew the good read's age.
+    now[0] += 2
+    later = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
+    assert later["status"] == "unavailable"
+
+
+def test_an_unavailable_read_keeps_a_fresh_good_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recent good quota whose reset is still ahead stays on screen after a failed read."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    good = _good_quota("2030-01-01T00:00:00+00:00")
+    cli_quota._cached_quota("claude", lambda: good)
+    assert cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []}) == good
+
+
+def test_a_reset_time_with_no_time_zone_does_not_break_the_check() -> None:
+    """A reset time with no time zone counts as not passed, so it does not raise."""
+    quota = {"status": "ok", "windows": [{"window": "5h", "used_percent": 1.0, "resets_at": "2020-01-01T00:00:00"}]}
+    assert cli_quota._reset_passed({**quota, "models": []}) is False
+
+
+def test_a_read_that_spans_a_clear_does_not_store_its_old_answer() -> None:
+    """A sign-in that ends while a read runs keeps that read's old ``reconnect`` out of the cache."""
+    cli_quota.clear_quota_cache()
+    release = threading.Event()
+    started = threading.Event()
+
+    def reader() -> dict[str, Any]:
+        """Block until the test releases the read, then answer signed out."""
+        started.set()
+        release.wait(5)
+        return {"status": "reconnect", "windows": []}
+
+    thread = threading.Thread(target=cli_quota._cached_quota, args=("codex", reader))
+    thread.start()
+    assert started.wait(5)
+    cli_quota.clear_quota_cache()
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert "codex" not in cli_quota._cache
+
+
+def test_a_read_that_spans_a_codex_reset_does_not_store_its_old_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Codex limit reset while a read runs keeps that read's old quota out of the cache."""
+    cli_quota.clear_quota_cache()
+    monkeypatch.setattr(cli_quota, "_codex_requests", lambda _s, _r: {2: {"result": {"outcome": "reset"}}})
+    release = threading.Event()
+    started = threading.Event()
+
+    def reader() -> dict[str, Any]:
+        """Block until the test releases the read, then answer the quota from before the reset."""
+        started.set()
+        release.wait(5)
+        return {"status": "ok", "windows": [{"window": "5h", "used_percent": 100.0, "resets_at": None}]}
+
+    thread = threading.Thread(target=cli_quota._cached_quota, args=("codex", reader))
+    thread.start()
+    assert started.wait(5)
+    assert cli_quota.use_codex_reset(Settings()) == "reset"
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert "codex" not in cli_quota._cache
 
 
 def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
