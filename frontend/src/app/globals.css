@@ -251,6 +251,23 @@
   --success: #2f7565;
   --success-dim: rgba(47, 117, 101, 0.1);
   --success-border: rgba(47, 117, 101, 0.25);
+
+  /* Diff colors follow the Codex model: one base pair for each code theme
+     (DiffColorStyle sets it), and every surface mixes from that pair. The
+     tint shares keep each Skynet syntax color at or above its contrast on
+     the old success and danger tints (code-appearance.test.ts checks it).
+     The other themes get lower shares (THEME_DIFF_TINTS in code-appearance.ts). */
+  --diff-added: #00a240;
+  --diff-removed: #ba2623;
+  --diff-added-bg: color-mix(in srgb, var(--diff-added) 10%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 8%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 25%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 17%, transparent);
+  /* Text in a diff color mixes toward the foreground so it reaches 4.5:1 on
+     the page and on every code theme's background (code-appearance.test.ts
+     checks it). A word tint stacks on its line tint. */
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #9a6510;
   --warning-dim: rgba(154, 101, 16, 0.1);
   --warning-border: rgba(154, 101, 16, 0.25);
@@ -332,7 +349,7 @@
   --code-punct: #a0a1a6;
   --code-function: #8fb8de;
 
-  /* Codex shape (REA, ChatGPT.app 2026-11): the main panel is the darkest
+  /* Desktop shape: the main panel is the darkest
      surface, the sidebar sits one step lighter behind a hairline, and cards
      step clearly up with a lighter 1px border. Kept warm, not neutral gray. */
   --background: #171411;
@@ -383,6 +400,15 @@
   --success: #6cc0a8;
   --success-dim: rgba(108, 192, 168, 0.15);
   --success-border: rgba(108, 192, 168, 0.4);
+
+  --diff-added: #40c977;
+  --diff-removed: #fa423e;
+  --diff-added-bg: color-mix(in srgb, var(--diff-added) 15%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 18%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 20%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #e0a84a;
   --warning-dim: rgba(224, 168, 74, 0.15);
   --warning-border: rgba(224, 168, 74, 0.4);
@@ -994,10 +1020,19 @@ main {
    arms html[data-sidebar-snapping], gliding the rail's own width and <main>'s
    reserved margin together over one matched transition instead of jumping in a
    single frame. Continuous drags clear the flag so the rail tracks the cursor
-   1:1 (no transition). Honour reduced-motion — the snap stays instant there. */
+   1:1 (no transition). Honour reduced-motion — the snap stays instant there.
+   This rule replaces the rail's own transition-colors, so it repeats the
+   color fade. The header's Back/Forward gap reads --app-sidebar-width and
+   glides with the rail. */
 @media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
   html[data-sidebar-snapping] .app-sidebar-rail {
-    transition: width 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition:
+      width 200ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 200ms cubic-bezier(0.4, 0, 0.2, 1),
+      border-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  html[data-sidebar-snapping] .app-shell-nav-gap {
+    transition: margin-inline-start 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   html[data-sidebar-snapping] .app-main {
     transition: margin-inline-start 200ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -1036,6 +1071,110 @@ html body[data-scroll-locked] {
   }
   100% {
     transform: scale(1);
+  }
+}
+
+/* A choice card's icon tile lands when the card is chosen: a press, then a soft overshoot. */
+@keyframes choice-tile-pop {
+  0% {
+    transform: scale(0.86);
+  }
+  55% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* The icon inside the tile turns into place as the tile lands. */
+@keyframes choice-icon-settle {
+  0% {
+    transform: rotate(-24deg) scale(0.6);
+    opacity: 0.4;
+  }
+  60% {
+    transform: rotate(6deg) scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0) scale(1);
+  }
+}
+
+/* Hover gestures of the choice-card icons. Each plays once and ends at rest. They
+   animate transform, so they add to the icon's own rotate and scale hover pose. */
+
+/* An existing repository: the folder lifts and tips, as if it opens. */
+@keyframes choice-icon-open {
+  0% {
+    transform: translateY(0) rotate(0);
+  }
+  35% {
+    transform: translateY(-3px) rotate(-10deg);
+  }
+  65% {
+    transform: translateY(1px) rotate(3deg);
+  }
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+}
+
+/* A new repository: the plus pulses, as if it adds one. */
+@keyframes choice-icon-add {
+  0% {
+    transform: scale(1);
+  }
+  30% {
+    transform: scale(1.3);
+  }
+  60% {
+    transform: scale(0.9);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Remote: the globe turns once on its axis. */
+@keyframes choice-icon-spin {
+  0% {
+    transform: rotate(0);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+/* This computer: the screen dims and comes on, as if it boots. */
+@keyframes choice-icon-boot {
+  0% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+  25% {
+    transform: translateY(1px) scale(0.9);
+    opacity: 0.45;
+  }
+  60% {
+    transform: translateY(-2px) scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* One ring of the tile's color spreads out and fades as the card is chosen. */
+@keyframes choice-tile-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
   }
 }
 

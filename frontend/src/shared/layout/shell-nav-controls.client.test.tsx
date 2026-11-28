@@ -40,6 +40,7 @@ const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { announceSidebarState } = await import("@/shared/lib/sidebar-toggle");
 const { ShellNavControls } = await import("./shell-nav-controls");
+const { NAV_BUTTON_PX, NAV_GAP_PX, TOGGLE_PX } = await import("./shell-nav-layout");
 
 after(() => dom.window.close());
 
@@ -119,5 +120,74 @@ void test("Back is disabled when the history cannot go back", async () => {
   } finally {
     view.unmount();
     delete (dom.window as unknown as { navigation?: unknown }).navigation;
+  }
+});
+
+void test("Back follows a later history change, and unmount removes the listener", async () => {
+  const navigation = Object.assign(new dom.window.EventTarget(), {
+    canGoBack: false,
+    canGoForward: false,
+  });
+  const listeners = new Set<unknown>();
+  const add = navigation.addEventListener.bind(navigation);
+  const remove = navigation.removeEventListener.bind(navigation);
+  navigation.addEventListener = (type, listener, options) => {
+    listeners.add(listener);
+    add(type, listener, options);
+  };
+  navigation.removeEventListener = (type, listener, options) => {
+    listeners.delete(listener);
+    remove(type, listener, options);
+  };
+  (dom.window as unknown as { navigation?: unknown }).navigation = navigation;
+  const view = await mount();
+  try {
+    assert.equal(navButton(view.container, "Back").disabled, true);
+    navigation.canGoBack = true;
+    await React.act(async () => {
+      navigation.dispatchEvent(new dom.window.Event("currententrychange"));
+      await Promise.resolve();
+    });
+    assert.equal(navButton(view.container, "Back").disabled, false);
+    assert.equal(navButton(view.container, "Forward").disabled, true);
+
+    view.unmount();
+    assert.equal(listeners.size, 0, "unmount removes the history listener");
+  } finally {
+    delete (dom.window as unknown as { navigation?: unknown }).navigation;
+  }
+});
+
+/**
+ * Return the px of one Tailwind spacing class (`<prefix>-N`, 4px a step) on an element.
+ *
+ * Args:
+ *   el: The element.
+ *   prefix: The utility name, for example "size" or "gap".
+ *
+ * Returns:
+ *   The px value.
+ */
+function spacingPx(el: Element, prefix: string): number {
+  const steps = el.className
+    .split(/\s+/)
+    .map((name) => new RegExp(`^${prefix}-(\\d+(?:\\.\\d+)?)$`).exec(name)?.[1])
+    .filter((n) => n !== undefined);
+  assert.equal(steps.length, 1, `${prefix}-N in "${el.className}"`);
+  return Number(steps[0]) * 4;
+}
+
+void test("the rendered sizes match the layout math", async () => {
+  const view = await mount();
+  try {
+    assert.equal(spacingPx(toggle(view.container), "size"), TOGGLE_PX);
+    const back = navButton(view.container, "Back");
+    assert.equal(spacingPx(back, "size"), NAV_BUTTON_PX);
+    assert.equal(spacingPx(navButton(view.container, "Forward"), "size"), NAV_BUTTON_PX);
+    const group = back.closest(".app-shell-nav-gap");
+    assert.ok(group, "the nav group carries the glide class");
+    assert.equal(spacingPx(group, "gap"), NAV_GAP_PX);
+  } finally {
+    view.unmount();
   }
 });
