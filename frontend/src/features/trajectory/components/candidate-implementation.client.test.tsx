@@ -100,9 +100,12 @@ const WINDOW: Window = { label: "3", after: "2026-01-01T00:00:00Z", until: "2026
 
 // The drawer's wiring: it loads the replay and reports `shows`, the flag that hides the files.
 let lastShows: boolean | null = null;
+// Every `pending` value the drawer saw, in render order, so a test can see a width jump.
+const pendingSeen: boolean[] = [];
 function Replay({ window }: { window: Window | null }) {
   const replay = useCandidateReplay("run-1", undefined, window);
   lastShows = replay.shows;
+  pendingSeen.push(replay.pending);
   return (
     <TooltipProvider>
       <CandidateImplementation optimizationId="run-1" replay={replay} />
@@ -220,6 +223,28 @@ void test("no window loads nothing and hides no files", async () => {
   const { container, root } = await mount(null);
   await settle();
   assert.equal(stepLoads.length, 0);
+  assert.equal(lastShows, false);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a replay is pending from its first render until its load ends", async () => {
+  stepLoads.length = 0;
+  pendingSeen.length = 0;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  respond = async () => {
+    await held;
+    return page([], false);
+  };
+  const { container, root } = await mount();
+  // The drawer opens narrow, so the first render already counts the replay as pending.
+  assert.equal(pendingSeen[0], true);
+  assert.ok(pendingSeen.every(Boolean));
+  release();
+  await settle();
+  assert.equal(pendingSeen.at(-1), false);
+  // An empty replay ends with nothing to show, so the drawer opens the file browser wide.
   assert.equal(lastShows, false);
   await React.act(async () => root.unmount());
   container.remove();

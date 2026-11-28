@@ -12,6 +12,7 @@ import {
   inWindow,
   isStaleRequest,
   passedWindow,
+  opensFileBrowser,
   replayHidesFiles,
   stepSpans,
   thinkingMs,
@@ -203,6 +204,24 @@ describe("drawer width", () => {
   it("opens wide for the file browser and narrow for the replay", () => {
     assert.deepEqual(drawerWidthDefault(true), { key: "app.trajectory.drawer.width.files", px: 1080 });
     assert.deepEqual(drawerWidthDefault(false), { key: "app.trajectory.drawer.width", px: 520 });
+  });
+});
+
+describe("drawer width for the owner", () => {
+  const WIDE = { key: "app.trajectory.drawer.width.files", px: 1080 };
+  const NARROW = { key: "app.trajectory.drawer.width", px: 520 };
+  it("opens wide when the owner's replay has no steps to show", () => {
+    // A scored candidate whose replay ended empty, failed or capped.
+    assert.deepEqual(drawerWidthDefault(opensFileBrowser(true, true, true, false)), WIDE);
+    // A rejected candidate has no replay window, so nothing is expected.
+    assert.deepEqual(drawerWidthDefault(opensFileBrowser(true, true, true, false)), WIDE);
+  });
+  it("stays narrow while the replay loads or shows steps", () => {
+    assert.deepEqual(drawerWidthDefault(opensFileBrowser(true, true, true, true)), NARROW);
+  });
+  it("stays narrow with no file browser", () => {
+    assert.deepEqual(drawerWidthDefault(opensFileBrowser(false, false, true, false)), NARROW);
+    assert.deepEqual(drawerWidthDefault(opensFileBrowser(true, false, true, false)), WIDE);
   });
 });
 

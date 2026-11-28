@@ -69,12 +69,13 @@ import { Carousel, CarouselNav } from "@/features/agent-panel";
 import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/primitives/tabs";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { drawerWidthDefault, replayHidesFiles, type CandidateWindow } from "../lib/replay";
+import { drawerWidthDefault, opensFileBrowser, replayHidesFiles, type CandidateWindow } from "../lib/replay";
 import {
   CANDIDATE_TAB_CLASS,
   CandidateImplementation,
   TabUnderline,
   useCandidateReplay,
+  type CandidateReplay,
 } from "./CandidateImplementation";
 import {
   Sheet,
@@ -337,12 +338,30 @@ export function TrajectoryDrawer({
   implementation,
 }: TrajectoryDrawerProps) {
   const isRtl = getActiveDir() === "rtl";
-  // The owner's drawer holds the replay; the file browser opens wide only without it.
-  const fileBrowser = Boolean(blackbox.renderRepoVersion) && !blackbox.isRepository;
+  const view = useMemo(() => (selection === null ? null : toNodeView(selection)), [selection]);
+  const scored = view !== null && view.kind === "accepted" && view.pending === null;
+  const rawId = view?.rawId ?? null;
+  // Keyed on the callback, not the props object, which the panel builds anew each render.
+  // The window it returns is new whenever the candidates change; useCandidateReplay
+  // keys its load on the window's values.
+  const windowFor = implementation?.windowFor;
+  const workWindow = useMemo(
+    () => (windowFor !== undefined && scored && rawId !== null ? windowFor(rawId) : null),
+    [windowFor, scored, rawId],
+  );
+  const replay = useCandidateReplay(implementation?.optimizationId, implementation?.source, workWindow);
+  // The file browser opens wide; the owner's replay takes its place, so the drawer
+  // opens narrow while the replay loads or shows steps and wide when it has none.
+  const fileBrowser = opensFileBrowser(
+    Boolean(blackbox.renderRepoVersion),
+    blackbox.isRepository === true,
+    view !== null && Object.keys(view.prompt).length > 0,
+    replay.shows || replay.pending,
+  );
   const start = drawerWidthDefault(fileBrowser);
   const [width, setWidth] = useDrawerWidth(start.key, start.px);
   const widthStyle = { "--drawer-w": `${width}px` } as CSSProperties;
-  if (selection === null) {
+  if (view === null) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
@@ -359,7 +378,6 @@ export function TrajectoryDrawer({
     );
   }
 
-  const view = toNodeView(selection);
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -381,6 +399,7 @@ export function TrajectoryDrawer({
           caseRuns={caseRuns}
           onOpenRun={onOpenRun}
           implementation={implementation}
+          replay={replay}
         />
       </SheetContent>
     </Sheet>
@@ -395,6 +414,7 @@ function NodeBody({
   caseRuns,
   onOpenRun,
   implementation,
+  replay,
 }: {
   view: NodeView;
   minibatch: MinibatchEntry[];
@@ -403,6 +423,7 @@ function NodeBody({
   caseRuns?: (exampleId: string) => AgentRunSummary[];
   onOpenRun?: (run: AgentRunSummary) => void;
   implementation?: CandidateSteps;
+  replay: CandidateReplay;
 }) {
   const [pinnedExampleId, setPinnedExampleId] = useState<string | null>(null);
   const [promptViewMode, setPromptViewMode] = usePromptView();
@@ -415,16 +436,6 @@ function NodeBody({
     setTab("evaluation");
   }, [view.rawId]);
 
-  const scored = view.kind === "accepted" && view.pending === null;
-  // Keyed on the callback, not the props object, which the panel builds anew each render.
-  // The window it returns is new whenever the candidates change; useCandidateReplay
-  // keys its load on the window's values.
-  const windowFor = implementation?.windowFor;
-  const workWindow = useMemo(
-    () => (windowFor !== undefined && scored ? windowFor(view.rawId) : null),
-    [windowFor, scored, view.rawId],
-  );
-  const replay = useCandidateReplay(implementation?.optimizationId, implementation?.source, workWindow);
 
   const promptEntries = useMemo(() => Object.entries(view.prompt), [view.prompt]);
   const blackboxParts = useMemo(() => toBlackboxParts(promptEntries), [promptEntries]);
@@ -616,7 +627,7 @@ function NodeBody({
         </SheetDescription>
       </SheetHeader>
 
-      {workWindow !== null ? (
+      {replay.window !== null ? (
         <Tabs
           value={tab}
           onValueChange={(next) => setTab(next as DrawerTab)}

@@ -153,6 +153,26 @@ export function replayHidesFiles(isRepository: boolean, hasFiles: boolean, hasRe
   return isRepository && hasFiles && hasReplay;
 }
 
+/**
+ * Whether the drawer opens wide for the candidate's file browser. The owner's
+ * replay takes the place of the files, so the drawer opens narrow while the
+ * replay loads or shows steps, and wide when the replay has none to show.
+ *
+ * Args:
+ *   hasRepoBrowser: Whether the run shows a repository version as a file browser.
+ *   isRepository: Whether the viewer owns a repository run (see canReplay).
+ *   hasFiles: Whether the candidate has files to show.
+ *   replayExpected: Whether the replay shows steps or is still loading.
+ */
+export function opensFileBrowser(
+  hasRepoBrowser: boolean,
+  isRepository: boolean,
+  hasFiles: boolean,
+  replayExpected: boolean,
+): boolean {
+  return hasRepoBrowser && !replayHidesFiles(isRepository, hasFiles, replayExpected);
+}
+
 /** The steps that made and scored one candidate. */
 export interface CandidateWindow {
   /** The candidate's display id. */

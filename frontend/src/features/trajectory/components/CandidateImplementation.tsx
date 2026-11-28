@@ -274,6 +274,8 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
   const [loading, setLoading] = useState(window !== null);
   const [failed, setFailed] = useState(false);
   const [capped, setCapped] = useState(false);
+  // The window whose load ended; a new window is pending until its own load ends.
+  const [doneFor, setDoneFor] = useState<CandidateWindow | null>(null);
   // Each load takes a new number; pages of a load that is no longer the latest are dropped.
   const latestRequest = useRef(0);
 
@@ -327,7 +329,10 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
       } catch {
         if (!stale()) setFailed(true);
       } finally {
-        if (!stale()) setLoading(false);
+        if (!stale()) {
+          setLoading(false);
+          setDoneFor(window);
+        }
       }
     };
     void load();
@@ -336,7 +341,7 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
     };
   }, [optimizationId, source, window]);
 
-  return { steps, loading, failed, capped };
+  return { steps, loading, failed, capped, settled: window !== null && doneFor === window };
 }
 
 /** The loaded replay of one candidate: its steps, the step indexes of its work, and the load state. */
@@ -353,7 +358,8 @@ export type CandidateReplay = ReturnType<typeof useCandidateReplay>;
  *
  * Returns:
  *   The window, its steps and diff bases, the work indexes, the load state,
- *   and `shows`: true when the full load found steps to show.
+ *   `shows` (true when the full load found steps to show) and `pending`
+ *   (true until the load of the current window ends).
  */
 export function useCandidateReplay(
   optimizationId: string | undefined,
@@ -372,7 +378,13 @@ export function useCandidateReplay(
     () => (loads ? { label, after, until, treeId, lane } : null),
     [loads, label, after, until, treeId, lane],
   );
-  const { steps: loaded, loading, failed, capped } = useReplaySteps(optimizationId ?? "", source, stableWindow);
+  const {
+    steps: loaded,
+    loading,
+    failed,
+    capped,
+    settled,
+  } = useReplaySteps(optimizationId ?? "", source, stableWindow);
   const { steps, bases } = useMemo(
     () => (stableWindow === null ? { steps: [], bases: [] } : windowSteps(loaded, stableWindow)),
     [loaded, stableWindow],
@@ -386,8 +398,10 @@ export function useCandidateReplay(
       ),
     [steps],
   );
-  const shows = work.length > 0 && !loading && !failed && !capped;
-  return { window: stableWindow, steps, bases, work, loading, failed, capped, shows };
+  const shows = work.length > 0 && settled && !failed && !capped;
+  // True from the first render of a new window, before its load starts, so the drawer width does not jump.
+  const pending = stableWindow !== null && !settled;
+  return { window: stableWindow, steps, bases, work, loading, failed, capped, shows, pending };
 }
 
 const TRANSPORT_BUTTON =
