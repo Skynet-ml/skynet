@@ -142,6 +142,36 @@ export function cachedByokCatalog(): ModelCatalogResponse | null {
   return _byokCache;
 }
 
+// The web account's BYOK catalog for a Remote run from a linked Mac. The web
+// lists only the models of its verified keys, and the Mac cannot read those
+// keys, so this list alone says what the web account's keys can run.
+let _hostedByokCache: ModelCatalogResponse | null = null;
+let _hostedByokReady: Promise<ModelCatalogResponse> | null = null;
+
+export function getHostedByokModelCatalog(): Promise<ModelCatalogResponse> {
+  if (_hostedByokReady) return _hostedByokReady;
+  if (typeof window === "undefined") return Promise.resolve(EMPTY_CATALOG);
+  _hostedByokReady = (async () => {
+    try {
+      const data: unknown = await getByokModels("hosted");
+      if (!isModelCatalogResponse(data)) throw new Error("Invalid hosted BYOK catalog response");
+      _hostedByokCache = supportedCatalog(data);
+      return _hostedByokCache;
+    } catch (err) {
+      // Reject, so a dropped link never reads as an account with no keys,
+      // and reset so the next BYOK switch can retry.
+      _hostedByokReady = null;
+      throw err;
+    }
+  })();
+  return _hostedByokReady;
+}
+
+/** Synchronously inspect the cached web BYOK catalog (null before its first fetch resolves). */
+export function cachedHostedByokCatalog(): ModelCatalogResponse | null {
+  return _hostedByokCache;
+}
+
 export type ModelRanking = "best_value" | "smartest" | "fastest";
 
 /**

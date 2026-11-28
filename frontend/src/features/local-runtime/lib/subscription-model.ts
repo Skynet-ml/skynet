@@ -221,6 +221,28 @@ export function signedInClis(
 }
 
 /**
+ * The model settings list on the Local side: every signed-in CLI's models as
+ * bare slugs, and the CLI that runs each one. A slug two CLIs serve runs on
+ * the first one `/local/status` reports.
+ */
+export function localCliModels(
+  status: LocalStatus | null | undefined,
+  catalog: CatalogModel[] | undefined,
+  now: Date = new Date(),
+): { models: CatalogModel[]; cliOf: Map<string, CliProvider> } {
+  const cliOf = new Map<string, CliProvider>();
+  const models: CatalogModel[] = [];
+  for (const cli of signedInClis(status, now)) {
+    for (const model of subscriptionCatalogModels(cli, catalog)) {
+      if (cliOf.has(model.value)) continue;
+      cliOf.set(model.value, cli.id);
+      models.push(model);
+    }
+  }
+  return { models, cliOf };
+}
+
+/**
  * The Local side's composer rows: every signed-in CLI's models, in the order
  * `/local/status` reports the CLIs. Before the status loads the menu has no
  * rows, so it never judges a saved pick stale (and clears it) too early.
@@ -334,15 +356,6 @@ export const LOCAL_MODEL_REFUSED_CODE = "models.managed_unavailable_local";
 /** Whether an error code is the local backend's no-model refusal. */
 export function isLocalModelRefusal(code: string | null | undefined): boolean {
   return code === LOCAL_MODEL_REFUSED_CODE;
-}
-
-/**
- * The hint under "Your own key" for the hosted or local build.
- */
-export function byokHintKey(
-  localMode: boolean,
-): "billing.mode.byok_hint" | "billing.mode.byok_hint_local" {
-  return localMode ? "billing.mode.byok_hint_local" : "billing.mode.byok_hint";
 }
 
 /**

@@ -728,7 +728,6 @@ export function TaggerSetup({ onStart }: TaggerSetupProps) {
         }}
         roleLabel={msg("tagger.assist.model.title")}
         catalogModels={catalogModels ?? undefined}
-        byokOnlyLocally
       />
       <WizardStepper
         steps={activeSteps}

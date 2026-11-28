@@ -1,21 +1,17 @@
 "use client";
 
 import * as React from "react";
-import { Coins, Desktop, Key } from "@/shared/ui/icons";
+import { Coins, Key } from "@/shared/ui/icons";
 import { useByokKeys, litellmProviderForByok, type TokenSourceMode } from "@/features/billing";
-import {
-  SubscriptionSourcePicker,
-  byokHintKey,
-  findCli,
-  firstReadyCli,
-  isCliProvider,
-  subscriptionCatalogModels,
-  useLocalStatus,
-  withChosenCli,
-} from "@/features/local-runtime";
+import { isCliProvider, localCliModels, useLocalStatus } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useSettingsModal } from "@/features/settings";
-import { getByokModelCatalog, cachedByokCatalog } from "@/shared/lib/model-catalog";
+import {
+  getByokModelCatalog,
+  cachedByokCatalog,
+  getHostedByokModelCatalog,
+  cachedHostedByokCatalog,
+} from "@/shared/lib/model-catalog";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
@@ -55,14 +51,8 @@ interface ModelConfigModalProps {
   /** Keep billing selection, but use the model's own sampling defaults. */
   modelDefaultsOnly?: boolean;
   /**
-   * In the local build, offer only the user's own key: the caller's backend
-   * refuses managed models locally and cannot run subscription ones.
-   */
-  byokOnlyLocally?: boolean;
-  /**
-   * The run starts on the web from a linked Mac (SKY-340). Hosted runs only
-   * managed models there: the Mac cannot read the web account's own keys,
-   * and a CLI plan exists only on this Mac.
+   * The run starts on the web from a linked Mac (SKY-340). It runs managed
+   * models or the web account's own keys; a CLI plan exists only on this Mac.
    */
   remote?: boolean;
   /**
@@ -81,33 +71,14 @@ const TOKEN_SOURCE_SEGMENTS: Array<{
   { mode: "byok", icon: Key, labelKey: "billing.mode.byok" },
 ];
 
-// The local desktop build runs models on the user's signed-in coding-agent
-// CLIs or provider keys; it has no managed models, so it offers no managed source.
-const LOCAL_TOKEN_SOURCE_SEGMENTS: typeof TOKEN_SOURCE_SEGMENTS = [
-  { mode: "byok", icon: Key, labelKey: "billing.mode.byok" },
-  { mode: "subscription", icon: Desktop, labelKey: "subscription.mode" },
-];
-
-const LOCAL_BYOK_ONLY_SEGMENTS: typeof TOKEN_SOURCE_SEGMENTS = [
-  { mode: "byok", icon: Key, labelKey: "billing.mode.byok" },
-];
-
-const REMOTE_SEGMENTS: typeof TOKEN_SOURCE_SEGMENTS = [
-  { mode: "managed", icon: Coins, labelKey: "billing.mode.managed" },
-];
-
 /**
- * The draft a config opens as: in the local build a managed model opens on the
- * subscription source, or on the user's own key where only that source runs.
+ * The draft a config opens as. Local runs only on the signed-in CLIs, so any
+ * other source opens empty on the subscription source. Remote has no CLI, so
+ * a CLI pick opens empty on the managed source.
  */
-function initialDraft(
-  config: ModelConfig,
-  local: boolean,
-  byokOnly = false,
-  remote = false,
-): ModelConfig {
+function initialDraft(config: ModelConfig, local: boolean, remote = false): ModelConfig {
   const draft = withoutInlineConnection(config);
-  if (remote && draft.token_source !== "managed") {
+  if (remote && draft.token_source === "subscription") {
     return withoutInlineConnection({
       ...draft,
       name: "",
@@ -115,16 +86,14 @@ function initialDraft(
       byok_provider: undefined,
     });
   }
-  if (local && byokOnly && draft.token_source !== "byok") {
-    return withoutInlineConnection({
-      ...draft,
-      name: "",
-      token_source: "byok",
-      byok_provider: undefined,
-    });
-  }
-  return local && draft.token_source === "managed"
-    ? { ...draft, name: "", token_source: "subscription", cli_provider: null }
+  return local && draft.token_source !== "subscription"
+    ? withoutInlineConnection({
+        ...draft,
+        name: "",
+        token_source: "subscription",
+        byok_provider: undefined,
+        cli_provider: null,
+      })
     : draft;
 }
 
@@ -141,7 +110,7 @@ function withoutInlineConnection(config: ModelConfig): ModelConfig {
     ...rest,
     token_source: tokenSource,
     byok_provider: tokenSource === "byok" ? rest.byok_provider : undefined,
-    // A saved CLI the app no longer offers opens unchosen, so a ready one is preselected.
+    // A saved CLI the app no longer offers opens unchosen until a model is picked.
     ...(tokenSource === "subscription"
       ? { cli_provider: isCliProvider(cliProvider) ? cliProvider : null }
       : {}),
@@ -158,7 +127,6 @@ export function ModelConfigModal({
   catalogModels,
   nameOnly = false,
   modelDefaultsOnly = false,
-  byokOnlyLocally = false,
   remote = false,
   harnessEfforts = null,
 }: ModelConfigModalProps) {
@@ -174,27 +142,21 @@ export function ModelConfigModal({
   const paramsFirstOpen = defaultOpen("wizard.model_params", level);
   const hasParams = (c: ModelConfig) =>
     c.temperature != null || c.max_tokens != null || !!c.extra?.reasoning_effort;
+  // Local runs only on the CLIs signed in on this Mac: one list of their
+  // models, the effort, and nothing else. Own keys belong to the web side.
   const localMode = isLocalMode() && !remote;
-  const byokOnly = localMode && byokOnlyLocally;
+  // Settings-only targets and Local both keep the model's own sampling defaults.
+  const effortOnly = modelDefaultsOnly || localMode;
   const [draft, setDraft] = React.useState<ModelConfig>(() =>
-    initialDraft(config, localMode, byokOnly, remote),
+    initialDraft(config, localMode, remote),
   );
   const mode = nameOnly ? "managed" : (draft.token_source ?? "managed");
-  const local = useLocalStatus(localMode && open && mode === "subscription");
-  const subscriptionModels = React.useMemo(
-    () =>
-      mode === "subscription"
-        ? subscriptionCatalogModels(findCli(local.status, draft.cli_provider), catalogModels)
-        : undefined,
-    [mode, local.status, draft.cli_provider, catalogModels],
+  const local = useLocalStatus(localMode && open);
+  const cliModels = React.useMemo(
+    () => (localMode ? localCliModels(local.status, catalogModels) : null),
+    [localMode, local.status, catalogModels],
   );
-  // Preselect a ready CLI once the status lands, so switching to the
-  // subscription source lists models without a second click.
-  const readyCli = firstReadyCli(local.status);
-  React.useEffect(() => {
-    if (mode !== "subscription" || draft.cli_provider || !readyCli) return;
-    setDraft((current) => withChosenCli(current, readyCli, local.status));
-  }, [mode, draft.cli_provider, readyCli, local.status]);
+  const subscriptionModels = cliModels?.models;
 
   // In BYOK mode the picker lists the BYOK catalog narrowed to the providers
   // the user has a *verified* key for (mapped to their LiteLLM prefix), so a
@@ -208,13 +170,14 @@ export function ModelConfigModal({
   const byokProviderKey = [...byokProviders].sort().join("\u0000");
   // BYOK catalog models also feed reasoning-toggle detection, since a BYOK model
   // won't appear in the managed `catalogModels`.
+  // Remote lists the web account's keys, which the hosted catalog already scopes.
   const [byokModels, setByokModels] = React.useState<CatalogModel[] | null>(
-    cachedByokCatalog()?.models ?? null,
+    (remote ? cachedHostedByokCatalog() : cachedByokCatalog())?.models ?? null,
   );
   React.useEffect(() => {
     if (mode !== "byok") return;
     let cancelled = false;
-    getByokModelCatalog()
+    (remote ? getHostedByokModelCatalog() : getByokModelCatalog())
       .then((c) => {
         if (!cancelled) setByokModels(c.models);
       })
@@ -222,7 +185,7 @@ export function ModelConfigModal({
     return () => {
       cancelled = true;
     };
-  }, [mode, byokProviderKey]);
+  }, [mode, remote, byokProviderKey]);
   const detectionModels =
     mode === "byok"
       ? (byokModels ?? undefined)
@@ -233,10 +196,10 @@ export function ModelConfigModal({
   // Sync draft when config changes externally (e.g. opening with different model)
   React.useEffect(() => {
     if (open) {
-      setDraft(initialDraft(config, localMode, byokOnly, remote));
+      setDraft(initialDraft(config, localMode, remote));
       setParametersOpen(paramsFirstOpen || hasParams(config));
     }
-  }, [open, config, localMode, byokOnly, remote]);
+  }, [open, config, localMode, remote]);
 
   // The effort ladder is model-specific (providers reject levels outside
   // their documented set). "none" is expressed by the switch itself. An
@@ -318,7 +281,7 @@ export function ModelConfigModal({
   const handleSave = () => {
     if (nameOnly) {
       onSave({ name: draft.name });
-    } else if (modelDefaultsOnly) {
+    } else if (effortOnly) {
       onSave({
         name: draft.name,
         token_source: draft.token_source ?? "managed",
@@ -347,7 +310,7 @@ export function ModelConfigModal({
         <DialogTitleRow title={roleLabel} className="shrink-0 px-4 pt-6 sm:px-6" />
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
-          {!nameOnly && (
+          {!nameOnly && !localMode && (
             <>
               <div className="space-y-2">
                 <Label className="text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">
@@ -367,64 +330,52 @@ export function ModelConfigModal({
                         }),
                       )
                     }
-                    options={(remote
-                      ? REMOTE_SEGMENTS
-                      : byokOnly
-                        ? LOCAL_BYOK_ONLY_SEGMENTS
-                        : localMode
-                          ? LOCAL_TOKEN_SOURCE_SEGMENTS
-                          : TOKEN_SOURCE_SEGMENTS
-                    ).map(({ mode: value, icon: Icon, labelKey }) => ({
+                    options={TOKEN_SOURCE_SEGMENTS.map(({ mode: value, icon: Icon, labelKey }) => ({
                       value,
                       label: msg(labelKey),
                       icon: <Icon className="size-3.5" aria-hidden="true" />,
                     }))}
                   />
                 </div>
-                {byokOnly && (
-                  <div className="flex items-center gap-2 rounded-md bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
-                    <span className="min-w-0 flex-1" dir="auto">
-                      {msg("tagger.assist.local_key_needed")}
-                    </span>
-                  </div>
-                )}
               </div>
-
-              {mode === "subscription" && (
-                <SubscriptionSourcePicker
-                  value={draft.cli_provider}
-                  onChange={(cli) =>
-                    setDraft((current) => withChosenCli(current, cli, local.status))
-                  }
-                  status={local.status}
-                  loading={local.loading}
-                  failed={local.failed}
-                  onRefresh={local.refresh}
-                />
-              )}
 
               {mode === "byok" && (
                 <div className="flex items-center gap-2 rounded-md bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
-                  <span className="min-w-0 flex-1">{msg(byokHintKey(localMode))}</span>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onOpenChange(false);
-                          openTo("providers");
-                        }}
-                        aria-label={msg("billing.mode.manage_keys")}
-                        className="size-8 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-                      >
-                        <Key className="size-4" aria-hidden="true" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>{msg("billing.mode.manage_keys")}</TooltipContent>
-                  </Tooltip>
+                  <span className="min-w-0 flex-1">{msg("billing.mode.byok_hint")}</span>
+                  {/* The Mac app cannot manage the web account's keys. */}
+                  {!remote && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenChange(false);
+                            openTo("providers");
+                          }}
+                          aria-label={msg("billing.mode.manage_keys")}
+                          className="size-8 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                        >
+                          <Key className="size-4" aria-hidden="true" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>{msg("billing.mode.manage_keys")}</TooltipContent>
+                    </Tooltip>
+                  )}
                 </div>
               )}
             </>
+          )}
+
+          {remote && mode === "byok" && byokModels?.length === 0 && (
+            <p className="rounded-md bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+              {msg("billing.mode.byok_hint_remote_empty")}
+            </p>
+          )}
+
+          {localMode && (local.failed || (!!local.status && !subscriptionModels?.length)) && (
+            <p className="rounded-md bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+              {msg(local.failed ? "subscription.state.failed" : "subscription.state.none")}
+            </p>
           )}
 
           {/* The parameters below open with their own top padding, so the
@@ -450,20 +401,25 @@ export function ModelConfigModal({
                 setDraft((current) => ({
                   ...current,
                   byok_provider: mode === "byok" ? (model.byok_provider ?? undefined) : undefined,
+                  ...(mode === "subscription" && {
+                    cli_provider: cliModels?.cliOf.get(model.value) ?? null,
+                  }),
                   // A new model starts at its own values: the last model's
                   // output limit may be past what this one allows.
-                  ...(!modelDefaultsOnly && model.value !== draft.name && startingParams(model)),
+                  ...(!effortOnly && model.value !== draft.name && startingParams(model)),
                 }))
               }
               byokMode={mode === "byok"}
               byokProviders={byokProviders}
-              // Remote runs on the web account, so it lists the hosted catalog (SKY-340).
-              modelsOverride={remote ? (catalogModels ?? []) : subscriptionModels}
+              // Remote runs on the web account, so it lists the hosted catalogs (SKY-340).
+              modelsOverride={
+                remote ? ((mode === "byok" ? byokModels : catalogModels) ?? []) : subscriptionModels
+              }
               placeholder={msg("auto.features.submit.components.modelconfigmodal.literal.3")}
             />
           </div>
 
-          {!nameOnly && (!modelDefaultsOnly || canThink) && (
+          {!nameOnly && (!effortOnly || canThink) && (
             // A run's parameters depend on the model, so they appear only once
             // one is chosen. The Settings variant shows only thinking, which
             // already needs a model.
@@ -479,64 +435,12 @@ export function ModelConfigModal({
                 <div className="space-y-4 pt-4">
                   <Separator />
 
-                  <Disclosure
-                    id={parametersId}
-                    label={msg(
-                      "auto.features.submit.components.modelconfigmodal.section.parameters",
-                    )}
-                    open={parametersOpen}
-                    onOpenChange={setParametersOpen}
-                  >
+                  {localMode ? (
+                    // Local has the effort alone, so it needs no Parameters fold.
                     <div className="space-y-4">
-                      {!modelDefaultsOnly && (
-                        <>
-                          {takesTemperature && (
-                            <div className="space-y-2">
-                              <Label htmlFor={`${parametersId}-temperature`}>
-                                <HelpTip text={tip("model_config.temperature")}>
-                                  {msg("auto.features.submit.components.modelconfigmodal.5")}
-                                </HelpTip>
-                              </Label>
-                              <NumberInput
-                                id={`${parametersId}-temperature`}
-                                min={0}
-                                max={maxTemperature}
-                                step={0.1}
-                                value={draft.temperature ?? ""}
-                                onChange={(value) =>
-                                  setDraft((current) => ({ ...current, temperature: value }))
-                                }
-                                onClear={() =>
-                                  setDraft((current) => ({ ...current, temperature: undefined }))
-                                }
-                              />
-                            </div>
-                          )}
-                          <div className="space-y-2">
-                            <Label htmlFor={`${parametersId}-max-tokens`}>
-                              <HelpTip text={tip("model_config.max_tokens")}>
-                                {msg("auto.features.submit.components.modelconfigmodal.7")}
-                              </HelpTip>
-                            </Label>
-                            <NumberInput
-                              id={`${parametersId}-max-tokens`}
-                              min={1}
-                              step={256}
-                              value={draft.max_tokens ?? ""}
-                              onChange={(value) =>
-                                setDraft((current) => ({ ...current, max_tokens: value }))
-                              }
-                              onClear={() =>
-                                setDraft((current) => ({ ...current, max_tokens: undefined }))
-                              }
-                            />
-                          </div>
-                        </>
-                      )}
-
                       {canThink && (
                         <>
-                          {!modelDefaultsOnly && <Separator />}
+                          {!effortOnly && <Separator />}
                           <div className="space-y-3">
                             <div className="flex items-center justify-between">
                               <Label>
@@ -580,7 +484,110 @@ export function ModelConfigModal({
                         </>
                       )}
                     </div>
-                  </Disclosure>
+                  ) : (
+                    <Disclosure
+                      id={parametersId}
+                      label={msg(
+                        "auto.features.submit.components.modelconfigmodal.section.parameters",
+                      )}
+                      open={parametersOpen}
+                      onOpenChange={setParametersOpen}
+                    >
+                      <div className="space-y-4">
+                        {!effortOnly && (
+                          <>
+                            {takesTemperature && (
+                              <div className="space-y-2">
+                                <Label htmlFor={`${parametersId}-temperature`}>
+                                  <HelpTip text={tip("model_config.temperature")}>
+                                    {msg("auto.features.submit.components.modelconfigmodal.5")}
+                                  </HelpTip>
+                                </Label>
+                                <NumberInput
+                                  id={`${parametersId}-temperature`}
+                                  min={0}
+                                  max={maxTemperature}
+                                  step={0.1}
+                                  value={draft.temperature ?? ""}
+                                  onChange={(value) =>
+                                    setDraft((current) => ({ ...current, temperature: value }))
+                                  }
+                                  onClear={() =>
+                                    setDraft((current) => ({ ...current, temperature: undefined }))
+                                  }
+                                />
+                              </div>
+                            )}
+                            <div className="space-y-2">
+                              <Label htmlFor={`${parametersId}-max-tokens`}>
+                                <HelpTip text={tip("model_config.max_tokens")}>
+                                  {msg("auto.features.submit.components.modelconfigmodal.7")}
+                                </HelpTip>
+                              </Label>
+                              <NumberInput
+                                id={`${parametersId}-max-tokens`}
+                                min={1}
+                                step={256}
+                                value={draft.max_tokens ?? ""}
+                                onChange={(value) =>
+                                  setDraft((current) => ({ ...current, max_tokens: value }))
+                                }
+                                onClear={() =>
+                                  setDraft((current) => ({ ...current, max_tokens: undefined }))
+                                }
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        {canThink && (
+                          <>
+                            {!effortOnly && <Separator />}
+                            <div className="space-y-3">
+                              <div className="flex items-center justify-between">
+                                <Label>
+                                  {msg("auto.features.submit.components.modelconfigmodal.8")}
+                                </Label>
+                                {/* A CLI has no off level: the backend drops "none" and the
+                              CLI runs its default, so a CLI model gets no switch. */}
+                                {mode !== "subscription" && (
+                                  <Switch
+                                    checked={thinkingEnabled}
+                                    onCheckedChange={setThinking}
+                                    disabled={
+                                      thinkingMandatory || (thinkingDefaultOn && harnessRefusesOff)
+                                    }
+                                  />
+                                )}
+                              </div>
+                              {!thinkingMandatory &&
+                                thinkingDefaultOn &&
+                                harnessRefusesOff &&
+                                mode !== "subscription" && (
+                                  <p className="text-xs text-muted-foreground">
+                                    {msg("submit.model_config.thinking_harness_on")}
+                                  </p>
+                                )}
+                              {thinkingEnabled && effortLadder.length > 0 && (
+                                <ReasoningEffortControl
+                                  efforts={effortLadder}
+                                  stored={storedEffort ?? null}
+                                  // A model that runs without thinking by default has no
+                                  // default stop: there, clearing the level turns thinking off.
+                                  defaultLevel={
+                                    thinkingDefaultOn
+                                      ? undefined
+                                      : defaultEffort(draft.name, effortLadder)
+                                  }
+                                  onChange={setEffort}
+                                />
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </Disclosure>
+                  )}
                 </div>
               </div>
             </div>
@@ -597,7 +604,7 @@ export function ModelConfigModal({
               !draft.name.trim() ||
               (mode === "subscription" && !draft.cli_provider) ||
               (!nameOnly &&
-                !modelDefaultsOnly &&
+                !effortOnly &&
                 ((takesTemperature &&
                   draft.temperature != null &&
                   (!Number.isFinite(draft.temperature) ||

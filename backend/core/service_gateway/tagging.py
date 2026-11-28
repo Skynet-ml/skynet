@@ -29,7 +29,7 @@ from ..billing.pricing import ModelUsage
 from ..billing.service import run_cost_cents
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
-from ..local.cli_catalog import parse_subscription_model_id
+from ..local.cli_catalog import CLI_MODELS, parse_subscription_model_id
 from ..local.managed_models import HOSTED_INFERENCE_KEY
 from ..models import ModelConfig
 from .agents.code import ReasoningStreamListener, _reply_language
@@ -79,8 +79,9 @@ def _sanitize_model_params(params: Any) -> dict[str, Any]:
 
     ``assist`` is a free-form JSON column any API caller can write, so only
     temperature, max_tokens, the reasoning-effort extra, and the
-    non-secret billing/provider selectors pass through. Connection fields
-    (endpoints, keys, arbitrary LiteLLM kwargs) never reach the tagging LM;
+    non-secret billing/provider selectors (in local mode also the CLI) pass
+    through. Connection fields (endpoints, keys, arbitrary LiteLLM kwargs)
+    never reach the tagging LM;
     the API or worker resolves a verified vault connection separately.
 
     Args:
@@ -103,8 +104,13 @@ def _sanitize_model_params(params: Any) -> dict[str, Any]:
     if isinstance(effort, str) and effort.lower() in _REASONING_EFFORT_LEVELS:
         out["extra"] = {"reasoning_effort": effort.lower()}
     token_source = params.get("token_source")
+    cli = params.get("cli_provider")
     if token_source in {"managed", "byok"}:
         out["token_source"] = token_source
+    elif token_source == "subscription" and settings.local_mode and cli in CLI_MODELS:
+        # The Mac app tags on a signed-in CLI; the web has no CLI to run.
+        out["token_source"] = token_source
+        out["cli_provider"] = cli
     byok_provider = params.get("byok_provider")
     if token_source == "byok" and isinstance(byok_provider, str) and byok_provider.strip():
         out["byok_provider"] = byok_provider.strip()
@@ -143,9 +149,10 @@ def _refuse_local_managed(config: ModelConfig) -> None:
 
     Raises:
         DomainError: 422 ``tagger.assist.unknown_model`` in local mode for a
-            subscription id saved as a tagging-run model, which tagging runs
-            cannot use yet; 422 ``models.managed_unavailable_local`` in local
-            mode for any other managed config.
+            ``subscription/<cli>/<slug>`` id saved as the model name, because a
+            CLI pick is saved as the slug plus ``cli_provider``; 422
+            ``models.managed_unavailable_local`` in local mode for any other
+            managed config.
     """
     if not settings.local_mode or config.token_source in {TOKEN_SOURCE_BYOK, "subscription"}:
         return
@@ -187,13 +194,14 @@ def _build_assist_lm(
     subscription = parse_subscription_model_id(model_name or "") if settings.local_mode else None
     if model_config is not None:
         config = model_config
-        if config.token_source != TOKEN_SOURCE_BYOK and not config.base_url:
+        if config.token_source not in {TOKEN_SOURCE_BYOK, "subscription"} and not config.base_url:
             config = config.model_copy(
                 update={"base_url": settings.tagger_assist_base_url or settings.generalist_agent_base_url or None}
             )
     elif subscription is not None:
         kwargs.pop("token_source", None)
         kwargs.pop("byok_provider", None)
+        kwargs.pop("cli_provider", None)
         config = ModelConfig(name=subscription[1], token_source="subscription", cli_provider=subscription[0], **kwargs)
     else:
         config = ModelConfig(

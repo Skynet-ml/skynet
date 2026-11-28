@@ -16,7 +16,6 @@ registerHooks({
 
 const {
   CLI_PROVIDERS,
-  byokHintKey,
   runEstimateLabelKey,
   usageChargedKey,
   usageCostNoteKey,
@@ -29,6 +28,7 @@ const {
   isLocalModelRefusal,
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
+  localCliModels,
   localMenuModels,
   LOCAL_MODEL_REFUSED_CODE,
   menuPickState,
@@ -489,11 +489,6 @@ test("picking a host CLI clears the server's filled-in mark, so the server keeps
   }
 });
 
-test("the own-key hint names no platform fee in local mode", () => {
-  assert.equal(byokHintKey(false), "billing.mode.byok_hint");
-  assert.equal(byokHintKey(true), "billing.mode.byok_hint_local");
-});
-
 test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey("byok", false), null);
   assert.equal(runEstimateLabelKey("managed", false), "submit.summary.estimate_cost");
@@ -637,7 +632,6 @@ test("the local English texts name no fee and no Skynet charge", () => {
     readFileSync(new URL("../../../../../i18n/locales/ui/en.json", import.meta.url), "utf8"),
   ) as Record<string, string>;
   for (const key of [
-    "billing.mode.byok_hint_local",
     "usage_tab.charged_local",
     "tooltip.usage_tab.charged_local",
     "usage_tab.api_rates_note_local",
@@ -704,6 +698,28 @@ test("the Local menu lists every signed-in CLI's models, in status order", () =>
   assert.deepEqual(menu(null), []);
   assert.deepEqual(menu(undefined), []);
   assert.deepEqual(menu(status([])), []);
+});
+
+test("the Local model settings list every signed-in CLI's slugs, each with its CLI", () => {
+  const now = new Date("2026-10-21T10:00:00Z");
+  const codex = cli({ id: "codex", models: ["openai/gpt-5", "anthropic/claude-opus-4.1"] });
+  const { models, cliOf } = localCliModels(status([cli(), codex]), [], now);
+  // A slug two CLIs serve runs on the first CLI the status reports.
+  assert.deepEqual(values(models), [
+    "anthropic/claude-sonnet-4.5",
+    "anthropic/claude-opus-4.1",
+    "openai/gpt-5",
+  ]);
+  assert.deepEqual(Object.fromEntries(cliOf), {
+    "anthropic/claude-sonnet-4.5": "claude",
+    "anthropic/claude-opus-4.1": "claude",
+    "openai/gpt-5": "codex",
+  });
+  // A signed-out CLI adds no rows, and no status lists nothing.
+  const out = localCliModels(status([cli({ logged_in: false }), codex]), [], now);
+  assert.deepEqual(values(out.models), ["openai/gpt-5", "anthropic/claude-opus-4.1"]);
+  assert.equal(out.cliOf.get("anthropic/claude-opus-4.1"), "codex");
+  assert.deepEqual(values(localCliModels(null, [], now).models), []);
 });
 
 test("a Local menu row runs on its CLI, even when the catalog lists the model under a key", () => {

@@ -234,7 +234,7 @@ function IntakeSurface() {
       : "title";
     // Back from a sign-in that left the page (Slack, a connector): the same stop.
     const stopIndex = draft.answered.includes("language")
-      ? resumeStopIndex(setupStops(draft.answers.billing), draft.stop)
+      ? resumeStopIndex(setupStops(draft.answers.billing, isLocalMode()), draft.stop)
       : 0;
     return { draft, stage, stopIndex, resumed: !!resume, entrance, sameFrame: entrance || fadeIn };
   });
@@ -262,7 +262,7 @@ function IntakeSurface() {
   const { openGuided, setOpen: setSettingsOpen } = useSettingsModal();
 
   const { answers } = draft;
-  const stops = setupStops(answers.billing);
+  const stops = setupStops(answers.billing, isLocalMode());
   const stop = stops[Math.min(stopIndex, stops.length - 1)]!;
 
   React.useEffect(() => {
@@ -442,7 +442,7 @@ function IntakeSurface() {
         );
       }
       case "billing": {
-        const choices = billingChoices(isLocalMode());
+        const choices = billingChoices();
         const options = choices.map((c) => ({
           label: msg(c.label),
           description: msg(c.description),

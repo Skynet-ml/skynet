@@ -118,18 +118,19 @@ test("a CLI subscription answer adds no stop", () => {
   assert.deepEqual(setupStops("subscription"), setupStops("platform"));
 });
 
-test("the Mac app offers the coding CLI subscription as a billing answer; the hosted app does not", () => {
+test("the web app asks credits or an own key; the Mac app asks no billing question", () => {
   assert.deepEqual(
-    billingChoices(true).map((c) => c.value),
-    ["platform", "byok", "subscription"],
-  );
-  assert.deepEqual(
-    billingChoices(false).map((c) => c.value),
+    billingChoices().map((c) => c.value),
     ["platform", "byok"],
   );
+  for (const billing of ["platform", "byok", "subscription"] as const) {
+    const ids = setupStops(billing, true).map((s) => s.id);
+    assert.ok(!ids.includes("billing") && !ids.includes("providers"), `${billing}: ${ids}`);
+  }
+  assert.ok(setupStops("byok").some((s) => s.id === "providers"));
   for (const locale of ["he", "en"]) {
     const catalog = JSON.parse(readFileSync(join(CATALOG_DIR, `${locale}.json`), "utf8"));
-    for (const choice of billingChoices(true)) {
+    for (const choice of billingChoices()) {
       assert.ok(catalog[choice.label], `${locale}: missing ${choice.label}`);
       assert.ok(catalog[choice.description], `${locale}: missing ${choice.description}`);
     }

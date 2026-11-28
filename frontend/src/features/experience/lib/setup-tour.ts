@@ -32,6 +32,8 @@ export interface SetupStop {
   above?: boolean;
   /** Shown only after the user chose to bring their own model key. */
   byokOnly?: boolean;
+  /** Left out of the Mac app, which runs only on the signed-in CLIs. */
+  webOnly?: boolean;
 }
 
 /*
@@ -61,6 +63,7 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     title: "experience.intake.billing.title",
     body: "experience.intake.billing.hint",
     question: "billing",
+    webOnly: true,
   },
   // Right after the billing answer it follows from, so the key lands while it is in mind.
   {
@@ -70,6 +73,7 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     title: "experience.setup.providers.title",
     body: "experience.setup.providers.body",
     byokOnly: true,
+    webOnly: true,
   },
   {
     id: "privacy",
@@ -108,9 +112,12 @@ export const SETUP_STOPS: readonly SetupStop[] = [
   },
 ];
 
-/** The stops this user walks: the key stop only follows a "my own key" answer. */
-export function setupStops(billing: IntakeAnswers["billing"]): readonly SetupStop[] {
-  return SETUP_STOPS.filter((s) => !s.byokOnly || billing === "byok");
+/**
+ * The stops this user walks: the key stop only follows a "my own key" answer,
+ * and the Mac app asks no billing question at all.
+ */
+export function setupStops(billing: IntakeAnswers["billing"], local = false): readonly SetupStop[] {
+  return SETUP_STOPS.filter((s) => !(local && s.webOnly) && (!s.byokOnly || billing === "byok"));
 }
 
 const BILLING_OPTIONS: ReadonlyArray<{
@@ -136,12 +143,11 @@ const BILLING_OPTIONS: ReadonlyArray<{
 ];
 
 /*
- * The billing answers this build offers. Runs on a coding CLI subscription
- * need the CLIs on the user's computer, which only the Mac app (local mode)
- * reaches; the hosted app offers credits and an own key.
+ * The billing answers the web app offers: credits and an own key. The Mac app
+ * asks no billing question, because it runs only on the signed-in CLIs.
  */
-export function billingChoices(local: boolean): typeof BILLING_OPTIONS {
-  return local ? BILLING_OPTIONS : BILLING_OPTIONS.filter((o) => o.value !== "subscription");
+export function billingChoices(): typeof BILLING_OPTIONS {
+  return BILLING_OPTIONS.filter((o) => o.value !== "subscription");
 }
 
 /** The theme stop's answers, in the order Settings shows them; labels are Settings' own. */
