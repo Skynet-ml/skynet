@@ -364,7 +364,7 @@ def test_steps_read_a_body_of_exactly_the_read_cap(
 def test_steps_show_scorer_calls_and_model_text(
     engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scorer call shows its name, score and notes; a command its exit code; a model body its text."""
+    """A scorer call shows its name; a command its exit code; a model body its text."""
     _commit(
         step_log,
         "loop",
@@ -378,12 +378,8 @@ def test_steps_show_scorer_calls_and_model_text(
 
     scorer, command, model = _client(engine, objects, monkeypatch).get(f"/optimizations/{RUN}/steps").json()["steps"]
 
-    assert (scorer["call"], scorer["score"], scorer["output"], scorer["exit_code"]) == (
-        "evaluate",
-        0.84,
-        "/docs: seo 1.00",
-        None,
-    )
+    assert (scorer["call"], scorer["output"], scorer["exit_code"]) == ("evaluate", None, None)
+    assert "score" not in scorer
     assert (command["call"], command["exit_code"], command["output"]) == (None, 1, "no")
     assert model["response"] == "I'll read the brief."
 
@@ -424,6 +420,45 @@ def test_diff_lists_changed_files_with_text(
         ("src/gone.py", "removed", "old\n", None, False),
         ("src/img.bin", "modified", None, None, True),
         ("src/new.py", "added", None, "new\n", False),
+    ]
+
+
+def test_diff_counts_the_files_past_the_file_cap(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The diff lists the first files up to the cap and counts the rest as omitted."""
+    monkeypatch.setattr(tree_diff_reader, "DIFF_FILES_MAX", 2)
+    trees = TreeStore(step_log)
+    base = _tree(trees, {})
+    head = _tree(trees, {"a.py": b"a\n", "b.py": b"b\n", "c.py": b"c\n"})
+    step_log.flush()
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
+    )
+
+    diff = response.json()
+    assert [f["path"] for f in diff["files"]] == ["src/a.py", "src/b.py"]
+    assert (diff["files_omitted"], diff["partial"]) == (1, False)
+
+
+def test_diff_shows_a_file_past_the_text_cap_as_binary(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A text file at the text cap shows its text; one past the cap is marked binary with no text."""
+    monkeypatch.setattr(tree_diff_reader, "BLOB_TEXT_MAX", 10)
+    trees = TreeStore(step_log)
+    base = _tree(trees, {})
+    head = _tree(trees, {"at_cap.py": b"x" * 10, "past_cap.py": b"x" * 11})
+    step_log.flush()
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
+    )
+
+    assert [(f["path"], f["after"], f["binary"]) for f in response.json()["files"]] == [
+        ("src/at_cap.py", "x" * 10, False),
+        ("src/past_cap.py", None, True),
     ]
 
 

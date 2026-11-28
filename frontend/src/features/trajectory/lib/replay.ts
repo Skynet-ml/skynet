@@ -14,7 +14,7 @@ export const REPLAY_PAGE_SIZE = 50;
 export const REPLAY_LOAD_MAX = 2000;
 
 /** What a step did, for its icon, title and detail. */
-export type StepCategory = "command" | "score" | "model" | "call";
+export type StepCategory = "command" | "model" | "call";
 
 // A scorer call can land a little after the candidate event that reports it.
 const WINDOW_SLACK_MS = 2000;
@@ -32,7 +32,6 @@ export function shortTreeId(treeId: string): string {
 /** Sort a step into what it did. */
 export function stepCategory(step: Pick<ReplayStep, "kind" | "call">): StepCategory {
   if (step.kind === "model") return "model";
-  if (step.call === "evaluate") return "score";
   if (step.call) return "call";
   return "command";
 }
@@ -43,12 +42,10 @@ export function firstLine(text: string | null, max = 90): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-/** One candidate of the replay: the agent's work on it, and its evaluation. */
+/** One candidate of the replay: the agent's work on it. */
 export interface ReplayCandidate {
   /** The agent steps that made the candidate, as [start, end) indices; null when there were none. */
   work: { start: number; end: number } | null;
-  /** The index of the scorer step that evaluated it; null while it is not evaluated yet. */
-  evaluation: number | null;
 }
 
 /**
@@ -63,10 +60,10 @@ export function replayCandidates(steps: ReadonlyArray<Pick<ReplayStep, "kind" | 
   const candidates: ReplayCandidate[] = [];
   let open: ReplayCandidate | null = null;
   steps.forEach((step, i) => {
-    if (stepCategory(step) === "score") {
-      candidates.push(open === null ? { work: null, evaluation: i } : { ...open, evaluation: i });
+    if (step.call === "evaluate") {
+      candidates.push(open ?? { work: null });
       open = null;
-    } else if (open === null) open = { work: { start: i, end: i + 1 }, evaluation: null };
+    } else if (open === null) open = { work: { start: i, end: i + 1 } };
     else open.work = { start: open.work!.start, end: i + 1 };
   });
   if (open !== null) candidates.push(open);

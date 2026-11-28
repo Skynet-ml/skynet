@@ -4650,7 +4650,6 @@
   "replay.files.removed": "Видалено",
   "replay.files.title": "Файли, змінені на цьому кроці",
   "replay.kind.call": "Виклик інструмента",
-  "replay.kind.score": "Оцінка",
   "replay.loading": "Завантаження кроків…",
   "replay.reasoning": "Міркування моделі",
   "trajectory.blackbox.cases.lower_is_better": "що нижче, то краще",

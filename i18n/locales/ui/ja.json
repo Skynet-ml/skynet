@@ -4650,7 +4650,6 @@
   "replay.files.removed": "削除",
   "replay.files.title": "このステップで変更されたファイル",
   "replay.kind.call": "ツール呼び出し",
-  "replay.kind.score": "スコア",
   "replay.loading": "ステップを読み込み中…",
   "replay.reasoning": "モデルの推論",
   "trajectory.blackbox.cases.lower_is_better": "低いほど良い",

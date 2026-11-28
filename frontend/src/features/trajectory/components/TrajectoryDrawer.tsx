@@ -306,6 +306,7 @@ function DrawerResizeGrip({
       aria-label={msg("trajectory.drawer.resize")}
       aria-valuenow={width}
       aria-valuemin={DRAWER_WIDTH_MIN}
+      aria-valuemax={maxDrawerWidth()}
       tabIndex={0}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
@@ -411,7 +412,9 @@ function NodeBody({
   }, [view.rawId]);
 
   const scored = view.kind === "accepted" && view.pending === null;
-  // Keyed on the stable callback: the panel builds a new props object each render.
+  // Keyed on the callback, not the props object, which the panel builds anew each render.
+  // The window it returns is new whenever the candidates change; CandidateImplementation
+  // keys its load on the window's values.
   const windowFor = implementation?.windowFor;
   const workWindow = useMemo(
     () => (windowFor !== undefined && scored ? windowFor(view.rawId) : null),

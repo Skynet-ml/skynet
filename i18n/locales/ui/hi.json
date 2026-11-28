@@ -4650,7 +4650,6 @@
   "replay.files.removed": "हटाई गई",
   "replay.files.title": "इस चरण में बदली गई फ़ाइलें",
   "replay.kind.call": "टूल कॉल",
-  "replay.kind.score": "स्कोर",
   "replay.loading": "चरण लोड हो रहे हैं…",
   "replay.reasoning": "मॉडल का तर्क",
   "trajectory.blackbox.cases.lower_is_better": "कम बेहतर है",

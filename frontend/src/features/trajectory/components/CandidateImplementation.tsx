@@ -2,10 +2,9 @@
 
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { Brain, CaretLeft, CaretRight, Gauge, GitDiff, Pause, Play, Terminal, Wrench } from "@/shared/ui/icons";
+import { Brain, CaretLeft, CaretRight, GitDiff, Pause, Play, Terminal, Wrench } from "@/shared/ui/icons";
 import { getReplaySteps, type ReplayStep, type ReplayTreeDiff } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { formatScore } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { AgentThread } from "@/shared/ui/agent";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
@@ -37,7 +36,6 @@ const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
 const CATEGORY_ICON: Record<StepCategory, typeof Terminal> = {
   command: Terminal,
-  score: Gauge,
   model: Brain,
   call: Wrench,
 };
@@ -95,7 +93,7 @@ function ThreadStep({
     );
   }
 
-  const empty = step.command == null && step.output == null && step.response == null && step.score == null;
+  const empty = step.command == null && step.output == null && step.response == null;
   const hasBody = !empty || base !== null || step.truncated;
   const failed = category === "command" && step.exit_code != null && step.exit_code !== 0;
   const target = stepTarget(step, category);
@@ -112,16 +110,6 @@ function ThreadStep({
       }
       status={failed ? "error" : "done"}
       errorLabel={failed ? formatMsg("replay.exit_code", { code: String(step.exit_code) }) : undefined}
-      marks={
-        step.score != null && (
-          <span
-            className="shrink-0 rounded bg-primary/12 px-1 font-mono text-[0.625rem] font-medium tabular-nums text-primary"
-            dir="ltr"
-          >
-            {formatScore(step.score)}
-          </span>
-        )
-      }
     >
       {hasBody && detail(step)}
     </StepRow>
@@ -361,8 +349,15 @@ export function CandidateImplementation({
   source?: ApiSource;
   window: CandidateWindow;
 }) {
-  const { steps: loaded, loading, failed, capped } = useReplaySteps(optimizationId, source, window);
-  const { steps, bases } = useMemo(() => windowSteps(loaded, window), [loaded, window]);
+  // The panel builds a new window on each poll that brings new candidates.
+  // Keyed on its values, a poll neither reloads the steps nor stops the replay.
+  const { label, after, until, treeId, lane } = window;
+  const stableWindow = useMemo(
+    () => ({ label, after, until, treeId, lane }),
+    [label, after, until, treeId, lane],
+  );
+  const { steps: loaded, loading, failed, capped } = useReplaySteps(optimizationId, source, stableWindow);
+  const { steps, bases } = useMemo(() => windowSteps(loaded, stableWindow), [loaded, stableWindow]);
   const [diffCache] = useState(() => new Map<string, ReplayTreeDiff>());
   const work = useMemo(
     () =>
@@ -377,7 +372,7 @@ export function CandidateImplementation({
   // step before it; the first one runs from the candidate's start.
   const first = work[0];
   const candidateStart =
-    first === undefined ? null : (window.after ?? steps[first - 1]?.created_at ?? steps[first]!.created_at);
+    first === undefined ? null : (after ?? steps[first - 1]?.created_at ?? steps[first]!.created_at);
   const spans = useMemo(
     () => (candidateStart === null ? [] : stepSpans(work.map((i) => steps[i]!.created_at), candidateStart)),
     [work, steps, candidateStart],

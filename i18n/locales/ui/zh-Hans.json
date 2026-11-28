@@ -4650,7 +4650,6 @@
   "replay.files.removed": "已删除",
   "replay.files.title": "此步骤中更改的文件",
   "replay.kind.call": "工具调用",
-  "replay.kind.score": "分数",
   "replay.loading": "正在加载步骤…",
   "replay.reasoning": "模型推理",
   "trajectory.blackbox.cases.lower_is_better": "越低越好",

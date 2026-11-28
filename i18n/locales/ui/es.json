@@ -4650,7 +4650,6 @@
   "replay.files.removed": "Eliminado",
   "replay.files.title": "Archivos modificados en este paso",
   "replay.kind.call": "Llamada a herramienta",
-  "replay.kind.score": "Puntuación",
   "replay.loading": "Cargando los pasos…",
   "replay.reasoning": "Razonamiento del modelo",
   "trajectory.blackbox.cases.lower_is_better": "menor es mejor",

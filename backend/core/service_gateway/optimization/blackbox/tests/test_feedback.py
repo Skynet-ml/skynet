@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from gepa.image import Image
 
 from core.constants import PROGRESS_CANDIDATE, PROGRESS_CASE_SCORED, PROGRESS_MINIBATCH
@@ -163,6 +165,24 @@ def test_long_text_fields_are_cut_to_the_cap() -> None:
     assert event["scores"]["accuracy"] == {"score": 0.5, "feedback": "x" * cap}
 
 
+def test_many_long_named_scores_are_bounded_and_counted() -> None:
+    """A huge named-score map keeps the first scores, cuts their names and counts the rest."""
+    sink: list[tuple[str, dict]] = []
+    cap = trajectory.MINIBATCH_FEEDBACK_CHAR_CAP
+    side_info = {"scores": {f"{i:04d}" + "n" * 5000: {"score": float(i), "feedback": "f" * 5000} for i in range(1000)}}
+
+    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=0.5, side_info=side_info)
+
+    event = sink[0][1]
+    names = list(event["scores"])
+    assert len(names) == feedback.NAMED_SCORES_MAX
+    assert names[0] == "0000" + "n" * (feedback.SCORE_NAME_CHAR_CAP - 4)
+    assert names[-1].startswith(f"{feedback.NAMED_SCORES_MAX - 1:04d}")
+    assert event["scores_dropped"] == 1000 - feedback.NAMED_SCORES_MAX
+    per_score = feedback.SCORE_NAME_CHAR_CAP + cap + 100
+    assert len(json.dumps(event)) < feedback.NAMED_SCORES_MAX * per_score + 4 * cap
+
+
 def test_scores_only_side_info_still_emits() -> None:
     """A scorer that returns only named scores still sends an event."""
     sink: list[tuple[str, dict]] = []
@@ -174,6 +194,7 @@ def test_scores_only_side_info_still_emits() -> None:
     (event,) = sink
     assert event[1]["feedback"] == ""
     assert event[1]["scores"] == {"recall": {"score": 0.5, "feedback": ""}}
+    assert "scores_dropped" not in event[1]
 
 
 def test_absent_contract_fields_stay_out_of_the_event() -> None:

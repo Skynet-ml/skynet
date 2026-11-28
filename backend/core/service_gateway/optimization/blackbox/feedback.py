@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 FEEDBACK_KEY = "feedback"
 # Named scores, ``{name: {"score", "feedback"}}``, live under this key.
 SCORES_KEY = "scores"
+# A feedback event keeps at most this many named scores, each name cut to this length,
+# so a scorer's huge ``scores`` map cannot blow up every case's event (SKY-1022).
+NAMED_SCORES_MAX = 64
+SCORE_NAME_CHAR_CAP = 200
 # A crashed metric or a failed ``[run]`` entry reports its text under this key.
 ERROR_KEY = "error"
 # The feedback event carries these statuses as a field; other values stay text.
@@ -241,7 +245,9 @@ def emit_scorer_feedback(
     named scores under ``scores``, a ``metric_error`` or ``run_failed``
     status under ``status`` and a crash's text under ``error``; each key
     is left out when absent. Every text field is capped at
-    :data:`MINIBATCH_FEEDBACK_CHAR_CAP`.
+    :data:`MINIBATCH_FEEDBACK_CHAR_CAP`. Only the first :data:`NAMED_SCORES_MAX`
+    named scores travel, each name cut to :data:`SCORE_NAME_CHAR_CAP`;
+    ``scores_dropped`` counts the rest when there are any.
 
     Args:
         progress_callback: The lane's progress sink, if any.
@@ -258,13 +264,17 @@ def emit_scorer_feedback(
         return
     feedback = scorer_feedback_text(side_info)
     images, images_dropped = scorer_feedback_images(side_info)
+    named = list(named_scores(side_info).items())
     scores = {
-        name: {**entry, "feedback": entry["feedback"][:MINIBATCH_FEEDBACK_CHAR_CAP]}
-        for name, entry in named_scores(side_info).items()
+        name[:SCORE_NAME_CHAR_CAP]: {**entry, "feedback": entry["feedback"][:MINIBATCH_FEEDBACK_CHAR_CAP]}
+        for name, entry in named[:NAMED_SCORES_MAX]
     }
+    # Two names that share their first SCORE_NAME_CHAR_CAP characters keep one entry.
+    scores_dropped = len(named) - len(scores)
     status = side_info.get(STATUS_KEY)
     contract: dict[str, Any] = {
         **({SCORES_KEY: scores} if scores else {}),
+        **({"scores_dropped": scores_dropped} if scores_dropped else {}),
         **({STATUS_KEY: status} if status in EVENT_STATUSES else {}),
         **({ERROR_KEY: str(side_info[ERROR_KEY])[:MINIBATCH_FEEDBACK_CHAR_CAP]} if side_info.get(ERROR_KEY) else {}),
     }

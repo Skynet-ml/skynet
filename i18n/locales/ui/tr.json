@@ -4650,7 +4650,6 @@
   "replay.files.removed": "Kaldırıldı",
   "replay.files.title": "Bu adımda değişen dosyalar",
   "replay.kind.call": "Araç çağrısı",
-  "replay.kind.score": "Puan",
   "replay.loading": "Adımlar yükleniyor…",
   "replay.reasoning": "Model akıl yürütmesi",
   "trajectory.blackbox.cases.lower_is_better": "düşük olan daha iyi",

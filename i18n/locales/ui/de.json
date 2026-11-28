@@ -4650,7 +4650,6 @@
   "replay.files.removed": "Entfernt",
   "replay.files.title": "In diesem Schritt geänderte Dateien",
   "replay.kind.call": "Tool-Aufruf",
-  "replay.kind.score": "Score",
   "replay.loading": "Schritte werden geladen…",
   "replay.reasoning": "Modell-Reasoning",
   "trajectory.blackbox.cases.lower_is_better": "niedriger ist besser",

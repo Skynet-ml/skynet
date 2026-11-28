@@ -4639,7 +4639,6 @@
   "blog.read": "Read",
   "blog.by_author": "By {author}",
   "blog.back": "All posts",
-  "replay.kind.score": "Score",
   "replay.kind.call": "Tool call",
   "replay.exit_code": "Exit code {code}",
   "replay.reasoning": "Model reasoning",

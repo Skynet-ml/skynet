@@ -4650,7 +4650,6 @@
   "replay.files.removed": "Удалён",
   "replay.files.title": "Файлы, изменённые на этом шаге",
   "replay.kind.call": "Вызов инструмента",
-  "replay.kind.score": "Оценка",
   "replay.loading": "Загрузка шагов…",
   "replay.reasoning": "Рассуждения модели",
   "trajectory.blackbox.cases.lower_is_better": "чем ниже, тем лучше",

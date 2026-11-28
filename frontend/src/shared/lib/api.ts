@@ -2577,8 +2577,6 @@ export interface ReplayStep {
   response: string | null;
   /** The tool the agent called through the relay, such as `evaluate`; null for a shell command. */
   call: string | null;
-  /** The score a scorer call returned. */
-  score: number | null;
   exit_code: number | null;
   truncated: boolean;
 }

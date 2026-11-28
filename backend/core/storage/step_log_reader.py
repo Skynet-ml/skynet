@@ -89,21 +89,15 @@ def _fields(kind: str, body: dict[str, Any]) -> dict[str, Any]:
 
     Returns:
         ``command``, ``output``, ``response`` (each capped), ``truncated``, and the
-        ``call`` name, ``score`` and ``exit_code`` when the body has them.
+        ``call`` name and ``exit_code`` when the body has them.
     """
-    result = body.get("result") if isinstance(body.get("result"), dict) else {}
-    side_info = result.get("side_info") if isinstance(result.get("side_info"), dict) else {}
     output = _text(body.get("output"))
     if output is None:
         streams = [body[name] for name in ("stdout", "stderr") if isinstance(body.get(name), str) and body[name]]
         output = "\n".join(streams) if streams else None
-    if output is None:
-        # A scorer call (``{"call": "evaluate", "result": {...}}``) keeps its notes in ``side_info``.
-        output = _text(side_info.get("feedback"))
     response = _text(body.get("response"))
     if response is None and kind == "model":
         response = _text(body.get("text")) if isinstance(body.get("text"), str) else _text(body)
-    score = body.get("score", result.get("score"))
     exit_code = body.get("exit_code")
     command, cut_command = _cap(_text(body.get("command")))
     output, cut_output = _cap(output)
@@ -114,7 +108,6 @@ def _fields(kind: str, body: dict[str, Any]) -> dict[str, Any]:
         "response": response,
         "truncated": cut_command or cut_output or cut_response,
         "call": body["call"] if isinstance(body.get("call"), str) else None,
-        "score": float(score) if isinstance(score, int | float) and not isinstance(score, bool) else None,
         "exit_code": exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None,
     }
 
@@ -205,7 +198,6 @@ def read_step_page(
                 "response": None,
                 "truncated": length > BODY_READ_MAX,
                 "call": None,
-                "score": None,
                 "exit_code": None,
             }
         steps.append({**record, **fields})

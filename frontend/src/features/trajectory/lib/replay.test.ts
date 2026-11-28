@@ -35,7 +35,7 @@ describe("replay position", () => {
 describe("replay steps", () => {
   it("sorts steps by what they did", () => {
     assert.equal(stepCategory({ kind: "model", call: null }), "model");
-    assert.equal(stepCategory({ kind: "command", call: "evaluate" }), "score");
+    assert.equal(stepCategory({ kind: "command", call: "evaluate" }), "call");
     assert.equal(stepCategory({ kind: "command", call: "room" }), "call");
     assert.equal(stepCategory({ kind: "command", call: null }), "command");
   });
@@ -163,9 +163,9 @@ describe("replay candidates", () => {
       { kind: "command", call: "read_file" },
     ];
     assert.deepEqual(replayCandidates(steps), [
-      { work: null, evaluation: 0 },
-      { work: { start: 1, end: 3 }, evaluation: 3 },
-      { work: { start: 4, end: 5 }, evaluation: null },
+      { work: null },
+      { work: { start: 1, end: 3 } },
+      { work: { start: 4, end: 5 } },
     ]);
     assert.deepEqual(replayCandidates([]), []);
   });

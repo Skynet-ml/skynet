@@ -4650,7 +4650,6 @@
   "replay.files.removed": "제거됨",
   "replay.files.title": "이 단계에서 변경된 파일",
   "replay.kind.call": "도구 호출",
-  "replay.kind.score": "점수",
   "replay.loading": "단계를 불러오는 중…",
   "replay.reasoning": "모델 추론",
   "trajectory.blackbox.cases.lower_is_better": "낮을수록 좋음",

@@ -46,7 +46,6 @@ class ReplayStep(BaseModel):
     response: str | None
     truncated: bool
     call: str | None = None
-    score: float | None = None
     exit_code: int | None = None
 
 

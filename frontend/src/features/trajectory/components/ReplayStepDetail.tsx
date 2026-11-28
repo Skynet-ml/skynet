@@ -248,7 +248,7 @@ export function ReplayStepDetail({
   diffCache: Map<string, ReplayTreeDiff>;
 }) {
   const category = stepCategory(step);
-  const empty = step.command == null && step.output == null && step.response == null && step.score == null;
+  const empty = step.command == null && step.output == null && step.response == null;
   return (
     <div className="space-y-4">
       {category === "command" && (step.command != null || step.output != null) && (

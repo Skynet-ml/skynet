@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 (globalThis as { React?: typeof React }).React = React;
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { CaseResult, stripImageLines } = await import("./CaseResult");
+const { VersionFeedback } = await import("@/features/optimizations/components/BlackboxFinalScores");
 
 void describe("CaseResult", () => {
   void it("keeps a link in the scorer text as text", () => {
@@ -34,5 +35,16 @@ void describe("CaseResult", () => {
     );
     assert.match(html, /SCORE: 45\/100/);
     assert.doesNotMatch(html, /data:image|base64/);
+  });
+
+  void it("shows the saved direction of a version's minimize named score", () => {
+    const html = (scores: Record<string, unknown>) =>
+      renderToStaticMarkup(
+        <TooltipProvider>
+          <VersionFeedback sideInfo={{ scores }} />
+        </TooltipProvider>,
+      );
+    assert.match(html({ x: { score: 1, direction: "minimize" } }), /lower_is_better/);
+    assert.doesNotMatch(html({ x: { score: 1 } }), /lower_is_better/);
   });
 });

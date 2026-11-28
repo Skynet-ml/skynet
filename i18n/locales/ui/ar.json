@@ -4650,7 +4650,6 @@
   "replay.files.removed": "محذوف",
   "replay.files.title": "الملفات التي تغيّرت في هذه الخطوة",
   "replay.kind.call": "استدعاء أداة",
-  "replay.kind.score": "الدرجة",
   "replay.loading": "جارٍ تحميل الخطوات…",
   "replay.reasoning": "استدلال النموذج",
   "trajectory.blackbox.cases.lower_is_better": "الأقل أفضل",

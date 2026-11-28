@@ -4639,7 +4639,6 @@
   "blog.read": "לקריאה",
   "blog.by_author": "מאת {author}",
   "blog.back": "כל הפוסטים",
-  "replay.kind.score": "ציון",
   "replay.kind.call": "קריאה לכלי",
   "replay.exit_code": "קוד יציאה {code}",
   "replay.reasoning": "חשיבת המודל",

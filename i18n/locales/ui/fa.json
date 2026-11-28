@@ -4650,7 +4650,6 @@
   "replay.files.removed": "حذف‌شده",
   "replay.files.title": "فایل‌های تغییرکرده در این مرحله",
   "replay.kind.call": "فراخوانی ابزار",
-  "replay.kind.score": "امتیاز",
   "replay.loading": "در حال بارگیری مراحل…",
   "replay.reasoning": "استدلال مدل",
   "trajectory.blackbox.cases.lower_is_better": "کمتر بهتر است",
