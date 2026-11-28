@@ -172,9 +172,9 @@ def _cache_priced_usd(
 ) -> tuple[float, float | None]:
     """Price one call the way the Paradev usage page does, for display only.
 
-    Cache reads cost the model's cache-read rate (a tenth of the input rate when
-    the table has none), 5-minute writes 1.25 times the input rate and 1-hour
-    writes twice it. Billing never uses this; it prices with
+    Cache reads cost the model's cache-read rate, or the full input rate when
+    the table has none (as billing charges them then), 5-minute writes 1.25
+    times the input rate and 1-hour writes twice it. Billing never uses this; it prices with
     :func:`pricing.usage_cost_usd`.
 
     Args:
@@ -190,7 +190,7 @@ def _cache_priced_usd(
         billing then charges cache reads at the full input rate.
     """
     read, write_5m, write_1h = split
-    read_rate = prices.cache_read if prices.cache_read is not None else prices.prompt * 0.1
+    read_rate = prices.cache_read if prices.cache_read is not None else prices.prompt
     uncached = input_tokens - read - write_5m - write_1h
     cost = (
         uncached * prices.prompt

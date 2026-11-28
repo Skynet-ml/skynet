@@ -494,11 +494,11 @@ def _cli_call(**split: int) -> dict[str, Any]:
 
 
 def test_subscription_call_prices_the_cache_split_like_paradev(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Price reads at a tenth of input, 5-minute writes at 1.25x and 1-hour writes at 2x, for display only."""
+    """Price reads at full input with no cache-read rate, 5-minute writes at 1.25x and 1-hour at 2x, display only."""
     monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: _PRICES)
     evidence = _cli_call(cache_read_tokens=600, cache_write_5m_tokens=100, cache_write_1h_tokens=50)
     (row,) = aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=evidence)], proposer=False)
-    cost = 250 * 4e-6 + 20 * 10e-6 + 600 * 0.4e-6 + 100 * 5e-6 + 50 * 8e-6
+    cost = 250 * 4e-6 + 20 * 10e-6 + 600 * 4e-6 + 100 * 5e-6 + 50 * 8e-6
     assert row.api_rate_cents == pytest.approx(Decimal(str(cost)) / Decimal("0.01"))
     assert (row.input_tokens, row.cached_input_tokens, row.cache_write_tokens) == (1000, 600, 150)
     assert row.charged_units == 0
