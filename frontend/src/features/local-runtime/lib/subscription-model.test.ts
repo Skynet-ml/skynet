@@ -609,7 +609,18 @@ test("the API-rate tooltip applies cache discounts only where the CLI reported t
     /list API rates\. Where the CLI reported the cache split, cache discounts are applied\./,
   );
   const he = ui("he");
-  assert.match(he["tooltip.usage_tab.api_rate"]!, /כשה-CLI דיווח על פירוט ה-cache, הנחות ה-cache נכללות/);
+  assert.match(he["tooltip.usage_tab.api_rate"]!, /כשה-CLI דיווח על פירוט המטמון, הנחות המטמון נכללות/);
+  // Hebrew UI text says "מטמון" for cache, as the rest of the app does, never the English word.
+  for (const key of [
+    "usage_tab.cache.cached",
+    "usage_tab.cache.savings",
+    "tooltip.usage_tab.cache.cached",
+    "tooltip.usage_tab.cache.savings",
+    "tooltip.usage_tab.col.input",
+  ]) {
+    assert.match(he[key]!, /מטמון/, key);
+    assert.doesNotMatch(he[key]!, /cache/i, key);
+  }
   assert.equal("subscription.cli.droid" in en, false);
   assert.equal("subscription.cli.droid" in he, false);
 });

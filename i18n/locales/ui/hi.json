@@ -3812,8 +3812,8 @@
   "usage_tab.provider": "आपके प्रदाता को भुगतान (अनुमान)",
   "usage_tab.not_priced": "मूल्य तय नहीं",
   "usage_tab.total": "कुल",
-  "usage_tab.cache.cached": "cache से इनपुट",
-  "usage_tab.cache.savings": "cache बचत",
+  "usage_tab.cache.cached": "कैश से इनपुट",
+  "usage_tab.cache.savings": "कैश बचत",
   "usage_tab.so_far": "अब तक",
   "usage_tab.settling": "अंतिम राशियाँ तय हो रही हैं।",
   "usage_tab.empty_title": "अभी कोई उपयोग नहीं",
@@ -3835,7 +3835,7 @@
   "tooltip.usage_tab.role.other": "ऐसे मॉडल कॉल जो किसी अन्य भूमिका में नहीं आते।",
   "tooltip.usage_tab.charged": "{term.appName} ने आपके वॉलेट से जितना लिया। आपकी कुंजी से मॉडल कॉल पर कोई शुल्क नहीं लगता।",
   "tooltip.usage_tab.provider": "इन कॉल के लिए आपका प्रदाता आपकी अपनी कुंजी से कितना लेता है। यह एक अनुमान है, और बिल आपका प्रदाता देता है।",
-  "tooltip.usage_tab.api_rate": "API की सूची दरों पर इन कॉल की लागत कितनी होती। जहाँ CLI ने cache का बँटवारा बताया, वहाँ cache छूट लागू है। आपकी सदस्यता ने इन्हें कवर किया, इसलिए कुछ भी बिल नहीं हुआ।",
+  "tooltip.usage_tab.api_rate": "API की सूची दरों पर इन कॉल की लागत कितनी होती। जहाँ CLI ने कैश का बँटवारा बताया, वहाँ कैश छूट लागू है। आपकी सदस्यता ने इन्हें कवर किया, इसलिए कुछ भी बिल नहीं हुआ।",
   "tooltip.usage_tab.not_priced": "इस मॉडल का कोई मूल्य दर्ज नहीं है, इसलिए इसके कॉल और टोकन गिने जाते हैं पर इसकी लागत नहीं दिखाई जा सकती।",
   "tooltip.usage_tab.unattributed": "ऐसे मॉडल कॉल जिन पर भूमिका का टैग नहीं लगा। फिर भी वे कुल में गिने जाते हैं।",
   "usage_tab.role.rounding": "पूरे सेंट तक राउंडिंग",
@@ -4640,9 +4640,9 @@
   "sidebar.filter.owner.mine": "मेरे",
   "sidebar.filter.owner.shared": "मेरे साथ साझा किया गया",
   "tooltip.usage_tab.col.calls": "मॉडल कॉल की संख्या।",
-  "tooltip.usage_tab.col.input": "मॉडल को भेजे गए टोकन, cache वाले टोकन सहित।",
+  "tooltip.usage_tab.col.input": "मॉडल को भेजे गए टोकन, कैश वाले टोकन सहित।",
   "tooltip.usage_tab.col.latency": "हर कॉल को जवाब मिलने में लगा औसत समय।",
   "tooltip.usage_tab.col.output": "मॉडल ने अपने जवाबों में जो टोकन लिखे।",
-  "tooltip.usage_tab.cache.cached": "प्रदाता के cache से पढ़े गए इनपुट टोकन, और सभी इनपुट टोकन में उनका हिस्सा। cache वाले टोकन सस्ते हो सकते हैं।",
-  "tooltip.usage_tab.cache.savings": "cache में लिखने की अतिरिक्त लागत के बाद, cache ने इन कॉल पर कितनी बचत की। जब लिखने की लागत पढ़ने की बचत से ज़्यादा हो, तो यह ऋणात्मक होती है।"
+  "tooltip.usage_tab.cache.cached": "प्रदाता के कैश से पढ़े गए इनपुट टोकन, और सभी इनपुट टोकन में उनका हिस्सा। कैश वाले टोकन सस्ते हो सकते हैं।",
+  "tooltip.usage_tab.cache.savings": "कैश में लिखने की अतिरिक्त लागत के बाद, कैश ने इन कॉल पर कितनी बचत की। जब लिखने की लागत पढ़ने की बचत से ज़्यादा हो, तो यह ऋणात्मक होती है।"
 }
