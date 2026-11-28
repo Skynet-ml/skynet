@@ -970,7 +970,7 @@
   "submit.recipe.title": "O que pretende otimizar?",
   "tooltip.blackbox.config.agent_model": "O modelo em que o agente otimizado corre enquanto os candidatos são pontuados",
   "tooltip.blackbox.config.budget_iterations": "Teto de iterações de otimização — a execução para aqui mesmo com orçamento de pontuador sobrando",
-  "tooltip.blackbox.config.budget_runs": "O máximo de execuções do pontuador que a otimização pode gastar. Vazio significa sem limite, e o orçamento total interrompe a execução",
+  "tooltip.blackbox.config.budget_runs": "O máximo de execuções do pontuador que a otimização pode gastar. Vazio significa sem limite",
   "tooltip.blackbox.config.cases": "Quantos casos pontuados o assistente capturou para o pontuador julgar os candidatos",
   "tooltip.blackbox.config.engine": "O motor de otimização que propôs e refinou as versões candidatas",
   "tooltip.blackbox.config.reflection_model": "O modelo que estuda o feedback do pontuador e propõe cada nova versão candidata",

@@ -480,6 +480,9 @@ _SHINKA_AGENT_SETTINGS = frozenset({"max_tool_calls", "mcp", "reasoning_effort"}
 # The submit wizard sends these values in every run (frontend/src/features/submit/lib/wizard-v2.ts), and a run
 # request can leave a value unset, so only another value is a choice that an engine would drop.
 _DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,), "max_no_eval_seconds": (None, 1_800)}
+# Before SKY-1032 the wizard sent this tool-call cap in every run, for every engine. A run from that time holds
+# it in its stored request and re-stages on resume and recovery, so the value is not a choice to refuse.
+_LEGACY_WIZARD_MAX_TOOL_CALLS = 100
 
 
 def proposer_support(engine: str | None, shinka_editor: str | None = None) -> frozenset[str]:
@@ -543,7 +546,7 @@ def unsupported_proposer_settings(
     if proposer.harness != (BLACKBOX_HARNESS_CUSTOM if file_proposer else BLACKBOX_HARNESS_CODEX):
         refused.append("harness")
     # Only a set cap is a choice; the default is no cap.
-    if "max_tool_calls" not in supports and proposer.max_tool_calls is not None:
+    if "max_tool_calls" not in supports and proposer.max_tool_calls not in (None, _LEGACY_WIZARD_MAX_TOOL_CALLS):
         refused.append("max_tool_calls")
     refused.extend(
         name

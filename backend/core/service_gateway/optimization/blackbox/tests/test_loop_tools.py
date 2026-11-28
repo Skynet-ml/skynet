@@ -663,11 +663,13 @@ def test_only_a_host_cli_that_the_user_picked_is_refused(auto: bool, refused: bo
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(("max_tool_calls", "refused"), [(None, False), (50, True)])
+@pytest.mark.parametrize(("max_tool_calls", "refused"), [(None, False), (100, False), (50, True)])
 def test_only_a_set_tool_call_cap_is_refused_by_an_engine_without_one(
     max_tool_calls: int | None, refused: bool
 ) -> None:
     """No tool-call cap is the default (SKY-1032), so only a set cap is a choice that a model-only engine drops.
+
+    The old wizard sent 100 in every run, so a stored run from before SKY-1032 passes with it.
 
     Args:
         max_tool_calls: The proposer's tool-call cap.

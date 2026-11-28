@@ -970,7 +970,7 @@
   "submit.recipe.title": "Neyi optimize etmek istiyorsunuz?",
   "tooltip.blackbox.config.agent_model": "Adaylar puanlanırken optimize edilen ajanın üzerinde çalıştığı model",
   "tooltip.blackbox.config.budget_iterations": "Optimizasyon yinelemeleri için üst sınır — puanlayıcı bütçesi kalsa bile çalıştırma burada durur",
-  "tooltip.blackbox.config.budget_runs": "Optimizasyonun harcayabileceği en fazla puanlayıcı çalıştırması. Boş bırakılırsa sınır yoktur ve çalıştırmayı toplam bütçe durdurur",
+  "tooltip.blackbox.config.budget_runs": "Optimizasyonun harcayabileceği en fazla puanlayıcı çalıştırması. Boş bırakılırsa sınır yoktur",
   "tooltip.blackbox.config.cases": "Puanlayıcının adayları yargılaması için sihirbazın topladığı puanlı vaka sayısı",
   "tooltip.blackbox.config.engine": "Aday sürümleri öneren ve geliştiren optimizasyon motoru",
   "tooltip.blackbox.config.reflection_model": "Puanlayıcının geri bildirimini inceleyip her yeni aday sürümü öneren model",

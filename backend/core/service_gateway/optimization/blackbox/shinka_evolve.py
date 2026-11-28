@@ -952,8 +952,9 @@ class _AgentSession:
 
         Returns:
             ``{"files", "text", "tool_calls", "tool_cap_reached"}``: the version's files, the agent's last
-            reply, the tool calls it spent and whether the tool-call cap or the prompt cap ended it; or ``{"error": ...}`` when a model call failed, the parent
-            could not be written, or the session added or changed more files than a tree listing holds.
+            reply, the tool calls it spent and whether the tool-call cap or the prompt cap ended it; or
+            ``{"error": ...}`` when a model call failed, the parent could not be written, or the session added or
+            changed more files than a tree listing holds.
 
         Raises:
             GrantError: When the loop cannot resolve the box's grants; every session would fail the same way.
