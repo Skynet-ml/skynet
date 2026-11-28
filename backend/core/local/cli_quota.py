@@ -58,6 +58,9 @@ _REFRESH_RETRY_SECONDS = 300.0
 
 _cache_lock = threading.Lock()
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
+# Grows on each clear, so a read that started before a clear does not store
+# its old answer after it.
+_cache_generation = 0
 # Held while a CLI's read runs, so a second request waits for that read and
 # takes its cached answer instead of starting another CLI process.
 _read_locks: dict[str, threading.Lock] = {cli: threading.Lock() for cli in CLI_IDS}
@@ -618,13 +621,15 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
     with _read_locks[cli]:
         with _cache_lock:
             cached = _cache.get(cli)
+            generation = _cache_generation
         if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
             return cached[1]
         quota = reader()
         if quota["status"] == "unavailable" and cached is not None and cached[1]["status"] == "ok":
             quota = cached[1]
         with _cache_lock:
-            _cache[cli] = (time.monotonic(), quota)
+            if generation == _cache_generation:
+                _cache[cli] = (time.monotonic(), quota)
         return quota
 
 
@@ -652,6 +657,8 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
 
 def clear_quota_cache() -> None:
     """Forget the cached quotas and refresh tries, so the next read asks the CLIs again."""
+    global _cache_generation
     with _cache_lock:
+        _cache_generation += 1
         _cache.clear()
         _last_refresh.clear()

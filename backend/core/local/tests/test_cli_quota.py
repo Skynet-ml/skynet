@@ -306,6 +306,27 @@ def test_an_unavailable_read_keeps_the_last_good_quota(monkeypatch: pytest.Monke
     assert cli_quota._cached_quota("codex", lambda: {"status": "unavailable", "windows": []})["status"] == "unavailable"
 
 
+def test_a_read_that_spans_a_clear_does_not_store_its_old_answer() -> None:
+    """A sign-in that ends while a read runs keeps that read's old ``reconnect`` out of the cache."""
+    cli_quota.clear_quota_cache()
+    release = threading.Event()
+    started = threading.Event()
+
+    def reader() -> dict[str, Any]:
+        started.set()
+        release.wait(5)
+        return {"status": "reconnect", "windows": []}
+
+    thread = threading.Thread(target=cli_quota._cached_quota, args=("codex", reader))
+    thread.start()
+    assert started.wait(5)
+    cli_quota.clear_quota_cache()
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert "codex" not in cli_quota._cache
+
+
 def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two requests at the same time read each CLI once, and both get the answer."""
     calls: list[str] = []
