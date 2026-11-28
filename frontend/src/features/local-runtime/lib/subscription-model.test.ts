@@ -595,7 +595,7 @@ test("a subscription run with an unpriced model shows no partial API-rate amount
   );
 });
 
-test("the API-rate texts say list rates without cache discounts", () => {
+test("the API-rate tooltip applies cache discounts only where the CLI reported the split", () => {
   const ui = (locale: string) =>
     JSON.parse(
       readFileSync(
@@ -605,13 +605,29 @@ test("the API-rate texts say list rates without cache discounts", () => {
     ) as Record<string, string>;
   const en = ui("en");
   assert.match(
-    en["usage_tab.subscription_api_rates_note_local"]!,
-    /list API rates, without cache discounts/,
+    en["tooltip.usage_tab.api_rate"]!,
+    /list API rates\. Where the CLI reported the cache split, cache discounts are applied\./,
   );
-  assert.match(en["tooltip.usage_tab.api_rate"]!, /list API rates, without cache discounts/);
   const he = ui("he");
-  assert.match(he["usage_tab.subscription_api_rates_note_local"]!, /ללא הנחות מטמון/);
-  assert.match(he["tooltip.usage_tab.api_rate"]!, /ללא הנחות מטמון/);
+  assert.match(he["tooltip.usage_tab.api_rate"]!, /כשה-CLI דיווח על פירוט המטמון, הנחות המטמון נכללות/);
+  // Hebrew UI text says "מטמון" for cache, as the rest of the app does, never the English word.
+  for (const key of [
+    "usage_tab.cache.cached",
+    "usage_tab.cache.savings",
+    "tooltip.usage_tab.cache.cached",
+    "tooltip.usage_tab.cache.savings",
+    "tooltip.usage_tab.col.input",
+  ]) {
+    assert.match(he[key]!, /מטמון/, key);
+    assert.doesNotMatch(he[key]!, /cache/i, key);
+  }
+  const tr = ui("tr");
+  const es = ui("es");
+  for (const key of ["usage_tab.cache.cached", "usage_tab.cache.savings"]) {
+    assert.match(tr[key]!, /önbellek/i, key);
+    assert.match(tr[key]!, /^\p{Lu}/u, key);
+    assert.match(es[key]!, /caché/, key);
+  }
   assert.equal("subscription.cli.droid" in en, false);
   assert.equal("subscription.cli.droid" in he, false);
 });

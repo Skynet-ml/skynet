@@ -72,6 +72,11 @@ def test_chat_completion_has_the_openai_shape_and_list_price(tmp_path: Path) -> 
     assert usage["token_source"] == "subscription"
     assert usage["cli_provider"] == "claude"
     assert usage["model_ms"] == 1326
+    assert (usage["cache_read_tokens"], usage["cache_write_5m_tokens"], usage["cache_write_1h_tokens"]) == (
+        649,
+        0,
+        2275,
+    )
     [call] = calls(tmp_path, "claude")
     assert "--bare" not in call["argv"]
     assert not {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"} & set(call["env"])

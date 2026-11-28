@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Coins, Wallet } from "@/shared/ui/icons";
-import { ProgressBar } from "@/shared/ui/progress-bar";
+import { Coins } from "@/shared/ui/icons";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
@@ -29,12 +28,12 @@ import { usageChargedKey, usageCostNoteKey } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { OptimizationStatusResponse } from "@/shared/types/api";
 import { cn } from "@/shared/lib/utils";
-import { budgetPaceLine } from "../lib/budget-pace";
-import { isBudgetPause, isBudgetStop, limitPaceCents } from "../lib/run-lifecycle";
 import {
   availableGroupings,
+  formatCachedInput,
   groupUsage,
   hasProviderSpend,
+  showsCache,
   UNATTRIBUTED,
   usageTotal,
   type RunUsage,
@@ -155,25 +154,17 @@ function useRunUsage(job: OptimizationStatusResponse): {
 function Summary({
   job,
   usage,
-  running,
   splitCost,
   apiRatesNote,
-  apiRateEquivalent,
 }: {
   job: OptimizationStatusResponse;
   usage: RunUsage;
-  running: boolean;
   splitCost: boolean;
   apiRatesNote: boolean;
-  apiRateEquivalent: boolean;
 }) {
   const locale = getActiveIntlLocale();
   const budget = job.execution_budget ?? job.terminal_evidence?.execution_budget;
   const total = usageTotal(usage.rows);
-  const budgetHit = isBudgetStop(job) || isBudgetPause(job);
-  const spentLabel = running
-    ? msg("usage_tab.summary.spent_so_far")
-    : msg("usage_tab.summary.spent");
   const items: Array<[string, string, string?]> = [];
   if (budget) {
     items.push([
@@ -183,19 +174,12 @@ function Summary({
         : formatBudgetUsd(String(budget.total_cents), locale),
     ]);
   }
-  items.push([spentLabel, formatCentsUsd(total.chargedCents, locale)]);
+  items.push([msg("usage_tab.summary.spent_so_far"), formatCentsUsd(total.chargedCents, locale)]);
   if (splitCost && total.providerCents != null) {
     items.push([
       `${msg("usage_tab.provider")}${apiRatesNote ? "*" : ""}`,
       formatCentsUsd(total.providerCents, locale),
       tip("usage_tab.provider"),
-    ]);
-  }
-  if (apiRateEquivalent && total.apiRateCents != null) {
-    items.push([
-      `${msg("usage_tab.api_rate")}*`,
-      formatCentsUsd(total.apiRateCents, locale),
-      tip("usage_tab.api_rate"),
     ]);
   }
   if (budget) {
@@ -216,7 +200,7 @@ function Summary({
     formatCount(total.inputTokens + total.outputTokens),
   ]);
   return (
-    <dl className={cn(SUMMARY_GRID_CLASS, budgetHit && "border-[#9a6a10]/40")}>
+    <dl className={SUMMARY_GRID_CLASS}>
       {items.map(([label, value, help]) => (
         <div key={label} className="min-w-0 space-y-1">
           <dt className="text-xs text-muted-foreground">
@@ -227,64 +211,7 @@ function Summary({
           </dd>
         </div>
       ))}
-      {budgetHit && (
-        <p className="col-span-full text-xs text-[#9a6a10] dark:text-[#e7b466]">
-          {msg("usage_tab.budget_stopped")}
-        </p>
-      )}
     </dl>
-  );
-}
-
-/**
- * The live budget block: what the run has spent against its limit and, once
- * the first scorer runs have priced a call, how far the rest of the limit goes.
- */
-function BudgetPace({ job }: { job: OptimizationStatusResponse }) {
-  const locale = getActiveIntlLocale();
-  const budget = job.execution_budget;
-  const pace = budgetPaceLine(job.latest_metrics ?? {});
-  if (!budget && !pace) return null;
-  const { spentCents, usedCents } = budget
-    ? limitPaceCents(budget)
-    : { spentCents: 0, usedCents: 0 };
-  const spent = formatCentsUsd(spentCents, locale);
-  const capped = budget != null && !budget.uncapped;
-  return (
-    <section
-      aria-label={msg("usage_tab.pace.title")}
-      className="space-y-2 rounded-xl border border-border/50 bg-card px-4 py-3.5"
-    >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <Wallet className="size-3.5 shrink-0" aria-hidden="true" />
-          {msg("usage_tab.pace.title")}
-        </span>
-        {budget && (
-          <span className="text-sm tabular-nums text-foreground" dir="auto">
-            {capped
-              ? formatMsg("usage_tab.pace.spent_of_limit", {
-                  spent,
-                  limit: formatBudgetUsd(String(budget.total_cents), locale),
-                })
-              : formatMsg("usage_tab.pace.spent_uncapped", { spent })}
-          </span>
-        )}
-      </div>
-      {capped && <ProgressBar value={usedCents} max={budget.total_cents} />}
-      {pace && (
-        <p className="text-xs text-muted-foreground" dir="auto" aria-live="polite">
-          {pace.kind === "calibrating"
-            ? msg("usage_tab.pace.calibrating")
-            : formatMsg(
-                pace.kind === "iterations"
-                  ? "usage_tab.pace.iterations"
-                  : "usage_tab.pace.evaluations",
-                { count: pace.count },
-              )}
-        </p>
-      )}
-    </section>
   );
 }
 
@@ -300,8 +227,12 @@ interface UsageShape {
   notModelAt: number;
   /** The run had an execution budget, which adds a summary tile. */
   budgeted?: boolean;
-  /** A settled subscription run showed its API-rate column and summary tile. */
+  /** A settled subscription run showed its API-rate column. */
   apiRate?: boolean;
+  /** The run was active, so the tab showed its summary strip. */
+  running?: boolean;
+  /** The table showed the Cached input and Cache savings columns. */
+  cache?: boolean;
 }
 
 const usageLayoutKey = (id: string) => `usage-tab:${id}:`;
@@ -319,25 +250,35 @@ const COLD_USAGE_SHAPE: UsageShape = {
  * flight, built from the same table primitives (and the grouping control
  * itself, ghosted) so every row folds and wraps like the loaded one.
  */
-export function UsageTabSkeleton({ budgeted, shape }: { budgeted: boolean; shape?: UsageShape }) {
+export function UsageTabSkeleton({
+  budgeted,
+  shape,
+  summary,
+}: {
+  budgeted: boolean;
+  shape?: UsageShape;
+  summary: boolean;
+}) {
   const s = shape ?? COLD_USAGE_SHAPE;
   const bone = <Skeleton width={40} height={12} inline />;
   return (
     <div className="space-y-4" aria-hidden="true">
-      <div className={SUMMARY_GRID_CLASS}>
-        {Array.from({
-          length: (budgeted ? 6 : 3) + (s.splitCost ? 1 : 0) + (s.apiRate ? 1 : 0),
-        }).map((_, i) => (
-          <div key={i} className="min-w-0 space-y-1">
-            <div className="flex h-4 items-center">
-              <Skeleton width="60%" height={10} containerClassName="block w-full" />
+      {summary && (
+        <div className={SUMMARY_GRID_CLASS}>
+          {Array.from({
+            length: (budgeted ? 6 : 3) + (s.splitCost ? 1 : 0),
+          }).map((_, i) => (
+            <div key={i} className="min-w-0 space-y-1">
+              <div className="flex h-4 items-center">
+                <Skeleton width="60%" height={10} containerClassName="block w-full" />
+              </div>
+              <div className="flex h-5 items-center">
+                <Skeleton width="45%" height={14} containerClassName="block w-full" />
+              </div>
             </div>
-            <div className="flex h-5 items-center">
-              <Skeleton width="45%" height={14} containerClassName="block w-full" />
-            </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
       <div className="flex justify-end">
         <Skeleton height="100%" containerClassName={ICON_BONE} />
       </div>
@@ -364,9 +305,19 @@ export function UsageTabSkeleton({ budgeted, shape }: { budgeted: boolean; shape
                 <TableHead className="text-end" collapse="md">
                   {bone}
                 </TableHead>
+                {s.cache && (
+                  <TableHead className="text-end" collapse="md">
+                    {bone}
+                  </TableHead>
+                )}
                 <TableHead className="text-end" collapse="md">
                   {bone}
                 </TableHead>
+                {s.cache && (
+                  <TableHead className="text-end" collapse="lg">
+                    {bone}
+                  </TableHead>
+                )}
                 <TableHead className="pe-4 text-end" collapse="lg">
                   {bone}
                 </TableHead>
@@ -421,9 +372,19 @@ export function UsageTabSkeleton({ budgeted, shape }: { budgeted: boolean; shape
                     <TableCell className="text-end" collapse="md">
                       {bone}
                     </TableCell>
+                    {s.cache && (
+                      <TableCell className="text-end" collapse="md">
+                        {bone}
+                      </TableCell>
+                    )}
                     <TableCell className="text-end" collapse="md">
                       {bone}
                     </TableCell>
+                    {s.cache && (
+                      <TableCell className="text-end" collapse="lg">
+                        {bone}
+                      </TableCell>
+                    )}
                     <TableCell className="pe-4 text-end" collapse="lg">
                       {bone}
                     </TableCell>
@@ -441,7 +402,13 @@ export function UsageTabSkeleton({ budgeted, shape }: { budgeted: boolean; shape
 /** The Usage tab's skeleton for a run page still loading, from what the tab last rendered. */
 export function UsageTabBone({ optimizationId }: { optimizationId: string }) {
   const shape = useLayoutHint<UsageShape>(usageLayoutKey(optimizationId));
-  return <UsageTabSkeleton budgeted={shape?.budgeted ?? false} shape={shape} />;
+  return (
+    <UsageTabSkeleton
+      budgeted={shape?.budgeted ?? false}
+      shape={shape}
+      summary={shape?.running ?? false}
+    />
+  );
 }
 
 /**
@@ -460,6 +427,7 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
   const activeGrouping: UsageGrouping = "role";
   const groups = useMemo(() => groupUsage(rows, activeGrouping), [rows, activeGrouping]);
   const total = useMemo(() => usageTotal(rows), [rows]);
+  const showCache = showsCache(total);
   const splitCost = hasProviderSpend(rows);
   const firstNonModel = groups.findIndex((g) => g.nonModel);
   const budgeted = !!(job.execution_budget ?? job.terminal_evidence?.execution_budget);
@@ -484,6 +452,8 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
       notModelAt: -1,
       budgeted,
       apiRate: showApiRate,
+      running,
+      cache: showCache,
     } satisfies UsageShape);
   }, [
     usage,
@@ -495,13 +465,15 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
     firstNonModel,
     budgeted,
     showApiRate,
+    running,
+    showCache,
   ]);
 
   if (!usage) {
     return error ? (
       <EmptyState icon={Coins} title={msg("usage_tab.load_error")} />
     ) : (
-      <UsageTabSkeleton budgeted={budgeted} shape={shapeHint} />
+      <UsageTabSkeleton budgeted={budgeted} shape={shapeHint} summary={running} />
     );
   }
 
@@ -517,20 +489,23 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
     g.apiRateCents == null ? empty : formatCentsUsd(g.apiRateCents, locale);
   const empty = <span className="text-muted-foreground/50">{msg("common.empty")}</span>;
   const activity = (g: UsageGroup, value: string) => (g.nonModel ? empty : value);
+  const cached = (g: UsageGroup) => formatCachedInput(g, locale);
+  const savings = (g: UsageGroup) =>
+    g.cacheSavingsCents == null ? empty : formatCentsUsd(g.cacheSavingsCents, locale);
   const costKey = splitCost ? usageChargedKey(isLocalMode()) : "usage_tab.col.cost";
 
   return (
     <FadeIn>
       <div className="space-y-4">
-        {running && <BudgetPace job={job} />}
-        <Summary
-          job={job}
-          usage={usage}
-          running={running}
-          splitCost={splitCost}
-          apiRatesNote={costNoteKey === "usage_tab.api_rates_note_local"}
-          apiRateEquivalent={showApiRate}
-        />
+        {/* The money strip is live feedback; a finished run's table holds the same totals. */}
+        {running && (
+          <Summary
+            job={job}
+            usage={usage}
+            splitCost={splitCost}
+            apiRatesNote={costNoteKey === "usage_tab.api_rates_note_local"}
+          />
+        )}
         <div
           className={cn("flex items-center gap-3", costNoteKey ? "justify-between" : "justify-end")}
         >
@@ -547,7 +522,9 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
                 ...(showApiRate ? ["api_rate_usd_estimate"] : []),
                 "calls",
                 "input_tokens",
+                ...(showCache ? ["cached_input_tokens"] : []),
                 "output_tokens",
+                ...(showCache ? ["cache_savings_usd"] : []),
                 "avg_response_ms",
               ],
               rows: groups.map((g) => ({
@@ -557,7 +534,9 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
                 api_rate_usd_estimate: g.apiRateCents == null ? "" : g.apiRateCents / 100,
                 calls: g.calls,
                 input_tokens: g.inputTokens,
+                cached_input_tokens: g.cachedInputTokens,
                 output_tokens: g.outputTokens,
+                cache_savings_usd: g.cacheSavingsCents == null ? "" : g.cacheSavingsCents / 100,
                 avg_response_ms: g.avgLatencyMs == null ? "" : Math.round(g.avgLatencyMs),
               })),
             })}
@@ -593,19 +572,43 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
                     {showApiRate && (
                       <TableHead className="text-end" collapse="sm">
                         <HelpTip text={tip("usage_tab.api_rate")}>
-                          {msg("usage_tab.api_rate")}*
+                          {msg("usage_tab.api_rate")}
                         </HelpTip>
                       </TableHead>
                     )}
-                    <TableHead className="text-end">{msg("usage_tab.col.calls")}</TableHead>
-                    <TableHead className="text-end" collapse="md">
-                      {msg("usage_tab.col.input")}
+                    <TableHead className="text-end">
+                      <HelpTip text={tip("usage_tab.col.calls")}>
+                        {msg("usage_tab.col.calls")}
+                      </HelpTip>
                     </TableHead>
                     <TableHead className="text-end" collapse="md">
-                      {msg("usage_tab.col.output")}
+                      <HelpTip text={tip("usage_tab.col.input")}>
+                        {msg("usage_tab.col.input")}
+                      </HelpTip>
                     </TableHead>
+                    {showCache && (
+                      <TableHead className="text-end" collapse="md">
+                        <HelpTip text={tip("usage_tab.cache.cached")}>
+                          {msg("usage_tab.cache.cached")}
+                        </HelpTip>
+                      </TableHead>
+                    )}
+                    <TableHead className="text-end" collapse="md">
+                      <HelpTip text={tip("usage_tab.col.output")}>
+                        {msg("usage_tab.col.output")}
+                      </HelpTip>
+                    </TableHead>
+                    {showCache && (
+                      <TableHead className="text-end" collapse="lg">
+                        <HelpTip text={tip("usage_tab.cache.savings")}>
+                          {msg("usage_tab.cache.savings")}
+                        </HelpTip>
+                      </TableHead>
+                    )}
                     <TableHead className="pe-4 text-end" collapse="lg">
-                      {msg("usage_tab.col.latency")}
+                      <HelpTip text={tip("usage_tab.col.latency")}>
+                        {msg("usage_tab.col.latency")}
+                      </HelpTip>
                     </TableHead>
                   </TableRow>
                 </TableHeader>
@@ -646,9 +649,19 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
                         <TableCell className="text-end tabular-nums" collapse="md">
                           {activity(g, formatCount(g.inputTokens))}
                         </TableCell>
+                        {showCache && (
+                          <TableCell className="text-end tabular-nums" collapse="md">
+                            {activity(g, cached(g))}
+                          </TableCell>
+                        )}
                         <TableCell className="text-end tabular-nums" collapse="md">
                           {activity(g, formatCount(g.outputTokens))}
                         </TableCell>
+                        {showCache && (
+                          <TableCell className="text-end tabular-nums" dir="ltr" collapse="lg">
+                            {savings(g)}
+                          </TableCell>
+                        )}
                         <TableCell className="pe-4 text-end tabular-nums" collapse="lg">
                           {activity(g, formatLatency(g.avgLatencyMs))}
                         </TableCell>
@@ -683,9 +696,19 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
                     <TableCell className="text-end tabular-nums" collapse="md">
                       {formatCount(total.inputTokens)}
                     </TableCell>
+                    {showCache && (
+                      <TableCell className="text-end tabular-nums" collapse="md">
+                        {cached(total)}
+                      </TableCell>
+                    )}
                     <TableCell className="text-end tabular-nums" collapse="md">
                       {formatCount(total.outputTokens)}
                     </TableCell>
+                    {showCache && (
+                      <TableCell className="text-end tabular-nums" dir="ltr" collapse="lg">
+                        {savings(total)}
+                      </TableCell>
+                    )}
                     <TableCell className="pe-4 text-end tabular-nums" collapse="lg">
                       {formatLatency(total.avgLatencyMs)}
                     </TableCell>

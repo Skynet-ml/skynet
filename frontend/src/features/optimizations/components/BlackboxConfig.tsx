@@ -32,6 +32,8 @@ import { harnessLabel } from "@/shared/lib/blackbox-harness";
 import { SandboxProviderIcon, sandboxProviderLabel } from "@/shared/lib/sandbox-provider";
 import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
+import { ProgressBar } from "@/shared/ui/progress-bar";
+import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
 import type {
   BlackboxBudget,
   BlackboxProposer,
@@ -45,7 +47,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { tip } from "@/shared/lib/tooltips";
 import { perLocale } from "@/shared/lib/per-locale";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { formatCentsUsd } from "@/features/billing";
+import { formatBudgetUsd, formatCentsUsd } from "@/features/billing";
 import { runEstimateLabelKey } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { TERMS } from "@/shared/lib/terms";
@@ -58,6 +60,8 @@ import {
   SplitBar,
 } from "./ConfigCarousel";
 import { runtimeLabelKey } from "../lib/runtime-label";
+import { budgetPaceLine } from "../lib/budget-pace";
+import { limitPaceCents } from "../lib/run-lifecycle";
 
 const BLACKBOX_SLIDES = perLocale(() => [
   {
@@ -71,6 +75,12 @@ const BLACKBOX_SLIDES = perLocale(() => [
     label: `${msg("auto.features.optimizations.components.configtab.5")}${TERMS.optimization}`,
     icon: <Gear className="size-5" />,
     tip: tip("blackbox.config.section.optimization"),
+  },
+  {
+    id: "budget",
+    label: msg("submit.v2.optimizer.budget.title"),
+    icon: <Wallet className="size-5" />,
+    tip: tip("blackbox.config.section.budget"),
   },
   {
     id: "models",
@@ -312,17 +322,36 @@ export function BlackboxConfigCard({
       icon: <SandboxProviderIcon id={sandboxProvider} />,
     });
   }
-  if (hasCostCap) {
-    generalRows.push({
-      label: msg("submit.budget.label"),
-      value:
-        costCap != null ? formatCentsUsd(costCap, locale) : msg("submit.budget.uncapped_short"),
-      icon: <Coins />,
+  const spend = job.execution_budget;
+  const spendCapped = spend != null && !spend.uncapped;
+  const spendUsed = spend ? limitPaceCents(spend) : null;
+  const pace = ACTIVE_STATUSES.has(job.status) ? budgetPaceLine(job.latest_metrics ?? {}) : null;
+  const paceText =
+    pace == null
+      ? null
+      : pace.kind === "calibrating"
+        ? msg("usage_tab.pace.calibrating")
+        : formatMsg(
+            pace.kind === "iterations" ? "usage_tab.pace.iterations" : "usage_tab.pace.evaluations",
+            { count: pace.count },
+          );
+  const budgetRows: ConfigRow[] = [];
+  if (spend && spendUsed) {
+    const spent = formatCentsUsd(spendUsed.spentCents, locale);
+    budgetRows.push({
+      label: msg("usage_tab.summary.spent"),
+      value: spendCapped
+        ? formatMsg("usage_tab.pace.spent_of_limit", {
+            spent,
+            limit: formatBudgetUsd(String(spend.total_cents), locale),
+          })
+        : formatMsg("usage_tab.pace.spent_uncapped", { spent }),
+      icon: <Wallet />,
     });
   }
   const estimateLabelKey = runEstimateLabelKey(tokenSource, isLocalMode());
   if (estimateLabelKey && estimateLow != null && estimateHigh != null) {
-    generalRows.push({
+    budgetRows.push({
       label: <HelpTip text={tip("submit.estimate")}>{msg(estimateLabelKey)}</HelpTip>,
       // Isolate "low–high" as one LTR run (U+2066…U+2069) so the dash between
       // the two number groups doesn't flip them under RTL.
@@ -342,19 +371,17 @@ export function BlackboxConfigCard({
         ? formatMsg("submit.blackbox.review.start_parts", { n: Object.keys(seed).length })
         : msg("submit.blackbox.review.start_none");
 
-  const optimizationRows: ConfigRow[] = [
-    {
-      label: (
-        <HelpTip text={tip("blackbox.config.budget_runs")}>
-          {msg("optimization.blackbox.config.budget_runs_label")}
-        </HelpTip>
-      ),
-      value: String(budget.max_scorer_runs ?? "—"),
-      icon: <Gauge />,
-    },
-  ];
+  budgetRows.push({
+    label: (
+      <HelpTip text={tip("blackbox.config.budget_runs")}>
+        {msg("optimization.blackbox.config.budget_runs_label")}
+      </HelpTip>
+    ),
+    value: String(budget.max_scorer_runs ?? "—"),
+    icon: <Gauge />,
+  });
   if (budget.max_iterations != null) {
-    optimizationRows.push({
+    budgetRows.push({
       label: (
         <HelpTip text={tip("blackbox.config.budget_iterations")}>
           {msg("optimization.blackbox.config.budget_iterations_label")}
@@ -366,21 +393,23 @@ export function BlackboxConfigCard({
   }
   const stopScore = runStopScore(budget, target);
   if (stopScore != null) {
-    optimizationRows.push({
+    budgetRows.push({
       label: msg("optimization.blackbox.config.budget_stop_label"),
       value: String(stopScore),
       icon: <Target />,
     });
   }
-  optimizationRows.push({
-    label: (
-      <HelpTip text={tip("submit.blackbox.seed")}>
-        {msg("submit.blackbox.start.seed_label")}
-      </HelpTip>
-    ),
-    value: seedValue,
-    icon: <Stack />,
-  });
+  const optimizationRows: ConfigRow[] = [
+    {
+      label: (
+        <HelpTip text={tip("submit.blackbox.seed")}>
+          {msg("submit.blackbox.start.seed_label")}
+        </HelpTip>
+      ),
+      value: seedValue,
+      icon: <Stack />,
+    },
+  ];
   const toolCallsRow = (calls: number): ConfigRow => ({
     label: (
       <HelpTip text={tip("submit.blackbox.proposer_max_tool_calls")}>
@@ -652,6 +681,34 @@ export function BlackboxConfigCard({
             )}
 
             {activeSlide === 2 && (
+              <div className="flex flex-col">
+                {hasCostCap && (
+                  <SlideHeroCard
+                    index={0}
+                    label={msg("submit.budget.label")}
+                    value={
+                      costCap != null
+                        ? formatCentsUsd(costCap, locale)
+                        : msg("submit.budget.uncapped_short")
+                    }
+                    icon={<Coins />}
+                  />
+                )}
+                {spendCapped && spendUsed && (
+                  <div className="py-2.5">
+                    <ProgressBar value={spendUsed.usedCents} max={spend.total_cents} />
+                  </div>
+                )}
+                <MiniGrid rows={budgetRows} />
+                {paceText && (
+                  <div aria-live="polite">
+                    <SlideNote label={msg("usage_tab.pace.title")} text={paceText} />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeSlide === 3 && (
               <div>
                 {reflectionCard || taskCard || scorerModelCard || target.model ? (
                   <div className="flex flex-col">
@@ -693,7 +750,7 @@ export function BlackboxConfigCard({
               </div>
             )}
 
-            {activeSlide === 3 && (
+            {activeSlide === 4 && (
               <div className="flex flex-col">
                 <div className="flex flex-col">
                   <SlideHeroCard
@@ -721,7 +778,7 @@ export function BlackboxConfigCard({
               </div>
             )}
 
-            {activeSlide === 4 && (
+            {activeSlide === 5 && (
               <div className="flex flex-col">
                 <div className="flex flex-col">
                   <SlideHeroCard

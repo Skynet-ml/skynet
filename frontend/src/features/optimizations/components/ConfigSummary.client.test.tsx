@@ -55,8 +55,10 @@ after(() => dom.window.close());
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ConfigTab } = await import("./ConfigTab");
+const { setClientLocale } = await import("@/shared/lib/runtime-locale");
+const { buildActiveCatalog } = await import("@/shared/lib/messages.server");
 
-async function mount(type: "blackbox") {
+async function mount(type: "blackbox", job: Partial<OptimizationStatusResponse> = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -106,6 +108,7 @@ async function mount(type: "blackbox") {
               name: "fallback",
               module_name: "predict",
               optimizer_name: "gepa",
+              ...job,
             } as OptimizationStatusResponse
           }
           payload={
@@ -142,22 +145,22 @@ for (const type of ["blackbox"] as const) {
     const m = await mount(type);
     try {
       const tabs = [...m.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-      assert.equal(tabs.length, 5);
+      assert.equal(tabs.length, 6);
       assert.equal(tabs[0]!.getAttribute("aria-selected"), "true");
       assert.match(m.host.textContent!, /Saved configuration name/);
       assert.ok(m.host.textContent!.includes("Saved description ".repeat(35)));
       assert.ok(!m.host.querySelector('[aria-current="step"]'));
       assert.ok(!m.host.innerHTML.includes("min-h-40"));
-      await React.act(async () => tabs[2]!.click());
+      await React.act(async () => tabs[3]!.click());
       await React.act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 60));
       });
       const panel = m.host.querySelector('[role="tabpanel"]')!;
-      assert.equal(panel.getAttribute("aria-labelledby"), tabs[2]!.id);
+      assert.equal(panel.getAttribute("aria-labelledby"), tabs[3]!.id);
       for (const value of ["0.37", "731", "https://models.example.test/v1"])
         assert.ok(panel.textContent!.includes(value), value);
       assert.ok(panel.querySelector("[inert]"));
-      await key(tabs[2]!, "End");
+      await key(tabs[3]!, "End");
       assert.equal(tabs.at(-1)!.getAttribute("aria-selected"), "true");
       assert.ok(document.activeElement === tabs.at(-1));
       await key(tabs.at(-1)!, "Home");
@@ -170,3 +173,40 @@ for (const type of ["blackbox"] as const) {
     }
   });
 }
+
+void test("blackbox Budget slide shows the spend, the limit bar and a live pace note", async () => {
+  // The other test reads message keys; this one checks the English amounts and pace text.
+  setClientLocale("en");
+  (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+    buildActiveCatalog("en");
+  const m = await mount("blackbox", {
+    status: "running",
+    execution_budget: {
+      job_id: "job-1",
+      total_cents: 500,
+      uncapped: false,
+      run_spent_cents: "120",
+      reserved_cents: "30",
+    } as unknown as OptimizationStatusResponse["execution_budget"],
+    latest_metrics: { tqdm_budget_calibrating: false, tqdm_budget_iterations_left: 4 },
+  });
+  try {
+    const tabs = [...m.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    await React.act(async () => tabs[2]!.click());
+    await React.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    const panel = m.host.querySelector('[role="tabpanel"]')!;
+    assert.match(panel.textContent!, /Spent/);
+    assert.match(panel.textContent!, /\$1\.20 of \$5/);
+    const bar = panel.querySelector('[role="progressbar"]');
+    assert.ok(bar, "limit progress bar");
+    assert.equal(bar.getAttribute("aria-valuenow"), "150");
+    assert.equal(bar.getAttribute("aria-valuemax"), "500");
+    const pace = panel.querySelector('[aria-live="polite"]');
+    assert.ok(pace, "live pace note");
+    assert.match(pace.textContent!, /Budget left covers about 4 more iterations/);
+  } finally {
+    await m.close();
+  }
+});
