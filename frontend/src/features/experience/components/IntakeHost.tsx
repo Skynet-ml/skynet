@@ -466,31 +466,28 @@ function IntakeSurface() {
                 goNext();
               }}
             />
-            {/* Changes only the draft, not the billing answer.
-                Local budgets check no balance, so the switch would change nothing there. */}
-            {!isLocalMode() && (
-              <label className="mt-3 flex items-start gap-3 text-sm">
-                <Switch
-                  checked={answers.setup_from_wallet ?? storedFromWallet ?? true}
-                  onCheckedChange={(next) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      answers: { ...prev.answers, setup_from_wallet: next },
-                    }))
-                  }
-                  aria-describedby="intake-setup-billing-hint"
-                />
-                <span className="space-y-0.5">
-                  <span className="block font-medium">{msg("settings.setup_billing.label")}</span>
-                  <span
-                    id="intake-setup-billing-hint"
-                    className="block text-xs text-muted-foreground"
-                  >
-                    {msg("settings.setup_billing.description")}
-                  </span>
+            {/* Changes only the draft, not the billing answer. */}
+            <label className="mt-3 flex items-start gap-3 text-sm">
+              <Switch
+                checked={answers.setup_from_wallet ?? storedFromWallet ?? true}
+                onCheckedChange={(next) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    answers: { ...prev.answers, setup_from_wallet: next },
+                  }))
+                }
+                aria-describedby="intake-setup-billing-hint"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-medium">{msg("settings.setup_billing.label")}</span>
+                <span
+                  id="intake-setup-billing-hint"
+                  className="block text-xs text-muted-foreground"
+                >
+                  {msg("settings.setup_billing.description")}
                 </span>
-              </label>
-            )}
+              </span>
+            </label>
           </>
         );
       }
