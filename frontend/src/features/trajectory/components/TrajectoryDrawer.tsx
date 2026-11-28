@@ -351,20 +351,23 @@ export function TrajectoryDrawer({
   );
   // The drawer stays mounted while closed and the panels select the winner
   // then, so only an open drawer loads the replay; closing it stops the load.
-  const replay = useCandidateReplay(
+  const live = useCandidateReplay(
     implementation?.optimizationId,
     implementation?.source,
     open ? workWindow : null,
   );
+  // The sheet keeps its content during the slide-out, so a closed drawer keeps
+  // the last open replay and its layout does not change while it closes.
+  const [held, setHeld] = useState(live);
+  if (open && held !== live) setHeld(live);
+  const replay = open ? live : held;
   // The file browser opens wide; the owner's replay takes its place, so the drawer
   // opens narrow while the replay loads or shows steps and wide when it has none.
-  // A closed drawer keeps the narrow width for a scored version, so the width
-  // does not jump when the drawer opens and the load starts.
   const fileBrowser = opensFileBrowser(
     Boolean(blackbox.renderRepoVersion),
     blackbox.isRepository === true,
     view !== null && Object.keys(view.prompt).length > 0,
-    replay.shows || replay.pending || (!open && workWindow !== null),
+    replay.shows || replay.pending,
   );
   const start = drawerWidthDefault(fileBrowser);
   const [width, setWidth] = useDrawerWidth(start.key, start.px);

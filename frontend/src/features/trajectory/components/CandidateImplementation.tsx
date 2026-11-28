@@ -402,7 +402,11 @@ export function useCandidateReplay(
   const shows = work.length > 0 && settled && !failed && !capped;
   // True from the first render of a new window, before its load starts, so the drawer width does not jump.
   const pending = stableWindow !== null && !settled;
-  return { window: stableWindow, steps, bases, work, loading, failed, capped, shows, pending };
+  // One object for one state, so the drawer can tell when the replay changed.
+  return useMemo(
+    () => ({ window: stableWindow, steps, bases, work, loading, failed, capped, shows, pending }),
+    [stableWindow, steps, bases, work, loading, failed, capped, shows, pending],
+  );
 }
 
 const TRANSPORT_BUTTON =

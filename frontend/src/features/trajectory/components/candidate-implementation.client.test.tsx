@@ -294,7 +294,15 @@ const GHOST = {
 type Selection = React.ComponentProps<typeof TrajectoryDrawer>["selection"];
 
 /** Render the drawer as the owner of a repository run sees it. */
-function Drawer({ open, selection }: { open: boolean; selection: Selection }) {
+function Drawer({
+  open,
+  selection,
+  renderRepoVersion = () => null,
+}: {
+  open: boolean;
+  selection: Selection;
+  renderRepoVersion?: () => null;
+}) {
   return (
     <TooltipProvider>
       <TrajectoryDrawer
@@ -302,7 +310,7 @@ function Drawer({ open, selection }: { open: boolean; selection: Selection }) {
         onOpenChange={() => {}}
         selection={selection}
         minibatch={[]}
-        blackbox={{ hasCases: false, rendersByText: new Map(), isRepository: true, renderRepoVersion: () => null }}
+        blackbox={{ hasCases: false, rendersByText: new Map(), isRepository: true, renderRepoVersion }}
         implementation={{ optimizationId: "run-1", windowFor: () => ({ ...WINDOW }) }}
       />
     </TooltipProvider>
@@ -332,8 +340,62 @@ void test("a closed drawer loads no steps, and opening it loads them", async () 
   container.remove();
 });
 
+void test("a closing drawer keeps its replay layout and loads no more steps", async () => {
+  stepLoads.length = 0;
+  respond = async () => page([command(1), command(2)], false);
+  // jsdom runs no CSS animations, so the sheet would unmount at once. Give its
+  // content a slide-out, so the closed drawer stays mounted as it does in a browser.
+  const realStyle = globalThis.getComputedStyle;
+  const slidingStyle = (element: Element) => {
+    const style = realStyle(element);
+    return new Proxy(style, {
+      get: (target, key) => {
+        if (key === "animationName") return element.getAttribute("data-state") === "closed" ? "slide-out" : "slide-in";
+        const value = Reflect.get(target, key, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  };
+  Object.assign(globalThis, { getComputedStyle: slidingStyle });
+  const calls: number[] = [];
+  const renderRepoVersion = () => {
+    calls.push(1);
+    return null;
+  };
+  const tabs = () => Array.from(document.querySelectorAll("[role='tab']"), (tab) => tab.textContent);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const selection: Selection = { kind: "candidate", node: NODE, parent: null };
+  try {
+    await React.act(async () =>
+      root.render(<Drawer open selection={selection} renderRepoVersion={renderRepoVersion} />),
+    );
+    await settle();
+    assert.equal(stepLoads.length, 1, stepLoads.join("\n"));
+    const open = tabs();
+    assert.equal(open.length, 2, open.join(", "));
+    // The files show while the replay loads (they stay if it ends empty), so count only the close.
+    calls.length = 0;
+    await React.act(async () =>
+      root.render(<Drawer open={false} selection={selection} renderRepoVersion={renderRepoVersion} />),
+    );
+    await settle();
+    assert.ok(document.querySelector("[data-state='closed'][role='dialog']"), "the sheet unmounted before its slide-out");
+    assert.deepEqual(tabs(), open);
+    assert.equal(calls.length, 0);
+    assert.equal(stepLoads.length, 1, stepLoads.join("\n"));
+  } finally {
+    Object.assign(globalThis, { getComputedStyle: realStyle });
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 void test("the owner's drawer opens narrow for a scored version and wide for a rejected one", async () => {
   stepLoads.length = 0;
+  const savedWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  const savedStorage = { ...window.localStorage };
   window.localStorage.clear();
   // jsdom's window is 1024px wide, and the drawer caps its width below the window.
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 });
@@ -342,11 +404,17 @@ void test("the owner's drawer opens narrow for a scored version and wide for a r
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () => root.render(<Drawer open selection={{ kind: "candidate", node: NODE, parent: null }} />));
-  assert.equal(drawerWidth(), "520px");
-  await React.act(async () => root.render(<Drawer open selection={{ kind: "rejected", ghost: GHOST, parent: NODE }} />));
-  await settle();
-  assert.equal(drawerWidth(), "1080px");
-  await React.act(async () => root.unmount());
-  container.remove();
+  try {
+    await React.act(async () => root.render(<Drawer open selection={{ kind: "candidate", node: NODE, parent: null }} />));
+    assert.equal(drawerWidth(), "520px");
+    await React.act(async () => root.render(<Drawer open selection={{ kind: "rejected", ghost: GHOST, parent: NODE }} />));
+    await settle();
+    assert.equal(drawerWidth(), "1080px");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+    if (savedWidth) Object.defineProperty(window, "innerWidth", savedWidth);
+    window.localStorage.clear();
+    for (const [key, value] of Object.entries(savedStorage)) window.localStorage.setItem(key, value);
+  }
 });
