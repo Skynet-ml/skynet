@@ -3182,6 +3182,31 @@ def test_one_reply_past_the_tool_call_cap_runs_only_the_calls_under_the_cap(
     assert [kind for _, kind, _ in _steps(engine)] == ["model", "command", "command", "command"]
 
 
+def test_with_no_tool_call_cap_one_reply_runs_every_call(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """With ``max_tool_calls=None``, a reply of five calls commits all five commands (SKY-1032).
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    calls = [{"id": f"b{i}", "name": "bash", "arguments": {"command": "true"}} for i in range(5)]
+    many: Turn = lambda n: calls  # noqa: E731
+    model = _Researcher([many])
+    loop, boxes = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
+
+    with pytest.raises(RuntimeError, match="without scoring any candidate through the evaluate tool"):
+        _run(loop, native_options=_options(max_tool_calls=None))
+
+    assert len(model.calls) == 2
+    assert boxes.opened == 5
+    assert [kind for _, kind, _ in _steps(engine)] == ["model", *["command"] * 5, "model"]
+
+
 def test_an_argument_at_the_depth_bound_is_read_and_one_past_it_is_refused() -> None:
     """Arguments nested exactly ``MAX_ARGUMENT_DEPTH`` levels are read; one level more is refused."""
     at_bound = {"pad": functools.reduce(lambda inner, _: [inner], range(loop_tools.MAX_ARGUMENT_DEPTH - 1), 0)}

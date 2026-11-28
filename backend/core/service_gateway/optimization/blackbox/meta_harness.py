@@ -431,7 +431,7 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         """Run one proposer session as a tool loop: one step per model reply and per command.
 
         The proposer cap counts only committed costs, so a resume makes the same choices. The session also ends
-        as out of budget after the proposer's ``max_tool_calls`` commands, at a prompt over
+        as out of budget after the proposer's ``max_tool_calls`` commands if set, at a prompt over
         ``loop_tools.MAX_PROMPT_BYTES``, or at a model call that fails after the session ran a command; all depend
         only on the committed replies, results and failures, so a resume ends it at the same place.
 
@@ -488,7 +488,8 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
             if remaining_cost is not None and float(spent) / 100 >= remaining_cost:
                 exhausted = True
                 break
-            # A reply with tool calls runs at least one command, so the command cap also bounds the turns.
+            # Every turn adds to the transcript, so the prompt cap and the spending budget bound the turns, and a
+            # set command cap bounds them too.
             # A session at a cap ends as out of budget, so its iteration still reads ``pending_eval.json``, and the
             # run does not stop.
             capped = self._max_tool_calls is not None and commands >= self._max_tool_calls

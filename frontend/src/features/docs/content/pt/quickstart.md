@@ -49,7 +49,7 @@ A terceira etapa é **Otimizador** ("Otimizador, modelos e orçamento").
 
 - Mantenha o otimizador em **Auto**.
 - Selecione um **Modelo de reflexão**. O otimizador o usa para escrever novas versões. Este modelo é obrigatório.
-- Em **Orçamento**, mantenha **Máx. de execuções do avaliador** no valor padrão de 200.
+- Em **Orçamento**, deixe **Máx. de execuções do avaliador** vazio. Assim, o orçamento total interrompe a execução.
 
 Leia [Motores](/docs/concepts/engines) para escolher um motor específico.
 

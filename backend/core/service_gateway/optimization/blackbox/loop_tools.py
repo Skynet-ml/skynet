@@ -63,7 +63,7 @@ MODEL_ATTEMPTS = 3
 # A rate limit (429) often clears in seconds, so a wait between attempts keeps a short burst from failing all of them.
 MODEL_RETRY_WAIT_SECONDS = 10.0
 # Every turn sends the whole transcript again, and each command can add up to two clipped outputs. This cap, and
-# the proposer's ``max_tool_calls``, keep the prompt inside the model's context. The prompt size depends only on
+# the proposer's ``max_tool_calls`` if set, keep the prompt inside the model's context. The prompt size depends only on
 # the committed replies and results, so a resume stops a session at the same place. A byte-level token holds at
 # least one byte, so UTF-8 bytes bound the tokens of any output (Hebrew, base64 or binary-ish text can be about one
 # token a character). A 200k-token context, less 64k tokens of answer and 8k for the tool and message framing,

@@ -28,8 +28,6 @@ import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { useUserPrefs } from "../hooks/use-user-prefs";
 
 const ENGINES: readonly OptimizerChoice[] = ["auto", ...BLACKBOX_OPTIMIZERS];
-// Mirrors the wizard's own default, the backend BlackboxBudget default.
-const DEFAULT_MAX_RUNS = 200;
 
 type ModelRole = "optimizerTaskModel" | "optimizerReflectionModel";
 
@@ -139,13 +137,22 @@ export function OptimizationDefaults() {
       <SettingsRow
         icon={Target}
         label={msg("settings.optimization.max_runs.label")}
-        description={msg("settings.optimization.max_runs.description")}
+        description={
+          <>
+            {msg("settings.optimization.max_runs.description")}
+            {/* Like the wizard: with no saved value a new run has no scorer-run cap (SKY-1032). */}
+            {prefs.optimizerMaxRuns == null && (
+              <span className="block">{msg("submit.v2.optimizer.budget.no_run_limit")}</span>
+            )}
+          </>
+        }
       >
         <NumberInput
           id="settings-optimizer-max-runs"
           size="sm"
-          value={prefs.optimizerMaxRuns ?? DEFAULT_MAX_RUNS}
+          value={prefs.optimizerMaxRuns ?? ""}
           onChange={(value) => setPref("optimizerMaxRuns", value)}
+          onClear={() => setPref("optimizerMaxRuns", null)}
           min={1}
           max={100000}
           step={10}

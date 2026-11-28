@@ -189,17 +189,24 @@ STORED_PAYLOAD_KEY = "stored_payload"
 STORED_PAYLOAD_CONTEXT = {STORED_PAYLOAD_KEY: True}
 
 
+# The scorer server counts a run with no scorer-run cap against this number,
+# because the engines need a finite one.
+MAX_SCORER_RUNS = 100_000
+# With no scorer-run cap, a phase that needs a finite share of scorer runs
+# (the Auto exploration lanes, the Best-of-N samples before validation) plans
+# with this many, so the spending budget does not end the run before the next
+# phase starts (SKY-1032).
+UNCAPPED_PLAN_RUNS = 200
+
+
 # Hard stops for a run. ``max_scorer_runs`` caps optimizer-driven scorer
 # calls (the final run that re-scores the starting point and the winner is
-# outside the cap). ``None`` sets no scorer-run cap, so the run's total
-# spending budget is its stop; the scorer server then counts against
-# ``MAX_SCORER_RUNS``, because the engines plan with a finite number;
+# outside the cap). An omitted value still defaults to 200. ``None`` sets no
+# scorer-run cap, so the run's total spending budget is its stop; the wizard
+# sends an explicit ``None`` for a new run (SKY-1032).
 # ``max_iterations`` caps proposer rounds for the engines that iterate
 # (Meta-Harness, AutoSaddler, ShinkaEvolve generations). The stop score is
 # ``[outcome] target`` in the repository's ascent.toml (SKY-691).
-MAX_SCORER_RUNS = 100_000
-
-
 class BlackboxBudget(BaseModel):
     max_scorer_runs: int | None = Field(default=200, ge=1, le=MAX_SCORER_RUNS)
     max_iterations: int | None = Field(default=None, ge=1, le=1_000)

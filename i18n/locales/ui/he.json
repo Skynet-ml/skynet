@@ -2659,7 +2659,7 @@
   "tooltip.analytics.optimizer_comparison": "אחוז הצלחה, שיפור ממוצע וזמן ריצה ממוצע לכל {term.optimizer} — לחיצה על שורה מסננת לפיו",
   "tooltip.blackbox.config.agent_model": "המודל שהסוכן המיועד לאופטימיזציה רץ עליו בזמן שהמועמדים מקבלים ציון",
   "tooltip.blackbox.config.budget_iterations": "תקרה למספר איטרציות האופטימיזציה — האופטימיזציה נעצרת כאן גם אם נותר תקציב הרצות מדד",
-  "tooltip.blackbox.config.budget_runs": "מספר הרצות המדד המרבי שהאופטימיזציה רשאית לנצל — התקציב המרכזי שלה",
+  "tooltip.blackbox.config.budget_runs": "מספר הרצות המדד המרבי שהאופטימיזציה רשאית לנצל. שדה ריק פירושו ללא הגבלה, והתקציב הכולל עוצר את ההרצה",
   "tooltip.blackbox.config.cases": "כמה מקרים עם ציון נאספו באשף כדי שהמדד ישפוט מולם את המועמדים",
   "tooltip.blackbox.config.engine": "מנוע האופטימיזציה שהציע ושכלל גרסאות מועמדות",
   "tooltip.blackbox.config.reflection_model": "המודל שמנתח את משוב המדד ומציע כל גרסה מועמדת חדשה",

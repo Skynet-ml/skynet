@@ -741,8 +741,8 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
                     killed = True
                     break
                 write_up += 1
-            # The prompt cap keeps the transcript inside the model's context. A reply with tool calls makes at least
-            # one call, so the tool-call cap bounds the turns.
+            # The prompt cap keeps the transcript inside the model's context. Every turn adds to the transcript, so
+            # the prompt cap and the spending budget bound the turns, and a set tool-call cap bounds them too.
             if loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
                 killed = True
                 break

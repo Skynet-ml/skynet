@@ -49,7 +49,7 @@ Kuralların tamamı için [Veri kümeleri ve bölmeler](/docs/concepts/datasets)
 
 - Optimize ediciyi **Auto** olarak bırakın.
 - Bir **Yansıtma modeli** seçin. Optimize edici yeni sürümleri yazmak için bu modeli kullanır. Bu model zorunludur.
-- **Bütçe** altında **Maksimum puanlayıcı çalıştırması** değerini varsayılan 200'de bırakın.
+- **Bütçe** altında **Maksimum puanlayıcı çalıştırması** alanını boş bırakın. Böylece çalıştırmayı toplam bütçe durdurur.
 
 Belirli bir motor seçmek için [Motorlar](/docs/concepts/engines) sayfasını okuyun.
 

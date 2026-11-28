@@ -49,7 +49,7 @@ El tercer paso es **Optimizador** («Optimizador, modelos y presupuesto»).
 
 - Deja el optimizador en **Auto**.
 - Selecciona un **Modelo de reflexión**. El optimizador lo usa para escribir versiones nuevas. Este modelo es obligatorio.
-- En **Presupuesto**, deja **Máximo de ejecuciones del evaluador** en su valor predeterminado de 200.
+- En **Presupuesto**, deja **Máximo de ejecuciones del evaluador** vacío. Así, el presupuesto total detiene la ejecución.
 
 Lee [Motores](/docs/concepts/engines) para elegir un motor concreto.
 

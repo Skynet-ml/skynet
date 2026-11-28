@@ -2846,7 +2846,7 @@
   "optimization.progress.blackbox": "Scorer runs",
   "tooltip.blackbox.config.agent_model": "The model the optimized agent runs on while candidates are scored",
   "tooltip.blackbox.config.budget_iterations": "An upper bound on optimization iterations — the optimization stops here even with scorer budget left",
-  "tooltip.blackbox.config.budget_runs": "The maximum number of scorer runs the optimization may spend — its main budget",
+  "tooltip.blackbox.config.budget_runs": "The maximum number of scorer runs the optimization may spend. Empty means no limit, and the total spending budget stops the run",
   "tooltip.blackbox.config.cases": "How many graded cases the wizard captured for the scorer to judge candidates against",
   "tooltip.blackbox.config.engine": "The optimization engine that proposed and refined candidate versions",
   "tooltip.blackbox.config.reflection_model": "The model that studies scorer feedback and proposes each new candidate version",

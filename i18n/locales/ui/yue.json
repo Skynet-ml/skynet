@@ -969,7 +969,7 @@
   "submit.recipe.title": "你想最佳化啲乜嘢？",
   "tooltip.blackbox.config.agent_model": "評分候選版本嗰陣，優化緊嘅代理運行所用嘅模型",
   "tooltip.blackbox.config.budget_iterations": "優化迭代次數上限 — 就算評分器預算有剩，運行都會喺呢度停",
-  "tooltip.blackbox.config.budget_runs": "優化最多可以用幾多次評分器執行 — 佢嘅主要預算",
+  "tooltip.blackbox.config.budget_runs": "優化最多可以用幾多次評分器執行。留空即係冇上限，由總預算停止運行",
   "tooltip.blackbox.config.cases": "精靈收集咗幾多個有分數嘅案例，俾評分器用嚟判斷候選版本",
   "tooltip.blackbox.config.engine": "提出同改良候選版本嘅優化引擎",
   "tooltip.blackbox.config.reflection_model": "分析評分器反饋、提出每個新候選版本嘅模型",

@@ -969,7 +969,7 @@
   "submit.recipe.title": "何を最適化しますか？",
   "tooltip.blackbox.config.agent_model": "候補の採点中に、最適化対象のエージェントが動くモデル",
   "tooltip.blackbox.config.budget_iterations": "最適化の反復回数の上限 — スコアラー予算が残っていてもここで停止します",
-  "tooltip.blackbox.config.budget_runs": "最適化が使えるスコアラー実行の上限 — この実行の主な予算です",
+  "tooltip.blackbox.config.budget_runs": "最適化が使えるスコアラー実行の上限です。空欄なら上限はなく、総予算で実行が止まります",
   "tooltip.blackbox.config.cases": "スコアラーが候補を判定するためにウィザードが集めた採点済みケースの数",
   "tooltip.blackbox.config.engine": "候補バージョンを提案し磨き上げた最適化エンジン",
   "tooltip.blackbox.config.reflection_model": "スコアラーのフィードバックを分析し、新しい候補バージョンを提案するモデル",

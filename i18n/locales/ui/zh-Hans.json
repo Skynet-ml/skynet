@@ -969,7 +969,7 @@
   "submit.recipe.title": "你想优化什么？",
   "tooltip.blackbox.config.agent_model": "为候选版本打分时，被优化的代理所运行的模型",
   "tooltip.blackbox.config.budget_iterations": "优化迭代次数上限 — 即使评分器预算有剩余，运行也会在此停止",
-  "tooltip.blackbox.config.budget_runs": "优化最多可花费的评分器运行次数 — 它的主要预算",
+  "tooltip.blackbox.config.budget_runs": "优化最多可花费的评分器运行次数。留空表示不设上限，由总预算停止运行",
   "tooltip.blackbox.config.cases": "向导收集了多少个已打分的案例，供评分器评判候选版本",
   "tooltip.blackbox.config.engine": "提出并改进候选版本的优化引擎",
   "tooltip.blackbox.config.reflection_model": "分析评分器反馈并提出每个新候选版本的模型",

@@ -13,6 +13,7 @@ from gepa.oa.config import OptimizeAnythingConfig
 from gepa.oa.engines.best_of_n import BestOfNEngine as UpstreamBestOfN
 
 from ....exceptions import ServiceError
+from ....models.blackbox import MAX_SCORER_RUNS, UNCAPPED_PLAN_RUNS
 from ..budget_stop import BudgetReached
 from .feedback import emit_candidate
 from .harness_bridge import hashed_kind
@@ -190,8 +191,11 @@ class BestOfNEngine:
             # no sample completes, and the result is unescaped below, so the
             # seed goes in encoded like the brief's file text.
             sampled = replace(task, seed_candidate=_escape_backticks(task.seed_candidate))
-        finalists = _validation_finalists(task, server)
-        sampling = server.lane(server.remaining - finalists * len(task.valset))
+        # With no scorer-run cap the samples and their validation share a planned size, so the spending
+        # budget does not end the run before the validation phase (SKY-1032).
+        planned = min(server.remaining, UNCAPPED_PLAN_RUNS) if server.max_evals >= MAX_SCORER_RUNS else server.remaining
+        finalists = _validation_finalists(task, planned)
+        sampling = server.lane(planned - finalists * len(task.valset))
         upstream = upstream_server(sampled, sampling, ctx, on_eval=_SampleStream(task, sampling, ctx))
         result = None
         budget_stop = None
@@ -464,12 +468,12 @@ def _visible(seed: RepoSeed, path: str) -> bool:
     return hashed_kind(seed.hidden_hashes, path) is None
 
 
-def _validation_finalists(task: Task, server: EvalServer) -> int:
+def _validation_finalists(task: Task, remaining: int) -> int:
     """Return how many top samples to re-score on the validation cases.
 
     Args:
         task: Train cases and the validation split.
-        server: Run accounting.
+        remaining: The scorer runs the samples and their validation share.
 
     Returns:
         The number of finalists whose validation scoring the budget can
@@ -479,7 +483,7 @@ def _validation_finalists(task: Task, server: EvalServer) -> int:
     if not task.valset:
         return 0
     per_sample = max(1, len(task.cases))
-    spare = server.remaining - 2 * per_sample
+    spare = remaining - 2 * per_sample
     return max(0, min(_MAX_FINALISTS, spare // len(task.valset)))
 
 
