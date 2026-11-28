@@ -3,7 +3,6 @@
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CaretLeft, CaretRight, CircleNotch } from "@/shared/ui/icons";
-import { AgentPillDock } from "@/features/agent-panel";
 import { Button } from "@/shared/ui/primitives/button";
 import { Card, CardContent, CardTitle } from "@/shared/ui/primitives/card";
 import { cn } from "@/shared/lib/utils";
@@ -251,10 +250,6 @@ export function TaggerAutotagLive({ config, data, annotations, status }: Props) 
                 {msg("tagger.assist.autotag.follow_latest")}
               </Button>
             )}
-            {/* The floating agent pill would cover the Next button on this
-                viewport-locked surface; docking it here keeps it out of the
-                way and reachable. */}
-            <AgentPillDock />
           </div>
 
           <Button

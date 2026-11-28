@@ -12,7 +12,7 @@ import {
 import { motion } from "motion/react";
 import { toast } from "react-toastify";
 
-import { useHideAgentPill, useWizardStateOptional } from "@/features/agent-panel";
+import { useWizardStateOptional } from "@/features/agent-panel";
 import { useAddFundsAction, useBalance } from "@/features/billing";
 import { useSettingsModal } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
@@ -99,9 +99,6 @@ function arrowsBelongElsewhere(target: EventTarget | null): boolean {
 }
 
 function UnifiedWizardFrame() {
-  // Each step's Auto/Manual switch is the wizard's way to its agent, so the
-  // app-wide launcher would be a second, redundant button by Continue.
-  useHideAgentPill();
   const w = useWizardV2Shell();
   const current = w.state.step;
   const index = WIZARD_STAGE[current];

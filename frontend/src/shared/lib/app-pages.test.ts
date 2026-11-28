@@ -12,8 +12,9 @@ const enCatalog = JSON.parse(
   fs.readFileSync(path.join(process.cwd(), "..", "i18n", "locales", "ui", "en.json"), "utf8"),
 ) as Record<string, string>;
 
-// Routes a signed-in user never navigates to by name.
-const NOT_SEARCHABLE = new Set(["/login", "/desktop/link", "/mcp/authorize"]);
+// Routes a signed-in user never navigates to by name. /chat has its own
+// search action in global-search.tsx, shown only while the agent is enabled.
+const NOT_SEARCHABLE = new Set(["/login", "/desktop/link", "/mcp/authorize", "/chat"]);
 
 function staticRoutes(dir: string, segments: string[] = []): string[] {
   const routes: string[] = [];

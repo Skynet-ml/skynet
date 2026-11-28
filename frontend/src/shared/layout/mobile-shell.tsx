@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Compass, House, UserCircle, type Icon } from "@/shared/ui/icons";
+import { ChatsCircle, Compass, House, UserCircle, type Icon } from "@/shared/ui/icons";
 import { GlobalSearch } from "@/shared/layout/global-search";
 import { AccountMenu } from "@/shared/layout/account-menu";
 import { PageContainer } from "@/shared/layout/page-container";
@@ -14,7 +14,6 @@ import { cn } from "@/shared/lib/utils";
 import { APP_NAME } from "@/shared/lib/brand";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import {
-  AgentPillDock,
   GeneralistPanel,
   GeneralistPanelProvider,
   WizardStateProvider,
@@ -22,6 +21,7 @@ import {
 } from "@/features/agent-panel";
 import { IntakeHost } from "@/features/experience";
 import { NotificationBell } from "@/features/notifications";
+import { ChatHistoryButton } from "@/features/sidebar";
 
 const HEADER_HEIGHT_PX = 53;
 const TABBAR_HEIGHT_PX = 56;
@@ -34,15 +34,19 @@ function TabLink({
   icon: TabIcon,
   label,
   active,
+  setupAnchor,
 }: {
   href: string;
   icon: Icon;
   label: string;
   active: boolean;
+  /** ``data-setup`` anchor for the tab a first-login setup stop points at. */
+  setupAnchor?: string;
 }) {
   return (
     <Link
       href={href}
+      data-setup={setupAnchor}
       aria-current={active ? "page" : undefined}
       className={cn(TAB_CLASS, active ? "text-primary" : "text-muted-foreground")}
     >
@@ -54,7 +58,7 @@ function TabLink({
 
 /**
  * The phone shell (viewport ≤767px): a slim top bar (wordmark + search), the
- * page, and a three-tab bottom bar — Home, Explore, Account. No sidebar, no
+ * page, and a bottom tab bar — Home, Explore, Chats (with the agent), Account. No sidebar, no
  * ambient orbs, no tutorial chrome. Every route remains accessible; authoring
  * surfaces share the desktop web implementation.
  * Providers mirror the desktop shell so streams and the agent panel behave the
@@ -86,6 +90,8 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
           {APP_NAME}
         </Link>
         <div className="flex items-center gap-1">
+          {/* The phone has no sidebar, so the chat list opens from here. */}
+          {generalistEnabled && pathname === "/chat" && <ChatHistoryButton />}
           <GlobalSearch />
           <NotificationBell />
         </div>
@@ -95,14 +101,9 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
         className="min-w-0 flex-1 pt-[var(--header-height)] pb-[var(--tabbar-height)]"
         dir={dir}
       >
-        <PageContainer>{children}</PageContainer>
+        {/* The chat fills the whole area, as in the desktop shell. */}
+        {pathname === "/chat" ? children : <PageContainer>{children}</PageContainer>}
       </main>
-
-      {/* The agent's floating pill defaults to the viewport corner, which the tab
-          bar now owns; dock it just above the bar instead. */}
-      {generalistEnabled && (
-        <AgentPillDock className="fixed end-4 bottom-[calc(var(--tabbar-height)+0.75rem)] z-30" />
-      )}
 
       <nav
         aria-label={msg("mobile.nav.aria")}
@@ -110,7 +111,7 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
         className="fixed inset-x-0 bottom-0 z-30 border-t border-border/40 bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl"
         dir={dir}
       >
-        <ul className="grid h-[56px] grid-cols-3">
+        <ul className={cn("grid h-[56px]", generalistEnabled ? "grid-cols-4" : "grid-cols-3")}>
           <li>
             <TabLink
               href="/"
@@ -127,6 +128,17 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
               active={pathname.startsWith("/explore")}
             />
           </li>
+          {generalistEnabled && (
+            <li>
+              <TabLink
+                href="/chat"
+                icon={ChatsCircle}
+                label={msg("sidebar.mode.chats")}
+                active={pathname === "/chat"}
+                setupAnchor="agent"
+              />
+            </li>
+          )}
           <li>
             <AccountMenu
               align="end"

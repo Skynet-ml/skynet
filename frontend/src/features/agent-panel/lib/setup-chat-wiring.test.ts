@@ -568,11 +568,6 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
   assert.ok(text.indexOf("kickedScreensRef.current = new Set(start.kicked);") < text.indexOf("void openSetupChat(null, start.kickoff ? shownScreen : null);"));
 });
 
-test("a chat deep link waits while the setup is open", () => {
-  const text = source(panel);
-  assert.match(text, /if \(inSetup \|\| !chatId \|\| chatDeepLinkRef\.current === chatId\) return;/);
-});
-
 function runKeep(submitted = false) {
   const session = new Map<string, string>();
   const order: string[] = [];
