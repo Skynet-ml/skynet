@@ -157,8 +157,9 @@ function DiffLine({ line }: { line: string }) {
     <span
       className={cn(
         "-mx-2.5 block px-2.5",
-        added && "bg-[var(--diff-added-bg)] text-[var(--diff-added)]",
-        removed && "bg-[var(--diff-removed-bg)] text-[var(--diff-removed)]",
+        // Only the tint marks the line; the text keeps its color so it reads in every theme.
+        added && "bg-[var(--diff-added-bg)]",
+        removed && "bg-[var(--diff-removed-bg)]",
       )}
     >
       {line}

@@ -716,7 +716,9 @@ const DARK_DIFF: Record<string, readonly [string, string]> = {
 /** Find a theme's added and removed diff colors, or the default pair for an unknown id. */
 export function diffColors(mode: "light" | "dark", id: string): readonly [string, string] {
   const map = mode === "light" ? LIGHT_DIFF : DARK_DIFF;
-  return map[id] ?? (mode === "light" ? LIGHT_DIFF_DEFAULT : DARK_DIFF_DEFAULT);
+  // hasOwn, so an id such as "constructor" from storage cannot reach Object.prototype.
+  if (Object.hasOwn(map, id)) return map[id]!;
+  return mode === "light" ? LIGHT_DIFF_DEFAULT : DARK_DIFF_DEFAULT;
 }
 
 /** Drop the characters that could end the CSS declaration the font goes into, or open a comment. */
