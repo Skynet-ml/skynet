@@ -466,7 +466,7 @@ export function MetaHarnessClimb({
             {layout.ticks.map((tick) => (
               <g key={tick.value}>
                 <line
-                  x1={CLIMB_LAYOUT.padStart - CLIMB_LAYOUT.nodeRadius - 6}
+                  x1={CLIMB_LAYOUT.padStart}
                   x2={gridEnd}
                   y1={tick.y}
                   y2={tick.y}
@@ -474,7 +474,7 @@ export function MetaHarnessClimb({
                   strokeWidth={1}
                 />
                 <text
-                  x={CLIMB_LAYOUT.padStart - CLIMB_LAYOUT.nodeRadius - 10}
+                  x={CLIMB_LAYOUT.padStart - 4}
                   y={tick.y + 3}
                   textAnchor="end"
                   fontSize={10}
@@ -486,7 +486,7 @@ export function MetaHarnessClimb({
               </g>
             ))}
             <text
-              x={CLIMB_LAYOUT.padStart - CLIMB_LAYOUT.nodeRadius - 6}
+              x={CLIMB_LAYOUT.padStart}
               y={CLIMB_LAYOUT.padTop - 18}
               fontSize={10}
               fontWeight={600}
@@ -496,7 +496,7 @@ export function MetaHarnessClimb({
               {msg("meta_harness.axis.score")}
             </text>
             <text
-              x={CLIMB_LAYOUT.padStart - CLIMB_LAYOUT.nodeRadius - 6}
+              x={CLIMB_LAYOUT.padStart}
               y={layout.height - 10}
               fontSize={10}
               fontWeight={600}

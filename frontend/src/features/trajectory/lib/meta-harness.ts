@@ -329,9 +329,9 @@ export const CLIMB_LAYOUT = {
   nodeRadius: 22,
   ringThickness: 6,
   stepMin: 88,
-  stepMax: 168,
-  padStart: 64,
-  padEnd: 44,
+  // The score axis sits at padStart; version slots run from it to padEnd.
+  padStart: 36,
+  padEnd: 8,
   padTop: 40,
   padBottom: 44,
   plotHeight: 280,
@@ -380,9 +380,10 @@ function scoreDomain(scores: number[]): ClimbLayout["domain"] {
 /**
  * Place the climb on a version-by-score plane.
  *
- * Versions sit left to right in the order they were scored; the column pitch
- * stretches to fill the width on hand between ``stepMin`` and ``stepMax``,
- * and the plot grows past ``plotHeight`` to fill the height on hand.
+ * Versions sit left to right in the order they were scored. Each version gets
+ * an equal slot of the width on hand (never narrower than ``stepMin``) and
+ * sits in the middle of it, so a short climb fills the plot instead of
+ * hugging the axis. The plot grows past ``plotHeight`` to fill the height on hand.
  */
 export function layoutClimb(
   model: ClimbModel,
@@ -404,14 +405,8 @@ export function layoutClimb(
 
   const columns = model.versions.length + (showPending ? 1 : 0);
   const available = options.availableWidth ?? 0;
-  const step =
-    columns <= 1
-      ? L.stepMin
-      : Math.max(
-          L.stepMin,
-          Math.min(L.stepMax, (available - L.padStart - L.padEnd) / (columns - 1)),
-        );
-  const xOf = (column: number): number => L.padStart + column * step;
+  const step = Math.max(L.stepMin, (available - L.padStart - L.padEnd) / Math.max(1, columns));
+  const xOf = (column: number): number => L.padStart + (column + 0.5) * step;
 
   const points: ClimbPoint[] = model.versions.map((version, column) => ({
     id: version.candidate.candidate_id,
@@ -457,7 +452,7 @@ export function layoutClimb(
     edges,
     ticks,
     domain,
-    width: L.padStart + Math.max(0, columns - 1) * step + L.padEnd,
+    width: L.padStart + Math.max(1, columns) * step + L.padEnd,
     height: L.padTop + plotHeight + L.padBottom,
   };
 }
