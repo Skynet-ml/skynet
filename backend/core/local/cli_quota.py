@@ -525,6 +525,7 @@ def use_codex_reset(settings: Settings) -> str:
         kept), ``noCredit``, ``alreadyRedeemed``, or ``error`` when Codex
         gave no clear answer.
     """
+    global _cache_generation
     answers = _codex_requests(
         settings,
         [
@@ -536,6 +537,7 @@ def use_codex_reset(settings: Settings) -> str:
         ],
     )
     with _cache_lock:
+        _cache_generation += 1
         _cache.pop("codex", None)
     result = answers.get(2, {}).get("result")
     outcome = result.get("outcome") if isinstance(result, dict) else None

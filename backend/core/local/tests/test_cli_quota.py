@@ -327,6 +327,28 @@ def test_a_read_that_spans_a_clear_does_not_store_its_old_answer() -> None:
     assert "codex" not in cli_quota._cache
 
 
+def test_a_read_that_spans_a_codex_reset_does_not_store_its_old_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Codex limit reset while a read runs keeps that read's old quota out of the cache."""
+    cli_quota.clear_quota_cache()
+    monkeypatch.setattr(cli_quota, "_codex_requests", lambda _s, _r: {2: {"result": {"outcome": "reset"}}})
+    release = threading.Event()
+    started = threading.Event()
+
+    def reader() -> dict[str, Any]:
+        started.set()
+        release.wait(5)
+        return {"status": "ok", "windows": [{"window": "5h", "used_percent": 100.0, "resets_at": None}]}
+
+    thread = threading.Thread(target=cli_quota._cached_quota, args=("codex", reader))
+    thread.start()
+    assert started.wait(5)
+    assert cli_quota.use_codex_reset(Settings()) == "reset"
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert "codex" not in cli_quota._cache
+
+
 def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two requests at the same time read each CLI once, and both get the answer."""
     calls: list[str] = []
