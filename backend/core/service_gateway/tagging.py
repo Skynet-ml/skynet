@@ -107,7 +107,7 @@ def _sanitize_model_params(params: Any) -> dict[str, Any]:
     cli = params.get("cli_provider")
     if token_source in {"managed", "byok"}:
         out["token_source"] = token_source
-    elif token_source == "subscription" and settings.local_mode and cli in CLI_MODELS:
+    elif token_source == "subscription" and settings.local_mode and isinstance(cli, str) and cli in CLI_MODELS:
         # The Mac app tags on a signed-in CLI; the web has no CLI to run.
         out["token_source"] = token_source
         out["cli_provider"] = cli

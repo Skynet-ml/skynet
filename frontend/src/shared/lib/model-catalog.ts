@@ -148,6 +148,12 @@ export function cachedByokCatalog(): ModelCatalogResponse | null {
 let _hostedByokCache: ModelCatalogResponse | null = null;
 let _hostedByokReady: Promise<ModelCatalogResponse> | null = null;
 
+/**
+ * Fetch the web account's BYOK catalog. Each call after the last one settles
+ * fetches again, so a key added on the web shows when the dialog reopens;
+ * calls during one fetch share it. A failure rejects, so a dropped link never
+ * reads as an account with no keys.
+ */
 export function getHostedByokModelCatalog(): Promise<ModelCatalogResponse> {
   if (_hostedByokReady) return _hostedByokReady;
   if (typeof window === "undefined") return Promise.resolve(EMPTY_CATALOG);
@@ -157,11 +163,8 @@ export function getHostedByokModelCatalog(): Promise<ModelCatalogResponse> {
       if (!isModelCatalogResponse(data)) throw new Error("Invalid hosted BYOK catalog response");
       _hostedByokCache = supportedCatalog(data);
       return _hostedByokCache;
-    } catch (err) {
-      // Reject, so a dropped link never reads as an account with no keys,
-      // and reset so the next BYOK switch can retry.
+    } finally {
       _hostedByokReady = null;
-      throw err;
     }
   })();
   return _hostedByokReady;

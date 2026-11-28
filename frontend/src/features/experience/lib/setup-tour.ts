@@ -135,11 +135,6 @@ const BILLING_OPTIONS: ReadonlyArray<{
     label: "experience.intake.q3.billing.byok",
     description: "experience.intake.billing.byok_description",
   },
-  {
-    value: "subscription",
-    label: "experience.intake.q3.billing.subscription",
-    description: "experience.intake.billing.subscription_description",
-  },
 ];
 
 /*
@@ -147,7 +142,7 @@ const BILLING_OPTIONS: ReadonlyArray<{
  * asks no billing question, because it runs only on the signed-in CLIs.
  */
 export function billingChoices(): typeof BILLING_OPTIONS {
-  return BILLING_OPTIONS.filter((o) => o.value !== "subscription");
+  return BILLING_OPTIONS;
 }
 
 /** The theme stop's answers, in the order Settings shows them; labels are Settings' own. */

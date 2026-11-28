@@ -8,7 +8,7 @@ import type { CatalogModel } from "@/shared/types/api";
 const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = (key) => key;",
   "@/shared/lib/api":
-    "export const getByokModels = async () => ({ providers: [], models: [] }); export const getHostedModels = getByokModels; export const fetchWithAuthRetry = (url, init) => fetch(url, init);",
+    "export const getByokModels = async (source) => globalThis.__byokReplies?.[source ?? 'local']?.shift() ?? { providers: [], models: [] }; export const getHostedModels = getByokModels; export const fetchWithAuthRetry = (url, init) => fetch(url, init);",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: '' });",
 };
 
@@ -25,7 +25,7 @@ registerHooks({
   },
 });
 
-const { rankModels } = await import("./model-catalog.ts");
+const { getHostedByokModelCatalog, rankModels } = await import("./model-catalog.ts");
 
 function model(value: string, fields: Partial<CatalogModel> = {}): CatalogModel {
   return {
@@ -150,4 +150,21 @@ test("a BYOK list with no scores keeps every model pickable in every tab", () =>
     assert.deepEqual(values(rankModels(byok, tab)), ["anthropic/claude-y", "google/gemini-z", "openai/gpt-x"], tab);
   }
   assert.deepEqual(rankModels([], "best_value"), []);
+});
+
+test("the web BYOK catalog fetches again on each open, so a key added on the web shows", async () => {
+  const thinker = model("openrouter/openai/gpt-5", { reasoning_efforts: ["low", "medium", "high"] });
+  const replies = [
+    { providers: [], models: [] },
+    { providers: [], models: [thinker] },
+  ];
+  Object.assign(globalThis, { window: {}, __byokReplies: { hosted: replies } });
+  try {
+    assert.deepEqual((await getHostedByokModelCatalog()).models, []);
+    assert.deepEqual(values((await getHostedByokModelCatalog()).models), ["openrouter/openai/gpt-5"]);
+    assert.equal(replies.length, 0);
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "__byokReplies");
+  }
 });

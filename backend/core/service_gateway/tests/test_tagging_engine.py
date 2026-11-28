@@ -694,16 +694,18 @@ def test_local_mode_interview_lm_runs_a_subscription_pick(monkeypatch: pytest.Mo
     assert config.base_url is None
 
 
-@pytest.mark.parametrize(("local_mode", "cli"), [(True, "claude"), (False, "claude"), (True, "gemini")])
+@pytest.mark.parametrize(
+    ("local_mode", "cli"), [(True, "claude"), (False, "claude"), (True, "gemini"), (True, []), (True, {"a": 1})]
+)
 def test_sanitize_model_params_passes_a_cli_pick_only_in_local_mode(
-    monkeypatch: pytest.MonkeyPatch, local_mode: bool, cli: str
+    monkeypatch: pytest.MonkeyPatch, local_mode: bool, cli: object
 ) -> None:
-    """Keep a CLI pick only in the Mac app, and only for a known CLI.
+    """Keep a CLI pick only in the Mac app, and only for a known CLI name.
 
     Args:
         monkeypatch: Sets local mode.
         local_mode: Whether the backend runs in the Mac app.
-        cli: The saved CLI provider.
+        cli: The saved CLI provider, which any API caller can set to a non-string.
     """
     monkeypatch.setattr(tagging.settings, "local_mode", local_mode)
     out = tagging._sanitize_model_params({"token_source": "subscription", "cli_provider": cli})

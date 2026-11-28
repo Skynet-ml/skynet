@@ -91,11 +91,26 @@ const STATUS = {
     },
   ],
 };
+// A test swaps these to sign the CLIs out or to give the web account BYOK models.
+let status: typeof STATUS = STATUS;
+let byokCatalog: { providers: string[]; models: CatalogModel[] } = { providers: [], models: [] };
+const requested: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  if (url.endsWith("/local/status")) return new Response(JSON.stringify(STATUS), { status: 200 });
+  requested.push(url);
+  if (url.endsWith("/local/status")) return new Response(JSON.stringify(status), { status: 200 });
+  if (url.endsWith("/billing/byok/models")) {
+    return new Response(JSON.stringify(byokCatalog), { status: 200 });
+  }
   return new Response("{}", { status: 404 });
 }) as typeof fetch;
+// The app keeps `/local/status` for 15 seconds; moving the clock on makes the next dialog fetch again.
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + skew;
+const expireStatus = () => {
+  skew += 60_000;
+};
 
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
@@ -403,5 +418,142 @@ void test("with no model chosen the Parameters section is inert", async () => {
     assert.ok(wrapper, "the parameters sit inside an inert wrapper");
   } finally {
     await m.unmount();
+  }
+});
+
+const pickRow = async (text: string) => {
+  await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+  const row = [...document.querySelectorAll('[role="option"]')].find((o) =>
+    o.textContent?.includes(text),
+  );
+  assert.ok(row, `the picker lists ${text}`);
+  await click(row);
+};
+
+void test("in the Mac app, picking a model sets its CLI and Save keeps it", async () => {
+  setLocal(true);
+  const m = await mount({
+    name: "",
+    token_source: "subscription",
+    cli_provider: null,
+  } as ModelConfig);
+  try {
+    await pickRow("gpt-6.1");
+    await click(buttonByText("Save")!);
+    assert.equal(m.saved.length, 1);
+    assert.equal(m.saved[0]!.name, "openai/gpt-6.1-sol");
+    assert.equal(m.saved[0]!.token_source, "subscription");
+    assert.equal(m.saved[0]!.cli_provider, "codex");
+  } finally {
+    await m.unmount();
+  }
+});
+
+for (const saved of [
+  {
+    name: "openrouter/anthropic/claude-opus-4.5",
+    token_source: "byok",
+    byok_provider: "openrouter",
+  },
+  { name: "openrouter/anthropic/claude-opus-4.5", token_source: "managed" },
+] as ModelConfig[]) {
+  void test(`in the Mac app, a saved ${saved.token_source} model opens empty on the CLI plan with no source picker`, async () => {
+    setLocal(true);
+    const m = await mount(saved);
+    try {
+      assert.equal(dialog().querySelector('[data-tutorial="model-billing-source"]'), null);
+      const save = buttonByText("Save")!;
+      assert.ok(save.disabled, "Save waits for a model");
+      await click(save);
+      assert.equal(m.saved.length, 0);
+      await pickRow("Opus 4.5");
+      await click(buttonByText("Save")!);
+      assert.equal(m.saved.length, 1);
+      assert.equal(m.saved[0]!.name, "anthropic/claude-opus-4.5");
+      assert.equal(m.saved[0]!.token_source, "subscription");
+      assert.equal(m.saved[0]!.cli_provider, "claude");
+      assert.equal(m.saved[0]!.byok_provider, undefined);
+    } finally {
+      await m.unmount();
+    }
+  });
+}
+
+void test("in the Mac app with no CLI signed in, the dialog says to sign in", async () => {
+  setLocal(true);
+  status = { ...STATUS, clis: STATUS.clis.map((c) => ({ ...c, logged_in: false })) };
+  expireStatus();
+  const m = await mount({
+    name: "",
+    token_source: "subscription",
+    cli_provider: null,
+  } as ModelConfig);
+  try {
+    assert.match(dialog().textContent ?? "", /No CLI is signed in on this computer/);
+  } finally {
+    await m.unmount();
+    status = STATUS;
+    expireStatus();
+  }
+});
+
+const HOSTED_IDENTITY_KEY = "skynet.local.hosted-identity";
+
+async function mountRemoteByok(models: CatalogModel[]) {
+  setLocal(true);
+  localStorage.setItem(HOSTED_IDENTITY_KEY, JSON.stringify({ name: "Test", email: null }));
+  byokCatalog = { providers: ["openrouter"], models };
+  requested.length = 0;
+  return mount(
+    {
+      name: "",
+      token_source: "byok",
+      byok_provider: "openrouter",
+    } as ModelConfig,
+    { remote: true, catalogModels: HOSTED },
+  );
+}
+
+function cleanRemoteByok() {
+  localStorage.removeItem(HOSTED_IDENTITY_KEY);
+  byokCatalog = { providers: [], models: [] };
+}
+
+void test("a Remote BYOK model list comes from the web account's catalog", async () => {
+  const m = await mountRemoteByok([
+    {
+      value: "openrouter/openai/web-key-model",
+      label: "Web Key Model",
+      provider: "openai",
+      supports_thinking: true,
+      supports_vision: false,
+      reasoning_efforts: ["low", "high"],
+      available: true,
+      byok_provider: "openrouter",
+    } as CatalogModel,
+  ]);
+  try {
+    assert.ok(
+      requested.some((u) => u.endsWith("/local/hosted/billing/byok/models")),
+      "the dialog asks the hosted BYOK catalog",
+    );
+    await pickRow("Web Key Model");
+    await click(buttonByText("Save")!);
+    assert.equal(m.saved.length, 1);
+    assert.equal(m.saved[0]!.name, "openrouter/openai/web-key-model");
+    assert.equal(m.saved[0]!.token_source, "byok");
+  } finally {
+    await m.unmount();
+    cleanRemoteByok();
+  }
+});
+
+void test("a Remote BYOK dialog with no web key says to add one on the web", async () => {
+  const m = await mountRemoteByok([]);
+  try {
+    assert.match(dialog().textContent ?? "", /Your web account has no verified provider key/);
+  } finally {
+    await m.unmount();
+    cleanRemoteByok();
   }
 });
