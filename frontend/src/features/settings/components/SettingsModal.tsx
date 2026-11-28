@@ -43,7 +43,7 @@ import { CopyButton } from "@/shared/ui/copy-button";
 import { ExpandToggleButton } from "@/shared/ui/expand-toggle-button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection } from "@/features/connectors";
-import { LocalCliUsagePanel } from "@/features/local-usage";
+import { LocalCliUsagePanel, usageTabExpands } from "@/features/local-usage";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
 import { Input } from "@/shared/ui/primitives/input";
@@ -108,6 +108,7 @@ import { SetupBillingSetting } from "./SetupBillingSetting";
 import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tabs";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
@@ -1107,9 +1108,10 @@ export function SettingsModal() {
   const [activeTab, setActiveTab] = React.useState<SettingsTab>(isPhone ? "account" : "wizard");
   const [expandedState, setExpanded] = React.useState(false);
   const expandButton = React.useRef<HTMLButtonElement>(null);
-  // Local mode's Usage tab holds only the small CLI panel, so it does not grow.
+  const resourceMode = useResourceMode().mode;
+  // The Usage tab follows the Local/Web pick; on this Mac's side it holds only the small CLI panel.
   const canExpand =
-    !isPhone && EXPANDABLE_SETTINGS_TABS.has(activeTab) && !(activeTab === "usage" && isLocalMode());
+    !isPhone && EXPANDABLE_SETTINGS_TABS.has(activeTab) && (activeTab !== "usage" || usageTabExpands(resourceMode));
   const expanded = canExpand && expandedState;
   const settingsTabsId = React.useId();
   const selectTab = React.useCallback((tab: SettingsTab) => {

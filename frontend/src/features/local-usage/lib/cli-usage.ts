@@ -1,4 +1,5 @@
 import type { CliProvider } from "@/features/billing";
+import type { ApiSource } from "@/shared/lib/api-route";
 
 /** One window's totals, as `GET /local/cli-usage` sends them. */
 export interface CliUsageTotals {
@@ -71,6 +72,11 @@ export function signInPollActive(
 ): signIn is CliSignIn {
   if (signIn === null || now - signIn.startedAt >= SIGN_IN_MAX_MS) return false;
   return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status === "reconnect";
+}
+
+/** Whether Settings' Usage tab can grow to full screen: only the web ledger needs the room. */
+export function usageTabExpands(mode: ApiSource): boolean {
+  return mode !== "local";
 }
 
 /** What Codex answered when the user used a limit reset; `error` means no clear answer. */

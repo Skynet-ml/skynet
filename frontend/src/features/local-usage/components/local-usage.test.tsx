@@ -5,15 +5,18 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
 
+import { resolveResourceMode } from "@/shared/lib/resource-mode";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import {
   SIGN_IN_MAX_MS,
   SIGN_IN_POLL_MS,
   signInPollActive,
+  usageTabExpands,
   type CliUsageReport,
   type CliUsageTotals,
 } from "../lib/cli-usage";
@@ -237,5 +240,75 @@ void describe("signInPollActive", () => {
     assert.equal(signInPollActive(signedOut, null, 1_000), false);
     assert.equal(signInPollActive(null, signIn, 1_000), false);
     assert.equal(signInPollActive(signedOut, { cli: "codex", startedAt: 1_000 }, 1_000), false);
+  });
+});
+
+void describe("usageTabExpands", () => {
+  void it("lets the Usage tab grow on a linked Mac that works on the web account, the default pick", () => {
+    assert.equal(usageTabExpands(resolveResourceMode(null, true, true)), true);
+    assert.equal(usageTabExpands(resolveResourceMode("hosted", true, true)), true);
+  });
+
+  void it("keeps the Usage tab small where it shows only this Mac's CLI panel", () => {
+    assert.equal(usageTabExpands(resolveResourceMode("local", true, true)), false);
+    assert.equal(usageTabExpands(resolveResourceMode(null, true, false)), false);
+  });
+});
+
+void describe("SignIn waiting note", () => {
+  void it("goes away when the sign-in time limit ends and the CLI still reports signed out", async () => {
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      HTMLElement: dom.window.HTMLElement,
+      Node: dom.window.Node,
+      Event: dom.window.Event,
+      MouseEvent: dom.window.MouseEvent,
+      IS_REACT_ACT_ENVIRONMENT: true,
+      ResizeObserver: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    });
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <LocalCliUsageView
+              report={withQuota("claude", { status: "reconnect", windows: [] })}
+              loading={false}
+              failed={false}
+              onSignIn={() => Promise.resolve({ status: "started", url: "https://example.test/login" })}
+            />
+          </TooltipProvider>,
+        );
+      });
+      const button = [...container.querySelectorAll("button")].find((item) => item.textContent === "localUsage.signIn");
+      assert.ok(button);
+      await act(async () => {
+        button.click();
+      });
+      assert.match(container.innerHTML, /localUsage\.signInWaiting/);
+      await act(async () => {
+        mock.timers.tick(SIGN_IN_MAX_MS - 1);
+      });
+      assert.match(container.innerHTML, /localUsage\.signInWaiting/);
+      await act(async () => {
+        mock.timers.tick(1);
+      });
+      assert.doesNotMatch(container.innerHTML, /localUsage\.signInWaiting/);
+      assert.doesNotMatch(container.innerHTML, /localUsage\.signInLink/);
+    } finally {
+      act(() => root.unmount());
+      mock.timers.reset();
+    }
   });
 });

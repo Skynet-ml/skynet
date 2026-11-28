@@ -273,6 +273,12 @@ function SignIn({ cli, onSignIn }: { cli: CliProvider; onSignIn?: () => Promise<
   const name = cliLabel(cli);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<CliLoginResult | null>(null);
+  // The backend stops a sign-in that nobody finishes, so the waiting note goes with it.
+  useEffect(() => {
+    if (result?.status !== "started") return;
+    const timer = window.setTimeout(() => setResult(null), SIGN_IN_MAX_MS);
+    return () => window.clearTimeout(timer);
+  }, [result]);
   if (!onSignIn) {
     return (
       <p className="flex items-start gap-1.5 text-sm text-[var(--warning)]">
