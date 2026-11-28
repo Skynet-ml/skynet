@@ -237,6 +237,8 @@ export function ChatHistoryButton() {
         variant="ghost"
         size="icon"
         aria-label={label}
+        // The chat stop of the setup tour points here when no sidebar shows.
+        data-setup="agent"
         onClick={() => setOpen(true)}
       >
         <ClockCounterClockwise className="size-5" aria-hidden="true" />

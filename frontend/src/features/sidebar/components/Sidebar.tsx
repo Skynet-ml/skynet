@@ -59,7 +59,6 @@ import { toast } from "react-toastify";
 import { useSession } from "next-auth/react";
 import {
   allLoaded,
-  appendRuns,
   countFrom,
   groupJobsByRecency,
   loadRuns,
@@ -103,9 +102,11 @@ import {
   DEFAULT_RUN_VIEW,
   applyRunView,
   filterByOwner,
+  landPages,
   mergeRunLists,
   parseRunView,
   newlyShownLists,
+  pagedLists,
   pollLists,
   type RunView,
 } from "../lib/run-view";
@@ -176,13 +177,14 @@ export function Sidebar() {
     mine: false,
     shared: false,
   });
-  const loadedAll = listsDone.mine && listsDone.shared;
   const [loadingMore, setLoadingMore] = React.useState(false);
   const [folders, setFolders] = React.useState<RunFolder[]>([]);
   // Bumped on every refresh so open folders refetch their runs alongside the list.
   const [folderVersion, setFolderVersion] = React.useState(0);
   const [expandedFolders, setExpandedFolders] = React.useState<Set<string>>(() => new Set());
   const [view, setView] = React.useState<RunView>(DEFAULT_RUN_VIEW);
+  const paged = React.useMemo(() => pagedLists(view.owner, listsDone), [view.owner, listsDone]);
+  const loadedAll = !paged.mine && !paged.shared;
   const [folderDialog, setFolderDialog] = React.useState<FolderDialogState | null>(null);
   const [width, setWidth] = React.useState(SIDEBAR_DEFAULT_WIDTH);
   // Arms the collapse/expand width glide for the discrete snap only; continuous
@@ -417,7 +419,7 @@ export function Sidebar() {
     loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
-      const pending = RUN_LISTS.filter((list) => !listsDone[list]);
+      const pending = RUN_LISTS.filter((list) => paged[list]);
       // Each list, and each side in it, pages from its own loaded count.
       const pages = await Promise.all(
         pending.map((list) =>
@@ -434,19 +436,11 @@ export function Sidebar() {
       );
       if (!isCurrentSide(web)) return;
       setLists((prev) => {
-        const next = { ...prev };
-        const done: Partial<Record<RunList, boolean>> = {};
-        pending.forEach((list, i) => {
-          const page = pages[i];
-          if (!page) return;
-          // Dedupe in case a new job was inserted above the offset between
-          // the previous fetch and this one.
-          next[list] = appendRuns(prev[list], page.items);
-          done[list] = allLoaded(next[list], page.totals);
-        });
-        loadedItemsRef.current = next;
-        setListsDone((was) => ({ ...was, ...done }));
-        return next;
+        const landed = landPages(prev, pending, pages);
+        if (!landed) return prev;
+        loadedItemsRef.current = landed.lists;
+        setListsDone((was) => ({ ...was, ...landed.done }));
+        return landed.lists;
       });
     } catch (err) {
       console.warn("sidebar loadMore failed:", err);
@@ -454,11 +448,11 @@ export function Sidebar() {
       loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  }, [loadedAll, listsDone, lists, listPage, web, isCurrentSide]);
+  }, [loadedAll, paged, lists, listPage, web, isCurrentSide]);
 
   const { jobs, sharedKeys } = React.useMemo(
-    () => mergeRunLists(lists, { mine: !listsDone.mine, shared: !listsDone.shared }),
-    [lists, listsDone],
+    () => mergeRunLists(lists, paged),
+    [lists, paged],
   );
   // The Dashboard badge counts the caller's own active runs; the live stream
   // also runs for an active shared run.

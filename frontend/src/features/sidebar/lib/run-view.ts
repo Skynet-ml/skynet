@@ -1,6 +1,6 @@
 import type { RunFolder, SidebarJobItem } from "@/shared/lib/api";
 import { isActiveStatus } from "@/shared/constants/job-status";
-import { runKey } from "./merge-runs";
+import { allLoaded, appendRuns, runKey, type SourceTotals } from "./merge-runs";
 
 type ActivityWindow = "all" | "7" | "30" | "90";
 type StatusFilter = "all" | "active" | "success" | "stopped";
@@ -118,6 +118,59 @@ export function mergeRunLists(
  */
 export function pollLists(owner: OwnerFilter, ownActive: boolean): { mine: boolean; shared: boolean } {
   return { mine: owner !== "shared" || ownActive, shared: owner !== "mine" };
+}
+
+/**
+ * Pick the run lists the sidebar pages: the lists the owner filter shows that have more pages.
+ *
+ * A hidden list must not page, and its unloaded pages must not hold back
+ * the shown rows in `mergeRunLists`.
+ *
+ * Args:
+ *   owner: The view's owner filter.
+ *   done: For each list, whether every page of it is loaded.
+ *
+ * Returns:
+ *   For each list, whether to page it.
+ */
+export function pagedLists(
+  owner: OwnerFilter,
+  done: { mine: boolean; shared: boolean },
+): { mine: boolean; shared: boolean } {
+  const shown = pollLists(owner, false);
+  return { mine: shown.mine && !done.mine, shared: shown.shared && !done.shared };
+}
+
+/**
+ * Add the pages that landed to the run lists.
+ *
+ * Args:
+ *   prev: The loaded runs of each list.
+ *   pending: The lists that asked for a page, in the order of `pages`.
+ *   pages: Each list's page, or null when its request failed.
+ *
+ * Returns:
+ *   The new lists and, for each list that got a page, whether it is fully
+ *   loaded. Null when no page landed: new state would restart the scroll
+ *   observer, which would ask for the failed pages again at once.
+ */
+export function landPages<R extends SidebarJobItem>(
+  prev: Record<"mine" | "shared", R[]>,
+  pending: ReadonlyArray<"mine" | "shared">,
+  pages: ReadonlyArray<{ items: R[]; totals: SourceTotals } | null>,
+): { lists: Record<"mine" | "shared", R[]>; done: Partial<Record<"mine" | "shared", boolean>> } | null {
+  if (!pages.some(Boolean)) return null;
+  const lists = { ...prev };
+  const done: Partial<Record<"mine" | "shared", boolean>> = {};
+  pending.forEach((list, i) => {
+    const page = pages[i];
+    if (!page) return;
+    // Dedupe in case a new job was inserted above the offset between
+    // the previous fetch and this one.
+    lists[list] = appendRuns(prev[list], page.items);
+    done[list] = allLoaded(lists[list], page.totals);
+  });
+  return { lists, done };
 }
 
 /**

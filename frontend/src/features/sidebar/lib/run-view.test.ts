@@ -7,7 +7,17 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, {
   alias: { "@/": `${path.join(process.cwd(), "src")}/` },
 });
-const { DEFAULT_RUN_VIEW, filterByOwner, isFiltered, mergeRunLists, newlyShownLists, parseRunView, pollLists } =
+const {
+  DEFAULT_RUN_VIEW,
+  filterByOwner,
+  isFiltered,
+  landPages,
+  mergeRunLists,
+  newlyShownLists,
+  pagedLists,
+  parseRunView,
+  pollLists,
+} =
   await jiti.import<typeof import("./run-view.ts")>("./run-view");
 
 type Job = Parameters<typeof mergeRunLists>[0]["mine"][number];
@@ -79,4 +89,31 @@ test("a saved owner filter comes back, an unknown one drops, and it counts as a 
   assert.equal(parseRunView(null).owner, "all");
   assert.equal(isFiltered(DEFAULT_RUN_VIEW), false);
   assert.equal(isFiltered({ ...DEFAULT_RUN_VIEW, owner: "mine" }), true);
+});
+
+test("only shown lists with more pages page, so a hidden list never holds back shown rows", () => {
+  assert.deepEqual(pagedLists("all", { mine: false, shared: false }), { mine: true, shared: true });
+  assert.deepEqual(pagedLists("mine", { mine: false, shared: false }), { mine: true, shared: false });
+  assert.deepEqual(pagedLists("shared", { mine: false, shared: false }), { mine: false, shared: true });
+  assert.deepEqual(pagedLists("all", { mine: true, shared: false }), { mine: false, shared: true });
+
+  // "Mine" with all own runs loaded keeps an old own run, though shared has more pages.
+  const mine = [job("m1", "2026-11-10T00:00:00Z"), job("old", "2026-10-01T00:00:00Z")];
+  const shared = [job("s1", "2026-11-09T00:00:00Z")];
+  const { jobs, sharedKeys } = mergeRunLists({ mine, shared }, pagedLists("mine", { mine: true, shared: false }));
+  assert.deepEqual(filterByOwner(jobs, sharedKeys, "mine").map((j) => j.optimization_id), ["m1", "old"]);
+});
+
+test("a page that fails changes nothing, and a page that lands adds its rows", () => {
+  const prev = { mine: [job("m1", "2026-11-10T00:00:00Z")], shared: [] as Job[] };
+  assert.equal(landPages(prev, ["mine", "shared"], [null, null]), null);
+
+  const landed = landPages(prev, ["mine", "shared"], [
+    null,
+    { items: [job("s1", "2026-11-09T00:00:00Z")], totals: { local: 1, hosted: null } },
+  ]);
+  assert.ok(landed);
+  assert.equal(landed.lists.mine, prev.mine);
+  assert.deepEqual(landed.lists.shared.map((j) => j.optimization_id), ["s1"]);
+  assert.deepEqual(landed.done, { shared: true });
 });

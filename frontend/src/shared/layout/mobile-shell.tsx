@@ -34,15 +34,19 @@ function TabLink({
   icon: TabIcon,
   label,
   active,
+  setupAnchor,
 }: {
   href: string;
   icon: Icon;
   label: string;
   active: boolean;
+  /** ``data-setup`` anchor for the tab a first-login setup stop points at. */
+  setupAnchor?: string;
 }) {
   return (
     <Link
       href={href}
+      data-setup={setupAnchor}
       aria-current={active ? "page" : undefined}
       className={cn(TAB_CLASS, active ? "text-primary" : "text-muted-foreground")}
     >
@@ -131,6 +135,7 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
                 icon={ChatsCircle}
                 label={msg("sidebar.mode.chats")}
                 active={pathname === "/chat"}
+                setupAnchor="agent"
               />
             </li>
           )}
