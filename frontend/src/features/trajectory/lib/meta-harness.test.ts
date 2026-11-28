@@ -333,19 +333,27 @@ describe("layoutClimb", () => {
     [{ trial: 4, example_id: "0", score: 0.5, total: 3 }],
   );
 
-  it("places versions left to right at a pitch that fills the width", () => {
+  it("centers each version in an equal slot of the width", () => {
     const narrow = layoutClimb(model);
     assert.deepEqual(
       narrow.points.map((p) => p.x),
-      [0, 1, 2, 3].map((i) => CLIMB_LAYOUT.padStart + i * CLIMB_LAYOUT.stepMin),
+      [0, 1, 2, 3].map((i) => CLIMB_LAYOUT.padStart + (i + 0.5) * CLIMB_LAYOUT.stepMin),
     );
-    const wide = layoutClimb(model, { availableWidth: 10_000 });
-    const pitch = (wide.points[1]?.x ?? 0) - (wide.points[0]?.x ?? 0);
-    assert.equal(pitch, CLIMB_LAYOUT.stepMax);
-    assert.equal(
-      wide.width,
-      CLIMB_LAYOUT.padStart + 3 * CLIMB_LAYOUT.stepMax + CLIMB_LAYOUT.padEnd,
+    const available = CLIMB_LAYOUT.padStart + 4 * 200 + CLIMB_LAYOUT.padEnd;
+    const wide = layoutClimb(model, { availableWidth: available });
+    assert.deepEqual(
+      wide.points.map((p) => p.x),
+      [0, 1, 2, 3].map((i) => CLIMB_LAYOUT.padStart + (i + 0.5) * 200),
     );
+    assert.equal(wide.width, available);
+  });
+
+  it("puts a lone version in the middle of the plot", () => {
+    const lone = buildClimb([candidate("0", 0.8, null)], []);
+    const layout = layoutClimb(lone, { availableWidth: 600 });
+    const plotMid = (CLIMB_LAYOUT.padStart + 600 - CLIMB_LAYOUT.padEnd) / 2;
+    assert.equal(layout.points[0]?.x, plotMid);
+    assert.equal(layout.width, 600);
   });
 
   it("grows the plot to the height on hand, never below its natural height", () => {
@@ -396,10 +404,10 @@ describe("layoutClimb", () => {
     assert.equal(layoutClimb(model).pending, null);
     const layout = layoutClimb(model, { showPending: true });
     assert.notEqual(layout.pending, null);
-    assert.equal(layout.pending?.x, CLIMB_LAYOUT.padStart + 4 * CLIMB_LAYOUT.stepMin);
+    assert.equal(layout.pending?.x, CLIMB_LAYOUT.padStart + 4.5 * CLIMB_LAYOUT.stepMin);
     assert.equal(
       layout.width,
-      CLIMB_LAYOUT.padStart + 4 * CLIMB_LAYOUT.stepMin + CLIMB_LAYOUT.padEnd,
+      CLIMB_LAYOUT.padStart + 5 * CLIMB_LAYOUT.stepMin + CLIMB_LAYOUT.padEnd,
     );
   });
 });
