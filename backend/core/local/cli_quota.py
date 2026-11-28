@@ -490,7 +490,7 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     return answers
 
 
-def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
     """Ask Codex for the account and its rate limits.
 
     Args:
@@ -498,19 +498,29 @@ def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[
 
     Returns:
         The rate-limit read's ``result`` object and the ``account`` object,
-        each ``None`` when its read fails. An older codex answers the account
-        read with an error, which only loses the account.
+        each ``None`` when its read fails, and whether Codex is signed out.
+        An older codex answers the account read with an error, which only
+        loses the account.
     """
     answers = _codex_requests(
         settings,
         [{"id": 3, "method": "account/read", "params": {}}, {"id": 2, "method": "account/rateLimits/read"}],
     )
     limits = answers.get(2, {}).get("result")
-    account = answers.get(3, {}).get("result")
-    account = account.get("account") if isinstance(account, dict) else None
+    error = answers.get(2, {}).get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    read = answers.get(3, {}).get("result")
+    account = read.get("account") if isinstance(read, dict) else None
+    # codex-cli 0.163.0 signed out: account/read gives ``account: null`` with
+    # ``requiresOpenaiAuth: true``, and the rate-limit read fails with
+    # "codex account authentication required to read rate limits".
+    signed_out = (isinstance(read, dict) and account is None and read.get("requiresOpenaiAuth") is True) or (
+        isinstance(message, str) and "auth" in message.lower()
+    )
     return (
         limits if isinstance(limits, dict) else None,
         account if isinstance(account, dict) else None,
+        signed_out,
     )
 
 
@@ -558,9 +568,12 @@ def read_codex_quota(settings: Settings) -> dict[str, Any]:
         settings: Settings with ``codex_bin``.
 
     Returns:
-        The quota document; ``unavailable`` when codex cannot answer.
+        The quota document; ``reconnect`` when Codex is signed out, and
+        ``unavailable`` when codex cannot answer.
     """
-    result, account_info = _codex_rate_limits(settings)
+    result, account_info, signed_out = _codex_rate_limits(settings)
+    if signed_out:
+        return _quota("reconnect")
     account = _account(account_info.get("email"), account_info.get("planType")) if account_info else None
     limits = result.get("rateLimits") if result else None
     if not isinstance(limits, dict):
@@ -667,7 +680,8 @@ def _reset_passed(quota: dict[str, Any]) -> bool:
             resets_at = item.get("resets_at")
             if resets_at is not None and datetime.fromisoformat(resets_at) <= now:
                 return True
-        except ValueError:
+        except (ValueError, TypeError):
+            # TypeError: a reset time with no time zone cannot be compared with an aware ``now``.
             continue
     return False
 

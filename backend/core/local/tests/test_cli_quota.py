@@ -133,6 +133,19 @@ def test_codex_without_an_answer_is_unavailable(tmp_path: Path) -> None:
     assert cli_quota.read_codex_quota(missing) == {"status": "unavailable", "windows": [], "account": None, **EMPTY}
 
 
+def test_signed_out_codex_asks_to_reconnect_and_drops_the_last_good_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Codex with no account gives ``reconnect``, and the panel stops showing its old good quota."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    cli_quota._cached_quota("codex", lambda: _good_quota("2030-01-01T00:00:00+00:00"))
+    assert "codex" in cli_quota._last_good
+    signed_out = _fake_codex(tmp_path, {}, {"account": None, "requiresOpenaiAuth": True})
+    quota = cli_quota._cached_quota("codex", lambda: cli_quota.read_codex_quota(signed_out))
+    assert quota["status"] == "reconnect"
+    assert "codex" not in cli_quota._last_good
+
+
 def test_claude_reads_both_windows_and_sends_the_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The usage endpoint's windows map to 5h and 7d, with the percent kept in 0 to 100."""
     _credentials(tmp_path, monkeypatch, {"accessToken": "synthetic", "expiresAt": (time.time() + 3600) * 1000})
@@ -347,6 +360,12 @@ def test_an_unavailable_read_keeps_a_fresh_good_quota(monkeypatch: pytest.Monkey
     good = _good_quota("2030-01-01T00:00:00+00:00")
     cli_quota._cached_quota("claude", lambda: good)
     assert cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []}) == good
+
+
+def test_a_reset_time_with_no_time_zone_does_not_break_the_check() -> None:
+    """A reset time with no time zone counts as not passed, so it does not raise."""
+    quota = {"status": "ok", "windows": [{"window": "5h", "used_percent": 1.0, "resets_at": "2020-01-01T00:00:00"}]}
+    assert cli_quota._reset_passed({**quota, "models": []}) is False
 
 
 def test_a_read_that_spans_a_clear_does_not_store_its_old_answer() -> None:

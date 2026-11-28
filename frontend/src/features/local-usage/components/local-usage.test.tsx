@@ -109,6 +109,16 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(html, /localUsage\.reconnect/);
   });
 
+  void it("offers the sign-in button for a signed-out Codex", () => {
+    const html = render({
+      report: withQuota("codex", { status: "reconnect", windows: [] }),
+      defaultCli: "codex",
+      onSignIn: () => Promise.resolve({ status: "started", url: null, seconds_left: 600 }),
+    });
+    assert.match(html, /localUsage\.signIn</);
+    assert.doesNotMatch(html, /localUsage\.unavailable/);
+  });
+
   void it("says so when the CLI reports no window", () => {
     assert.match(render({ report: withQuota("claude", { status: "ok", windows: [] }) }), /localUsage\.noWindows/);
   });
@@ -329,6 +339,64 @@ void describe("SignIn waiting note", () => {
     } finally {
       act(() => root.unmount());
       mock.timers.reset();
+    }
+  });
+});
+
+void describe("useLocalCliUsage", () => {
+  void it("shows the last report at once, not loading, when the panel mounts again", async () => {
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+    Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      HTMLElement: dom.window.HTMLElement,
+      Node: dom.window.Node,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    const { useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
+    const realFetch = globalThis.fetch;
+    let answer: (value: Response) => void = () => {};
+    globalThis.fetch = () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+    const renders: Array<{ report: CliUsageReport | null; loading: boolean }> = [];
+    function Probe() {
+      const { report: current, loading } = useLocalCliUsage();
+      renders.push({ report: current, loading });
+      return null;
+    }
+    let root: ReturnType<typeof createRoot> | null = null;
+    const mount = async () => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(<Probe />);
+      });
+    };
+    // The hook's poll interval keeps the process alive until the panel unmounts.
+    const unmount = () => {
+      act(() => root?.unmount());
+      root = null;
+    };
+    try {
+      await mount();
+      assert.deepEqual(renders[0], { report: null, loading: true });
+      await act(async () => {
+        answer(new Response(JSON.stringify(report), { status: 200 }));
+      });
+      assert.deepEqual(renders.at(-1), { report, loading: false });
+      unmount();
+      renders.length = 0;
+      await mount();
+      assert.deepEqual(renders[0], { report, loading: false });
+    } finally {
+      unmount();
+      globalThis.fetch = realFetch;
     }
   });
 });
