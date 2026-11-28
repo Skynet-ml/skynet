@@ -293,7 +293,7 @@ function Code({
           className={cn(
             t.cls,
             hot && "rounded-[3px] [box-decoration-break:clone]",
-            hot && (tone === "add" ? "bg-[var(--success)]/20" : "bg-[var(--danger)]/20"),
+            hot && (tone === "add" ? "bg-[var(--diff-added-emphasis)]" : "bg-[var(--diff-removed-emphasis)]"),
           )}
         >
           {text.slice(from, to)}
@@ -400,16 +400,16 @@ function Half({
     <div
       className={cn(
         "group/line flex min-w-0 flex-1",
-        tint && kind === "add" && "bg-[var(--success-dim)]",
-        tint && kind === "del" && "bg-[var(--danger-dim)]",
+        tint && kind === "add" && "bg-[var(--diff-added-bg)]",
+        tint && kind === "del" && "bg-[var(--diff-removed-bg)]",
         !tint && "[@media(hover:hover)]:hover:bg-foreground/[0.03]",
       )}
     >
       <span
         className={cn(
           "relative w-12 shrink-0 select-none border-s-[3px] pe-3 text-end tabular-nums",
-          tint && kind === "add" && cn("border-[var(--success)] text-[var(--success)]", GUTTER_SHADE),
-          tint && kind === "del" && cn("border-[var(--danger)] text-[var(--danger)]", GUTTER_SHADE),
+          tint && kind === "add" && cn("border-[var(--diff-added)] text-[var(--diff-added-text)]", GUTTER_SHADE),
+          tint && kind === "del" && cn("border-[var(--diff-removed)] text-[var(--diff-removed-text)]", GUTTER_SHADE),
           !tint && "border-transparent text-muted-foreground",
         )}
       >
@@ -430,8 +430,8 @@ function Half({
           aria-hidden
           className={cn(
             "w-4 shrink-0 select-none text-center",
-            kind === "add" && "text-[var(--success)]",
-            kind === "del" && "text-[var(--danger)]",
+            kind === "add" && "text-[var(--diff-added-text)]",
+            kind === "del" && "text-[var(--diff-removed-text)]",
           )}
         >
           {kind === "add" ? "+" : kind === "del" ? "−" : ""}
