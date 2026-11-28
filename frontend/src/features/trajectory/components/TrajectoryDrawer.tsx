@@ -349,14 +349,22 @@ export function TrajectoryDrawer({
     () => (windowFor !== undefined && scored && rawId !== null ? windowFor(rawId) : null),
     [windowFor, scored, rawId],
   );
-  const replay = useCandidateReplay(implementation?.optimizationId, implementation?.source, workWindow);
+  // The drawer stays mounted while closed and the panels select the winner
+  // then, so only an open drawer loads the replay; closing it stops the load.
+  const replay = useCandidateReplay(
+    implementation?.optimizationId,
+    implementation?.source,
+    open ? workWindow : null,
+  );
   // The file browser opens wide; the owner's replay takes its place, so the drawer
   // opens narrow while the replay loads or shows steps and wide when it has none.
+  // A closed drawer keeps the narrow width for a scored version, so the width
+  // does not jump when the drawer opens and the load starts.
   const fileBrowser = opensFileBrowser(
     Boolean(blackbox.renderRepoVersion),
     blackbox.isRepository === true,
     view !== null && Object.keys(view.prompt).length > 0,
-    replay.shows || replay.pending,
+    replay.shows || replay.pending || (!open && workWindow !== null),
   );
   const start = drawerWidthDefault(fileBrowser);
   const [width, setWidth] = useDrawerWidth(start.key, start.px);
@@ -377,7 +385,6 @@ export function TrajectoryDrawer({
       </Sheet>
     );
   }
-
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -435,7 +442,6 @@ function NodeBody({
     setPinnedExampleId(null);
     setTab("evaluation");
   }, [view.rawId]);
-
 
   const promptEntries = useMemo(() => Object.entries(view.prompt), [view.prompt]);
   const blackboxParts = useMemo(() => toBlackboxParts(promptEntries), [promptEntries]);

@@ -291,7 +291,8 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
     // The server starts the pages a few steps before the candidate's start,
     // so a late candidate in a long run loads only its own window.
     const since = window.after ?? undefined;
-    // An unmount (tab switch, drawer close) cancels the load, so it fetches no more pages.
+    // A new window, a drawer close (which passes no window) or an unmount cancels the load,
+    // so it fetches no more pages.
     let cancelled = false;
     let loaded: ReplayStep[] = [];
     const stale = () => cancelled || isStaleRequest(request, latestRequest.current);

@@ -24,8 +24,14 @@ Object.assign(globalThis, {
   HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  NodeFilter: dom.window.NodeFilter,
   MutationObserver: dom.window.MutationObserver,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  // The drawer's tabs schedule a frame on mount.
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   localStorage: dom.window.localStorage,
   customElements: dom.window.customElements,
   IS_REACT_ACT_ENVIRONMENT: true,
@@ -92,6 +98,7 @@ function command(seq: number) {
 const { createRoot } = await import("react-dom/client");
 const { CandidateImplementation, useCandidateReplay } = await import("./CandidateImplementation");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { TrajectoryDrawer } = await import("./TrajectoryDrawer");
 
 after(() => dom.window.close());
 
@@ -246,6 +253,100 @@ void test("a replay is pending from its first render until its load ends", async
   assert.equal(pendingSeen.at(-1), false);
   // An empty replay ends with nothing to show, so the drawer opens the file browser wide.
   assert.equal(lastShows, false);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+const NODE = {
+  candidate_id: "c1",
+  parent_id: null,
+  parents_extra: [],
+  generation: 0,
+  score: 0.5,
+  per_example: [],
+  prompt: { "main.py": "print(1)" },
+  discovered_at_evals: 1,
+  iteration: 1,
+  timestamp: "2026-01-01T00:10:00Z",
+  children: [],
+  x: 0,
+  y: 0,
+  subtreeWidth: 1,
+  isWinner: true,
+  isSeed: false,
+  isOnSpine: true,
+};
+const GHOST = {
+  rejection_id: "r1",
+  iteration: 2,
+  parent_id: "c1",
+  parent_score: 0.5,
+  proposal_score: 0.4,
+  subsample_size: 0,
+  proposal_prompt: { "main.py": "print(2)" },
+  parent_prompt: { "main.py": "print(1)" },
+  subsample_ids: [],
+  per_example_parent: [],
+  per_example_proposal: [],
+  x: 0,
+  y: 0,
+};
+type Selection = React.ComponentProps<typeof TrajectoryDrawer>["selection"];
+
+/** Render the drawer as the owner of a repository run sees it. */
+function Drawer({ open, selection }: { open: boolean; selection: Selection }) {
+  return (
+    <TooltipProvider>
+      <TrajectoryDrawer
+        open={open}
+        onOpenChange={() => {}}
+        selection={selection}
+        minibatch={[]}
+        blackbox={{ hasCases: false, rendersByText: new Map(), isRepository: true, renderRepoVersion: () => null }}
+        implementation={{ optimizationId: "run-1", windowFor: () => ({ ...WINDOW }) }}
+      />
+    </TooltipProvider>
+  );
+}
+
+/** The width that the open drawer sets on its panel. */
+function drawerWidth(): string {
+  const panel = document.querySelector<HTMLElement>("[style*='--drawer-w']");
+  return panel?.style.getPropertyValue("--drawer-w") ?? "";
+}
+
+void test("a closed drawer loads no steps, and opening it loads them", async () => {
+  stepLoads.length = 0;
+  respond = async () => page([command(1)], false);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const selection: Selection = { kind: "candidate", node: NODE, parent: null };
+  await React.act(async () => root.render(<Drawer open={false} selection={selection} />));
+  await settle();
+  assert.equal(stepLoads.length, 0, stepLoads.join("\n"));
+  await React.act(async () => root.render(<Drawer open selection={selection} />));
+  await settle();
+  assert.equal(stepLoads.length, 1, stepLoads.join("\n"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("the owner's drawer opens narrow for a scored version and wide for a rejected one", async () => {
+  stepLoads.length = 0;
+  window.localStorage.clear();
+  // jsdom's window is 1024px wide, and the drawer caps its width below the window.
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 });
+  const held = new Promise<never>(() => {});
+  respond = () => held;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => root.render(<Drawer open selection={{ kind: "candidate", node: NODE, parent: null }} />));
+  assert.equal(drawerWidth(), "520px");
+  await React.act(async () => root.render(<Drawer open selection={{ kind: "rejected", ghost: GHOST, parent: NODE }} />));
+  await settle();
+  assert.equal(drawerWidth(), "1080px");
   await React.act(async () => root.unmount());
   container.remove();
 });
