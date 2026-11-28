@@ -18,6 +18,7 @@ const {
   pagedLists,
   parseRunView,
   pollLists,
+  removeRun,
   streamActive,
 } =
   await jiti.import<typeof import("./run-view.ts")>("./run-view");
@@ -68,6 +69,14 @@ test("only a polled list keeps the live stream open", () => {
   assert.equal(streamActive("shared", false, true), true);
   assert.equal(streamActive("mine", true, false), true);
   assert.equal(streamActive("all", false, false), false);
+});
+
+test("a deleted run stays out when a later page lands on the loaded rows", () => {
+  const before = { mine: [job("x", "2026-11-03T00:00:00Z"), job("y", "2026-11-02T00:00:00Z")], shared: [] };
+  const after = removeRun(before, "x");
+  assert.deepEqual(after.mine.map((j) => j.optimization_id), ["y"]);
+  const landed = landPages(after, ["mine"], [{ items: [job("z", "2026-11-01T00:00:00Z")], totals: { local: 2, hosted: null } }]);
+  assert.deepEqual(landed?.lists.mine.map((j) => j.optimization_id), ["y", "z"]);
 });
 
 test("a poll drops only the lists that a loadMore page grew while it ran", () => {

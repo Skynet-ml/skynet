@@ -192,6 +192,25 @@ export function landPages<R extends SidebarJobItem>(
 }
 
 /**
+ * Remove one run from the owned list.
+ *
+ * Only local rows offer delete, so the deleted row is an owned local run.
+ *
+ * Args:
+ *   lists: The loaded run lists.
+ *   optimizationId: The deleted run's id.
+ *
+ * Returns:
+ *   The lists without that run.
+ */
+export function removeRun<R extends SidebarJobItem>(
+  lists: Record<"mine" | "shared", R[]>,
+  optimizationId: string,
+): Record<"mine" | "shared", R[]> {
+  return { mine: lists.mine.filter((j) => runKey(j) !== `local:${optimizationId}`), shared: lists.shared };
+}
+
+/**
  * Drop the poll results for the lists that a loadMore page grew while the poll was in flight.
  *
  * The poll asked for the rows loaded when it started, so its result for a

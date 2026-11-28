@@ -109,6 +109,7 @@ import {
   newlyShownLists,
   pagedLists,
   pollLists,
+  removeRun,
   streamActive,
   type RunView,
 } from "../lib/run-view";
@@ -523,11 +524,9 @@ export function Sidebar() {
     if (!deleteConfirm) return;
     const { id } = deleteConfirm;
     setDeleteLoading(true);
-    // Only local rows offer delete, so the deleted row is the local one.
-    setLists((prev) => ({
-      mine: prev.mine.filter((j) => runKey(j) !== `local:${id}`),
-      shared: prev.shared,
-    }));
+    // loadMore builds on the ref, so the ref drops the row too.
+    loadedItemsRef.current = removeRun(loadedItemsRef.current, id);
+    setLists((prev) => removeRun(prev, id));
     try {
       await deleteJob(id);
       toast.success(msg("sidebar.delete.success"));
