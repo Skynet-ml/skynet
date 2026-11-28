@@ -399,16 +399,17 @@ export function BlackboxConfigCard({
       icon: <Target />,
     });
   }
-  const optimizationRows: ConfigRow[] = [];
-  optimizationRows.push({
-    label: (
-      <HelpTip text={tip("submit.blackbox.seed")}>
-        {msg("submit.blackbox.start.seed_label")}
-      </HelpTip>
-    ),
-    value: seedValue,
-    icon: <Stack />,
-  });
+  const optimizationRows: ConfigRow[] = [
+    {
+      label: (
+        <HelpTip text={tip("submit.blackbox.seed")}>
+          {msg("submit.blackbox.start.seed_label")}
+        </HelpTip>
+      ),
+      value: seedValue,
+      icon: <Stack />,
+    },
+  ];
   const toolCallsRow = (calls: number): ConfigRow => ({
     label: (
       <HelpTip text={tip("submit.blackbox.proposer_max_tool_calls")}>

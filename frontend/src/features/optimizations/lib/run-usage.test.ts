@@ -147,7 +147,6 @@ describe("cache totals", () => {
       row({ input_tokens: 500 }),
     ]);
     assert.equal(total.cachedInputTokens, 600);
-    assert.equal(total.cacheWriteTokens, 150);
     assert.equal(total.cacheSavingsCents, 0.2);
     assert.equal(usageTotal([row({ input_tokens: 5 })]).cacheSavingsCents, null);
   });
