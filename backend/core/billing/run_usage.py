@@ -216,6 +216,25 @@ def _cents(usd: float) -> Decimal:
     return Decimal(str(usd)) / Decimal(str(CENT_USD_VALUE))
 
 
+def _byok_priced_model(record: OperationRecord) -> str | None:
+    """Name a BYOK call's model the way the price catalog keys it.
+
+    Args:
+        record: A BYOK model operation.
+
+    Returns:
+        The provider-prefixed model, or ``None`` for a custom provider or no model.
+    """
+    provider = str(record.evidence.get("provider") or "")
+    if provider == "custom":
+        return None
+    model = str(record.evidence.get("model") or record.quoted_model or "")
+    prefix = BYOK_TO_LITELLM_PROVIDER.get(provider, provider)
+    if prefix and prefix != "openrouter" and model and not model.startswith(f"{prefix}/"):
+        model = f"{prefix}/{model}"
+    return model or None
+
+
 def _byok_provider_cents(record: OperationRecord) -> Decimal | None:
     """Read a BYOK provider charge from its usage evidence.
 
@@ -262,13 +281,7 @@ def _byok_provider_cents(record: OperationRecord) -> Decimal | None:
         cached_tokens = details.get("cached_tokens", 0)
         if type(cached_tokens) is not int or cached_tokens < 0:
             return None
-    provider = str(record.evidence.get("provider") or "")
-    if provider == "custom":
-        return None
-    model = str(record.evidence.get("model") or record.quoted_model or "")
-    prefix = BYOK_TO_LITELLM_PROVIDER.get(provider, provider)
-    if prefix and prefix != "openrouter" and model and not model.startswith(f"{prefix}/"):
-        model = f"{prefix}/{model}"
+    model = _byok_priced_model(record)
     prices = cached_token_prices(model) if model else None
     if prices is None:
         return None
@@ -344,7 +357,8 @@ def aggregate(
             row.cache_write_tokens = (row.cache_write_tokens or 0) + split[1] + split[2]
         # Display only: the API-rate cost and the cache savings never enter charged_units,
         # so credit totals, spend caps and the ledger stay unaffected.
-        prices = cached_token_prices(model) if model is not None else None
+        priced_model = _byok_priced_model(record) if byok else model
+        prices = cached_token_prices(priced_model) if priced_model is not None else None
         usd: float | None = None
         if prices is not None:
             usd, savings = _cache_priced_usd(prices, input_tokens, output_tokens, split)

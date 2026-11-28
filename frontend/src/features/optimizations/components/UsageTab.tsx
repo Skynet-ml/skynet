@@ -28,7 +28,6 @@ import { usageChargedKey, usageCostNoteKey } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { OptimizationStatusResponse } from "@/shared/types/api";
 import { cn } from "@/shared/lib/utils";
-import { isBudgetPause, isBudgetStop } from "../lib/run-lifecycle";
 import {
   availableGroupings,
   groupUsage,
@@ -154,25 +153,17 @@ function useRunUsage(job: OptimizationStatusResponse): {
 function Summary({
   job,
   usage,
-  running,
   splitCost,
   apiRatesNote,
-  apiRateEquivalent,
 }: {
   job: OptimizationStatusResponse;
   usage: RunUsage;
-  running: boolean;
   splitCost: boolean;
   apiRatesNote: boolean;
-  apiRateEquivalent: boolean;
 }) {
   const locale = getActiveIntlLocale();
   const budget = job.execution_budget ?? job.terminal_evidence?.execution_budget;
   const total = usageTotal(usage.rows);
-  const budgetHit = isBudgetStop(job) || isBudgetPause(job);
-  const spentLabel = running
-    ? msg("usage_tab.summary.spent_so_far")
-    : msg("usage_tab.summary.spent");
   const items: Array<[string, string, string?]> = [];
   if (budget) {
     items.push([
@@ -182,19 +173,12 @@ function Summary({
         : formatBudgetUsd(String(budget.total_cents), locale),
     ]);
   }
-  items.push([spentLabel, formatCentsUsd(total.chargedCents, locale)]);
+  items.push([msg("usage_tab.summary.spent_so_far"), formatCentsUsd(total.chargedCents, locale)]);
   if (splitCost && total.providerCents != null) {
     items.push([
       `${msg("usage_tab.provider")}${apiRatesNote ? "*" : ""}`,
       formatCentsUsd(total.providerCents, locale),
       tip("usage_tab.provider"),
-    ]);
-  }
-  if (apiRateEquivalent && total.apiRateCents != null) {
-    items.push([
-      msg("usage_tab.api_rate"),
-      formatCentsUsd(total.apiRateCents, locale),
-      tip("usage_tab.api_rate"),
     ]);
   }
   if (budget) {
@@ -215,7 +199,7 @@ function Summary({
     formatCount(total.inputTokens + total.outputTokens),
   ]);
   return (
-    <dl className={cn(SUMMARY_GRID_CLASS, budgetHit && "border-[#9a6a10]/40")}>
+    <dl className={SUMMARY_GRID_CLASS}>
       {items.map(([label, value, help]) => (
         <div key={label} className="min-w-0 space-y-1">
           <dt className="text-xs text-muted-foreground">
@@ -226,11 +210,6 @@ function Summary({
           </dd>
         </div>
       ))}
-      {budgetHit && (
-        <p className="col-span-full text-xs text-[#9a6a10] dark:text-[#e7b466]">
-          {msg("usage_tab.budget_stopped")}
-        </p>
-      )}
     </dl>
   );
 }
@@ -247,8 +226,12 @@ interface UsageShape {
   notModelAt: number;
   /** The run had an execution budget, which adds a summary tile. */
   budgeted?: boolean;
-  /** A settled subscription run showed its API-rate column and summary tile. */
+  /** A settled subscription run showed its API-rate column. */
   apiRate?: boolean;
+  /** The run was active, so the tab showed its summary strip. */
+  running?: boolean;
+  /** The table showed the Cached input and Cache savings columns. */
+  cache?: boolean;
 }
 
 const usageLayoutKey = (id: string) => `usage-tab:${id}:`;
@@ -269,11 +252,11 @@ const COLD_USAGE_SHAPE: UsageShape = {
 export function UsageTabSkeleton({
   budgeted,
   shape,
-  summary = true,
+  summary,
 }: {
   budgeted: boolean;
   shape?: UsageShape;
-  summary?: boolean;
+  summary: boolean;
 }) {
   const s = shape ?? COLD_USAGE_SHAPE;
   const bone = <Skeleton width={40} height={12} inline />;
@@ -282,7 +265,7 @@ export function UsageTabSkeleton({
       {summary && (
         <div className={SUMMARY_GRID_CLASS}>
           {Array.from({
-            length: (budgeted ? 6 : 3) + (s.splitCost ? 1 : 0) + (s.apiRate ? 1 : 0),
+            length: (budgeted ? 6 : 3) + (s.splitCost ? 1 : 0),
           }).map((_, i) => (
             <div key={i} className="min-w-0 space-y-1">
               <div className="flex h-4 items-center">
@@ -321,9 +304,19 @@ export function UsageTabSkeleton({
                 <TableHead className="text-end" collapse="md">
                   {bone}
                 </TableHead>
+                {s.cache && (
+                  <TableHead className="text-end" collapse="md">
+                    {bone}
+                  </TableHead>
+                )}
                 <TableHead className="text-end" collapse="md">
                   {bone}
                 </TableHead>
+                {s.cache && (
+                  <TableHead className="text-end" collapse="lg">
+                    {bone}
+                  </TableHead>
+                )}
                 <TableHead className="pe-4 text-end" collapse="lg">
                   {bone}
                 </TableHead>
@@ -378,9 +371,19 @@ export function UsageTabSkeleton({
                     <TableCell className="text-end" collapse="md">
                       {bone}
                     </TableCell>
+                    {s.cache && (
+                      <TableCell className="text-end" collapse="md">
+                        {bone}
+                      </TableCell>
+                    )}
                     <TableCell className="text-end" collapse="md">
                       {bone}
                     </TableCell>
+                    {s.cache && (
+                      <TableCell className="text-end" collapse="lg">
+                        {bone}
+                      </TableCell>
+                    )}
                     <TableCell className="pe-4 text-end" collapse="lg">
                       {bone}
                     </TableCell>
@@ -398,7 +401,13 @@ export function UsageTabSkeleton({
 /** The Usage tab's skeleton for a run page still loading, from what the tab last rendered. */
 export function UsageTabBone({ optimizationId }: { optimizationId: string }) {
   const shape = useLayoutHint<UsageShape>(usageLayoutKey(optimizationId));
-  return <UsageTabSkeleton budgeted={shape?.budgeted ?? false} shape={shape} />;
+  return (
+    <UsageTabSkeleton
+      budgeted={shape?.budgeted ?? false}
+      shape={shape}
+      summary={shape?.running ?? false}
+    />
+  );
 }
 
 /**
@@ -417,6 +426,7 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
   const activeGrouping: UsageGrouping = "role";
   const groups = useMemo(() => groupUsage(rows, activeGrouping), [rows, activeGrouping]);
   const total = useMemo(() => usageTotal(rows), [rows]);
+  const showCache = showsCache(total);
   const splitCost = hasProviderSpend(rows);
   const firstNonModel = groups.findIndex((g) => g.nonModel);
   const budgeted = !!(job.execution_budget ?? job.terminal_evidence?.execution_budget);
@@ -441,6 +451,8 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
       notModelAt: -1,
       budgeted,
       apiRate: showApiRate,
+      running,
+      cache: showCache,
     } satisfies UsageShape);
   }, [
     usage,
@@ -452,6 +464,8 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
     firstNonModel,
     budgeted,
     showApiRate,
+    running,
+    showCache,
   ]);
 
   if (!usage) {
@@ -474,7 +488,6 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
     g.apiRateCents == null ? empty : formatCentsUsd(g.apiRateCents, locale);
   const empty = <span className="text-muted-foreground/50">{msg("common.empty")}</span>;
   const activity = (g: UsageGroup, value: string) => (g.nonModel ? empty : value);
-  const showCache = showsCache(total);
   const cached = (g: UsageGroup) =>
     g.inputTokens > 0
       ? `${formatCount(g.cachedInputTokens)} · ${Math.round((100 * g.cachedInputTokens) / g.inputTokens)}%`
@@ -491,10 +504,8 @@ export function UsageTab({ job }: { job: OptimizationStatusResponse }) {
           <Summary
             job={job}
             usage={usage}
-            running={running}
             splitCost={splitCost}
             apiRatesNote={costNoteKey === "usage_tab.api_rates_note_local"}
-            apiRateEquivalent={showApiRate}
           />
         )}
         <div

@@ -12,24 +12,47 @@ import { renderToStaticMarkup } from "react-dom/server";
 (globalThis as { React?: typeof React }).React = React;
 const { UsageTabSkeleton } = await import("./UsageTab");
 
-const shape = (apiRate: boolean) => ({
+const shape = (patch: { apiRate?: boolean; cache?: boolean } = {}) => ({
   groupings: ["role" as const],
   grouping: "role" as const,
   rows: 2,
   splitCost: false,
   notModelAt: -1,
-  apiRate,
+  ...patch,
 });
 
 const count = (html: string, pattern: RegExp) => html.match(pattern)?.length ?? 0;
+const tiles = (html: string) => count(html, /min-w-0 space-y-1/g);
 
 void describe("UsageTabSkeleton", () => {
-  void it("draws the API-rate column and summary tile a settled subscription run showed", () => {
-    const plain = renderToStaticMarkup(<UsageTabSkeleton budgeted={false} shape={shape(false)} />);
-    const apiRate = renderToStaticMarkup(<UsageTabSkeleton budgeted={false} shape={shape(true)} />);
+  void it("draws the API-rate column a settled subscription run showed, with no summary strip", () => {
+    const plain = renderToStaticMarkup(
+      <UsageTabSkeleton budgeted={false} shape={shape()} summary={false} />,
+    );
+    const apiRate = renderToStaticMarkup(
+      <UsageTabSkeleton budgeted={false} shape={shape({ apiRate: true })} summary={false} />,
+    );
     assert.equal(count(apiRate, /<th\b/g), count(plain, /<th\b/g) + 1);
     assert.equal(count(apiRate, /<td\b/g), count(plain, /<td\b/g) + 3);
-    assert.equal(count(apiRate, /min-w-0 space-y-1/g), 4);
-    assert.equal(count(plain, /min-w-0 space-y-1/g), 3);
+    assert.equal(tiles(apiRate), 0);
+    assert.equal(tiles(plain), 0);
+  });
+
+  void it("draws the summary strip only for an active run", () => {
+    const html = renderToStaticMarkup(
+      <UsageTabSkeleton budgeted={false} shape={shape({ apiRate: true })} summary />,
+    );
+    assert.equal(tiles(html), 3);
+  });
+
+  void it("draws the Cached input and Cache savings columns the table showed", () => {
+    const plain = renderToStaticMarkup(
+      <UsageTabSkeleton budgeted={false} shape={shape()} summary={false} />,
+    );
+    const cache = renderToStaticMarkup(
+      <UsageTabSkeleton budgeted={false} shape={shape({ cache: true })} summary={false} />,
+    );
+    assert.equal(count(cache, /<th\b/g), count(plain, /<th\b/g) + 2);
+    assert.equal(count(cache, /<td\b/g), count(plain, /<td\b/g) + 6);
   });
 });

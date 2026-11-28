@@ -257,6 +257,25 @@ def test_byok_openai_cached_tokens_use_cache_price(
     assert row.charged_units == 0
 
 
+def test_byok_cache_savings_use_the_provider_prefixed_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Look up BYOK cache savings by the same prefixed model as the provider cost."""
+    prices = TokenPrices(prompt=0.000002, completion=0.000006, cache_read=0.0000002)
+    monkeypatch.setattr(
+        "core.billing.run_usage.cached_token_prices",
+        lambda model: prices if model == "mistral/mistral-large-latest" else None,
+    )
+    evidence = {
+        "provider": "mistral",
+        "model": "mistral-large-latest",
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 0, "prompt_tokens_details": {"cached_tokens": 400}},
+    }
+    (row,) = aggregate([_op(policy=_BYOK, cents="0", evidence=evidence)], proposer=False)
+    assert row.provider_cents is not None
+    assert row.cached_input_tokens == 400
+    assert row.cache_savings_cents is not None
+    assert row.cache_savings_cents > 0
+
+
 @pytest.mark.parametrize(
     ("details", "expected"),
     [({"cached_tokens": 1000000}, Decimal(330)), ({}, Decimal(600)), (None, Decimal(600))],

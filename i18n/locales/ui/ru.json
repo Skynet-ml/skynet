@@ -3825,7 +3825,6 @@
   "usage_tab.summary.available": "Осталось",
   "usage_tab.summary.calls": "Вызовы модели",
   "usage_tab.summary.tokens": "Токены",
-  "usage_tab.budget_stopped": "Этот запуск остановлен лимитом бюджета.",
   "usage_tab.load_error": "Не удалось загрузить использование. Попробуйте снова через минуту.",
   "tooltip.usage_tab.role.task": "Вызовы модели, на которой работает ваша программа, пока её измеряют и оптимизируют.",
   "tooltip.usage_tab.role.reflection": "Вызовы модели, которая читает результаты и пишет более удачные инструкции.",
