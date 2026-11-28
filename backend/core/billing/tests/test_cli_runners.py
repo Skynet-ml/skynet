@@ -192,8 +192,8 @@ def test_claude_uses_the_subscription_and_reads_usage(tmp_path: Path) -> None:
     assert completion.prompt_tokens == 2 + 2275 + 649
     assert (completion.cache_read_tokens, completion.cache_write_5m_tokens, completion.cache_write_1h_tokens) == (
         649,
-        2275,
         0,
+        2275,
     )
     assert completion.completion_tokens == 4
     assert completion.model_ms == 1326
@@ -217,6 +217,14 @@ def test_claude_splits_cache_writes_by_lifetime(tmp_path: Path) -> None:
     completion = cli_runners.run_claude("claude-haiku-4-5", "ping", None, local_settings(tmp_path), tmp_path)
     assert completion.prompt_tokens == 2 + 2275 + 649
     assert (completion.cache_write_5m_tokens, completion.cache_write_1h_tokens) == (275, 2000)
+
+
+def test_claude_write_total_without_a_split_counts_as_one_hour_writes(tmp_path: Path) -> None:
+    """Count a write total with no lifetime split as 1-hour writes, the lifetime Skynet asks for."""
+    usage = {key: value for key, value in CLAUDE_SUCCESS["usage"].items() if key != "cache_creation"}
+    fake_cli(tmp_path, "claude", printing({**CLAUDE_SUCCESS, "usage": usage}))
+    completion = cli_runners.run_claude("claude-haiku-4-5", "ping", None, local_settings(tmp_path), tmp_path)
+    assert (completion.cache_write_5m_tokens, completion.cache_write_1h_tokens) == (0, 2275)
 
 
 def test_claude_marks_the_repeated_prefix_for_the_cache(tmp_path: Path) -> None:

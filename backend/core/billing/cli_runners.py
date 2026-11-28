@@ -518,12 +518,13 @@ def run_claude(
         + _int(usage.get("cache_read_input_tokens"))
         + _int(usage.get("cache_creation_input_tokens"))
     )
-    # Claude Code splits cache writes by lifetime when it can; else it gives one total, priced as 5-minute writes.
+    # Claude Code splits cache writes by lifetime when it can; else it gives one total.
     creation = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
     write_5m = _int(creation.get("ephemeral_5m_input_tokens"))
     write_1h = _int(creation.get("ephemeral_1h_input_tokens"))
     if write_5m + write_1h == 0:
-        write_5m = _int(usage.get("cache_creation_input_tokens"))
+        # The total counts as 1-hour writes, since Skynet marks its prompt with ttl 1h.
+        write_1h = _int(usage.get("cache_creation_input_tokens"))
     api_ms = raw.get("duration_api_ms")
     return CliCompletion(
         text=text,

@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from decimal import Decimal
 from typing import Any
 
+import litellm
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -167,21 +168,46 @@ def _cache_split(usage: Mapping[str, Any] | None, input_tokens: int) -> tuple[in
     return read, write_5m, min(write_1h, input_tokens - read - write_5m)
 
 
+def _write_1h_rate(model: str | None) -> float | None:
+    """Read a model's 1-hour cache-write rate from LiteLLM's static price table.
+
+    Retries without the provider prefix, as :func:`pricing._static_prices` does.
+
+    Args:
+        model: Fully-qualified or bare model id, or ``None``.
+
+    Returns:
+        The USD rate per token, or ``None`` when the table has no positive 1-hour rate.
+    """
+    if not model:
+        return None
+    meta = litellm.model_cost.get(model)
+    if meta is None and "/" in model:
+        meta = litellm.model_cost.get(model.split("/", 1)[1])
+    rate = meta.get("cache_creation_input_token_cost_above_1hr") if isinstance(meta, Mapping) else None
+    return float(rate) if isinstance(rate, int | float) and rate > 0 else None
+
+
 def _cache_priced_usd(
-    prices: TokenPrices, input_tokens: int, output_tokens: int, split: tuple[int, int, int]
+    prices: TokenPrices,
+    input_tokens: int,
+    output_tokens: int,
+    split: tuple[int, int, int],
+    write_1h_rate: float | None = None,
 ) -> tuple[float, float | None]:
     """Price one call with the cache split, at the rates billing uses, for display only.
 
-    Cache reads cost the model's cache-read rate and cache writes its
+    Cache reads cost the model's cache-read rate and 5-minute writes its
     cache-write rate, each the full input rate when the table has none, as in
-    :func:`pricing.usage_cost_usd`. The table has one write rate, so 5-minute
-    and 1-hour writes share it. Billing never uses this function.
+    :func:`pricing.usage_cost_usd`. 1-hour writes cost ``write_1h_rate``, or
+    the 5-minute rate when it is ``None``. Billing never uses this function.
 
     Args:
         prices: The model's per-token prices.
         input_tokens: All input tokens, cached ones included.
         output_tokens: Output tokens.
         split: ``(cache_read, cache_write_5m, cache_write_1h)`` from :func:`_cache_split`.
+        write_1h_rate: The model's 1-hour cache-write rate, from :func:`_write_1h_rate`.
 
     Returns:
         ``(cost, savings)`` in USD. ``savings`` is the cost without the cache
@@ -192,12 +218,14 @@ def _cache_priced_usd(
     read, write_5m, write_1h = split
     read_rate = prices.cache_read if prices.cache_read is not None else prices.prompt
     write_rate = prices.cache_write if prices.cache_write is not None else prices.prompt
+    long_write_rate = write_1h_rate if write_1h_rate is not None else write_rate
     uncached = input_tokens - read - write_5m - write_1h
     cost = (
         uncached * prices.prompt
         + output_tokens * prices.completion
         + read * read_rate
-        + (write_5m + write_1h) * write_rate
+        + write_5m * write_rate
+        + write_1h * long_write_rate
     )
     if prices.cache_read is None:
         return cost, None
@@ -361,7 +389,9 @@ def aggregate(
         prices = cached_token_prices(priced_model) if priced_model is not None else None
         usd: float | None = None
         if prices is not None:
-            usd, savings = _cache_priced_usd(prices, input_tokens, output_tokens, split)
+            usd, savings = _cache_priced_usd(
+                prices, input_tokens, output_tokens, split, _write_1h_rate(priced_model) if split[2] else None
+            )
             if any(split) and savings is not None:
                 row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)
         if subscription and model is not None:
