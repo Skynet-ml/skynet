@@ -266,3 +266,45 @@ test("a failed rename shows the saved title, not the stale cut title, and keeps 
     await React.act(async () => root.unmount());
   }
 });
+
+test("two stores share one seen map, so a chat one store marks seen is not lost by the other", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const row = (id: string) => ({
+    id,
+    title: id,
+    pinned: false,
+    archivedAt: null,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    preview: null,
+  });
+  Object.assign(globalThis, { storeTestWeb: true, storeTestList: async () => [row("x"), row("y")] });
+  const stores: Record<string, ReturnType<typeof useConversationStore>> = {};
+  function Probe({ name }: { name: string }) {
+    stores[name] = useConversationStore({ enabled: true });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await React.act(async () =>
+      root.render([
+        React.createElement(Probe, { key: "a", name: "a" }),
+        React.createElement(Probe, { key: "b", name: "b" }),
+      ]),
+    );
+    assert.deepEqual([...stores.a!.unreadIds].sort(), ["x", "y"]);
+    await React.act(async () => stores.a!.markSeen("x"));
+    await React.act(async () => stores.b!.markSeen("y"));
+    const saved = JSON.parse(window.localStorage.getItem("app.agent.conversations.lastSeen") ?? "{}");
+    assert.deepEqual(Object.keys(saved).sort(), ["x", "y"]);
+    assert.equal(stores.a!.unreadIds.size, 0);
+    assert.equal(stores.b!.unreadIds.size, 0);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});

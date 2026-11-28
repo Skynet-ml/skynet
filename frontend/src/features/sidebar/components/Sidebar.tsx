@@ -27,7 +27,9 @@ import {
   SidebarRunsSkeleton,
   sidebarRunGroups,
 } from "./SidebarMoreSkeleton";
-import { SidebarChats, SidebarModeToggle, useSidebarMode } from "./SidebarMode";
+import { SidebarChats, SidebarModeToggle } from "./SidebarMode";
+import { isGeneralistAgentEnabled } from "@/features/agent-panel";
+import { useSidebarMode } from "../lib/use-sidebar-mode";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
@@ -97,7 +99,14 @@ import {
   type FolderDialogState,
 } from "./SidebarFolders";
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, useSidebarCollapsed } from "../hooks/use-sidebar-collapsed";
-import { DEFAULT_RUN_VIEW, applyRunView, parseRunView, type RunView } from "../lib/run-view";
+import {
+  DEFAULT_RUN_VIEW,
+  applyRunView,
+  filterByOwner,
+  mergeRunLists,
+  parseRunView,
+  type RunView,
+} from "../lib/run-view";
 import { ROW_MOTION, rowTransition } from "../lib/row-motion";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { SharedItemMenuItems, useSharedItemActions } from "@/shared/ui/shared-item-menu";
@@ -155,7 +164,8 @@ export function Sidebar() {
   const isAdmin = (session?.user as { role?: string } | undefined)?.role === "admin";
   const isRtl = getActiveDir() === "rtl";
 
-  const [mode, setMode] = useSidebarMode();
+  const chatsEnabled = isGeneralistAgentEnabled();
+  const [mode, setMode] = useSidebarMode(chatsEnabled);
   // One list on screen, two lists on the server. Each pages on its own; the
   // view's owner filter picks which rows show.
   const [lists, setLists] = React.useState<RunLists>(NO_RUNS);
@@ -314,11 +324,16 @@ export function Sidebar() {
           }),
     [isAdmin, sessionUser],
   );
-  const fetchData = React.useCallback(async () => {
+  // The polls skip the shared list while the owner filter hides it.
+  const ownerRef = React.useRef(view.owner);
+  React.useEffect(() => {
+    ownerRef.current = view.owner;
+  }, [view.owner]);
+  const fetchData = React.useCallback(async (withShared = true) => {
     void fetchFolders();
     try {
-      // A linked Mac lists the side picked in the header. A failed shared
-      // list keeps the shared rows already shown; the owned list still shows.
+      // A linked Mac lists the side picked in the header. A failed or
+      // skipped shared list keeps the shared rows already shown.
       const [mine, shared] = await Promise.all([
         loadRuns(
           (source) =>
@@ -326,15 +341,17 @@ export function Sidebar() {
           web,
           !web,
         ),
-        loadRuns(
-          (source) =>
-            listPage("shared", source, refreshLimit(loadedItemsRef.current.shared, source, PAGE_SIZE, 200), 0),
-          web,
-          !web,
-        ).catch((err: unknown) => {
-          console.warn("sidebar shared fetch failed:", err);
-          return null;
-        }),
+        withShared
+          ? loadRuns(
+              (source) =>
+                listPage("shared", source, refreshLimit(loadedItemsRef.current.shared, source, PAGE_SIZE, 200), 0),
+              web,
+              !web,
+            ).catch((err: unknown) => {
+              console.warn("sidebar shared fetch failed:", err);
+              return null;
+            })
+          : null,
       ]);
       // Drop the response if the user has since switched sides: applying it
       // would replace the newer list with stale rows.
@@ -360,7 +377,7 @@ export function Sidebar() {
     loadedItemsRef.current = NO_RUNS;
     void fetchData();
     const tick = () => {
-      if (document.visibilityState === "visible") void fetchData();
+      if (document.visibilityState === "visible") void fetchData(ownerRef.current !== "mine");
     };
     const interval = setInterval(tick, 30000);
     // Catch up immediately when the tab becomes visible after being hidden.
@@ -383,13 +400,6 @@ export function Sidebar() {
     if (hostedRetry.reloadKey) void fetchData();
   }, [hostedRetry.reloadKey]);
 
-  // Live updates while jobs are active: subscribe to the shared dashboard SSE
-  // stream (3s server cadence) so the running badge and per-job status pills
-  // refresh within seconds of a job finishing instead of waiting up to 30s for
-  // the background poll above. The 30s poll stays the baseline for the idle
-  // case — it also catches jobs created in other sessions and re-opens the
-  // shared stream by flipping ``activeCount`` below.
-
   const loadMore = React.useCallback(async () => {
     if (loadingMoreRef.current || loadedAll) return;
     loadingMoreRef.current = true;
@@ -403,7 +413,11 @@ export function Sidebar() {
             (source) => listPage(list, source, PAGE_SIZE, countFrom(lists[list], source)),
             web,
             !web,
-          ),
+          ).catch((err: unknown) => {
+            // One failed list keeps its rows; the other list's page still lands.
+            console.warn(`sidebar loadMore ${list} failed:`, err);
+            return null;
+          }),
         ),
       );
       if (!isCurrentSide(web)) return;
@@ -430,18 +444,7 @@ export function Sidebar() {
     }
   }, [loadedAll, listsDone, lists, listPage, web, isCurrentSide]);
 
-  // Rows shared with the caller that are not also in the owned list.
-  const sharedKeys = React.useMemo(() => {
-    const mineKeys = new Set(lists.mine.map(runKey));
-    return new Set(lists.shared.map(runKey).filter((key) => !mineKeys.has(key)));
-  }, [lists]);
-  const jobs = React.useMemo(() => {
-    const shared = lists.shared.filter((job) => sharedKeys.has(runKey(job)));
-    if (shared.length === 0) return lists.mine;
-    return [...lists.mine, ...shared].sort(
-      (a, b) => (Date.parse(b.created_at ?? "") || 0) - (Date.parse(a.created_at ?? "") || 0),
-    );
-  }, [lists, sharedKeys]);
+  const { jobs, sharedKeys } = React.useMemo(() => mergeRunLists(lists), [lists]);
   // The Dashboard badge counts the caller's own active runs; the live stream
   // also runs for an active shared run.
   const activeCount = React.useMemo(
@@ -449,7 +452,13 @@ export function Sidebar() {
     [lists.mine],
   );
   const anyActive = activeCount > 0 || lists.shared.some((j) => isActiveStatus(j.status));
-  useJobsStream({ active: anyActive, onTick: () => void fetchData() });
+  // Live updates while jobs are active: subscribe to the shared dashboard SSE
+  // stream (3s server cadence) so the running badge and per-job status pills
+  // refresh within seconds of a job finishing instead of waiting up to 30s for
+  // the background poll above. The 30s poll stays the baseline for the idle
+  // case — it also catches jobs created in other sessions and re-opens the
+  // shared stream by flipping ``activeCount`` above.
+  useJobsStream({ active: anyActive, onTick: () => void fetchData(ownerRef.current !== "mine") });
 
   // Infinite-scroll sentinel. The sidebar scrolls in its own container
   // (``listRef``), so the observer's root must point at that element — not
@@ -575,10 +584,7 @@ export function Sidebar() {
   // grouping by folder; a run filed in a folder I can't see stays listed.
   const visibleFolderIds = React.useMemo(() => new Set(folders.map((f) => f.id)), [folders]);
   const listedJobs = React.useMemo(() => {
-    const owned =
-      view.owner === "all"
-        ? jobs
-        : jobs.filter((j) => sharedKeys.has(runKey(j)) === (view.owner === "shared"));
+    const owned = filterByOwner(jobs, sharedKeys, view.owner);
     return applyRunView(
       groupByFolder
         ? owned.filter(
@@ -754,22 +760,26 @@ export function Sidebar() {
           className={cn("mx-3 h-px bg-sidebar-border/40", isCollapsed && "hidden")}
         />
 
-        <SidebarModeToggle
-          mode={mode}
-          onChange={setMode}
-          className={cn("mx-3 mt-2.5", isCollapsed && "hidden")}
-        />
+        {chatsEnabled && (
+          <SidebarModeToggle
+            mode={mode}
+            onChange={setMode}
+            className={cn("mx-3 mt-2.5", isCollapsed && "hidden")}
+          />
+        )}
 
         {/* The Chats view. The run list below stays mounted while hidden, as
             the Dashboard nav badge reads from its fetch. */}
-        <div
-          className={cn(
-            "min-h-0 flex-1 overflow-y-auto px-1 pb-2 no-scrollbar",
-            (isCollapsed || mode !== "chats") && "hidden",
-          )}
-        >
-          <SidebarChats active={mode === "chats" && !isCollapsed} />
-        </div>
+        {chatsEnabled && (
+          <div
+            className={cn(
+              "min-h-0 flex-1 overflow-y-auto px-1 pb-2 no-scrollbar",
+              (isCollapsed || mode !== "chats") && "hidden",
+            )}
+          >
+            <SidebarChats active={mode === "chats" && !isCollapsed} />
+          </div>
+        )}
 
         <div
           className={cn(

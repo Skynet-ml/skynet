@@ -67,6 +67,36 @@ function writeLastSeen(map: LastSeenMap): void {
   }
 }
 
+// One last-seen map for every store in the tab. The panel and the sidebar
+// each hold a store; separate copies would each write their own stale map
+// and delete the other's entries.
+const NO_LAST_SEEN: LastSeenMap = {};
+let lastSeenSnapshot: LastSeenMap | null = null;
+const lastSeenListeners = new Set<() => void>();
+
+function subscribeLastSeen(listener: () => void): () => void {
+  lastSeenListeners.add(listener);
+  return () => lastSeenListeners.delete(listener);
+}
+
+function lastSeenNow(): LastSeenMap {
+  lastSeenSnapshot ??= readLastSeen();
+  return lastSeenSnapshot;
+}
+
+function serverLastSeen(): LastSeenMap {
+  return NO_LAST_SEEN;
+}
+
+// Read storage again before the write, so an entry another tab saved stays.
+// The in-memory map fills in only when storage is disabled.
+function markSeenShared(id: string): void {
+  const next = { ...lastSeenSnapshot, ...readLastSeen(), [id]: new Date().toISOString() };
+  writeLastSeen(next);
+  lastSeenSnapshot = next;
+  for (const listener of lastSeenListeners) listener();
+}
+
 export interface ConversationStoreState {
   conversations: ConversationSummary[];
   loading: boolean;
@@ -97,7 +127,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
   const [conversations, setConversations] = React.useState<ConversationSummary[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [activeId, setActiveId] = React.useState<string | null>(null);
-  const [lastSeen, setLastSeen] = React.useState<LastSeenMap>(() => readLastSeen());
+  const lastSeen = React.useSyncExternalStore(subscribeLastSeen, lastSeenNow, serverLastSeen);
   const { web } = useResourceMode();
   const [rowsSide, setRowsSide] = React.useState(web);
   const swapping = useSourceSwap(web) || rowsSide !== web;
@@ -270,13 +300,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     [applyTitle],
   );
 
-  const markSeen = React.useCallback((id: string) => {
-    setLastSeen((prev) => {
-      const next = { ...prev, [id]: new Date().toISOString() };
-      writeLastSeen(next);
-      return next;
-    });
-  }, []);
+  const markSeen = markSeenShared;
 
   const unreadIds = React.useMemo(() => {
     const out = new Set<string>();

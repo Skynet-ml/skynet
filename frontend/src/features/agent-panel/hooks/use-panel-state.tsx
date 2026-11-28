@@ -7,6 +7,20 @@ interface PanelState {
   panelDock: HTMLElement | null;
   /** Dock the chat into ``el``; returns the undo for the caller's unmount. */
   registerPanelDock: (el: HTMLElement) => () => void;
+  /** The chat on view in the panel, for the sidebar's highlight. */
+  activeChatId: string | null;
+  /** Chats with a turn still running, for the sidebar's busy dots. */
+  busyChatIds: ReadonlySet<string>;
+  /** The panel reports its chats here. */
+  reportChats: (activeId: string | null, busyIds: ReadonlySet<string>) => void;
+}
+
+const NO_CHATS: ReadonlySet<string> = new Set();
+
+function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
 }
 
 const PanelContext = React.createContext<PanelState | null>(null);
@@ -28,9 +42,24 @@ export function GeneralistPanelProvider({ children }: { children: React.ReactNod
     return () => setPanelDock((prev) => (prev === el ? null : prev));
   }, []);
 
+  const [chats, setChats] = React.useState({ activeId: null as string | null, busyIds: NO_CHATS });
+  // The busy set is a new object on each streamed chunk; keep the old one
+  // while its ids stay the same, so the shell does not render again.
+  const reportChats = React.useCallback((activeId: string | null, busyIds: ReadonlySet<string>) => {
+    setChats((prev) =>
+      prev.activeId === activeId && sameIds(prev.busyIds, busyIds) ? prev : { activeId, busyIds },
+    );
+  }, []);
+
   const value = React.useMemo<PanelState>(
-    () => ({ panelDock, registerPanelDock }),
-    [panelDock, registerPanelDock],
+    () => ({
+      panelDock,
+      registerPanelDock,
+      activeChatId: chats.activeId,
+      busyChatIds: chats.busyIds,
+      reportChats,
+    }),
+    [panelDock, registerPanelDock, chats, reportChats],
   );
 
   return <PanelContext.Provider value={value}>{children}</PanelContext.Provider>;

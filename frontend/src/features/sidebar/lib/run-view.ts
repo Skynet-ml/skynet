@@ -1,5 +1,6 @@
 import type { RunFolder, SidebarJobItem } from "@/shared/lib/api";
 import { isActiveStatus } from "@/shared/constants/job-status";
+import { runKey } from "./merge-runs";
 
 type ActivityWindow = "all" | "7" | "30" | "90";
 type StatusFilter = "all" | "active" | "success" | "stopped";
@@ -61,8 +62,53 @@ export function isFiltered(view: RunView): boolean {
   return (
     view.owner !== "all" ||
     view.activity !== "all" ||
-    view.status !== "all" || view.automation !== "all"
+    view.status !== "all" ||
+    view.automation !== "all"
   );
+}
+
+/**
+ * Merge the owned and the shared run lists into the one list the sidebar shows.
+ *
+ * Args:
+ *   lists: The caller's own runs, and the runs others shared with the caller.
+ *
+ * Returns:
+ *   The merged runs, newest first, and the keys of the shared runs that are
+ *   not also in the owned list.
+ */
+export function mergeRunLists(lists: {
+  mine: SidebarJobItem[];
+  shared: SidebarJobItem[];
+}): { jobs: SidebarJobItem[]; sharedKeys: Set<string> } {
+  const mineKeys = new Set(lists.mine.map(runKey));
+  const sharedKeys = new Set(lists.shared.map(runKey).filter((key) => !mineKeys.has(key)));
+  const shared = lists.shared.filter((job) => sharedKeys.has(runKey(job)));
+  if (shared.length === 0) return { jobs: lists.mine, sharedKeys };
+  const jobs = [...lists.mine, ...shared].sort(
+    (a, b) => (Date.parse(b.created_at ?? "") || 0) - (Date.parse(a.created_at ?? "") || 0),
+  );
+  return { jobs, sharedKeys };
+}
+
+/**
+ * Keep the runs the owner filter shows.
+ *
+ * Args:
+ *   jobs: The merged runs.
+ *   sharedKeys: The keys of the shared runs, from {@link mergeRunLists}.
+ *   owner: The view's owner filter.
+ *
+ * Returns:
+ *   All runs, only the caller's own, or only the shared ones.
+ */
+export function filterByOwner(
+  jobs: SidebarJobItem[],
+  sharedKeys: ReadonlySet<string>,
+  owner: OwnerFilter,
+): SidebarJobItem[] {
+  if (owner === "all") return jobs;
+  return jobs.filter((job) => sharedKeys.has(runKey(job)) === (owner === "shared"));
 }
 
 /** Display name a run row shows, also used to sort by name. */

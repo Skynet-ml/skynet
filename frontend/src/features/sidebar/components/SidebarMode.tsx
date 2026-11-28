@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { motion } from "motion/react";
 import { toast } from "react-toastify";
 
@@ -9,56 +9,21 @@ import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
   useConversationStore,
+  useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
-import { ChartLineUp, ChatsCircle, NotePencil } from "@/shared/ui/icons";
+import { ChartLineUp, ChatsCircle, ClockCounterClockwise, NotePencil } from "@/shared/ui/icons";
+import { SearchInput } from "@/shared/ui/search-input";
+import { Button } from "@/shared/ui/primitives/button";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
+import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 
-/** What the sidebar lists: agent chats or optimization runs. */
-export type SidebarMode = "chats" | "optimizations";
-
-const SIDEBAR_MODE_STORAGE_KEY = "app.sidebar.mode";
 const NO_IDS: ReadonlySet<string> = new Set();
-
-/**
- * Hold the sidebar's mode. Chats is the default; the last choice persists.
- * While the setup tour runs, the mode is Optimizations.
- *
- * Returns:
- *   The mode and its setter.
- */
-export function useSidebarMode(): [SidebarMode, (next: SidebarMode) => void] {
-  const [mode, setMode] = React.useState<SidebarMode>("chats");
-  React.useEffect(() => {
-    try {
-      if (window.localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY) === "optimizations") {
-        setMode("optimizations");
-      }
-    } catch {
-      /* storage disabled: keep the default */
-    }
-  }, []);
-  // The setup tour points at the run list, so the list shows while the tour
-  // runs. The saved choice stays as it is.
-  const [touring, setTouring] = React.useState(false);
-  React.useEffect(() => {
-    const root = document.documentElement;
-    const read = () => setTouring(root.hasAttribute("data-setup-tour"));
-    read();
-    const observer = new MutationObserver(read);
-    observer.observe(root, { attributes: true, attributeFilter: ["data-setup-tour"] });
-    return () => observer.disconnect();
-  }, []);
-  const change = React.useCallback((next: SidebarMode) => {
-    setMode(next);
-    try {
-      window.localStorage.setItem(SIDEBAR_MODE_STORAGE_KEY, next);
-    } catch {
-      /* storage disabled: the choice lasts for this page only */
-    }
-  }, []);
-  return [touring ? "optimizations" : mode, change];
-}
+// 400ms matches the explore SearchBar, so the embedding search sees one
+// request per typing pause instead of one per keystroke.
+const SEARCH_DEBOUNCE_MS = 400;
 
 const MODES = [
   { key: "chats", label: () => msg("sidebar.mode.chats"), Icon: ChatsCircle },
@@ -141,33 +106,72 @@ export function SidebarModeToggle({
 }
 
 /**
+ * Delete a chat, then tell the panel, so it drops the chat's live session.
+ * A failed delete keeps the chat, so the panel hears nothing.
+ *
+ * Args:
+ *   id: The chat to delete.
+ *   remove: The store's delete; resolves true when the server deleted the chat.
+ *
+ * Returns:
+ *   Whether the chat is gone.
+ */
+export async function deleteChat(id: string, remove: (id: string) => Promise<boolean>): Promise<boolean> {
+  if (!(await remove(id))) return false;
+  window.dispatchEvent(new CustomEvent(CONVERSATION_DELETED_EVENT, { detail: id }));
+  return true;
+}
+
+/**
  * The sidebar's Chats view: the agent chat history. A click opens the chat full screen.
  *
  * Args:
  *   active: Whether the view shows. The list loads only then.
+ *   onNavigate: Called after a pick or a new chat, so a sheet can close.
  */
-export function SidebarChats({ active }: { active: boolean }) {
+export function SidebarChats({ active, onNavigate }: { active: boolean; onNavigate?: () => void }) {
   const store = useConversationStore({ enabled: active });
   const router = useRouter();
-  const [pickedId, setPickedId] = React.useState<string | null>(null);
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const panel = useGeneralistPanelStateOptional();
+  // The chat on view is the one the URL opens; off /chat no row is on view.
+  const activeId =
+    pathname === "/chat" ? (searchParams.get("chat") ?? panel?.activeChatId ?? null) : null;
+
+  const [query, setQuery] = React.useState("");
+  const { refresh } = store;
+  const searchedRef = React.useRef("");
+  React.useEffect(() => {
+    if (!active) {
+      searchedRef.current = "";
+      return;
+    }
+    const q = query.trim();
+    // The store loads the full list itself; search only once the user types.
+    if (q === searchedRef.current) return;
+    const timer = setTimeout(() => {
+      searchedRef.current = q;
+      void refresh({ q: q || undefined });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [active, query, refresh]);
 
   const pick = React.useCallback(
     (id: string) => {
-      setPickedId(id);
       store.markSeen(id);
       router.push(`/chat?chat=${encodeURIComponent(id)}`);
+      onNavigate?.();
     },
-    [store, router],
+    [store, router, onNavigate],
   );
 
   const remove = React.useCallback(
     async (id: string) => {
-      window.dispatchEvent(new CustomEvent(CONVERSATION_DELETED_EVENT, { detail: id }));
-      if (id === pickedId) setPickedId(null);
-      if (await store.remove(id))
+      if (await deleteChat(id, store.remove))
         toast.success(msg("auto.features.agent.panel.components.conversationdrawer.deleted"));
     },
-    [store, pickedId],
+    [store],
   );
 
   return (
@@ -175,8 +179,8 @@ export function SidebarChats({ active }: { active: boolean }) {
       <button
         type="button"
         onClick={() => {
-          setPickedId(null);
           router.push("/chat?new=1");
+          onNavigate?.();
         }}
         className={cn(
           "mt-2 flex h-[30px] w-full cursor-pointer items-center gap-2 rounded-lg ps-2 pe-2 text-start text-sm text-foreground/80 transition-colors duration-100",
@@ -189,19 +193,64 @@ export function SidebarChats({ active }: { active: boolean }) {
           {msg("auto.features.agent.panel.components.conversationdrawer.new_chat")}
         </span>
       </button>
+      <div className="mt-1.5 px-1">
+        <SearchInput
+          size="sm"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={msg(
+            "auto.features.agent.panel.components.conversationdrawer.search_placeholder",
+          )}
+          className="text-[0.8125rem]"
+        />
+      </div>
       <ConversationList
         conversations={store.conversations}
         loading={store.loading}
         swapping={store.swapping}
-        activeId={pickedId}
+        activeId={activeId}
         unreadIds={store.unreadIds}
-        busyIds={NO_IDS}
-        query=""
+        busyIds={panel?.busyChatIds ?? NO_IDS}
+        query={query}
         onPick={pick}
         onRename={store.rename}
         onTogglePin={store.togglePin}
         onDelete={remove}
       />
+    </>
+  );
+}
+
+/**
+ * The phone's way to the chat list: a history button that opens the Chats view in a sheet.
+ * The phone shell has no sidebar.
+ */
+export function ChatHistoryButton() {
+  const [open, setOpen] = React.useState(false);
+  const label = msg("auto.features.agent.panel.components.generalistpanel.history_button");
+  // The Sheet's side is physical: the start edge is left in LTR, right in RTL.
+  const side = getActiveDir() === "rtl" ? "right" : "left";
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={label}
+        onClick={() => setOpen(true)}
+      >
+        <ClockCounterClockwise className="size-5" aria-hidden="true" />
+      </Button>
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetContent side={side} className="flex w-[min(320px,85vw)] flex-col p-0">
+          <SheetHeader className="border-b border-border/40 p-3">
+            <SheetTitle className="text-center">{label}</SheetTitle>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+            <SidebarChats active={open} onNavigate={() => setOpen(false)} />
+          </div>
+        </SheetContent>
+      </Sheet>
     </>
   );
 }

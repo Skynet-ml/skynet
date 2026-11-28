@@ -115,6 +115,7 @@ import { CompactionHold, CompactionMarker, CompactionStatus } from "./Compaction
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
+import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
   CONVERSATION_DELETED_EVENT,
   getConversation,
@@ -235,7 +236,7 @@ interface GeneralistPanelProps {
  * Mounted once in the app shell so the thread and its streams survive route changes.
  */
 export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
-  const { panelDock } = useGeneralistPanelState();
+  const { panelDock, reportChats } = useGeneralistPanelState();
   const { mode: trustMode, next: cycleTrust } = useTrustMode();
   const { updatePrefs } = useUserPrefs();
   const hue = TRUST_MODE_HUE[trustMode];
@@ -510,36 +511,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [agent, store],
   );
 
-  // ?chat=<id> is how every surface opens one chat (the sidebar's Chats view,
-  // the storage page's chat rows): show that conversation on /chat, then strip
-  // the param so a refresh or back-nav doesn't reopen it. The setup's chat
-  // holds only the setup chat, so a link waits until the setup closes. The
-  // mark clears once the param is gone, so the same chat can be opened again.
-  const chatDeepLinkRef = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    const chatId = searchParams.get("chat");
-    if (!chatId) {
-      chatDeepLinkRef.current = null;
-      return;
-    }
-    if (inSetup || chatDeepLinkRef.current === chatId) return;
-    chatDeepLinkRef.current = chatId;
-    void handlePickConversation(chatId);
-    router.replace("/chat", { scroll: false });
-  }, [inSetup, searchParams, handlePickConversation, router]);
-
   const handleNewConversation = React.useCallback(() => {
     agent.newSession();
     store.setActiveId(null);
   }, [agent, store]);
 
-  // ?new=1 is how the sidebar's "New chat" row opens a blank chat on /chat.
-  // The param goes at once, so a refresh or back-nav does not clear a chat.
-  React.useEffect(() => {
-    if (inSetup || searchParams.get("new") !== "1") return;
-    handleNewConversation();
-    router.replace("/chat", { scroll: false });
-  }, [inSetup, searchParams, handleNewConversation, router]);
+  // ?chat=<id> is how every surface opens one chat (the sidebar's Chats view,
+  // the storage page's chat rows), and ?new=1 is the sidebar's "New chat".
+  const openChatLink = React.useCallback(
+    (id: string) => void handlePickConversation(id),
+    [handlePickConversation],
+  );
+  const stripChatLink = React.useCallback(
+    (href: string) => router.replace(href, { scroll: false }),
+    [router],
+  );
+  useChatDeepLinks({
+    pathname,
+    searchParams,
+    inSetup,
+    onOpen: openChatLink,
+    onNew: handleNewConversation,
+    replace: stripChatLink,
+  });
 
   // The conversation id is read through a ref so a turn landing mid-switch
   // cannot re-run the screen effect for the same screen.
@@ -896,19 +890,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const railItems = React.useMemo(() => railItemsOf(agent.messages), [agent.messages]);
   const changedModels = React.useMemo(() => modelChanges(agent.messages), [agent.messages]);
-  // Deleting the conversation you're currently viewing must drop you back to a
-  // clean slate — otherwise the panel keeps showing the just-deleted thread and
-  // the next message would try to append to a row that no longer exists (404).
-  // Deleting some *other* thread also aborts any stream it still has running.
-  const handleDeleteConversation = React.useCallback(
-    async (id: string) => {
-      const wasActive = id === (agent.conversationId ?? store.activeId);
-      agent.discardConversation(id);
-      await store.remove(id);
-      if (wasActive) store.setActiveId(null);
-    },
-    [agent, store],
-  );
+  const shownChatId = agent.conversationId ?? store.activeId;
+  React.useEffect(() => {
+    reportChats(shownChatId, agent.busyConversationIds);
+  }, [reportChats, shownChatId, agent.busyConversationIds]);
 
   // The sidebar's Chats view deletes through its own store; drop the live session here too.
   React.useEffect(() => {
