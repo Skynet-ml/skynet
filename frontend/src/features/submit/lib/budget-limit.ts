@@ -33,7 +33,7 @@ export function budgetShortfall(
 }
 
 /** The wizard screens that set the spending limit. */
-const LIMIT_SCREENS: ReadonlySet<string> = new Set(["budget", "plan"]);
+const LIMIT_SCREENS: ReadonlySet<string> = new Set(["budget"]);
 
 /**
  * What holds Continue on `screen`, or null when nothing does. The screens

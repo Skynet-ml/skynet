@@ -221,7 +221,7 @@ test("Inputs is one screen, before and after data arrives", () => {
 });
 
 test("Optimizer screens: Standard sees one plan screen, Expert and a blocked Guided the three", () => {
-  assert.deepEqual(stepPages("optimizer", readyState("standard")), ["plan"]);
+  assert.deepEqual(stepPages("optimizer", readyState("standard")), ["plan", "budget"]);
   assert.deepEqual(stepPages("optimizer", readyState("expert")), ["optimizer", "models", "budget"]);
   assert.deepEqual(stepPages("optimizer", readyState("guided", false)), [
     "optimizer",
@@ -250,7 +250,7 @@ test("switching level keeps every answer and re-lays out the current step", () =
   const expert = withLevel(onOptimizer, "expert", false);
   assert.equal(expert.step, "optimizer");
   assert.deepEqual({ ...expert, level: "standard" }, onOptimizer);
-  assert.deepEqual(stepPages("optimizer", onOptimizer), ["plan"]);
+  assert.deepEqual(stepPages("optimizer", onOptimizer), ["plan", "budget"]);
   assert.deepEqual(stepPages("optimizer", expert), ["optimizer", "models", "budget"]);
 
   const onMetric = { ...readyState("guided"), step: "metric" as const };

@@ -25,9 +25,10 @@ const BUDGET_FIELDS = ["max_cost_cents"] as const;
  * Step 3, Optimizer: which optimizer runs (Auto unless the user picks
  * another), the models it uses and what it may spend. Expert gets the three
  * sections in that order, one screen each, since the models and the budget
- * both follow from the chosen optimizer. Standard gets one screen: the engine
- * in plain words with its estimated cost, then the budget; the models come
- * from the Settings defaults and only show when there are none to use.
+ * both follow from the chosen optimizer. Standard gets two screens: the engine
+ * in plain words with its estimated cost, then the budget on its own; the
+ * models come from the Settings defaults and only show when there are none
+ * to use.
  */
 export function OptimizerStep({ page }: { page: number }) {
   const { state, guided } = useWizardV2();
@@ -67,39 +68,38 @@ export function OptimizerStep({ page }: { page: number }) {
         </header>
 
         {mode ? (
-          shown === "plan" ? (
-            <WizardScreen active className="flex flex-col gap-5">
-              <AgentFieldLock fields={OPTIMIZER_FIELDS}>
-                <OptimizerPicker mode={mode} plain />
-              </AgentFieldLock>
-              {askModels && (
-                <AgentFieldLock fields={MODEL_FIELDS}>
-                  <ModelsSection choice={choice} />
+          <>
+            {pages.includes("plan") ? (
+              <WizardScreen active={shown === "plan"} className="flex flex-col gap-5">
+                <AgentFieldLock fields={OPTIMIZER_FIELDS}>
+                  <OptimizerPicker mode={mode} plain />
                 </AgentFieldLock>
-              )}
+                {askModels && (
+                  <AgentFieldLock fields={MODEL_FIELDS}>
+                    <ModelsSection choice={choice} />
+                  </AgentFieldLock>
+                )}
+              </WizardScreen>
+            ) : (
+              <>
+                <WizardScreen active={shown === "optimizer"}>
+                  <AgentFieldLock fields={OPTIMIZER_FIELDS}>
+                    <OptimizerPicker mode={mode} />
+                  </AgentFieldLock>
+                </WizardScreen>
+                <WizardScreen active={shown === "models"}>
+                  <AgentFieldLock fields={MODEL_FIELDS}>
+                    <ModelsSection choice={choice} />
+                  </AgentFieldLock>
+                </WizardScreen>
+              </>
+            )}
+            <WizardScreen active={shown === "budget"}>
               <AgentFieldLock fields={BUDGET_FIELDS}>
                 <BudgetSection choice={choice} />
               </AgentFieldLock>
             </WizardScreen>
-          ) : (
-            <>
-              <WizardScreen active={shown === "optimizer"}>
-                <AgentFieldLock fields={OPTIMIZER_FIELDS}>
-                  <OptimizerPicker mode={mode} />
-                </AgentFieldLock>
-              </WizardScreen>
-              <WizardScreen active={shown === "models"}>
-                <AgentFieldLock fields={MODEL_FIELDS}>
-                  <ModelsSection choice={choice} />
-                </AgentFieldLock>
-              </WizardScreen>
-              <WizardScreen active={shown === "budget"}>
-                <AgentFieldLock fields={BUDGET_FIELDS}>
-                  <BudgetSection choice={choice} />
-                </AgentFieldLock>
-              </WizardScreen>
-            </>
-          )
+          </>
         ) : (
           <p className="flex items-start gap-2 text-sm text-muted-foreground" role="status">
             <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />

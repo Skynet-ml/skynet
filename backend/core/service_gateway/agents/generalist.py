@@ -1445,7 +1445,7 @@ _SCREEN_FIELDS: dict[str, frozenset[str]] = {
     "brief": frozenset({"task_objective", "task_background"}),
     "artifact": frozenset({"repository"}),
     "source": frozenset({"data_mode", "staged_dataset_id", "split_fractions", "shuffle", "seed"}),
-    "plan": frozenset({"optimizer_choice", "model_config", "reflection_model_config", "spending_limit_usd"}),
+    "plan": frozenset({"optimizer_choice", "model_config", "reflection_model_config"}),
     "optimizer": frozenset({"optimizer_choice"}),
     "models": frozenset({"model_config", "reflection_model_config"}),
     "budget": frozenset({"spending_limit_usd"}),
@@ -1525,7 +1525,7 @@ def validate_wizard_screen(
 _SCREEN_SNAPSHOT_EXTRAS: dict[str, frozenset[str]] = {
     "artifact": frozenset({"task_objective", "github_connected", "repo_provider", "repo_path", "env_secret_clashes"}),
     "source": frozenset({"task_objective", "dataset_ready", "dataset_columns", "input_fields", "expected_field"}),
-    "plan": frozenset({"task_objective", "data_mode", "model_configured", "max_cost_cents", "spending_floor_cents"}),
+    "plan": frozenset({"task_objective", "data_mode", "model_configured"}),
     "optimizer": frozenset({"data_mode"}),
     "models": frozenset({"optimizer_choice", "model_configured"}),
     "budget": frozenset(
@@ -1610,9 +1610,7 @@ _SCREEN_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
             "validate_datasets_validate_post",
         }
     ),
-    "plan": frozenset(
-        {"update_wizard_state", "optimizer_catalog_optimizers_get", "list_models_for_agent", "get_wallet_for_agent"}
-    ),
+    "plan": frozenset({"update_wizard_state", "optimizer_catalog_optimizers_get", "list_models_for_agent"}),
     "optimizer": frozenset(
         {"update_wizard_state", "optimizer_catalog_optimizers_get", "blackbox_engines_blackbox_engines_get"}
     ),
@@ -1790,7 +1788,7 @@ def _screen_problems(screen: str, state: WizardState) -> list[str]:
         return ["data_mode must be set, and pairs need a dataset attached"]
     if screen in ("plan", "models") and not _model_ready(state):
         return ["reflection_model_config needs a model"]
-    if screen in ("plan", "budget"):
+    if screen == "budget":
         short = _limit_below_floor(state)
         if short:
             return [short]
@@ -2884,7 +2882,7 @@ SCREEN_FOCUS: dict[str, str] = {
     ),
     "plan": (
         "Plan: choose ``optimizer_choice`` (``auto`` unless the user names one) and the task and reflection "
-        "models from ``list_models_for_agent``. " + _MODEL_ROLES + " " + _ASK_FOR_BUDGET
+        "models from ``list_models_for_agent``. " + _MODEL_ROLES
     ),
     "optimizer": (
         "Optimizer: choose ``optimizer_choice``; ``auto`` is right unless the user names one, and "
