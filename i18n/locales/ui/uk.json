@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "Немає оцінки",
   "auto.features.optimizations.components.overviewtab.template.2": "{p1} було скасовано — це стан на момент скасування.",
   "auto.features.optimizations.components.overviewtab.template.3": "{p1} не вдалася.",
-  "auto.features.optimizations.components.overviewtab.template.4": "Результати та оцінки продуктивності для {p1}.",
   "auto.features.optimizations.constants.literal.1": "Валідація",
   "auto.features.optimizations.constants.literal.3": "Оцінювання",
   "auto.features.sidebar.components.sidebar.10": "Видалити",

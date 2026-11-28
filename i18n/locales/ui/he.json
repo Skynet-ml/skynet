@@ -865,7 +865,6 @@
   "optimization.overview.no_score": "אין ציון",
   "auto.features.optimizations.components.overviewtab.template.2": "ה{p1} בוטלה — זה המצב שהיה ברגע הביטול.",
   "auto.features.optimizations.components.overviewtab.template.3": "ה{p1} נכשלה.",
-  "auto.features.optimizations.components.overviewtab.template.4": "תוצאות ה{p1} וציוני הביצוע.",
   "auto.features.optimizations.constants.literal.1": "אימות",
   "auto.features.optimizations.constants.literal.3": "הערכה",
   "auto.features.sidebar.components.sidebar.10": "מחק/י",

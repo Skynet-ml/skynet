@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "بدون امتیاز",
   "auto.features.optimizations.components.overviewtab.template.2": "{p1} لغو شد — این وضعیت در لحظه‌ی لغو است.",
   "auto.features.optimizations.components.overviewtab.template.3": "{p1} ناموفق بود.",
-  "auto.features.optimizations.components.overviewtab.template.4": "نتایج {p1} و امتیازهای کارایی.",
   "auto.features.optimizations.constants.literal.1": "اعتبارسنجی",
   "auto.features.optimizations.constants.literal.3": "ارزیابی",
   "auto.features.sidebar.components.sidebar.10": "حذف",

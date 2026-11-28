@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "Keine Bewertung",
   "auto.features.optimizations.components.overviewtab.template.2": "Die {p1} wurde abgebrochen — dies ist der Zustand zum Zeitpunkt des Abbruchs.",
   "auto.features.optimizations.components.overviewtab.template.3": "Die {p1} ist fehlgeschlagen.",
-  "auto.features.optimizations.components.overviewtab.template.4": "Die Ergebnisse und Leistungs-Scores der {p1}.",
   "auto.features.optimizations.constants.literal.1": "Validierung",
   "auto.features.optimizations.constants.literal.3": "Evaluierung",
   "auto.features.sidebar.components.sidebar.10": "Löschen",

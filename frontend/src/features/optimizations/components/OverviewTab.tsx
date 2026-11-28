@@ -179,7 +179,7 @@ function OverviewTabImpl({
 
   return (
     <div className="space-y-6">
-      {job.status !== "stopped" && job.recovery?.state !== "recovering" && (
+      {job.status !== "stopped" && job.recovery?.state !== "recovering" && viewStatus !== "other" && (
         <FadeIn>
           <p className="text-sm text-muted-foreground">
             {viewStatus === "queued"
@@ -192,13 +192,9 @@ function OverviewTabImpl({
                   ? formatMsg("auto.features.optimizations.components.overviewtab.template.2", {
                       p1: TERMS.optimization,
                     })
-                  : viewStatus === "failed"
-                    ? formatMsg("auto.features.optimizations.components.overviewtab.template.3", {
-                        p1: TERMS.optimization,
-                      })
-                    : formatMsg("auto.features.optimizations.components.overviewtab.template.4", {
-                        p1: TERMS.optimization,
-                      })}
+                  : formatMsg("auto.features.optimizations.components.overviewtab.template.3", {
+                      p1: TERMS.optimization,
+                    })}
           </p>
         </FadeIn>
       )}

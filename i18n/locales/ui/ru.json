@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "Нет оценки",
   "auto.features.optimizations.components.overviewtab.template.2": "{p1} была отменена — это состояние на момент отмены.",
   "auto.features.optimizations.components.overviewtab.template.3": "{p1} завершилась сбоем.",
-  "auto.features.optimizations.components.overviewtab.template.4": "Результаты {p1} и оценки производительности.",
   "auto.features.optimizations.constants.literal.1": "Проверка",
   "auto.features.optimizations.constants.literal.3": "Оценивание",
   "auto.features.sidebar.components.sidebar.10": "Удалить",

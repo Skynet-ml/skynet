@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "Aucun score",
   "auto.features.optimizations.components.overviewtab.template.2": "L'{p1} a été annulée — voici l'état au moment de l'annulation.",
   "auto.features.optimizations.components.overviewtab.template.3": "L'{p1} a échoué.",
-  "auto.features.optimizations.components.overviewtab.template.4": "Les résultats et les scores de performance de l'{p1}.",
   "auto.features.optimizations.constants.literal.1": "Validation",
   "auto.features.optimizations.constants.literal.3": "Évaluation",
   "auto.features.sidebar.components.sidebar.10": "Supprimer",

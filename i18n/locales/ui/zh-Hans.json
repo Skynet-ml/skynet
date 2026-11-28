@@ -2344,7 +2344,6 @@
   "optimization.overview.no_score": "无分数",
   "auto.features.optimizations.components.overviewtab.template.2": "{p1}已被取消——这是取消时刻的状态。",
   "auto.features.optimizations.components.overviewtab.template.3": "{p1}失败。",
-  "auto.features.optimizations.components.overviewtab.template.4": "{p1}的结果与性能分数。",
   "auto.features.optimizations.constants.literal.1": "验证",
   "auto.features.optimizations.constants.literal.3": "评估",
   "auto.features.sidebar.components.sidebar.10": "删除",
