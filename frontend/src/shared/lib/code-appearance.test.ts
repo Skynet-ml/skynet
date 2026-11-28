@@ -7,6 +7,7 @@ import {
   LIGHT_THEMES,
   THEME_DIFF_TINTS,
   codePalette,
+  diffColorRules,
   diffColors,
 } from "./code-appearance.ts";
 
@@ -192,6 +193,58 @@ void test("syntax colors keep their old contrast, or 4.5:1, on a changed line an
   }
 });
 
+// Before the per-theme pairs, the page diffs (repo files, best version) used
+// these fixed tints, with the changed-word tint on top of the line tint.
+const OLD_PAGE_TINTS = {
+  added: { line: [[138, 154, 91], 0.28], word: [[138, 154, 91], 0.55] },
+  removed: { line: [[168, 90, 59], 0.22], word: [[168, 90, 59], 0.45] },
+} as const;
+
+void test("page code colors keep their old contrast, or 4.5:1, on a changed line and word", () => {
+  for (const [mode, selector, themes] of MODES) {
+    const body = block(selector);
+    const page = rgb(token(body, "background"));
+    // The page diffs sit on bg-muted/30, over a card or over the page.
+    const muted = rgb(token(body, "muted"));
+    const grounds = [
+      ["page", page],
+      ["muted on the page", mix(muted, page, 0.3)],
+      ["muted on a card", mix(muted, rgb(token(body, "card")), 0.3)],
+    ] as const;
+    // The page diffs draw the page's own code tokens with every code theme.
+    const colors = [...body.matchAll(/\n\s*--(code-[a-z]+):\s*(#[0-9a-f]{6});/g)].map(
+      (m) => [m[1]!, rgb(m[2]!)] as const,
+    );
+    assert.ok(colors.length >= 9, `${selector} has too few --code-* tokens`);
+    colors.push(["foreground", rgb(token(body, "foreground"))]);
+    for (const { id } of themes) {
+      for (const [i, kind] of (["added", "removed"] as const).entries()) {
+        const old = OLD_PAGE_TINTS[kind];
+        const base = rgb(diffColors(mode, id)[i]!);
+        const shares = tintShares(body, mode, id, kind);
+        for (const [where, ground] of grounds) {
+          const oldLine = mix([...old.line[0]], ground, old.line[1]);
+          const oldWord = mix([...old.word[0]], oldLine, old.word[1]);
+          const line = mix(base, ground, shares.tint);
+          const word = mix(base, line, shares.word);
+          for (const [name, c] of colors) {
+            for (const [on, now, before] of [
+              ["line", line, oldLine],
+              ["word", word, oldWord],
+            ] as const) {
+              const [n, o] = [contrast(c, now), contrast(c, before)];
+              assert.ok(
+                n >= Math.min(o, 4.5),
+                `${mode} ${id} ${kind} ${name} on a ${on}, ${where}: ${n.toFixed(2)} < ${o.toFixed(2)}`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
 void test("a changed word is clearly stronger than its line tint", () => {
   for (const [mode, selector] of MODES) {
     const body = block(selector);
@@ -227,5 +280,39 @@ void test("diff markers are drawn at full opacity", () => {
     const tags = [...source(path).matchAll(/<[a-z]+\b[^<>]*?(?:ADDED|REMOVED)_FG[^<>]*>/g)];
     assert.ok(tags.length > 0, `${path} draws no diff marker`);
     for (const [tag] of tags) assert.doesNotMatch(tag, /opacity/, `${path} fades a diff marker`);
+  }
+});
+
+void test("the Skynet themes need no diff color rule", () => {
+  assert.equal(diffColorRules("skynet", "skynet"), "");
+});
+
+void test("DiffColorStyle overrides the globals.css diff variables for another theme", () => {
+  const mixOf = (kind: string, share: number) =>
+    `color-mix(in srgb, var(--diff-${kind}) ${share}%, transparent)`;
+  const { light, dark } = THEME_DIFF_TINTS;
+  assert.equal(
+    diffColorRules("github", "dracula"),
+    [
+      "html:not(.dark){--diff-added:#1a7f37;--diff-removed:#cf222e;" +
+        `--diff-added-bg:${mixOf("added", light.added.bg)};` +
+        `--diff-added-emphasis:${mixOf("added", light.added.emphasis)};` +
+        `--diff-removed-bg:${mixOf("removed", light.removed.bg)};` +
+        `--diff-removed-emphasis:${mixOf("removed", light.removed.emphasis)};}`,
+      "html.dark{--diff-added:#50fa7b;--diff-removed:#ff5555;" +
+        `--diff-added-bg:${mixOf("added", dark.added.bg)};` +
+        `--diff-added-emphasis:${mixOf("added", dark.added.emphasis)};` +
+        `--diff-removed-bg:${mixOf("removed", dark.removed.bg)};` +
+        `--diff-removed-emphasis:${mixOf("removed", dark.removed.emphasis)};}`,
+    ].join("\n"),
+  );
+  // Every variable the rule sets is one globals.css declares, so a typo cannot slip through.
+  for (const [selector, rule] of [
+    [":root", diffColorRules("github", "skynet")],
+    [".dark", diffColorRules("skynet", "dracula")],
+  ] as const) {
+    const names = [...rule.matchAll(/(--[a-z-]+):/g)].map((m) => m[1]!);
+    assert.equal(names.length, 6);
+    for (const name of names) token(block(selector), name.slice(2));
   }
 });

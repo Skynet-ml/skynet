@@ -401,7 +401,7 @@
   --diff-added: #40c977;
   --diff-removed: #fa423e;
   --diff-added-bg: color-mix(in srgb, var(--diff-added) 15%, transparent);
-  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 18%, transparent);
   --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 20%, transparent);
   --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 20%, transparent);
   --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));

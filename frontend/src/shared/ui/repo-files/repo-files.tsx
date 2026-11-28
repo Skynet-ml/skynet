@@ -122,9 +122,9 @@ export function ChangeCounts({ added, removed }: { added: number; removed: numbe
         {formatMsg("optimization.blackbox.repo.browser.counts_aria", { added, removed })}
       </span>
       <span aria-hidden="true" dir="ltr">
-        {added > 0 && <span style={{ color: "var(--success)" }}>+{added}</span>}
+        {added > 0 && <span style={{ color: ADDED_FG }}>+{added}</span>}
         {added > 0 && removed > 0 && " "}
-        {removed > 0 && <span style={{ color: "var(--danger)" }}>−{removed}</span>}
+        {removed > 0 && <span style={{ color: REMOVED_FG }}>−{removed}</span>}
       </span>
     </span>
   );
