@@ -10,6 +10,7 @@ const jiti = createJiti(import.meta.url, {
 const {
   DEFAULT_RUN_VIEW,
   filterByOwner,
+  freshPolls,
   isFiltered,
   landPages,
   mergeRunLists,
@@ -67,6 +68,19 @@ test("only a polled list keeps the live stream open", () => {
   assert.equal(streamActive("shared", false, true), true);
   assert.equal(streamActive("mine", true, false), true);
   assert.equal(streamActive("all", false, false), false);
+});
+
+test("a poll drops only the lists that a loadMore page grew while it ran", () => {
+  const results = { mine: "mine rows", shared: "shared rows" };
+  assert.deepEqual(freshPolls(results, { mine: 0, shared: 0 }, { mine: 0, shared: 0 }), results);
+  assert.deepEqual(freshPolls(results, { mine: 0, shared: 2 }, { mine: 1, shared: 2 }), {
+    mine: null,
+    shared: "shared rows",
+  });
+  assert.deepEqual(freshPolls({ mine: null, shared: "shared rows" }, { mine: 0, shared: 0 }, { mine: 0, shared: 1 }), {
+    mine: null,
+    shared: null,
+  });
 });
 
 test("a new owner filter reads at once only the lists the old filter's polls skipped", () => {

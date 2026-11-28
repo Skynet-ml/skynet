@@ -192,6 +192,32 @@ export function landPages<R extends SidebarJobItem>(
 }
 
 /**
+ * Drop the poll results for the lists that a loadMore page grew while the poll was in flight.
+ *
+ * The poll asked for the rows loaded when it started, so its result for a
+ * list that grew would remove the new page. The next poll reads that list
+ * again at its new depth.
+ *
+ * Args:
+ *   results: The poll's result for each list, or null for a list it skipped.
+ *   started: For each list, the count of landed loadMore pages when the poll started.
+ *   now: For each list, the count of landed loadMore pages now.
+ *
+ * Returns:
+ *   The results, with null for each list that grew.
+ */
+export function freshPolls<T>(
+  results: Record<"mine" | "shared", T | null>,
+  started: Record<"mine" | "shared", number>,
+  now: Record<"mine" | "shared", number>,
+): Record<"mine" | "shared", T | null> {
+  return {
+    mine: started.mine === now.mine ? results.mine : null,
+    shared: started.shared === now.shared ? results.shared : null,
+  };
+}
+
+/**
  * Pick the run lists a new owner filter shows that the polls under the old one skipped.
  *
  * Args:

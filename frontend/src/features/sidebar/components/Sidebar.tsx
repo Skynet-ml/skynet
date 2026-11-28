@@ -102,6 +102,7 @@ import {
   DEFAULT_RUN_VIEW,
   applyRunView,
   filterByOwner,
+  freshPolls,
   landPages,
   mergeRunLists,
   parseRunView,
@@ -296,6 +297,9 @@ export function Sidebar() {
   // back to page 1. The ref lives outside React state so fetchData doesn't
   // need to be re-created when the loaded rows change.
   const loadedItemsRef = React.useRef<RunLists>(NO_RUNS);
+  // For each list, the count of landed loadMore pages. A poll that started
+  // before a page landed drops its result for that list (see freshPolls).
+  const pageSeqRef = React.useRef({ mine: 0, shared: 0 });
   // Synchronous in-flight guard: setLoadingMore is async, so the observer
   // can fire twice before React re-renders. The ref blocks the second call.
   const loadingMoreRef = React.useRef(false);
@@ -335,10 +339,11 @@ export function Sidebar() {
   const ownActiveRef = React.useRef(false);
   const fetchData = React.useCallback(async (read: { mine: boolean; shared: boolean } = BOTH_LISTS) => {
     void fetchFolders();
+    const started = { ...pageSeqRef.current };
     try {
       // A linked Mac lists the side picked in the header. A failed or
       // skipped list keeps the rows already shown.
-      const [mine, shared] = await Promise.all([
+      const [mineRead, sharedRead] = await Promise.all([
         read.mine
           ? loadRuns(
               (source) =>
@@ -362,13 +367,16 @@ export function Sidebar() {
       // Drop the response if the user has since switched sides: applying it
       // would replace the newer list with stale rows.
       if (!isCurrentSide(web)) return;
-      if (mine || shared) hostedRetry.failed((mine?.hostedFailed ?? false) || (shared?.hostedFailed ?? false));
-      // A functional update keeps a page that loadMore landed during this fetch.
-      setLists((prev) => {
-        const next = { mine: mine?.items ?? prev.mine, shared: shared?.items ?? prev.shared };
-        loadedItemsRef.current = next;
-        return next;
-      });
+      if (mineRead || sharedRead) {
+        hostedRetry.failed((mineRead?.hostedFailed ?? false) || (sharedRead?.hostedFailed ?? false));
+      }
+      const { mine, shared } = freshPolls({ mine: mineRead, shared: sharedRead }, started, pageSeqRef.current);
+      const next = {
+        mine: mine?.items ?? loadedItemsRef.current.mine,
+        shared: shared?.items ?? loadedItemsRef.current.shared,
+      };
+      loadedItemsRef.current = next;
+      setLists(next);
       setJobsSide(web);
       setListsDone((prev) => ({
         mine: mine ? allLoaded(mine.items, mine.totals) : prev.mine,
@@ -436,13 +444,16 @@ export function Sidebar() {
         ),
       );
       if (!isCurrentSide(web)) return;
-      setLists((prev) => {
-        const landed = landPages(prev, pending, pages);
-        if (!landed) return prev;
-        loadedItemsRef.current = landed.lists;
-        setListsDone((was) => ({ ...was, ...landed.done }));
-        return landed.lists;
+      // The ref holds the newest rows, also a poll result that landed while
+      // this page was in flight.
+      const landed = landPages(loadedItemsRef.current, pending, pages);
+      if (!landed) return;
+      pending.forEach((list, i) => {
+        if (pages[i]) pageSeqRef.current[list] += 1;
       });
+      loadedItemsRef.current = landed.lists;
+      setLists(landed.lists);
+      setListsDone((was) => ({ ...was, ...landed.done }));
     } catch (err) {
       console.warn("sidebar loadMore failed:", err);
     } finally {
