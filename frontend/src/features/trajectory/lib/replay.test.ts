@@ -6,6 +6,7 @@ import {
   candidateAgent,
   candidateWindow,
   diffBase,
+  drawerWidthDefault,
   elapsedSince,
   firstLine,
   inWindow,
@@ -182,5 +183,12 @@ describe("replay access", () => {
     assert.equal(canReplay(true, "local", null), false);
     assert.equal(canReplay(false, "hosted", null), false);
     assert.equal(canReplay(false, undefined, null), false);
+  });
+});
+
+describe("drawer width", () => {
+  it("opens wide for the file browser and narrow for the replay", () => {
+    assert.deepEqual(drawerWidthDefault(true), { key: "app.trajectory.drawer.width.files", px: 1080 });
+    assert.deepEqual(drawerWidthDefault(false), { key: "app.trajectory.drawer.width", px: 520 });
   });
 });

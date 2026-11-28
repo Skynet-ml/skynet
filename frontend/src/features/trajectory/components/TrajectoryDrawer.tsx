@@ -70,7 +70,7 @@ import { Carousel, CarouselNav } from "@/features/agent-panel";
 import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/primitives/tabs";
 import type { ApiSource } from "@/shared/lib/api-route";
-import type { CandidateWindow } from "../lib/replay";
+import { drawerWidthDefault, type CandidateWindow } from "../lib/replay";
 import { CANDIDATE_TAB_CLASS, CandidateImplementation, TabUnderline } from "./CandidateImplementation";
 import {
   Sheet,
@@ -198,8 +198,6 @@ function toNodeView(selection: NonNullable<DrawerSelection>): NodeView {
   };
 }
 
-const DRAWER_WIDTH_KEY = "app.trajectory.drawer.width";
-const DRAWER_WIDTH_DEFAULT = 520;
 const DRAWER_WIDTH_MIN = 380;
 // The grip sets the width on md and up; small screens keep the full width.
 const DRAWER_WIDTH_CLASS = "md:w-[min(var(--drawer-w),92vw)] md:max-w-none";
@@ -217,28 +215,37 @@ function clampDrawerWidth(px: number): number {
 /**
  * Hold the drawer width. The last width persists.
  *
+ * Args:
+ *   key: The storage key for the saved width.
+ *   fallback: The width when nothing is saved.
+ *
  * Returns:
  *   The width in pixels and its setter.
  */
-function useDrawerWidth(): [number, (px: number) => void] {
-  const [width, setWidthState] = useState(DRAWER_WIDTH_DEFAULT);
+function useDrawerWidth(key: string, fallback: number): [number, (px: number) => void] {
+  const [width, setWidthState] = useState(fallback);
   useEffect(() => {
+    let next = fallback;
     try {
-      const saved = Number(window.localStorage.getItem(DRAWER_WIDTH_KEY));
-      if (saved > 0) setWidthState(clampDrawerWidth(saved));
+      const saved = Number(window.localStorage.getItem(key));
+      if (saved > 0) next = saved;
     } catch {
       /* storage disabled: keep the default */
     }
-  }, []);
-  const setWidth = useCallback((px: number) => {
-    const next = clampDrawerWidth(px);
-    setWidthState(next);
-    try {
-      window.localStorage.setItem(DRAWER_WIDTH_KEY, String(next));
-    } catch {
-      /* storage disabled: the width lasts for this page only */
-    }
-  }, []);
+    setWidthState(clampDrawerWidth(next));
+  }, [key, fallback]);
+  const setWidth = useCallback(
+    (px: number) => {
+      const next = clampDrawerWidth(px);
+      setWidthState(next);
+      try {
+        window.localStorage.setItem(key, String(next));
+      } catch {
+        /* storage disabled: the width lasts for this page only */
+      }
+    },
+    [key],
+  );
   return [width, setWidth];
 }
 
@@ -250,15 +257,18 @@ function useDrawerWidth(): [number, (px: number) => void] {
  *   width: The current width in pixels.
  *   onWidth: Called with the new width.
  *   rtl: Whether the drawer opens from the left.
+ *   reset: The width a double click restores.
  */
 function DrawerResizeGrip({
   width,
   onWidth,
   rtl,
+  reset,
 }: {
   width: number;
   onWidth: (px: number) => void;
   rtl: boolean;
+  reset: number;
 }) {
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -299,7 +309,7 @@ function DrawerResizeGrip({
       tabIndex={0}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
-      onDoubleClick={() => onWidth(DRAWER_WIDTH_DEFAULT)}
+      onDoubleClick={() => onWidth(reset)}
       className="group absolute inset-y-0 start-0 z-20 hidden w-1.5 cursor-col-resize touch-none md:block focus-visible:outline-none"
     >
       <span
@@ -322,7 +332,8 @@ export function TrajectoryDrawer({
   implementation,
 }: TrajectoryDrawerProps) {
   const isRtl = getActiveDir() === "rtl";
-  const [width, setWidth] = useDrawerWidth();
+  const start = drawerWidthDefault(Boolean(blackbox.renderRepoVersion));
+  const [width, setWidth] = useDrawerWidth(start.key, start.px);
   const widthStyle = { "--drawer-w": `${width}px` } as CSSProperties;
   if (selection === null) {
     return (
@@ -332,7 +343,7 @@ export function TrajectoryDrawer({
           className={cn("w-full sm:max-w-md overflow-hidden", DRAWER_WIDTH_CLASS)}
           style={widthStyle}
         >
-          <DrawerResizeGrip width={width} onWidth={setWidth} rtl={isRtl} />
+          <DrawerResizeGrip width={width} onWidth={setWidth} rtl={isRtl} reset={start.px} />
           <SheetHeader className="border-b border-border/40">
             <SheetTitle>{TERMS.candidate}</SheetTitle>
           </SheetHeader>
@@ -347,10 +358,14 @@ export function TrajectoryDrawer({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side={isRtl ? "left" : "right"}
-        className={cn("w-full overflow-hidden flex flex-col sm:max-w-md", DRAWER_WIDTH_CLASS)}
+        className={cn(
+          "w-full overflow-hidden flex flex-col",
+          blackbox.renderRepoVersion ? "sm:max-w-2xl" : "sm:max-w-md",
+          DRAWER_WIDTH_CLASS,
+        )}
         style={widthStyle}
       >
-        <DrawerResizeGrip width={width} onWidth={setWidth} rtl={isRtl} />
+        <DrawerResizeGrip width={width} onWidth={setWidth} rtl={isRtl} reset={start.px} />
         <NodeBody
           view={view}
           minibatch={minibatch}

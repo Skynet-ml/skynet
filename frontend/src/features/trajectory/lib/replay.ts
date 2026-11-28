@@ -124,6 +124,24 @@ export function canReplay(skipNetwork: boolean, source: ApiSource | undefined, s
   return !skipNetwork && source === "local" && sharedTier === null;
 }
 
+/**
+ * Choose the drawer's start width and the storage key for its saved width.
+ *
+ * A file tree beside the open file needs an editor's width, so the candidate
+ * file browser opens wide. Each layout keeps its own saved width.
+ *
+ * Args:
+ *   fileBrowser: Whether the drawer shows the candidate file browser.
+ *
+ * Returns:
+ *   The storage key and the start width in pixels.
+ */
+export function drawerWidthDefault(fileBrowser: boolean): { key: string; px: number } {
+  return fileBrowser
+    ? { key: "app.trajectory.drawer.width.files", px: 1080 }
+    : { key: "app.trajectory.drawer.width", px: 520 };
+}
+
 /** The steps that made and scored one candidate. */
 export interface CandidateWindow {
   /** The candidate's display id. */
