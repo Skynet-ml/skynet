@@ -128,6 +128,44 @@ void test("page text reaches 4.5:1 on a changed word", () => {
   }
 });
 
+// Before the per-theme pairs, the review pane tinted a line with --success-dim
+// or --danger-dim and a changed word with --success or --danger at 20% on top.
+const OLD_WORD_SHARE = 0.2;
+const dimShare = (value: string) => {
+  const m = /^rgba\(\d+, \d+, \d+, ([\d.]+)\)$/.exec(value);
+  assert.ok(m, `unexpected dim tint: ${value}`);
+  return Number(m[1]);
+};
+
+void test("Skynet syntax colors keep their old contrast on a changed line and word", () => {
+  for (const [mode, selector] of MODES) {
+    const body = block(selector);
+    const { bg, ...colors } = codePalette(mode, "skynet");
+    const ground = rgb(bg);
+    for (const [i, kind, old] of [
+      [0, "added", "success"],
+      [1, "removed", "danger"],
+    ] as const) {
+      const oldBase = rgb(token(body, old));
+      const oldLine = mix(oldBase, ground, dimShare(token(body, `${old}-dim`)));
+      const oldWord = mix(oldBase, oldLine, OLD_WORD_SHARE);
+      const base = rgb(diffColors(mode, "skynet")[i]!);
+      const line = mix(base, ground, mixPercent(token(body, `diff-${kind}-bg`)));
+      const word = mix(base, line, mixPercent(token(body, `diff-${kind}-emphasis`)));
+      for (const [name, hex] of Object.entries(colors)) {
+        const c = rgb(hex);
+        for (const [where, now, before] of [
+          ["line", line, oldLine],
+          ["word", word, oldWord],
+        ] as const) {
+          const [n, o] = [contrast(c, now), contrast(c, before)];
+          assert.ok(n >= o, `${mode} ${kind} ${name} on a ${where}: ${n.toFixed(2)} < ${o.toFixed(2)}`);
+        }
+      }
+    }
+  }
+});
+
 void test("a changed word is clearly stronger than its line tint", () => {
   for (const [, selector] of MODES) {
     const body = block(selector);

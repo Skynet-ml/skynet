@@ -2,7 +2,8 @@
 
 // Sets the diff base colors for the chosen light and dark code themes. The
 // derived surfaces (line and word tints) mix from them in globals.css.
-// It sits at the app root because diff counts and badges show outside code views.
+// It sits at the app root because the version browser's file tree colors a
+// removed file name with the diff text color, outside any code view.
 
 import { diffColors, useCodeAppearance } from "@/shared/lib/code-appearance";
 
