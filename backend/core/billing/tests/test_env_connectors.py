@@ -17,7 +17,7 @@ from urllib.parse import quote, quote_plus, urlsplit
 
 import httpx
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -35,6 +35,7 @@ from core.billing.mcp_broker import McpToolsBroker, ToolCall
 from core.billing.runtime import BudgetRuntime
 from core.billing.signals import BudgetReached
 from core.config import settings
+from core.models.blackbox import BlackboxRepoSecret
 from core.storage.models import Base, BillingCustomerModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
 from core.storage.run_call_store import PostgresRunCallStore
 from core.worker.scoped_relay import CallRecorder
@@ -411,11 +412,52 @@ JUDGE = {"KEY": ["api.judge.example"]}
         ("evil-judge.example", ["*.judge.example"], False),
         ("api.judge.example", [], False),
         ("API.Judge.Example.", ["api.judge.example"], True),
+        ("a.b.judge.example", ["*.judge.example"], True),
+        ("eviljudge.example", ["*.judge.example"], False),
+        ("judge.example.evil.test", ["*.judge.example"], False),
+        ("eu.api.judge.example", ["*.api.judge.example"], True),
+        ("api.judge.example", ["*.api.judge.example"], False),
+        ("apixjudge.example", ["api.judge.example"], False),
+        ("eu.api.judge.example", ["api.judge.example"], False),
     ],
 )
 def test_host_allowed_matches_an_exact_host_or_a_suffix(host: str, allowed: list[str], expected: bool) -> None:
-    """Match an exact host, or a host below a ``*.`` suffix but not the suffix itself; an empty list allows none."""
+    """Match an exact host, or a host below a ``*.`` suffix but not the suffix itself; an empty list allows none.
+
+    A dot in an entry is a literal dot, not a regex wildcard (SKY-1024).
+    """
     assert host_allowed(host, allowed) is expected
+
+
+@pytest.mark.parametrize("host", ["api.example.com", "*.example.com", "*.api.example.com"])
+def test_run_secret_takes_an_exact_host_or_a_suffix_of_two_labels(host: str) -> None:
+    """A run's secret takes an exact host, or ``*.`` and a suffix of two or more labels (SKY-1024)."""
+    assert BlackboxRepoSecret(name="KEY", value="v", allowed_hosts=[f" {host.upper()}. "]).allowed_hosts == [host]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "*",
+        "*.com",
+        "*.co",
+        "localhost",
+        "*.*.example.com",
+        "api.*.example.com",
+        ".example.com",
+        r"api\d+\.example\.com",
+        "api.example.(com|org)",
+        "https://api.example.com",
+        "api.example.com/path",
+        "api.example.com:443",
+        "bad host",
+        "",
+    ],
+)
+def test_run_secret_refuses_a_wide_or_bad_host(host: str) -> None:
+    """A run's secret refuses a bare ``*``, a one-label suffix, ``localhost``, regex text and urls (SKY-1024)."""
+    with pytest.raises(ValidationError):
+        BlackboxRepoSecret(name="KEY", value="v", allowed_hosts=[host])
 
 
 @pytest.mark.parametrize(

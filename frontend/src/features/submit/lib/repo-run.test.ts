@@ -523,6 +523,11 @@ test("the task step names what a repository secret still lacks", () => {
   assert.equal(withSecrets([{ ...ok, value: "" }]), "submit.v2.repo.issue.secret_value");
   assert.equal(withSecrets([{ ...ok, allowedHosts: "*.com" }]), "submit.v2.repo.issue.secret_hosts");
   assert.equal(withSecrets([{ ...ok, allowedHosts: "localhost" }]), "submit.v2.repo.issue.secret_hosts");
+  // SKY-1024: `*.` takes a suffix of two or more labels; a bare `*`, a one-label suffix and regex text fail.
+  assert.equal(withSecrets([{ ...ok, allowedHosts: "*.example.com, *.api.example.com" }]), null);
+  for (const wide of ["*", "*.co", "*.*.example.com", ".example.com", "api\\d+\\.example\\.com", "(com|org)"]) {
+    assert.equal(withSecrets([{ ...ok, allowedHosts: wide }]), "submit.v2.repo.issue.secret_hosts", wide);
+  }
   assert.equal(withSecrets([{ ...ok, allowedHosts: "https://api.example.com" }]), "submit.v2.repo.issue.secret_hosts");
   const hosts = (n: number) => Array.from({ length: n }, (_, i) => `h${i}.example.com`).join(",");
   assert.equal(withSecrets([{ ...ok, allowedHosts: hosts(20) }]), null);
