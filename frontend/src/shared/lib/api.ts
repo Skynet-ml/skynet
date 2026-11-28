@@ -2580,6 +2580,11 @@ export interface ReplayStep {
   command: string | null;
   output: string | null;
   response: string | null;
+  /** The tool the agent called through the relay, such as `evaluate`; null for a shell command. */
+  call: string | null;
+  /** The score a scorer call returned. */
+  score: number | null;
+  exit_code: number | null;
   truncated: boolean;
 }
 
@@ -2603,6 +2608,37 @@ export function getReplaySteps(
   if (options.limit) q.set("limit", String(options.limit));
   return request<ReplayStepPage>(
     `/optimizations/${encodeURIComponent(optimizationId)}/steps?${q.toString()}`,
+    undefined,
+    source,
+  );
+}
+
+/** One file that differs between two trees of a run. Text is null when the side has no file or no text. */
+export interface ReplayFileChange {
+  path: string;
+  status: "added" | "removed" | "modified";
+  before: string | null;
+  after: string | null;
+  binary: boolean;
+}
+
+/** The files that differ between two trees of a run. */
+export interface ReplayTreeDiff {
+  files: ReplayFileChange[];
+  files_omitted: number;
+  partial: boolean;
+}
+
+/** The file changes between two trees of a run's step log. */
+export function getReplayTreeDiff(
+  optimizationId: string,
+  base: string,
+  head: string,
+  source?: ApiSource,
+) {
+  const q = new URLSearchParams({ base, head });
+  return request<ReplayTreeDiff>(
+    `/optimizations/${encodeURIComponent(optimizationId)}/steps/diff?${q.toString()}`,
     undefined,
     source,
   );

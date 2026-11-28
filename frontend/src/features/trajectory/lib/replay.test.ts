@@ -2,44 +2,22 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  agentStepCount,
-  canStepBack,
-  canStepForward,
+  candidateWindow,
+  diffBase,
+  elapsedSince,
+  firstLine,
+  inWindow,
   isStaleRequest,
-  needsNextPage,
+  passedWindow,
+  priorScores,
+  stepSpans,
+  thinkingMs,
   shortTreeId,
+  stepCategory,
+  replayCandidates,
 } from "./replay.ts";
 
 describe("replay position", () => {
-  it("steps back only after the first step", () => {
-    assert.equal(canStepBack(0), false);
-    assert.equal(canStepBack(1), true);
-  });
-
-  it("steps forward inside the loaded steps or when the server has more", () => {
-    assert.equal(canStepForward(0, 2, false), true);
-    assert.equal(canStepForward(1, 2, false), false);
-    assert.equal(canStepForward(1, 2, true), true);
-  });
-
-  it("asks for the next page only at the last loaded step", () => {
-    assert.equal(needsNextPage(0, 2, true), false);
-    assert.equal(needsNextPage(1, 2, true), true);
-    assert.equal(needsNextPage(1, 2, false), false);
-  });
-
-  it("reads the step count of the shown agent", () => {
-    const page = {
-      agents: [
-        { agent_id: "a", step_count: 3 },
-        { agent_id: "b", step_count: 1 },
-      ],
-    };
-    assert.equal(agentStepCount(page, "b"), 1);
-    assert.equal(agentStepCount(page, "missing"), 0);
-    assert.equal(agentStepCount(page, null), 0);
-  });
-
   it("drops a response once a later load started", () => {
     assert.equal(isStaleRequest(3, 3), false);
     assert.equal(isStaleRequest(2, 3), true);
@@ -47,5 +25,111 @@ describe("replay position", () => {
 
   it("shortens a tree id to 12 characters", () => {
     assert.equal(shortTreeId("a".repeat(64)), "a".repeat(12));
+  });
+});
+
+describe("replay steps", () => {
+  it("sorts steps by what they did", () => {
+    assert.equal(stepCategory({ kind: "model", call: null }), "model");
+    assert.equal(stepCategory({ kind: "command", call: "evaluate" }), "score");
+    assert.equal(stepCategory({ kind: "command", call: "room" }), "call");
+    assert.equal(stepCategory({ kind: "command", call: null }), "command");
+  });
+
+  it("titles a step by its first line with content", () => {
+    assert.equal(firstLine("\n  ls -la \nmore"), "ls -la");
+    assert.equal(firstLine(null), "");
+    assert.equal(firstLine("abcdef", 4), "abc…");
+  });
+
+  it("compares a tree with the last earlier tree only when it changed", () => {
+    const steps = [{ tree_id: "a" }, { tree_id: null }, { tree_id: "b" }, { tree_id: "b" }];
+    assert.equal(diffBase(steps, 0), null);
+    assert.equal(diffBase(steps, 1), null);
+    assert.equal(diffBase(steps, 2), "a");
+    assert.equal(diffBase(steps, 3), null);
+  });
+
+  it("spans each step from the end of the step before it", () => {
+    const ends = ["2026-01-01T00:00:05Z", "2026-01-01T00:00:35Z", "2026-01-01T00:00:30Z", "bad"];
+    assert.deepEqual(stepSpans(ends, "2026-01-01T00:00:00Z"), [
+      { start: "2026-01-01T00:00:00Z", ms: 5000 },
+      { start: "2026-01-01T00:00:05Z", ms: 30000 },
+      { start: "2026-01-01T00:00:35Z", ms: 0 },
+      { start: "2026-01-01T00:00:30Z", ms: 0 },
+    ]);
+  });
+
+  it("thinks before a message streams, and ends the stream with the step", () => {
+    assert.equal(thinkingMs(10_000, 500), 8000);
+    assert.equal(thinkingMs(1000, 500), 0);
+    assert.equal(thinkingMs(1000, 0), 1000);
+  });
+
+  it("shows the time since the first step", () => {
+    assert.equal(elapsedSince("2026-01-01T00:00:00Z", "2026-01-01T00:03:05Z"), "3:05");
+    assert.equal(elapsedSince("2026-01-01T00:00:00Z", "2026-01-01T01:00:09Z"), "1:00:09");
+  });
+});
+
+describe("candidate window", () => {
+  const candidates = [
+    { candidate_id: "0", timestamp: "2026-01-01T00:10:00Z", prompt: { current_candidate: "t0" } },
+    { candidate_id: "1", timestamp: "2026-01-01T00:20:00Z", prompt: {} },
+  ];
+
+  it("runs from the candidate before to the candidate's own event", () => {
+    assert.deepEqual(candidateWindow(candidates, "1", "1"), {
+      label: "1",
+      after: "2026-01-01T00:10:00Z",
+      until: "2026-01-01T00:20:00Z",
+      treeId: null,
+    });
+    assert.equal(candidateWindow(candidates, "9", "9"), null);
+  });
+
+  it("takes the steps in the window or on the candidate's tree", () => {
+    const first = candidateWindow(candidates, "0", "0")!;
+    const second = candidateWindow(candidates, "1", "1")!;
+    const step = (created_at: string, tree_id: string | null = null) => ({ created_at, tree_id });
+    assert.equal(inWindow(step("2026-01-01T00:05:00Z"), first), true);
+    assert.equal(inWindow(step("2026-01-01T00:10:01Z"), first), true);
+    assert.equal(inWindow(step("2026-01-01T00:10:05Z"), first), false);
+    assert.equal(inWindow(step("2026-01-01T00:15:00Z", "t0"), first), true);
+    assert.equal(inWindow(step("2026-01-01T00:10:00Z"), second), false);
+    assert.equal(inWindow(step("2026-01-01T00:15:00Z"), second), true);
+  });
+
+  it("knows the window is loaded once a step is past its end", () => {
+    const first = candidateWindow(candidates, "0", "0")!;
+    assert.equal(passedWindow([], first), false);
+    assert.equal(passedWindow([{ created_at: "2026-01-01T00:09:00Z" }], first), false);
+    assert.equal(passedWindow([{ created_at: "2026-01-01T00:11:00Z" }], first), true);
+  });
+});
+
+describe("replay scores", () => {
+  it("finds the last and the best earlier score", () => {
+    const steps = [{ score: 0.5 }, { score: null }, { score: 0.8 }, { score: 0.6 }, { score: 0.9 }];
+    assert.deepEqual(priorScores(steps, 4), { previous: 0.6, best: 0.8 });
+    assert.deepEqual(priorScores(steps, 0), { previous: null, best: null });
+  });
+});
+
+describe("replay candidates", () => {
+  it("closes a candidate at each evaluation, with the agent work before it", () => {
+    const steps = [
+      { kind: "command", call: "evaluate" },
+      { kind: "command", call: null },
+      { kind: "model", call: null },
+      { kind: "command", call: "evaluate" },
+      { kind: "command", call: "read_file" },
+    ];
+    assert.deepEqual(replayCandidates(steps), [
+      { work: null, evaluation: 0 },
+      { work: { start: 1, end: 3 }, evaluation: 3 },
+      { work: { start: 4, end: 5 }, evaluation: null },
+    ]);
+    assert.deepEqual(replayCandidates([]), []);
   });
 });

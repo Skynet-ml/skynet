@@ -32,6 +32,7 @@ import { AgentRunViewer } from "./AgentRunViewer";
 import { MetaHarnessClimb } from "./MetaHarnessClimb";
 import { TimelineScrubber } from "./TimelineScrubber";
 import { TrajectoryDrawer, type DrawerSelection } from "./TrajectoryDrawer";
+import { candidateWindow } from "../lib/replay";
 
 const NEWEST_HIGHLIGHT_MS = 2200;
 
@@ -192,6 +193,10 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
     setDrawerOpen(true);
   }, []);
 
+  const windowFor = useCallback(
+    (candidateId: string) => candidateWindow(candidates, candidateId, displayCandidateId(candidateId)),
+    [candidates],
+  );
   const handleOpenRun = useCallback((run: AgentRunSummary) => {
     setOpenRun(run);
     setRunOpen(true);
@@ -289,9 +294,15 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
             open={drawerOpen}
             onOpenChange={setDrawerOpen}
             minibatch={minibatch}
+            minimize={minimize}
             blackbox={blackbox}
             caseRuns={caseRuns}
             onOpenRun={handleOpenRun}
+            implementation={
+              source === "local"
+                ? { optimizationId: job.optimization_id, source, windowFor }
+                : undefined
+            }
           />
           <div ref={liveRegionRef} role="status" aria-live="polite" className="sr-only" />
         </CardContent>

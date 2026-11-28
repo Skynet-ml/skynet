@@ -43,10 +43,25 @@ export interface RejectedMetrics {
   per_example_proposal: PerExampleScore[];
 }
 
-export interface MinibatchEntry {
-  example_id: string;
+// One named score of a scorer result: `{name: {score, feedback?, direction?}}`.
+export interface NamedCaseScore {
   score: number;
   feedback: string;
+  // Only "minimize" is ever sent; absent means higher is better.
+  direction: "minimize" | null;
+}
+
+export type CaseStatus = "metric_error" | "run_failed";
+
+export interface MinibatchEntry {
+  example_id: string;
+  // null when the case failed before it got a score (see status).
+  score: number | null;
+  // The scorer's own text. Older events flattened the named scores into it.
+  feedback: string;
+  scores: Record<string, NamedCaseScore>;
+  status: CaseStatus | null;
+  error: string | null;
   sequence: number;
   // GEPA iteration the reflective propose() was on when this feedback fired.
   // null when the event predates iteration plumbing or fires outside a
@@ -85,12 +100,9 @@ export interface BlackboxTrajectoryContext {
   // Scorer-attached renders keyed by candidate (see blackboxCandidateKey),
   // from the run's version history — present once the run has finished.
   rendersByText: ReadonlyMap<string, ReadonlyArray<{ key: string; src: string }>>;
-  // A repository run's candidate is a patch, browsed as files; the run page
-  // supplies the browser so the drawer shows the same one as the Versions tab.
-  renderRepoVersion?: (
-    prompt: Record<string, string>,
-    parentPrompt: Record<string, string>,
-  ) => ReactNode;
+  // A repository run's candidate is a whole repository; the drawer shows its
+  // scores, not its files.
+  isRepository?: boolean;
   // The scorer feedback the run saved on a version, for engines that never
   // stream per-case notes; null when that version has none.
   renderVersionFeedback?: (prompt: Record<string, string>) => ReactNode;

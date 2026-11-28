@@ -49,10 +49,8 @@ logger = logging.getLogger(__name__)
 
 GEPA_STATE_FILENAME = "gepa_state.bin"
 
-MINIBATCH_FEEDBACK_CHAR_CAP = 4096
 MINIBATCH_PREDICTION_CHAR_CAP = 1024
-# Bytes of inline renders one scorer call may attach next to its capped
-# feedback text; the text cap alone would cut a PNG mid-base64.
+# Bytes of inline renders one scorer call may attach next to its feedback text.
 MINIBATCH_IMAGES_BYTE_CAP = 2_000_000
 
 

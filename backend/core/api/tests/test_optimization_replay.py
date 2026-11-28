@@ -18,6 +18,7 @@ from ...storage.models import AgentStepModel, Base, JobModel
 from ...storage.object_store import LocalObjectStore
 from ...storage.shard_map import ShardMap, UnroutableRunError
 from ...storage.step_log_store import StepLogStore
+from ...storage.tree_store import TreeEntry, TreeStore
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
 from ..routers.optimizations import create_optimizations_router
@@ -358,3 +359,88 @@ def test_steps_read_a_body_of_exactly_the_read_cap(
 
     assert (at_cap["command"], at_cap["truncated"]) == ("make", False)
     assert (over_cap["command"], over_cap["truncated"]) == (None, True)
+
+
+def test_steps_show_scorer_calls_and_model_text(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scorer call shows its name, score and notes; a command its exit code; a model body its text."""
+    _commit(
+        step_log,
+        "loop",
+        0,
+        "command",
+        {"call": "evaluate", "result": {"score": 0.84, "side_info": {"feedback": "/docs: seo 1.00"}}},
+    )
+    _commit(step_log, "loop", 1, "command", {"command": "test -e x", "exit_code": 1, "stdout": "", "stderr": "no"})
+    _commit(step_log, "loop", 2, "model", {"cost_cents": "0", "text": "I'll read the brief."})
+    step_log.flush()
+
+    scorer, command, model = _client(engine, objects, monkeypatch).get(f"/optimizations/{RUN}/steps").json()["steps"]
+
+    assert (scorer["call"], scorer["score"], scorer["output"], scorer["exit_code"]) == (
+        "evaluate",
+        0.84,
+        "/docs: seo 1.00",
+        None,
+    )
+    assert (command["call"], command["exit_code"], command["output"]) == (None, 1, "no")
+    assert model["response"] == "I'll read the brief."
+
+
+def _tree(store: TreeStore, files: dict[str, bytes]) -> str:
+    """Store a tree of files under a ``src/`` subtree, plus a root ``README``.
+
+    Args:
+        store: The tree store.
+        files: File names under ``src/`` and their bytes.
+
+    Returns:
+        The root tree id.
+    """
+    src = store.put_tree(RUN, [TreeEntry(name, "file", store.put_blob(RUN, data)) for name, data in files.items()])
+    readme = store.put_blob(RUN, b"same\n")
+    return store.put_tree(RUN, [TreeEntry("README", "file", readme), TreeEntry("src", "tree", src)])
+
+
+def test_diff_lists_changed_files_with_text(
+    engine: Engine, objects: LocalObjectStore, step_log: StepLogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The diff lists added, removed and modified files under subtrees, and skips unchanged ones."""
+    trees = TreeStore(step_log)
+    base = _tree(trees, {"a.py": b"x = 1\n", "gone.py": b"old\n", "img.bin": b"\xff\xfe"})
+    head = _tree(trees, {"a.py": b"x = 2\n", "new.py": b"new\n", "img.bin": b"\xff\xfd"})
+    step_log.flush()
+
+    response = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": base, "head": head}
+    )
+
+    assert response.status_code == 200, response.text
+    diff = response.json()
+    assert (diff["files_omitted"], diff["partial"]) == (0, False)
+    assert [(f["path"], f["status"], f["before"], f["after"], f["binary"]) for f in diff["files"]] == [
+        ("src/a.py", "modified", "x = 1\n", "x = 2\n", False),
+        ("src/gone.py", "removed", "old\n", None, False),
+        ("src/img.bin", "modified", None, None, True),
+        ("src/new.py", "added", None, "new\n", False),
+    ]
+
+
+def test_diff_is_owner_only_and_checks_tree_ids(
+    engine: Engine, objects: LocalObjectStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another user gets 404, a malformed tree id gets 422, and an unknown tree gives a partial empty diff."""
+    params = {"base": TREE, "head": "b" * 64}
+
+    stranger = _client(engine, objects, monkeypatch, user=STRANGER).get(
+        f"/optimizations/{RUN}/steps/diff", params=params
+    )
+    bad = _client(engine, objects, monkeypatch).get(
+        f"/optimizations/{RUN}/steps/diff", params={"base": "x", "head": TREE}
+    )
+    unknown = _client(engine, objects, monkeypatch).get(f"/optimizations/{RUN}/steps/diff", params=params)
+
+    assert stranger.status_code == 404
+    assert bad.status_code == 422
+    assert unknown.json() == {"files": [], "files_omitted": 0, "partial": True}

@@ -1,6 +1,6 @@
 export { TrajectoryPanel } from "./components/TrajectoryPanel";
 export { MetaHarnessPanel } from "./components/MetaHarnessPanel";
-export { ReplayViewer } from "./components/ReplayViewer";
+export { CaseResult } from "./components/CaseResult";
 export { CLIMB_CHART_HEIGHT_PX } from "./components/MetaHarnessClimb";
 export { useTrajectoryViewHint } from "./lib/climb-view-hint";
 export { climbEngineOf } from "./lib/meta-harness";

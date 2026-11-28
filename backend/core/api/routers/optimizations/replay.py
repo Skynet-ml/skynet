@@ -2,13 +2,14 @@
 
 Internal (frontend-only, hidden from public docs):
 - ``GET /optimizations/{id}/steps`` — one page of one agent's steps, oldest first (owner only).
+- ``GET /optimizations/{id}/steps/diff`` — the files that differ between two of the run's trees (owner only).
 """
 
 from __future__ import annotations
 
 import functools
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
@@ -17,9 +18,11 @@ from ....storage.base import ObjectStore
 from ....storage.object_store import pack_store
 from ....storage.step_log_reader import read_step_page
 from ....storage.step_log_store import AGENT_ID_MAX, SEQ_MAX
+from ....storage.tree_diff_reader import read_tree_diff
 from ...auth import AuthenticatedUser, get_authenticated_user
 from .detail import _load_job_for_owner
 
+TREE_ID_PATTERN = r"^[0-9a-f]{64}$"
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 
@@ -42,6 +45,9 @@ class ReplayStep(BaseModel):
     output: str | None
     response: str | None
     truncated: bool
+    call: str | None = None
+    score: float | None = None
+    exit_code: int | None = None
 
 
 class ReplayStepPage(BaseModel):
@@ -52,6 +58,24 @@ class ReplayStepPage(BaseModel):
     steps: list[ReplayStep]
     has_more: bool
     next_after_seq: int
+
+
+class ReplayFileChange(BaseModel):
+    """One file that differs between two trees, with the text of each side when it is short text."""
+
+    path: str
+    status: Literal["added", "removed", "modified"]
+    before: str | None
+    after: str | None
+    binary: bool
+
+
+class ReplayTreeDiff(BaseModel):
+    """The files that differ between two trees of a run."""
+
+    files: list[ReplayFileChange]
+    files_omitted: int
+    partial: bool
 
 
 @functools.cache
@@ -65,7 +89,7 @@ def _pack_store() -> ObjectStore | None:
 
 
 def register_replay_routes(router: APIRouter, *, job_store) -> None:
-    """Attach the replay route to ``router``.
+    """Attach the replay routes to ``router``.
 
     Args:
         router: The optimizations router being assembled.
@@ -111,3 +135,35 @@ def register_replay_routes(router: APIRouter, *, job_store) -> None:
             limit=limit,
         )
         return ReplayStepPage.model_validate(page)
+
+    @router.get(
+        "/optimizations/{optimization_id}/steps/diff",
+        response_model=ReplayTreeDiff,
+        summary="The files that differ between two of a run's trees",
+        tags=["agent"],
+    )
+    def diff_trees(
+        optimization_id: str,
+        current_user: AuthenticatedUserDep,
+        base: str = Query(..., pattern=TREE_ID_PATTERN),
+        head: str = Query(..., pattern=TREE_ID_PATTERN),
+    ) -> ReplayTreeDiff:
+        """Return the files that differ between the ``base`` and ``head`` trees of a run.
+
+        Args:
+            optimization_id: The run.
+            current_user: Authenticated caller resolved from the bearer token.
+            base: The earlier tree id.
+            head: The later tree id.
+
+        Returns:
+            The changed files, how many more the cap left out, and whether a tree was read only in part.
+
+        Raises:
+            DomainError: 404 when the run is unknown or the caller is not its owner.
+        """
+        _load_job_for_owner(job_store, optimization_id, current_user)
+        diff = read_tree_diff(
+            job_store.engine, job_store.step_log_shards, _pack_store(), optimization_id, base=base, head=head
+        )
+        return ReplayTreeDiff.model_validate(diff)

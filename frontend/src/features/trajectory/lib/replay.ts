@@ -1,36 +1,22 @@
 /*
- * Position logic of the replay viewer (SKY-726). The server pages one
- * agent's steps oldest first; the viewer keeps what it loaded and asks for
- * the next page only when the user steps past the last loaded step.
+ * Logic of the replay player (SKY-726). The server pages one agent's steps
+ * oldest first; the player loads them all in the background, so the timeline
+ * and autoplay can move over every step without a wait.
  */
 
-import type { ReplayStepPage } from "@/shared/lib/api";
+import type { ReplayStep } from "@/shared/lib/api";
 
-/** Steps the viewer asks for in one page. */
-export const REPLAY_PAGE_SIZE = 20;
+/** Steps the player asks for in one page; the server's maximum. */
+export const REPLAY_PAGE_SIZE = 50;
 
-/** The number of steps the server holds for an agent, or 0 when it is unknown. */
-export function agentStepCount(
-  page: Pick<ReplayStepPage, "agents">,
-  agentId: string | null,
-): number {
-  return page.agents.find((agent) => agent.agent_id === agentId)?.step_count ?? 0;
-}
+/** Loading stops after this many steps, so a very long run cannot fill the memory. */
+export const REPLAY_LOAD_MAX = 2000;
 
-/** Whether a step before `index` exists. */
-export function canStepBack(index: number): boolean {
-  return index > 0;
-}
+/** What a step did, for its icon, title and detail. */
+export type StepCategory = "command" | "score" | "model" | "call";
 
-/** Whether a step after `index` is loaded, or the server has more. */
-export function canStepForward(index: number, loaded: number, hasMore: boolean): boolean {
-  return index + 1 < loaded || hasMore;
-}
-
-/** Whether a step forward from `index` needs the next page first. */
-export function needsNextPage(index: number, loaded: number, hasMore: boolean): boolean {
-  return hasMore && index + 1 >= loaded;
-}
+// A scorer call can land a little after the candidate event that reports it.
+const WINDOW_SLACK_MS = 2000;
 
 /** Whether a response is stale: a later load started after its request. */
 export function isStaleRequest(request: number, latest: number): boolean {
@@ -40,4 +26,192 @@ export function isStaleRequest(request: number, latest: number): boolean {
 /** A tree id short enough to read; the full id stays in the title. */
 export function shortTreeId(treeId: string): string {
   return treeId.slice(0, 12);
+}
+
+/** Sort a step into what it did. */
+export function stepCategory(step: Pick<ReplayStep, "kind" | "call">): StepCategory {
+  if (step.kind === "model") return "model";
+  if (step.call === "evaluate") return "score";
+  if (step.call) return "call";
+  return "command";
+}
+
+/** The first line of a text with content, cut to `max` characters. */
+export function firstLine(text: string | null, max = 90): string {
+  const line = (text ?? "").split("\n").find((part) => part.trim() !== "")?.trim() ?? "";
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** One candidate of the replay: the agent's work on it, and its evaluation. */
+export interface ReplayCandidate {
+  /** The agent steps that made the candidate, as [start, end) indices; null when there were none. */
+  work: { start: number; end: number } | null;
+  /** The index of the scorer step that evaluated it; null while it is not evaluated yet. */
+  evaluation: number | null;
+}
+
+/**
+ * Split the steps into candidates. The scorer is not the agent, so an
+ * evaluation closes a candidate: the agent steps before it are the work that
+ * made it. An evaluation with no work before it (the seed) stands alone.
+ *
+ * Returns:
+ *   The candidates in step order.
+ */
+export function replayCandidates(steps: ReadonlyArray<Pick<ReplayStep, "kind" | "call">>): ReplayCandidate[] {
+  const candidates: ReplayCandidate[] = [];
+  let open: ReplayCandidate | null = null;
+  steps.forEach((step, i) => {
+    if (stepCategory(step) === "score") {
+      candidates.push(open === null ? { work: null, evaluation: i } : { ...open, evaluation: i });
+      open = null;
+    } else if (open === null) open = { work: { start: i, end: i + 1 }, evaluation: null };
+    else open.work = { start: open.work!.start, end: i + 1 };
+  });
+  if (open !== null) candidates.push(open);
+  return candidates;
+}
+
+/**
+ * The tree a step's file changes compare against: the tree of the last
+ * earlier step that had one, when it differs from this step's tree.
+ *
+ * Returns:
+ *   The base tree id, or null when the step has no tree or its tree did not change.
+ */
+export function diffBase(steps: ReadonlyArray<Pick<ReplayStep, "tree_id">>, index: number): string | null {
+  const head = steps[index]?.tree_id;
+  if (!head) return null;
+  for (let i = index - 1; i >= 0; i--) {
+    const tree = steps[i]?.tree_id;
+    if (tree) return tree === head ? null : tree;
+  }
+  return null;
+}
+
+/** The steps that made and scored one candidate. */
+export interface CandidateWindow {
+  /** The candidate's display id. */
+  label: string;
+  /** The previous candidate's time; null for the first candidate. */
+  after: string | null;
+  /** The candidate's own time. */
+  until: string;
+  /** The candidate's tree, for a repository run. */
+  treeId: string | null;
+}
+
+/**
+ * The window of one candidate: from the candidate before it to its own event.
+ *
+ * Args:
+ *   candidates: The run's candidates in the order the engine found them.
+ *   candidateId: The candidate to replay.
+ *   label: Its display id.
+ *
+ * Returns:
+ *   The window, or null when the candidate is not in the list.
+ */
+export function candidateWindow(
+  candidates: ReadonlyArray<{ candidate_id: string; timestamp: string; prompt: Record<string, string> }>,
+  candidateId: string,
+  label: string,
+): CandidateWindow | null {
+  const at = candidates.findIndex((candidate) => candidate.candidate_id === candidateId);
+  const candidate = candidates[at];
+  if (candidate === undefined) return null;
+  return {
+    label,
+    after: candidates[at - 1]?.timestamp ?? null,
+    until: candidate.timestamp,
+    treeId: candidate.prompt.current_candidate ?? null,
+  };
+}
+
+/** Whether a step belongs to a candidate: in its time window, or on its tree. */
+export function inWindow(step: Pick<ReplayStep, "created_at" | "tree_id">, window: CandidateWindow): boolean {
+  if (window.treeId !== null && step.tree_id === window.treeId) return true;
+  const at = Date.parse(step.created_at);
+  const after = window.after === null ? -Infinity : Date.parse(window.after);
+  return at > after && at <= Date.parse(window.until) + WINDOW_SLACK_MS;
+}
+
+/** Whether every step of a window is loaded: a loaded step is already past its end. */
+export function passedWindow(steps: ReadonlyArray<Pick<ReplayStep, "created_at">>, window: CandidateWindow): boolean {
+  const last = steps[steps.length - 1];
+  return last !== undefined && Date.parse(last.created_at) > Date.parse(window.until) + WINDOW_SLACK_MS;
+}
+
+/** The scores before a step: the last one, and the best one. */
+export function priorScores(
+  steps: ReadonlyArray<Pick<ReplayStep, "score">>,
+  index: number,
+): { previous: number | null; best: number | null } {
+  let previous: number | null = null;
+  let best: number | null = null;
+  for (let i = 0; i < index; i++) {
+    const score = steps[i]?.score;
+    if (score == null) continue;
+    previous = score;
+    best = best === null ? score : Math.max(best, score);
+  }
+  return { previous, best };
+}
+
+/** The time from a start to a moment, as m:ss or h:mm:ss. */
+export function elapsedSince(start: string, at: string): string {
+  const seconds = Math.max(0, Math.floor((Date.parse(at) - Date.parse(start)) / 1000));
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = String(seconds % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+/** The replay speeds a viewer can pick, as multiples of real time. */
+export const REPLAY_SPEEDS = [1, 2, 4, 8, 16] as const;
+export type ReplaySpeed = (typeof REPLAY_SPEEDS)[number];
+
+/** When a step started, and how long it ran. */
+export interface StepSpan {
+  /** The ISO time the step started: the end of the step before it, or the candidate's start. */
+  start: string;
+  /** How long the step ran, in real ms. */
+  ms: number;
+}
+
+/**
+ * The real time span of each step. The log records a step when it ends, so a
+ * step runs from the end of the step before it to its own time.
+ *
+ * Args:
+ *   ends: The steps' ISO times, oldest first.
+ *   start: When the first step started.
+ *
+ * Returns:
+ *   One span for each step.
+ */
+export function stepSpans(ends: readonly string[], start: string): StepSpan[] {
+  return ends.map((end, i) => {
+    const from = i === 0 ? start : ends[i - 1]!;
+    const ms = Date.parse(end) - Date.parse(from);
+    return { start: from, ms: Number.isFinite(ms) ? Math.max(0, ms) : 0 };
+  });
+}
+
+/** How fast a replayed model message streams in, in characters each second at 1×. */
+export const STREAM_CHARS_PER_SECOND = 250;
+
+/**
+ * The part of a model step spent before its text streams: the model thinks
+ * first, then writes. The text ends when the step ends.
+ *
+ * Args:
+ *   ms: The step's real time.
+ *   chars: The message length.
+ *
+ * Returns:
+ *   The real ms of thinking before the first character.
+ */
+export function thinkingMs(ms: number, chars: number): number {
+  return Math.max(0, ms - (Math.max(0, chars) / STREAM_CHARS_PER_SECOND) * 1000);
 }

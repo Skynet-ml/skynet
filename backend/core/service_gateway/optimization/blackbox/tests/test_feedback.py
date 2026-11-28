@@ -28,21 +28,30 @@ def test_feedback_string_leads_and_other_keys_follow() -> None:
     assert text == 'tight\nscore_parts: {"a": 1}\nframes: ["note"]'
 
 
-def test_named_scores_render_one_line_each_with_their_feedback() -> None:
-    """Every named score reaches the reflection text as ``name: score — feedback`` after the overall feedback."""
+def test_named_scores_travel_as_a_field_not_as_text() -> None:
+    """Named scores leave the feedback text and reach the event as structured ``scores``."""
+    sink: list[tuple[str, dict]] = []
     side_info = {
         "feedback": "overall",
         "scores": {"accuracy": {"score": 0.5, "feedback": "half wrong"}, "tone": {"score": 1, "feedback": "warm"}},
     }
 
-    assert scorer_feedback_text(side_info) == "overall\naccuracy: 0.5 — half wrong\ntone: 1 — warm"
+    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=0.75, side_info=side_info)
+
+    assert scorer_feedback_text(side_info) == "overall"
+    assert sink[0][1]["feedback"] == "overall"
+    assert sink[0][1]["scores"] == {
+        "accuracy": {"score": 0.5, "feedback": "half wrong"},
+        "tone": {"score": 1.0, "feedback": "warm"},
+    }
     shaped = feedback.gepa_side_info(side_info)
     assert shaped["scores"] == {"accuracy": 0.5, "tone": 1.0}
     assert shaped[feedback.SCORE_FEEDBACK_KEY] == {"accuracy": "half wrong", "tone": "warm"}
 
 
-def test_a_minimize_named_score_says_lower_is_better_and_reaches_gepa_negated() -> None:
-    """The text shows the raw value and direction; GEPA's frontier gets it negated, and the name listed (SKY-775)."""
+def test_a_minimize_named_score_keeps_its_direction_and_reaches_gepa_negated() -> None:
+    """The event keeps the raw value and direction; GEPA's frontier gets it negated, and the name listed (SKY-775)."""
+    sink: list[tuple[str, dict]] = []
     side_info = {
         "scores": {
             "cost_usd": {"score": 0.06, "feedback": "pricey", "direction": "minimize"},
@@ -50,7 +59,14 @@ def test_a_minimize_named_score_says_lower_is_better_and_reaches_gepa_negated() 
         }
     }
 
-    assert scorer_feedback_text(side_info) == "cost_usd: 0.06 (lower is better) — pricey\nrecall: 0.8"
+    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=0.5, side_info=side_info)
+
+    (event,) = sink
+    assert event[1]["feedback"] == ""
+    assert event[1]["scores"] == {
+        "cost_usd": {"score": 0.06, "feedback": "pricey", "direction": "minimize"},
+        "recall": {"score": 0.8, "feedback": ""},
+    }
     assert feedback.named_scores(side_info)["cost_usd"]["direction"] == "minimize"
     assert "direction" not in feedback.named_scores(side_info)["recall"]
     shaped = feedback.gepa_side_info(side_info)
@@ -74,9 +90,45 @@ def test_revived_image_objects_are_dropped_too() -> None:
     assert scorer_feedback_text(side_info) == "ok"
 
 
-def test_crash_error_becomes_feedback() -> None:
-    """A scorer crash reported by the eval server shows up as an ``error`` line."""
-    assert scorer_feedback_text({"error": "ValueError: boom"}) == "error: ValueError: boom"
+def test_crash_error_travels_as_a_field() -> None:
+    """A scorer crash reaches the event as ``status`` and ``error``, not as feedback text."""
+    sink: list[tuple[str, dict]] = []
+    side_info = {"status": "metric_error", "error": "ValueError: boom"}
+
+    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=None, side_info=side_info)
+
+    assert scorer_feedback_text(side_info) == ""
+    (event,) = sink
+    assert event[1]["score"] is None
+    assert event[1]["feedback"] == ""
+    assert event[1]["status"] == "metric_error"
+    assert event[1]["error"] == "ValueError: boom"
+
+
+def test_a_failed_run_entry_emits_its_status_and_error() -> None:
+    """A ``run_failed`` case emits even with no feedback, carrying the status and the failure text."""
+    sink: list[tuple[str, dict]] = []
+
+    emit_scorer_feedback(
+        lambda e, m: sink.append((e, m)),
+        example_id="4",
+        score=None,
+        side_info={"status": "run_failed", "error": "timed out"},
+    )
+
+    (event,) = sink
+    assert event[1]["status"] == "run_failed"
+    assert event[1]["error"] == "timed out"
+    assert event[1]["score"] is None
+
+
+def test_an_unknown_status_is_not_a_field() -> None:
+    """Only the protocol's failure statuses become the ``status`` field; others stay ad-hoc text."""
+    sink: list[tuple[str, dict]] = []
+
+    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=1.0, side_info={"status": "ok"})
+
+    assert sink == []
 
 
 def test_silent_scorer_yields_no_text() -> None:
@@ -85,11 +137,38 @@ def test_silent_scorer_yields_no_text() -> None:
     assert scorer_feedback_text({"render": PNG}) == ""
 
 
-def test_feedback_text_is_capped() -> None:
-    """The text respects the same cap as DSPy mini-batch feedback."""
-    text = scorer_feedback_text({"feedback": "x" * (trajectory.MINIBATCH_FEEDBACK_CHAR_CAP + 50)})
+def test_long_feedback_is_not_cut() -> None:
+    """A long feedback reaches the event whole."""
+    sink: list[tuple[str, dict]] = []
+    long_text = "x" * 20_000
 
-    assert len(text) == trajectory.MINIBATCH_FEEDBACK_CHAR_CAP
+    emit_scorer_feedback(lambda e, m: sink.append((e, m)), example_id="1", score=1.0, side_info={"feedback": long_text})
+
+    assert sink[0][1]["feedback"] == long_text
+
+
+def test_scores_only_side_info_still_emits() -> None:
+    """A scorer that returns only named scores still sends an event."""
+    sink: list[tuple[str, dict]] = []
+
+    emit_scorer_feedback(
+        lambda e, m: sink.append((e, m)), example_id="1", score=0.5, side_info={"scores": {"recall": 0.5}}
+    )
+
+    (event,) = sink
+    assert event[1]["feedback"] == ""
+    assert event[1]["scores"] == {"recall": {"score": 0.5, "feedback": ""}}
+
+
+def test_absent_contract_fields_stay_out_of_the_event() -> None:
+    """With no named scores, status or error, the event has no ``scores``, ``status`` or ``error`` key."""
+    sink: list[tuple[str, dict]] = []
+
+    emit_scorer_feedback(
+        lambda e, m: sink.append((e, m)), example_id="1", score=1.0, side_info={"feedback": "ok", "scores": {}}
+    )
+
+    assert not {"scores", "status", "error"} & sink[0][1].keys()
 
 
 def test_emit_skips_when_nothing_to_say() -> None:
