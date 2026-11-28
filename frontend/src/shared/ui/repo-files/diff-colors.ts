@@ -1,8 +1,8 @@
-// Same tints the trajectory drawer uses for accepted / rejected edits, so a
-// diff reads the same everywhere it shows.
-export const ADDED_BG = "rgba(138, 154, 91, 0.28)";
-export const ADDED_EMPHASIS_BG = "rgba(138, 154, 91, 0.55)";
-export const ADDED_FG = "#3f4d1f";
-export const REMOVED_BG = "rgba(168, 90, 59, 0.22)";
-export const REMOVED_EMPHASIS_BG = "rgba(168, 90, 59, 0.45)";
-export const REMOVED_FG = "#6e2e16";
+// Diff colors are CSS variables: each code theme sets its own added and
+// removed pair (see DiffColorStyle), as in Codex.
+export const ADDED_BG = "var(--diff-added-bg)";
+export const ADDED_EMPHASIS_BG = "var(--diff-added-emphasis)";
+export const ADDED_FG = "var(--diff-added)";
+export const REMOVED_BG = "var(--diff-removed-bg)";
+export const REMOVED_EMPHASIS_BG = "var(--diff-removed-emphasis)";
+export const REMOVED_FG = "var(--diff-removed)";

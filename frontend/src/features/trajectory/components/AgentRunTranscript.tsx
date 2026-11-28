@@ -157,8 +157,8 @@ function DiffLine({ line }: { line: string }) {
     <span
       className={cn(
         "-mx-2.5 block px-2.5",
-        added && "bg-[var(--success)]/8 text-[var(--success)]",
-        removed && "bg-[var(--danger-dim)] text-[var(--danger)]",
+        added && "bg-[var(--diff-added-bg)] text-[var(--diff-added)]",
+        removed && "bg-[var(--diff-removed-bg)] text-[var(--diff-removed)]",
       )}
     >
       {line}

@@ -41,18 +41,18 @@ const theme = EditorView.theme({
   ".cm-tooltip-autocomplete > ul": { fontFamily: "var(--font-mono), ui-monospace, monospace", fontSize: "12px" },
   // Last-turn changes.
   ".cm-ide-add": {
-    backgroundColor: "var(--success-dim)",
-    boxShadow: "inset 3px 0 0 var(--success)",
+    backgroundColor: "var(--diff-added-bg)",
+    boxShadow: "inset 3px 0 0 var(--diff-added)",
   },
   ".cm-ide-del": {
-    backgroundColor: "var(--danger-dim)",
-    boxShadow: "inset 3px 0 0 var(--danger)",
+    backgroundColor: "var(--diff-removed-bg)",
+    boxShadow: "inset 3px 0 0 var(--diff-removed)",
     color: "color-mix(in srgb, var(--foreground) 60%, transparent)",
     whiteSpace: "pre",
     padding: "0 6px 0 6px",
     userSelect: "none",
     textDecoration: "line-through",
-    textDecorationColor: "color-mix(in srgb, var(--danger) 45%, transparent)",
+    textDecorationColor: "color-mix(in srgb, var(--diff-removed) 45%, transparent)",
   },
 });
 

@@ -205,9 +205,9 @@ function DiffCell({
   if (!row) return <div className="min-w-0 bg-muted/60" aria-hidden="true" />;
   const style =
     row.kind === "added"
-      ? { background: ADDED_BG, color: ADDED_FG }
+      ? { background: ADDED_BG }
       : row.kind === "removed"
-        ? { background: REMOVED_BG, color: REMOVED_FG }
+        ? { background: REMOVED_BG }
         : undefined;
   const marker = row.kind === "added" ? "+" : row.kind === "removed" ? "−" : " ";
   const line = slots && row.newLine != null ? row.newLine : null;
@@ -239,7 +239,13 @@ function DiffCell({
           {n}
         </span>
       ))}
-      <span className="w-4 shrink-0 select-none opacity-70" aria-hidden="true">
+      <span
+        className="w-4 shrink-0 select-none opacity-70"
+        aria-hidden="true"
+        style={{
+          color: row.kind === "added" ? ADDED_FG : row.kind === "removed" ? REMOVED_FG : undefined,
+        }}
+      >
         {marker}
       </span>
       {line != null && slots ? (

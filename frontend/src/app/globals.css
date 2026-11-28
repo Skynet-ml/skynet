@@ -251,6 +251,17 @@
   --success: #2f7565;
   --success-dim: rgba(47, 117, 101, 0.1);
   --success-border: rgba(47, 117, 101, 0.25);
+
+  /* Diff colors follow the Codex model: one base pair for each code theme
+     (DiffColorStyle sets it), and every surface mixes from that pair. */
+  --diff-added: #00a240;
+  --diff-removed: #ba2623;
+  --diff-added-bg: color-mix(in srgb, var(--diff-added) 12%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 12%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 15%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 15%, transparent);
+  --diff-added-tint: color-mix(in srgb, var(--diff-added) 15%, transparent);
+  --diff-removed-tint: color-mix(in srgb, var(--diff-removed) 15%, transparent);
   --warning: #9a6510;
   --warning-dim: rgba(154, 101, 16, 0.1);
   --warning-border: rgba(154, 101, 16, 0.25);
@@ -380,6 +391,15 @@
   --success: #6cc0a8;
   --success-dim: rgba(108, 192, 168, 0.15);
   --success-border: rgba(108, 192, 168, 0.4);
+
+  --diff-added: #40c977;
+  --diff-removed: #fa423e;
+  --diff-added-bg: color-mix(in srgb, var(--diff-added) 20%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 20%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+  --diff-added-tint: color-mix(in srgb, var(--diff-added) 23%, transparent);
+  --diff-removed-tint: color-mix(in srgb, var(--diff-removed) 23%, transparent);
   --warning: #e0a84a;
   --warning-dim: rgba(224, 168, 74, 0.15);
   --warning-border: rgba(224, 168, 74, 0.4);
