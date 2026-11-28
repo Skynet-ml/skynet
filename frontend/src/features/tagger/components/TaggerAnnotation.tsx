@@ -16,7 +16,6 @@ import {
   Sparkle,
 } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
-import { AgentPillDock } from "@/features/agent-panel";
 import { OutcomeChip } from "@/shared/ui/outcome-chip";
 import { Button } from "@/shared/ui/primitives/button";
 import { Card, CardContent, CardTitle } from "@/shared/ui/primitives/card";
@@ -557,10 +556,6 @@ export function TaggerAnnotation({
                 </PopoverPrimitive.Content>
               </PopoverPrimitive.Portal>
             </PopoverPrimitive.Root>
-            {/* The floating agent pill would cover the Next button on this
-                viewport-locked surface; docking it here keeps it out of the
-                way and reachable. */}
-            <AgentPillDock />
           </div>
 
           <Button
