@@ -123,6 +123,41 @@ void test("Back is disabled when the history cannot go back", async () => {
   }
 });
 
+void test("Back follows a later history change, and unmount removes the listener", async () => {
+  const navigation = Object.assign(new dom.window.EventTarget(), {
+    canGoBack: false,
+    canGoForward: false,
+  });
+  const listeners = new Set<unknown>();
+  const add = navigation.addEventListener.bind(navigation);
+  const remove = navigation.removeEventListener.bind(navigation);
+  navigation.addEventListener = (type, listener, options) => {
+    listeners.add(listener);
+    add(type, listener, options);
+  };
+  navigation.removeEventListener = (type, listener, options) => {
+    listeners.delete(listener);
+    remove(type, listener, options);
+  };
+  (dom.window as unknown as { navigation?: unknown }).navigation = navigation;
+  const view = await mount();
+  try {
+    assert.equal(navButton(view.container, "Back").disabled, true);
+    navigation.canGoBack = true;
+    await React.act(async () => {
+      navigation.dispatchEvent(new dom.window.Event("currententrychange"));
+      await Promise.resolve();
+    });
+    assert.equal(navButton(view.container, "Back").disabled, false);
+    assert.equal(navButton(view.container, "Forward").disabled, true);
+
+    view.unmount();
+    assert.equal(listeners.size, 0, "unmount removes the history listener");
+  } finally {
+    delete (dom.window as unknown as { navigation?: unknown }).navigation;
+  }
+});
+
 /**
  * Return the px of one Tailwind spacing class (`<prefix>-N`, 4px a step) on an element.
  *

@@ -1,7 +1,7 @@
 /**
  * Position math for the header's sidebar toggle and Back and Forward buttons.
  *
- * As in Codex, Back and Forward end 9px before the sidebar edge, 8px apart.
+ * Back and Forward end 9px before the sidebar edge, 8px apart.
  * They stay in the header's flex flow (a gap after the toggle moves them), so
  * the search and the other header controls always start after them.
  */
