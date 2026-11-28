@@ -4636,6 +4636,7 @@
   "replay.play": "تشغيل",
   "replay.pause": "إيقاف مؤقت",
   "replay.candidate.empty": "لم يتم العثور على خطوات لهذا المرشّح.",
+  "replay.candidate.too_long": "في هذا التشغيل خطوات كثيرة جدًا لعرض هذا المرشّح.",
   "replay.exit_code": "رمز الخروج {code}",
   "replay.files.added": "مُضاف",
   "replay.files.binary": "ثنائي أو كبير جدًا",

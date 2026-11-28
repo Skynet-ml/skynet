@@ -29,6 +29,7 @@ import { describeBlackboxArtifact } from "../lib/blackbox-artifact";
 import { buildVersions, versionForPrompt } from "../lib/blackbox-versions";
 import { VersionFeedback } from "./BlackboxFinalScores";
 import { sideInfoFeedback, sideInfoNamedScores } from "@/shared/lib/blackbox-scores";
+import { RepoCandidateBrowser } from "./RepoCandidateBrowser";
 import type { ApiSource } from "@/shared/lib/api-route";
 
 const ScoreChart = dynamic(() => import("@/shared/ui/score-chart").then((m) => m.ScoreChart), {
@@ -42,6 +43,7 @@ function OverviewTabImpl({
   scorePoints,
   payload,
   source,
+  replay = false,
 }: {
   job: OptimizationStatusResponse;
   isActive: boolean;
@@ -51,6 +53,8 @@ function OverviewTabImpl({
   payload?: OptimizationPayloadResponse | null;
   // Where the run lives; panels that read more of the run follow it.
   source?: ApiSource;
+  // Whether the viewer can open the run's step log (see canReplay).
+  replay?: boolean;
 }) {
   const metrics = job.latest_metrics ?? {};
   const isRepo = payload?.payload?.recipe === "repo";
@@ -66,8 +70,20 @@ function OverviewTabImpl({
       return hasFeedback ? <VersionFeedback sideInfo={version.sideInfo} /> : null;
     };
     if (!isRepo) return { ...context, renderVersionFeedback };
-    return { ...context, renderVersionFeedback, isRepository: true };
-  }, [isRepo, job.blackbox_result, payload]);
+    if (replay) return { ...context, renderVersionFeedback, isRepository: true };
+    // A viewer without the replay keeps the candidate's files.
+    return {
+      ...context,
+      renderVersionFeedback,
+      renderRepoVersion: (prompt: Record<string, string>) => (
+        <RepoCandidateBrowser
+          optimizationId={job.optimization_id}
+          versions={versions}
+          prompt={prompt}
+        />
+      ),
+    };
+  }, [isRepo, job.blackbox_result, job.optimization_id, payload, replay]);
   const scoreChartArtifact = useMemo(
     () => describeBlackboxArtifact(job.blackbox_result ?? null, payload ?? null),
     [job.blackbox_result, payload],
@@ -286,10 +302,13 @@ function OverviewTabImpl({
           engine={climbEngine}
           blackbox={blackboxTrajectory}
           source={source}
+          replay={replay}
         />
       )}
 
-      {!showClimb && <TrajectoryPanel job={job} blackbox={blackboxTrajectory} source={source} />}
+      {!showClimb && (
+        <TrajectoryPanel job={job} blackbox={blackboxTrajectory} source={source} replay={replay} />
+      )}
 
       {scorePoints.length > 1 && (
         <FadeIn delay={0.1}>

@@ -4636,6 +4636,7 @@
   "replay.play": "Oynat",
   "replay.pause": "Duraklat",
   "replay.candidate.empty": "Bu aday için adım bulunamadı.",
+  "replay.candidate.too_long": "Çalıştırmada bu adayı göstermek için çok fazla adım var.",
   "replay.exit_code": "Çıkış kodu {code}",
   "replay.files.added": "Eklendi",
   "replay.files.binary": "İkili veya çok büyük",

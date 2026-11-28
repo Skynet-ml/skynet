@@ -88,6 +88,7 @@ function coerceCandidate(
     discovered_at_evals: typeof discovered_at_evals === "number" ? discovered_at_evals : 0,
     iteration: typeof iteration === "number" ? iteration : null,
     timestamp,
+    lane: typeof metrics.lane === "string" ? metrics.lane : null,
   };
 }
 

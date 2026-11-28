@@ -27,6 +27,9 @@ export interface CandidateMetrics {
   discovered_at_evals: number;
   iteration: number | null;
   timestamp: string;
+  // The Auto lane tag of the event (`<phase>-<engine>`); it names the lane's
+  // step-log agent. Absent outside Auto.
+  lane?: string | null;
 }
 
 export interface RejectedMetrics {
@@ -100,9 +103,15 @@ export interface BlackboxTrajectoryContext {
   // Scorer-attached renders keyed by candidate (see blackboxCandidateKey),
   // from the run's version history — present once the run has finished.
   rendersByText: ReadonlyMap<string, ReadonlyArray<{ key: string; src: string }>>;
-  // A repository run's candidate is a whole repository; the drawer shows its
-  // scores, not its files.
+  // A repository run's candidate is a whole repository. For the run's owner
+  // the drawer shows its scores and its replay, not its files.
   isRepository?: boolean;
+  // A repository run's candidate is a patch, browsed as files; the run page
+  // supplies the browser to a viewer who cannot open the replay.
+  renderRepoVersion?: (
+    prompt: Record<string, string>,
+    parentPrompt: Record<string, string>,
+  ) => ReactNode;
   // The scorer feedback the run saved on a version, for engines that never
   // stream per-case notes; null when that version has none.
   renderVersionFeedback?: (prompt: Record<string, string>) => ReactNode;

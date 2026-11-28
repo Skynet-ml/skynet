@@ -4636,6 +4636,7 @@
   "replay.play": "Воспроизвести",
   "replay.pause": "Пауза",
   "replay.candidate.empty": "Для этого кандидата шаги не найдены.",
+  "replay.candidate.too_long": "В этом запуске слишком много шагов, чтобы показать этого кандидата.",
   "replay.exit_code": "Код выхода {code}",
   "replay.files.added": "Добавлен",
   "replay.files.binary": "Двоичный или слишком большой",

@@ -4650,6 +4650,7 @@
   "replay.files.snapshots.explain": "קבצי המאגר לפני הצעד הזה ואחריו.",
   "replay.loading": "טוען את הצעדים…",
   "replay.candidate.empty": "לא נמצאו צעדים למועמד הזה.",
+  "replay.candidate.too_long": "בריצה יש יותר מדי צעדים כדי להציג את המועמד הזה.",
   "replay.score.vs_previous": "לעומת הציון הקודם",
   "replay.score.best": "שיא חדש",
   "replay.tab.evaluation": "הערכה",

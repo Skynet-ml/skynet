@@ -4636,6 +4636,7 @@
   "replay.play": "재생",
   "replay.pause": "일시 정지",
   "replay.candidate.empty": "이 후보의 단계를 찾지 못했습니다.",
+  "replay.candidate.too_long": "실행의 단계가 너무 많아 이 후보를 표시할 수 없습니다.",
   "replay.exit_code": "종료 코드 {code}",
   "replay.files.added": "추가됨",
   "replay.files.binary": "바이너리 또는 너무 큼",

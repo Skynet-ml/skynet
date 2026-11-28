@@ -4636,6 +4636,7 @@
   "replay.play": "播放",
   "replay.pause": "暂停",
   "replay.candidate.empty": "未找到此候选的步骤。",
+  "replay.candidate.too_long": "此运行的步骤过多，无法显示此候选。",
   "replay.exit_code": "退出代码 {code}",
   "replay.files.added": "已添加",
   "replay.files.binary": "二进制或过大",

@@ -65,6 +65,8 @@ export interface MetaHarnessPanelProps {
   blackbox: BlackboxTrajectoryContext;
   // Where the run lives; the agent-run drawer reads from the same backend.
   source?: ApiSource;
+  // Whether the viewer can open the run's step log (see canReplay).
+  replay?: boolean;
 }
 
 /**
@@ -75,7 +77,7 @@ export interface MetaHarnessPanelProps {
  * with the best so far as a staircase, and a version's drawer shows how it did
  * case by case, each score opening the agent run behind it.
  */
-export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessPanelProps) {
+export function MetaHarnessPanel({ job, engine, blackbox, source, replay = false }: MetaHarnessPanelProps) {
   const live = isLive(job);
   const optimizationId = job.optimization_id;
   const minimize = minimizesRun(job);
@@ -298,11 +300,7 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
             blackbox={blackbox}
             caseRuns={caseRuns}
             onOpenRun={handleOpenRun}
-            implementation={
-              source === "local"
-                ? { optimizationId: job.optimization_id, source, windowFor }
-                : undefined
-            }
+            implementation={replay ? { optimizationId: job.optimization_id, source, windowFor } : undefined}
           />
           <div ref={liveRegionRef} role="status" aria-live="polite" className="sr-only" />
         </CardContent>

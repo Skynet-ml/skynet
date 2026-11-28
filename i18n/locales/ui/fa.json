@@ -4636,6 +4636,7 @@
   "replay.play": "پخش",
   "replay.pause": "توقف",
   "replay.candidate.empty": "هیچ مرحله‌ای برای این نامزد یافت نشد.",
+  "replay.candidate.too_long": "این اجرا مراحل بسیار زیادی دارد و این نامزد نمایش داده نمی‌شود.",
   "replay.exit_code": "کد خروج {code}",
   "replay.files.added": "اضافه‌شده",
   "replay.files.binary": "دودویی یا بیش از حد بزرگ",

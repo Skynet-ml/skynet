@@ -4636,6 +4636,7 @@
   "replay.play": "Lire",
   "replay.pause": "Pause",
   "replay.candidate.empty": "Aucune étape trouvée pour ce candidat.",
+  "replay.candidate.too_long": "L'exécution compte trop d'étapes pour afficher ce candidat.",
   "replay.exit_code": "Code de sortie {code}",
   "replay.files.added": "Ajouté",
   "replay.files.binary": "Binaire ou trop volumineux",

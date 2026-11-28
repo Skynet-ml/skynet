@@ -4636,6 +4636,7 @@
   "replay.play": "播放",
   "replay.pause": "暫停",
   "replay.candidate.empty": "搵唔到呢個候選嘅步驟。",
+  "replay.candidate.too_long": "呢次運行嘅步驟太多，顯示唔到呢個候選。",
   "replay.exit_code": "結束代碼 {code}",
   "replay.files.added": "新增",
   "replay.files.binary": "二進位或者太大",

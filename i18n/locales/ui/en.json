@@ -4650,6 +4650,7 @@
   "replay.files.snapshots.explain": "The repository's files before and after this step.",
   "replay.loading": "Loading the steps…",
   "replay.candidate.empty": "No steps were found for this candidate.",
+  "replay.candidate.too_long": "The run has too many steps to show this candidate.",
   "replay.score.vs_previous": "vs. the previous score",
   "replay.score.best": "New best",
   "replay.tab.evaluation": "Evaluation",

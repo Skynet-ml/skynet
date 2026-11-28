@@ -64,7 +64,7 @@ import type {
 } from "@/shared/types/api";
 import type { SharedOptimizationData } from "@/shared/lib/api";
 import { extractBlackboxScorePoints } from "../lib/blackbox";
-import { extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
+import { canReplay, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
 import {
   rememberRunKind,
   measureOverview,
@@ -851,6 +851,7 @@ export function OptimizationDetailView({
   // Usage reads the run's billing records, which only an authenticated viewer can fetch.
   // The billing reads behind it have no hosted route.
   const showUsageTab = !skipNetwork && source === "local";
+  const showReplay = canReplay(skipNetwork, source, sharedTier);
   // Continuous optimization starts from the owner's own successful repository
   // run; the backend still decides whether this run can carry a plan.
   const showContinuousTab =
@@ -1193,6 +1194,7 @@ export function OptimizationDetailView({
                 scorePoints={scorePoints}
                 payload={payload}
                 source={source}
+                replay={showReplay}
               />
             </TabsContent>
 

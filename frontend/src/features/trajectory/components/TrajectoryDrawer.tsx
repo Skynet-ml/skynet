@@ -384,6 +384,7 @@ function NodeBody({
 }) {
   const [pinnedExampleId, setPinnedExampleId] = useState<string | null>(null);
   const [promptViewMode, setPromptViewMode] = usePromptView();
+  const repoBrowser = blackbox.renderRepoVersion ?? null;
   const [tab, setTab] = useState<DrawerTab>("evaluation");
   const underline = useId();
 
@@ -507,15 +508,17 @@ function NodeBody({
           </Section>
         ) : null}
 
-        {/* A repository version is a whole repository; its files say little
-            about why it scored what it did, so the drawer shows only scores. */}
+        {/* A repository version is a whole repository; for the owner its files
+            say little next to the replay, so the drawer shows only scores. */}
         {(view.kind === "rejected" || view.pending !== null || promptEntries.length > 0) &&
         !(blackbox.isRepository && promptEntries.length > 0) ? (
           <Section
-            title={msg(versionTitleKey)}
+            // The file browser carries its own context; a kind word above it
+            // would only mislabel a whole repository.
+            title={repoBrowser && view.kind !== "rejected" ? undefined : msg(versionTitleKey)}
             info={msg(versionInfoKey)}
             action={
-              promptEntries.length > 0 && (hasParent || canPreview) ? (
+              promptEntries.length > 0 && !repoBrowser && (hasParent || canPreview) ? (
                 <PromptViewToggle
                   view={effectiveView}
                   onChange={setPromptViewMode}
@@ -534,6 +537,8 @@ function NodeBody({
                     : "trajectory.blackbox.rejected.unavailable",
                 )}
               />
+            ) : repoBrowser ? (
+              repoBrowser(view.prompt, view.parentPrompt)
             ) : (
               <div className="space-y-2">
                 {blackboxParts.map((part) => (

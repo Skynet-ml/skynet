@@ -4636,6 +4636,7 @@
   "replay.play": "Abspielen",
   "replay.pause": "Pause",
   "replay.candidate.empty": "Für diesen Kandidaten wurden keine Schritte gefunden.",
+  "replay.candidate.too_long": "Der Lauf hat zu viele Schritte, um diesen Kandidaten zu zeigen.",
   "replay.exit_code": "Exit-Code {code}",
   "replay.files.added": "Hinzugefügt",
   "replay.files.binary": "Binär oder zu groß",

@@ -4636,6 +4636,7 @@
   "replay.play": "चलाएँ",
   "replay.pause": "रोकें",
   "replay.candidate.empty": "इस उम्मीदवार के लिए कोई चरण नहीं मिला।",
+  "replay.candidate.too_long": "इस रन में इतने अधिक चरण हैं कि यह उम्मीदवार नहीं दिखाया जा सकता।",
   "replay.exit_code": "एग्ज़िट कोड {code}",
   "replay.files.added": "जोड़ी गई",
   "replay.files.binary": "बाइनरी या बहुत बड़ी",

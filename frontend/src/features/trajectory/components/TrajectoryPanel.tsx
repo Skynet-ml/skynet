@@ -42,11 +42,13 @@ export interface TrajectoryPanelProps {
   // Run configuration of a black-box run, forwarded to the drawer so it names
   // candidates by kind and shows per-case scores only when cases exist.
   blackbox: BlackboxTrajectoryContext;
-  // Where the run lives; only a local run has a step log to replay.
+  // Where the run lives, for the step log reads.
   source?: ApiSource;
+  // Whether the viewer can open the run's step log (see canReplay).
+  replay?: boolean;
 }
 
-export function TrajectoryPanel({ job, blackbox, source }: TrajectoryPanelProps) {
+export function TrajectoryPanel({ job, blackbox, source, replay = false }: TrajectoryPanelProps) {
   const live = isLive(job);
   const minimize = minimizesRun(job);
   const { candidates, rejected, minibatch } = useMemo(() => {
@@ -234,11 +236,7 @@ export function TrajectoryPanel({ job, blackbox, source }: TrajectoryPanelProps)
             minibatch={minibatch}
             minimize={minimize}
             blackbox={blackbox}
-            implementation={
-              source === "local"
-                ? { optimizationId: job.optimization_id, source, windowFor }
-                : undefined
-            }
+            implementation={replay ? { optimizationId: job.optimization_id, source, windowFor } : undefined}
           />
           <div ref={liveRegionRef} role="status" aria-live="polite" className="sr-only" />
         </CardContent>

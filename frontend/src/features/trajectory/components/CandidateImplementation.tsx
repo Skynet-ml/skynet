@@ -17,6 +17,7 @@ import {
   REPLAY_LOAD_MAX,
   REPLAY_PAGE_SIZE,
   REPLAY_SPEEDS,
+  candidateAgent,
   diffBase,
   elapsedSince,
   firstLine,
@@ -286,11 +287,16 @@ export function TabUnderline({ layoutId }: { layoutId: string }) {
   );
 }
 
-/** The loaded steps of the run, read in pages until the candidate's window ends. */
+/**
+ * The loaded steps of the candidate's agent, read in pages until the
+ * candidate's window ends. `capped` says the load stopped at
+ * REPLAY_LOAD_MAX before the window ended.
+ */
 function useReplaySteps(optimizationId: string, source: ApiSource | undefined, window: CandidateWindow) {
   const [steps, setSteps] = useState<ReplayStep[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [capped, setCapped] = useState(false);
   // Each load takes a new number; pages of a load that is no longer the latest are dropped.
   const latestRequest = useRef(0);
 
@@ -301,22 +307,32 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
     const load = async () => {
       setLoading(true);
       setFailed(false);
-      let after = -1;
-      let agentId: string | null = null;
+      setCapped(false);
+      setSteps([]);
       try {
-        for (;;) {
-          const next = await getReplaySteps(optimizationId, { agentId, afterSeq: after, limit: REPLAY_PAGE_SIZE }, source);
+        // The first page names the run's agents; no agent id pages the first one by id.
+        let next = await getReplaySteps(optimizationId, { limit: REPLAY_PAGE_SIZE }, source);
+        if (stale()) return;
+        const agentId = candidateAgent(next.agents, window.lane);
+        if (agentId === null) return;
+        if (agentId !== next.agent_id) {
+          next = await getReplaySteps(optimizationId, { agentId, limit: REPLAY_PAGE_SIZE }, source);
           if (stale()) return;
-          agentId = next.agent_id;
+        }
+        for (;;) {
           loaded = [...loaded, ...next.steps];
           setSteps(loaded);
-          after = next.next_after_seq;
-          const done =
-            !next.has_more ||
-            next.steps.length === 0 ||
-            loaded.length >= REPLAY_LOAD_MAX ||
-            passedWindow(loaded, window);
-          if (done) break;
+          if (!next.has_more || next.steps.length === 0 || passedWindow(loaded, window)) break;
+          if (loaded.length >= REPLAY_LOAD_MAX) {
+            setCapped(true);
+            break;
+          }
+          next = await getReplaySteps(
+            optimizationId,
+            { agentId, afterSeq: next.next_after_seq, limit: REPLAY_PAGE_SIZE },
+            source,
+          );
+          if (stale()) return;
         }
       } catch {
         if (!stale()) setFailed(true);
@@ -327,7 +343,7 @@ function useReplaySteps(optimizationId: string, source: ApiSource | undefined, w
     void load();
   }, [optimizationId, source, window]);
 
-  return { steps, loading, failed };
+  return { steps, loading, failed, capped };
 }
 
 const TRANSPORT_BUTTON =
@@ -356,7 +372,7 @@ export function CandidateImplementation({
   source?: ApiSource;
   window: CandidateWindow;
 }) {
-  const { steps: loaded, loading, failed } = useReplaySteps(optimizationId, source, window);
+  const { steps: loaded, loading, failed, capped } = useReplaySteps(optimizationId, source, window);
   const steps = useMemo(() => loaded.filter((step) => inWindow(step, window)), [loaded, window]);
   const [diffCache] = useState(() => new Map<string, ReplayTreeDiff>());
   const work = useMemo(
@@ -461,7 +477,13 @@ export function CandidateImplementation({
   if (work.length === 0 || candidateStart === null) {
     return (
       <p className="px-4 py-6 text-center text-xs text-muted-foreground">
-        {loading ? msg("replay.loading") : failed ? msg("replay.load_failed") : msg("replay.candidate.empty")}
+        {loading
+          ? msg("replay.loading")
+          : failed
+            ? msg("replay.load_failed")
+            : capped
+              ? msg("replay.candidate.too_long")
+              : msg("replay.candidate.empty")}
       </p>
     );
   }
@@ -559,6 +581,7 @@ export function CandidateImplementation({
           })}
           {loading && <p className="text-[0.6875rem] text-muted-foreground/70">{msg("replay.loading")}</p>}
           {failed && <p className="text-xs text-destructive">{msg("replay.load_failed")}</p>}
+          {capped && <p className="text-xs text-muted-foreground">{msg("replay.candidate.too_long")}</p>}
         </div>
       </AgentThread>
     </div>

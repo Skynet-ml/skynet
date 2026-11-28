@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  canReplay,
+  candidateAgent,
   candidateWindow,
   diffBase,
   elapsedSince,
@@ -43,11 +45,30 @@ describe("replay steps", () => {
   });
 
   it("compares a tree with the last earlier tree only when it changed", () => {
-    const steps = [{ tree_id: "a" }, { tree_id: null }, { tree_id: "b" }, { tree_id: "b" }];
+    const steps = [
+      { tree_id: "a", call: null },
+      { tree_id: null, call: null },
+      { tree_id: "b", call: null },
+      { tree_id: "b", call: null },
+    ];
     assert.equal(diffBase(steps, 0), null);
     assert.equal(diffBase(steps, 1), null);
     assert.equal(diffBase(steps, 2), "a");
     assert.equal(diffBase(steps, 3), null);
+  });
+
+  it("skips the empty tree of a tool call", () => {
+    const steps = [
+      { tree_id: "T1", call: null },
+      { tree_id: "EMPTY", call: "evaluate" },
+      { tree_id: "T2", call: null },
+      { tree_id: "EMPTY", call: "room" },
+      { tree_id: "T2", call: null },
+    ];
+    assert.equal(diffBase(steps, 1), null);
+    assert.equal(diffBase(steps, 2), "T1");
+    assert.equal(diffBase(steps, 3), null);
+    assert.equal(diffBase(steps, 4), null);
   });
 
   it("spans each step from the end of the step before it", () => {
@@ -84,7 +105,9 @@ describe("candidate window", () => {
       after: "2026-01-01T00:10:00Z",
       until: "2026-01-01T00:20:00Z",
       treeId: null,
+      lane: null,
     });
+    assert.equal(candidateWindow([{ ...candidates[1]!, lane: "explore-gepa" }], "1", "1")!.lane, "explore-gepa");
     assert.equal(candidateWindow(candidates, "9", "9"), null);
   });
 
@@ -131,5 +154,33 @@ describe("replay candidates", () => {
       { work: { start: 4, end: 5 }, evaluation: null },
     ]);
     assert.deepEqual(replayCandidates([]), []);
+  });
+});
+
+describe("replay agent", () => {
+  const agents = [{ agent_id: "loop" }, { agent_id: "loop/explore-gepa" }, { agent_id: "loop/explore-meta_harness" }];
+
+  it("reads a lane candidate's steps from its lane's agent", () => {
+    assert.equal(candidateAgent(agents, "explore-gepa"), "loop/explore-gepa");
+    assert.equal(candidateAgent(agents, "explore-meta_harness"), "loop/explore-meta_harness");
+    assert.equal(candidateAgent(agents, "continue-gepa"), null);
+    assert.equal(candidateAgent([{ agent_id: "loop" }, { agent_id: "loop/1" }], "1"), "loop/1");
+  });
+
+  it("reads a candidate without a lane from the root agent, else the first agent", () => {
+    assert.equal(candidateAgent(agents, null), "loop");
+    assert.equal(candidateAgent([{ agent_id: "harness" }], null), "harness");
+    assert.equal(candidateAgent([], null), null);
+  });
+});
+
+describe("replay access", () => {
+  it("opens the step log only for the owner of a local run", () => {
+    assert.equal(canReplay(false, "local", null), true);
+    assert.equal(canReplay(false, "local", "viewer"), false);
+    assert.equal(canReplay(false, "local", "editor"), false);
+    assert.equal(canReplay(true, "local", null), false);
+    assert.equal(canReplay(false, "hosted", null), false);
+    assert.equal(canReplay(false, undefined, null), false);
   });
 });

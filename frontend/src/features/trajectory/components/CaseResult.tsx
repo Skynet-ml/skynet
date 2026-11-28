@@ -11,6 +11,9 @@ import type { CaseStatus, NamedCaseScore } from "../lib/types";
 /** The first part of a long text; "Show more" opens the rest. */
 const CASE_TEXT_LINES = 40;
 
+// Links stay text: a scorer can write any URL.
+const NO_LINKS = () => false;
+
 const LABEL_CLASS = "text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground";
 
 /** One scorer result, as the scorer SDK returns it: `{score, feedback?, scores?}`. */
@@ -40,6 +43,7 @@ function CaseText({ text }: { text: string }) {
     <div className="space-y-1">
       <MessageMarkdown
         content={cut ? lines.slice(0, CASE_TEXT_LINES).join("\n") : text}
+        allowLink={NO_LINKS}
         className="max-w-[68ch] text-[11px] leading-relaxed text-foreground/90"
       />
       {cut ? (

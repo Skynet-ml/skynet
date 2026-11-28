@@ -5,6 +5,7 @@
  */
 
 import type { ReplayStep } from "@/shared/lib/api";
+import type { ApiSource } from "@/shared/lib/api-route";
 
 /** Steps the player asks for in one page; the server's maximum. */
 export const REPLAY_PAGE_SIZE = 50;
@@ -74,19 +75,53 @@ export function replayCandidates(steps: ReadonlyArray<Pick<ReplayStep, "kind" | 
 
 /**
  * The tree a step's file changes compare against: the tree of the last
- * earlier step that had one, when it differs from this step's tree.
+ * earlier work step, when it differs from this step's tree. A tool call
+ * (evaluate, room) records an empty tree, not the repository, so it neither
+ * shows file changes nor serves as a base.
  *
  * Returns:
- *   The base tree id, or null when the step has no tree or its tree did not change.
+ *   The base tree id, or null when the step is a call, has no tree or its tree did not change.
  */
-export function diffBase(steps: ReadonlyArray<Pick<ReplayStep, "tree_id">>, index: number): string | null {
-  const head = steps[index]?.tree_id;
-  if (!head) return null;
+export function diffBase(steps: ReadonlyArray<Pick<ReplayStep, "tree_id" | "call">>, index: number): string | null {
+  const step = steps[index];
+  const head = step?.tree_id;
+  if (!head || step!.call) return null;
   for (let i = index - 1; i >= 0; i--) {
-    const tree = steps[i]?.tree_id;
-    if (tree) return tree === head ? null : tree;
+    const earlier = steps[i]!;
+    if (earlier.call || !earlier.tree_id) continue;
+    return earlier.tree_id === head ? null : earlier.tree_id;
   }
   return null;
+}
+
+/** The step-log agent of the engine loop's root, which runs every call outside an Auto lane. */
+const ROOT_AGENT = "loop";
+
+/**
+ * The agent whose steps made a candidate. Each Auto lane runs as its own
+ * agent, `loop/<lane>`; the rest runs as `loop`.
+ *
+ * Args:
+ *   agents: The run's agents, as the step page lists them.
+ *   lane: The lane tag of the candidate's event; null outside Auto.
+ *
+ * Returns:
+ *   The agent id; for a candidate without a lane whose run has no root agent,
+ *   the first agent; null when the run has no matching agent.
+ */
+export function candidateAgent(agents: ReadonlyArray<{ agent_id: string }>, lane: string | null): string | null {
+  const wanted = lane === null ? ROOT_AGENT : `${ROOT_AGENT}/${lane}`;
+  if (agents.some((agent) => agent.agent_id === wanted)) return wanted;
+  // A lane's steps never belong to another agent, so only a laneless candidate falls back.
+  return lane === null ? (agents[0]?.agent_id ?? null) : null;
+}
+
+/**
+ * Whether the viewer can open a run's step log. The steps and diff routes are
+ * owner only, so a shared viewer or editor, a public share and a hosted run never ask.
+ */
+export function canReplay(skipNetwork: boolean, source: ApiSource | undefined, sharedTier: string | null): boolean {
+  return !skipNetwork && source === "local" && sharedTier === null;
 }
 
 /** The steps that made and scored one candidate. */
@@ -99,6 +134,8 @@ export interface CandidateWindow {
   until: string;
   /** The candidate's tree, for a repository run. */
   treeId: string | null;
+  /** The Auto lane that found the candidate; null outside Auto. */
+  lane: string | null;
 }
 
 /**
@@ -113,7 +150,12 @@ export interface CandidateWindow {
  *   The window, or null when the candidate is not in the list.
  */
 export function candidateWindow(
-  candidates: ReadonlyArray<{ candidate_id: string; timestamp: string; prompt: Record<string, string> }>,
+  candidates: ReadonlyArray<{
+    candidate_id: string;
+    timestamp: string;
+    prompt: Record<string, string>;
+    lane?: string | null;
+  }>,
   candidateId: string,
   label: string,
 ): CandidateWindow | null {
@@ -125,6 +167,7 @@ export function candidateWindow(
     after: candidates[at - 1]?.timestamp ?? null,
     until: candidate.timestamp,
     treeId: candidate.prompt.current_candidate ?? null,
+    lane: candidate.lane ?? null,
   };
 }
 

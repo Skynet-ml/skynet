@@ -4636,6 +4636,7 @@
   "replay.play": "Відтворити",
   "replay.pause": "Пауза",
   "replay.candidate.empty": "Для цього кандидата кроків не знайдено.",
+  "replay.candidate.too_long": "У цьому запуску забагато кроків, щоб показати цього кандидата.",
   "replay.exit_code": "Код виходу {code}",
   "replay.files.added": "Додано",
   "replay.files.binary": "Двійковий або завеликий",

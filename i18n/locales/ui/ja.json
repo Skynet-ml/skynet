@@ -4636,6 +4636,7 @@
   "replay.play": "再生",
   "replay.pause": "一時停止",
   "replay.candidate.empty": "この候補のステップは見つかりませんでした。",
+  "replay.candidate.too_long": "この実行はステップが多すぎるため、この候補を表示できません。",
   "replay.exit_code": "終了コード {code}",
   "replay.files.added": "追加",
   "replay.files.binary": "バイナリまたはサイズ超過",

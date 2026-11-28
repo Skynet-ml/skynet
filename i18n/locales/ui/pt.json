@@ -4636,6 +4636,7 @@
   "replay.play": "Reproduzir",
   "replay.pause": "Pausar",
   "replay.candidate.empty": "Nenhum passo encontrado para este candidato.",
+  "replay.candidate.too_long": "A execução tem passos demais para mostrar este candidato.",
   "replay.exit_code": "Código de saída {code}",
   "replay.files.added": "Adicionado",
   "replay.files.binary": "Binário ou grande demais",
