@@ -90,6 +90,16 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(html, /role="progressbar"/);
   });
 
+  void it("offers an in-app sign-in button in place of the terminal command when sign-in is wired", () => {
+    const html = render({
+      report: withQuota("claude", { status: "reconnect", windows: [] }),
+      onSignIn: () => Promise.resolve({ status: "started", url: null }),
+    });
+    assert.match(html, /localUsage\.signedOut/);
+    assert.match(html, /localUsage\.signIn</);
+    assert.doesNotMatch(html, /localUsage\.reconnect/);
+  });
+
   void it("says so when the CLI reports no window", () => {
     assert.match(render({ report: withQuota("claude", { status: "ok", windows: [] }) }), /localUsage\.noWindows/);
   });

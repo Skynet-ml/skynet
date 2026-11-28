@@ -4,7 +4,9 @@ Claude Code and Codex both report a used percent for their 5-hour and weekly
 windows. This is the whole account's use, not only Skynet's.
 
 - Claude: the module reads the Claude Code sign-in from
-  ``~/.claude/.credentials.json`` or, on macOS, the Keychain, and asks
+  ``~/.claude/.credentials.json`` or, on macOS, the Keychain item for the
+  user's account (another item with the same service can hold only MCP
+  sign-ins), and asks
   Claude's usage endpoint, the same source that Claude's ``/usage`` reads.
   An expired sign-in makes the module run ``claude -p /cost`` once. That
   local command starts no model turn, and Claude Code refreshes and stores
@@ -22,6 +24,7 @@ sees which subscription the bars belong to.
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
@@ -222,24 +225,54 @@ def _claude_credentials() -> dict[str, Any] | None:
         The ``claudeAiOauth`` object, or ``None`` when Claude Code is not signed in.
     """
     config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    text: str | None = None
     try:
-        text = (config_dir / ".credentials.json").read_text(encoding="utf-8")
+        return _oauth((config_dir / ".credentials.json").read_text(encoding="utf-8"))
     except OSError:
-        if sys.platform == "darwin":
-            try:
-                result = subprocess.run(
-                    ["security", "find-generic-password", "-s", _CLAUDE_KEYCHAIN_SERVICE, "-w"],
-                    capture_output=True,
-                    text=True,
-                    timeout=_TIMEOUT_SECONDS,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                return None
-            text = result.stdout if result.returncode == 0 else None
-    if not text:
+        pass
+    if sys.platform != "darwin":
         return None
+    # Claude Code stores its sign-in under the user's account name. Other
+    # writers can leave a same-named item (account "unknown", MCP sign-ins
+    # only), and a lookup without ``-a`` may return that one first.
+    for account in ([getpass.getuser()], []):
+        try:
+            result = subprocess.run(
+                ["security", "find-generic-password", "-s", _CLAUDE_KEYCHAIN_SERVICE, *_flag("-a", account), "-w"],
+                capture_output=True,
+                text=True,
+                timeout=_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        oauth = _oauth(result.stdout) if result.returncode == 0 else None
+        if oauth is not None:
+            return oauth
+    return None
+
+
+def _flag(name: str, values: list[str]) -> list[str]:
+    """Return ``[name, value]`` for one value, or nothing when there is none.
+
+    Args:
+        name: The command-line flag.
+        values: An empty list, or a list with the flag's one value.
+
+    Returns:
+        The arguments to add to the command.
+    """
+    return [name, *values] if values else []
+
+
+def _oauth(text: str) -> dict[str, Any] | None:
+    """Take the ``claudeAiOauth`` object out of a stored sign-in document.
+
+    Args:
+        text: The JSON text from the credentials file or the Keychain.
+
+    Returns:
+        The object when it has an access token, else ``None``.
+    """
     try:
         oauth = json.loads(text).get("claudeAiOauth")
     except (ValueError, AttributeError):
@@ -584,6 +617,10 @@ def _codex_window(entry: Any) -> dict[str, Any] | None:
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Return one CLI's cached quota, or read it once and cache it.
 
+    An ``unavailable`` read keeps the last good quota. Claude's usage
+    endpoint answers 429 for minutes after a burst of reads, and old
+    numbers help the user more than an empty panel.
+
     Args:
         cli: The CLI id.
         reader: Reads that CLI's quota.
@@ -597,6 +634,8 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
         if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
             return cached[1]
         quota = reader()
+        if quota["status"] == "unavailable" and cached is not None and cached[1]["status"] == "ok":
+            quota = cached[1]
         with _cache_lock:
             _cache[cli] = (time.monotonic(), quota)
         return quota

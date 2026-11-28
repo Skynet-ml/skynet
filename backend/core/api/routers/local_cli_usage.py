@@ -16,6 +16,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends
 
 from ...config import settings
+from ...local.cli_catalog import CliProvider
+from ...local.cli_login import start_cli_login
 from ...local.cli_quota import read_cli_quotas, use_codex_reset
 from ...local.cli_usage import local_cli_usage
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -31,8 +33,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         job_store: Job store whose ORM engine holds the usage evidence.
 
     Returns:
-        A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage`` and
-        ``POST /local/cli-usage/codex/reset``.
+        A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage``,
+        ``POST /local/cli-usage/codex/reset`` and ``POST /local/cli-usage/{cli}/login``.
     """
     router = APIRouter()
 
@@ -64,5 +66,19 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         """
         del user
         return {"outcome": use_codex_reset(settings)}
+
+    @router.post("/local/cli-usage/{cli}/login", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Start the CLI's own sign-in, which opens the browser.
+
+        Args:
+            cli: The CLI to sign in.
+            user: The signed-in local user.
+
+        Returns:
+            ``{status, url}`` from :func:`start_cli_login`.
+        """
+        del user
+        return start_cli_login(cli, settings)
 
     return router

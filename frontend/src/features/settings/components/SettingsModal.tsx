@@ -1107,7 +1107,9 @@ export function SettingsModal() {
   const [activeTab, setActiveTab] = React.useState<SettingsTab>(isPhone ? "account" : "wizard");
   const [expandedState, setExpanded] = React.useState(false);
   const expandButton = React.useRef<HTMLButtonElement>(null);
-  const canExpand = !isPhone && EXPANDABLE_SETTINGS_TABS.has(activeTab);
+  // Local mode's Usage tab holds only the small CLI panel, so it does not grow.
+  const canExpand =
+    !isPhone && EXPANDABLE_SETTINGS_TABS.has(activeTab) && !(activeTab === "usage" && isLocalMode());
   const expanded = canExpand && expandedState;
   const settingsTabsId = React.useId();
   const selectTab = React.useCallback((tab: SettingsTab) => {

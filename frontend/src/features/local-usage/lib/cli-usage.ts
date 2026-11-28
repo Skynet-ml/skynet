@@ -46,6 +46,12 @@ export interface CliCredits {
   resets_expire_at: string | null;
 }
 
+/** The CLI's own sign-in, started from the app. `url` is the sign-in page the CLI printed. */
+export interface CliLoginResult {
+  status: "started" | "error";
+  url: string | null;
+}
+
 /** What Codex answered when the user used a limit reset; `error` means no clear answer. */
 export type CodexResetOutcome =
   | "reset"

@@ -3,10 +3,15 @@
 import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
-import type { CliUsageReport, CodexResetOutcome } from "../lib/cli-usage";
+import type { CliProvider } from "@/features/billing";
+import type { CliLoginResult, CliUsageReport, CodexResetOutcome } from "../lib/cli-usage";
 
 // The backend caches each CLI read for 30 s, so a faster poll only reads the cache.
 const CLI_USAGE_POLL_MS = 30_000;
+
+// The last report, kept across mounts, so a panel that opens again shows it
+// at once while the next read runs.
+let lastReport: CliUsageReport | null = null;
 
 async function fetchCliUsage(): Promise<CliUsageReport> {
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage`, {
@@ -26,6 +31,15 @@ export async function postCodexReset(): Promise<CodexResetOutcome> {
   return body.outcome ?? "error";
 }
 
+/** Start the CLI's own sign-in, which opens the browser. */
+export async function postCliLogin(cli: CliProvider): Promise<CliLoginResult> {
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/login`, {
+    method: "POST",
+  });
+  if (!res.ok) return { status: "error", url: null };
+  return (await res.json()) as CliLoginResult;
+}
+
 /**
  * The local CLI usage report, read again every 30 s while the page is
  * visible, and at once when it becomes visible or the window gets focus. A
@@ -40,8 +54,8 @@ export function useLocalCliUsage(): {
   reload: () => void;
 } {
   const enabled = isLocalMode();
-  const [report, setReport] = React.useState<CliUsageReport | null>(null);
-  const [loading, setLoading] = React.useState(enabled);
+  const [report, setReport] = React.useState<CliUsageReport | null>(lastReport);
+  const [loading, setLoading] = React.useState(enabled && lastReport === null);
   const [failed, setFailed] = React.useState(false);
   const request = React.useRef(0);
 
@@ -51,6 +65,7 @@ export function useLocalCliUsage(): {
     fetchCliUsage()
       .then((next) => {
         if (id !== request.current) return;
+        lastReport = next;
         setReport(next);
         setFailed(false);
       })

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { ClaudeCode } from "@lobehub/icons";
 
@@ -19,7 +19,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Segmented } from "@/shared/ui/segmented";
-import { postCodexReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
+import { postCliLogin, postCodexReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
 import {
   CLI_USAGE_WINDOWS,
   formatCount,
@@ -29,6 +29,7 @@ import {
   formatTime,
   type CliAccount,
   type CliCredits,
+  type CliLoginResult,
   type CliModelLimit,
   type CliProductShare,
   type CliQuotaWindow,
@@ -46,7 +47,12 @@ const WINDOW_KEYS: Record<CliUsageWindow, MessageKey> = {
 };
 
 // The backend refreshes an expired sign-in itself; this command is only for a CLI that is signed out.
-const LOGIN_COMMAND: Record<CliProvider, string> = { claude: "claude", codex: "codex login" };
+const LOGIN_COMMAND: Record<CliProvider, string> = { claude: "claude auth login", codex: "codex login" };
+
+// While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
+const SIGN_IN_POLL_MS = 3_000;
+// The backend stops a sign-in that nobody finishes after 10 minutes.
+const SIGN_IN_MAX_MS = 600_000;
 
 const PANEL_ID = "local-cli-usage-panel";
 
@@ -263,14 +269,66 @@ function CodexCredits({
   );
 }
 
+/** The signed-out notice, with a button that starts the CLI's own sign-in in the browser. */
+function SignIn({ cli, onSignIn }: { cli: CliProvider; onSignIn?: () => Promise<CliLoginResult> }) {
+  const name = cliLabel(cli);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<CliLoginResult | null>(null);
+  if (!onSignIn) {
+    return (
+      <p className="flex items-start gap-1.5 text-sm text-[var(--warning)]">
+        <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        {msg("localUsage.reconnect", { cli: name, command: LOGIN_COMMAND[cli] })}
+      </p>
+    );
+  }
+  const start = async () => {
+    setPending(true);
+    const next = await onSignIn().catch((): CliLoginResult => ({ status: "error", url: null }));
+    setPending(false);
+    setResult(next);
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-3">
+        <p className="flex min-w-0 flex-1 items-start gap-1.5 text-sm text-[var(--warning)]">
+          <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          {msg("localUsage.signedOut", { cli: name })}
+        </p>
+        <Button size="sm" variant="outline" onClick={() => void start()} disabled={pending}>
+          {msg("localUsage.signIn")}
+        </Button>
+      </div>
+      <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
+        {result?.status === "started" && (
+          <>
+            {msg("localUsage.signInWaiting")}
+            {result.url && (
+              <>
+                {" "}
+                <a href={result.url} target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-2">
+                  {msg("localUsage.signInLink")}
+                </a>
+              </>
+            )}
+          </>
+        )}
+        {result?.status === "error" && msg("localUsage.signInFailed", { command: LOGIN_COMMAND[cli] })}
+      </p>
+    </div>
+  );
+}
+
 function CliQuota({
   entry,
   locale,
   onCodexReset,
+  onSignIn,
 }: {
   entry: CliUsageEntry;
   locale: string;
   onCodexReset?: () => Promise<CodexResetOutcome>;
+  onSignIn?: (cli: CliProvider) => Promise<CliLoginResult>;
 }) {
   const name = cliLabel(entry.cli);
   const { quota } = entry;
@@ -282,10 +340,7 @@ function CliQuota({
   return (
     <div className="flex flex-col gap-4">
       {quota.status === "reconnect" && (
-        <p className="flex items-start gap-1.5 text-sm text-[var(--warning)]">
-          <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          {msg("localUsage.reconnect", { cli: name, command: LOGIN_COMMAND[entry.cli] })}
-        </p>
+        <SignIn cli={entry.cli} onSignIn={onSignIn ? () => onSignIn(entry.cli) : undefined} />
       )}
       {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
       {quota.status === "ok" && windows.length === 0 && (
@@ -326,6 +381,7 @@ export function LocalCliUsageView({
   failed,
   defaultCli = "claude",
   onCodexReset,
+  onSignIn,
 }: {
   report: CliUsageReport | null;
   loading: boolean;
@@ -333,6 +389,8 @@ export function LocalCliUsageView({
   defaultCli?: CliProvider;
   /** Uses one free Codex limit reset; absent hides the button. */
   onCodexReset?: () => Promise<CodexResetOutcome>;
+  /** Starts a CLI's own sign-in; absent shows the terminal command instead. */
+  onSignIn?: (cli: CliProvider) => Promise<CliLoginResult>;
 }) {
   const locale = getActiveIntlLocale();
   const [cli, setCli] = useState<CliProvider>(defaultCli);
@@ -362,7 +420,7 @@ export function LocalCliUsageView({
           {!report && loading && (
             <p className="agent-shimmer-text text-sm text-muted-foreground">{msg("localUsage.loading")}</p>
           )}
-          {entry && <CliQuota key={entry.cli} entry={entry} locale={locale} onCodexReset={onCodexReset} />}
+          {entry && <CliQuota key={entry.cli} entry={entry} locale={locale} onCodexReset={onCodexReset} onSignIn={onSignIn} />}
         </div>
       </ComposerLoader>
     </div>
@@ -372,11 +430,36 @@ export function LocalCliUsageView({
 /** How much of the local CLI subscriptions the user used. Renders nothing outside local mode. */
 export function LocalCliUsagePanel() {
   const { report, loading, failed, reload } = useLocalCliUsage();
+  const [signingIn, setSigningIn] = useState<CliProvider | null>(null);
+  // Poll fast only while the CLI that signs in still reports signed out.
+  const waiting =
+    signingIn !== null && report?.clis.find((item) => item.cli === signingIn)?.quota.status === "reconnect";
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(reload, SIGN_IN_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [waiting, reload]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
     const outcome = await postCodexReset();
     reload();
     return outcome;
   };
-  return <LocalCliUsageView report={report} loading={loading} failed={failed} onCodexReset={onCodexReset} />;
+  const onSignIn = async (cli: CliProvider) => {
+    const result = await postCliLogin(cli);
+    if (result.status === "started") {
+      setSigningIn(cli);
+      window.setTimeout(() => setSigningIn((current) => (current === cli ? null : current)), SIGN_IN_MAX_MS);
+    }
+    return result;
+  };
+  return (
+    <LocalCliUsageView
+      report={report}
+      loading={loading}
+      failed={failed}
+      onCodexReset={onCodexReset}
+      onSignIn={onSignIn}
+    />
+  );
 }

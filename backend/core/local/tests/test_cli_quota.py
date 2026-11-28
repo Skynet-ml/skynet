@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -239,6 +240,34 @@ def test_refresh_fails_when_claude_fails_or_is_missing(tmp_path: Path) -> None:
     assert cli_quota.refresh_claude_sign_in(Settings(claude_bin=str(tmp_path / "no-such-claude"))) is False
 
 
+def test_claude_keychain_prefers_the_user_account_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Keychain read asks for the user's account first, so an MCP-only item does not hide the sign-in."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(cli_quota.sys, "platform", "darwin")
+    monkeypatch.setattr(cli_quota.getpass, "getuser", lambda: "someone")
+    items = {
+        "someone": json.dumps({"claudeAiOauth": {"accessToken": "synthetic"}}),
+        None: json.dumps({"mcpOAuth": {}}),
+    }
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        """Answer like ``security``: with ``-a`` the named item, without it the MCP-only item."""
+        calls.append(args)
+        account = args[args.index("-a") + 1] if "-a" in args else None
+        return subprocess.CompletedProcess(args, 0, stdout=items[account], stderr="")
+
+    monkeypatch.setattr(cli_quota.subprocess, "run", run)
+    assert cli_quota._claude_credentials() == {"accessToken": "synthetic"}
+    assert calls[0][calls[0].index("-a") + 1] == "someone"
+
+    items["someone"] = ""
+    calls.clear()
+    assert cli_quota._claude_credentials() is None
+    assert len(calls) == 2
+    assert "-a" not in calls[1]
+
+
 def test_claude_server_error_is_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A server error or a network error gives ``unavailable``."""
     _credentials(tmp_path, monkeypatch, {"accessToken": "synthetic"})
@@ -265,6 +294,16 @@ def test_quotas_are_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     assert first == second
     assert set(first) == {"claude", "codex"}
     assert sorted(calls) == ["claude", "codex"]
+
+
+def test_an_unavailable_read_keeps_the_last_good_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rate-limited read after a good one shows the good one, and a read with no good one stays unavailable."""
+    good = {"status": "ok", "windows": [{"window": "5h", "used_percent": 10.0, "resets_at": None}]}
+    answers = [good, {"status": "unavailable", "windows": []}]
+    assert cli_quota._cached_quota("claude", lambda: answers.pop(0)) == good
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    assert cli_quota._cached_quota("claude", lambda: answers.pop(0)) == good
+    assert cli_quota._cached_quota("codex", lambda: {"status": "unavailable", "windows": []})["status"] == "unavailable"
 
 
 def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
