@@ -251,6 +251,23 @@
   --success: #2f7565;
   --success-dim: rgba(47, 117, 101, 0.1);
   --success-border: rgba(47, 117, 101, 0.25);
+
+  /* Diff colors follow the Codex model: one base pair for each code theme
+     (DiffColorStyle sets it), and every surface mixes from that pair. The
+     tint shares keep each Skynet syntax color at or above its contrast on
+     the old success and danger tints (code-appearance.test.ts checks it).
+     The other themes get lower shares (THEME_DIFF_TINTS in code-appearance.ts). */
+  --diff-added: #00a240;
+  --diff-removed: #ba2623;
+  --diff-added-bg: color-mix(in srgb, var(--diff-added) 10%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 8%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 25%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 17%, transparent);
+  /* Text in a diff color mixes toward the foreground so it reaches 4.5:1 on
+     the page and on every code theme's background (code-appearance.test.ts
+     checks it). A word tint stacks on its line tint. */
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #9a6510;
   --warning-dim: rgba(154, 101, 16, 0.1);
   --warning-border: rgba(154, 101, 16, 0.25);
@@ -383,6 +400,15 @@
   --success: #6cc0a8;
   --success-dim: rgba(108, 192, 168, 0.15);
   --success-border: rgba(108, 192, 168, 0.4);
+
+  --diff-added: #40c977;
+  --diff-removed: #fa423e;
+  --diff-added-bg: color-mix(in srgb, var(--diff-added) 15%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 18%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 20%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #e0a84a;
   --warning-dim: rgba(224, 168, 74, 0.15);
   --warning-border: rgba(224, 168, 74, 0.4);

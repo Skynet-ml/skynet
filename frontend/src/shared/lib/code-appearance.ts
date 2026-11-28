@@ -668,6 +668,94 @@ export function codePalette(mode: "light" | "dark", id: string): CodePalette {
   );
 }
 
+// Each theme's added and removed colors, from the theme's own diff colors.
+// Codex gives every theme its own pair; the Skynet theme uses the Codex default.
+const LIGHT_DIFF_DEFAULT = ["#00a240", "#ba2623"] as const;
+const DARK_DIFF_DEFAULT = ["#40c977", "#fa423e"] as const;
+const LIGHT_DIFF: Record<string, readonly [string, string]> = {
+  skynet: LIGHT_DIFF_DEFAULT,
+  github: ["#1a7f37", "#cf222e"],
+  one: ["#3bba54", "#e45649"],
+  solarized: ["#859900", "#dc322f"],
+  catppuccin: ["#40a02b", "#d20f39"],
+  "rose-pine": ["#286983", "#b4637a"],
+  vscode: ["#587c0c", "#ad0707"],
+  xcode: ["#1f8a3b", "#c5281c"],
+  vitesse: ["#1e754f", "#ab5959"],
+  min: ["#22863a", "#d73a49"],
+  "github-hc": ["#055d20", "#a0111f"],
+  gruvbox: ["#79740e", "#9d0006"],
+  everforest: ["#8da101", "#f85552"],
+  ayu: ["#6cbf43", "#ff7383"],
+};
+const DARK_DIFF: Record<string, readonly [string, string]> = {
+  skynet: DARK_DIFF_DEFAULT,
+  github: ["#3fb950", "#f85149"],
+  one: ["#8cc265", "#e05561"],
+  dracula: ["#50fa7b", "#ff5555"],
+  nord: ["#a3be8c", "#bf616a"],
+  "tokyo-night": ["#9ece6a", "#f7768e"],
+  "night-owl": ["#9ccc65", "#ef5350"],
+  monokai: ["#a6e22e", "#f92672"],
+  catppuccin: ["#a6e3a1", "#f38ba8"],
+  solarized: ["#859900", "#dc322f"],
+  "github-dimmed": ["#57ab5a", "#e5534b"],
+  "github-hc": ["#26cd4d", "#ff6a69"],
+  vscode: ["#81b88b", "#c74e39"],
+  xcode: ["#6bd57a", "#ff6b5f"],
+  "dracula-soft": ["#62e884", "#ee6666"],
+  vitesse: ["#4d9375", "#cb7676"],
+  "rose-pine": ["#9ccfd8", "#eb6f92"],
+  ayu: ["#7fd962", "#f26d78"],
+  gruvbox: ["#b8bb26", "#fb4934"],
+  everforest: ["#a7c080", "#e67e80"],
+  material: ["#c3e88d", "#f07178"],
+  matrix: ["#00ff41", "#ff3b3b"],
+};
+
+// The other themes' diff pairs are more vivid than the Skynet pair, so their
+// line (bg) and word (emphasis) tints use lower shares, in percent. Each syntax
+// color keeps its contrast on the old success and danger tints, or 4.5:1
+// (code-appearance.test.ts checks it). The Skynet shares are in globals.css.
+export const THEME_DIFF_TINTS = {
+  light: { added: { bg: 6, emphasis: 18 }, removed: { bg: 5, emphasis: 15 } },
+  dark: { added: { bg: 6, emphasis: 18 }, removed: { bg: 8, emphasis: 24 } },
+} as const;
+
+/** Find a theme's added and removed diff colors, or the default pair for an unknown id. */
+export function diffColors(mode: "light" | "dark", id: string): readonly [string, string] {
+  const map = mode === "light" ? LIGHT_DIFF : DARK_DIFF;
+  // hasOwn, so an id such as "constructor" from storage cannot reach Object.prototype.
+  if (Object.hasOwn(map, id)) return map[id]!;
+  return mode === "light" ? LIGHT_DIFF_DEFAULT : DARK_DIFF_DEFAULT;
+}
+
+const tintVar = (name: "bg" | "emphasis", kind: "added" | "removed", share: number) =>
+  `--diff-${kind}-${name}:color-mix(in srgb, var(--diff-${kind}) ${share}%, transparent);`;
+
+const diffVars = (mode: "light" | "dark", id: string) => {
+  const [added, removed] = diffColors(mode, id);
+  const tints = THEME_DIFF_TINTS[mode];
+  const mixes = (["added", "removed"] as const)
+    .map(
+      (kind) =>
+        tintVar("bg", kind, tints[kind].bg) + tintVar("emphasis", kind, tints[kind].emphasis),
+    )
+    .join("");
+  return `--diff-added:${added};--diff-removed:${removed};${mixes}`;
+};
+
+/** Build the CSS rules that set the diff colors for the chosen code themes; the Skynet defaults need none. */
+export function diffColorRules(light: string, dark: string): string {
+  const rules: string[] = [];
+  // An unknown id falls back to the Skynet colors, so it keeps the Skynet tints too.
+  if (light !== "skynet" && Object.hasOwn(LIGHT_DIFF, light))
+    rules.push(`html:not(.dark){${diffVars("light", light)}}`);
+  if (dark !== "skynet" && Object.hasOwn(DARK_DIFF, dark))
+    rules.push(`html.dark{${diffVars("dark", dark)}}`);
+  return rules.join("\n");
+}
+
 /** Drop the characters that could end the CSS declaration the font goes into, or open a comment. */
 export function safeFontFamily(font: string): string {
   return font.replace(/[;{}<>\\*]/g, "").trim();
