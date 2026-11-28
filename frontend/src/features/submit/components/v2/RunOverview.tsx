@@ -20,7 +20,6 @@ import {
   Wallet,
   Warning,
 } from "@/shared/ui/icons";
-import { byokHintKey } from "@/features/local-runtime";
 import {
   SummaryTabs,
   SummaryRow as Row,
@@ -241,7 +240,7 @@ export function RunOverview({
                       )
                     }
                     label={msg("submit.budget.billing_source")}
-                    help={msg(byok ? byokHintKey(isLocalMode()) : "billing.mode.managed_hint")}
+                    help={msg(byok ? "billing.mode.byok_hint" : "billing.mode.managed_hint")}
                   >
                     {msg(byok ? "billing.mode.byok" : "billing.mode.managed")}
                   </Row>

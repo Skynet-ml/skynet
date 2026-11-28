@@ -234,7 +234,7 @@ function IntakeSurface() {
       : "title";
     // Back from a sign-in that left the page (Slack, a connector): the same stop.
     const stopIndex = draft.answered.includes("language")
-      ? resumeStopIndex(setupStops(draft.answers.billing), draft.stop)
+      ? resumeStopIndex(setupStops(draft.answers.billing, isLocalMode()), draft.stop)
       : 0;
     return { draft, stage, stopIndex, resumed: !!resume, entrance, sameFrame: entrance || fadeIn };
   });
@@ -262,7 +262,7 @@ function IntakeSurface() {
   const { openGuided, setOpen: setSettingsOpen } = useSettingsModal();
 
   const { answers } = draft;
-  const stops = setupStops(answers.billing);
+  const stops = setupStops(answers.billing, isLocalMode());
   const stop = stops[Math.min(stopIndex, stops.length - 1)]!;
 
   React.useEffect(() => {
@@ -442,7 +442,7 @@ function IntakeSurface() {
         );
       }
       case "billing": {
-        const choices = billingChoices(isLocalMode());
+        const choices = billingChoices();
         const options = choices.map((c) => ({
           label: msg(c.label),
           description: msg(c.description),
@@ -466,31 +466,28 @@ function IntakeSurface() {
                 goNext();
               }}
             />
-            {/* Changes only the draft, not the billing answer.
-                Local budgets check no balance, so the switch would change nothing there. */}
-            {!isLocalMode() && (
-              <label className="mt-3 flex items-start gap-3 text-sm">
-                <Switch
-                  checked={answers.setup_from_wallet ?? storedFromWallet ?? true}
-                  onCheckedChange={(next) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      answers: { ...prev.answers, setup_from_wallet: next },
-                    }))
-                  }
-                  aria-describedby="intake-setup-billing-hint"
-                />
-                <span className="space-y-0.5">
-                  <span className="block font-medium">{msg("settings.setup_billing.label")}</span>
-                  <span
-                    id="intake-setup-billing-hint"
-                    className="block text-xs text-muted-foreground"
-                  >
-                    {msg("settings.setup_billing.description")}
-                  </span>
+            {/* Changes only the draft, not the billing answer. */}
+            <label className="mt-3 flex items-start gap-3 text-sm">
+              <Switch
+                checked={answers.setup_from_wallet ?? storedFromWallet ?? true}
+                onCheckedChange={(next) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    answers: { ...prev.answers, setup_from_wallet: next },
+                  }))
+                }
+                aria-describedby="intake-setup-billing-hint"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-medium">{msg("settings.setup_billing.label")}</span>
+                <span
+                  id="intake-setup-billing-hint"
+                  className="block text-xs text-muted-foreground"
+                >
+                  {msg("settings.setup_billing.description")}
                 </span>
-              </label>
-            )}
+              </span>
+            </label>
           </>
         );
       }

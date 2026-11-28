@@ -741,7 +741,6 @@ function RubricCard({
                 }}
                 roleLabel={msg("tagger.assist.model.title")}
                 catalogModels={catalogModels ?? undefined}
-                byokOnlyLocally
               />
             </CardContent>
           </Card>

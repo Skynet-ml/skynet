@@ -44,7 +44,7 @@ from ...constants import (
     TOKEN_SOURCE_BYOK,
     TOKEN_SOURCE_MANAGED,
 )
-from ...local.cli_catalog import RetiredEffort
+from ...local.cli_catalog import RetiredEffort, current_cli_slug
 from ...models import ModelConfig
 from ...service_gateway import tagging
 from ...service_gateway.agents.kickoff import fits_kickoff_budget, oversized_kickoff
@@ -313,10 +313,16 @@ def _require_known_model(assist: dict[str, Any]) -> None:
         assist: The session's assist state (may carry ``model``).
 
     Raises:
-        DomainError: 422 when a chosen model is not in the curated catalog.
+        DomainError: 422 when a chosen model is not in the curated catalog,
+            or a CLI model is not one its CLI runs.
     """
     model_config = tagging.assist_model_config(assist)
     if model_config.token_source == TOKEN_SOURCE_BYOK:
+        return
+    if model_config.token_source == "subscription":
+        cli = model_config.cli_provider
+        if cli is None or current_cli_slug(cli, model_config.name) is None:
+            raise DomainError("tagger.assist.unknown_model", status=422)
         return
     model = str((assist or {}).get("model") or "").strip()
     if not model:

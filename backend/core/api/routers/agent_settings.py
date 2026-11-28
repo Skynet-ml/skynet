@@ -71,9 +71,10 @@ ProtectedAction = Literal[
 MASK = "••••"
 # Must match WEB_ONLY_SETTINGS_TABS and LINKED_ONLY_SETTINGS_TABS in
 # frontend/src/shared/lib/hosted-features.ts. The Mac app never shows the
-# web-only tabs (its local sign-in is a placeholder), and shows the linked-only
+# web-only tabs (its local sign-in is a placeholder, and its runs use only the
+# signed-in CLIs, never provider keys), and shows the linked-only
 # tabs only while a hosted account is linked.
-_WEB_ONLY_TABS = frozenset({"security"})
+_WEB_ONLY_TABS = frozenset({"providers", "security"})
 _LINKED_ONLY_TABS = frozenset({"billing"})
 # Key names whose values are credentials. ``last4`` and ``has_*`` flags stay
 # readable because the settings UI already shows them.
