@@ -65,7 +65,7 @@ interface ModelConfigModalProps {
 const TOKEN_SOURCE_SEGMENTS: Array<{
   mode: TokenSourceMode;
   icon: typeof Coins;
-  labelKey: "billing.mode.managed" | "billing.mode.byok" | "subscription.mode";
+  labelKey: "billing.mode.managed" | "billing.mode.byok";
 }> = [
   { mode: "managed", icon: Coins, labelKey: "billing.mode.managed" },
   { mode: "byok", icon: Key, labelKey: "billing.mode.byok" },
