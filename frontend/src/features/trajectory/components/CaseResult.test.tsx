@@ -37,6 +37,26 @@ void describe("CaseResult", () => {
     assert.doesNotMatch(html, /data:image|base64/);
   });
 
+  void it("shows a failed run's reason that comes as feedback with no error", () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <CaseResult score={null} status="run_failed" feedback="Run failed: timeout" />
+      </TooltipProvider>,
+    );
+    assert.match(html, /trajectory\.case\.run_failed/);
+    assert.match(html, /Run failed: timeout/);
+  });
+
+  void it("shows an error next to a real score", () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <CaseResult score={0.3} status={null} error="boom" />
+      </TooltipProvider>,
+    );
+    assert.match(html, /boom/);
+    assert.doesNotMatch(html, /trajectory\.blackbox\.cases\.no_feedback/);
+  });
+
   void it("shows the saved direction of a version's minimize named score", () => {
     const html = (scores: Record<string, unknown>) =>
       renderToStaticMarkup(

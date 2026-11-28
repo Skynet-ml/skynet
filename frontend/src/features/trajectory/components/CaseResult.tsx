@@ -45,8 +45,9 @@ export interface CaseResultProps {
   feedback?: string | null;
   /** The named scores, in the scorer's order. */
   scores?: Readonly<Record<string, NamedCaseScore>>;
-  /** Set when the case failed; the error text then shows in place of the feedback. */
+  /** Set when the case failed; the failed box then holds the error and the feedback. */
   status?: CaseStatus | null;
+  /** The scorer's error text; it shows whenever it is set, also next to a real score. */
   error?: string | null;
   images?: readonly SideImage[];
   /** Images left out of the event by its byte budget. */
@@ -110,7 +111,9 @@ export function CaseResult({
   const note = stripImageLines(feedback ?? "");
   const text = note.text.trim() ? note.text : null;
   const dropped = imagesDropped + note.dropped;
-  const empty = status === null && text === null && named.length === 0 && images.length === 0 && dropped === 0;
+  const errorText = error?.trim() ? error : null;
+  const empty =
+    status === null && errorText === null && text === null && named.length === 0 && images.length === 0 && dropped === 0;
   return (
     <div className="space-y-3">
       {score !== null ? (
@@ -130,14 +133,20 @@ export function CaseResult({
         </div>
       ) : null}
 
-      {status !== null ? (
+      {/* A failed [run] entry sends its reason as feedback with no error, and a
+          scorer can send an error next to a real score, so the box shows both. */}
+      {status !== null || errorText !== null ? (
         <div className="space-y-1 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-dim)] px-2.5 py-2">
-          <div className="text-[11px] font-semibold text-[var(--danger)]">
-            {msg(status === "run_failed" ? "trajectory.case.run_failed" : "trajectory.case.metric_error")}
-          </div>
-          {error?.trim() ? <CaseText text={error} /> : null}
+          {status !== null ? (
+            <div className="text-[11px] font-semibold text-[var(--danger)]">
+              {msg(status === "run_failed" ? "trajectory.case.run_failed" : "trajectory.case.metric_error")}
+            </div>
+          ) : null}
+          {errorText !== null ? <CaseText text={errorText} /> : null}
+          {status !== null && text !== null && text.trim() !== errorText?.trim() ? <CaseText text={text} /> : null}
         </div>
-      ) : text !== null ? (
+      ) : null}
+      {status === null && text !== null ? (
         <div className="space-y-1">
           <HelpTip text={msg("trajectory.minibatch.scorer_feedback_label.explain")}>
             <div className={LABEL_CLASS}>{msg("trajectory.minibatch.scorer_feedback_label")}</div>

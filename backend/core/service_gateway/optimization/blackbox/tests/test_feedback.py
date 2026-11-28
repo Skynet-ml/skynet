@@ -107,21 +107,39 @@ def test_crash_error_travels_as_a_field() -> None:
     assert event[1]["error"] == "ValueError: boom"
 
 
-def test_a_failed_run_entry_emits_its_status_and_error() -> None:
-    """A ``run_failed`` case emits even with no feedback, carrying the status and the failure text."""
+def test_a_failed_run_entry_emits_its_status_and_reason() -> None:
+    """A failed ``[run]`` entry sends its reason as feedback with no error, as the repo scorer returns it."""
     sink: list[tuple[str, dict]] = []
 
     emit_scorer_feedback(
         lambda e, m: sink.append((e, m)),
         example_id="4",
         score=None,
-        side_info={"status": "run_failed", "error": "timed out"},
+        side_info={"feedback": "Run failed: timed out", "status": "run_failed"},
     )
 
     (event,) = sink
     assert event[1]["status"] == "run_failed"
-    assert event[1]["error"] == "timed out"
+    assert event[1]["feedback"] == "Run failed: timed out"
+    assert "error" not in event[1]
     assert event[1]["score"] is None
+
+
+def test_an_error_next_to_a_score_emits_as_its_own_field() -> None:
+    """A scorer error next to a real score leaves the feedback text and travels as the ``error`` field."""
+    sink: list[tuple[str, dict]] = []
+
+    emit_scorer_feedback(
+        lambda e, m: sink.append((e, m)),
+        example_id="2",
+        score=0.3,
+        side_info={"feedback": "ok", "error": "parse warning"},
+    )
+
+    (event,) = sink
+    assert event[1]["feedback"] == "ok"
+    assert event[1]["error"] == "parse warning"
+    assert "status" not in event[1]
 
 
 def test_an_unknown_status_is_not_a_field() -> None:
