@@ -1,6 +1,7 @@
 import type { RunFolder, SidebarJobItem } from "@/shared/lib/api";
 import { isActiveStatus } from "@/shared/constants/job-status";
 import { allLoaded, appendRuns, runKey, type SourceTotals } from "./merge-runs";
+import type { SidebarMode } from "./use-sidebar-mode";
 
 type ActivityWindow = "all" | "7" | "30" | "90";
 type StatusFilter = "all" | "active" | "success" | "stopped";
@@ -330,4 +331,48 @@ export function sortFolders(folders: RunFolder[], sort: SortBy): RunFolder[] {
       (Date.parse(b.updated_at ?? b.created_at ?? "") || 0) -
       (Date.parse(a.updated_at ?? a.created_at ?? "") || 0),
   );
+}
+
+/** What the sidebar does to show the folder that a `?folder=<id>` link names. */
+export interface FolderLinkPlan {
+  /** The folder and every ancestor, to expand. */
+  open: string[];
+  /** The view with an owner filter that would hide the folder cleared. */
+  view: RunView;
+  /** The folder lives in the run list, so the sidebar shows Optimizations. */
+  mode: SidebarMode;
+}
+
+/**
+ * Plan how the sidebar shows a linked folder.
+ *
+ * Args:
+ *   folders: The folders the caller can see.
+ *   folderId: The folder the link names.
+ *   sessionUser: The caller's lowercase identity.
+ *   view: The current run view.
+ *
+ * Returns:
+ *   The plan, or null while the folder is not loaded.
+ */
+export function folderLinkPlan(
+  folders: RunFolder[],
+  folderId: string,
+  sessionUser: string,
+  view: RunView,
+): FolderLinkPlan | null {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const target = byId.get(folderId);
+  if (!target) return null;
+  const open: string[] = [];
+  let cursor: RunFolder | undefined = target;
+  let root = target;
+  while (cursor) {
+    open.push(cursor.id);
+    root = cursor;
+    cursor = cursor.parent_id ? byId.get(cursor.parent_id) : undefined;
+  }
+  const owned = root.owner.toLowerCase() === sessionUser;
+  const hidden = view.owner !== "all" && (view.owner === "mine") !== owned;
+  return { open, view: hidden ? { ...view, owner: "all" } : view, mode: "optimizations" };
 }

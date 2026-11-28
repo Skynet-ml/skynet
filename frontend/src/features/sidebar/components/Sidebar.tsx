@@ -102,6 +102,7 @@ import {
   DEFAULT_RUN_VIEW,
   applyRunView,
   filterByOwner,
+  folderLinkPlan,
   freshPolls,
   landPages,
   mergeRunLists,
@@ -566,7 +567,8 @@ export function Sidebar() {
   }, []);
 
   // ``?folder=<id>`` (set by the share-link claim page) opens that folder and
-  // every ancestor, and clears an owner filter that would hide it.
+  // every ancestor, clears an owner filter that would hide it, and switches the
+  // sidebar to Optimizations, where folders show.
   const folderParam = searchParams.get("folder");
   // Opening a folder link shows the folder again if the caller hid it from view.
   const unhiddenFolderParamRef = React.useRef<string | null>(null);
@@ -580,22 +582,13 @@ export function Sidebar() {
   const handledFolderParamRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (!folderParam || handledFolderParamRef.current === folderParam) return;
-    const byId = new Map(folders.map((f) => [f.id, f]));
-    const target = byId.get(folderParam);
-    if (!target) return;
-    let cursor: RunFolder | undefined = target;
-    let root = target;
-    while (cursor) {
-      toggleFolder(cursor.id, true);
-      root = cursor;
-      cursor = cursor.parent_id ? byId.get(cursor.parent_id) : undefined;
-    }
+    const plan = folderLinkPlan(folders, folderParam, sessionUser, view);
+    if (!plan) return;
+    for (const id of plan.open) toggleFolder(id, true);
     handledFolderParamRef.current = folderParam;
-    const owned = root.owner.toLowerCase() === sessionUser;
-    if (view.owner !== "all" && (view.owner === "mine") !== owned) {
-      updateView({ ...view, owner: "all" });
-    }
-  }, [folderParam, folders, sessionUser, toggleFolder, view, updateView]);
+    if (plan.view !== view) updateView(plan.view);
+    setMode(plan.mode);
+  }, [folderParam, folders, sessionUser, toggleFolder, view, updateView, setMode]);
 
   const groupByFolder = view.group === "folder";
   const childMap = React.useMemo(() => childrenByParent(folders), [folders]);

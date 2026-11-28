@@ -10,6 +10,7 @@ const jiti = createJiti(import.meta.url, {
 const {
   DEFAULT_RUN_VIEW,
   filterByOwner,
+  folderLinkPlan,
   freshPolls,
   isFiltered,
   landPages,
@@ -158,4 +159,23 @@ test("keeps loaded pinned and active rows that are older than another list's las
   const { jobs } = mergeRunLists({ mine, shared }, { mine: false, shared: true });
   // "old" waits for the shared list's next page; the pinned and the running row do not.
   assert.deepEqual(jobs.map((j) => j.optimization_id), ["m", "s1", "s2", "r", "p"]);
+});
+
+test("a folder link opens the folder and its ancestors in the Optimizations view", () => {
+  const folder = (id: string, parent_id: string | null, owner: string) =>
+    ({ id, parent_id, owner, name: id }) as Parameters<typeof folderLinkPlan>[0][number];
+  const folders = [folder("root", null, "Owner@x.test"), folder("child", "root", "owner@x.test")];
+  assert.equal(folderLinkPlan(folders, "missing", "me@x.test", DEFAULT_RUN_VIEW), null);
+
+  const shared = folderLinkPlan(folders, "child", "me@x.test", { ...DEFAULT_RUN_VIEW, owner: "mine" });
+  assert.deepEqual(shared, {
+    open: ["child", "root"],
+    view: { ...DEFAULT_RUN_VIEW, owner: "all" },
+    mode: "optimizations",
+  });
+
+  const kept = { ...DEFAULT_RUN_VIEW, owner: "mine" as const };
+  const own = folderLinkPlan(folders, "child", "owner@x.test", kept);
+  assert.equal(own?.view, kept);
+  assert.equal(own?.mode, "optimizations");
 });

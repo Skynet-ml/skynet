@@ -58,32 +58,48 @@ const ROWS = [
   { id: "b", title: "Fix the flaky metric", pinned: false, updatedAt: NOW },
 ];
 
-/** Mount the list with two chats and return its container. */
+/** Mount the list with two chats; `show` renders it again with other rows. */
 async function mount() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const noop = () => {};
-  await React.act(async () =>
-    root.render(
-      <LocaleProvider initialLocale="en">
-        <ConversationList
-          conversations={ROWS as never}
-          loading={false}
-          activeId={null}
-          unreadIds={new Set()}
-          busyIds={new Set()}
-          query=""
-          onPick={noop}
-          onRename={noop}
-          onTogglePin={noop}
-          onDelete={noop}
-        />
-      </LocaleProvider>,
-    ),
-  );
-  return { container, root };
+  const show = (rows: typeof ROWS, loading = false) =>
+    React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <ConversationList
+            conversations={rows as never}
+            loading={loading}
+            activeId={null}
+            unreadIds={new Set()}
+            busyIds={new Set()}
+            query=""
+            onPick={noop}
+            onRename={noop}
+            onTogglePin={noop}
+            onDelete={noop}
+          />
+        </LocaleProvider>,
+      ),
+    );
+  await show(ROWS);
+  return { container, root, show };
 }
+
+/** Open row `index`'s menu and pick the action named `label`. */
+async function pickAction(container: Element, index: number, label: string) {
+  await click(container.querySelectorAll('button[aria-label="More actions"]')[index]!);
+  const item = [...document.querySelectorAll("button")].find((b) => b.textContent === label);
+  assert.ok(item, document.body.innerHTML);
+  await click(item);
+}
+
+const renameInput = () =>
+  document.querySelector<HTMLInputElement>('input[aria-label="Rename chat"]');
+/** True when a dialog that shows `text` is open. */
+const dialogShows = (text: string) =>
+  [...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent?.includes(text));
 
 /** Click `el` inside act. */
 async function click(el: Element) {
@@ -134,6 +150,46 @@ void test("each rename opens with that chat's full title in the draft", async ()
     const cancel = [...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel");
     await click(cancel!);
   }
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a chat that leaves the list closes its dialog, and the dialog does not come back", async () => {
+  const { container, root, show } = await mount();
+  for (const [label, text] of [
+    ["Rename chat", "Keep it short and recognizable"],
+    ["Delete…", "Delete chat?"],
+  ] as const) {
+    await pickAction(container, 0, label);
+    assert.ok(dialogShows(text), document.body.innerHTML);
+    await show([], true);
+    assert.equal(dialogShows(text), false);
+    await show(ROWS);
+    assert.equal(dialogShows(text), false);
+    await pickAction(container, 0, label);
+    assert.ok(dialogShows(text));
+    await show(ROWS.slice(1));
+    assert.equal(dialogShows(text), false);
+    await show(ROWS);
+    assert.equal(dialogShows(text), false);
+  }
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("opening the same chat's rename again drops the last draft", async () => {
+  const { container, root } = await mount();
+  await pickAction(container, 0, "Rename chat");
+  await React.act(async () => {
+    const input = renameInput()!;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    set.call(input, "Half typed");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  assert.equal(renameInput()!.value, "Half typed");
+  await click([...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!);
+  await pickAction(container, 0, "Rename chat");
+  assert.equal(renameInput()!.value, "Tune the ranking prompt");
   await React.act(async () => root.unmount());
   container.remove();
 });

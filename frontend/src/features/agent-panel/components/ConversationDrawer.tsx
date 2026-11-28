@@ -152,7 +152,15 @@ export function ConversationList({
   const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
   const [deleting, setDeleting] = React.useState<ConversationSummary | null>(null);
 
-  if (swapping || (loading && conversations.length === 0)) return <ConversationDrawerSkeleton />;
+  const skeleton = swapping || (loading && conversations.length === 0);
+  // A chat that leaves the list (deleted, filtered out, or behind the skeleton)
+  // drops its open dialog, so the dialog does not come back with the row.
+  const listed = (target: ConversationSummary | null) =>
+    !target || (!skeleton && conversations.some((c) => c.id === target.id));
+  if (!listed(renaming)) setRenaming(null);
+  if (!listed(deleting)) setDeleting(null);
+
+  if (skeleton) return <ConversationDrawerSkeleton />;
   if (conversations.length === 0) {
     return (
       <EmptyState
@@ -190,7 +198,6 @@ export function ConversationList({
         </div>
       ))}
       <RenameDialog
-        key={renaming?.id ?? "closed"}
         row={renaming}
         onClose={() => setRenaming(null)}
         onSave={(title) => {
@@ -216,8 +223,8 @@ export function ConversationList({
 }
 
 /**
- * The "Rename chat" dialog. The list keys it by chat id, so each open starts
- * with that chat's full title in the draft and the focus selects all of it.
+ * The "Rename chat" dialog. Each open starts with that chat's full title in the
+ * draft and the focus selects all of it. It stays mounted, so closing animates.
  *
  * Args:
  *   row: The chat to rename, or null when the dialog is closed.
@@ -234,6 +241,11 @@ function RenameDialog({
   onSave: (title: string) => void;
 }) {
   const [draft, setDraft] = React.useState(row?.title ?? "");
+  const [shownRow, setShownRow] = React.useState(row);
+  if (row !== shownRow) {
+    setShownRow(row);
+    if (row) setDraft(row.title);
+  }
   const trimmed = draft.trim();
   return (
     <Dialog open={row !== null} onOpenChange={(open) => !open && onClose()}>
