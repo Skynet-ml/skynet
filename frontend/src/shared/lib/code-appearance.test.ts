@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { DARK_THEMES, LIGHT_THEMES, diffColors } from "./code-appearance.ts";
+import { DARK_THEMES, LIGHT_THEMES, codePalette, diffColors } from "./code-appearance.ts";
 
 void test("an unknown theme id gets the default diff pair", () => {
   assert.deepEqual(diffColors("light", "nope"), ["#00a240", "#ba2623"]);
@@ -60,48 +60,105 @@ const contrast = (a: Rgb, b: Rgb) => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
-void test("diff text reaches 4.5:1 in every code theme, on the page and on a tinted line", () => {
-  for (const [mode, selector, themes, gutterShade] of [
-    ["light", ":root", LIGHT_THEMES, 0.05],
-    ["dark", ".dark", DARK_THEMES, 0.3],
-  ] as const) {
+const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+const MODES = [
+  ["light", ":root", LIGHT_THEMES, 0.05],
+  ["dark", ".dark", DARK_THEMES, 0.3],
+] as const;
+
+// Each theme's diff surfaces: the page (repo files, best version) and the
+// theme's code background (the review pane and the editor paint it).
+function* surfaces() {
+  for (const [mode, selector, themes, gutterShade] of MODES) {
     const body = block(selector);
-    const background = rgb(token(body, "background"));
+    const page = rgb(token(body, "background"));
     const foreground = rgb(token(body, "foreground"));
     for (const [i, kind] of (["added", "removed"] as const).entries()) {
-      const textMix = token(body, `diff-${kind}-text`);
-      assert.match(textMix, /var\(--foreground\)\)$/);
-      const textShare = mixPercent(textMix);
-      const tintShare = mixPercent(token(body, `diff-${kind}-bg`));
+      const shares = {
+        text: mixPercent(token(body, `diff-${kind}-text`)),
+        tint: mixPercent(token(body, `diff-${kind}-bg`)),
+        word: mixPercent(token(body, `diff-${kind}-emphasis`)),
+      };
+      assert.match(token(body, `diff-${kind}-text`), /var\(--foreground\)\)$/);
       for (const { id } of themes) {
         const base = rgb(diffColors(mode, id)[i]!);
-        const text = mix(base, foreground, textShare);
-        const tinted = mix(base, background, tintShare);
-        // The review gutter adds a black inset shade over the line tint.
-        const gutter = mix([0, 0, 0], tinted, gutterShade);
-        for (const [where, surface] of [
-          ["page", background],
-          ["tinted line", tinted],
-          ["gutter", gutter],
+        for (const [where, ground] of [
+          ["page", page],
+          ["code", rgb(codePalette(mode, id).bg)],
         ] as const) {
-          const ratio = contrast(text, surface);
-          assert.ok(
-            ratio >= 4.5,
-            `${mode} ${id} ${kind} text on the ${where}: ${ratio.toFixed(2)}:1`,
-          );
+          const line = mix(base, ground, shares.tint);
+          yield {
+            name: `${mode} ${id} ${kind} on the ${where}`,
+            mode,
+            id,
+            kind,
+            where,
+            foreground,
+            text: mix(base, foreground, shares.text),
+            ground,
+            line,
+            // The review gutter adds a black inset shade over the line tint.
+            gutter: mix([0, 0, 0], line, gutterShade),
+            // A changed word's tint stacks on its line tint.
+            word: mix(base, line, shares.word),
+          };
         }
       }
     }
   }
+}
+
+const atLeastAA = (ratio: number, what: string) =>
+  assert.ok(ratio >= 4.5, `${what}: ${ratio.toFixed(2)}:1`);
+
+void test("diff text reaches 4.5:1 on the page and on every code theme's background", () => {
+  for (const s of surfaces()) {
+    atLeastAA(contrast(s.text, s.ground), `${s.name}, plain`);
+    atLeastAA(contrast(s.text, s.line), `${s.name}, tinted line`);
+    atLeastAA(contrast(s.text, s.gutter), `${s.name}, gutter`);
+  }
+});
+
+void test("page text reaches 4.5:1 on a changed word", () => {
+  for (const s of surfaces()) {
+    // Other code themes color their code with the theme's own syntax colors.
+    if (s.where === "code" && s.id !== "skynet") continue;
+    atLeastAA(contrast(s.foreground, s.word), s.name);
+  }
 });
 
 void test("a changed word is clearly stronger than its line tint", () => {
-  for (const selector of [":root", ".dark"]) {
+  for (const [, selector] of MODES) {
     const body = block(selector);
     for (const kind of ["added", "removed"]) {
       const line = mixPercent(token(body, `diff-${kind}-bg`));
-      const word = mixPercent(token(body, `diff-${kind}-emphasis`));
-      assert.ok(Math.round((word - line) * 100) >= 10, `${selector} ${kind}: word ${word} vs line ${line}`);
+      const word = 1 - (1 - line) * (1 - mixPercent(token(body, `diff-${kind}-emphasis`)));
+      assert.ok(word - line >= 0.1, `${selector} ${kind}: word ${word} vs line ${line}`);
     }
+  }
+});
+
+void test("a removed line in the editor reaches 4.5:1 on its tint", () => {
+  const editor = source("../../features/submit/agentic-ide/review/editor.tsx");
+  const m = /"\.cm-ide-del": \{[^}]*?color: "color-mix\(in srgb, var\(--foreground\) (\d+)%, transparent\)"/.exec(
+    editor,
+  );
+  assert.ok(m, "the .cm-ide-del text color is not a foreground mix");
+  const share = Number(m[1]) / 100;
+  for (const s of surfaces()) {
+    if (s.kind !== "removed" || s.where !== "code") continue;
+    atLeastAA(contrast(mix(s.foreground, s.line, share), s.line), s.name);
+  }
+});
+
+void test("diff markers are drawn at full opacity", () => {
+  for (const path of [
+    "../ui/repo-files/repo-files.tsx",
+    "../../features/optimizations/components/BestVersionTab.tsx",
+  ]) {
+    const tags = [...source(path).matchAll(/<[a-z]+\b[^<>]*?(?:ADDED|REMOVED)_FG[^<>]*>/g)];
+    assert.ok(tags.length > 0, `${path} draws no diff marker`);
+    for (const [tag] of tags) assert.doesNotMatch(tag, /opacity/, `${path} fades a diff marker`);
   }
 });

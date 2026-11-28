@@ -260,8 +260,9 @@
   --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 12%, transparent);
   --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 30%, transparent);
   --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 30%, transparent);
-  /* Text in a diff color mixes toward the foreground so it reaches 4.5:1 in
-     every code theme (code-appearance.test.ts checks it). */
+  /* Text in a diff color mixes toward the foreground so it reaches 4.5:1 on
+     the page and on every code theme's background (code-appearance.test.ts
+     checks it). A word tint stacks on its line tint. */
   --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
   --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #9a6510;
@@ -398,10 +399,10 @@
   --diff-removed: #fa423e;
   --diff-added-bg: color-mix(in srgb, var(--diff-added) 20%, transparent);
   --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 20%, transparent);
-  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 35%, transparent);
-  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 35%, transparent);
-  --diff-added-text: color-mix(in srgb, var(--diff-added) 60%, var(--foreground));
-  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 60%, var(--foreground));
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 20%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #e0a84a;
   --warning-dim: rgba(224, 168, 74, 0.15);
   --warning-border: rgba(224, 168, 74, 0.4);

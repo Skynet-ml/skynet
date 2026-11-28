@@ -240,7 +240,7 @@ function DiffCell({
         </span>
       ))}
       <span
-        className="w-4 shrink-0 select-none opacity-70"
+        className="w-4 shrink-0 select-none"
         aria-hidden="true"
         style={{
           color: row.kind === "added" ? ADDED_FG : row.kind === "removed" ? REMOVED_FG : undefined,

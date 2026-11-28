@@ -165,7 +165,7 @@ function DiffBlock({ before, after }: { before: string; after: string }) {
           return (
             <div key={i} className="flex min-h-[1.5em] px-3" style={style}>
               <span
-                className="w-4 shrink-0 select-none opacity-70"
+                className="w-4 shrink-0 select-none"
                 aria-hidden="true"
                 style={{
                   color:

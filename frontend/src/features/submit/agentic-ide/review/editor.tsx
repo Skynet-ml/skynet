@@ -47,7 +47,7 @@ const theme = EditorView.theme({
   ".cm-ide-del": {
     backgroundColor: "var(--diff-removed-bg)",
     boxShadow: "inset 3px 0 0 var(--diff-removed)",
-    color: "color-mix(in srgb, var(--foreground) 60%, transparent)",
+    color: "color-mix(in srgb, var(--foreground) 75%, transparent)",
     whiteSpace: "pre",
     padding: "0 6px 0 6px",
     userSelect: "none",
