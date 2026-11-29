@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from core.api import preflight_execution
+from core.billing.budgets import BudgetInsufficientError
 from core.billing.model_dispatch import ModelHTTPResult
 from core.models import BlackboxRunRequest
 from core.service_gateway.optimization.blackbox import native_runtime
@@ -106,7 +107,9 @@ class _Gateway:
         """
         return [{"role": "optimization", "model": "fixture/model", "token": "route"}]
 
-    def dispatch_guest(self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str]) -> Any:
+    def dispatch_guest(
+        self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str], **_options: Any
+    ) -> Any:
         """Answer the setup request.
 
         Returns:
@@ -149,7 +152,9 @@ def test_model_route_checks_run_while_the_setup_box_runs(monkeypatch: pytest.Mon
     class _SignalGateway(_Gateway):
         """Record that a model route check ran."""
 
-        def dispatch_guest(self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str]) -> Any:
+        def dispatch_guest(
+            self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str], **_options: Any
+        ) -> Any:
             """Answer the setup request and record it.
 
             Returns:
@@ -185,7 +190,9 @@ def test_an_evaluation_check_tests_no_model_route(monkeypatch: pytest.MonkeyPatc
     class _RefusingGateway(_Gateway):
         """Fail the test when a model route check runs."""
 
-        def dispatch_guest(self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str]) -> Any:
+        def dispatch_guest(
+            self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str], **_options: Any
+        ) -> Any:
             """Refuse every setup request.
 
             Raises:
@@ -205,6 +212,174 @@ def test_an_evaluation_check_tests_no_model_route(monkeypatch: pytest.MonkeyPatc
     assert [check["key"] for check in result["checks"]] == ["optimizer"]
 
 
+class _BudgetGateway(_Gateway):
+    """Act like the real gateway on a budget refusal: record it unless asked not to, then raise it."""
+
+    def __init__(self, refuse: frozenset[bool] = frozenset({True, False})) -> None:
+        """Start with no recorded refusal.
+
+        Args:
+            refuse: The ``record_refusal`` values whose calls the budget refuses.
+        """
+        self.budget_refusal: BudgetInsufficientError | None = None
+        self.refuse = refuse
+        self.calls: list[str] = []
+        self.refused = threading.Event()
+
+    def dispatch_guest(
+        self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str], *, record_refusal: bool = True
+    ) -> Any:
+        """Refuse the setup request for budget, or answer it.
+
+        Args:
+            _token: Route token, not used.
+            _path: Protocol path, not used.
+            _body: Chat request, not used.
+            _headers: Protocol headers, not used.
+            record_refusal: Whether the refusal goes into ``budget_refusal``.
+
+        Returns:
+            A successful response when the budget does not refuse this call.
+
+        Raises:
+            BudgetInsufficientError: When the budget refuses this call.
+        """
+        self.calls.append(f"route record={record_refusal}")
+        if record_refusal not in self.refuse:
+            return SimpleNamespace(status=200)
+        error = BudgetInsufficientError("The model check needs up to 5 cents.")
+        if record_refusal:
+            self.budget_refusal = error
+        self.refused.set()
+        raise error
+
+
+def test_an_evaluation_check_starts_no_model_route_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Call no model route check at all when the check covers only the evaluation, even when the box fails.
+
+    Args:
+        monkeypatch: Replaces the setup box and the model route check.
+    """
+    calls: list[bool] = []
+
+    def routes(_gateway: Any, *, native: bool, record_refusal: bool = True) -> list[dict[str, Any]]:
+        """Record a model route check.
+
+        Args:
+            _gateway: The model gateway, not used.
+            native: Whether the check uses the native engines, not used.
+            record_refusal: Whether the gateway records a budget refusal.
+
+        Returns:
+            No checks.
+        """
+        calls.append(record_refusal)
+        return []
+
+    def execute(_payload: dict[str, Any], _artifact_id: str, events: Any, _start_method: str) -> None:
+        """Report a setup error."""
+        events.put({"type": "error", "error": "setup broke"})
+
+    monkeypatch.setattr(preflight_execution, "_verify_model_routes", routes)
+    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", execute)
+    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
+
+    with pytest.raises(ValueError, match="setup broke"):
+        preflight_execution._verify_anything(_BudgetGateway(), payload, scope="evaluation", identity="engine")
+
+    assert calls == []
+
+
+def test_a_model_check_budget_refusal_does_not_replace_the_setup_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise the setup box's own error when the model check beside it gets a budget refusal (SKY-1037).
+
+    Args:
+        monkeypatch: Replaces the setup box.
+    """
+    gateway = _BudgetGateway()
+
+    def execute(_payload: dict[str, Any], _artifact_id: str, events: Any, _start_method: str) -> None:
+        """Wait for the model check's refusal, then report a setup error."""
+        assert gateway.refused.wait(5)
+        events.put({"type": "error", "error": "pip install failed"})
+
+    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", execute)
+    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
+
+    with pytest.raises(ValueError, match="pip install failed"):
+        preflight_execution._verify_anything(gateway, payload, scope="execution", identity="engine")
+
+
+def test_a_model_check_budget_refusal_runs_the_checks_again_after_the_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the models again alone when the overlapping holds made the budget refuse them (SKY-1037).
+
+    Args:
+        monkeypatch: Replaces the setup box and the image probe.
+    """
+    gateway = _BudgetGateway(refuse=frozenset({False}))
+
+    def execute(_payload: dict[str, Any], _artifact_id: str, events: Any, _start_method: str) -> None:
+        """Wait for the model check's refusal, then return a passed optimizer check."""
+        assert gateway.refused.wait(5)
+        gateway.calls.append("box")
+        events.put({"type": "preflight_result", "result": {"checks": [{"key": "optimizer", "status": "succeeded"}]}})
+
+    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", execute)
+    monkeypatch.setattr(preflight_execution, "check_native_runtime", lambda: _READY)
+    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
+
+    result = preflight_execution._verify_anything(gateway, payload, scope="execution", identity="engine")
+
+    assert gateway.calls == ["route record=False", "box", "route record=True"]
+    assert [(check["key"], check["status"]) for check in result["checks"]] == [
+        ("model.optimization", "succeeded"),
+        ("optimizer", "succeeded"),
+    ]
+
+
+def test_a_failed_box_joins_the_model_check_and_keeps_its_own_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wait for the model check to end when the box fails, and drop its error for the box's (SKY-1037).
+
+    Args:
+        monkeypatch: Replaces the setup box.
+    """
+    released, finished = threading.Event(), threading.Event()
+
+    class _SlowGateway(_Gateway):
+        """Fail the model check only after the box failed."""
+
+        def dispatch_guest(
+            self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str], **_options: Any
+        ) -> Any:
+            """Wait for the box to fail, then fail the setup request.
+
+            Raises:
+                RuntimeError: Always.
+            """
+            assert released.wait(5)
+            # A short wait leaves the box's error time to escape if the thread were not joined.
+            finished.wait(0.2)
+            finished.set()
+            raise RuntimeError("the model check broke")
+
+    def execute(_payload: dict[str, Any], _artifact_id: str, _events: Any, _start_method: str) -> None:
+        """Release the model check and fail the setup box.
+
+        Raises:
+            ValueError: Always.
+        """
+        released.set()
+        raise ValueError("the setup box broke")
+
+    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", execute)
+    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
+
+    with pytest.raises(ValueError, match="the setup box broke"):
+        preflight_execution._verify_anything(_SlowGateway(), payload, scope="execution", identity="engine")
+
+    assert finished.is_set()
+
+
 _ROUTE_TOKEN = "route-token-for-the-check"
 
 
@@ -219,7 +394,9 @@ class _RateLimitedGateway(_Gateway):
         """
         return [{"role": "optimization", "model": "fixture/model", "token": _ROUTE_TOKEN}]
 
-    def dispatch_guest(self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str]) -> Any:
+    def dispatch_guest(
+        self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str], **_options: Any
+    ) -> Any:
         """Refuse the setup request as OpenRouter does, with a message over two lines that echoes the token.
 
         Returns:

@@ -450,12 +450,13 @@ def test_a_check_where_both_roles_use_a_user_image_succeeds_on_its_other_checks(
         )
         events.put({"type": "preflight_result", "result": result})
 
-    def model_routes(_gateway: Any, *, native: bool) -> list[dict]:
+    def model_routes(_gateway: Any, *, native: bool, record_refusal: bool = True) -> list[dict]:
         """Record that the model routes are checked.
 
         Args:
             _gateway: The model gateway, not used.
             native: Whether the check uses the native engines.
+            record_refusal: Whether the gateway records a budget refusal, not used.
 
         Returns:
             One passed model route check.
