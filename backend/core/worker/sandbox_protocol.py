@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 25
+SANDBOX_PROTOCOL = 26
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -68,6 +68,11 @@ SANDBOX_PROTOCOL = 25
 # ``proposer.max_tool_calls`` optional: a run may set only a dollar cap, and no
 # tool-call cap is the default. An image before 25 refuses a null cap at
 # validation, so the worker reads no image before 25.
+# Protocol 26 (SKY-1034) removes ``proposer.max_tool_calls``,
+# ``proposer.max_no_eval_seconds`` and ``deadline_seconds`` from the request,
+# and ``tool_cap_reached`` from the ShinkaEvolve editor reply. The request
+# shape changed, and an image at 25 holds the engine code from before the
+# removal, so the worker reads no image before 26.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

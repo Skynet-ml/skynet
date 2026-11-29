@@ -113,10 +113,16 @@ function engineKnobs(source: Record<string, unknown>): Partial<OptimizerSlice> {
   // A stored proposer keeps no harness the user did not pick, so a clone
   // still lets the repository's [proposer] entry apply (SKY-753). A host CLI
   // the server filled in is not a pick either: the clone drops it with its
-  // mark, so a CLI the user picks later is not sent as filled in. The app
-  // offers no tool-call cap, so a clone of an older run drops its cap.
+  // mark, so a CLI the user picks later is not sent as filled in. A run has
+  // no tool-call cap and no no-score time now, so a clone of an older run
+  // drops both (SKY-1034).
   if (isRecord(source.proposer)) {
-    const { host_cli_auto: hostCliAuto, max_tool_calls: _maxToolCalls, ...proposer } = source.proposer;
+    const {
+      host_cli_auto: hostCliAuto,
+      max_tool_calls: _maxToolCalls,
+      max_no_eval_seconds: _maxNoEvalSeconds,
+      ...proposer
+    } = source.proposer;
     if (hostCliAuto === true) delete proposer.host_cli;
     knobs.proposer = proposer as unknown as OptimizerSlice["proposer"];
   }

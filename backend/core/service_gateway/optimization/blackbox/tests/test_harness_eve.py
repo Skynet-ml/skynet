@@ -169,10 +169,6 @@ const SCENARIOS = {
     { type: "turn.settled", data: { outcome: "completed" } },
   ],
   failed: [{ type: "turn.settled", data: { outcome: "failed", error: { message: "the model call failed" } } }],
-  tools: [
-    { type: "call.requested", data: { callId: "c1" } },
-    { type: "call.requested", data: { callId: "c2" } },
-  ],
   cost: [{ type: "usage.recorded", data: { usage: { inputTokens: 5000, outputTokens: 0 } } }],
   silent: [{ type: "turn.settled", data: { outcome: "failed", error: { message: "" } } }],
   waiting: [],
@@ -193,7 +189,7 @@ export class Client {
           delivery: {
             async *stream() {
               for (const event of SCENARIOS[scenario]) yield event;
-              if (scenario === "tools" || scenario === "cost") await hang();
+              if (scenario === "cost") await hang();
             },
             async result() {
               return RESULTS[scenario] ?? { status: "completed", reply: "done" };
@@ -239,7 +235,7 @@ def _monitor_runner(tmp_path: Path, scenario: str, env: dict[str, str] | None = 
         tmp_path: Test folder.
         scenario: The fake client's event list.
         env: Extra environment variables for the runner and the fake server.
-        **caps: ``price``, ``max_cost_usd`` and ``max_tool_calls`` for the monitor.
+        **caps: ``price`` and ``max_cost_usd`` for the monitor.
 
     Returns:
         The monitor after the runner exits; its ``stderr`` attribute holds the runner's stderr.
@@ -268,7 +264,6 @@ def _monitor_runner(tmp_path: Path, scenario: str, env: dict[str, str] | None = 
         "pi",
         caps.get("price"),  # type: ignore[arg-type]
         caps.get("max_cost_usd"),  # type: ignore[arg-type]
-        caps.get("max_tool_calls"),  # type: ignore[arg-type]
     )
     reader = threading.Thread(target=monitor.pump, daemon=True)
     reader.start()
@@ -284,8 +279,8 @@ def _monitor_runner(tmp_path: Path, scenario: str, env: dict[str, str] | None = 
 
 
 @pytest.mark.skipif(_NODE is None, reason="node is not installed")
-def test_runner_streams_events_so_the_caps_stop_a_running_session(tmp_path: Path) -> None:
-    """Stream v27 calls and usage, fail a failed turn, and let both caps stop a turn that never ends.
+def test_runner_streams_events_so_the_cost_cap_stops_a_running_session(tmp_path: Path) -> None:
+    """Stream v27 calls and usage, fail a failed turn, and let the cost cap stop a turn that never ends.
 
     Args:
         tmp_path: Test folder.
@@ -305,6 +300,7 @@ def test_runner_streams_events_so_the_caps_stop_a_running_session(tmp_path: Path
         assert done.process.returncode == 0
         ids = [call_id for line in stdout.splitlines() for call_id in tool_call_ids("pi", json.loads(line))]
         assert ids == ["c1"]
+        assert done.tool_calls == 1
         assert parse_pi_output(stdout) == ("done", {"input_tokens": 10, "output_tokens": 2})
 
     failed = _monitor_runner(tmp_path / "failed", "failed")
@@ -318,11 +314,6 @@ def test_runner_streams_events_so_the_caps_stop_a_running_session(tmp_path: Path
     waiting = _monitor_runner(tmp_path / "waiting", "waiting")
     assert waiting.process.returncode != 0
     assert "eve run ended with status awaiting-input" in waiting.stderr  # type: ignore[attr-defined]
-
-    tools = _monitor_runner(tmp_path / "tools", "tools", max_tool_calls=1)
-    assert tools.tool_cap_reached
-    assert tools.tool_calls == 2
-    assert tools.process.returncode != 0
 
     cost = _monitor_runner(tmp_path / "cost", "cost", price={"input": 0.001, "output": 0.0}, max_cost_usd=1.0)
     assert cost.budget_exceeded

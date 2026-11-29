@@ -878,7 +878,7 @@ class _AgentSession:
 
         Args:
             ctx: The run context; its ``repo_seed`` names the seed tree of a repository run.
-            options: The run's native options, with the proposer's tool-call limit and hosts.
+            options: The run's native options, with the proposer's hosts.
             servers: The names of the ``[proposer] mcp`` servers on the run's relay route.
 
         Raises:
@@ -889,8 +889,6 @@ class _AgentSession:
             raise ServiceError("The ShinkaEvolve agent editor needs the engine loop's boxes.")
         repo = (options.repo if options is not None else None) or {}
         self.ctx = ctx
-        limit = getattr(getattr(options, "proposer", None), "max_tool_calls", None)
-        self.max_tool_calls = int(limit) if limit else None
         known = {str(server["name"]): server for server in repo.get("proposer_mcp") or ()}
         missing = sorted(set(servers) - set(known))
         if missing:
@@ -951,8 +949,8 @@ class _AgentSession:
             charge: Adds the cost of each model call to the run's model cost.
 
         Returns:
-            ``{"files", "text", "tool_calls", "tool_cap_reached"}``: the version's files, the agent's last
-            reply, the tool calls it spent and whether the tool-call cap or the prompt cap ended it; or
+            ``{"files", "text", "tool_calls"}``: the version's files, the agent's last reply and the tool
+            calls it spent; ``text`` is ``None`` when the prompt cap ended the session; or
             ``{"error": ...}`` when a model call failed, the parent could not be written, or the session added or
             changed more files than a tree listing holds.
 
@@ -973,7 +971,6 @@ class _AgentSession:
         ]
         calls = 0
         text: str | None = None
-        cap_reached = False
         while True:
             if self.ctx.check_budget is not None:
                 self.ctx.check_budget()
@@ -1009,32 +1006,25 @@ class _AgentSession:
                 }
             )
             for call in reply.tool_calls:
-                if self.max_tool_calls is not None and calls >= self.max_tool_calls:
-                    # The provider needs an answer to each call of the reply, but the session ends here.
-                    output = "The session reached its tool-call limit."
-                else:
-                    calls += 1
-                    output, tree = self._tool(call, tree)
+                calls += 1
+                output, tree = self._tool(call, tree)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
-            capped = self.max_tool_calls is not None and calls >= self.max_tool_calls
-            # Every turn sends the whole transcript again. With no tool-call cap, the prompt cap ends the session
-            # with the files it wrote, before the prompt passes the model's context (SKY-1032).
-            if capped or loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
-                cap_reached = True
+            # Every turn sends the whole transcript again. The prompt cap ends the session with the files it
+            # wrote, before the prompt passes the model's context (SKY-1032).
+            if loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
                 break
         version = _tree_version(
             self.ctx, tree, parent, files, self.seed_ids, self.seed_ids, shinka_bundle._MAX_TREE_ENTRIES
         )
         if version is None:
-            # The child reads the tool-call counts from every reply, an error reply too.
+            # The child reads the tool-call count from every reply, an error reply too.
             return {
                 "error": f"The agent editor's session added or changed more than {shinka_bundle._MAX_TREE_ENTRIES}"
                 " files. Make the agent write its tools and caches outside the repository, or remove them before"
                 " it ends.",
                 "tool_calls": calls,
-                "tool_cap_reached": cap_reached,
             }
-        return {"files": version, "text": text, "tool_calls": calls, "tool_cap_reached": cap_reached}
+        return {"files": version, "text": text, "tool_calls": calls}
 
     def _system(self) -> str:
         """Describe the tools, and the ``[proposer] mcp`` servers when the run has some.

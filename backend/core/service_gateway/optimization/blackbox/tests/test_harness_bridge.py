@@ -367,8 +367,8 @@ def test_harness_pipelines_end_when_the_reader_closes_the_pipe(tmp_path: Path) -
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the reaper entry point runs only on Linux")
-def test_cap_stop_lets_the_harness_exit_trap_remove_its_temp_folder(tmp_path: Path) -> None:
-    """Let the shell's EXIT trap finish after a tool-call cap stop, so a large temp folder is gone.
+def test_budget_stop_lets_the_harness_exit_trap_remove_its_temp_folder(tmp_path: Path) -> None:
+    """Let the shell's EXIT trap finish after a budget stop, so a large temp folder is gone.
 
     Args:
         tmp_path: Pytest's temporary folder.
@@ -379,38 +379,40 @@ def test_cap_stop_lets_the_harness_exit_trap_remove_its_temp_folder(tmp_path: Pa
         part.mkdir(parents=True)
         for name in range(1000):
             (part / str(name)).touch()
-    command = f"trap 'rm -rf {shlex.quote(str(scratch))}' EXIT; {_tool_events_command(3)}"
+    command = f"trap 'rm -rf {shlex.quote(str(scratch))}' EXIT; {_spend_event_command()}"
     outcome = run_session(
-        {**_PLAIN, "output_format": "pi", "run_command": command, "max_tool_calls": 1},
+        {**_SPENDER, "run_command": command},
         workspace=tmp_path / "work",
         prompt="x",
         model="m",
         session_dir=tmp_path / "session",
         timeout_seconds=30,
+        max_cost_usd=1.0,
     )
 
-    assert outcome.tool_cap_reached is True
+    assert outcome.budget_exceeded is True
     assert not scratch.exists()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the reaper entry point runs only on Linux")
-def test_cap_stop_kills_a_shell_that_ignores_sigterm_without_a_timeout(tmp_path: Path) -> None:
-    """End a cap stop after the reaper's grace when the shell ignores SIGTERM and the session has no timeout.
+def test_budget_stop_kills_a_shell_that_ignores_sigterm_without_a_timeout(tmp_path: Path) -> None:
+    """End a budget stop after the reaper's grace when the shell ignores SIGTERM and the session has no timeout.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    events = _tool_events_command(3).replace("sleep 5", "sleep 120")
+    events = _spend_event_command().replace("sleep 5", "sleep 120")
     outcome = run_session(
-        {**_PLAIN, "output_format": "pi", "run_command": f"trap '' TERM; {events}", "max_tool_calls": 1},
+        {**_SPENDER, "run_command": f"trap '' TERM; {events}"},
         workspace=tmp_path / "work",
         prompt="x",
         model="m",
         session_dir=tmp_path / "session",
         timeout_seconds=None,
+        max_cost_usd=1.0,
     )
 
-    assert outcome.tool_cap_reached is True
+    assert outcome.budget_exceeded is True
     assert outcome.duration_seconds < 60
     assert not (tmp_path / "work" / "late.txt").exists()
 
@@ -659,29 +661,25 @@ def _tool_events_command(count: int) -> str:
     return f"echo edited > note.txt; {lines} sleep 5; echo late > late.txt"
 
 
-def test_tool_call_cap_stops_the_harness_and_keeps_its_edits(tmp_path: Path) -> None:
-    """Stop a harness once it starts more tool calls than the cap, without calling the session failed.
+# The launch of a priced Pi harness: one spend event of 1000 input tokens costs 10 dollars.
+_SPENDER = {**_PLAIN, "output_format": "pi", "price": {"input": 0.01, "output": 0.0}}
 
-    Args:
-        tmp_path: Pytest's temporary folder.
+
+def _spend_event_command() -> str:
+    """Build a shell command that streams one Pi usage event of 1000 input tokens, then lingers.
+
+    Returns:
+        The command.
     """
-    proposer = {**_PLAIN, "output_format": "pi", "run_command": _tool_events_command(5), "max_tool_calls": 3}
-    workspace = tmp_path / "work"
-    outcome = run_session(proposer, workspace=workspace, prompt="x", model="m", session_dir=tmp_path / "session")
-    assert outcome.tool_cap_reached is True
-    # Events already in the pipe when the stop lands are still counted.
-    assert outcome.tool_calls > 3
-    assert outcome.duration_seconds < 4
-    assert outcome.failed is False
-    assert (workspace / "note.txt").read_text() == "edited\n"
-    assert not (workspace / "late.txt").exists()
-    document = result_document("sid", "m", outcome)
-    assert document["is_error"] is False
-    assert "tool-call cap" in document["result"]
+    event = {
+        "type": "message_end",
+        "message": {"role": "assistant", "content": [], "usage": {"input": 1000, "output": 0}},
+    }
+    return f"echo '{json.dumps(event)}'; sleep 5; echo late > late.txt"
 
 
-def test_tool_calls_are_counted_but_not_capped_without_a_cap(tmp_path: Path) -> None:
-    """Let a harness run to its end when the launch names no cap.
+def test_tool_calls_are_counted_and_never_stop_the_harness(tmp_path: Path) -> None:
+    """Count every tool call and let the harness run to its end: a session has no tool-call cap (SKY-1034).
 
     Args:
         tmp_path: Pytest's temporary folder.
@@ -689,7 +687,23 @@ def test_tool_calls_are_counted_but_not_capped_without_a_cap(tmp_path: Path) -> 
     command = _tool_events_command(5).replace("sleep 5; ", "")
     proposer = {**_PLAIN, "output_format": "pi", "run_command": command}
     outcome = run_session(proposer, workspace=tmp_path / "w", prompt="x", model="m", session_dir=tmp_path / "s")
-    assert outcome.tool_cap_reached is False
+    assert outcome.tool_calls == 5
+    assert outcome.returncode == 0
+    assert outcome.failed is False
+    assert (tmp_path / "w" / "note.txt").read_text() == "edited\n"
+    assert (tmp_path / "w" / "late.txt").exists()
+
+
+def test_a_stored_tool_call_cap_in_the_launch_is_ignored(tmp_path: Path) -> None:
+    """Run a launch that still names ``max_tool_calls`` to its end, because the bridge no longer reads the key.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    command = _tool_events_command(5).replace("sleep 5; ", "")
+    proposer = {**_PLAIN, "output_format": "pi", "run_command": command, "max_tool_calls": 1}
+    outcome = run_session(proposer, workspace=tmp_path / "w", prompt="x", model="m", session_dir=tmp_path / "s")
+    assert outcome.tool_calls == 5
     assert outcome.returncode == 0
     assert (tmp_path / "w" / "late.txt").exists()
 
@@ -716,10 +730,9 @@ def test_codex_tool_call_counts_once_across_start_and_completion(tmp_path: Path)
     item = {"id": "i1", "type": "command_execution"}
     events = [{"type": "item.started", "item": item}, {"type": "item.completed", "item": item}]
     command = "; ".join(f"echo '{json.dumps(event)}'" for event in events)
-    proposer = {**_PLAIN, "output_format": "codex", "run_command": command, "max_tool_calls": 5}
+    proposer = {**_PLAIN, "output_format": "codex", "run_command": command}
     outcome = run_session(proposer, workspace=tmp_path / "w", prompt="x", model="m", session_dir=tmp_path / "s")
     assert outcome.tool_calls == 1
-    assert outcome.tool_cap_reached is False
 
 
 # The worker's hidden list lands with SKY-386 and SKY-387; these tests use a fixed one.

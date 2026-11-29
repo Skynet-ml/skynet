@@ -11,7 +11,6 @@ import {
   Gear,
   GitMerge,
   Globe,
-  Hourglass,
   Key,
   Lock,
   Package,
@@ -230,8 +229,8 @@ export function BlackboxConfigCard({
   const scorer = (payload.scorer ?? {}) as Partial<BlackboxScorer>;
   const proposer = (payload.proposer ?? null) as Partial<BlackboxProposer> | null;
   const shinka = (payload.shinka ?? null) as Partial<BlackboxShinkaSettings> | null;
-  // A single ShinkaEvolve run has no coding-agent proposer; its proposer block
-  // only carries the agent editor's tool-call cap.
+  // A single ShinkaEvolve run has no coding-agent proposer, so it shows no
+  // proposer rows.
   const shinkaRun = strategy.mode === "single" && strategy.engine === "shinka_evolve";
   const proposerLabel = runProposerLabel(proposer, target);
   const reflectionCard = toModelCard(payload.reflection_model_config);
@@ -410,15 +409,6 @@ export function BlackboxConfigCard({
       icon: <Stack />,
     },
   ];
-  const toolCallsRow = (calls: number): ConfigRow => ({
-    label: (
-      <HelpTip text={tip("submit.blackbox.proposer_max_tool_calls")}>
-        {msg("submit.blackbox.proposer.max_tool_calls")}
-      </HelpTip>
-    ),
-    value: String(calls),
-    icon: <Wrench />,
-  });
   if (proposer && !shinkaRun) {
     if (proposerLabel) {
       optimizationRows.push({
@@ -453,19 +443,6 @@ export function BlackboxConfigCard({
         icon: <Repeat />,
       });
     }
-    if (proposer.max_no_eval_seconds != null) {
-      optimizationRows.push({
-        label: (
-          <HelpTip text={tip("config.proposer_idle")}>
-            {msg("optimization.config.proposer_idle")}
-          </HelpTip>
-        ),
-        value: formatMsg("optimization.config.seconds", { seconds: proposer.max_no_eval_seconds }),
-        icon: <Hourglass />,
-      });
-    }
-    if (proposer.max_tool_calls != null)
-      optimizationRows.push(toolCallsRow(proposer.max_tool_calls));
     const proposerInstall = command(proposer.install_command);
     if (proposerInstall) {
       optimizationRows.push({
@@ -494,8 +471,6 @@ export function BlackboxConfigCard({
       value: msg(`submit.blackbox.shinka.editor.${shinka.editor}`),
       icon: <Gear />,
     });
-    if (shinkaRun && shinka.editor === "agent" && proposer?.max_tool_calls != null)
-      optimizationRows.push(toolCallsRow(proposer.max_tool_calls));
   }
 
   const targetRows: ConfigRow[] = [];

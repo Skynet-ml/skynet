@@ -309,10 +309,7 @@ class _ParentSandboxRuntime:
 
     @property
     def max_lifetime_seconds(self) -> float:
-        """Return the longest lifetime a box opened here may ask for, the profile maximum.
-
-        A per-run deadline caps only guest boxes (SKY-572), so it does not lower this.
-        """
+        """Return the longest lifetime a box opened here may ask for, the profile maximum."""
         return self._broker._maximum
 
     @property
@@ -357,7 +354,6 @@ class SandboxBroker:
         *,
         image: str,
         max_lifetime_seconds: float,
-        guest_lifetime_seconds: float | None = None,
         vcpus: int = 2,
         tags: Mapping[str, str] | None = None,
         command_runner: SandboxCommandRunner | None = None,
@@ -370,9 +366,6 @@ class SandboxBroker:
             runtime: Metered Vercel runtime (or free local Docker runtime) held only in the trusted parent.
             image: Deployment-selected immutable prebuilt image digest.
             max_lifetime_seconds: Largest session the parent will authorize.
-            guest_lifetime_seconds: Largest session a guest-opened box gets, such
-                as a per-run deadline; ``max_lifetime_seconds`` when None. It
-                never exceeds ``max_lifetime_seconds``.
             vcpus: Fixed allocation for guest-opened boxes; parent boxes use their own spec.
             tags: Parent-owned job identity used by cleanup and reconciliation.
             command_runner: Optional model mailbox command wrapper.
@@ -386,9 +379,6 @@ class SandboxBroker:
         self._runtime = runtime
         self._image = image
         self._maximum = _duration(max_lifetime_seconds, VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS)
-        self._guest_maximum = (
-            self._maximum if guest_lifetime_seconds is None else _duration(guest_lifetime_seconds, self._maximum)
-        )
         # A local Docker box is free and its image is a bare local id, which
         # the Vercel price check would refuse.
         if getattr(runtime, "billable", True):
@@ -449,7 +439,7 @@ class SandboxBroker:
         spec = payload.get("spec")
         if not isinstance(request_id, str) or not request_id or len(request_id) > 100 or not isinstance(spec, dict):
             raise ServiceError("Sandbox creation requires a stable request identity and spec.")
-        lifetime = _duration(spec.get("lifetime_seconds"), self._guest_maximum)
+        lifetime = _duration(spec.get("lifetime_seconds"), self._maximum)
         if (spec.get("image") is not None and spec.get("image") != self._image) or spec.get(
             "vcpus", self._vcpus
         ) != self._vcpus:

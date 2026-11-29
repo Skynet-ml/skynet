@@ -62,8 +62,8 @@ _REFUSED_ARGUMENTS = "{}"
 MODEL_ATTEMPTS = 3
 # A rate limit (429) often clears in seconds, so a wait between attempts keeps a short burst from failing all of them.
 MODEL_RETRY_WAIT_SECONDS = 10.0
-# Every turn sends the whole transcript again, and each command can add up to two clipped outputs. This cap, and
-# the proposer's ``max_tool_calls`` if set, keep the prompt inside the model's context. The prompt size depends only on
+# Every turn sends the whole transcript again, and each command can add up to two clipped outputs. This cap keeps
+# the prompt inside the model's context. The prompt size depends only on
 # the committed replies and results, so a resume stops a session at the same place. A byte-level token holds at
 # least one byte, so UTF-8 bytes bound the tokens of any output (Hebrew, base64 or binary-ish text can be about one
 # token a character). A 200k-token context, less 64k tokens of answer and 8k for the tool and message framing,
@@ -465,24 +465,21 @@ def _run_command(ctx: EngineContext, tree: str, command: str) -> tuple[str, str]
 
 
 # The proposer settings, besides the default harness, that each engine's built-in proposer reads on the worker
-# engine loop. AutoResearch and Meta-Harness run tool loops, which count tool calls and reach the services.
+# engine loop. AutoResearch and Meta-Harness run tool loops, which reach the services.
 # Every engine's model calls go through the loop's model client, which applies the reasoning effort (SKY-829);
 # the two tool-loop engines keep their older refusal of it. The ShinkaEvolve agent editor is a tool loop that
-# loads the [proposer] mcp servers but not the services. Only AutoResearch reads ralph and max_no_eval_seconds,
-# and only Meta-Harness reads max_candidates_per_iter. An Auto run has both lanes, and each lane refuses at start
-# what the shared tool-loop rule refuses, so Auto takes both sets.
-TOOL_LOOP_SETTINGS = frozenset({"max_tool_calls", "services"})
-_AUTORESEARCH_SETTINGS = TOOL_LOOP_SETTINGS | {"ralph", "max_no_eval_seconds"}
+# loads the [proposer] mcp servers but not the services. Only AutoResearch reads ralph, and only Meta-Harness
+# reads max_candidates_per_iter. An Auto run has both lanes, and each lane refuses at start what the shared
+# tool-loop rule refuses, so Auto takes both sets.
+TOOL_LOOP_SETTINGS = frozenset({"services"})
+_AUTORESEARCH_SETTINGS = TOOL_LOOP_SETTINGS | {"ralph"}
 _META_HARNESS_SETTINGS = TOOL_LOOP_SETTINGS | {"max_candidates_per_iter"}
 _AUTO_SETTINGS = _AUTORESEARCH_SETTINGS | _META_HARNESS_SETTINGS
 _MODEL_ONLY_SETTINGS = frozenset({"reasoning_effort"})
-_SHINKA_AGENT_SETTINGS = frozenset({"max_tool_calls", "mcp", "reasoning_effort"})
+_SHINKA_AGENT_SETTINGS = frozenset({"mcp", "reasoning_effort"})
 # The submit wizard sends these values in every run (frontend/src/features/submit/lib/wizard-v2.ts), and a run
 # request can leave a value unset, so only another value is a choice that an engine would drop.
-_DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,), "max_no_eval_seconds": (None, 1_800)}
-# Before SKY-1032 the wizard sent this tool-call cap in every run, for every engine. A run from that time holds
-# it in its stored request and re-stages on resume and recovery, so the value is not a choice to refuse.
-_LEGACY_WIZARD_MAX_TOOL_CALLS = 100
+_DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,)}
 
 
 def proposer_support(engine: str | None, shinka_editor: str | None = None) -> frozenset[str]:
@@ -493,8 +490,7 @@ def proposer_support(engine: str | None, shinka_editor: str | None = None) -> fr
         shinka_editor: The ShinkaEvolve editor setting; only ``agent`` loads the [proposer] mcp servers.
 
     Returns:
-        A subset of ``max_tool_calls``, ``services``, ``mcp``, ``reasoning_effort``, ``ralph``,
-        ``max_no_eval_seconds`` and ``max_candidates_per_iter``.
+        A subset of ``services``, ``mcp``, ``reasoning_effort``, ``ralph`` and ``max_candidates_per_iter``.
     """
     if engine is None:
         return _AUTO_SETTINGS
@@ -545,9 +541,6 @@ def unsupported_proposer_settings(
     # Repository staging sets the custom harness for the file's command.
     if proposer.harness != (BLACKBOX_HARNESS_CUSTOM if file_proposer else BLACKBOX_HARNESS_CODEX):
         refused.append("harness")
-    # Only a set cap is a choice; the default is no cap.
-    if "max_tool_calls" not in supports and proposer.max_tool_calls not in (None, _LEGACY_WIZARD_MAX_TOOL_CALLS):
-        refused.append("max_tool_calls")
     refused.extend(
         name
         for name, defaults in _DEFAULT_LOOP_KNOBS.items()

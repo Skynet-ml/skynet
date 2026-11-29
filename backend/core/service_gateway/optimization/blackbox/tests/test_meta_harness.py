@@ -1565,13 +1565,7 @@ def test_no_wait_follows_the_last_failed_attempt(
     assert sleeps == [loop_tools.MODEL_RETRY_WAIT_SECONDS] * (loop_tools.MODEL_ATTEMPTS - 1)
 
 
-@pytest.mark.parametrize(
-    ("cap", "value", "output_chars"), [("max_tool_calls", 1, 0), ("MAX_PROMPT_BYTES", 20_000, 25_000)]
-)
-def test_a_session_at_its_cap_ends_out_of_budget_and_keeps_its_candidates(
-    cap: str,
-    value: int,
-    output_chars: int,
+def test_a_session_at_the_prompt_cap_ends_out_of_budget_and_keeps_its_candidates(
     owner: tuple[User, int],
     engine: Engine,
     step_log: StepLogStore,
@@ -1579,12 +1573,9 @@ def test_a_session_at_its_cap_ends_out_of_budget_and_keeps_its_candidates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """At the proposer's tool-call cap or the prompt cap, the session asks the model no more; its candidate still runs.
+    """At the prompt cap, the session asks the model no more; its candidate still runs.
 
     Args:
-        cap: The cap that the case sets.
-        value: The cap's value.
-        output_chars: The length of the extra stdout and stderr that the scripted command prints.
         owner: Alice and her budget generation.
         engine: The database.
         step_log: The step log.
@@ -1592,25 +1583,21 @@ def test_a_session_at_its_cap_ends_out_of_budget_and_keeps_its_candidates(
         tmp_path: Pytest's temporary folder.
         monkeypatch: Pytest's monkeypatch.
     """
-    options = _options()
-    if cap == "max_tool_calls":
-        options = _options(max_tool_calls=value)
-    else:
-        monkeypatch.setattr(loop_tools, cap, value)
-    model = _Proposer(output_chars=output_chars)
+    monkeypatch.setattr(loop_tools, "MAX_PROMPT_BYTES", 20_000)
+    model = _Proposer(output_chars=25_000)
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
 
-    result = _run(loop, native_options=options)
+    result = _run(loop, native_options=_options())
 
     assert (result.best_candidate, result.best_score) == ("seedxx", 6.0)
     assert len(model.calls) == 2
     assert [kind for _, kind, _ in _steps(engine)] == ["model", "command"] * 2
 
 
-def test_a_session_with_no_tool_call_cap_asks_the_model_after_each_command(
+def test_a_session_asks_the_model_after_each_command(
     owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
 ) -> None:
-    """With ``max_tool_calls=None``, a session goes on after its command until the model stops (SKY-1032).
+    """A session has no tool-call cap, so it goes on after its command until the model stops (SKY-1034).
 
     Args:
         owner: Alice and her budget generation.
@@ -1622,7 +1609,7 @@ def test_a_session_with_no_tool_call_cap_asks_the_model_after_each_command(
     model = _Proposer()
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
 
-    result = _run(loop, native_options=_options(max_tool_calls=None))
+    result = _run(loop, native_options=_options())
 
     assert (result.best_candidate, result.best_score) == ("seedxx", 6.0)
     assert len(model.calls) == 4
@@ -1800,7 +1787,7 @@ def test_a_full_sweep_logs_its_start_as_the_native_runner_does(
     assert starts == [("Evaluating candidate 0 on 2 cases", "0", {"cases": 2})]
 
 
-def test_a_reply_past_the_tool_call_cap_runs_only_the_calls_under_the_cap(
+def test_a_reply_with_many_tool_calls_runs_every_call(
     monkeypatch: pytest.MonkeyPatch,
     owner: tuple[User, int],
     engine: Engine,
@@ -1808,7 +1795,7 @@ def test_a_reply_past_the_tool_call_cap_runs_only_the_calls_under_the_cap(
     trees: TreeStore,
     tmp_path: Path,
 ) -> None:
-    """A reply with more tool calls than the cap allows runs the first ones, then ends the session out of budget.
+    """A session has no tool-call cap, so a reply with three tool calls runs all three (SKY-1034).
 
     Args:
         monkeypatch: Pytest's monkeypatch.
@@ -1820,15 +1807,14 @@ def test_a_reply_past_the_tool_call_cap_runs_only_the_calls_under_the_cap(
     """
     loop, boxes = _loop(owner, engine, step_log, trees, tmp_path, _Proposer(), generation=1)
     worker = _worker(loop, tmp_path, loop.context())
-    worker._max_tool_calls = 2
     call = {"id": "c", "name": "bash", "arguments": {"command": "true"}}
-    replies = iter([ModelReply("", Decimal(1), [call, call, call])])
+    replies = iter([ModelReply("", Decimal(1), [call, call, call]), ModelReply("done", Decimal(1), [])])
     monkeypatch.setattr(loop_tools, "call_model", lambda *_: (next(replies), Decimal(0)))
 
     outcome = worker._propose(1, None)
 
-    assert outcome.budget_exhausted
-    assert boxes.opened == 2
+    assert not outcome.budget_exhausted
+    assert boxes.opened == 3
 
 
 def test_the_transcript_holds_tool_calls_in_the_openai_form(

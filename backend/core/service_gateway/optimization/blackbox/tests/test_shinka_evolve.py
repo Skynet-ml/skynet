@@ -2926,7 +2926,7 @@ def _agent_options(**repo: object) -> SimpleNamespace:
         shinka={"editor": "agent"},
         budget_route=None,
         repo={"proposer_hosts": [], "proposer_mcp": [], **repo},
-        proposer=SimpleNamespace(max_tool_calls=None),
+        proposer=SimpleNamespace(),
         gateway=None,
     )
 
@@ -2988,7 +2988,6 @@ def test_each_agent_reply_is_a_model_step_and_each_run_call_a_command_step(
         "files": {"main.py": "child\n", "out.txt": "child\n"},
         "text": "Name: copy\nDescription: Copy the program.",
         "tool_calls": 3,
-        "tool_cap_reached": False,
     }
     assert [kind for _, kind, _ in _steps(engine)] == ["model", "model", "command", "model"]
     assert requests.cost_cents == 3
@@ -3106,91 +3105,10 @@ def test_a_budget_stop_in_an_agent_session_stops_the_run_before_the_next_command
     assert (len(models), commands) == (1, [])
 
 
-def test_an_agent_session_ends_at_the_tool_call_limit(tmp_path: Path) -> None:
-    """Answer each call past the limit with the limit's note, end the session and mark the cap (SKY-830).
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    models: list[list[dict[str, Any]]] = []
-
-    def call_model(messages: list[dict[str, Any]], tools: object) -> ModelReply:
-        """Ask for two listings.
-
-        Args:
-            messages: The session's messages.
-            tools: The tool definitions.
-
-        Returns:
-            A reply with two calls.
-        """
-        models.append(messages)
-        calls = [_call(0, "list_files", path=""), _call(1, "list_files", path="")]
-        return ModelReply("", Decimal(1), calls)  # type: ignore[arg-type]
-
-    options = _agent_options()
-    options.proposer.max_tool_calls = 1
-    ctx = _box_context(options, tmp_path, call_model=call_model, list_files=lambda *a: ["main.py"])
-
-    result = shinka_evolve._AgentSession(ctx, options, []).edit({}, "task", lambda cents: None)
-
-    assert result == {"files": {}, "text": None, "tool_calls": 1, "tool_cap_reached": True}
-    assert len(models) == 1
-
-
-def test_an_agent_session_at_the_tool_call_limit_keeps_the_files_it_wrote(tmp_path: Path) -> None:
-    """Return the version the session wrote before the limit, not the parent's files (SKY-830).
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-
-    def call_model(messages: list[dict[str, Any]], tools: object) -> ModelReply:
-        """Write a file, then ask for a listing past the limit.
-
-        Args:
-            messages: The session's messages.
-            tools: The tool definitions.
-
-        Returns:
-            A reply with two calls.
-        """
-        calls = [_call(0, "write_file", path="new.py", content="new\n"), _call(1, "list_files", path="")]
-        return ModelReply("", Decimal(1), calls)  # type: ignore[arg-type]
-
-    def put_files(files: dict[str, bytes], base: str | None) -> str:
-        """Name the parent's tree, or the tree after the write.
-
-        Args:
-            files: The files to write.
-            base: The tree the files go on.
-
-        Returns:
-            The new tree.
-        """
-        return "parent" if base == "tree" else "child"
-
-    ids = {"child": {"new.py": "new-oid"}}
-    options = _agent_options()
-    options.proposer.max_tool_calls = 1
-    ctx = _box_context(
-        options,
-        tmp_path,
-        call_model=call_model,
-        put_files=put_files,
-        file_ids=lambda tree: ids.get(tree, {}),
-        read_file=lambda tree, path: b"new\n" if (tree, path) == ("child", "new.py") else None,
-    )
-
-    result = shinka_evolve._AgentSession(ctx, options, []).edit({}, "task", lambda cents: None)
-
-    assert result == {"files": {"new.py": "new\n"}, "text": None, "tool_calls": 1, "tool_cap_reached": True}
-
-
-def test_an_agent_session_with_no_tool_call_limit_ends_at_the_prompt_cap(
+def test_an_agent_session_ends_at_the_prompt_cap_and_keeps_its_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """End a session with no tool-call limit when its prompt passes the cap, and keep its files (SKY-1032).
+    """End a session when its prompt passes the cap, and keep its files: it has no tool-call limit (SKY-1034).
 
     Args:
         tmp_path: Pytest's temporary folder.
@@ -3230,8 +3148,7 @@ def test_an_agent_session_with_no_tool_call_limit_ends_at_the_prompt_cap(
 
     result = session.edit({}, "task", lambda cents: None)
 
-    assert session.max_tool_calls is None
-    assert result == {"files": {"new.py": "new\n"}, "text": None, "tool_calls": len(models), "tool_cap_reached": True}
+    assert result == {"files": {"new.py": "new\n"}, "text": None, "tool_calls": len(models)}
     assert 1 < len(models) < 10
 
 
@@ -3268,39 +3185,8 @@ def test_an_agent_run_that_leaves_too_many_files_is_an_error_with_no_read(tmp_pa
         "error": f"The agent editor's session added or changed more than {shinka_bundle._MAX_TREE_ENTRIES} files."
         " Make the agent write its tools and caches outside the repository, or remove them before it ends.",
         "tool_calls": 1,
-        "tool_cap_reached": False,
     }
     assert reads == []
-
-
-def test_an_agent_run_past_the_file_cap_at_the_tool_call_limit_reports_the_cap(tmp_path: Path) -> None:
-    """Mark the tool-call cap in the error reply of a session that ends at the limit with too many files (SKY-830).
-
-    The child reads the tool-call counts from every reply, an error reply too.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    count = shinka_bundle._MAX_TREE_ENTRIES + 1
-    trees = {"after": {f"node_modules/m{index}.js": str(index) for index in range(count)}}
-    result = SimpleNamespace(timed_out=False, exit_code=0, stderr="", stdout="")
-    options = _agent_options()
-    options.proposer.max_tool_calls = 1
-    ctx = _box_context(
-        options,
-        tmp_path,
-        call_model=lambda *a: ModelReply("", Decimal(1), [_call(0, "run", command="npm install")]),  # type: ignore[list-item]
-        put_files=lambda files, base: "parent",
-        run_command=lambda *a: (result, "after"),
-        file_ids=lambda tree: trees.get(tree, {}),
-        read_file=lambda tree, path: b"text\n",
-    )
-
-    reply = shinka_evolve._AgentSession(ctx, options, []).edit({}, "task", lambda cents: None)
-
-    assert "error" in reply
-    assert reply["tool_calls"] == 1
-    assert reply["tool_cap_reached"] is True
 
 
 def test_an_agent_run_that_leaves_exactly_the_file_cap_is_read_in_full(tmp_path: Path) -> None:
@@ -3330,12 +3216,7 @@ def test_an_agent_run_that_leaves_exactly_the_file_cap_is_read_in_full(tmp_path:
 
     reply = shinka_evolve._AgentSession(ctx, options, []).edit({}, "task", lambda cents: None)
 
-    assert reply == {
-        "files": dict.fromkeys(paths, "text\n"),
-        "text": "done",
-        "tool_calls": 1,
-        "tool_cap_reached": False,
-    }
+    assert reply == {"files": dict.fromkeys(paths, "text\n"), "text": "done", "tool_calls": 1}
     assert sorted(reads) == sorted(paths)
 
 

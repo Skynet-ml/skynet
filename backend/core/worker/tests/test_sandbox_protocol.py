@@ -53,6 +53,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     24: {"blackbox": "d70b43449d3621dd"},
     # budget.max_scorer_runs and proposer.max_tool_calls became optional: a run may cap only dollars (SKY-1032).
     25: {"blackbox": "5bd66677ba7da53f"},
+    # proposer.max_tool_calls, proposer.max_no_eval_seconds and deadline_seconds are gone (SKY-1034).
+    26: {"blackbox": "96c0d042e2dc71a7"},
 }
 
 

@@ -452,15 +452,15 @@ def test_lineage_reporter_adds_the_agents_tool_calls_to_each_version(tmp_path: P
     scorer._lock = shinka_runner.threading.Lock()
     scorer.scored = {generation: {"candidate": "x", "score": 0.1, "per_example": []} for generation in (0, 1)}
     editor = shinka_runner.AgentEditor({}, tmp_path, ledger=shinka_runner.UsageLedger(None), deadline=1e12)
-    editor.record_tool_calls(1, {"tool_calls": 40, "tool_cap_reached": False})
-    editor.record_tool_calls(1, {"tool_calls": 100, "tool_cap_reached": True})
+    editor.record_tool_calls(1, {"tool_calls": 40})
+    editor.record_tool_calls(1, {"tool_calls": 100})
     mailbox = _Mailbox()
 
     shinka_runner.LineageReporter(mailbox, scorer, db_path, editor).poll()
 
     assert "tool_calls" not in mailbox.lines[0]
     assert mailbox.lines[1]["tool_calls"] == 140
-    assert mailbox.lines[1]["tool_cap_reached"] is True
+    assert "tool_cap_reached" not in mailbox.lines[1]
     assert mailbox.lines[1]["agent_sessions"] == 2
 
 
@@ -938,7 +938,7 @@ def _editor_config() -> dict[str, Any]:
         "key_env": "APP_SHINKA_KEY_0",
         "price": {"input": 0.0, "output": 0.0},
     }
-    return {"max_tool_calls": 7, "launches": [launch]}
+    return {"launches": [launch]}
 
 
 class _Selection:
@@ -1278,7 +1278,7 @@ def test_agent_editor_writes_a_text_version_from_the_agents_edits(tmp_path: Path
     assert selection.costs == [(_EDITOR_MODEL, 0.25)]
     assert ledger.usage_by_model["claude-test"]["total_tokens"] == 150
     assert calls[0]["api_key"] == "route-key"
-    assert calls[0]["proposer"]["max_tool_calls"] == 7
+    assert "max_tool_calls" not in calls[0]["proposer"]
     assert calls[0]["proposer"]["instructions_file"] is None
     assert "Current program" in calls[0]["prompt"]
     assert not list((tmp_path / "agent-edits").iterdir())
@@ -2930,7 +2930,6 @@ def test_the_loop_agent_editor_files_the_text_version_the_session_leaves(tmp_pat
             "files": {"program.md": child, "notes.txt": "scratch"},
             "text": "Name: shorter\nDescription: Ask for one line.",
             "tool_calls": 7,
-            "tool_cap_reached": True,
         }
     )
     runner = _install_loop_agent_editor(tmp_path, mailbox)
@@ -2942,12 +2941,8 @@ def test_the_loop_agent_editor_files_the_text_version_the_session_leaves(tmp_pat
     assert (kind, fields["files"]) == ("agent", {"program.md": parent})
     assert "+Answer in one line." in patch
     assert (tmp_path / "results" / "gen_3" / "main.md").read_text() == child
-    assert (meta["patch_name"], meta["patch_description"], meta["tool_calls"], meta["tool_cap_reached"]) == (
-        "shorter",
-        "Ask for one line.",
-        7,
-        True,
-    )
+    assert (meta["patch_name"], meta["patch_description"], meta["tool_calls"]) == ("shorter", "Ask for one line.", 7)
+    assert "tool_cap_reached" not in meta
 
 
 @pytest.mark.parametrize(

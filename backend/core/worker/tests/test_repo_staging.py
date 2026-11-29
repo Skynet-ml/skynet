@@ -490,7 +490,7 @@ def test_a_request_without_a_harness_and_a_file_without_a_proposer_runs_the_defa
         monkeypatch: Pytest fixture for the fake fetch.
     """
     files = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n'}
-    payload = {**_payload("c" * 40), "proposer": {"max_tool_calls": 100}}
+    payload = {**_payload("c" * 40), "proposer": {"max_candidates_per_iter": 3}}
 
     staged_payload, staged = _stage_with(files, monkeypatch, payload=payload)
     staged.cleanup()
@@ -623,7 +623,6 @@ _MODEL_ONLY_REFUSALS = [
     ({"harness": "pi"}, {}, "harness"),
     ({"install_command": "npm ci"}, {}, "install_command"),
     ({"host_cli": "codex"}, {}, "host_cli"),
-    ({"max_tool_calls": 5}, {}, "max_tool_calls"),
     ({}, _PROPOSER_MCP, "mcp"),
     ({}, _PROPOSER_SERVICES, "services"),
 ]
@@ -652,21 +651,21 @@ def test_an_engine_with_a_model_only_proposer_refuses_each_tool_setting_at_stagi
 
 
 @pytest.mark.parametrize("engine", ["gepa", "best_of_n", "autosaddler"])
-@pytest.mark.parametrize("max_tool_calls", [None, 100])
+@pytest.mark.parametrize("proposer", [{}, {"max_tool_calls": 100, "max_no_eval_seconds": 1_800}])
 def test_an_engine_with_a_model_only_proposer_applies_the_reasoning_effort(
-    engine: str, max_tool_calls: int | None, monkeypatch: pytest.MonkeyPatch
+    engine: str, proposer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Stage a reasoning effort and the default tool budget, which the loop's model calls apply (SKY-829).
+    """Stage a reasoning effort, which the loop's model calls apply (SKY-829), with the removed cap keys or without.
 
     Args:
         engine: A single engine whose built-in proposer makes model calls only.
-        max_tool_calls: No cap, or the 100 that a run from before SKY-1032 holds in its stored request.
+        proposer: No settings, or the cap keys that a run from before SKY-1034 holds in its stored request.
         monkeypatch: Pytest fixture for the fake fetch.
     """
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": engine},
-        "proposer": {"max_tool_calls": max_tool_calls},
+        "proposer": proposer,
         "reflection_model_config": {"name": "vendor/m", "extra": {"reasoning_effort": "high"}},
     }
 
@@ -720,10 +719,12 @@ def test_a_headed_proposer_mcp_server_fails_the_setup_check(
 
 
 @pytest.mark.parametrize("strategy", [{"mode": "single", "engine": "autoresearch"}, {"mode": "auto"}])
-def test_a_tool_loop_proposer_runs_its_tool_budget_and_services(
+def test_a_tool_loop_proposer_runs_its_services_and_ignores_a_stored_tool_cap(
     strategy: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Stage a tool budget and [proposer] services for the AutoResearch tool loop, which Auto also runs (SKY-728).
+    """Stage [proposer] services for the AutoResearch tool loop, which Auto also runs (SKY-728).
+
+    The stored tool-call cap of an older run does not block the staging (SKY-1034).
 
     Args:
         strategy: A run strategy whose proposer is the tool loop.
@@ -787,7 +788,6 @@ def test_a_tool_loop_proposer_refuses_mcp_and_a_reasoning_effort_at_staging(
     [
         ("max_candidates_per_iter", 3, 5, BLACKBOX_ENGINE_META_HARNESS, BLACKBOX_ENGINE_AUTORESEARCH),
         ("ralph", True, False, BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS),
-        ("max_no_eval_seconds", 1_800, 600, BLACKBOX_ENGINE_AUTORESEARCH, "gepa"),
     ],
 )
 def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(

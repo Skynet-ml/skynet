@@ -408,7 +408,7 @@ def test_litellm_sends_the_extra_body_effort_unchanged_with_drop_params(model: s
 
 
 def test_sigterm_kills_tmux_and_removes_the_temp_folder(tmp_path: Path) -> None:
-    """A budget or tool-cap stop sends SIGTERM; the runner still kills tmux and removes its temp folder.
+    """A budget stop sends SIGTERM; the runner still kills tmux and removes its temp folder.
 
     Args:
         tmp_path: Test directory; the workspace and fake package live under it.

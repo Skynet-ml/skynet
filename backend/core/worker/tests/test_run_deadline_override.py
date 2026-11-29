@@ -1,4 +1,4 @@
-"""Tests for the per-run deadline override and sandbox provider on a repository run (SKY-572, SKY-606)."""
+"""Tests for the removed per-run deadline and the sandbox provider on a repository run (SKY-1034, SKY-606)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from pydantic import ValidationError
 
 from core.api.routers.submissions import _persistable_payload
 from core.billing.protected_execution import bind_protected_sandbox
@@ -125,29 +124,24 @@ def _bind_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
     return bind.call_args.kwargs
 
 
-def _bound_lifetime(payload: dict[str, Any]) -> Any:
-    """Run one stored repository job and return the guest lifetime it binds its sandbox with.
-
-    Args:
-        payload: The stored run request.
+def _stored_with_deadline() -> dict[str, Any]:
+    """Build the stored payload of a run from before SKY-1034, which holds a deadline override.
 
     Returns:
-        The ``guest_lifetime_seconds`` argument the engine passed to the sandbox bind.
+        The stored run request with ``deadline_seconds``.
     """
-    return _bind_kwargs(payload)["guest_lifetime_seconds"]
+    return {**_request().model_dump(mode="json", by_alias=True), "deadline_seconds": 120}
 
 
-def test_stored_run_binds_its_deadline_override() -> None:
-    """A run that asks for a 120 s deadline binds its guest boxes with 120 s."""
-    payload = _request(deadline_seconds=120).model_dump(mode="json", by_alias=True)
-
-    assert payload["deadline_seconds"] == 120
-    assert _bound_lifetime(payload) == 120
+def test_a_request_drops_the_removed_deadline_field() -> None:
+    """A request with the removed field still loads, at any value, and the model does not keep it."""
+    for value in (120, 59):
+        assert "deadline_seconds" not in _request(deadline_seconds=value).model_dump(mode="json", by_alias=True)
 
 
-def test_run_without_override_keeps_the_configured_deadline() -> None:
-    """A run without the field passes no override, so the configured lifetime applies."""
-    assert _bound_lifetime(_request().model_dump(mode="json", by_alias=True)) is None
+def test_a_stored_run_with_a_deadline_binds_no_guest_lifetime() -> None:
+    """A run stored with a deadline override starts, and its sandbox bind gets no shorter guest lifetime."""
+    assert "guest_lifetime_seconds" not in _bind_kwargs(_stored_with_deadline())
 
 
 def test_stored_run_binds_its_chosen_sandbox_provider() -> None:
@@ -162,32 +156,25 @@ def test_run_without_provider_binds_the_default_provider() -> None:
     assert _bind_kwargs(_request().model_dump(mode="json", by_alias=True))["provider"] is None
 
 
-def test_override_below_one_minute_is_refused() -> None:
-    """The request refuses a deadline shorter than 60 s."""
-    with pytest.raises(ValidationError):
-        _request(deadline_seconds=59)
-
-
-def test_override_only_shortens_the_configured_deadline(
+def test_the_sandbox_bind_gives_every_box_the_configured_lifetime(
     local_settings: tuple[Settings, Path],  # noqa: F811
 ) -> None:
-    """The guest gets a shorter override, a longer one is capped, and parent boxes keep the configured lifetime."""
+    """The bind has one lifetime, the configured one: no run setting shortens the guest's boxes."""
     settings, _ = local_settings
     configured = settings.vercel_sandbox_max_lifetime_seconds
-    gateways = [_Gateway() for _ in range(3)]
+    gateway = _Gateway()
 
-    short = bind_protected_sandbox(gateways[0], settings, owner_id="job-1", guest_lifetime_seconds=120)
-    long = bind_protected_sandbox(gateways[1], settings, owner_id="job-2", guest_lifetime_seconds=configured + 1000)
-    default = bind_protected_sandbox(gateways[2], settings, owner_id="job-3")
+    bound = bind_protected_sandbox(gateway, settings, owner_id="job-1")
 
-    assert short["lifetime_seconds"] == gateways[0].bound["lifetime_seconds"] == 120
-    assert long["lifetime_seconds"] == default["lifetime_seconds"] == configured
-    assert [gateway.broker._guest_maximum for gateway in gateways] == [120, configured, configured]
-    assert [gateway.broker._maximum for gateway in gateways] == [configured] * 3
+    assert bound["lifetime_seconds"] == gateway.bound["lifetime_seconds"] == configured
+    assert gateway.broker._maximum == configured
+    assert not hasattr(gateway.broker, "_guest_maximum")
+    with pytest.raises(TypeError, match="guest_lifetime_seconds"):
+        bind_protected_sandbox(_Gateway(), settings, owner_id="job-2", guest_lifetime_seconds=120)
 
 
-def test_scorer_box_does_not_take_the_guest_deadline(tmp_path: Path) -> None:
-    """The scorer box opens before the guest, so it asks for the profile maximum, not the 120 s guest lifetime."""
+def test_scorer_box_asks_for_the_profile_maximum(tmp_path: Path) -> None:
+    """The scorer box asks for the profile maximum, not the lifetime in the gateway descriptor."""
     payload, staged = _binding(tmp_path, None)
     payload["_budget_gateway_descriptor"]["lifetime_seconds"] = 120
     gateway = _ScorerGateway()
@@ -198,22 +185,18 @@ def test_scorer_box_does_not_take_the_guest_deadline(tmp_path: Path) -> None:
     staged.close_scorers()
 
 
-def test_stored_payload_keeps_the_override() -> None:
-    """The stored run payload keeps the field, so a resumed run gets the same deadline."""
+def test_a_new_stored_payload_has_no_deadline_field() -> None:
+    """The payload that a submit stores does not hold the removed field."""
     stored = _persistable_payload(_request(deadline_seconds=120), job_store=None)
 
-    assert stored["deadline_seconds"] == 120
+    assert "deadline_seconds" not in stored
 
 
-def test_continuous_cycle_drops_the_override() -> None:
-    """A continuous check copies the incumbent's request without its deadline override."""
-    incumbent = {
-        "payload": _request(deadline_seconds=120).model_dump(mode="json", by_alias=True),
-        "payload_overview": {},
-        "result": {},
-    }
+def test_continuous_cycle_loads_an_incumbent_stored_with_a_deadline() -> None:
+    """A continuous check copies the request of an incumbent from before SKY-1034, and the copy has no deadline."""
+    incumbent = {"payload": _stored_with_deadline(), "payload_overview": {}, "result": {}}
     plan = cast(ContinuousPlanModel, SimpleNamespace(cycle_budget_cents=500))
 
     copy = continuous._cycle_payload(plan, incumbent, {}, 1)
 
-    assert copy.deadline_seconds is None
+    assert "deadline_seconds" not in copy.model_dump(mode="json", by_alias=True)

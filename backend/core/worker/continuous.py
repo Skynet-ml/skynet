@@ -365,8 +365,6 @@ def _request_copy(stored: dict[str, Any]) -> dict[str, Any]:
             "preflight_fingerprint",
             "estimated_cents_low",
             "estimated_cents_high",
-            # A deadline override shortens only the run that asked for it (SKY-572).
-            "deadline_seconds",
         }
     }
 

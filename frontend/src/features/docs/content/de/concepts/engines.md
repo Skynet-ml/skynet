@@ -80,7 +80,6 @@ Diese Einstellungen gelten für AutoResearch, Meta-Harness und AutoSaddler.
 | ------------------------------- | -------- | -------------------------------------------------- |
 | Coding-Agent                    | Codex    | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Eigener Befehl   |
 | Kandidaten pro Iteration        | 3        | 1 bis 8. |
-| Max. Tool-Aufrufe pro Kandidat  | 100      | 1 bis 1000                                         |
 
 ### Einstellungen für ShinkaEvolve
 

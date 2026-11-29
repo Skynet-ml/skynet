@@ -663,24 +663,20 @@ def test_only_a_host_cli_that_the_user_picked_is_refused(auto: bool, refused: bo
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(("max_tool_calls", "refused"), [(None, False), (100, False), (50, True)])
-def test_only_a_set_tool_call_cap_is_refused_by_an_engine_without_one(
-    max_tool_calls: int | None, refused: bool
-) -> None:
-    """No tool-call cap is the default (SKY-1032), so only a set cap is a choice that a model-only engine drops.
-
-    The old wizard sent 100 in every run, so a stored run from before SKY-1032 passes with it.
+@pytest.mark.parametrize("engine", ["best_of_n", "gepa", "autoresearch", "meta_harness"])
+def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused(engine: str) -> None:
+    """A stored proposer from before SKY-1034 loads with its cap keys, and no engine refuses them.
 
     Args:
-        max_tool_calls: The proposer's tool-call cap.
-        refused: Whether the engine refuses the cap.
+        engine: The engine whose supported settings apply.
     """
-    proposer = BlackboxProposer(max_tool_calls=max_tool_calls)
+    proposer = BlackboxProposer.model_validate({"max_tool_calls": 50, "max_no_eval_seconds": 600})
 
-    names = loop_tools.unsupported_proposer_settings(proposer, supports=loop_tools.proposer_support("best_of_n"))
+    names = loop_tools.unsupported_proposer_settings(proposer, supports=loop_tools.proposer_support(engine))
 
-    assert ("max_tool_calls" in names) is refused
-    assert BlackboxProposer().max_tool_calls is None
+    assert names == []
+    assert "max_tool_calls" not in proposer.model_dump()
+    assert "max_no_eval_seconds" not in proposer.model_dump()
 
 
 @pytest.mark.parametrize(("file_proposer", "refused"), [(True, True), (False, False)])
@@ -716,7 +712,7 @@ def test_a_tool_loop_lane_accepts_the_loop_settings_of_the_other_lane(engine: st
         engine: The engine's display name.
     """
     options = SimpleNamespace(
-        proposer=BlackboxProposer(max_candidates_per_iter=5, ralph=False, max_no_eval_seconds=600),
+        proposer=BlackboxProposer(max_candidates_per_iter=5, ralph=False),
         budget_route=None,
         reasoning_effort=None,
     )

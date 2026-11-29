@@ -908,10 +908,17 @@ def test_a_lab_file_whose_name_starts_with_two_dots_is_scored(
     assert (result.best_candidate, result.best_score) == ("seedx", 5.0)
 
 
-def test_a_session_that_only_runs_commands_stops_at_the_tool_call_cap(
-    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+def test_a_session_that_only_runs_commands_stops_at_the_no_score_turn_limit(
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no cost cap, an agent that never evaluates stops at its third tool call, before a fourth model call.
+    """With no cost cap, an agent that never evaluates stops after the fixed count of turns with no scorer run.
+
+    The count is 60 turns and no request can change it (SKY-1034); the test lowers it to three.
 
     Args:
         owner: Alice and her budget generation.
@@ -919,36 +926,44 @@ def test_a_session_that_only_runs_commands_stops_at_the_tool_call_cap(
         step_log: The step log.
         trees: The tree store.
         tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's monkeypatch.
     """
+    assert ar_mod._NO_EVAL_TURNS == 60
+    monkeypatch.setattr(ar_mod, "_NO_EVAL_TURNS", 3)
     model = _Researcher([], rest=_bash("true"))
     loop, boxes = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
 
     with pytest.raises(RuntimeError, match="without scoring any candidate through the evaluate tool"):
-        _run(loop, native_options=_options(max_tool_calls=3))
+        _run(loop)
 
     assert len(model.calls) == 3
     assert boxes.opened == 3
     assert [kind for _, kind, _ in _steps(engine)] == ["model", "command"] * 3
 
 
-@pytest.mark.parametrize("seconds", [60, 45])
 def test_the_no_evaluation_watchdog_counts_model_turns_since_the_budget_last_changed(
-    seconds: int, owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sixty seconds is two turns, and 45 rounds up to two: each round gets two turns after its sweep, then stops.
+    """With a limit of two turns, each round gets two turns after its sweep, then stops.
 
     Args:
-        seconds: The ``max_no_eval_seconds`` option.
         owner: Alice and her budget generation.
         engine: The database.
         step_log: The step log.
         trees: The tree store.
         tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's monkeypatch.
     """
+    monkeypatch.setattr(ar_mod, "_NO_EVAL_TURNS", 2)
     model = _Researcher(rest=_bash("true"))
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
 
-    result = _run(loop, native_options=_options(max_no_eval_seconds=seconds))
+    result = _run(loop)
 
     assert (result.best_candidate, result.best_score) == ("seedxx", 6.0)
     assert result.metadata["rounds"] == 2
@@ -1195,7 +1210,12 @@ def test_a_repository_round_that_leaves_a_scored_version_spends_no_budget_and_en
 
 
 def test_a_repository_session_has_no_no_evaluation_watchdog(
-    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A repository session cannot evaluate, so turns with no budget change do not stop it.
 
@@ -1205,7 +1225,9 @@ def test_a_repository_session_has_no_no_evaluation_watchdog(
         step_log: The step log.
         trees: The tree store.
         tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's monkeypatch.
     """
+    monkeypatch.setattr(ar_mod, "_NO_EVAL_TURNS", 1)
     model = _Researcher([_bash("printf x >> a.py"), _bash("printf y >> a.py")])
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
 
@@ -1214,7 +1236,6 @@ def test_a_repository_session_has_no_no_evaluation_watchdog(
         stop_at_score=3.0,
         score=_score_a_py,
         repo_seed=RepoSeed(tree_id=_tree(trees, "a.py", "a")),
-        native_options=_options(max_no_eval_seconds=30),
     )
 
     assert loop.read_file(result.best_candidate, "a.py") == b"axy"
@@ -1893,9 +1914,7 @@ def test_the_worker_brief_names_the_evaluate_tool_and_not_eval_sh(tmp_path: Path
         tmp_path: Pytest's temporary folder.
     """
     config = OptimizeAnythingConfig(engine="autoresearch", run_dir=str(tmp_path), engine_config={"model": ""})
-    worker = ar_mod._WorkerAutoResearch(
-        config, EngineContext(reflection_lm=str, run_dir=str(tmp_path)), max_tool_calls=100
-    )
+    worker = ar_mod._WorkerAutoResearch(config, EngineContext(reflection_lm=str, run_dir=str(tmp_path)))
     worker.example_ids = ["0", "1"]
 
     brief = worker._brief()
@@ -2673,9 +2692,7 @@ def test_the_lab_tree_carries_the_best_archived_candidates_up_to_the_archive_cap
     """
     monkeypatch.setattr(ar_mod, "_MAX_ARCHIVE_BYTES", 10)
     config = OptimizeAnythingConfig(engine="autoresearch", run_dir=str(tmp_path), engine_config={"model": ""})
-    worker = ar_mod._WorkerAutoResearch(
-        config, EngineContext(reflection_lm=str, run_dir=str(tmp_path)), max_tool_calls=100
-    )
+    worker = ar_mod._WorkerAutoResearch(config, EngineContext(reflection_lm=str, run_dir=str(tmp_path)))
     (worker.work_dir / "archive").mkdir(parents=True)
     (worker.work_dir / "archive" / "index.tsv").write_text("id\tscore\tround\n", encoding="utf-8")
     (worker.work_dir / "notebook.md").write_text("notes", encoding="utf-8")
@@ -2753,7 +2770,7 @@ def test_the_carried_lab_reads_each_file_with_at_most_the_bytes_left_under_the_t
         read_file=read_file,
         list_files=lambda tree_id, path="", executable=False: [] if executable else sorted(tree),
     )
-    worker = ar_mod._WorkerAutoResearch(config, ctx, max_tool_calls=100)
+    worker = ar_mod._WorkerAutoResearch(config, ctx)
     (worker.work_dir / "work").mkdir(parents=True, exist_ok=True)
 
     worker._pull("tree")
@@ -3022,7 +3039,7 @@ def test_a_tree_path_past_the_fixed_bounds_stays_behind_whatever_the_local_prefi
     run_dir = tmp_path / prefix if prefix else tmp_path
     config = OptimizeAnythingConfig(engine="autoresearch", run_dir=str(run_dir), engine_config={"model": ""})
     ctx = EngineContext(reflection_lm=str, run_dir=str(run_dir), read_file=read_file, list_files=list_files)
-    worker = ar_mod._WorkerAutoResearch(config, ctx, max_tool_calls=100)
+    worker = ar_mod._WorkerAutoResearch(config, ctx)
     (worker.work_dir / "work").mkdir(parents=True)
     write_bytes = Path.write_bytes
 
@@ -3157,10 +3174,10 @@ def test_a_command_at_its_byte_cap_runs_and_one_byte_more_is_refused(
     assert boxes.opened == (2 if extra else 4)
 
 
-def test_one_reply_past_the_tool_call_cap_runs_only_the_calls_under_the_cap(
+def test_one_reply_runs_every_tool_call(
     owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
 ) -> None:
-    """A reply with two calls more than ``max_tool_calls`` commits ``max_tool_calls`` commands, then stops.
+    """A session has no tool-call cap, so a reply of five calls commits all five commands (SKY-1034).
 
     Args:
         owner: Alice and her budget generation.
@@ -3175,32 +3192,7 @@ def test_one_reply_past_the_tool_call_cap_runs_only_the_calls_under_the_cap(
     loop, boxes = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
 
     with pytest.raises(RuntimeError, match="without scoring any candidate through the evaluate tool"):
-        _run(loop, native_options=_options(max_tool_calls=3))
-
-    assert len(model.calls) == 1
-    assert boxes.opened == 3
-    assert [kind for _, kind, _ in _steps(engine)] == ["model", "command", "command", "command"]
-
-
-def test_with_no_tool_call_cap_one_reply_runs_every_call(
-    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
-) -> None:
-    """With ``max_tool_calls=None``, a reply of five calls commits all five commands (SKY-1032).
-
-    Args:
-        owner: Alice and her budget generation.
-        engine: The database.
-        step_log: The step log.
-        trees: The tree store.
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = [{"id": f"b{i}", "name": "bash", "arguments": {"command": "true"}} for i in range(5)]
-    many: Turn = lambda n: calls  # noqa: E731
-    model = _Researcher([many])
-    loop, boxes = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
-
-    with pytest.raises(RuntimeError, match="without scoring any candidate through the evaluate tool"):
-        _run(loop, native_options=_options(max_tool_calls=None))
+        _run(loop)
 
     assert len(model.calls) == 2
     assert boxes.opened == 5
@@ -3896,7 +3888,7 @@ def test_the_state_budget_line_of_a_repository_run_says_the_engine_gives_one_ful
     """
     config = OptimizeAnythingConfig(engine="autoresearch", run_dir=str(tmp_path), engine_config={"model": ""})
     ctx = EngineContext(reflection_lm=str, run_dir=str(tmp_path), repo_seed=RepoSeed(tree_id="t") if repo else None)
-    worker = ar_mod._WorkerAutoResearch(config, ctx, max_tool_calls=100)
+    worker = ar_mod._WorkerAutoResearch(config, ctx)
     worker.example_ids = ["0", "1"]
     (worker.work_dir / "frontier").mkdir(parents=True)
 

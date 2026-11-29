@@ -973,7 +973,6 @@ class BackgroundWorker:
                     settings,
                     owner_id=optimization_id,
                     image=sandbox_image,
-                    guest_lifetime_seconds=payload_dict.get("deadline_seconds"),
                     provider=payload_dict.get("sandbox_provider"),
                     parent_hosts=(PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload_dict) else ()),
                 )

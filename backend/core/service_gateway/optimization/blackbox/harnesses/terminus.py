@@ -238,7 +238,7 @@ def main():
     # Harbor's own loggers set DEBUG on themselves; the log goes to stderr only.
     logging.getLogger("harbor").setLevel(logging.ERROR)
     logging.getLogger("harbor.utils.logger").setLevel(logging.ERROR)
-    # A budget or tool-cap stop ends the runner with SIGTERM, whose default
+    # A budget stop ends the runner with SIGTERM, whose default
     # action skips every ``finally``.
     signal.signal(signal.SIGTERM, _stop)
     # A SIGTERM that lands between ``mkdtemp`` and ``try`` waits until the
