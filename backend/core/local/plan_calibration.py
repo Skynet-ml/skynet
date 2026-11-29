@@ -897,9 +897,18 @@ class PlanCalibrator:
             )
             write_state(path, state)
 
-    def _cancel_runs(self) -> None:
-        """Cancel every active Skynet run; one failed cancel does not stop the others."""
+    def _cancel_runs(self, cancelled: threading.Event) -> None:
+        """Cancel every active Skynet run; one failed cancel does not stop the others.
+
+        Args:
+            cancelled: Set when the user cancels the calibration.
+
+        Raises:
+            CalibrationCancelledError: The user cancelled, so the remaining runs are theirs to keep.
+        """
         for run in self._deps.runs.list_active():
+            if cancelled.is_set():
+                raise CalibrationCancelledError
             try:
                 self._deps.runs.cancel(run["id"])
             except Exception:
@@ -920,7 +929,11 @@ class PlanCalibrator:
                 pairs = self._pairs()
                 if not pairs:
                     raise CalibrationCallError("no signed-in CLI to calibrate")
-                self._cancel_runs()
+                # The CLI probe takes seconds; a cancel in that time must
+                # leave every run alone.
+                if cancelled.is_set():
+                    raise CalibrationCancelledError
+                self._cancel_runs(cancelled)
                 quiet = self._quiet_mode()
                 with self._lock:
                     if cancelled.is_set():
@@ -936,7 +949,7 @@ class PlanCalibrator:
                             raise CalibrationCancelledError
                         # A submit can pass the gate just before it closes and
                         # create its run after the first list.
-                        self._cancel_runs()
+                        self._cancel_runs(cancelled)
                         found, complete = measure_pair(
                             cli,
                             model,

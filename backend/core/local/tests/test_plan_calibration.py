@@ -868,6 +868,47 @@ def test_a_cancel_in_the_last_batch_of_a_pair_cancels_no_later_run(
     assert status["rates"] == []
 
 
+def test_a_cancel_before_the_first_run_cancel_cancels_no_run(tmp_path: Path) -> None:
+    """A cancel during the CLI probe ends the calibration before it cancels any run."""
+    settings = _settings(tmp_path)
+    plan = ScriptedPlan()
+    procs = FakeProcesses([])
+    runs = FakeRuns()
+    runs.runs.append({"id": "user-run", "label": "kept"})
+    box: dict[str, PlanCalibrator] = {}
+
+    def pairs() -> list[tuple[str, str]]:
+        """Cancel the calibration, as a user does while the probe runs.
+
+        Returns:
+            One pair to measure.
+        """
+        box["calibrator"].cancel()
+        return [("claude", CLAUDE_MODEL)]
+
+    calibrator = PlanCalibrator(
+        settings,
+        CalibrationDeps(
+            runs=runs,
+            lister=procs.lister,
+            killer=procs.killer,
+            clock=FakeClock(),
+            call=plan.call,
+            read_quotas=plan.quotas,
+            pairs=pairs,
+            own_pid=10,
+        ),
+    )
+    box["calibrator"] = calibrator
+
+    calibrator.start()
+    calibrator.join(5)
+
+    assert calibrator.status()["status"] == "idle"
+    assert runs.cancelled == []
+    assert procs.signals == []
+
+
 def test_stale_running_state_at_startup_becomes_failed(tmp_path: Path) -> None:
     """A restart that finds ``running`` marks it failed, so the gate does not stay closed."""
     settings = _settings(tmp_path)
