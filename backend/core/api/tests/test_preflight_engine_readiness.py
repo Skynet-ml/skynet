@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -135,6 +136,73 @@ def test_model_route_checks_run_before_the_engine_check(monkeypatch: pytest.Monk
         ("model.optimization", "succeeded"),
         ("optimizer", "failed"),
     ]
+
+
+def test_model_route_checks_run_while_the_setup_box_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start the model route checks before the setup box ends, so Continue waits for the slower of the two.
+
+    Args:
+        monkeypatch: Replaces the setup box and the image probe.
+    """
+    probed = threading.Event()
+
+    class _SignalGateway(_Gateway):
+        """Record that a model route check ran."""
+
+        def dispatch_guest(self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str]) -> Any:
+            """Answer the setup request and record it.
+
+            Returns:
+                A successful response.
+            """
+            probed.set()
+            return SimpleNamespace(status=200)
+
+    def execute(_payload: dict[str, Any], _artifact_id: str, events: Any, _start_method: str) -> None:
+        """Wait for the model check inside the setup box, then return a passed optimizer check."""
+        assert probed.wait(5)
+        events.put({"type": "preflight_result", "result": {"checks": [{"key": "optimizer", "status": "succeeded"}]}})
+
+    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", execute)
+    monkeypatch.setattr(preflight_execution, "check_native_runtime", lambda: _READY)
+    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
+
+    result = preflight_execution._verify_anything(_SignalGateway(), payload, scope="execution", identity="engine")
+
+    assert [(check["key"], check["status"]) for check in result["checks"]] == [
+        ("model.optimization", "succeeded"),
+        ("optimizer", "succeeded"),
+    ]
+
+
+def test_an_evaluation_check_tests_no_model_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave the model routes alone when the check covers only the evaluation.
+
+    Args:
+        monkeypatch: Replaces the setup box.
+    """
+
+    class _RefusingGateway(_Gateway):
+        """Fail the test when a model route check runs."""
+
+        def dispatch_guest(self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str]) -> Any:
+            """Refuse every setup request.
+
+            Raises:
+                AssertionError: Always.
+            """
+            raise AssertionError("an evaluation check tested a model route")
+
+    def execute(_payload: dict[str, Any], _artifact_id: str, events: Any, _start_method: str) -> None:
+        """Return the setup box's evidence with a passed optimizer check."""
+        events.put({"type": "preflight_result", "result": {"checks": [{"key": "optimizer", "status": "succeeded"}]}})
+
+    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", execute)
+    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
+
+    result = preflight_execution._verify_anything(_RefusingGateway(), payload, scope="evaluation", identity="engine")
+
+    assert [check["key"] for check in result["checks"]] == ["optimizer"]
 
 
 _ROUTE_TOKEN = "route-token-for-the-check"

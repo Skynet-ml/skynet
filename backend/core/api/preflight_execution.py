@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import logging
 import math
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Literal
 
@@ -304,17 +306,25 @@ def _verify_anything(
         "_optimization_type": OPTIMIZATION_TYPE_BLACKBOX,
         "_preflight": {"scope": scope, "identity": identity, **({"unchecked": list(unchecked)} if unchecked else {})},
     }
-    run_vercel_dspy(protected, f"preflight-{identity}", events, "spawn")
-    result = events.evidence(gateway)
+    # The model checks need nothing from the setup box, so they run beside it:
+    # each one is a provider round trip of several seconds on the submit path.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        models = (
+            pool.submit(contextvars.copy_context().run, _verify_model_routes, gateway, native=True)
+            if scope == "execution"
+            else None
+        )
+        run_vercel_dspy(protected, f"preflight-{identity}", events, "spawn")
+        result = events.evidence(gateway)
     optimizer_ready = any(check.get("key") == "optimizer" for check in result["checks"])
-    if scope == "execution" and optimizer_ready:
+    if models is not None and optimizer_ready:
         public = {key: value for key, value in payload.items() if not key.startswith("_")}
         # The request accepts only a repository run (SKY-834), and every
         # repository run calls its models through a native harness.
         typed = BlackboxRunRequest.model_validate(public)
         optimizer_index = next(index for index, check in enumerate(result["checks"]) if check.get("key") == "optimizer")
         result["checks"][optimizer_index] = _engine_readiness(typed)
-        result["checks"][optimizer_index:optimizer_index] = _verify_model_routes(gateway, native=True)
+        result["checks"][optimizer_index:optimizer_index] = models.result()
     return result
 
 
