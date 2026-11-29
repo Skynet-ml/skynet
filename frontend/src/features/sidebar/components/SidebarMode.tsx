@@ -340,6 +340,8 @@ export function SidebarChats({
           return;
         }
         store.upsertFromMeta(forked.id, forked.title);
+        // The upsert row has no repository; the list read fills it in.
+        store.resync();
         pick(forked.id);
       } finally {
         forkingRef.current = false;

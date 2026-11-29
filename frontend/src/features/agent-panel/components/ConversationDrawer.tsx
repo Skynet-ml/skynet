@@ -529,6 +529,9 @@ function ConversationRow({
             type="button"
             variant="ghost"
             size="icon-xs"
+            onClick={(e) => {
+              e.stopPropagation();
+            }}
             autoTooltip={false}
             className="shrink-0 text-muted-foreground hover:text-foreground"
             aria-label={msg("auto.features.agent.panel.components.conversationdrawer.row_menu")}
@@ -549,6 +552,7 @@ function ConversationRow({
             sideOffset={6}
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
+            onClick={(e) => e.stopPropagation()}
           >
             <PopoverPrimitive.Close asChild>
               <button type="button" onClick={onRenameStart} className={COMPACT_POPOVER_ITEM_CLASS}>

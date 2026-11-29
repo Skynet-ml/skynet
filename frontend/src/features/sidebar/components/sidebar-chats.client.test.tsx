@@ -1,5 +1,6 @@
 /*
- * Mounts the sidebar Chats view heading in jsdom.
+ * Mounts the sidebar Chats view in jsdom: its heading, and the Fork item of
+ * a chat row's menu (the copy opens and keeps the chat's repository).
  * sidebar-chats.render.test.ts runs this file through jiti inside
  * `npm run test:unit`, with next/navigation swapped for
  * __fixtures__/next-navigation-mock.ts.
@@ -95,34 +96,40 @@ void test("the Chats heading shows New chat and no New optimization button", asy
 });
 
 const NOW = new Date().toISOString();
-const rawChat = (id: string, title: string) => ({
+const rawChat = (id: string, title: string, workspace: unknown = null) => ({
   id,
   title,
   pinned: false,
   archived_at: null,
   created_at: NOW,
   updated_at: NOW,
+  workspace,
 });
 
 /**
  * Serve one saved chat, "a", and answer its fork with `forkStatus`.
  *
+ * Args:
+ *   forkStatus: The HTTP status of the fork reply.
+ *   workspace: The raw workspace of chat "a"; its fork gets the same one.
+ *
  * Returns:
  *   The bodies of the fork requests, and a function that puts the real fetch back.
  */
-function serveChats(forkStatus: number) {
+function serveChats(forkStatus: number, workspace: unknown = null) {
   const real = globalThis.fetch;
   const forkBodies: Array<{ user_turns: number }> = [];
+  const saved = [rawChat("a", "Tune the prompt", workspace)];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/agent/conversations/a/fork") && init?.method === "POST") {
       forkBodies.push(JSON.parse(String(init.body)) as { user_turns: number });
-      return new Response(JSON.stringify(rawChat("f1", "Tune the prompt (fork)")), {
-        status: forkStatus,
-      });
+      const forked = rawChat("f1", "Tune the prompt (fork)", workspace);
+      if (forkStatus === 200) saved.unshift(forked);
+      return new Response(JSON.stringify(forked), { status: forkStatus });
     }
     if (url.includes("/agent/conversations")) {
-      return new Response(JSON.stringify([rawChat("a", "Tune the prompt")]), { status: 200 });
+      return new Response(JSON.stringify(saved), { status: 200 });
     }
     return new Response("null", { status: 404 });
   }) as typeof fetch;
@@ -160,6 +167,28 @@ void test("Fork in a chat row's menu saves a copy of the whole chat and opens it
     assert.ok(server.forkBodies[0]!.user_turns > 1_000_000);
     assert.deepEqual(pushes, ["/chat?chat=f1"]);
     assert.ok(view.container.textContent!.includes("Tune the prompt (fork)"));
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("a fork of a chat with a repository shows that repository on its new row", async () => {
+  const server = serveChats(200, {
+    repo_provider: "github",
+    repository: "acme/widgets",
+    repo_path: null,
+  });
+  const view = await mount(true);
+  try {
+    await settle();
+    await clickFork(view.container);
+    const rows = [...view.container.querySelectorAll('[title="Tune the prompt (fork)"]')];
+    assert.equal(rows.length, 1, view.container.innerHTML);
+    assert.ok(
+      rows[0]!.parentElement!.querySelector('[title="acme/widgets"]'),
+      view.container.innerHTML,
+    );
   } finally {
     view.unmount();
     server.restore();
