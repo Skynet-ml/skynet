@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import logging
 import math
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Literal
 
@@ -245,19 +247,32 @@ def _provider_refusal(response: ModelHTTPResult, token: str) -> str:
     return f"HTTP {response.status}: {detail}" if detail else f"HTTP {response.status}"
 
 
-def _verify_model_routes(gateway: ModelGateway, *, native: bool) -> list[dict[str, Any]]:
+def _verify_model_routes(
+    gateway: ModelGateway,
+    *,
+    native: bool,
+    record_refusal: bool = True,
+    checks: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Verify each configured role through its real metered provider path.
 
     Args:
         gateway: Trusted setup authority retaining provider credentials.
         native: Whether the optimization model uses the native Anthropic protocol.
+        record_refusal: Whether a budget refusal goes into the gateway's ``budget_refusal``.
+        checks: Checks of an earlier pass. The pass skips their routes and appends each new check here,
+            so a pass that a budget refusal stops still shows which routes it finished.
 
     Returns:
         Actual successful or failed connection checks for each distinct role route.
     """
     report_preflight_phase("models")
-    checks = []
+    checks = [] if checks is None else checks
+    done = {check["key"] for check in checks}
     for route in gateway.model_routes():
+        # Each call is a new paid operation, so a route an earlier pass finished is never called again.
+        if f"model.{route['role']}" in done:
+            continue
         anthropic = native and route["role"] == "optimization"
         body = {"model": route["model"], "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 16}
         response = gateway.dispatch_guest(
@@ -265,6 +280,7 @@ def _verify_model_routes(gateway: ModelGateway, *, native: bool) -> list[dict[st
             "/v1/messages" if anthropic else "/v1/chat/completions",
             body,
             {"anthropic-version": "2023-06-01"} if anthropic else {},
+            record_refusal=record_refusal,
         )
         ok = 200 <= response.status < 300
         detail = None
@@ -304,17 +320,43 @@ def _verify_anything(
         "_optimization_type": OPTIMIZATION_TYPE_BLACKBOX,
         "_preflight": {"scope": scope, "identity": identity, **({"unchecked": list(unchecked)} if unchecked else {})},
     }
-    run_vercel_dspy(protected, f"preflight-{identity}", events, "spawn")
-    result = events.evidence(gateway)
+    # The model checks need nothing from the setup box, so they run beside it:
+    # each one is a provider round trip of several seconds on the submit path.
+    # Their refusal is not recorded, so it never replaces the box's own error.
+    # When the box fails, leaving the block joins the thread and drops its
+    # outcome: the box's error wins, and each finished call settled its own usage.
+    # The worker fills it; it is read only after leaving the block joins the worker.
+    finished: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        models = (
+            pool.submit(
+                contextvars.copy_context().run,
+                _verify_model_routes,
+                gateway,
+                native=True,
+                record_refusal=False,
+                checks=finished,
+            )
+            if scope == "execution"
+            else None
+        )
+        run_vercel_dspy(protected, f"preflight-{identity}", events, "spawn")
+        result = events.evidence(gateway)
     optimizer_ready = any(check.get("key") == "optimizer" for check in result["checks"])
-    if scope == "execution" and optimizer_ready:
+    if models is not None and optimizer_ready:
         public = {key: value for key, value in payload.items() if not key.startswith("_")}
         # The request accepts only a repository run (SKY-834), and every
         # repository run calls its models through a native harness.
         typed = BlackboxRunRequest.model_validate(public)
         optimizer_index = next(index for index, check in enumerate(result["checks"]) if check.get("key") == "optimizer")
         result["checks"][optimizer_index] = _engine_readiness(typed)
-        result["checks"][optimizer_index:optimizer_index] = _verify_model_routes(gateway, native=True)
+        # The box's budget hold and the model holds overlapped, so a balance that
+        # covers them one after the other can refuse here; check the unfinished routes again alone.
+        if isinstance(models.exception(), BudgetInsufficientError):
+            model_checks = _verify_model_routes(gateway, native=True, checks=finished)
+        else:
+            model_checks = models.result()
+        result["checks"][optimizer_index:optimizer_index] = model_checks
     return result
 
 

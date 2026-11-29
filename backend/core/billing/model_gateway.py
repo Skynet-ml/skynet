@@ -986,7 +986,13 @@ class ModelGateway:
         return self._sandbox.parent_runtime(tuple(hosts))
 
     def dispatch_guest(
-        self, token: str, path: str, body: Mapping[str, Any] | bytes, headers: Mapping[str, str]
+        self,
+        token: str,
+        path: str,
+        body: Mapping[str, Any] | bytes,
+        headers: Mapping[str, str],
+        *,
+        record_refusal: bool = True,
     ) -> ModelHTTPResult:
         """Serve a sandbox mailbox request under its original fixed model role.
 
@@ -995,6 +1001,8 @@ class ModelGateway:
             path: Supported model protocol path, own-budget state endpoint, or MCP or service relay path.
             body: Exact model request emitted by the guest SDK; raw bytes for an MCP or service relay path.
             headers: Permitted protocol headers, never upstream credentials.
+            record_refusal: Whether a budget refusal goes into ``budget_refusal``. A trusted call that runs
+                beside the box passes False, so its refusal is never read as the box's own (SKY-1037).
 
         Returns:
             Model response after authoritative admission and settlement.
@@ -1053,7 +1061,8 @@ class ModelGateway:
                 headers=headers,
             )
         except BudgetInsufficientError as error:
-            self.budget_refusal = error
+            if record_refusal:
+                self.budget_refusal = error
             raise
         self._observe(route, body, response)
         return response
