@@ -37,6 +37,22 @@ test("a setup comes back on the step it was left on, for the same account only",
   assert.equal(decodeWizardSession(raw, "b@x.io", STEPS), null);
 });
 
+test("a setup keeps its plan shares and its no-limit choice", () => {
+  const good = initialWizardV2State("guided");
+  const planShares = [
+    { cli: "claude" as const, limit: "weekly" as const, percent: 5 },
+    { cli: "claude" as const, limit: "model:Opus" as const, percent: 12.5 },
+  ];
+  for (const planShareUncapped of [false, true]) {
+    const state = { ...good, optimizer: { ...good.optimizer, planShares, planShareUncapped } };
+    const restored = decodeWizardSession(encodeWizardSession("a", state), "a", STEPS);
+
+    assert.ok(restored);
+    assert.deepEqual(restored.optimizer.planShares, planShares);
+    assert.equal(restored.optimizer.planShareUncapped, planShareUncapped);
+  }
+});
+
 test("missing, broken or older setups are ignored", () => {
   const good = initialWizardV2State("guided");
   assert.equal(decodeWizardSession(null, "a", STEPS), null);

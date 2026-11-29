@@ -1,11 +1,17 @@
 """Add the repository or local folder binding of an agent conversation.
 
 Revision ID: c7d3f9a2b5e1
-Revises: b4e8d2f6a1c3
+Revises: 6db6fa226aca
+Create Date: 2026-11-28 13:00:00.000000
 
 A chat can name the repository (``repo_provider`` and ``repository``) or the
 local folder (``repo_provider = 'local'`` and ``repo_path``) it is about.
 Every existing chat stays unbound, so all three columns are nullable.
+
+The run folder tables (``run_folders``, ``run_folder_items``,
+``run_folder_share_links``, ``run_folder_share_grants``) stay for this deploy:
+aws-deploy migrates before the rollout, and the old pods still read them. The
+new code does not map or use them. A later revision drops them.
 """
 
 from __future__ import annotations
@@ -17,7 +23,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c7d3f9a2b5e1"
-down_revision: str | Sequence[str] | None = "b4e8d2f6a1c3"
+down_revision: str | Sequence[str] | None = "6db6fa226aca"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

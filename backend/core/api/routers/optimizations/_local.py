@@ -15,13 +15,13 @@ from ...auth import AuthenticatedUser
 from ...converters import parse_overview
 from ...sharing_access import ShareRole
 from .._helpers import filter_ids_at_least, get_job_no_payload
+from ..constants import FINAL_STATUSES
 from .schemas import BulkMetadataRequest, BulkMetadataResponse, BulkMetadataSkipped
 
 logger = logging.getLogger(__name__)
 
 DASHBOARD_POLL_SECONDS = 3
 JOB_STREAM_POLL_SECONDS = 2
-_TERMINAL_STATUSES = frozenset({"success", "failed", "cancelled", "stopped"})
 
 
 async def stream_dashboard_snapshots(
@@ -124,7 +124,7 @@ def execution_budget_view(job_store: Any, job_data: dict[str, Any]) -> dict[str,
             **execution_budget,
             "plan_shares": [plan_share.share_view(state) for state in run["shares"]],
         }
-        if job_data.get("status") in _TERMINAL_STATUSES and not run.get("logged"):
+        if job_data.get("status") in FINAL_STATUSES and not run.get("logged"):
             # The worker logs a share stop itself; a run that ends without one is logged here, once.
             plan_share.log_run_end(settings, str(budget_id))
     return execution_budget

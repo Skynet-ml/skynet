@@ -226,7 +226,9 @@ def _int(value: Any) -> int:
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _start(provider: str, argv: list[str], env: Mapping[str, str], cwd: Path) -> subprocess.Popen[str]:
+def _start(
+    provider: str, argv: list[str], env: Mapping[str, str], cwd: Path, settings: Settings
+) -> subprocess.Popen[str]:
     """Start a CLI in its own process group, with pipes for all three streams.
 
     Args:
@@ -234,14 +236,16 @@ def _start(provider: str, argv: list[str], env: Mapping[str, str], cwd: Path) ->
         argv: The full command.
         env: The CLI's environment, from :func:`cli_isolation.isolated_cli`.
         cwd: The directory the CLI runs in.
+        settings: Application settings, for the plan calibration gate.
 
     Returns:
         The running process; its process group id is its pid.
 
     Raises:
         CliRunError: When the binary is missing.
+        CalibrationInProgressError: When a plan calibration started after the caller's gate check.
     """
-    with calibration_state.spawn_guard():
+    with calibration_state.spawn_guard(settings):
         try:
             process = subprocess.Popen(
                 argv,
@@ -318,7 +322,7 @@ def _stream(
     Raises:
         CliRunError: When the binary is missing.
     """
-    process = _start(provider, argv, env, cwd)
+    process = _start(provider, argv, env, cwd, settings)
     timed_out = threading.Event()
 
     def expire() -> None:
@@ -724,7 +728,7 @@ def _codex_turn(
         SubscriptionRateLimitedError: When the subscription is capped.
         CliRunError: When the call fails.
     """
-    process = _start("codex", argv, env, cwd)
+    process = _start("codex", argv, env, cwd, settings)
     timed_out = threading.Event()
 
     def expire() -> None:

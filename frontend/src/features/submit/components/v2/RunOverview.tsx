@@ -57,7 +57,7 @@ export function planShareSummary(shares: readonly PlanShare[], uncapped: boolean
     const name = limit.startsWith(MODEL_LIMIT_PREFIX)
       ? `${cliLabel(cli)} ${limit.slice(MODEL_LIMIT_PREFIX.length)}`
       : cliLabel(cli);
-    return `${name} ${percent}%`;
+    return formatMsg("submit.budget.plan_share.part", { name, percent });
   });
   return formatMsg("submit.budget.plan_share.summary", { shares: parts.join(" · ") });
 }

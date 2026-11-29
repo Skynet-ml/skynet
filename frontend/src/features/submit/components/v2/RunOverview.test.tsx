@@ -374,7 +374,10 @@ void describe("planShareSummary", () => {
     assert.equal(summary, "submit.budget.plan_share.summary");
     // With a template in place, the parts read in the order the limits came.
     const held = globalThis.__APP_REQUEST_MESSAGES__;
-    globalThis.__APP_REQUEST_MESSAGES__ = { "submit.budget.plan_share.summary": "{shares}!" };
+    globalThis.__APP_REQUEST_MESSAGES__ = {
+      "submit.budget.plan_share.summary": "{shares}!",
+      "submit.budget.plan_share.part": "{name} {percent}%",
+    };
     try {
       assert.equal(
         planShareSummary(

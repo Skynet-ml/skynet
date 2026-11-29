@@ -44,7 +44,7 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .calibration_state import note_started, spawn_guard
+from .calibration_state import CalibrationInProgressError, note_started, spawn_guard
 from .cli_probe import CLI_IDS, cli_binary, cli_env
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -284,6 +284,7 @@ def refresh_claude_sign_in(settings: Settings) -> bool:
     ``/cost`` is a local command, so it uses no tokens. Claude Code checks
     its token when it starts and refreshes an expired one with its own lock
     and store, so a Claude Code session that runs at the same time keeps working.
+    While a plan calibration runs, only the calibrator's own refresh starts.
 
     Args:
         settings: Settings with ``claude_bin``.
@@ -307,8 +308,8 @@ def refresh_claude_sign_in(settings: Settings) -> bool:
         "--strict-mcp-config",
     ]
     with tempfile.TemporaryDirectory(prefix="skynet-claude-refresh-") as cwd:
-        with spawn_guard():
-            try:
+        try:
+            with spawn_guard(settings):
                 process = subprocess.Popen(
                     command,
                     stdin=subprocess.DEVNULL,
@@ -318,10 +319,10 @@ def refresh_claude_sign_in(settings: Settings) -> bool:
                     cwd=cwd,
                     env=cli_env(),
                 )
-            except OSError:
-                return False
-            # Quiet mode spares the plan calibrator's own sign-in refresh.
-            note_started(process.pid)
+                # Quiet mode spares the plan calibrator's own sign-in refresh.
+                note_started(process.pid)
+        except (OSError, CalibrationInProgressError):
+            return False
         try:
             process.communicate(timeout=_REFRESH_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
@@ -445,7 +446,8 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     """Send requests to a short ``codex app-server`` session and collect the answers.
 
     Codex can answer in any order, so the session ends only when every
-    request has an answer, or at the timeout.
+    request has an answer, or at the timeout. While a plan calibration runs,
+    only the calibrator's own session starts.
 
     Args:
         settings: Settings with ``codex_bin``.
@@ -463,8 +465,8 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     wanted = {request["id"] for request in requests}
     answers: dict[Any, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="skynet-codex-quota-") as cwd:
-        with spawn_guard():
-            try:
+        try:
+            with spawn_guard(settings):
                 process = subprocess.Popen(
                     [cli_binary("codex", settings), "app-server"],
                     stdin=subprocess.PIPE,
@@ -474,10 +476,10 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
                     cwd=cwd,
                     env=cli_env(),
                 )
-            except OSError:
-                return answers
-            # Quiet mode spares the plan calibrator's own quota reads.
-            note_started(process.pid)
+                # Quiet mode spares the plan calibrator's own quota reads.
+                note_started(process.pid)
+        except (OSError, CalibrationInProgressError):
+            return answers
         timer = threading.Timer(_TIMEOUT_SECONDS, process.kill)
         timer.start()
         try:

@@ -150,9 +150,15 @@ function sameLimit(a: PlanLimit, b: PlanLimit): boolean {
 /**
  * Keep the shares in step with the limits the run uses: add a new limit at
  * the default share, keep the user's share for a limit still in use, and drop
- * the rest. While the usage report has not loaded (`modelLimitsKnown` false),
- * a saved model-limit share of a CLI still in use stays, so a reload does not
- * lose it before the report arrives.
+ * the rest. A CLI's model limits are known only while its quota reading is
+ * `ok`. Until then (no report yet, or a reading that failed), a saved
+ * model-limit share of a CLI still in use stays, so a reload or a failed
+ * reading does not lose it.
+ *
+ * Args:
+ *   shares: The user's current shares.
+ *   limits: The limits the run uses (see `planLimits`).
+ *   report: The CLI usage report, or null while it has not loaded.
  *
  * Returns:
  *   `shares` itself when nothing changes, else the new list in `limits` order.
@@ -160,7 +166,7 @@ function sameLimit(a: PlanLimit, b: PlanLimit): boolean {
 export function syncPlanShares(
   shares: readonly PlanShare[],
   limits: readonly PlanLimit[],
-  modelLimitsKnown: boolean,
+  report: CliUsageReport | null,
 ): readonly PlanShare[] {
   const next: PlanShare[] = limits.map(
     (item) =>
@@ -169,14 +175,15 @@ export function syncPlanShares(
         percent: DEFAULT_PLAN_SHARE_PERCENT,
       },
   );
-  if (!modelLimitsKnown) {
-    for (const share of shares) {
-      const kept =
-        share.limit.startsWith(MODEL_LIMIT_PREFIX) &&
-        limits.some((item) => item.cli === share.cli) &&
-        !next.some((item) => sameLimit(item, share));
-      if (kept) next.push(share);
-    }
+  for (const share of shares) {
+    const modelLimitsKnown =
+      report?.clis.find((item) => item.cli === share.cli)?.quota.status === "ok";
+    const kept =
+      !modelLimitsKnown &&
+      share.limit.startsWith(MODEL_LIMIT_PREFIX) &&
+      limits.some((item) => item.cli === share.cli) &&
+      !next.some((item) => sameLimit(item, share));
+    if (kept) next.push(share);
   }
   const same =
     next.length === shares.length && next.every((share, index) => share === shares[index]);

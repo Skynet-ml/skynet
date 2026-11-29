@@ -21,10 +21,11 @@ from typing import Any
 
 import pytest
 
+from ...billing import cli_dispatch
 from ...billing.cli_dispatch import CliDispatcher
 from ...billing.tests.test_cli_runners import CLAUDE_SUCCESS, fake_cli, local_settings, printing
 from ...config import Settings
-from .. import calibration_state, plan_calibration, plan_share
+from .. import calibration_state, cli_quota, plan_calibration, plan_share
 from ..calibration_state import (
     IN_PROGRESS_KEY,
     blocks_work,
@@ -383,6 +384,66 @@ def test_a_pair_that_hits_the_time_bound_is_inconclusive(monkeypatch: pytest.Mon
     assert (rates, conclusive) == ([], False)
 
 
+def test_a_pair_without_a_start_reading_spends_nothing() -> None:
+    """A pair whose first quota read gives no reading ends inconclusive before any call."""
+    plan = ScriptedPlan()
+
+    rates, conclusive = measure_pair(
+        "claude",
+        CLAUDE_MODEL,
+        call=plan.call,
+        read_quotas=lambda: {"claude": {"status": "unavailable"}},
+        clock=FakeClock(),
+        cancelled=threading.Event(),
+    )
+
+    assert (rates, conclusive) == ([], False)
+    assert plan.tokens == 0
+
+
+def test_a_pair_ends_after_three_failed_reads_in_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the start reading, three failed quota reads in a row end the pair inconclusive."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    plan = ScriptedPlan()
+    reads = iter([plan.quotas()])
+
+    rates, conclusive = measure_pair(
+        "claude",
+        CLAUDE_MODEL,
+        call=plan.call,
+        read_quotas=lambda: next(reads, {"claude": {"status": "unavailable"}}),
+        clock=FakeClock(),
+        cancelled=threading.Event(),
+    )
+
+    assert (rates, conclusive) == ([], False)
+    assert plan.tokens == 3 * plan_calibration.CALLS_IN_FLIGHT * plan.tokens_per_call
+
+
+def test_a_good_read_resets_the_failed_read_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failed reads that are not in a row do not end the pair."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    plan = ScriptedPlan()
+    count = 0
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Fail every other read after the start reading.
+
+        Returns:
+            The plan's quotas, or a failed read.
+        """
+        nonlocal count
+        count += 1
+        return {"claude": {"status": "unavailable"}} if count % 2 == 0 else plan.quotas()
+
+    rates, conclusive = measure_pair(
+        "claude", CLAUDE_MODEL, call=plan.call, read_quotas=read, clock=FakeClock(), cancelled=threading.Event()
+    )
+
+    assert conclusive is True
+    assert [rate["limit"] for rate in rates] == ["weekly"]
+
+
 def test_inconclusive_calibration_keeps_the_old_rates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The final status is inconclusive and a pair without a new rate keeps its saved one."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
@@ -419,6 +480,34 @@ def test_done_calibration_saves_the_rates_and_cancels_the_runs(tmp_path: Path, m
     assert [(rate["limit"], rate["percent_per_million_tokens"]) for rate in status["rates"]] == [("weekly", 100.0)]
     assert runs.cancelled == ["run-1"]
     assert not blocks_work(settings)
+
+
+def test_a_run_created_after_the_first_list_is_cancelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A submit that passed the gate before it closed creates its run late; the calibrator lists runs again."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    runs = FakeRuns()
+    first_list = runs.list_active
+
+    def list_active() -> list[dict[str, Any]]:
+        """Return the runs, then let a late run appear after the first list.
+
+        Returns:
+            ``{id, label}`` entries.
+        """
+        found = first_list()
+        if not any(run["id"] == "late" for run in runs.runs):
+            runs.runs.append({"id": "late", "label": "Late run"})
+        return found
+
+    runs.list_active = list_active  # type: ignore[method-assign]
+    calibrator = fake_calibrator(settings, runs=runs)
+
+    calibrator.start()
+    calibrator.join(5)
+
+    assert calibrator.status()["status"] == "done"
+    assert runs.cancelled == ["late"]
 
 
 def test_a_second_start_is_refused_while_one_runs(tmp_path: Path) -> None:
@@ -593,7 +682,7 @@ def test_a_sweep_waits_for_a_calibrator_spawn_to_be_noted(tmp_path: Path) -> Non
 
     def spawn() -> None:
         """Start a fake calibrator CLI, let a sweep try to run, then note it."""
-        with calibrator_bypass(), calibration_state.spawn_guard():
+        with calibrator_bypass(), calibration_state.spawn_guard(settings):
             procs.add(_cli(500, settings.claude_bin))
             spawned.set()
             time.sleep(0.1)
@@ -610,12 +699,41 @@ def test_a_sweep_waits_for_a_calibrator_spawn_to_be_noted(tmp_path: Path) -> Non
     assert procs.signals == []
 
 
-def test_spawn_guard_holds_nothing_outside_the_bypass() -> None:
-    """Other callers' CLI spawns never wait for a quiet-mode sweep; the calibrator's hold the lock."""
-    with calibration_state.spawn_guard():
-        assert not calibration_state.spawn_lock.locked()
-    with calibrator_bypass(), calibration_state.spawn_guard():
+def test_spawn_guard_holds_the_lock_and_refuses_other_spawns_while_a_calibration_runs(tmp_path: Path) -> None:
+    """Every spawn holds the lock; while a calibration runs only the calibrator's spawn passes."""
+    settings = _settings(tmp_path)
+    with calibration_state.spawn_guard(settings):
         assert calibration_state.spawn_lock.locked()
+    _running(settings)
+
+    with pytest.raises(calibration_state.CalibrationInProgressError), calibration_state.spawn_guard(settings):
+        pytest.fail("a spawn outside the bypass ran while a calibration runs")
+    assert not calibration_state.spawn_lock.locked()
+    with calibrator_bypass(), calibration_state.spawn_guard(settings):
+        assert calibration_state.spawn_lock.locked()
+
+
+def test_a_spawn_that_waits_for_a_sweep_sees_the_calibration_start(tmp_path: Path) -> None:
+    """A call that passed the gate before the calibration started is refused when its spawn gets the lock."""
+    settings = _settings(tmp_path)
+    outcome: list[str] = []
+
+    def spawn() -> None:
+        """Try a spawn outside the bypass."""
+        try:
+            with calibration_state.spawn_guard(settings):
+                outcome.append("spawned")
+        except calibration_state.CalibrationInProgressError:
+            outcome.append("refused")
+
+    with calibration_state.spawn_lock:
+        spawner = threading.Thread(target=spawn)
+        spawner.start()
+        time.sleep(0.05)
+        _running(settings)
+    spawner.join(5)
+
+    assert outcome == ["refused"]
 
 
 def test_watchdog_stops_a_late_process_and_spares_calibrator_children(tmp_path: Path) -> None:
@@ -800,6 +918,48 @@ def test_dispatch_is_refused_while_a_calibration_runs(tmp_path: Path) -> None:
     assert result.status == 409
     assert IN_PROGRESS_KEY in result.body.decode()
     assert not (tmp_path / "claude.log").exists()
+
+
+def test_a_dispatch_that_passed_the_gate_is_refused_at_the_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that passed the dispatch gate just before a calibration started gets the same 409 and runs no CLI."""
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+    settings = local_settings(tmp_path)
+    _running(settings)
+    monkeypatch.setattr(cli_dispatch, "blocks_work", lambda _settings: False)
+
+    result = CliDispatcher(None, "claude", CLAUDE_MODEL, "agent", settings).dispatch(
+        "/chat/completions", {"model": CLAUDE_MODEL, "messages": [{"role": "user", "content": "ping"}]}
+    )
+
+    assert result.status == 409
+    assert json.loads(result.body)["error"]["code"] == IN_PROGRESS_KEY
+    assert not (tmp_path / "claude.log").exists()
+
+
+def test_quota_spawns_are_refused_while_a_calibration_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claude sign-in refresh and the codex quota session start no CLI outside the bypass."""
+    settings = _settings(tmp_path)
+    _running(settings)
+    cli_quota.clear_quota_cache()
+
+    def no_spawn(*args: Any, **kwargs: Any) -> None:
+        """Fail the test if a CLI would start.
+
+        Args:
+            *args: Popen arguments.
+            **kwargs: Popen keyword arguments.
+        """
+        del args, kwargs
+        pytest.fail("a quota CLI started while a calibration runs")
+
+    monkeypatch.setattr(cli_quota.subprocess, "Popen", no_spawn)
+    try:
+        assert cli_quota.refresh_claude_sign_in(settings) is False
+        assert cli_quota._codex_requests(settings, [{"id": 2, "method": "account/rateLimits/read"}]) == {}
+    finally:
+        cli_quota.clear_quota_cache()
 
 
 def test_calibrator_calls_pass_the_gate_and_are_noted(tmp_path: Path) -> None:

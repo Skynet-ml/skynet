@@ -53,6 +53,7 @@ import {
   SAVED_SECRETS_CHANGED_EVENT,
   type SavedSecret,
 } from "@/shared/lib/api";
+import { cliLabel } from "@/features/local-runtime";
 import { runHref, type ApiSource } from "@/shared/lib/api-route";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { requestSandboxProvider, type SandboxProviders } from "@/shared/lib/sandbox-provider";
@@ -62,7 +63,7 @@ import {
   SETUP_SUBMITTED_EVENT,
   clearSetupDraft,
 } from "@/shared/lib/setup-draft";
-import { msg, type MessageKey } from "@/shared/lib/messages";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { getActiveMessages } from "@/shared/lib/runtime-messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
@@ -76,7 +77,10 @@ import { limitCleared as isLimitCleared, restoreSavedLimit, runBalance } from ".
 import { usePlanBudgetUncapped } from "./use-plan-budget-uncapped";
 import { cloneToSlices } from "../lib/clone-payload";
 import {
+  MODEL_LIMIT_PREFIX,
   PLAN_SHARE_ABOVE_REMAINDER,
+  PLAN_SHARE_LIMIT_MISSING,
+  WEEKLY_LIMIT,
   normalizePlanShares,
   planLimits as computePlanLimits,
   planReadings,
@@ -177,6 +181,45 @@ const ASCENT_TOML = "ascent.toml";
 const CONTRACT_CHECK_DELAY_MS = 400;
 // The frame's budget toast id, so a plan refusal replaces a held Continue's toast.
 const PLAN_SHARE_TOAST_ID = "submit-budget-shortfall";
+
+/**
+ * The toast text for a server 422 that refuses a plan share. The server
+ * names the CLI and the limit by their ids (`claude`, `model:Opus`), so the
+ * text uses the labels the plan-share card shows.
+ *
+ * Args:
+ *   err: The refusal, with `cli`, `limit` and, when above the remainder,
+ *     `remaining_percent` in its params.
+ *   shares: The shares the run sent, for the refused share's percent.
+ *
+ * Returns:
+ *   The message, or the generic plan-share error when the params are not usable.
+ */
+function planShareRefusalMessage(err: ApiError, shares: readonly PlanShare[]): string {
+  const { cli, limit, remaining_percent: remaining } = err.params ?? {};
+  const known =
+    (cli === "codex" || cli === "claude") &&
+    typeof limit === "string" &&
+    (limit === WEEKLY_LIMIT || limit.startsWith(MODEL_LIMIT_PREFIX));
+  if (known) {
+    const share = shares.find((item) => item.cli === cli && item.limit === limit);
+    if (err.code === PLAN_SHARE_ABOVE_REMAINDER && share && typeof remaining === "number") {
+      return planShareOverMessage({ ...share, remaining });
+    }
+    // The server text has a slot for a model name. The weekly limit has no
+    // translated name for that slot, so it has its own text.
+    if (limit === WEEKLY_LIMIT && err.code === PLAN_SHARE_LIMIT_MISSING) {
+      return formatMsg("submit.budget.plan_share.error.weekly_missing", { cli: cliLabel(cli) });
+    }
+    const text = knownErrorCodeMessage(err.code, {
+      cli: cliLabel(cli),
+      limit: limit.startsWith(MODEL_LIMIT_PREFIX) ? limit.slice(MODEL_LIMIT_PREFIX.length) : limit,
+      remaining_percent: remaining,
+    });
+    if (text) return text;
+  }
+  return userErrorMessage(err, msg("submit.budget.plan_share.error.server"));
+}
 
 /** The draft's repository files other than ascent.toml, or undefined when there are none. */
 function otherFiles(files: Readonly<Record<string, string>>): Record<string, string> | undefined {
@@ -738,13 +781,12 @@ export function WizardV2Provider({
     [patchOptimizer],
   );
   // New limits start at the default share and dropped ones leave; until the
-  // report loads, a saved model-limit share stays (`syncPlanShares`).
-  const usageLoaded = usageReport !== null;
+  // CLI's reading is ok, a saved model-limit share stays (`syncPlanShares`).
   useEffect(() => {
     if (!planBudget) return;
-    const next = syncPlanShares(planShares, planLimits, usageLoaded);
+    const next = syncPlanShares(planShares, planLimits, usageReport);
     if (next !== planShares) setPlanShares(next);
-  }, [planBudget, planShares, planLimits, usageLoaded, setPlanShares]);
+  }, [planBudget, planShares, planLimits, usageReport, setPlanShares]);
   const planRemainders = useMemo(
     () => computePlanRemainders(usageReport, planLimits),
     [usageReport, planLimits],
@@ -870,15 +912,9 @@ export function WizardV2Provider({
     // The server read the plan limits again and found a share above what is
     // left, or a share whose limit the plan does not show.
     if (err instanceof ApiError && planShareRefused(err.code)) {
-      toast.error(
-        shortfallToast(
-          planShareOver && err.code === PLAN_SHARE_ABOVE_REMAINDER
-            ? planShareOverMessage(planShareOver)
-            : userErrorMessage(err, msg("submit.budget.plan_share.error.server")),
-          null,
-        ),
-        { toastId: PLAN_SHARE_TOAST_ID },
-      );
+      toast.error(shortfallToast(planShareRefusalMessage(err, planShares), null), {
+        toastId: PLAN_SHARE_TOAST_ID,
+      });
       submittingRef.current = false;
       setSubmitPhase("idle");
       return;

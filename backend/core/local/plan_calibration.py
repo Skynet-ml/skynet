@@ -75,6 +75,9 @@ MAX_PAIR_SECONDS = 45 * 60
 CALLS_IN_FLIGHT = 4
 # Claude's usage endpoint answers 429 to bursts of reads.
 READ_INTERVAL_SECONDS = 20.0
+# Without readings no rate can come, so a pair stops after this many failed
+# reads in a row instead of spending to the token or time bound.
+MAX_FAILED_READS = 3
 WATCHDOG_INTERVAL_SECONDS = 0.25
 KILL_GRACE_SECONDS = 5.0
 SCHEDULER_POLL_SECONDS = 60.0
@@ -544,7 +547,9 @@ def measure_pair(
         cancelled: Set when the user cancels.
 
     Returns:
-        The measured rates, and ``True`` when every limit got a rate.
+        The measured rates, and ``True`` when every limit got a rate. A pair
+        without a start reading, or with :data:`MAX_FAILED_READS` failed
+        reads in a row, ends inconclusive.
 
     Raises:
         CalibrationCancelledError: When ``cancelled`` is set.
@@ -553,9 +558,12 @@ def measure_pair(
     edges = [_Edge(limit) for limit in _model_limits(quota, cli, model)]
     for edge in edges:
         reading = limit_reading(quota, edge.limit)
-        if reading is not None:
-            edge.update(reading["used_percent"], 0)
+        if reading is None:
+            logger.info("Plan calibration: %s %s has no start reading for %s", cli, model, edge.limit)
+            return [], False
+        edge.update(reading["used_percent"], 0)
     tokens = 0
+    failed_reads = 0
     started = last_read = clock()
     while not all(edge.rate is not None for edge in edges):
         if cancelled.is_set():
@@ -567,8 +575,12 @@ def measure_pair(
             continue
         quota = read_quotas().get(cli)
         last_read = clock()
+        readings = {edge.limit: limit_reading(quota, edge.limit) for edge in edges if edge.rate is None}
+        failed_reads = failed_reads + 1 if None in readings.values() else 0
+        if failed_reads >= MAX_FAILED_READS:
+            break
         for edge in edges:
-            reading = limit_reading(quota, edge.limit)
+            reading = readings.get(edge.limit)
             if reading is not None:
                 edge.update(reading["used_percent"], tokens)
     measured_at = clock().isoformat()
@@ -584,7 +596,7 @@ def measure_pair(
         if edge.rate is not None
     ]
     if len(rates) < len(edges):
-        logger.info("Plan calibration: %s %s ended at a bound after %s tokens", cli, model, tokens)
+        logger.info("Plan calibration: %s %s ended without every rate after %s tokens", cli, model, tokens)
     return rates, len(rates) == len(edges)
 
 
@@ -918,6 +930,9 @@ class PlanCalibrator:
                     quiet.start()
                     conclusive = True
                     for cli, model in pairs:
+                        # A submit can pass the gate just before it closes and
+                        # create its run after the first list.
+                        self._cancel_runs()
                         found, complete = measure_pair(
                             cli,
                             model,

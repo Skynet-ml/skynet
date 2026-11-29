@@ -58,7 +58,25 @@ const SCOPES: SearchScope[] = ["all", "chats", "pages", "actions", "settings"];
 const ALL_LIMIT = 5;
 const SCOPED_LIMIT = 20;
 
+// 400ms matches the chat list search, so the server sees one request per typing pause.
+const CHAT_SEARCH_DEBOUNCE_MS = 400;
+
 type ChatRow = { id: string; title: string; pinned: boolean; updatedAt: string; preview: string | null };
+
+/**
+ * Add the server's search hits to the loaded chats, so each chat shows once.
+ *
+ * Args:
+ *   local: The chats the palette loaded when it opened.
+ *   server: The chats the server matched for the query.
+ *
+ * Returns:
+ *   The local chats, then the server hits that are not among them.
+ */
+export function mergeChatRows(local: ChatRow[], server: ChatRow[]): ChatRow[] {
+  const seen = new Set(local.map((row) => row.id));
+  return [...local, ...server.filter((row) => !seen.has(row.id))];
+}
 
 /** Render the global navigation/search trigger and its command palette. */
 export function GlobalSearch() {
@@ -74,6 +92,8 @@ export function GlobalSearch() {
   const [scope, setScope] = React.useState<SearchScope>("all");
   const [activeIndex, setActiveIndex] = React.useState(0);
   const [chats, setChats] = React.useState<ChatRow[]>([]);
+  // The server also matches message text, which the loaded titles and previews do not hold.
+  const [serverChats, setServerChats] = React.useState<ChatRow[]>([]);
   const [chatsLoading, setChatsLoading] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   // Read the Mac app's link again each time the palette opens.
@@ -151,7 +171,7 @@ export function GlobalSearch() {
     }));
     // Pinned chats first, then the last updated, as the chat list shows them.
     const time = (iso: string) => new Date(iso).getTime() || 0;
-    const chatItems: SearchItem[] = [...chats]
+    const chatItems: SearchItem[] = mergeChatRows(chats, serverChats)
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || time(b.updatedAt) - time(a.updatedAt))
       .map((chat) => ({
         id: `chat-${chat.id}`,
@@ -164,12 +184,13 @@ export function GlobalSearch() {
         run: () => router.push(`/chat?chat=${encodeURIComponent(chat.id)}`),
       }));
     return [...chatItems, ...pages, ...actions, ...settings];
-  }, [agentPanel, isAdmin, openTo, router, locale, linkState, chats]);
+  }, [agentPanel, isAdmin, openTo, router, locale, linkState, chats, serverChats]);
 
   const filteredItems = React.useMemo(() => {
     const trimmed = query.trim();
     const limit = scope === "all" ? ALL_LIMIT : SCOPED_LIMIT;
     const inScope = items.filter((item) => scope === "all" || item.group === scope);
+    const serverHits = new Set(serverChats.map((chat) => `chat-${chat.id}`));
     if (!trimmed) {
       // With no query, All shows the recent chats and every page and action.
       let chatCount = 0;
@@ -181,7 +202,10 @@ export function GlobalSearch() {
     const scored = inScope
       .map((item) => ({
         item,
-        score: fuzzyScoreEntry(trimmed, item.label, [item.description, ...item.keywords]),
+        // A server hit can match only the message text; it stays, below every local match.
+        score:
+          fuzzyScoreEntry(trimmed, item.label, [item.description, ...item.keywords]) ||
+          (serverHits.has(item.id) ? Number.MIN_VALUE : 0),
       }))
       .filter((entry) => entry.score > 0)
       // The sort is stable, so equal scores keep the list order.
@@ -210,7 +234,7 @@ export function GlobalSearch() {
       },
     };
     return [...matches, ask];
-  }, [agentPanel, items, query, router, scope]);
+  }, [agentPanel, items, query, router, scope, serverChats]);
 
   React.useEffect(() => {
     setActiveIndex(0);
@@ -246,6 +270,32 @@ export function GlobalSearch() {
       controller.abort();
     };
   }, [open]);
+
+  const chatQuery = open && (scope === "all" || scope === "chats") ? query.trim() : "";
+  React.useEffect(() => {
+    setServerChats([]);
+    if (!chatQuery) return;
+    const controller = new AbortController();
+    let started = false;
+    const timer = window.setTimeout(() => {
+      started = true;
+      setChatsLoading(true);
+      void listConversations({ q: chatQuery }, controller.signal)
+        .then((rows) => {
+          if (rows && !controller.signal.aborted) setServerChats(rows);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!controller.signal.aborted) setChatsLoading(false);
+        });
+    }, CHAT_SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      // An aborted search skips its own finally, so the spinner stops here.
+      if (started) setChatsLoading(false);
+    };
+  }, [chatQuery]);
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

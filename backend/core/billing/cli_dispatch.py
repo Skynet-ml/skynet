@@ -32,7 +32,7 @@ import httpx
 
 from .. import config
 from ..config import Settings
-from ..local.calibration_state import IN_PROGRESS_KEY, blocks_work
+from ..local.calibration_state import IN_PROGRESS_KEY, CalibrationInProgressError, blocks_work
 from ..local.cli_catalog import CliProvider, RetiredEffort, cli_efforts, cli_fast, cli_model_arg, current_cli_slug
 from ..local.cli_probe import read_cli_limits, write_cli_limit
 from ..local.plan_share import enforce_call
@@ -57,6 +57,7 @@ _UNSUPPORTED_PATHS = frozenset({"/responses", "/embeddings"})
 _RETRY_DELAYS_SECONDS = (2.0, 4.0, 8.0)
 _MAX_REQUEST_BYTES = 32 * 1024 * 1024
 _PRICE_TIMEOUT_SECONDS = 10
+_CALIBRATION_MESSAGE = "A plan calibration is running; try again when it ends."
 # The request field that carries the turn's effort to the CLI. A plain
 # ``reasoning_effort`` cannot do it: dspy adds ``"low"`` to a call whose LM has
 # no effort, so it would override the CLI's default on turns with no pick.
@@ -654,7 +655,7 @@ class CliDispatcher:
         """
         del protocol_headers
         if blocks_work(self.settings):
-            return _error(409, IN_PROGRESS_KEY, "A plan calibration is running; try again when it ends.")
+            return _error(409, IN_PROGRESS_KEY, _CALIBRATION_MESSAGE)
         if path in _UNSUPPORTED_PATHS:
             return _error(
                 422, "subscription.unsupported_path", "Subscription models serve only chat completions and messages."
@@ -764,6 +765,10 @@ class CliDispatcher:
                     with contextlib.suppress(OSError, ValueError):
                         write_cli_limit(self.settings, provider, error.reset_at, error.message)  # type: ignore[arg-type]
                 continue
+            except CalibrationInProgressError:
+                evidence.update(cli=provider, status=409, failure=_CALIBRATION_MESSAGE, dispatched=False)
+                _note_capped_runs(evidence, capped_runs)
+                return _error(409, IN_PROGRESS_KEY, _CALIBRATION_MESSAGE), evidence
             except CliRunError as error:
                 evidence.update(cli=provider, status=502, failure=error.message)
                 if not error.started:

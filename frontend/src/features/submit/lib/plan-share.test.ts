@@ -82,14 +82,14 @@ test("the remainder is 100 minus the used percent, and null without a reading", 
 
 test("sync adds new limits at the default, keeps known shares, and drops unused ones", () => {
   const limits = planLimits([opus, codex], usage);
-  const first = syncPlanShares([], limits, true);
+  const first = syncPlanShares([], limits, usage);
   assert.deepEqual(
     first.map((share) => share.percent),
     [DEFAULT_PLAN_SHARE_PERCENT, DEFAULT_PLAN_SHARE_PERCENT, DEFAULT_PLAN_SHARE_PERCENT],
   );
-  assert.equal(syncPlanShares(first, limits, true), first);
+  assert.equal(syncPlanShares(first, limits, usage), first);
   const edited = first.map((share) => (share.cli === "codex" ? { ...share, percent: 30 } : share));
-  const onlyCodex = syncPlanShares(edited, planLimits([codex], usage), true);
+  const onlyCodex = syncPlanShares(edited, planLimits([codex], usage), usage);
   assert.deepEqual(onlyCodex, [{ cli: "codex", limit: "weekly", percent: 30 }]);
 });
 
@@ -98,8 +98,24 @@ test("sync keeps a saved model share while the report has not loaded", () => {
     { cli: "claude" as const, limit: "weekly" as const, percent: 5 },
     { cli: "claude" as const, limit: "model:Opus" as const, percent: 9 },
   ];
-  assert.equal(syncPlanShares(saved, planLimits([opus], null), false), saved);
-  assert.deepEqual(syncPlanShares(saved, planLimits([opus], null), true), [saved[0]]);
+  assert.equal(syncPlanShares(saved, planLimits([opus], null), null), saved);
+  assert.deepEqual(syncPlanShares(saved, planLimits([opus], null), usage), [saved[0]]);
+});
+
+test("sync keeps a saved model share while that CLI's reading is not ok", () => {
+  const saved = [
+    { cli: "claude" as const, limit: "weekly" as const, percent: 5 },
+    { cli: "claude" as const, limit: "model:Opus" as const, percent: 9 },
+  ];
+  const failed = report({ claude: { status: "unavailable", windows: [] } });
+  assert.equal(syncPlanShares(saved, planLimits([opus], failed), failed), saved);
+  // A reading of another CLI does not make Claude's model limits known.
+  const codexOnly = report({ codex: { status: "ok", windows: [] } });
+  assert.equal(syncPlanShares(saved, planLimits([opus], codexOnly), codexOnly), saved);
+  // A model share of a CLI the run no longer uses still leaves.
+  assert.deepEqual(syncPlanShares(saved, planLimits([codex], failed), failed), [
+    { cli: "codex", limit: "weekly", percent: DEFAULT_PLAN_SHARE_PERCENT },
+  ]);
 });
 
 test("a share above its known remainder blocks; an unknown remainder does not", () => {

@@ -36,12 +36,18 @@ CALIBRATION_FILENAME = "plan_calibration.json"
 IN_PROGRESS_KEY = "calibration.in_progress"
 RUNNING = "running"
 
+
+class CalibrationInProgressError(Exception):
+    """A CLI spawn was refused because a plan calibration runs."""
+
+
 _lock = threading.Lock()
 _bypass: contextvars.ContextVar[bool] = contextvars.ContextVar("plan_calibration_bypass", default=False)
 _started_lock = threading.Lock()
 _started: set[int] = set()
-# Held by the calibrator from its CLI spawn until note_started, and by each
-# quiet-mode sweep, so a sweep never sees a calibrator CLI before it is noted.
+# Held by each CLI spawn until its note_started and gate check, and by each
+# quiet-mode sweep, so a sweep never sees a calibrator CLI before it is noted
+# and no other CLI starts after a sweep without seeing the gate.
 spawn_lock = threading.Lock()
 
 
@@ -165,18 +171,26 @@ def bypass_active() -> bool:
 
 
 @contextlib.contextmanager
-def spawn_guard() -> Iterator[None]:
-    """Hold :data:`spawn_lock` around a CLI spawn and its :func:`note_started`, inside the bypass only.
+def spawn_guard(settings: Settings) -> Iterator[None]:
+    """Hold :data:`spawn_lock` around a CLI spawn and its :func:`note_started`, and check the gate again.
 
-    Outside the bypass nothing is held, so other callers never wait for a sweep.
+    A call can pass the gate just before a calibration starts. Under the lock
+    a spawn either sees the ``running`` state and stops, or starts before the
+    next sweep, which then stops it. A sweep holds the lock only for one
+    process listing and its signals, so a spawn never waits long.
+
+    Args:
+        settings: Settings with ``local_mode`` and ``local_state_dir``.
 
     Yields:
         Nothing; the lock holds while the block runs.
+
+    Raises:
+        CalibrationInProgressError: When a calibration runs and this is not the calibrator's call.
     """
-    if not _bypass.get():
-        yield
-        return
     with spawn_lock:
+        if blocks_work(settings):
+            raise CalibrationInProgressError
         yield
 
 

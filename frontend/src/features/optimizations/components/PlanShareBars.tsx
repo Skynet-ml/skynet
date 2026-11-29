@@ -1,5 +1,6 @@
 "use client";
 
+import { cliLabel } from "@/features/local-runtime";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -8,8 +9,6 @@ import type { OptimizationSummaryResponse } from "@/shared/types/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import type { PlanShare } from "@/shared/types/execution-budget";
 import { planShareModel } from "../lib/budget-pace";
-
-const CLI_NAMES: Record<PlanShare["cli"], string> = { codex: "Codex", claude: "Claude" };
 
 /**
  * Whether a run runs on this Mac. The Mac app also shows hosted runs, and
@@ -38,7 +37,7 @@ export function PlanShareBars({ shares }: { shares: PlanShare[] }) {
   return (
     <ul className="flex flex-col gap-3">
       {shares.map((share) => {
-        const cli = CLI_NAMES[share.cli] ?? share.cli;
+        const cli = cliLabel(share.cli);
         const model = planShareModel(share);
         return (
           <li key={`${share.cli}:${share.limit}`} className="space-y-1.5 py-1">

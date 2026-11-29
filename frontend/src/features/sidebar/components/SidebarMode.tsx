@@ -18,6 +18,7 @@ import {
   ChartLineUp,
   ChatsCircle,
   Check,
+  ClockCounterClockwise,
   FunnelSimple,
   NotePencil,
 } from "@/shared/ui/icons";
@@ -32,7 +33,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { chatToMarkdown } from "@/shared/lib/chat-export";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
 import {
@@ -511,6 +514,40 @@ export function SidebarChats({
           />
         )}
       </div>
+    </>
+  );
+}
+
+/**
+ * The phone's way to the chat list: a button that opens the Chats view in a sheet.
+ * The phone shell has no sidebar.
+ */
+export function ChatHistoryButton() {
+  const [open, setOpen] = React.useState(false);
+  const label = msg("sidebar.mode.chats");
+  // The Sheet's side is physical: the start edge is left in LTR, right in RTL.
+  const side = getActiveDir() === "rtl" ? "right" : "left";
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={label}
+        onClick={() => setOpen(true)}
+      >
+        <ClockCounterClockwise className="size-5" aria-hidden="true" />
+      </Button>
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetContent side={side} className="flex w-[min(320px,85vw)] flex-col p-0">
+          <SheetHeader className="border-b border-border/40 p-3">
+            <SheetTitle className="text-center">{label}</SheetTitle>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+            <SidebarChats active={open} onNavigate={() => setOpen(false)} />
+          </div>
+        </SheetContent>
+      </Sheet>
     </>
   );
 }
