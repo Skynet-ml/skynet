@@ -652,19 +652,21 @@ def test_an_engine_with_a_model_only_proposer_refuses_each_tool_setting_at_stagi
 
 
 @pytest.mark.parametrize("engine", ["gepa", "best_of_n", "autosaddler"])
+@pytest.mark.parametrize("max_tool_calls", [None, 100])
 def test_an_engine_with_a_model_only_proposer_applies_the_reasoning_effort(
-    engine: str, monkeypatch: pytest.MonkeyPatch
+    engine: str, max_tool_calls: int | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Stage a reasoning effort and the default tool budget, which the loop's model calls apply (SKY-829).
 
     Args:
         engine: A single engine whose built-in proposer makes model calls only.
+        max_tool_calls: No cap, or the 100 that a run from before SKY-1032 holds in its stored request.
         monkeypatch: Pytest fixture for the fake fetch.
     """
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": engine},
-        "proposer": {"max_tool_calls": BlackboxProposer().max_tool_calls},
+        "proposer": {"max_tool_calls": max_tool_calls},
         "reflection_model_config": {"name": "vendor/m", "extra": {"reasoning_effort": "high"}},
     }
 

@@ -49,7 +49,7 @@ Il terzo passaggio è **Ottimizzatore** («Ottimizzatore, modelli e budget»).
 
 - Lascia l'ottimizzatore su **Auto**.
 - Seleziona un **Modello di riflessione**. L'ottimizzatore lo usa per scrivere nuove versioni. Questo modello è obbligatorio.
-- In **Budget**, lascia **Esecuzioni dello scorer max** al valore predefinito di 200.
+- In **Budget**, lascia vuoto **Esecuzioni dello scorer max**. Così il budget totale ferma l'esecuzione.
 
 Leggi [Motori](/docs/concepts/engines) per scegliere un motore specifico.
 

@@ -14,7 +14,6 @@ registerHooks({
 const {
   AUTO_MIN_SCORER_RUNS,
   DEFAULT_PROPOSER,
-  MAX_TOOL_CALLS_LIMITS,
   minScorerRuns,
   proposerKnobs,
   supportsIterationLimit,
@@ -54,8 +53,6 @@ test("proposer knobs follow the engine that reads them, and Auto exposes them al
   assert.deepEqual(proposerKnobs("auto"), { candidates: true, ralph: true });
 });
 
-test("the tool-call cap defaults to 100 within the backend range", () => {
-  assert.equal(DEFAULT_PROPOSER.max_tool_calls, 100);
-  assert.ok(DEFAULT_PROPOSER.max_tool_calls! >= MAX_TOOL_CALLS_LIMITS.min);
-  assert.ok(DEFAULT_PROPOSER.max_tool_calls! <= MAX_TOOL_CALLS_LIMITS.max);
+test("the proposer sets no tool-call cap", () => {
+  assert.equal(DEFAULT_PROPOSER.max_tool_calls, undefined);
 });

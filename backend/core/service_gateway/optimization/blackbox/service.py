@@ -61,6 +61,7 @@ from ....models.blackbox import (
     BLACKBOX_REPO_ENGINES,
     BLACKBOX_STRATEGY_AUTO,
     BLACKBOX_TARGET_REPO,
+    MAX_SCORER_RUNS,
     TARGET_RETIRED,
     BlackboxBudget,
     BlackboxCandidateNode,
@@ -136,6 +137,9 @@ CASE_SPLIT_KEY = "case_split"
 # Progress events per run are capped near this many so a 100k-run budget
 # does not flood the job log.
 _PROGRESS_EVENTS = 100
+# With no scorer-run cap there is no total to divide, so an event goes out
+# after the first run and then every this many runs.
+_UNCAPPED_PROGRESS_STEP = 10
 
 # No choice, or one of the catalog's ``ReasoningEffort`` levels (core/api/model_catalog.py). Pi and Prime Agent put
 # the effort into a shell command line, so a free-form value must never reach them. An empty string is no choice:
@@ -519,7 +523,8 @@ def validate_job(payload: BlackboxRunRequest | JobSpec, *, api_bases: dict[str, 
     # state one here.
     if payload.max_cost_cents is None and payload.execution_budget_id is None:
         raise ServiceError("Set a total spending budget before starting an upstream agent proposer.")
-    if payload.strategy.mode == "auto" and payload.budget.max_scorer_runs < len(AUTO_ENGINES) + 1:
+    runs = payload.budget.max_scorer_runs
+    if payload.strategy.mode == "auto" and runs is not None and runs < len(AUTO_ENGINES) + 1:
         raise ServiceError(f"Auto needs at least {len(AUTO_ENGINES) + 1} scorer runs.")
 
 
@@ -1003,11 +1008,15 @@ def _version_history(server: EvalServer, val_scores: dict[str, float] | None = N
     return versions
 
 
-def _progress_listener(progress_callback: ProgressCallback | None) -> Callable[[EvalServer, float | None], None]:
+def _progress_listener(
+    progress_callback: ProgressCallback | None, capped: bool
+) -> Callable[[EvalServer, float | None], None]:
     """Build the eval-server listener that reports scorer-run progress.
 
     Args:
         progress_callback: The job's progress sink, if any.
+        capped: Whether the run has a scorer-run cap. Without one the events
+            carry the count only, every few runs, and no total or percent.
 
     Returns:
         A listener for ``EvalServer(on_eval=...)``.
@@ -1020,16 +1029,25 @@ def _progress_listener(progress_callback: ProgressCallback | None) -> Callable[[
             server: The run's root eval server.
             score: The score just recorded, or ``None`` after a metric error.
         """
-        step = max(1, server.max_evals // _PROGRESS_EVENTS)
-        if progress_callback is None or (server.used % step and server.used != server.max_evals):
+        if progress_callback is None:
             return
+        if capped:
+            step = max(1, server.max_evals // _PROGRESS_EVENTS)
+            if server.used % step and server.used != server.max_evals:
+                return
+            total, percent = server.max_evals, round(100.0 * server.used / server.max_evals, 1)
+        else:
+            # The server's MAX_SCORER_RUNS is no real total, so no event shows it (SKY-1032).
+            if server.used != 1 and server.used % _UNCAPPED_PROGRESS_STEP:
+                return
+            total, percent = None, None
         progress_callback(
             PROGRESS_OPTIMIZER,
             {
                 TQDM_DESC_KEY: "scorer runs",
-                TQDM_TOTAL_KEY: server.max_evals,
+                TQDM_TOTAL_KEY: total,
                 TQDM_N_KEY: server.used,
-                TQDM_PERCENT_KEY: round(100.0 * server.used / server.max_evals, 1),
+                TQDM_PERCENT_KEY: percent,
                 "last_score": score,
                 "best_score": server.raw_score(server.best_score),
             },
@@ -1372,10 +1390,11 @@ def _run_job(
     direction = outcome_rules.get("direction") or MAXIMIZE
     server = EvalServer(
         warn_once_without_feedback(scorer),
-        max_evals=job.budget.max_scorer_runs,
-        on_eval=_progress_listener(progress_callback),
+        max_evals=job.budget.max_scorer_runs or MAX_SCORER_RUNS,
+        on_eval=_progress_listener(progress_callback, capped=job.budget.max_scorer_runs is not None),
         direction=direction,
         score_directions=outcome_rules.get("scores") or {},
+        uncapped=job.budget.max_scorer_runs is None,
     )
     engine_progress = _without_unscored(progress_callback, server)
     seed_candidate = job.seed_candidate
@@ -1504,7 +1523,7 @@ def _run_job(
         "optimizing: mode=%s engine=%s, budget %d scorer run(s)%s",
         job.strategy.mode,
         job.strategy.engine or BLACKBOX_STRATEGY_AUTO,
-        job.budget.max_scorer_runs,
+        server.max_evals,
         iterations,
     )
     selection_scope = "validation" if splits.val else "training"

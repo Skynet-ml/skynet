@@ -58,7 +58,7 @@ from ....sandbox.grants import Grant, GrantError
 from ....sandbox.trees import TreeRejectedError
 from ....worker.engine_loop import ModelCallFailedError
 from ..budget_stop import BudgetReached
-from . import sandbox_log, shinka_bundle
+from . import loop_tools, sandbox_log, shinka_bundle
 from .feedback import emit_candidate, emit_case_scored, emit_scorer_feedback
 from .native_runtime import (
     SHINKA_IMAGE_PYTHON,
@@ -952,8 +952,9 @@ class _AgentSession:
 
         Returns:
             ``{"files", "text", "tool_calls", "tool_cap_reached"}``: the version's files, the agent's last
-            reply and the tool calls it spent; or ``{"error": ...}`` when a model call failed, the parent
-            could not be written, or the session added or changed more files than a tree listing holds.
+            reply, the tool calls it spent and whether the tool-call cap or the prompt cap ended it; or
+            ``{"error": ...}`` when a model call failed, the parent could not be written, or the session added or
+            changed more files than a tree listing holds.
 
         Raises:
             GrantError: When the loop cannot resolve the box's grants; every session would fail the same way.
@@ -1015,7 +1016,10 @@ class _AgentSession:
                     calls += 1
                     output, tree = self._tool(call, tree)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
-            if self.max_tool_calls is not None and calls >= self.max_tool_calls:
+            capped = self.max_tool_calls is not None and calls >= self.max_tool_calls
+            # Every turn sends the whole transcript again. With no tool-call cap, the prompt cap ends the session
+            # with the files it wrote, before the prompt passes the model's context (SKY-1032).
+            if capped or loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
                 cap_reached = True
                 break
         version = _tree_version(

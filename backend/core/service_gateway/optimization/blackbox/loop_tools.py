@@ -63,7 +63,7 @@ MODEL_ATTEMPTS = 3
 # A rate limit (429) often clears in seconds, so a wait between attempts keeps a short burst from failing all of them.
 MODEL_RETRY_WAIT_SECONDS = 10.0
 # Every turn sends the whole transcript again, and each command can add up to two clipped outputs. This cap, and
-# the proposer's ``max_tool_calls``, keep the prompt inside the model's context. The prompt size depends only on
+# the proposer's ``max_tool_calls`` if set, keep the prompt inside the model's context. The prompt size depends only on
 # the committed replies and results, so a resume stops a session at the same place. A byte-level token holds at
 # least one byte, so UTF-8 bytes bound the tokens of any output (Hebrew, base64 or binary-ish text can be about one
 # token a character). A 200k-token context, less 64k tokens of answer and 8k for the tool and message framing,
@@ -477,10 +477,12 @@ _META_HARNESS_SETTINGS = TOOL_LOOP_SETTINGS | {"max_candidates_per_iter"}
 _AUTO_SETTINGS = _AUTORESEARCH_SETTINGS | _META_HARNESS_SETTINGS
 _MODEL_ONLY_SETTINGS = frozenset({"reasoning_effort"})
 _SHINKA_AGENT_SETTINGS = frozenset({"max_tool_calls", "mcp", "reasoning_effort"})
-_DEFAULT_MAX_TOOL_CALLS = BlackboxProposer().max_tool_calls
 # The submit wizard sends these values in every run (frontend/src/features/submit/lib/wizard-v2.ts), and a run
 # request can leave a value unset, so only another value is a choice that an engine would drop.
 _DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,), "max_no_eval_seconds": (None, 1_800)}
+# Before SKY-1032 the wizard sent this tool-call cap in every run, for every engine. A run from that time holds
+# it in its stored request and re-stages on resume and recovery, so the value is not a choice to refuse.
+_LEGACY_WIZARD_MAX_TOOL_CALLS = 100
 
 
 def proposer_support(engine: str | None, shinka_editor: str | None = None) -> frozenset[str]:
@@ -543,8 +545,8 @@ def unsupported_proposer_settings(
     # Repository staging sets the custom harness for the file's command.
     if proposer.harness != (BLACKBOX_HARNESS_CUSTOM if file_proposer else BLACKBOX_HARNESS_CODEX):
         refused.append("harness")
-    # Only a value other than the default is a choice, and the wizard sends the default.
-    if "max_tool_calls" not in supports and proposer.max_tool_calls != _DEFAULT_MAX_TOOL_CALLS:
+    # Only a set cap is a choice; the default is no cap.
+    if "max_tool_calls" not in supports and proposer.max_tool_calls not in (None, _LEGACY_WIZARD_MAX_TOOL_CALLS):
         refused.append("max_tool_calls")
     refused.extend(
         name

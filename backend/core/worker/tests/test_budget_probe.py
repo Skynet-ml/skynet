@@ -56,6 +56,14 @@ def test_progress_counts_come_only_from_positive_integer_bar_fields() -> None:
     assert done_calls_from_progress({TQDM_TOTAL_KEY: 230, TQDM_N_KEY: -1}) is None
 
 
+def test_a_bar_with_no_total_still_reports_its_done_count() -> None:
+    """A run with no scorer-run cap sends a null total, and its count still feeds the pace (SKY-1032)."""
+    assert planned_calls_from_progress({TQDM_TOTAL_KEY: None, TQDM_N_KEY: 12}) is None
+    assert done_calls_from_progress({TQDM_TOTAL_KEY: None, TQDM_N_KEY: 12}) == 12
+    assert done_calls_from_progress({TQDM_TOTAL_KEY: None, TQDM_N_KEY: -1}) is None
+    assert done_calls_from_progress({TQDM_TOTAL_KEY: None}) is None
+
+
 def test_iteration_size_comes_from_the_saved_state() -> None:
     """Average the saved state's metric calls over its iterations, rounding up."""
     assert calls_per_iteration({"n": 3, "metric_calls": 23}) == 8
@@ -220,6 +228,38 @@ def test_progress_and_checkpoint_feed_the_pace_and_the_live_estimate(monkeypatch
     latest = store.get_job("fed")["latest_metrics"]
     assert latest[TQDM_N_KEY] == 4
     assert latest[PACE_CALIBRATING_KEY] is True
+
+
+def test_a_run_with_no_scorer_run_cap_is_still_paced_and_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bar tick with no total gets the live estimate, and a short budget still stops the run (SKY-1032).
+
+    Args:
+        monkeypatch: Fixture binding the checkpoint's immutable runtime profile.
+    """
+    store = SQLiteJobStore()
+    store.create_job("nocap")
+    store.update_job("nocap", status="running")
+    budgets = _fund_checkpoint(store, "nocap", monkeypatch)
+    budget_id = store.get_job("nocap")["execution_budget_id"]
+    _settle_run_spend(budgets, budget_id, 15)
+    tracker: dict = {"payload": _PAYLOAD}
+    events: queue.Queue = queue.Queue()
+    uncapped_bar = {"tqdm_desc": "scorer runs", TQDM_TOTAL_KEY: None, TQDM_N_KEY: 20, "tqdm_percent": None}
+    events.put({"type": EVENT_PROGRESS, "event": "optimizer", "metrics": uncapped_bar})
+
+    BackgroundWorker(job_store=store)._drain_subprocess_events(
+        "nocap", events, checkpoint_tracker=tracker, budget_gateway=_gateway(budgets, budget_id)
+    )
+
+    assert "planned_calls" not in tracker
+    latest = store.get_job("nocap")["latest_metrics"]
+    assert latest[TQDM_N_KEY] == 20
+    assert latest[PACE_CALIBRATING_KEY] is False
+    # 15 cents over 20 runs is 0.75 cents a run, so the 5 cents left fund 6 more.
+    assert latest[PACE_EVALS_LEFT_KEY] == 6
+    budget = budgets.get(budget_id, "resume-owner")
+    assert budget.state == "closed"
+    assert budget.blocked_reason == STOP_REASON_BUDGET_REACHED
 
 
 def test_saved_state_feeds_the_iteration_size() -> None:

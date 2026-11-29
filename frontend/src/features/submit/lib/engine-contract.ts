@@ -28,7 +28,6 @@ export const DEFAULT_PROPOSER: BlackboxProposer & { harness: BlackboxHarness } =
   max_candidates_per_iter: 3,
   ralph: true,
   max_no_eval_seconds: 1_800,
-  max_tool_calls: 100,
 };
 
 /**
@@ -68,9 +67,6 @@ export function proposerHeader(
     ? { harness: proposer.harness }
     : { labelKey: "submit.v2.optimizer.proposer.harness_default" };
 }
-
-/** The inclusive range the backend accepts for `max_tool_calls`. */
-export const MAX_TOOL_CALLS_LIMITS = { min: 1, max: 1_000 } as const;
 
 /** Which engine-specific proposer knobs the choice exposes; black-box Auto may run any engine. */
 export function proposerKnobs(choice: OptimizerChoice): { candidates: boolean; ralph: boolean } {

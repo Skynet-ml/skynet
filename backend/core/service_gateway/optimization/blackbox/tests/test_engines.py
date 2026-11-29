@@ -32,6 +32,8 @@ from core.models.blackbox import (
     BLACKBOX_ENGINE_GEPA,
     BLACKBOX_ENGINE_META_HARNESS,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
+    MAX_SCORER_RUNS,
+    UNCAPPED_PLAN_RUNS,
     BlackboxLaneResult,
     BlackboxStrategy,
 )
@@ -1078,3 +1080,68 @@ def test_gepa_engine_runs_with_zero_one_or_many_cases_and_shapes_named_scores(
     assert side_info["scores"] == {"vowels": score, "length": 0.5}
     assert side_info["Feedback per score"] == {"vowels": "too few vowels", "length": "a bit short"}
     assert side_info["feedback"] == "needs more vowels"
+
+
+def test_best_of_n_with_no_scorer_run_cap_validates_before_the_dollar_budget_ends(tmp_path: Path) -> None:
+    """With no scorer-run cap, sampling stops at a planned size, so the validation runs (SKY-1032)."""
+    calls = [0]
+
+    def dollar_capped(candidate: Any, example: Any = None) -> tuple[float, dict[str, Any]]:
+        """Charge one cent for each scorer run and stop the run at three dollars.
+
+        Args:
+            candidate: Proposal.
+            example: Dataset example.
+
+        Returns:
+            Vowel density and side info.
+
+        Raises:
+            CostCeilingExceededError: When the dollar budget is spent.
+        """
+        calls[0] += 1
+        if calls[0] > 300:
+            raise CostCeilingExceededError("run budget reached")
+        return vowel_scorer(candidate, example)
+
+    model = _SequenceModel(["a" * (i % 7) + "xyz" for i in range(UNCAPPED_PLAN_RUNS)])
+    server = EvalServer(dollar_capped, max_evals=MAX_SCORER_RUNS, uncapped=True)
+    task = Task(seed_candidate="seed", cases=[{"id": "a"}, {"id": "b"}], valset=[{"id": "c"}, {"id": "d"}])
+
+    result = BestOfNEngine().run(task, server, EngineContext(reflection_lm=model, run_dir=str(tmp_path)))
+
+    assert result.metadata["selection_scope"] == "validation"
+    assert server.used == UNCAPPED_PLAN_RUNS
+
+
+def test_best_of_n_with_the_largest_scorer_run_cap_does_not_plan_as_a_run_with_no_cap(tmp_path: Path) -> None:
+    """A cap of ``MAX_SCORER_RUNS`` is a cap: sampling goes on past the planned size of a run with no cap (SKY-1032)."""
+    calls = [0]
+
+    def dollar_capped(candidate: Any, example: Any = None) -> tuple[float, dict[str, Any]]:
+        """Charge one cent for each scorer run and stop the run at three dollars.
+
+        Args:
+            candidate: Proposal.
+            example: Dataset example.
+
+        Returns:
+            Vowel density and side info.
+
+        Raises:
+            CostCeilingExceededError: When the dollar budget is spent.
+        """
+        calls[0] += 1
+        if calls[0] > 300:
+            raise CostCeilingExceededError("run budget reached")
+        return vowel_scorer(candidate, example)
+
+    model = _SequenceModel(["a" * (i % 7) + "xyz" for i in range(2 * UNCAPPED_PLAN_RUNS)])
+    server = EvalServer(dollar_capped, max_evals=MAX_SCORER_RUNS)
+    task = Task(seed_candidate="seed", cases=[{"id": "a"}, {"id": "b"}], valset=[{"id": "c"}, {"id": "d"}])
+
+    with pytest.raises(CostCeilingExceededError):
+        BestOfNEngine().run(task, server, EngineContext(reflection_lm=model, run_dir=str(tmp_path)))
+
+    assert calls[0] == 301
+    assert server.used > UNCAPPED_PLAN_RUNS

@@ -158,6 +158,27 @@ void describe("finished-run Overview fixtures", () => {
     assert.ok(!html.includes("optimization.overview.no_score"), "no 'no score' label");
   });
 
+  void it("shows a count with no percent or bar for a running run with no scorer-run cap (SKY-1032)", () => {
+    const fixture = overviewFixture("oa-gepa");
+    const running = (latest_metrics: Record<string, unknown>) =>
+      renderToStaticMarkup(
+        <TooltipProvider>
+          <OverviewTab
+            job={{ ...fixture.job, status: "running", latest_metrics }}
+            isActive
+            scorePoints={fixture.scorePoints}
+            payload={fixture.payload}
+          />
+        </TooltipProvider>,
+      );
+    const uncapped = running({ tqdm_desc: "scorer runs", tqdm_n: 37, tqdm_total: null, tqdm_percent: null });
+    assert.ok(uncapped.includes("optimization.progress.blackbox"), "the progress card shows");
+    assert.ok(uncapped.includes(">37<"), "the count shows");
+    assert.ok(!uncapped.includes("/100000") && !/\d%</.test(uncapped), "no fake total or percent");
+    const capped = running({ tqdm_desc: "scorer runs", tqdm_n: 50, tqdm_total: 200, tqdm_percent: 25 });
+    assert.ok(capped.includes(">25%<") && capped.includes(">50/200<"), "a capped run keeps its percent and total");
+  });
+
   void it("formats scores raw", () => {
     const html = render(overviewFixture("oa-gepa"));
     assert.ok(html.includes(">0.42<") && html.includes(">0.78<"), "raw black-box scores");

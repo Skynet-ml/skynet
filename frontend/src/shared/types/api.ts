@@ -373,7 +373,8 @@ export interface BlackboxScorer {
 }
 
 export interface BlackboxBudget {
-  max_scorer_runs: number;
+  /** ``null`` sets no scorer-run limit; the spending limit stops the run. */
+  max_scorer_runs: number | null;
   max_iterations?: number | null;
 }
 

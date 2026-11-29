@@ -782,6 +782,7 @@ class EvalServer:
         on_eval: EvalListener | None = None,
         direction: str = "maximize",
         score_directions: Mapping[str, str] | None = None,
+        uncapped: bool = False,
     ) -> None:
         """Create a server over ``scorer`` with a cap of ``max_evals`` calls.
 
@@ -793,11 +794,15 @@ class EvalServer:
             direction: ``"maximize"`` or ``"minimize"``; a lane follows its root's direction.
             score_directions: ``[metric.scores]``: the direction of each named score it names.
                 A lane follows its root's directions.
+            uncapped: Whether the run has no scorer-run cap, so ``max_evals`` is only the
+                server's own ceiling and an engine plans its phases with a planned size.
         """
         self._scorer = scorer
         self._sign = -1.0 if direction == "minimize" else 1.0
         self._minimized = frozenset(name for name, way in (score_directions or {}).items() if way == "minimize")
         self.max_evals = max_evals
+        # A lane has a size of its own, so only the run's root server is uncapped (SKY-1032).
+        self.uncapped = uncapped
         self._parent = parent
         self._on_eval = on_eval
         self.used = 0

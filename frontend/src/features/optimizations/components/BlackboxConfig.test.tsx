@@ -183,3 +183,29 @@ void describe("runStopScore", () => {
     assert.equal(runStopScore({ stop_at_score: null } as never, {}), null);
   });
 });
+
+void describe("BlackboxConfigCard scorer-run row", () => {
+  // A static render cannot click, so this starts SummaryTabs on the Budget tab.
+  function renderBudgetTab(payload: Record<string, unknown>): string {
+    const react = require("react") as { useState: typeof React.useState };
+    const useState = react.useState;
+    react.useState = ((initial: unknown) =>
+      useState(initial === "general" ? "budget" : initial)) as typeof React.useState;
+    try {
+      return render(payload);
+    } finally {
+      react.useState = useState;
+    }
+  }
+
+  void it("shows No limit for a run with no scorer-run cap and the cap for a capped run (SKY-1032)", () => {
+    const uncapped = renderBudgetTab({ budget: { max_scorer_runs: null } });
+    assert.match(uncapped, /optimization\.blackbox\.config\.budget_runs_label/);
+    assert.match(uncapped, /submit\.v2\.optimizer\.budget\.no_limit/);
+    assert.doesNotMatch(uncapped, />—</);
+
+    const capped = renderBudgetTab({ budget: { max_scorer_runs: 37 } });
+    assert.match(capped, />37</);
+    assert.doesNotMatch(capped, /submit\.v2\.optimizer\.budget\.no_limit/);
+  });
+});

@@ -283,7 +283,9 @@ export function RunOverview({
                   label={t("submit.v2.optimizer.budget.max_runs")}
                 >
                   <bdi className="font-mono tabular-nums">
-                    {fmt(optimizer.budget.max_scorer_runs)}
+                    {optimizer.budget.max_scorer_runs == null
+                      ? t("submit.v2.optimizer.budget.no_limit")
+                      : fmt(optimizer.budget.max_scorer_runs)}
                   </bdi>
                 </Row>
                 {optimizer.budget.max_iterations != null && (

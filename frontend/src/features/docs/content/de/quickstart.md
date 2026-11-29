@@ -49,7 +49,7 @@ Der dritte Schritt ist **Optimierer** („Optimierer, Modelle und Budget“).
 
 - Belassen Sie den Optimierer auf **Auto**.
 - Wählen Sie ein **Reflexionsmodell**. Der Optimierer schreibt damit neue Versionen. Dieses Modell ist erforderlich.
-- Belassen Sie unter **Budget** den Wert **Max. Bewertungsläufe** auf dem Standardwert 200.
+- Lassen Sie unter **Budget** das Feld **Max. Bewertungsläufe** leer. Dann stoppt das Gesamtbudget den Lauf.
 
 Unter [Engines](/docs/concepts/engines) erfahren Sie, wie Sie eine bestimmte Engine wählen.
 

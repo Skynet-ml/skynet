@@ -36,7 +36,7 @@ from core.exceptions import ServiceError
 from core.i18n import t
 from core.sandbox.grants import Grant, UnknownCapabilityError
 from core.sandbox.trees import GrantDeniedError
-from core.service_gateway.optimization.blackbox import sandbox_log, shinka_bundle, shinka_evolve
+from core.service_gateway.optimization.blackbox import loop_tools, sandbox_log, shinka_bundle, shinka_evolve
 from core.service_gateway.optimization.blackbox.protocol import (
     BudgetExhaustedError,
     EngineContext,
@@ -3185,6 +3185,54 @@ def test_an_agent_session_at_the_tool_call_limit_keeps_the_files_it_wrote(tmp_pa
     result = shinka_evolve._AgentSession(ctx, options, []).edit({}, "task", lambda cents: None)
 
     assert result == {"files": {"new.py": "new\n"}, "text": None, "tool_calls": 1, "tool_cap_reached": True}
+
+
+def test_an_agent_session_with_no_tool_call_limit_ends_at_the_prompt_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End a session with no tool-call limit when its prompt passes the cap, and keep its files (SKY-1032).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patching fixture.
+    """
+    models: list[int] = []
+
+    def call_model(messages: list[dict[str, Any]], tools: object) -> ModelReply:
+        """Write a file on every turn, so the session never ends by itself.
+
+        Args:
+            messages: The session's messages.
+            tools: The tool definitions.
+
+        Returns:
+            A reply with one call.
+        """
+        models.append(len(messages))
+        return ModelReply("", Decimal(1), [_call(len(models), "write_file", path="new.py", content="new\n")])  # type: ignore[arg-type]
+
+    ids = {"child": {"new.py": "new-oid"}}
+    options = _agent_options()
+    ctx = _box_context(
+        options,
+        tmp_path,
+        call_model=call_model,
+        put_files=lambda files, base: "parent" if base == "tree" else "child",
+        file_ids=lambda tree: ids.get(tree, {}),
+        read_file=lambda tree, path: b"new\n" if (tree, path) == ("child", "new.py") else None,
+    )
+    session = shinka_evolve._AgentSession(ctx, options, [])
+    first_prompt = loop_tools.messages_bytes(
+        [{"role": "system", "content": session._system()}, {"role": "user", "content": "task"}]
+    )
+    # The cap holds the first prompt and two tool rounds, so the third round passes it.
+    monkeypatch.setattr(loop_tools, "MAX_PROMPT_BYTES", first_prompt + 600)
+
+    result = session.edit({}, "task", lambda cents: None)
+
+    assert session.max_tool_calls is None
+    assert result == {"files": {"new.py": "new\n"}, "text": None, "tool_calls": len(models), "tool_cap_reached": True}
+    assert 1 < len(models) < 10
 
 
 def test_an_agent_run_that_leaves_too_many_files_is_an_error_with_no_read(tmp_path: Path) -> None:

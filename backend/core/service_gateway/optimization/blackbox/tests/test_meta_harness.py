@@ -1607,6 +1607,28 @@ def test_a_session_at_its_cap_ends_out_of_budget_and_keeps_its_candidates(
     assert [kind for _, kind, _ in _steps(engine)] == ["model", "command"] * 2
 
 
+def test_a_session_with_no_tool_call_cap_asks_the_model_after_each_command(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """With ``max_tool_calls=None``, a session goes on after its command until the model stops (SKY-1032).
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    model = _Proposer()
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
+
+    result = _run(loop, native_options=_options(max_tool_calls=None))
+
+    assert (result.best_candidate, result.best_score) == ("seedxx", 6.0)
+    assert len(model.calls) == 4
+    assert [kind for _, kind, _ in _steps(engine)] == ["model", "command", "model"] * 2
+
+
 def test_a_hebrew_transcript_past_the_byte_cap_ends_the_session_and_the_run_goes_on(
     owner: tuple[User, int],
     engine: Engine,
