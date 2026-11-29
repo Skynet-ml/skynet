@@ -66,6 +66,8 @@ async function mount() {
   const noop = () => {};
   const renames: Array<[string, string]> = [];
   const copies: string[] = [];
+  const forks: string[] = [];
+  const deletes: string[] = [];
   const show = (rows: typeof ROWS, loading = false, hideWorkspace = false) =>
     React.act(async () =>
       root.render(
@@ -80,14 +82,15 @@ async function mount() {
             onPick={noop}
             onRename={(id: string, title: string) => renames.push([id, title])}
             onCopy={(row: { id: string }) => copies.push(row.id)}
+            onFork={(id: string) => forks.push(id)}
             onTogglePin={noop}
-            onDelete={noop}
+            onDelete={(id: string) => deletes.push(id)}
           />
         </LocaleProvider>,
       ),
     );
   await show(ROWS);
-  return { container, root, show, renames, copies };
+  return { container, root, show, renames, copies, forks, deletes };
 }
 
 /** Open row `index`'s menu and pick the action named `label`. */
@@ -194,7 +197,7 @@ void test("a chat that leaves the list closes its rename field and its delete di
   await show(ROWS);
   assert.equal(renameInput(), null);
 
-  await pickAction(container, 0, "Delete…");
+  await pickAction(container, 0, "Delete");
   assert.ok(dialogShows("Delete chat?"), document.body.innerHTML);
   await show([], true);
   assert.equal(dialogShows("Delete chat?"), false);
@@ -237,6 +240,45 @@ void test("Copy chat in a row's menu copies that chat", async () => {
   const { container, root, copies } = await mount();
   await pickAction(container, 1, "Copy chat");
   assert.deepEqual(copies, ["b"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a row's menu lists Rename, Copy, Fork, then Pin and Delete after a line", async () => {
+  const { container, root } = await mount();
+  await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
+  const menu = document.querySelector('[role="dialog"]')!;
+  const items = [...menu.querySelectorAll('button, [role="separator"]')].map((el) =>
+    el.getAttribute("role") === "separator" ? "---" : el.textContent,
+  );
+  assert.deepEqual(items, ["Rename chat", "Copy chat", "Fork", "---", "Pin", "Delete"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Fork in a row's menu forks that chat and closes the menu", async () => {
+  const { container, root, forks } = await mount();
+  await pickAction(container, 1, "Fork");
+  assert.deepEqual(forks, ["b"]);
+  assert.equal(
+    [...document.querySelectorAll("button")].some((b) => b.textContent === "Fork"),
+    false,
+  );
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Delete in a row's menu asks first, and deletes nothing before the answer", async () => {
+  const { container, root, deletes } = await mount();
+  await pickAction(container, 0, "Delete");
+  assert.ok(dialogShows("Delete chat?"), document.body.innerHTML);
+  assert.deepEqual(deletes, []);
+  const confirm = [...document.querySelectorAll('[role="dialog"] button')].find(
+    (b) => b.textContent === "Delete",
+  );
+  assert.ok(confirm, document.body.innerHTML);
+  await click(confirm);
+  assert.deepEqual(deletes, ["a"]);
   await React.act(async () => root.unmount());
   container.remove();
 });
