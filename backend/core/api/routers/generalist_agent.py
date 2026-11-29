@@ -88,6 +88,7 @@ from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
 from ..suggest_model import hosted_suggest_model
 from ._helpers import enforce_llm_balance, enforce_storage_quota, sse_from_events, stream_with_llm_metering
+from .agent_history import ConversationWorkspace, bind_workspace
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -320,6 +321,14 @@ class GeneralistAgentRequest(BaseModel):
             "Maps a document original's id in ``media_ids`` to the ``id`` of its file block in the "
             "message. The stored turn keeps it as the media item's ``card``, so the viewer links the "
             "original to its file after a reload."
+        ),
+    )
+    workspace: ConversationWorkspace | None = Field(
+        default=None,
+        description=(
+            "The repository or local folder the chat is about. The server stores it only when this "
+            "turn creates the conversation; later turns keep the stored binding. A local folder "
+            "binding needs the desktop app and a folder the user picked in it."
         ),
     )
 
@@ -584,6 +593,7 @@ def _ensure_conversation(
     user_message: str,
     media_name: str = "",
     session: Session | None = None,
+    workspace: ConversationWorkspace | None = None,
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -598,6 +608,8 @@ def _ensure_conversation(
         user_message: First user message (used for auto-title on creation).
         media_name: The first media file's name; it titles a message with no text.
         session: The caller's open session; None opens one and commits it.
+        workspace: The repository or local folder binding a new conversation
+            gets; an existing conversation keeps its own.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -605,7 +617,8 @@ def _ensure_conversation(
 
     Raises:
         DomainError: 403 when ``conversation_id`` exists but is owned by a
-            different user; 404 when an explicit id is unknown.
+            different user; 404 when an explicit id is unknown; 400 when a
+            local folder binding is refused (see ``bind_workspace``).
     """
     now = datetime.now(UTC)
     with _write_session(job_store, session) as session:
@@ -628,6 +641,7 @@ def _ensure_conversation(
             created_at=now,
             updated_at=now,
         )
+        bind_workspace(row, workspace)
         session.add(row)
         return new_id, title
 
@@ -1844,6 +1858,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         req.user_message,
                         media[0].filename if media else "",
                         session=session,
+                        workspace=req.workspace,
                     )
                     carried = None
                     if req.edit_user_text is not None:

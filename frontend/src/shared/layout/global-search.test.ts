@@ -23,6 +23,7 @@ function stub(id: string, exports: Record<string, unknown>) {
 stub("next/navigation", { useRouter: () => ({ push: () => {} }) });
 stub("next-auth/react", { useSession: () => ({ data: null }) });
 stub("@/features/agent-panel", {
+  listConversations: () => Promise.resolve([]),
   queueAgentPrompt: () => {},
   useGeneralistPanelStateOptional: () => null,
 });
@@ -49,9 +50,11 @@ stub("@/shared/ui/primitives/dialog", {
   DialogTitle: inline,
 });
 
-const { GlobalSearch } = await jiti.import<{ GlobalSearch: React.ComponentType }>(
-  "./global-search",
-);
+type Row = { id: string; title: string; pinned: boolean; updatedAt: string; preview: string | null };
+const { GlobalSearch, mergeChatRows } = await jiti.import<{
+  GlobalSearch: React.ComponentType;
+  mergeChatRows: (local: Row[], server: Row[]) => Row[];
+}>("./global-search");
 const { APP_PAGES } = await jiti.import<{ APP_PAGES: { id: string }[] }>("@/shared/lib/app-pages");
 
 void test("Downloads stays searchable on the web but not in the desktop app", () => {
@@ -72,4 +75,11 @@ void test("Downloads stays searchable on the web but not in the desktop app", ()
     if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;
     else process.env.APP_LOCAL_MODE = previousMode;
   }
+});
+
+void test("mergeChatRows adds the server hits after the loaded chats, each chat once", () => {
+  const row = (id: string): Row => ({ id, title: id, pinned: false, updatedAt: "", preview: null });
+  const merged = mergeChatRows([row("a"), row("b")], [row("b"), row("c")]);
+  assert.deepEqual(merged.map((r) => r.id), ["a", "b", "c"]);
+  assert.deepEqual(mergeChatRows([], []), []);
 });

@@ -26,7 +26,6 @@ import {
   isGeneralistAgentEnabled,
 } from "@/features/agent-panel";
 import { IntakeHost } from "@/features/experience";
-import { ChatHistoryButton } from "@/features/sidebar";
 
 // The rail's surface holds its place (the width .app-main already reserves)
 // while the chunk loads, so the md+ rail doesn't pop in beside the page.
@@ -134,8 +133,6 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
   const dir = dirForLocale(locale);
   const isRtl = dir === "rtl";
   const generalistEnabled = isGeneralistAgentEnabled();
-  // A collapsed sidebar hides the chat list, so /chat needs another way to it.
-  const chatHistory = generalistEnabled && pathname === "/chat" ? <ChatHistoryButton /> : null;
   const progressRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
@@ -192,7 +189,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-        className="fixed inset-x-0 top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-border/40 bg-background/60 px-2 py-0 backdrop-blur-2xl backdrop-saturate-[1.8] sm:px-4"
+        className="app-shell-header fixed inset-x-0 top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-border/40 bg-background/60 px-2 py-0 backdrop-blur-2xl backdrop-saturate-[1.8] sm:px-4"
         dir="ltr"
         style={{
           borderImage:
@@ -203,7 +200,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           {/* The toggle and Back/Forward sit above the sidebar, at the
               inline-start edge: here in LTR, in the end group in RTL. */}
           {!isRtl && (
-            <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} collapsedExtra={chatHistory} />
+            <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />
           )}
         </div>
 
@@ -213,7 +210,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
 
         <div className="flex items-center gap-1.5" dir={dir}>
           {isRtl && (
-            <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} collapsedExtra={chatHistory} />
+            <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />
           )}
           <BalanceChip />
           <ResourceModeSwitch />

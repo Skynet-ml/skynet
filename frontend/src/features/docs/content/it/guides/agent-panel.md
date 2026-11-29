@@ -4,12 +4,10 @@ Il pannello dell'agente è un assistente in chat all'interno di Skynet. Può leg
 
 Il pannello si apre a lato dell'app. Quando lo riduci a icona, resta sullo schermo una pillola con l'etichetta **Apri l'agente**. Fai clic sulla pillola per riaprire il pannello.
 
-Fai clic su **Cosa posso fare** per vedere un elenco degli strumenti dell'agente.
-
 ### Conversazioni
 
-- **Nuova conversazione** avvia una chat vuota.
-- **Conversazioni passate** elenca le tue chat precedenti. Puoi cercarle, fissarle, rinominarle ed eliminarle.
+- Apri la modalità **Chat** nella barra laterale per vedere le tue chat. Lì fai clic su **Nuova chat** per avviare una chat vuota.
+- Ogni riga di chat ha un menu a tre puntini con **Aggiungi ai preferiti**, **Rinomina chat**, **Copia la chat** ed **Elimina**.
 
 ### Inviare un messaggio
 
@@ -43,13 +41,11 @@ L'agente può anche agire. Le azioni sicure includono:
 - Trovare i modelli disponibili.
 - Aggiornare la procedura guidata di invio e le tue preferenze.
 - Preparare un dataset di esempio.
-- Creare una cartella.
 
 Le azioni distruttive includono:
 
 - Eliminare una o più esecuzioni.
 - Inviare, annullare, clonare, riprovare, riprendere o riavviare un'esecuzione, e annullare molte esecuzioni.
-- Eliminare, spostare o aggiornare una cartella, e spostare le esecuzioni tra cartelle.
 
 > [!NOTE]
 > Gli strumenti web (ricerca, recupero di un URL, scansione di un sito) sono disponibili solo quando il server ha configurato una chiave di ricerca web. Se non li vedi, la tua istanza di Skynet non li offre.

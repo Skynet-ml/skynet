@@ -20,7 +20,10 @@ import {
   isBudgetPause,
   isBudgetStop,
 } from "../lib/run-lifecycle";
+import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
 import { Label } from "@/shared/ui/primitives/label";
+import { runBudgetMode } from "../lib/budget-pace";
+import { PlanShareBars, isLocalRun } from "./PlanShareBars";
 
 const RESULT_COPY = {
   evaluated: "optimization.budget_reached.saved",
@@ -51,14 +54,26 @@ export function RunLifecycleNotice({
   onBudgetChanged,
   source,
 }: RunLifecycleNoticeProps) {
-  const budgetStop = isBudgetStop(job);
-  const budgetPause = isBudgetPause(job);
   const budget = job.execution_budget ?? job.terminal_evidence?.execution_budget;
+  // A This Mac run draws on the CLI plan: a plan share stops it, and it has
+  // no money limit to raise.
+  const budgetMode = runBudgetMode(budget, isLocalRun(job, source));
+  const planShares = budgetMode.kind === "plan" ? budgetMode.shares : null;
+  const planStop =
+    planShares != null &&
+    !ACTIVE_STATUSES.has(job.status) &&
+    planShares.some((share) => share.stopped);
+  const budgetStop = planStop || isBudgetStop(job);
+  const budgetPause = budgetMode.kind === "money" && isBudgetPause(job);
   // A run without a limit only stops when the account itself runs dry, so
   // it is told to top up rather than to raise a limit it never had.
-  const accountEmpty = budgetStop && budget?.uncapped === true;
+  const accountEmpty = budgetMode.kind === "money" && budgetStop && budget?.uncapped === true;
   const stopTitle = msg(
-    accountEmpty ? "optimization.account_empty.title" : "optimization.budget_reached.title",
+    planStop
+      ? "usage_tab.plan_share.stopped_title"
+      : accountEmpty
+        ? "optimization.account_empty.title"
+        : "optimization.budget_reached.title",
   );
   const projection = budgetPause ? (job.terminal_evidence?.budget_projection ?? null) : null;
   const previous = useRef<{
@@ -123,7 +138,12 @@ export function RunLifecycleNotice({
   );
   const requested = Math.max(minimumLimit, requestedLimit ?? suggestedLimit);
   const settling = (budget?.pending_operations ?? 0) > 0;
-  const canContinue = canEdit && job.resumable === true && budget != null && !budget.uncapped;
+  const canContinue =
+    budgetMode.kind === "money" &&
+    canEdit &&
+    job.resumable === true &&
+    budget != null &&
+    !budget.uncapped;
 
   const handleRaise = async () => {
     if (!budget || raising) return;
@@ -150,19 +170,22 @@ export function RunLifecycleNotice({
           <p className="text-sm font-semibold">
             {budgetStop ? stopTitle : msg("optimization.budget_projected.title")}
           </p>
-          <p className="text-sm text-muted-foreground" dir="auto">
-            {budgetStop
-              ? resultCopy
-              : projection
-                ? formatMsg("optimization.budget_projected.body", {
-                    done: projection.done_calls,
-                    planned: projection.planned_calls,
-                    spent: amount(projection.spent_cents),
-                    projected: amount(projection.projected_cents),
-                    limit: amount(projection.limit_cents),
-                  })
-                : msg("optimization.budget_reached.raise_hint")}
-          </p>
+          {/* A plan stop says on its bar that the run kept its best result. */}
+          {!planStop && (
+            <p className="text-sm text-muted-foreground" dir="auto">
+              {budgetStop
+                ? resultCopy
+                : projection
+                  ? formatMsg("optimization.budget_projected.body", {
+                      done: projection.done_calls,
+                      planned: projection.planned_calls,
+                      spent: amount(projection.spent_cents),
+                      projected: amount(projection.projected_cents),
+                      limit: amount(projection.limit_cents),
+                    })
+                  : msg("optimization.budget_reached.raise_hint")}
+            </p>
+          )}
           {budgetStop && job.result_availability === "evaluated" && scope && scoreLabel && (
             <p className="text-xs text-muted-foreground" dir="auto">
               {formatMsg("optimization.budget_reached.selection_score", {
@@ -178,6 +201,11 @@ export function RunLifecycleNotice({
                 {msg("optimization.budget_reached.final_not_run")}
               </p>
             )}
+          {planShares && (
+            <div className="pt-1">
+              <PlanShareBars shares={planShares} />
+            </div>
+          )}
           {accountEmpty && (
             <p className="text-xs text-muted-foreground" dir="auto">
               {msg("optimization.account_empty.body")}

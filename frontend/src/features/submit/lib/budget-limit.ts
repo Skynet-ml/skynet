@@ -9,8 +9,11 @@ export interface BudgetChoice {
 }
 
 export interface BudgetShortfall {
-  /** Which figure falls short: the spending limit, or the account's balance. */
-  kind: "limit" | "balance";
+  /**
+   * Which figure falls short: the spending limit, the account's balance, or
+   * the balance under a limit set above it (`above_balance`).
+   */
+  kind: "limit" | "balance" | "above_balance";
   /** The least that figure has to be, in whole cents. */
   needed: number;
 }
@@ -19,6 +22,8 @@ export interface BudgetShortfall {
  * Why the run cannot start as set, or null when it can. A limit under the
  * floor (`runFloor`) cannot open the run's boxes and fund its first calls;
  * the account has to fund that same floor whether or not the run is capped.
+ * A capped limit above the balance promises money the account does not
+ * have, so it holds too, with the limit as the balance it needs.
  * An unset limit is left to stage validation, and a balance that has not
  * loaded to the server.
  */
@@ -29,6 +34,9 @@ export function budgetShortfall(
   const needed = Math.ceil(floorCents);
   if (!uncapped && limit != null && limit < needed) return { kind: "limit", needed };
   if (balance != null && balance < needed) return { kind: "balance", needed };
+  if (!uncapped && limit != null && balance != null && limit > balance) {
+    return { kind: "above_balance", needed: Math.ceil(limit) };
+  }
   return null;
 }
 
@@ -155,11 +163,76 @@ export interface LimitTargets {
  * next reload would read the default.
  */
 export function restoreSavedLimit(saved: SavedLimit, { budget, patchSaved }: LimitTargets): void {
-  if (saved.budgetUncapped) budget.setBudgetUncapped(true);
-  else if (saved.maxCostCents != null) {
+  // An uncapped setup keeps its limit too, so a switch back to a limit (or
+  // from This Mac back to Remote) shows the user's own amount.
+  if (saved.maxCostCents != null) {
     budget.setMaxCostCents(saved.maxCostCents);
     patchSaved({ maxCostCents: saved.maxCostCents });
   }
+  if (saved.budgetUncapped) budget.setBudgetUncapped(true);
+}
+
+/**
+ * The money "No limit" change a run's location needs, or null for none. A
+ * This Mac run charges no managed spend, so it forces "No limit" and marks it
+ * forced; a Remote run clears only a forced one, so the user's own choice stays.
+ * The This Mac Budget step shows no limit card to fill a default, so a
+ * cleared forced "No limit" with a limit that was never set gets the default
+ * (`limit`). A limit the user cleared stays cleared.
+ *
+ * Args:
+ *   planBudget: The run goes to this Mac and uses the CLI plan shares.
+ *   uncapped: The setup's money "No limit".
+ *   forced: The "No limit" was set for This Mac, not by the user.
+ *   limit: The setup's spending limit, or null while it is unset.
+ *   startingLimit: The default limit the limit card would fill.
+ *   limitSeen: The limit had a value at some point since the page loaded.
+ *
+ * Returns:
+ *   The new "No limit" and forced flag, with the limit to write when one is
+ *   needed, or null for no change.
+ */
+export function planBudgetUncapped(
+  planBudget: boolean,
+  uncapped: boolean,
+  forced: boolean,
+  limit: number | null,
+  startingLimit: number,
+  limitSeen: boolean,
+): { uncapped: boolean; forced: boolean; limit?: number } | null {
+  if (planBudget && !uncapped) return { uncapped: true, forced: true };
+  if (!planBudget && forced) {
+    return limit == null && !limitSeen
+      ? { uncapped: false, forced: false, limit: startingLimit }
+      : { uncapped: false, forced: false };
+  }
+  return null;
+}
+
+/**
+ * Keep the default `planBudgetUncapped` wrote in step with the default limit.
+ * The hosted floor can load after the switch to Remote, and the limit card
+ * does not follow a limit it did not fill, so the written default follows it
+ * here until the limit changes in any other way.
+ *
+ * Args:
+ *   written: The default last written, or null when the limit is not one.
+ *   limit: The setup's spending limit, or null while it is unset.
+ *   startingLimit: The default limit the limit card would fill.
+ *   uncapped: The setup's money "No limit".
+ *
+ * Returns:
+ *   The default to remember, with the limit to write when it must move.
+ */
+export function followDefaultLimit(
+  written: number | null,
+  limit: number | null,
+  startingLimit: number,
+  uncapped: boolean,
+): { written: number | null; limit?: number } {
+  if (written == null || limit !== written) return { written: null };
+  if (uncapped || startingLimit === written) return { written };
+  return { written: startingLimit, limit: startingLimit };
 }
 
 /** A balance as `useBalance()` reports it: a total, and whether it loaded. */

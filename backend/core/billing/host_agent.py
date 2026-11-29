@@ -57,9 +57,11 @@ from typing import Any, Literal, cast
 
 from ..config import Settings
 from ..i18n import t_locale
+from ..local.calibration_state import IN_PROGRESS_KEY, blocks_work
 from ..local.cli_catalog import CliProvider, cli_efforts, cli_model_arg, parse_subscription_model_id
 from ..local.cli_isolation import CODEX_AUTH_FILE, isolated_cli
 from ..local.cli_probe import cli_binary, codex_subscription_login, read_cli_limits, write_cli_limit
+from ..local.plan_share import enforce_call
 from ..service_gateway.optimization.blackbox import harness_bridge
 from ..worker.host_agent_shim import INSTRUCTIONS_FILES, excluded_path
 from .cli_runners import limit_error
@@ -1618,10 +1620,12 @@ def bind_host_agent(
 
         Returns:
             The JSON response; 403 for any other token, 429 for a usage cap,
-            413 for an oversized workspace.
+            413 for an oversized workspace, 409 while a plan calibration runs.
         """
         if not secrets.compare_digest(_bearer(headers), token):
             return _reply(403, _error("forbidden", "This capability needs the host proposer's token."))
+        if blocks_work(settings):
+            return _reply(409, _error(IN_PROGRESS_KEY, "A plan calibration is running; try again when it ends."))
         if len(raw) > MAX_REQUEST_BYTES:
             return _reply(413, _error(FAILED_KEY, "The workspace is too large for a host agent turn."))
         try:
@@ -1677,6 +1681,14 @@ def bind_host_agent(
             operation_key=f"host_agent:{uuid.uuid4().hex}",
             cost_kind="model",
             role="proposer",
+        )
+        usage = document.get("usage") or {}
+        enforce_call(
+            runtime,
+            settings,
+            cli=trusted_cli,
+            model=model,
+            tokens=int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0),
         )
         error = document.get("error") or {}
         status = 200

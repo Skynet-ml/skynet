@@ -2873,3 +2873,44 @@ table {
 .ide-editor .pc-icon[data-kind="p"] {
   --kind: var(--code-string);
 }
+
+/* Skynet for Mac has no native title bar. Its preload script puts
+   data-desktop-titlebar="inset" on <html> while the traffic lights show. The
+   header then moves the window, and starts after the lights (they end 70px
+   from the window's left edge, also in RTL). */
+html[data-desktop-titlebar="inset"] .app-shell-header {
+  padding-left: 84px;
+  -webkit-app-region: drag;
+}
+html[data-desktop-titlebar="inset"] .app-shell-header :is(button, a, input, [role="button"]) {
+  -webkit-app-region: no-drag;
+}
+/* The extra start padding (84px - 16px). In RTL the Back and Forward buttons
+   sit at the other end of the header, so their gap does not change. */
+html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
+  --titlebar-inset: 68px;
+}
+
+/* A new chat title shows one grapheme after the other, each from a blur.
+   The timing is that of the session list in the Claude desktop app. */
+.title-reveal > span {
+  animation: title-grapheme-reveal 90ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
+  animation-delay: calc(var(--i, 0) * 30ms);
+}
+@keyframes title-grapheme-reveal {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* No blur and no sequence: the whole title fades in one time. */
+  .title-reveal > span {
+    animation: title-fade 150ms ease-out both;
+  }
+}
+@keyframes title-fade {
+  from {
+    opacity: 0;
+  }
+}

@@ -4,12 +4,10 @@ The agent panel is a chat assistant inside Skynet. It can read your runs, datase
 
 The panel opens at the side of the app. When you minimize it, a pill with the label **Open the agent** stays on the screen. Click the pill to open the panel again.
 
-Click **What I can do** to see a list of the agent's tools.
-
 ### Conversations
 
-- **New conversation** starts an empty chat.
-- **Past conversations** lists your older chats. You can search, pin, rename and delete them.
+- Open **Chats** mode in the sidebar to see your chats. Click **New chat** there to start an empty chat.
+- Each chat row has a three-dots menu with **Pin**, **Rename chat**, **Copy chat** and **Delete**.
 
 ### Send a message
 
@@ -43,13 +41,11 @@ The agent can also act. Safe actions include:
 - Find available models.
 - Update the submit wizard and your preferences.
 - Stage a sample dataset.
-- Create a folder.
 
 Destructive actions include:
 
 - Delete one run or many runs.
 - Submit, cancel, clone, retry, resume or restart a run, and cancel many runs.
-- Delete, move or update a folder, and move runs between folders.
 
 > [!NOTE]
 > Web tools (search, fetch a URL, crawl a site) are available only when the server has a web search key set up. If you do not see them, your Skynet instance does not offer them.

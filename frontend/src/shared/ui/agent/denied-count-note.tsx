@@ -9,7 +9,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/shar
 export function DeniedCount({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
-    <TooltipProvider delayDuration={250}>
+    <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>
           <span

@@ -92,6 +92,19 @@ def conn() -> Iterator[Connection]:
                     """
                 )
             )
+            # The ORM no longer has run folders either, but this migration still clears them.
+            connection.execute(
+                text(
+                    """
+                    CREATE TABLE run_folder_items (
+                        optimization_id VARCHAR(36) PRIMARY KEY,
+                        folder_id VARCHAR(36) NOT NULL,
+                        added_by VARCHAR(255) NOT NULL,
+                        added_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+                    )
+                    """
+                )
+            )
         with engine.connect() as connection:
             yield connection
     finally:
@@ -143,8 +156,8 @@ def _seed(connection: Connection) -> None:
         [{"optimization_id": i, "grantee_username": "g", "role": "viewer", "created_by": "u"} for i in ids],
     )
     connection.execute(
-        tables["run_folder_items"].insert(),
-        [{"optimization_id": i, "folder_id": "f", "added_by": "u"} for i in ids],
+        text("INSERT INTO run_folder_items (optimization_id, folder_id, added_by) VALUES (:id, 'f', 'u')"),
+        [{"id": i} for i in ids],
     )
     connection.execute(tables["gepa_checkpoints"].insert(), [{"optimization_id": i, "data": b"x"} for i in ids])
     connection.execute(
@@ -252,7 +265,11 @@ def test_upgrade_keeps_the_grid_table_and_columns_for_the_rollout(conn: Connecti
     assert conn.execute(text("SELECT count(*) FROM grid_pair_results")).scalar_one() == 0
     assert {"parent_optimization_id", "pair_index"} <= {column["name"] for column in inspector.get_columns("jobs")}
     assert "pair_index" in {column["name"] for column in inspector.get_columns("job_logs")}
-    assert [fk["referred_table"] for fk in inspector.get_foreign_keys("jobs")] == ["jobs"]
+    assert {
+        (fk["referred_table"], tuple(fk["referred_columns"]))
+        for fk in inspector.get_foreign_keys("jobs")
+        if fk["constrained_columns"] == ["parent_optimization_id"]
+    } == {("jobs", ("optimization_id",))}
     assert "ix_jobs_parent_optimization_id" in {index["name"] for index in inspector.get_indexes("jobs")}
     assert "pair_index" in {column["name"] for column in inspector.get_columns("gepa_checkpoints")}
 

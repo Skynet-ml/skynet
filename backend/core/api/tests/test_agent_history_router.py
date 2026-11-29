@@ -5,12 +5,15 @@ routers' pattern: a ``RemoteDBJobStore`` subclass that skips the pgvector
 bootstrap so ``Base.metadata.create_all`` stands up the conversation tables).
 Covers the per-id outcomes of ``POST /agent/conversations/bulk-delete``: owned
 rows delete, duplicates collapse, unknown and other-users' ids are skipped, and
-an empty request is a no-op. Also covers ``POST /agent/conversations/{id}/fork``.
+an empty request is a no-op. Also covers ``POST /agent/conversations/{id}/fork``
+and the chat's repository or local folder binding (``workspace``).
 """
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -20,6 +23,8 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...config import settings
+from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -421,3 +426,116 @@ def test_fork_points_file_paths_at_its_own_copies() -> None:
     copy = message["media"][0]["id"]
     assert copy != "m-1"
     assert message["content"] == f"path: attachments/{copy}/a.csv"
+
+
+_REPO = {"repo_provider": "github", "repository": "octo/app", "repo_path": None}
+
+
+def _bound_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, picked: bool) -> str:
+    """Make a local folder in desktop local mode, picked in the app or not.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher, for ``settings.local_mode`` and ``settings.local_state_dir``.
+        picked: Whether the app's picked-folder list names the folder.
+
+    Returns:
+        The folder's absolute path.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(settings, "local_state_dir", str(state))
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (state / PICKED_FOLDERS_FILE).write_text(json.dumps([str(folder)] if picked else []))
+    return str(folder)
+
+
+def test_list_and_detail_return_the_workspace() -> None:
+    """An unbound chat shows a null workspace; a bound chat shows its binding."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"))
+    assert client.patch("/agent/conversations/c-2", json={"workspace": _REPO}).status_code == 200
+
+    rows = {row["id"]: row["workspace"] for row in client.get("/agent/conversations").json()}
+    assert rows == {"c-1": None, "c-2": _REPO}
+    assert client.get("/agent/conversations/c-1").json()["workspace"] is None
+    assert client.get("/agent/conversations/c-2").json()["workspace"] == _REPO
+
+
+def test_patch_sets_clears_and_keeps_the_workspace() -> None:
+    """An object sets the binding, an absent field keeps it, and explicit null clears it."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+
+    assert client.patch("/agent/conversations/c-1", json={"workspace": _REPO}).json()["workspace"] == _REPO
+    kept = client.patch("/agent/conversations/c-1", json={"title": "Renamed"}).json()
+    assert (kept["title"], kept["workspace"]) == ("Renamed", _REPO)
+    assert client.patch("/agent/conversations/c-1", json={"workspace": None}).json()["workspace"] is None
+    with store._session_factory() as session:
+        row = session.get(AgentConversationModel, "c-1")
+        assert (row.repo_provider, row.repository, row.repo_path) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "workspace",
+    [
+        {"repo_provider": "github", "repository": "  ", "repo_path": None},
+        {"repo_provider": "github", "repository": None, "repo_path": None},
+        {"repo_provider": "gitlab", "repository": "octo/app", "repo_path": "/tmp/app"},
+        {"repo_provider": "local", "repository": None, "repo_path": ""},
+        {"repo_provider": "local", "repository": "octo/app", "repo_path": "/tmp/app"},
+        {"repo_provider": "svn", "repository": "octo/app", "repo_path": None},
+        {"repository": "octo/app"},
+        "octo/app",
+    ],
+)
+def test_patch_rejects_a_bad_workspace_shape(workspace: object) -> None:
+    """A binding without its provider's source field, or with the other one, is a 422."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+
+    assert client.patch("/agent/conversations/c-1", json={"workspace": workspace}).status_code == 422
+    assert client.get("/agent/conversations/c-1").json()["workspace"] is None
+
+
+def test_patch_binds_a_picked_local_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In desktop local mode, a folder the user picked in the app binds the chat."""
+    folder = _bound_folder(tmp_path, monkeypatch, picked=True)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    local = {"repo_provider": "local", "repository": None, "repo_path": folder}
+
+    resp = client.patch("/agent/conversations/c-1", json={"workspace": local})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["workspace"] == local
+
+
+def test_patch_refuses_a_local_folder_the_app_may_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A folder that is not picked, or any folder outside desktop local mode, is refused and not stored."""
+    folder = _bound_folder(tmp_path, monkeypatch, picked=False)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    local = {"repo_provider": "local", "repository": None, "repo_path": folder}
+
+    not_picked = client.patch("/agent/conversations/c-1", json={"workspace": local})
+    monkeypatch.setattr(settings, "local_mode", False)
+    hosted = client.patch("/agent/conversations/c-1", json={"workspace": local})
+
+    assert (not_picked.status_code, not_picked.json()["code"]) == (400, "local.folder_not_picked")
+    assert (hosted.status_code, hosted.json()["code"]) == (400, "local.not_available")
+    assert client.get("/agent/conversations/c-1").json()["workspace"] is None
+
+
+def test_fork_keeps_the_workspace() -> None:
+    """A fork is bound to the same repository as its source chat."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    client.patch("/agent/conversations/c-1", json={"workspace": _REPO})
+
+    fork = client.post("/agent/conversations/c-1/fork", json={"user_turns": 0})
+
+    assert fork.status_code == 200, fork.text
+    assert fork.json()["workspace"] == _REPO

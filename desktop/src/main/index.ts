@@ -709,6 +709,10 @@ function createWindow(): void {
     fullscreenable: false,
     show: false,
     title: "Skynet",
+    // No native title bar: the traffic lights sit inside the page, and the
+    // page marks its own drag regions.
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 18, y: 20 },
     backgroundColor: windowBackground(),
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "index.js"),
@@ -718,6 +722,11 @@ function createWindow(): void {
     },
   });
   win.once("ready-to-show", () => win?.show());
+  // Full screen hides the traffic lights, so the page needs no room for them.
+  const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
+  win.webContents.on("dom-ready", sendInset);
+  win.on("enter-full-screen", sendInset);
+  win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {
     const docsUrl = frontendUrl === null ? null : webDocsUrl(url, frontendUrl, hostedOrigin);
     if (docsUrl !== null) void shell.openExternal(docsUrl);

@@ -1,0 +1,150 @@
+/*
+ * Mounts the composer's workspace chip in jsdom: the desktop folder pick.
+ * workspace-chip.render.test.ts runs this file through jiti inside
+ * `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+import type { ChatWorkspace } from "../lib/chat-workspace";
+
+// The repository picker's skeleton imports a stylesheet, which Node cannot load.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { shortCircuit: true, url: "data:text/javascript," };
+    return nextResolve(specifier, context);
+  },
+});
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  DocumentFragment: dom.window.DocumentFragment,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  PointerEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  localStorage: dom.window.localStorage,
+  customElements: dom.window.customElements,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+// The provider icons read a media query on import; jsdom has none.
+const matchMedia = () => ({
+  matches: false,
+  addEventListener() {},
+  removeEventListener() {},
+  addListener() {},
+  removeListener() {},
+});
+Object.assign(globalThis, { matchMedia });
+Object.assign(dom.window, { matchMedia });
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+
+const { createRoot } = await import("react-dom/client");
+const { WorkspaceChip } = await import("./WorkspaceChip");
+
+after(() => dom.window.close());
+
+type Bridge = { pickFolder?: () => Promise<string | null> };
+const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Bridge };
+
+/** The chip with its workspace kept in state, as the composer keeps it. */
+function Controlled({ sent }: { sent: Array<ChatWorkspace | null> }) {
+  const [value, setValue] = React.useState<ChatWorkspace | null>(null);
+  return (
+    <WorkspaceChip
+      value={value}
+      onChange={(next) => {
+        sent.push(next);
+        setValue(next);
+      }}
+      allowFolder
+      chats={[]}
+    />
+  );
+}
+
+/** Mount the chip as the local app, with this bridge (none is a plain browser), and open its menu. */
+async function mount(bridge: Bridge | undefined) {
+  win.__APP_ENV__ = { localMode: true };
+  win.skynetDesktop = bridge;
+  const sent: Array<ChatWorkspace | null> = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => root.render(<Controlled sent={sent} />));
+  const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Repository or folder for this chat"]')!;
+  await React.act(async () => chip().click());
+  const item = (label: string) =>
+    [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+  return {
+    sent,
+    chip,
+    item,
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+      delete win.__APP_ENV__;
+      delete win.skynetDesktop;
+    },
+  };
+}
+
+void test("a browser without the desktop bridge offers no folder", async () => {
+  const view = await mount(undefined);
+  try {
+    assert.ok(view.item("Choose repository…"), "the menu did not open");
+    assert.equal(view.item("Choose folder…"), undefined);
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("a folder pick binds the chat to the local folder", async () => {
+  const view = await mount({ pickFolder: async () => "/Users/me/projects/ranker" });
+  try {
+    await React.act(async () => view.item("Choose folder…")!.click());
+    assert.deepEqual(view.sent, [{ provider: "local", repository: null, path: "/Users/me/projects/ranker" }]);
+    assert.equal(view.chip().textContent, "ranker");
+    assert.equal(view.chip().title, "‎/Users/me/projects/ranker");
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("a cancelled folder dialog changes nothing", async () => {
+  const view = await mount({ pickFolder: async () => null });
+  try {
+    await React.act(async () => view.item("Choose folder…")!.click());
+    assert.deepEqual(view.sent, []);
+    assert.equal(view.chip().textContent, "No repository");
+    assert.equal(view.chip().title, "");
+  } finally {
+    await view.unmount();
+  }
+});

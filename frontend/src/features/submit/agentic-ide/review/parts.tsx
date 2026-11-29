@@ -780,7 +780,6 @@ function CommentDraft({
           />
           <div className="mt-2 grid grid-cols-2 gap-2">
             <TooltipButton
-              delayDuration={250}
               tooltip={<KeyHint label={msg("submit.agentic_ide.review.cancel")} keys="Esc" />}
             >
               <button
@@ -793,7 +792,6 @@ function CommentDraft({
               </button>
             </TooltipButton>
             <TooltipButton
-              delayDuration={250}
               tooltip={<KeyHint label={saveLabel} keys={`${commandKey()}↵`} />}
             >
               <button
@@ -826,7 +824,7 @@ function CommentAction({
   children: React.ReactNode;
 }) {
   return (
-    <TooltipButton delayDuration={250} tooltip={label}>
+    <TooltipButton tooltip={label}>
       <button
         type="button"
         onClick={onClick}

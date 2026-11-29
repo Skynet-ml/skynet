@@ -21,7 +21,7 @@ import {
  *   The gap in px.
  */
 function cssGap(sidebar: number | undefined): number {
-  const match = /^max\((\d+)px, calc\(var\(--app-sidebar-width, (\d+)px\) - (\d+)px\)\)$/.exec(
+  const match = /^max\((\d+)px, calc\(var\(--app-sidebar-width, (\d+)px\) - (\d+)px - var\(--titlebar-inset, 0px\)\)\)$/.exec(
     BACK_FORWARD_GAP_CSS,
   );
   assert.ok(match, BACK_FORWARD_GAP_CSS);

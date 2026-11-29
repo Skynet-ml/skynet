@@ -42,6 +42,7 @@ import type {
   BlackboxTarget,
   OptimizationStatusResponse,
 } from "@/shared/types/api";
+import type { ApiSource } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { tip } from "@/shared/lib/tooltips";
 import { perLocale } from "@/shared/lib/per-locale";
@@ -59,7 +60,8 @@ import {
   SplitBar,
 } from "./ConfigCarousel";
 import { runtimeLabelKey } from "../lib/runtime-label";
-import { budgetPaceLine } from "../lib/budget-pace";
+import { budgetPaceLine, runBudgetMode } from "../lib/budget-pace";
+import { PlanShareBars, isLocalRun } from "./PlanShareBars";
 import { limitPaceCents } from "../lib/run-lifecycle";
 
 const BLACKBOX_SLIDES = perLocale(() => [
@@ -218,9 +220,11 @@ export function runStopScore(
 export function BlackboxConfigCard({
   job,
   payload,
+  source,
 }: {
   job: OptimizationStatusResponse;
   payload: Record<string, unknown>;
+  source?: ApiSource;
 }) {
   const locale = getActiveIntlLocale();
   const strategy = (payload.strategy ?? {}) as Partial<BlackboxStrategy>;
@@ -321,10 +325,19 @@ export function BlackboxConfigCard({
       icon: <SandboxProviderIcon id={sandboxProvider} />,
     });
   }
-  const spend = job.execution_budget;
+  // A This Mac run draws on the CLI plan, so it shows no money limit.
+  const budgetMode = runBudgetMode(
+    job.execution_budget ?? job.terminal_evidence?.execution_budget,
+    isLocalRun(job, source),
+  );
+  const moneyBudget = budgetMode.kind === "money";
+  const spend = moneyBudget ? job.execution_budget : null;
   const spendCapped = spend != null && !spend.uncapped;
   const spendUsed = spend ? limitPaceCents(spend) : null;
-  const pace = ACTIVE_STATUSES.has(job.status) ? budgetPaceLine(job.latest_metrics ?? {}) : null;
+  const pace =
+    moneyBudget && ACTIVE_STATUSES.has(job.status)
+      ? budgetPaceLine(job.latest_metrics ?? {})
+      : null;
   const paceText =
     pace == null
       ? null
@@ -657,7 +670,16 @@ export function BlackboxConfigCard({
 
             {activeSlide === 2 && (
               <div className="flex flex-col">
-                {hasCostCap && (
+                {budgetMode.kind === "plan" && <PlanShareBars shares={budgetMode.shares} />}
+                {budgetMode.kind === "no_limit" && (
+                  <SlideHeroCard
+                    index={0}
+                    label={msg("submit.budget.label")}
+                    value={msg("submit.v2.optimizer.budget.no_limit")}
+                    icon={<Coins />}
+                  />
+                )}
+                {moneyBudget && hasCostCap && (
                   <SlideHeroCard
                     index={0}
                     label={msg("submit.budget.label")}

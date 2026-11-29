@@ -28,7 +28,7 @@ export function SelectionAction({
   children: React.ReactNode;
 }) {
   return (
-    <TooltipButton tooltip={label} side="top" delayDuration={150}>
+    <TooltipButton tooltip={label} side="top">
       <button
         type="button"
         onClick={onClick}

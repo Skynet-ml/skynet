@@ -49,10 +49,11 @@ import { StepCard } from "./blackbox/shared";
 type BudgetContext = Pick<
   WizardV2Context,
   "runFloor" | "maxCostCents" | "setMaxCostCents" | "budgetUncapped" | "setBudgetUncapped"
-> & {
-  setupSpent?: number;
-  availableCents?: number | null;
-};
+> &
+  Partial<Pick<WizardV2Context, "planBudget" | "balanceCents">> & {
+    setupSpent?: number;
+    availableCents?: number | null;
+  };
 
 const BUDGET_STEP_CENTS = 100;
 
@@ -72,6 +73,13 @@ export function limitExplainerKey(setupFromWallet: boolean | null): MessageKey {
 export function belowFloorMessage(neededCents: number): string {
   return formatMsg("submit.budget.error.below_estimate", {
     amount: formatCentsUsd(neededCents, getActiveIntlLocale()),
+  });
+}
+
+/** Why Continue holds while the spending limit is above the balance that funds the run. */
+export function limitAboveBalanceMessage(limitCents: number): string {
+  return formatMsg("submit.budget.error.limit_above_balance", {
+    amount: formatCentsUsd(limitCents, getActiveIntlLocale()),
   });
 }
 
@@ -106,12 +114,9 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
   const { budget, budgetBusy, budgetError, minimumTotalCents } = useExecutionBudget();
   const locale = getActiveIntlLocale();
   const [limitEdited, setLimitEdited] = useState(maxCostCents != null);
-  // The local build charges no managed spend, so its budgets are always
-  // uncapped: the card offers no limit and only says who pays.
-  const localMode = isLocalMode();
-  useEffect(() => {
-    if (localMode && !budgetUncapped) setBudgetUncapped(true);
-  }, [localMode, budgetUncapped, setBudgetUncapped]);
+  // A This Mac run charges no managed spend, so the card offers no limit and
+  // only says who pays; BudgetSection keeps its money budget uncapped.
+  const localMode = w.planBudget ?? isLocalMode();
   const [setupFromWallet, setSetupFromWallet] = useState<boolean | null>(null);
   useEffect(() => {
     if (localMode) return;
@@ -177,12 +182,14 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
     minimum == null
       ? null
       : formatMsg("submit.budget.minimum_total", { amount: formatCentsUsd(minimum, locale) });
+  // The field names only the limit's own faults: under the floor, or above
+  // the balance. A short balance is the toast's to say, with its add-funds button.
   const limitShort =
     parsed.kind === "value" && floorCents != null
       ? budgetShortfall(floorCents, {
           uncapped: budgetUncapped,
           limit: parsed.value,
-          balance: null,
+          balance: w.balanceCents ?? null,
         })
       : null;
   const fieldError =
@@ -194,9 +201,11 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
           ? msg("submit.budget.error.below_one")
           : parsed.kind === "value" && minimum != null && parsed.value < minimum
             ? minimumMessage
-            : limitShort != null
+            : limitShort?.kind === "limit"
               ? belowFloorMessage(limitShort.needed)
-              : null;
+              : limitShort?.kind === "above_balance"
+                ? limitAboveBalanceMessage(limitShort.needed)
+                : null;
   const fieldHint = fieldError == null && parsed.kind === "empty" ? minimumMessage : null;
   const fieldMessage = fieldError ?? fieldHint;
 

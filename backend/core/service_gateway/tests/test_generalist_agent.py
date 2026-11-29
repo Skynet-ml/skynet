@@ -14,13 +14,11 @@ from typing import Any, cast
 import dspy
 import litellm
 import pytest
-from fastapi.routing import APIRoute
 from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from core.api.routers.folders import create_folders_router
 from core.config import settings
 from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
@@ -48,6 +46,7 @@ from core.service_gateway.agents.generalist import (
     approval_key,
     fallback_summary,
     note_sample_language,
+    plan_share_problems,
     plan_tool,
     scope_wizard_tool,
     screen_nav_tools,
@@ -574,6 +573,20 @@ def test_screen_snapshot_keeps_screen_fields_and_read_only_extras(screen: str, e
     trimmed = screen_snapshot(cast(WizardState, {**_FULL_SNAPSHOT, "wizard_screen": screen}))
     assert set(trimmed) == expected | {"wizard_screen", "job_name", "editable_fields"}
     assert trimmed["wizard_screen"] == screen
+
+
+def test_the_data_screen_warns_the_agent_about_a_dataset_too_small_to_hold_out() -> None:
+    """Under five pairs the Data screen snapshot carries the warning; five pairs and other screens do not."""
+    small = {"wizard_screen": "source", "data_mode": "pairs", "dataset_case_count": 3}
+    snapshot = screen_snapshot(cast(WizardState, small))
+    assert snapshot["dataset_case_count"] == 3
+    assert "3 cases" in snapshot["dataset_warning"]
+    assert "not a held-out result" in snapshot["dataset_warning"]
+    assert "dataset_warning" in SCREEN_FOCUS["source"]
+    assert "dataset_warning" not in screen_snapshot(cast(WizardState, {**small, "dataset_case_count": 5}))
+    assert "dataset_warning" not in screen_snapshot(cast(WizardState, {**small, "data_mode": "single"}))
+    assert "dataset_warning" not in screen_snapshot(cast(WizardState, {**small, "wizard_screen": "budget"}))
+    assert "dataset_warning" not in screen_snapshot(cast(WizardState, {"wizard_screen": "source"}))
 
 
 def test_screen_snapshot_shows_a_missing_run_name() -> None:
@@ -1177,6 +1190,155 @@ def test_scope_wizard_tool_names_only_current_screen_fields() -> None:
     assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description", "is_private"}
     assert "set only spending_limit_usd" in tool.desc
     assert "optimizer_choice" not in tool.desc
+
+
+_PLAN_BUDGET: dict[str, Any] = {
+    **_READY,
+    "wizard_screen": "budget",
+    "max_cost_cents": 500,
+    "spending_floor_cents": 370,
+    "plan_shares": [{"cli": "codex", "limit": "weekly", "percent": 5}],
+    "plan_remainders": [{"cli": "codex", "limit": "weekly", "remaining_percent": 8}],
+}
+
+
+def test_plan_run_budget_screen_takes_plan_shares_not_dollars() -> None:
+    """A This Mac budget screen exposes ``plan_shares`` and hides every dollar value."""
+    state = cast(WizardState, _PLAN_BUDGET)
+    tool = scope_wizard_tool(_wizard_tool(), state)
+    assert set(tool.args) == {"plan_shares", "job_name", "job_description", "is_private"}
+    assert "set only plan_shares" in tool.desc
+    snapshot = screen_snapshot(state)
+    assert "plan_shares" in snapshot["editable_fields"]
+    assert "spending_limit_usd" not in snapshot["editable_fields"]
+    assert snapshot["plan_remainders"] == _PLAN_BUDGET["plan_remainders"]
+    assert "max_cost_cents" not in snapshot
+    assert "spending_floor_cents" not in snapshot
+    assert validate_wizard_screen("update_wizard_state", {"spending_limit_usd": 5}, state)
+    instructions = screen_signature("budget", plan_run=True).instructions
+    assert "never ask for or set a dollar amount" in instructions
+    assert "propose 5%" in instructions
+    assert "other sessions on the same plan" in instructions
+    assert "spending_floor_cents" not in instructions
+
+
+def test_remote_budget_screen_is_unchanged_by_plan_shares() -> None:
+    """Without plan fields the budget screen still takes dollars only."""
+    state = cast(WizardState, {**_READY, "wizard_screen": "budget"})
+    assert "plan_shares" not in screen_snapshot(state)["editable_fields"]
+    assert validate_wizard_screen("update_wizard_state", {"plan_shares": []}, state)
+    assert "spending_floor_cents" in screen_signature("budget").instructions
+
+
+@pytest.mark.parametrize(
+    ("shares", "blocked"),
+    [
+        ([{"cli": "codex", "limit": "weekly", "percent": 8}], False),
+        ([{"cli": "codex", "limit": "weekly", "percent": 9}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": 0}], True),
+        ([{"cli": "claude", "limit": "model:opus", "percent": 100}], False),
+        ([{"cli": "claude", "limit": "model:opus", "percent": 101}], True),
+        ([{"cli": "gemini", "limit": "weekly", "percent": 5}], True),
+        ([{"cli": "codex", "limit": "daily", "percent": 5}], True),
+        ([{"cli": "codex", "limit": "model:", "percent": 5}], True),
+        ([{"cli": "codex", "limit": "model:" + "x" * 194, "percent": 5}], False),
+        ([{"cli": "codex", "limit": "model:" + "x" * 195, "percent": 5}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": "5"}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": float("nan")}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": -1}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": 2.5}], False),
+        ([{"cli": "claude", "limit": "weekly", "percent": 5}], True),
+        ([{"cli": "codex", "limit": "model:gpt", "percent": 5}], True),
+        ([], False),
+    ],
+)
+def test_plan_run_budget_screen_checks_shares(shares: list[dict[str, Any]], blocked: bool) -> None:
+    """Continue refuses a malformed share, one at or below 0, above 100, above what is left or for an unlisted limit."""
+    remainders = [
+        *_PLAN_BUDGET["plan_remainders"],
+        {"cli": "claude", "limit": "model:opus", "remaining_percent": None},
+        {"cli": "codex", "limit": "model:" + "x" * 194, "remaining_percent": None},
+    ]
+    state = {**_PLAN_BUDGET, "plan_shares": shares, "plan_remainders": remainders}
+    problems = _screen_problems("budget", cast(WizardState, state))
+    assert bool(problems) is blocked
+
+
+def test_plan_run_budget_screen_skips_the_remainder_of_a_limit_with_no_reading() -> None:
+    """A listed limit with no reading takes any share from above 0 to 100; an unlisted one is refused."""
+    state = cast(
+        WizardState,
+        {
+            **_PLAN_BUDGET,
+            "plan_remainders": [
+                {"cli": "codex", "limit": "weekly", "remaining_percent": 8},
+                {"cli": "claude", "limit": "model:opus", "remaining_percent": None},
+            ],
+        },
+    )
+    ok = [{"cli": "codex", "limit": "weekly", "percent": 8}, {"cli": "claude", "limit": "model:opus", "percent": 100}]
+    assert plan_share_problems(ok, state) == []
+    problems = plan_share_problems([{"cli": "claude", "limit": "weekly", "percent": 5}], state)
+    assert len(problems) == 1
+    assert "does not apply to this run" in problems[0]
+    assert "the codex weekly limit" in problems[0]
+    assert "the claude weekly limit for opus" in problems[0]
+
+
+def test_plan_share_problems_refuses_a_blank_model_name_without_remainders() -> None:
+    """With no ``plan_remainders``, a blank model name fails the same rule as ``BlackboxPlanShare.limit``."""
+    state = cast(WizardState, {key: value for key, value in _PLAN_BUDGET.items() if key != "plan_remainders"})
+    problems = plan_share_problems([{"cli": "claude", "limit": "model:   ", "percent": 5}], state)
+    assert len(problems) == 1
+    assert "is not valid" in problems[0]
+    assert plan_share_problems([{"cli": "codex", "limit": "model:gpt-5", "percent": 5}], state) == []
+
+
+@pytest.mark.asyncio
+async def test_wrap_refuses_a_plan_share_above_the_remainder() -> None:
+    """A share above what is left is refused before the wizard route runs."""
+    state = cast(WizardState, _PLAN_BUDGET)
+    tool = _wrap_tool_with_approval(
+        scope_wizard_tool(_make_fake_tool("update_wizard_state", return_value="should not run"), state),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=state,
+    )
+    result = await asyncio.to_thread(tool, plan_shares=[{"cli": "codex", "limit": "weekly", "percent": 12}])
+    assert isinstance(result, str)
+    assert result.startswith("Refused")
+    assert "only 8% of it is left" in result
+
+
+@pytest.mark.asyncio
+async def test_wrap_applies_plan_shares_without_the_wizard_route() -> None:
+    """The route has no plan-share field, so a shares-only write never calls it and still patches the wizard."""
+    events: list[dict] = []
+    calls: list[dict] = []
+
+    async def route(**kwargs: Any) -> dict[str, Any]:
+        """Record the call."""
+        calls.append(kwargs)
+        return {"wizard_state": {}}
+
+    state = cast(WizardState, _PLAN_BUDGET)
+    tool = _wrap_tool_with_approval(
+        scope_wizard_tool(dspy.Tool(func=route, name="update_wizard_state", args={}, arg_types={}), state),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=state,
+    )
+    shares = [{"cli": "codex", "limit": "weekly", "percent": 7}]
+    result = await asyncio.to_thread(tool, plan_shares=shares)
+    assert calls == []
+    assert result["wizard_state"] == {"plan_shares": shares}
+    end = next(event for event in events if event["event"] == "tool_end")
+    assert end["data"]["result"]["wizard_state"] == {"plan_shares": shares}
+    assert end["data"]["result"]["previous"] == {"plan_shares": _PLAN_BUDGET["plan_shares"]}
 
 
 def test_snapshot_drops_the_next_screen() -> None:
@@ -2641,23 +2803,6 @@ def test_mcp_session_bounds_each_tool_call(monkeypatch: pytest.MonkeyPatch) -> N
 
     asyncio.run(run())
     assert seen["read_timeout_seconds"].total_seconds() == generalist_module.MCP_CALL_TIMEOUT_SECONDS
-
-
-def test_every_folder_agent_mutation_has_an_approval_gate() -> None:
-    """Each agent-tagged folder write is gated, so exposing it to the agent later cannot skip the confirm."""
-    router = create_folders_router(job_store=None)
-    writes = {
-        route.operation_id
-        for route in router.routes
-        if isinstance(route, APIRoute) and "agent" in route.tags and route.methods - {"GET"}
-    }
-    assert writes == {"create_folder", "update_folder", "delete_folder", "move_folder", "move_runs_to_folder"}
-    for name in writes:
-        assert _needs_approval(name, "ask") is True
-    # Each of these can change who sees a run: a run inherits its folder's access.
-    for name in ("delete_folder", "move_folder", "move_runs_to_folder", "update_folder"):
-        assert _needs_approval(name, "auto_safe") is True
-    assert _needs_approval("create_folder", "auto_safe") is False
 
 
 def _turn_guard(state: dict[str, Any], message: str = "hi") -> tuple[Any, _TurnAuthoringFlag, list[dict]]:

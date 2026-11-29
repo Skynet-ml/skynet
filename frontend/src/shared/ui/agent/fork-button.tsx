@@ -16,7 +16,7 @@ export function ForkButton({ onFork }: { onFork: () => void }) {
   // Its own provider: the user bubble renders it outside the actions row.
   return (
     <TooltipProvider>
-      <Tooltip disableHoverableContent>
+      <Tooltip>
         <TooltipTrigger asChild>
           <Button
             variant="ghost"

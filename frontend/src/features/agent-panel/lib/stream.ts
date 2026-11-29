@@ -9,6 +9,7 @@ import type {
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
 import { dispatchGeneralistEvent } from "./stream-events";
@@ -55,6 +56,8 @@ export interface GeneralistAgentRequest {
   media_ids?: string[];
   /** For each sent document original, the id of its file card (SKY-782). */
   media_cards?: Record<string, string>;
+  /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
+  workspace?: RawWorkspace;
 }
 
 interface ConversationMetaPayload {

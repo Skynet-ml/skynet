@@ -55,6 +55,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     25: {"blackbox": "5bd66677ba7da53f"},
     # proposer.max_tool_calls, proposer.max_no_eval_seconds and deadline_seconds are gone (SKY-1034).
     26: {"blackbox": "96c0d042e2dc71a7"},
+    # plan_shares: a This Mac run's shares of the CLI plans' weekly limits (SKY-1035).
+    27: {"blackbox": "bc38818aef30a20c"},
 }
 
 

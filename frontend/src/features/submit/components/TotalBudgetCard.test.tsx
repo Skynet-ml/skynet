@@ -88,3 +88,50 @@ void test("the limit tooltip says setup counts in the limit only when the accoun
   assert.match(msg(limitExplainerKey(true)), /paid from your balance/);
   assert.match(msg(limitExplainerKey(false)), /count against this limit/);
 });
+
+void test("a limit above the balance that funds the run shows a field error", () => {
+  const render = (balanceCents: number | null) =>
+    renderToStaticMarkup(
+      <TooltipProvider>
+        <ExecutionBudgetProvider>
+          <TotalBudgetCard
+            mode="managed"
+            w={{
+              runFloor: { boxHoldCents: 50, spareCents: 50, floorCents: 100, unpriced: false },
+              maxCostCents: 5000,
+              setMaxCostCents: () => {},
+              budgetUncapped: false,
+              setBudgetUncapped: () => {},
+              planBudget: false,
+              balanceCents,
+            }}
+          />
+        </ExecutionBudgetProvider>
+      </TooltipProvider>,
+    );
+  assert.match(render(1000), /id="totalBudgetMessage"/);
+  assert.match(render(1000), /aria-invalid="true"/);
+  assert.doesNotMatch(render(5000), /aria-invalid="true"/);
+  assert.doesNotMatch(render(null), /aria-invalid="true"/);
+});
+
+void test("a This Mac run shows no money limit", () => {
+  const html = renderToStaticMarkup(
+    <TooltipProvider>
+      <ExecutionBudgetProvider>
+        <TotalBudgetCard
+          mode="managed"
+          w={{
+            runFloor: null,
+            maxCostCents: 100,
+            setMaxCostCents: () => {},
+            budgetUncapped: false,
+            setBudgetUncapped: () => {},
+            planBudget: true,
+          }}
+        />
+      </ExecutionBudgetProvider>
+    </TooltipProvider>,
+  );
+  assert.doesNotMatch(html, /id="totalBudgetInput"/);
+});

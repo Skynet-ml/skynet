@@ -1368,6 +1368,42 @@ def test_list_jobs_offset(store: SQLiteJobStore) -> None:
     assert len(paged) == len(all_jobs) - 2
 
 
+def test_list_jobs_rows_carry_the_repository_target_without_the_payload(store: SQLiteJobStore) -> None:
+    """List rows omit ``payload`` but carry the run's ``target.repo`` fields as ``repo``.
+
+    Args:
+        store: Disposable job store.
+    """
+    store.create_job("hosted")
+    store.update_job(
+        "hosted",
+        payload={"target": {"kind": "repo", "repo": {"provider": "github", "repository": "acme/ranker"}}},
+    )
+    store.create_job("folder")
+    store.update_job(
+        "folder",
+        payload={
+            "target": {
+                "kind": "repo",
+                "repo": {"provider": "local", "repository": "local/ranker", "path": "/Users/me/ranker"},
+            }
+        },
+    )
+    store.create_job("plain")
+    store.update_job("plain", payload={"target": {"kind": "other"}})
+
+    rows = {row["optimization_id"]: row for row in store.list_jobs()}
+
+    assert all(row["payload"] is None for row in rows.values())
+    assert rows["hosted"]["repo"] == {"provider": "github", "repository": "acme/ranker", "path": None}
+    assert rows["folder"]["repo"] == {
+        "provider": "local",
+        "repository": "local/ranker",
+        "path": "/Users/me/ranker",
+    }
+    assert rows["plain"]["repo"] is None
+
+
 def test_list_jobs_includes_progress_and_log_counts(store: SQLiteJobStore) -> None:
     """List jobs includes progress and log counts.
 
