@@ -108,8 +108,9 @@ export function TimelineScrubber({
   const steps = useMemo(() => Array.from({ length: max + 1 }, (_, i) => i), [max]);
 
   return (
-    // The extra end padding keeps the last step clear of the fixed Agent pill
-    // (bottom-4 end-4), which otherwise covers it when the slider scrolls to the bottom.
+    // The extra end padding keeps the track clear of the fixed Agent pill
+    // (bottom-4 end-4), which otherwise covers its end step when the slider
+    // scrolls to the bottom: the last step in LTR, the first step in RTL.
     <div className="rounded-xl border border-border/40 bg-background/70 ps-4 pe-24 pt-3 pb-4">
       <div className="mb-3 flex items-center justify-between gap-3">
         <span className="text-[10px] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground">
