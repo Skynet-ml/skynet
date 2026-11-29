@@ -1211,6 +1211,8 @@ async def test_the_real_reservation_releases_only_a_refused_create(
     fake_sdk.create_error = error
     with pytest.raises(type(error)):
         await _ledger_env(ledger).start()
+    # The release or keep can outlast the cancel grace; then it goes on in the background (SKY-1041).
+    await _late()
     assert _state(ledger) == state
 
 
