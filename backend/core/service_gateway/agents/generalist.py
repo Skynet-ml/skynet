@@ -1940,7 +1940,7 @@ def _limit_below_floor(state: WizardState) -> str | None:
 
 _PLAN_CLIS = frozenset({"codex", "claude"})
 # The same rule as ``BlackboxPlanShare.limit``: ``weekly`` or ``model:<name>``, 200 characters at most.
-_PLAN_LIMIT_RE = re.compile(r"weekly|model:[^\n]{1,194}")
+_PLAN_LIMIT_RE = re.compile(r"weekly|model:(?=[^\n]*\S)[^\n]{1,194}")
 
 
 def _plan_limit_name(cli: object, limit: object) -> str:

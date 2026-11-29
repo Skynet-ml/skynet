@@ -828,6 +828,46 @@ def test_cancel_releases_quiet_mode(tmp_path: Path) -> None:
     assert procs.signals == []
 
 
+def test_a_cancel_in_the_last_batch_of_a_pair_cancels_no_later_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pair that ends normally after a cancel starts no next pair, so a run the user starts later stays."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    plan = ScriptedPlan()
+    good = plan.quotas
+    runs = FakeRuns()
+    reads = 0
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Give the start reading, then fail; the last failed read of the pair cancels and starts a user run.
+
+        Returns:
+            The plan's quotas, or a failed read.
+        """
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return good()
+        if reads == 1 + plan_calibration.MAX_FAILED_READS:
+            calibrator.cancel()
+            runs.runs.append({"id": "after-cancel", "label": "Started after the cancel"})
+        return {"claude": {"status": "unavailable"}}
+
+    plan.quotas = read  # type: ignore[method-assign]
+    calibrator = fake_calibrator(
+        settings, plan=plan, runs=runs, pairs=[("claude", CLAUDE_MODEL), ("claude", "anthropic/claude-opus-4.6")]
+    )
+
+    calibrator.start()
+    calibrator.join(5)
+
+    assert runs.cancelled == []
+    status = calibrator.status()
+    assert status["status"] == "idle"
+    assert status["rates"] == []
+
+
 def test_stale_running_state_at_startup_becomes_failed(tmp_path: Path) -> None:
     """A restart that finds ``running`` marks it failed, so the gate does not stay closed."""
     settings = _settings(tmp_path)

@@ -930,6 +930,10 @@ class PlanCalibrator:
                     quiet.start()
                     conclusive = True
                     for cli, model in pairs:
+                        # A pair can end normally after a cancel; a run listed
+                        # now is the user's, started after that cancel.
+                        if cancelled.is_set():
+                            raise CalibrationCancelledError
                         # A submit can pass the gate just before it closes and
                         # create its run after the first list.
                         self._cancel_runs()

@@ -1285,6 +1285,15 @@ def test_plan_run_budget_screen_skips_the_remainder_of_a_limit_with_no_reading()
     assert "the claude weekly limit for opus" in problems[0]
 
 
+def test_plan_share_problems_refuses_a_blank_model_name_without_remainders() -> None:
+    """With no ``plan_remainders``, a blank model name fails the same rule as ``BlackboxPlanShare.limit``."""
+    state = cast(WizardState, {key: value for key, value in _PLAN_BUDGET.items() if key != "plan_remainders"})
+    problems = plan_share_problems([{"cli": "claude", "limit": "model:   ", "percent": 5}], state)
+    assert len(problems) == 1
+    assert "is not valid" in problems[0]
+    assert plan_share_problems([{"cli": "codex", "limit": "model:gpt-5", "percent": 5}], state) == []
+
+
 @pytest.mark.asyncio
 async def test_wrap_refuses_a_plan_share_above_the_remainder() -> None:
     """A share above what is left is refused before the wizard route runs."""
