@@ -417,9 +417,9 @@ def run_vercel_dspy(payload: dict[str, Any], artifact_id: str, event_queue: Any,
                 on_output=output,
             )
         except ServiceError as error:
-            # The provider ends the box at its lifetime (the run deadline,
-            # SKY-572) and the parent reports only a generic session stop. A
-            # stop before the lifetime ends is a real failure and stays one.
+            # The provider ends the box at its lifetime and the parent reports
+            # only a generic session stop. A stop before the lifetime ends is a
+            # real failure and stays one.
             if time.monotonic() - opened_at < lifetime:
                 raise
             raise InfrastructureInterruptionError(DEADLINE_MESSAGE.format(lifetime=lifetime)) from error

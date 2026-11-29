@@ -161,7 +161,6 @@ def bind_protected_sandbox(
     *,
     owner_id: str,
     lifetime_seconds: int | None = None,
-    guest_lifetime_seconds: int | None = None,
     parent_hosts: tuple[str, ...] = (),
     image: str | None = None,
     provider: str | None = None,
@@ -176,9 +175,6 @@ def bind_protected_sandbox(
             or the local Docker image in local mode.
         owner_id: Stable job or setup identity used for cleanup after interruption.
         lifetime_seconds: Optional shorter ceiling for one bounded setup check.
-        guest_lifetime_seconds: Optional shorter ceiling for the guest's boxes
-            alone, such as a per-run deadline; the parent's own boxes keep the
-            full lifetime.
         parent_hosts: Package registries the parent's own repository scoring
             box may reach during setup; empty when the run opens no such box.
         image: The deployment's own immutable image the run is pinned to;
@@ -192,8 +188,7 @@ def bind_protected_sandbox(
             ``source_image`` needs it and must lie under it.
 
     Returns:
-        Non-secret deployment identity usable in setup evidence; its
-        ``lifetime_seconds`` is the guest's lifetime.
+        Non-secret deployment identity usable in setup evidence.
 
     Raises:
         UnpricedOperationError: When the protected runtime cannot be configured.
@@ -223,16 +218,15 @@ def bind_protected_sandbox(
     lifetime = min(
         lifetime_seconds or configured_lifetime, configured_lifetime, VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS
     )
-    guest_lifetime = min(guest_lifetime_seconds or lifetime, lifetime)
     recorder = run_call_recorder(gateway, owner_id)
     gateway.recorder = recorder
     runtime = protected_runtime(settings, image=image, budget=gateway.runtime, recorder=recorder, provider=provider)
     mailbox = ModelMailbox(gateway.dispatch_guest)
     snapshots = None
     if getattr(runtime, "supports_snapshots", False):
-        # The parent knows no run deadline, only the session ceiling. A box
-        # that opens from an expired snapshot fails, and the workspace then
-        # sets up a normal box again.
+        # The snapshots expire at the session ceiling. A box that opens from
+        # an expired snapshot fails, and the workspace then sets up a normal
+        # box again.
         snapshots = SnapshotCache(
             owner_id,
             datetime.now(UTC) + timedelta(seconds=lifetime),
@@ -242,13 +236,12 @@ def bind_protected_sandbox(
         runtime,
         image=image,
         max_lifetime_seconds=lifetime,
-        guest_lifetime_seconds=guest_lifetime,
         tags={JOB_TAG: owner_id},
         command_runner=mailbox.run,
         parent_command_runner=ModelMailbox(gateway.dispatch_route).run,
         snapshots=snapshots,
     )
-    gateway.bind_sandbox(broker, image=image, lifetime_seconds=guest_lifetime)
+    gateway.bind_sandbox(broker, image=image, lifetime_seconds=lifetime)
     if parent_hosts:
         gateway.fund_parent_sandbox(parent_hosts)
-    return {"image": image, "lifetime_seconds": guest_lifetime}
+    return {"image": image, "lifetime_seconds": lifetime}

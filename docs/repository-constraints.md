@@ -271,8 +271,8 @@ U+2066 to U+2069), because they can hide what a command does.
   named folder.
 - `entry` and `setup` cannot contain `__ASCENT_MODEL_KEY__` or an older key
   token. The command reads the relay key from `ASCENT_MODEL_KEY`.
-- Limits in this version: `[proposer] mcp` with `entry` fails the setup
-  check, and the run's tool-call limit does not apply to your command.
+- Limit in this version: `[proposer] mcp` with `entry` fails the setup
+  check.
 
 ## Direction: `[metric] direction`
 
@@ -1439,20 +1439,25 @@ catch the failure in the program, as above, and let the metric score it.
     `opencode`, `pi` or `aider`), a `run_command`, an `install_command` and
     a `host_cli` in the run request.
   - GEPA, Best-of-N and AutoSaddler make model calls only. They also refuse
-    a `max_tool_calls` other than the default, `[proposer] mcp` and
-    `[proposer] services`. They apply the reasoning effort.
-  - Only AutoResearch applies `ralph` and `max_no_eval_seconds`, and only
-    Meta-Harness applies `max_candidates_per_iter`. Auto applies all three.
-    Every other engine refuses a value other than the default (`ralph =
-    true`, `max_no_eval_seconds = 1800`, `max_candidates_per_iter = 3`).
+    `[proposer] mcp` and `[proposer] services`. They apply the reasoning
+    effort.
+  - Only AutoResearch applies `ralph`, and only Meta-Harness applies
+    `max_candidates_per_iter`. Auto applies both. Every other engine refuses
+    a value other than the default (`ralph = true`,
+    `max_candidates_per_iter = 3`).
   - ShinkaEvolve refuses the same settings as GEPA. With the `agent`
-    editor, it applies `max_tool_calls`, `[proposer] mcp` and the reasoning
-    effort, and it refuses `[proposer] services`. It does not support a
-    `[proposer] mcp` server with `headers` yet, so it refuses one. MCP
-    servers with no headers still work. SKY-840 lifts this limit.
+    editor, it applies `[proposer] mcp` and the reasoning effort, and it
+    refuses `[proposer] services`. It does not support a `[proposer] mcp`
+    server with `headers` yet, so it refuses one. MCP servers with no
+    headers still work. SKY-840 lifts this limit.
   - AutoResearch and Meta-Harness, and Auto, which runs their lanes, apply
-    `max_tool_calls` and `[proposer] services`. They refuse `[proposer] mcp`
-    and a reasoning effort.
+    `[proposer] services`. They refuse `[proposer] mcp` and a reasoning
+    effort.
+  - A run has no tool-call cap, no run deadline and no no-score time
+    setting (SKY-1034). The scorer-run cap and the spending budget stop a
+    run. An older request that holds `max_tool_calls`,
+    `max_no_eval_seconds` or `deadline_seconds` still loads, and the run
+    ignores these keys.
 - A service or MCP server that breaks the secret rules below.
 - An unknown section, or a setting that the format does not define in any
   section. A missing `version`, a `version` that is not `1`, or invalid TOML.

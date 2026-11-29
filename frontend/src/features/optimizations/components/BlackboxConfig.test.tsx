@@ -68,6 +68,7 @@ void describe("BlackboxConfigCard proposer rows", () => {
   }
 
   void it("shows the proposer settings of a repository run that staging has not read yet", () => {
+    // An older run stored a tool-call cap and a no-score time. The page shows no row for them (SKY-1034).
     const html = renderOptimizationTab({
       target: { kind: "repo", repo: { repository: "o/r", editable_paths: ["."] } },
       proposer: {
@@ -82,15 +83,14 @@ void describe("BlackboxConfigCard proposer rows", () => {
     for (const key of [
       "submit.blackbox.proposer.max_candidates",
       "submit.blackbox.proposer.ralph",
-      "optimization.config.proposer_idle",
-      "submit.blackbox.proposer.max_tool_calls",
       "optimization.config.proposer_install",
       "optimization.config.proposer_run",
     ]) {
       assert.match(html, new RegExp(key.replaceAll(".", "\\.")));
     }
+    assert.doesNotMatch(html, /proposer_idle|max_tool_calls/);
     assert.doesNotMatch(html, /submit\.blackbox\.review\.proposer</);
-    const named = renderOptimizationTab({ proposer: { harness: "codex", max_tool_calls: 5 } });
+    const named = renderOptimizationTab({ proposer: { harness: "codex", ralph: true } });
     assert.match(named, /submit\.blackbox\.review\.proposer</);
   });
 });
@@ -103,8 +103,8 @@ void describe("runProposerHarness", () => {
   const unstaged = { kind: "repo", repo: { repository: "o/r", editable_paths: ["."] } } as never;
 
   void it("is Codex when the run chose no harness and no contract command applies", () => {
-    assert.equal(runProposerHarness({ max_tool_calls: 5 }, {}), "codex");
-    assert.equal(runProposerHarness({ max_tool_calls: 5 }, staged), "codex");
+    assert.equal(runProposerHarness({ ralph: true }, {}), "codex");
+    assert.equal(runProposerHarness({ ralph: true }, staged), "codex");
   });
 
   void it("keeps the custom harness that staging wrote from the contract file", () => {
@@ -124,7 +124,7 @@ void describe("runProposerHarness", () => {
         environment: { outcome: { target: null }, proposer_entry: ["node", "agent/run.js"] },
       },
     } as never;
-    assert.equal(runProposerHarness({ max_tool_calls: 5 }, fromFile), "custom");
+    assert.equal(runProposerHarness({ ralph: true }, fromFile), "custom");
   });
 
   void it("is none for a repository run that staging has not read yet, or with no proposer", () => {
@@ -145,12 +145,12 @@ void describe("runProposerLabel", () => {
         environment: { outcome: { target: null }, proposer_entry: ["node", "agent/run.js"] },
       },
     } as never;
-    const html = renderToStaticMarkup(<>{runProposerLabel({ max_tool_calls: 5 }, fromFile)}</>);
+    const html = renderToStaticMarkup(<>{runProposerLabel({ ralph: true }, fromFile)}</>);
     // The UI catalog does not load under jiti, so the row text is its key, not "Codex".
     assert.match(html, /submit\.blackbox\.review\.proposer_file/);
     // The command is isolated left-to-right text, so RTL text around it cannot reorder its punctuation.
     assert.match(html, /<bdi dir="ltr">node agent\/run\.js<\/bdi>/);
-    assert.notEqual(html, renderToStaticMarkup(<>{runProposerLabel({ max_tool_calls: 5 }, {})}</>));
+    assert.notEqual(html, renderToStaticMarkup(<>{runProposerLabel({ ralph: true }, {})}</>));
     assert.equal(runProposerLabel({ harness: "pi" }, fromFile), runProposerLabel({ harness: "pi" }, {}));
   });
 });

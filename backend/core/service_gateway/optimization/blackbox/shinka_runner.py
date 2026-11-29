@@ -1544,8 +1544,7 @@ class AgentEditor:
 
         Args:
             config: Payload ``shinka_editor``: ``launches`` (one serialized Pi
-                launch per optimization model, each naming its ``key_env``)
-                and ``max_tool_calls``.
+                launch per optimization model, each naming its ``key_env``).
             workdir: Run folder the scratch directories go under.
             ledger: Usage ledger the sessions' tokens are counted in.
             deadline: ``time.monotonic()`` value no session may run past.
@@ -1555,8 +1554,6 @@ class AgentEditor:
                 receives the session's refusals.
         """
         self.launches = {str(launch["key_env"]): dict(launch) for launch in config.get("launches") or ()}
-        max_tool_calls = config.get("max_tool_calls")
-        self.max_tool_calls = int(max_tool_calls) if max_tool_calls else None
         self.workdir = workdir
         self.ledger = ledger
         self.deadline = deadline
@@ -1577,11 +1574,8 @@ class AgentEditor:
             report: The session report from :meth:`edit`.
         """
         with self._tool_lock:
-            entry = self.tool_calls_by_generation.setdefault(
-                generation, {"tool_calls": 0, "tool_cap_reached": False, "agent_sessions": 0}
-            )
+            entry = self.tool_calls_by_generation.setdefault(generation, {"tool_calls": 0, "agent_sessions": 0})
             entry["tool_calls"] += int(report.get("tool_calls") or 0)
-            entry["tool_cap_reached"] = entry["tool_cap_reached"] or bool(report.get("tool_cap_reached"))
             entry["agent_sessions"] += 1
 
     def tool_calls_for(self, generation: int) -> dict[str, Any] | None:
@@ -1591,7 +1585,7 @@ class AgentEditor:
             generation: Upstream generation number.
 
         Returns:
-            ``tool_calls``, ``tool_cap_reached`` and ``agent_sessions``, or ``None``.
+            ``tool_calls`` and ``agent_sessions``, or ``None``.
         """
         with self._tool_lock:
             entry = self.tool_calls_by_generation.get(generation)
@@ -1663,7 +1657,7 @@ class AgentEditor:
             patch_dir: Upstream's generation folder; the new version is written there.
 
         Returns:
-            ``cost``, ``tool_calls``, ``tool_cap_reached``, ``name``,
+            ``cost``, ``tool_calls``, ``name``,
             ``description``, and either ``code``, ``patch``, ``patch_path`` and
             ``changed`` for a new version or ``error`` when there is none.
         """
@@ -1678,7 +1672,6 @@ class AgentEditor:
                 {
                     **launch,
                     "instructions_file": None,
-                    "max_tool_calls": self.max_tool_calls,
                     **({"hidden_hashes": hidden} if hidden else {}),
                 },
                 workspace=workspace,
@@ -1702,7 +1695,6 @@ class AgentEditor:
             report: dict[str, Any] = {
                 "cost": outcome.cost_usd,
                 "tool_calls": outcome.tool_calls,
-                "tool_cap_reached": outcome.tool_cap_reached,
                 "name": name,
                 "description": description,
             }
@@ -1897,7 +1889,6 @@ class CommandEditor(AgentEditor):
         report: dict[str, Any] = {
             "cost": 0.0,
             "tool_calls": tool_calls if type(tool_calls) is int else 0,
-            "tool_cap_reached": reply.get("tool_cap_reached") is True,
             "name": name,
             "description": description,
         }
@@ -2041,7 +2032,6 @@ def install_agent_editor(editor: AgentEditor, runner: Any) -> None:
             "system_prompt_id": None,
             **llm_kwargs,
             "tool_calls": report.get("tool_calls", 0),
-            "tool_cap_reached": report.get("tool_cap_reached", False),
             "llm_result": None,
         }
         if report.get("code") is None:

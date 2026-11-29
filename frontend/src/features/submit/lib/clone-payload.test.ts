@@ -170,7 +170,7 @@ const LEGACY_REPO_RUN = {
     run_command: null,
     max_tool_calls: 100,
     install_command: null,
-    max_no_eval_seconds: null,
+    max_no_eval_seconds: 1800,
     max_candidates_per_iter: null,
   },
   strategy: { mode: "single", engine: "shinka_evolve" },
@@ -188,8 +188,12 @@ const LEGACY_REPO_RUN = {
   extra_reflection_model_configs: [],
 };
 
-// The app offers no tool-call cap, so a clone drops the one an older run stored.
-const { max_tool_calls: _maxToolCalls, ...CLONED_PROPOSER } = LEGACY_REPO_RUN.proposer;
+// A run has no tool-call cap and no no-score time, so a clone drops the ones an older run stored.
+const {
+  max_tool_calls: _maxToolCalls,
+  max_no_eval_seconds: _maxNoEvalSeconds,
+  ...CLONED_PROPOSER
+} = LEGACY_REPO_RUN.proposer;
 
 test("a stored legacy repository run clones every setting the wizard holds", () => {
   const slices = cloneToSlices(LEGACY_REPO_RUN, "Repo check: CV (ShinkaEvolve)");
@@ -227,6 +231,7 @@ test("a clone of a run without a stored harness picks none, so the file's propos
   assert.ok(slices.optimizer.proposer);
   assert.equal("harness" in slices.optimizer.proposer, false);
   assert.equal("max_tool_calls" in slices.optimizer.proposer, false);
+  assert.equal("max_no_eval_seconds" in slices.optimizer.proposer, false);
 });
 
 test("a clone drops a host CLI the server filled in, with its mark, and keeps a picked one", () => {

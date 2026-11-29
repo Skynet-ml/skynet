@@ -1833,18 +1833,6 @@
        "ralph": {
         "type": "boolean",
         "default": true
-       },
-       "max_no_eval_seconds": {
-        "anyOf": [
-         {
-          "type": "number",
-          "maximum": 7200.0,
-          "exclusiveMinimum": 0.0
-         },
-         {
-          "type": "null"
-         }
-        ]
        }
       },
       "type": "object"

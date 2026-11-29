@@ -613,11 +613,6 @@ class BlackboxTarget(BaseModel):
 # AutoResearch, AutoSaddler and the Auto lanes built from them). Any harness
 # Skynet offers for agent targets can be the proposer; the engine knobs mirror
 # the upstream engine configs and are ignored by engines that lack them.
-# ``max_tool_calls`` optionally caps the tool calls one proposer session may
-# make: the harness is stopped once it starts one more, and the edits it
-# already made stand. It also bounds each ShinkaEvolve agent-editor session.
-# The default is no cap; the app offers no setting for it. Harnesses whose
-# output reports no tool calls as they happen (a custom command) are not capped.
 # ``host_cli`` offers only Codex and Claude Code: Droid has no flag that skips
 # the user's own config, hooks and MCP servers, so it cannot run isolated.
 class BlackboxProposer(BaseModel):
@@ -626,8 +621,6 @@ class BlackboxProposer(BaseModel):
     run_command: str | None = None
     max_candidates_per_iter: int | None = Field(default=None, ge=1, le=8)
     ralph: bool = True
-    max_no_eval_seconds: float | None = Field(default=None, gt=0, le=7_200)
-    max_tool_calls: int | None = Field(default=None, ge=1, le=1000)
     host_cli: Literal["codex", "claude"] | None = None
     host_permission: Literal["workspace_only", "full_access"] = "workspace_only"
     # Input only: the serializer below writes the mark from ``model_fields_set``.
@@ -840,14 +833,6 @@ class BlackboxRunRequest(BaseModel):
             "token price. Each round of calls waits for its batch, typically minutes and at most a "
             "day, so the run finishes much later. Coding-agent proposer calls and calls on the "
             "user's own OpenRouter key run normally."
-        ),
-    )
-    deadline_seconds: int | None = Field(
-        default=None,
-        ge=60,
-        description=(
-            "A shorter run deadline in seconds for this run only. The deployment's sandbox "
-            "lifetime still caps it, so it can only shorten the run."
         ),
     )
     conversation_id: str | None = Field(

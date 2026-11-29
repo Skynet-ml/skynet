@@ -451,10 +451,6 @@ export interface BlackboxProposer {
   run_command?: string | null;
   max_candidates_per_iter?: number | null;
   ralph?: boolean;
-  max_no_eval_seconds?: number | null;
-  // Caps tool calls per candidate for every coding-agent proposer, and for
-  // ShinkaEvolve's agent editor.
-  max_tool_calls?: number | null;
   // Local desktop build only: run the proposer as this signed-in CLI on the
   // host, confined to the run workspace unless the user grants full access.
   host_cli?: "codex" | "claude" | null;

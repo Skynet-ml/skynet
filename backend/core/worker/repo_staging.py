@@ -3456,9 +3456,8 @@ def bind_repo_scorer(
         RepoWorkspace(
             runtime=parent_runtime,
             spec=SandboxSpec(
-                # The descriptor's lifetime is the guest's, which a per-run deadline
-                # shortens (SKY-572). This box opens before the guest and must outlive
-                # it, so it asks for the parent profile maximum.
+                # This box opens before the guest and must outlive it, so it asks
+                # for the parent profile maximum, not the descriptor's lifetime.
                 lifetime_seconds=parent_runtime.max_lifetime_seconds,
                 image=descriptor["image"],
                 network_disabled=not hosts,

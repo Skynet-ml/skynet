@@ -255,7 +255,6 @@ export function initialWizardV2State(
       proposer: {
         max_candidates_per_iter: 3,
         ralph: true,
-        max_no_eval_seconds: 1_800,
       },
       shinka: null,
       sandboxProvider: null,

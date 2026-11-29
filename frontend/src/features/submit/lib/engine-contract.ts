@@ -19,15 +19,11 @@ export function usesNativeProposer(choice: OptimizerChoice): boolean {
 /**
  * The default proposer settings: the effort fallback and the candidate
  * defaults. wizard-v2.ts keeps its own copy without `harness`, so change both.
- *
- * The stall timeout has no control: half an hour without a new score covers a
- * slow scorer pass while still cutting a wedged agent loose.
  */
 export const DEFAULT_PROPOSER: BlackboxProposer & { harness: BlackboxHarness } = {
   harness: "codex",
   max_candidates_per_iter: 3,
   ralph: true,
-  max_no_eval_seconds: 1_800,
 };
 
 /**
