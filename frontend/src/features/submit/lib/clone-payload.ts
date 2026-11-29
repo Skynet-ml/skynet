@@ -8,6 +8,7 @@ import type {
   TaskSlice,
   WorkspaceSlice,
 } from "./wizard-v2";
+import { normalizePlanShares } from "./plan-share";
 import { scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 
 /**
@@ -223,6 +224,9 @@ export function cloneToSlices(payload: ClonePayload, jobName?: string | null): C
   const body = cloneLegacyBlackbox(payload);
   if (typeof payload.max_cost_cents === "number")
     body.optimizer = { ...body.optimizer, maxCostCents: payload.max_cost_cents };
+  const planShares = normalizePlanShares(payload.plan_shares);
+  if (planShares)
+    body.optimizer = { ...body.optimizer, planShares, planShareUncapped: false };
   if (payload.economy_mode === true) runEconomyToModels(body);
   return { ...body, meta: cloneMeta(payload, jobName) };
 }

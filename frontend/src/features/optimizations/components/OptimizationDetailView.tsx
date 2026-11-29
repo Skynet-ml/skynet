@@ -83,7 +83,6 @@ import { StatusBadge } from "@/shared/ui/status-badge";
 import { ConfigTab } from "./ConfigTab";
 import { CodeTab } from "./CodeTab";
 import { OverviewTab } from "./OverviewTab";
-import { HeldOutNotice, isNotHeldOut } from "./HeldOutNotice";
 import { RunLifecycleNotice } from "./RunLifecycleNotice";
 import { isBudgetPause } from "../lib/run-lifecycle";
 import { RunCostChip } from "./RunCostChip";
@@ -934,15 +933,6 @@ export function OptimizationDetailView({
   return (
     <div className="space-y-6 pb-12">
       {sharedTier && <RunAccessBanner tier={sharedTier} owner={sharedByOwner} />}
-      {/* Gate on the predicate too: an empty FadeIn div would add a space-y-6 gap above the summary. */}
-      {jobIsBlackbox &&
-        job.status === "success" &&
-        job.blackbox_result &&
-        isNotHeldOut(job.blackbox_result.split_counts) && (
-          <FadeIn delay={0.1} className="mb-3">
-            <HeldOutNotice splitCounts={job.blackbox_result.split_counts} />
-          </FadeIn>
-        )}
       <FadeIn delay={0.1}>
         <div className="rounded-xl border border-border/40 bg-card p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
@@ -1312,7 +1302,7 @@ export function OptimizationDetailView({
 
             {showUsageTab && (
               <TabsContent value="usage" className="mt-4">
-                <UsageTab job={job} />
+                <UsageTab job={job} source={source} />
               </TabsContent>
             )}
 
@@ -1329,7 +1319,7 @@ export function OptimizationDetailView({
 
             {!isPhone && (
               <TabsContent value="config" className="mt-4">
-                <ConfigTab job={job} payload={payload} />
+                <ConfigTab job={job} payload={payload} source={source} />
               </TabsContent>
             )}
           </Tabs>

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { APP_PAGES, matchesQuery } from "./app-pages.ts";
+import { APP_PAGES } from "./app-pages.ts";
 
 const appRoot = path.join(process.cwd(), "src", "app");
 const enCatalog = JSON.parse(
@@ -57,15 +57,8 @@ test("page ids are unique", () => {
 });
 
 test("downloads follows Storage before the legal pages in global search", () => {
-  const ids = APP_PAGES.filter((page) => page.group === "navigate").map((page) => page.id);
+  const ids = APP_PAGES.map((page) => page.id);
   const storage = ids.indexOf("storage");
   assert.ok(storage >= 0);
   assert.deepEqual(ids.slice(storage, storage + 4), ["storage", "download", "terms", "privacy"]);
-});
-
-test("matchesQuery needs every term, in any order", () => {
-  const haystack = ["API", "API token developer"];
-  assert.ok(matchesQuery(haystack, "token api"));
-  assert.ok(matchesQuery(haystack, "  "));
-  assert.ok(!matchesQuery(haystack, "api billing"));
 });

@@ -201,7 +201,9 @@ def test_every_spend_tool_is_excluded() -> None:
     assert "change_setting" in _NO_CHAT_RULE_TOOLS
 
 
-@pytest.mark.parametrize("tool", ["delete_job_optimizations", "rename_job_optimizations", "move_folder"])
+@pytest.mark.parametrize(
+    "tool", ["delete_job_optimizations", "rename_job_optimizations", "toggle_pin_job_optimizations"]
+)
 def test_a_chat_rule_covers_an_exact_gated_tool(tool: str) -> None:
     """A tool that asks in Ask mode and spends nothing may get a chat rule.
 
@@ -225,13 +227,13 @@ def test_unknown_padded_or_pattern_names_get_no_rule(tool: str) -> None:
 
 def test_chat_rules_keep_a_bounded_list() -> None:
     """Only the first names up to the bound count."""
-    names = ["move_folder"] * CHAT_RULES_MAX_TOOLS + ["delete_job_optimizations"]
-    assert chat_rules(names) == {"move_folder"}
+    names = ["toggle_pin_job_optimizations"] * CHAT_RULES_MAX_TOOLS + ["delete_job_optimizations"]
+    assert chat_rules(names) == {"toggle_pin_job_optimizations"}
 
 
 def test_the_turn_request_bounds_its_chat_rules() -> None:
     """The turn request refuses an over-long list or name."""
-    too_many = ["move_folder"] * (CHAT_RULES_MAX_TOOLS + 1)
+    too_many = ["toggle_pin_job_optimizations"] * (CHAT_RULES_MAX_TOOLS + 1)
     with pytest.raises(ValidationError):
         GeneralistAgentRequest.model_validate({"user_message": "hi", "chat_allowed_tools": too_many})
     with pytest.raises(ValidationError):
@@ -256,9 +258,9 @@ async def test_a_chat_rule_skips_the_prompt_for_its_tool_only() -> None:
     assert await _wrap("delete_job_optimizations", events, registry, flag).func._async_body() == "ran"
     assert not [e for e in events if e["event"] == "pending_approval"]
 
-    call = asyncio.create_task(_wrap("move_folder", events, registry, flag).func._async_body())
+    call = asyncio.create_task(_wrap("toggle_pin_job_optimizations", events, registry, flag).func._async_body())
     pending = await _pending(events)
-    assert pending["tool"] == "move_folder"
+    assert pending["tool"] == "toggle_pin_job_optimizations"
     registry.resolve(approval_key(pending["id"], "alice"), True)
     assert await call == "ran"
 

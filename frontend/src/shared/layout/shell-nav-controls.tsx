@@ -28,8 +28,6 @@ function getNavigation(): HistoryNavigation | undefined {
  * Args:
  *   dir: The UI text direction. In RTL, "back" points right.
  *   sidebarId: The id of the sidebar element, for aria-controls.
- *   collapsedExtra: A control to show only while the sidebar is collapsed,
- *     for example the chat history on /chat, whose list lives in the sidebar.
  *
  * Returns:
  *   The control group.
@@ -37,11 +35,9 @@ function getNavigation(): HistoryNavigation | undefined {
 export function ShellNavControls({
   dir,
   sidebarId,
-  collapsedExtra,
 }: {
   dir: "ltr" | "rtl";
   sidebarId: string;
-  collapsedExtra?: React.ReactNode;
 }) {
   const router = useRouter();
   const [collapsed, setCollapsed] = React.useState(lastSidebarCollapsed);
@@ -126,7 +122,6 @@ export function ShellNavControls({
             <ForwardIcon className="size-4" />
           </Button>
         </HoverTooltip>
-        {collapsed && collapsedExtra}
       </div>
     </div>
   );

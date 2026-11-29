@@ -28,7 +28,7 @@ import {
   COMPACT_POPOVER_PANEL_CLASS,
 } from "@/shared/ui/compact-popover-menu";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { DotsThree, Eye, Info, MinusCircle, SignOut } from "@/shared/ui/icons";
+import { DotsThree, Eye, MinusCircle, SignOut } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 export interface SharedItemRef {
@@ -147,30 +147,9 @@ export function useSharedItemActions(
   };
 }
 
-/**
- * The menu entries for a shared item, for use inside a compact popover.
- *
- * Access inherited from a shared folder has no grant of its own, so the
- * entries give way to a note that names that folder.
- */
-export function SharedItemMenuItems({
-  actions,
-  inheritedFrom,
-}: {
-  actions: SharedItemActions;
-  inheritedFrom?: string | null;
-}) {
+/** The menu entries for a shared item, for use inside a compact popover. */
+export function SharedItemMenuItems({ actions }: { actions: SharedItemActions }) {
   const isRtl = getActiveDir() === "rtl";
-  if (inheritedFrom) {
-    return (
-      <p className="flex items-start gap-2 px-3 py-2 text-xs text-muted-foreground">
-        <Info className={cn(COMPACT_POPOVER_ICON_CLASS, "mt-px")} aria-hidden="true" />
-        <span className="min-w-0 flex-1 text-start">
-          {formatMsg("shared_with_me.inherited", { folder: inheritedFrom })}
-        </span>
-      </p>
-    );
-  }
   return (
     <>
       <PopoverPrimitive.Close asChild>

@@ -80,7 +80,7 @@ declare global {
 }
 
 /** Whether this page can offer a folder on this computer as the run source. */
-function desktopFolderBridge(): boolean {
+export function desktopFolderBridge(): boolean {
   return isLocalMode() && typeof window.skynetDesktop?.pickFolder === "function";
 }
 

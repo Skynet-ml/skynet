@@ -60,6 +60,9 @@ from ...constants import (
 )
 from ...exceptions import ServiceError
 from ...i18n_keys import I18nKey
+from ...local import plan_share
+from ...local.calibration_state import IN_PROGRESS_KEY, blocks_work
+from ...local.cli_quota import quota_age, read_cli_quotas
 from ...local.picked_folders import is_picked
 from ...models import (
     FEEDBACK_OPTIMIZERS,
@@ -112,6 +115,9 @@ logger = logging.getLogger(__name__)
 # Repository runs keep the legacy black-box family, which the preflight and
 # worker still read.
 _BLACKBOX_WORKFLOW = "anything"
+# Twice the 30-second quota cache time. An older good reading is the fallback
+# that a failed read serves, not a reading of the plan now.
+_PLAN_READING_MAX_AGE_SECONDS = 60.0
 
 
 class SubmissionInProgressError(DomainError):
@@ -124,6 +130,48 @@ class SubmissionInProgressError(DomainError):
     def __init__(self) -> None:
         """Build the in-progress refusal."""
         super().__init__("budget.pending", status=409)
+
+
+def _check_plan_shares(payload) -> dict[str, dict[str, Any]] | None:
+    """Refuse a plan share that names a missing limit or asks for more than its limit has left.
+
+    Plan shares limit the user's CLI subscriptions, which only a local run
+    uses, so another run drops them.
+
+    Args:
+        payload: The repository request; its ``plan_shares`` may be cleared.
+
+    Returns:
+        The quotas read now, the run's start readings, or ``None`` when the
+        run has no plan share. A good reading older than
+        ``_PLAN_READING_MAX_AGE_SECONDS`` is left out.
+
+    Raises:
+        DomainError: 422 ``budget.plan_share_limit_missing`` naming the CLI and
+            the limit, or 422 ``budget.plan_share_above_remainder`` naming the
+            CLI, the limit and the percent left.
+    """
+    if not settings.local_mode:
+        payload.plan_shares = None
+    if not payload.plan_shares:
+        return None
+    # A failed read serves the last good quota for up to 15 minutes. That old
+    # reading is no fair remainder check and no start reading, so it counts as
+    # no reading: the run is not refused, and the meter takes a later baseline.
+    quotas = {
+        cli: quota
+        for cli, quota in read_cli_quotas(settings).items()
+        if quota.get("status") != "ok"
+        or ((age := quota_age(cli, quota)) is not None and age <= _PLAN_READING_MAX_AGE_SECONDS)
+    }
+    shares = [share.model_dump() for share in payload.plan_shares]
+    missing = plan_share.share_limit_missing(shares, quotas)
+    if missing is not None:
+        raise DomainError("budget.plan_share_limit_missing", status=422, **missing)
+    refused = plan_share.share_above_remainder(shares, quotas)
+    if refused is not None:
+        raise DomainError("budget.plan_share_above_remainder", status=422, **refused)
+    return quotas
 
 
 def _ensure_api_budget(
@@ -876,12 +924,15 @@ def submit_repo_payload(
                 )
                 return cached
 
+    if blocks_work(settings):
+        raise DomainError(IN_PROGRESS_KEY, status=409)
     _enforce_submission_admission(job_store, payload.username)
 
     _requested_source = payload.token_source
     _model_configs, _token_sources_by_model = normalize_model_token_sources(payload)
     fill_proposer_host_cli(job_store, payload.username, payload)
     enforce_local_mode_sources(payload, _requested_source, _model_configs)
+    plan_quotas = _check_plan_shares(payload)
     from_balance = False
     if not settings.local_mode:
         _spendable = _enforce_balance(job_store, payload.username, payload.token_source)
@@ -927,6 +978,16 @@ def submit_repo_payload(
     enforce_storage_quota(job_store, payload.username, incoming_bytes=json_byte_size(payload_dump))
 
     _create_submission_job(job_store, optimization_id, payload, normalized_key, verified)
+    # Only after the job row exists: a submit that fails earlier leaves no
+    # shares, so a retry on the same budget id stores its own shares.
+    if plan_quotas is not None and payload.plan_shares:
+        plan_share.register_run(
+            settings,
+            str(payload.execution_budget_id),
+            [share.model_dump() for share in payload.plan_shares],
+            plan_quotas,
+            [(config.cli_provider, config.normalized_identifier()) for config in _model_configs if config.cli_provider],
+        )
     if conversation_id is not None:
         _bind_setup_chat(job_store, optimization_id, payload.username, conversation_id)
         # The run has its own copy of the files now, so the setup chat's folder copy (SKY-997) goes.

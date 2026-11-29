@@ -8,22 +8,103 @@ import { toast } from "react-toastify";
 import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
+  getConversation,
   useConversationStore,
   useGeneralistPanelStateOptional,
+  workspaceKey,
 } from "@/features/agent-panel";
-import { ChartLineUp, ChatsCircle, ClockCounterClockwise, NotePencil } from "@/shared/ui/icons";
-import { SearchInput } from "@/shared/ui/search-input";
+import {
+  CaretRight,
+  ChartLineUp,
+  ChatsCircle,
+  Check,
+  ClockCounterClockwise,
+  FunnelSimple,
+  NotePencil,
+} from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/shared/ui/primitives/dropdown-menu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { chatToMarkdown } from "@/shared/lib/chat-export";
+import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
+import {
+  CHAT_GROUPS_COLLAPSED_KEY,
+  readCollapsedGroups,
+  toggleCollapsedGroup,
+} from "../lib/collapsed-groups";
+import { groupByWorkspace } from "../lib/workspace-groups";
+import { WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
 import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 
 const NO_IDS: ReadonlySet<string> = new Set();
-// 400ms matches the explore SearchBar, so the embedding search sees one
-// request per typing pause instead of one per keystroke.
-const SEARCH_DEBOUNCE_MS = 400;
+
+type ChatSort = "updatedAt" | "createdAt" | "manual";
+type ChatFilter = "all" | "unread";
+/** One list, or one group for each repository or folder. */
+type ChatOrganize = "recent" | "workspace";
+/** How the Chats view shows its list; the browser keeps it between visits. */
+interface ChatView {
+  sort: ChatSort;
+  filter: ChatFilter;
+  organize: ChatOrganize;
+}
+const DEFAULT_CHAT_VIEW: ChatView = { sort: "updatedAt", filter: "all", organize: "recent" };
+const CHAT_VIEW_KEY = "app.sidebar.chats.view";
+// The manual order has its own key and stays in this browser, as the Codex chat list keeps it.
+const CHAT_ORDER_KEY = "app.sidebar.chats.order";
+const CHAT_SORTS: readonly ChatSort[] = ["updatedAt", "createdAt", "manual"];
+
+/**
+ * Read the stored Chats view.
+ *
+ * Returns:
+ *   The stored view, or the default when none is stored or it is not valid.
+ */
+function readChatView(): ChatView {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(CHAT_VIEW_KEY) ?? "null");
+    if (!raw || typeof raw !== "object") return DEFAULT_CHAT_VIEW;
+    return {
+      sort: CHAT_SORTS.includes(raw.sort) ? raw.sort : "updatedAt",
+      filter: raw.filter === "unread" ? "unread" : "all",
+      organize: raw.organize === "workspace" ? "workspace" : "recent",
+    };
+  } catch {
+    return DEFAULT_CHAT_VIEW;
+  }
+}
+
+/**
+ * Read the stored manual order of the chats.
+ *
+ * Returns:
+ *   The stored chat ids, or an empty list when none is stored or it is not valid.
+ */
+function readChatOrder(): string[] {
+  try {
+    const raw: unknown = JSON.parse(window.localStorage.getItem(CHAT_ORDER_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+// The heading buttons of the Sessions list have the look of those of the optimizations list.
+const HEADER_BUTTON_CLASS =
+  "text-muted-foreground hover:text-foreground data-[state=open]:bg-sidebar-accent/50 data-[state=open]:text-foreground";
 
 const MODES = [
   { key: "chats", label: () => msg("sidebar.mode.chats"), Icon: ChatsCircle },
@@ -117,7 +198,10 @@ export function SidebarModeToggle({
  * Returns:
  *   Whether the chat is gone.
  */
-export async function deleteChat(id: string, remove: (id: string) => Promise<boolean>): Promise<boolean> {
+export async function deleteChat(
+  id: string,
+  remove: (id: string) => Promise<boolean>,
+): Promise<boolean> {
   window.dispatchEvent(new CustomEvent(CONVERSATION_DELETED_EVENT, { detail: id }));
   return remove(id);
 }
@@ -129,7 +213,13 @@ export async function deleteChat(id: string, remove: (id: string) => Promise<boo
  *   active: Whether the view shows. The list loads only then.
  *   onNavigate: Called after a pick or a new chat, so a sheet can close.
  */
-export function SidebarChats({ active, onNavigate }: { active: boolean; onNavigate?: () => void }) {
+export function SidebarChats({
+  active,
+  onNavigate,
+}: {
+  active: boolean;
+  onNavigate?: () => void;
+}) {
   const store = useConversationStore({ enabled: active });
   const router = useRouter();
   const pathname = usePathname();
@@ -139,23 +229,72 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   const activeId =
     pathname === "/chat" ? (searchParams.get("chat") ?? panel?.activeChatId ?? null) : null;
 
-  const [query, setQuery] = React.useState("");
-  const { refresh } = store;
-  const searchedRef = React.useRef("");
+  const [view, setView] = React.useState<ChatView>(DEFAULT_CHAT_VIEW);
+  // The stored view loads after the first paint, so server and client markup match.
+  const [order, setOrder] = React.useState<string[]>([]);
   React.useEffect(() => {
-    if (!active) {
-      searchedRef.current = "";
-      return;
-    }
-    const q = query.trim();
-    // The store loads the full list itself; search only once the user types.
-    if (q === searchedRef.current) return;
-    const timer = setTimeout(() => {
-      searchedRef.current = q;
-      void refresh({ q: q || undefined });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [active, query, refresh]);
+    setView(readChatView());
+    setOrder(readChatOrder());
+  }, []);
+  const changeView = React.useCallback((patch: Partial<ChatView>) => {
+    setView((current) => {
+      const next = { ...current, ...patch };
+      try {
+        window.localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify(next));
+      } catch {
+        // A full or blocked storage keeps the view for this visit only.
+      }
+      return next;
+    });
+  }, []);
+
+  const { conversations, unreadIds, markSeen } = store;
+  const rows = React.useMemo(() => {
+    const shown =
+      view.filter === "unread" ? conversations.filter((c) => unreadIds.has(c.id)) : conversations;
+    const time = (iso: string | null | undefined) => new Date(iso ?? 0).getTime() || 0;
+    const field = view.sort === "manual" ? "updatedAt" : view.sort;
+    const byDate = [...shown].sort((a, b) => time(b[field]) - time(a[field]));
+    return view.sort === "manual" ? applyChatOrder(byDate, order) : byDate;
+  }, [conversations, unreadIds, view.filter, view.sort, order]);
+
+  const grouped = view.organize === "workspace";
+  const groups = React.useMemo(
+    () =>
+      grouped
+        ? groupByWorkspace(
+            rows,
+            (row) => (row.workspace ? workspaceKey(row.workspace) : null),
+            (row) => new Date(row.updatedAt ?? 0).getTime() || 0,
+          )
+        : [],
+    [grouped, rows],
+  );
+  // The stored closed groups load after the first paint, as the view does.
+  const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(NO_IDS);
+  React.useEffect(() => {
+    setCollapsed(readCollapsedGroups(CHAT_GROUPS_COLLAPSED_KEY));
+  }, []);
+  const toggleGroup = React.useCallback((key: string) => {
+    setCollapsed((current) => toggleCollapsedGroup(CHAT_GROUPS_COLLAPSED_KEY, current, key));
+  }, []);
+
+  const reorder = React.useCallback(
+    (movedIds: string[]) => {
+      const next = reorderChatIds(
+        order,
+        rows.map((row) => row.id),
+        movedIds,
+      );
+      setOrder(next);
+      try {
+        window.localStorage.setItem(CHAT_ORDER_KEY, JSON.stringify(next));
+      } catch {
+        // A full or blocked storage keeps the order for this visit only.
+      }
+    },
+    [order, rows],
+  );
 
   const pick = React.useCallback(
     (id: string) => {
@@ -174,60 +313,218 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     [store],
   );
 
+  const copy = React.useCallback(async (row: { id: string; title: string }) => {
+    const detail = await getConversation(row.id);
+    try {
+      if (!detail) throw new Error("no chat");
+      await navigator.clipboard.writeText(chatToMarkdown(detail.messages, "messages", row.title));
+      toast.success(msg("agent.copy_chat.copied"));
+    } catch {
+      toast.error(msg("clipboard.copy_failed"));
+    }
+  }, []);
+
+  const newChatLabel = msg("auto.features.agent.panel.components.conversationdrawer.new_chat");
+  const optionsLabel = msg("sidebar.chats.options_aria");
+  const unreadOnly = view.filter === "unread";
+  const sorts: Array<{ value: ChatSort; label: string }> = [
+    { value: "updatedAt", label: msg("sidebar.chats.sort_updated") },
+    { value: "createdAt", label: msg("sidebar.chats.sort_created") },
+    { value: "manual", label: msg("sidebar.chats.sort_manual") },
+  ];
+  const organizes: Array<{ value: ChatOrganize; label: string }> = [
+    { value: "recent", label: msg("sidebar.chats.organize_recent") },
+    { value: "workspace", label: msg("sidebar.chats.organize_workspace") },
+  ];
+  const filters: Array<{ value: ChatFilter; label: string }> = [
+    { value: "all", label: msg("sidebar.chats.filter_all") },
+    { value: "unread", label: msg("sidebar.chats.filter_unreads") },
+  ];
+  const check = (selected: boolean) => (
+    <Check className={cn("size-3.5 text-primary", !selected && "invisible")} aria-hidden="true" />
+  );
+
   return (
     <>
-      <button
-        type="button"
-        onClick={() => {
-          router.push("/chat?new=1");
-          onNavigate?.();
-        }}
-        className={cn(
-          "mt-2 flex h-[30px] w-full cursor-pointer items-center gap-2 rounded-lg ps-2 pe-2 text-start text-sm text-foreground/80 transition-colors duration-100",
-          "hover:bg-accent/60 hover:text-foreground",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-        )}
-      >
-        <NotePencil className="size-4 shrink-0" aria-hidden="true" />
-        <span className="truncate">
-          {msg("auto.features.agent.panel.components.conversationdrawer.new_chat")}
-        </span>
-      </button>
-      <div className="mt-1.5 px-1">
-        <SearchInput
-          size="sm"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={msg(
-            "auto.features.agent.panel.components.conversationdrawer.search_placeholder",
-          )}
-          className="text-[0.8125rem]"
-        />
+      <div className="mt-2 flex items-center gap-0.5 ps-2 pe-0.5">
+        <p className="flex-1 truncate text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+          {msg(unreadOnly ? "sidebar.chats.unreads" : "sidebar.chats.sessions")}
+        </p>
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  autoTooltip={false}
+                  aria-label={optionsLabel}
+                  className={HEADER_BUTTON_CLASS}
+                >
+                  <FunnelSimple className="size-3.5" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{optionsLabel}</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="text-[0.8125rem]">
+                <span className="flex-1 text-foreground/80">{msg("sidebar.filter.sort")}</span>
+                <span className="text-muted-foreground">
+                  {sorts.find((o) => o.value === view.sort)?.label}
+                </span>
+                <CaretRight
+                  className="size-3 text-muted-foreground/70 rtl:-scale-x-100"
+                  aria-hidden="true"
+                />
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-40">
+                {sorts.map((option) => (
+                  <DropdownMenuItem
+                    key={option.value}
+                    className="text-[0.8125rem]"
+                    onSelect={() => changeView({ sort: option.value })}
+                  >
+                    <span className="flex-1">{option.label}</span>
+                    {check(option.value === view.sort)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="text-[0.8125rem]">
+                <span className="flex-1 text-foreground/80">{msg("sidebar.chats.organize")}</span>
+                <span className="text-muted-foreground">
+                  {organizes.find((o) => o.value === view.organize)?.label}
+                </span>
+                <CaretRight
+                  className="size-3 text-muted-foreground/70 rtl:-scale-x-100"
+                  aria-hidden="true"
+                />
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-40">
+                {organizes.map((option) => (
+                  <DropdownMenuItem
+                    key={option.value}
+                    className="text-[0.8125rem]"
+                    onSelect={() => changeView({ organize: option.value })}
+                  >
+                    <span className="flex-1">{option.label}</span>
+                    {check(option.value === view.organize)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSeparator />
+            {filters.map((option) => (
+              <DropdownMenuItem
+                key={option.value}
+                className="text-[0.8125rem]"
+                onSelect={() => changeView({ filter: option.value })}
+              >
+                <span className="flex-1">{option.label}</span>
+                {check(option.value === view.filter)}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className="text-[0.8125rem]"
+              disabled={unreadIds.size === 0}
+              onSelect={() => {
+                for (const id of unreadIds) markSeen(id);
+              }}
+            >
+              {msg("sidebar.chats.mark_all_read")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              autoTooltip={false}
+              aria-label={newChatLabel}
+              onClick={() => {
+                router.push("/chat?new=1");
+                onNavigate?.();
+              }}
+              className={HEADER_BUTTON_CLASS}
+            >
+              <NotePencil className="size-3.5" aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{newChatLabel}</TooltipContent>
+        </Tooltip>
       </div>
-      <ConversationList
-        conversations={store.conversations}
-        loading={store.loading}
-        swapping={store.swapping}
-        activeId={activeId}
-        unreadIds={store.unreadIds}
-        busyIds={panel?.busyChatIds ?? NO_IDS}
-        query={query}
-        onPick={pick}
-        onRename={store.rename}
-        onTogglePin={store.togglePin}
-        onDelete={remove}
-      />
+      {/* The space between the heading and the list is that of the optimizations list. */}
+      <div className="pt-1">
+        {grouped && rows.length > 0 && !store.swapping ? (
+          groups.map((group) => {
+            const key = group.key ?? "none";
+            const open = !collapsed.has(key);
+            const workspace = group.items[0]?.workspace ?? null;
+            return (
+              <div key={key} className="mt-2 first:mt-0">
+                <WorkspaceGroupHeader
+                  workspace={workspace}
+                  open={open}
+                  onToggle={() => toggleGroup(key)}
+                />
+                {open && (
+                  <ConversationList
+                    conversations={group.items}
+                    loading={false}
+                    activeId={activeId}
+                    unreadIds={unreadIds}
+                    busyIds={panel?.busyChatIds ?? NO_IDS}
+                    sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
+                    onReorder={view.sort === "manual" ? reorder : undefined}
+                    flat
+                    hideWorkspace
+                    onPick={pick}
+                    onRename={store.rename}
+                    onCopy={copy}
+                    onTogglePin={store.togglePin}
+                    onDelete={remove}
+                  />
+                )}
+              </div>
+            );
+          })
+        ) : (
+          <ConversationList
+            conversations={rows}
+            loading={store.loading}
+            swapping={store.swapping}
+            activeId={activeId}
+            unreadIds={unreadIds}
+            busyIds={panel?.busyChatIds ?? NO_IDS}
+            sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
+            onReorder={view.sort === "manual" ? reorder : undefined}
+            emptyTitle={unreadOnly ? msg("sidebar.chats.no_unreads") : undefined}
+            onPick={pick}
+            onRename={store.rename}
+            onCopy={copy}
+            onTogglePin={store.togglePin}
+            onDelete={remove}
+          />
+        )}
+      </div>
     </>
   );
 }
 
 /**
- * The phone's way to the chat list: a history button that opens the Chats view in a sheet.
+ * The phone's way to the chat list: a button that opens the Chats view in a sheet.
  * The phone shell has no sidebar.
  */
 export function ChatHistoryButton() {
   const [open, setOpen] = React.useState(false);
-  const label = msg("auto.features.agent.panel.components.generalistpanel.history_button");
+  const label = msg("sidebar.mode.chats");
   // The Sheet's side is physical: the start edge is left in LTR, right in RTL.
   const side = getActiveDir() === "rtl" ? "right" : "left";
   return (
@@ -237,8 +534,6 @@ export function ChatHistoryButton() {
         variant="ghost"
         size="icon"
         aria-label={label}
-        // The chat stop of the setup tour points here when no sidebar shows.
-        data-setup="agent"
         onClick={() => setOpen(true)}
       >
         <ClockCounterClockwise className="size-5" aria-hidden="true" />

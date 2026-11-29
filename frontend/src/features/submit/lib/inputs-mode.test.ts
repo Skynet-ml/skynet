@@ -24,6 +24,7 @@ const {
   casesToRows,
   columnRoles,
   heldOutCounts,
+  tooFewToHoldOut,
   inputsFromRoles,
   inputsIssue,
   inputsWithRoles,
@@ -78,6 +79,14 @@ test("below the held-out minimum no case is held out", () => {
   assert.equal(counts.test, 0);
   assert.equal(counts.heldOut, false);
   assert.equal(counts.train + counts.val, 4);
+});
+
+test("setup warns only for pairs below the held-out minimum", () => {
+  assert.equal(tooFewToHoldOut(4, "pairs"), true);
+  assert.equal(tooFewToHoldOut(5, "pairs"), false);
+  assert.equal(tooFewToHoldOut(0, "pairs"), false);
+  assert.equal(tooFewToHoldOut(1, "single"), false);
+  assert.equal(tooFewToHoldOut(3, null), false);
 });
 
 test("single mode and empty data hold nothing out", () => {

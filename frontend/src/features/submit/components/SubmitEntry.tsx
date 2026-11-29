@@ -20,8 +20,6 @@ import { UnifiedWizard } from "./v2/UnifiedWizard";
 export function SubmitEntry() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  // Read once: a run started from a folder's menu should land in that folder.
-  const [folderId] = useState(() => searchParams.get("folder"));
   const { data: session, status } = useSession();
   const accountId = status === "loading" ? null : sessionIdentity(session) || null;
 
@@ -64,5 +62,5 @@ export function SubmitEntry() {
     );
   }
   // Keyed by account so a sign-in switch never carries one user's setup to another.
-  return <UnifiedWizard key={accountId} accountId={accountId} folderId={folderId} />;
+  return <UnifiedWizard key={accountId} accountId={accountId} />;
 }

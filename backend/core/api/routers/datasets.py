@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from ...i18n import SAMPLE_DATASETS
 from ...models import (
+    MIN_PAIRS_FOR_HELD_OUT,
     ProfileDatasetRequest,
     ProfileDatasetResponse,
     ValidateDatasetRequest,
@@ -237,6 +238,11 @@ def create_datasets_router(*, job_store) -> APIRouter:
             if val_count + test_count == 0:
                 errors.append(
                     "Dataset is too small to run optimization: chosen split has 0 validation and 0 test rows."
+                )
+            if total < MIN_PAIRS_FOR_HELD_OUT:
+                warnings.append(
+                    f"Fewer than {MIN_PAIRS_FOR_HELD_OUT} cases: none is held out. The final scores will use "
+                    "cases the optimizer saw, so they are not a held-out result."
                 )
         return ValidateDatasetResponse(valid=not errors, errors=errors, warnings=warnings)
 

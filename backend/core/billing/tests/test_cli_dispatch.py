@@ -950,3 +950,44 @@ def test_local_route_sends_held_text_that_is_no_tool_call_once(
     assert "".join(_contents(chunks)) == text
     assert not any("tool_calls" in chunk["choices"][0]["delta"] for chunk in chunks)
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+
+
+class _PassRuntime:
+    """A budget runtime that runs each call without a ledger."""
+
+    def execute(self, quote: Any, policy: Any, send: Any, **kwargs: Any) -> Any:
+        """Run the call and return its value.
+
+        Args:
+            quote: Unused.
+            policy: Unused.
+            send: The paid call.
+            **kwargs: Unused.
+
+        Returns:
+            The call's value.
+        """
+        del quote, policy, kwargs
+        return send().value
+
+
+def test_served_call_reaches_the_plan_share_meter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each served CLI call reports its CLI, model and total tokens to the plan-share meter."""
+    metered: list[dict[str, Any]] = []
+    runtime = _PassRuntime()
+    monkeypatch.setattr(
+        cli_dispatch, "enforce_call", lambda runtime, settings, **call: metered.append({"runtime": runtime, **call})
+    )
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", REQUEST
+    )
+
+    assert result.status == 200
+    usage = _body(result)["usage"]
+    [call] = metered
+    assert call["runtime"] is runtime
+    assert call["cli"] == "claude"
+    assert call["model"] == MODEL
+    assert call["tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]

@@ -51,6 +51,7 @@ import {
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
 import { loadConversation } from "../lib/conversation-api";
+import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
   dropPendingToolCalls,
   pendingToolCall,
@@ -161,6 +162,8 @@ export interface ChatCompacting {
 export interface UseGeneralistAgentArgs {
   wizardState: WizardState;
   trustMode: TrustMode;
+  /** The repository or folder a new chat's first turn binds it to. */
+  workspace?: ChatWorkspace | null;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
   onConversationMeta?: (id: string, title: string, ctx: SessionEventContext) => void;
@@ -239,6 +242,8 @@ interface PendingRun {
   mediaIds: string[];
   /** For each sent original, the id of the file card it belongs to (SKY-782). */
   mediaCards: Record<string, string>;
+  /** The binding the turn gives the chat when it creates it. */
+  workspace: ChatWorkspace | null;
 }
 
 /** Per-session mutable machinery that must never trigger a render. */
@@ -352,7 +357,7 @@ function isBusy(session: SessionView): boolean {
  * projected from whichever session is currently displayed.
  */
 export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgentState {
-  const { wizardState, trustMode } = args;
+  const { wizardState, trustMode, workspace = null } = args;
 
   const keyCounterRef = React.useRef(1);
   const nextKey = React.useCallback(() => `session-${keyCounterRef.current++}`, []);
@@ -423,10 +428,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Effect ordering guarantees this snapshot is current at send time: this
   // child hook's effects run before the parent panel's, so any same-commit
   // programmatic send sees the latest props.
-  const snapshotRef = React.useRef({ wizardState, trustMode });
+  const snapshotRef = React.useRef({ wizardState, trustMode, workspace });
   React.useEffect(() => {
-    snapshotRef.current = { wizardState, trustMode };
-  }, [wizardState, trustMode]);
+    snapshotRef.current = { wizardState, trustMode, workspace };
+  }, [wizardState, trustMode, workspace]);
 
   // Controllers of streams past ``done`` that stay open for the chat title.
   const openTailsRef = React.useRef(new Set<AbortController>());
@@ -778,6 +783,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             chat_allowed_tools: [...rt.chatAllowedTools],
             ...(run.mediaIds.length ? { media_ids: run.mediaIds } : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
+            ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
           {
             signal: controller.signal,
@@ -1205,7 +1211,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // (accumulated across turns from panel-side derivations like
       // ``staged_dataset_id``) <- this-turn override. The sticky layer
       // is what survives between turns when there's no wizardCtx writer.
-      const { wizardState: snapshotWs, trustMode: tm } = snapshotRef.current;
+      const { wizardState: snapshotWs, trustMode: tm, workspace: ws0 } = snapshotRef.current;
       const ws = {
         ...snapshotWs,
         ...rt.persistentExtras,
@@ -1225,6 +1231,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         mediaCards: Object.fromEntries(
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
+        workspace: ws0,
       };
 
       commit((draft) => {

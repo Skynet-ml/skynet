@@ -911,6 +911,48 @@ def test_sidebar_username_filter_restricts_results(opt_client: TestClient, store
     assert ids == {"alice_1", "alice_2"}
 
 
+def test_sidebar_item_carries_the_runs_repository(opt_client: TestClient, store: _ExtendedFakeJobStore) -> None:
+    """A repository run's sidebar item names its host and ``owner/name``, and no folder path."""
+    store.seed_job(
+        "repo_run",
+        payload={"target": {"kind": "repo", "repo": {"provider": "gitlab", "repository": "acme/ranker"}}},
+    )
+
+    item = opt_client.get("/optimizations/sidebar").json()["items"][0]
+
+    assert (item["repo_provider"], item["repository"], item["repo_path"]) == ("gitlab", "acme/ranker", None)
+
+
+def test_sidebar_item_without_a_repository_target_leaves_the_fields_empty(
+    opt_client: TestClient, store: _ExtendedFakeJobStore
+) -> None:
+    """A run with no repository target leaves all three repository fields null."""
+    store.seed_job("plain_run", payload={})
+
+    item = opt_client.get("/optimizations/sidebar").json()["items"][0]
+
+    assert (item["repo_provider"], item["repository"], item["repo_path"]) == (None, None, None)
+
+
+def test_sidebar_item_for_a_local_folder_run_carries_the_folder_path(
+    opt_client: TestClient, store: _ExtendedFakeJobStore
+) -> None:
+    """A local folder run reads as provider ``local`` with its folder path and no ``owner/name``."""
+    store.seed_job(
+        "local_run",
+        payload={
+            "target": {
+                "kind": "repo",
+                "repo": {"provider": "local", "repository": "local/ranker", "path": "/Users/me/ranker"},
+            }
+        },
+    )
+
+    item = opt_client.get("/optimizations/sidebar").json()["items"][0]
+
+    assert (item["repo_provider"], item["repository"], item["repo_path"]) == ("local", None, "/Users/me/ranker")
+
+
 def test_dashboard_stream_returns_text_event_stream_content_type(opt_client: TestClient) -> None:
     """The dashboard stream uses an SSE content type."""
     # With no active jobs the generator emits one data event then an idle event and closes.

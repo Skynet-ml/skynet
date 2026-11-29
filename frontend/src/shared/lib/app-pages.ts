@@ -31,7 +31,6 @@ export type AppPage = {
   descriptionKey?: string;
   /** Space/comma separated search keywords, localized. */
   keywordsKey: string;
-  group: "quick" | "navigate";
   /** Rendered in the sidebar nav, in registry order. */
   sidebar?: boolean;
   /** Route prefixes that mark the sidebar item active (defaults to `href`). */
@@ -44,7 +43,6 @@ export const APP_PAGES: readonly AppPage[] = [
     href: "/",
     label: { key: "auto.features.sidebar.components.sidebar.literal.1" },
     keywordsKey: "app.shell.search.kw.dashboard",
-    group: "navigate",
     sidebar: true,
   },
   // One entry covers the whole Data hub: the dataset library and the
@@ -55,7 +53,6 @@ export const APP_PAGES: readonly AppPage[] = [
     href: "/datasets",
     label: { key: "sidebar.nav.data" },
     keywordsKey: "app.shell.search.kw.data",
-    group: "navigate",
     sidebar: true,
     match: ["/datasets", "/tagger"],
   },
@@ -65,7 +62,6 @@ export const APP_PAGES: readonly AppPage[] = [
     label: { term: "notificationNewOpt" },
     descriptionKey: "app.shell.search.new_optimization_description",
     keywordsKey: "app.shell.search.kw.new_optimization",
-    group: "quick",
     sidebar: true,
   },
   {
@@ -73,7 +69,6 @@ export const APP_PAGES: readonly AppPage[] = [
     href: "/explore",
     label: { key: "sidebar.nav.explore" },
     keywordsKey: "app.shell.search.kw.explore",
-    group: "navigate",
     sidebar: true,
   },
   {
@@ -82,21 +77,18 @@ export const APP_PAGES: readonly AppPage[] = [
     label: { key: "data.tabs.sessions" },
     descriptionKey: "app.shell.search.tagging_description",
     keywordsKey: "app.shell.search.kw.sessions",
-    group: "quick",
   },
   {
     id: "analytics",
     href: "/?tab=analytics",
     label: { key: "auto.features.dashboard.components.dashboardview.1" },
     keywordsKey: "app.shell.search.kw.analytics",
-    group: "navigate",
   },
   {
     id: "storage",
     href: "/storage",
     label: { key: "app.shell.search.storage" },
     keywordsKey: "app.shell.search.kw.storage",
-    group: "navigate",
   },
   {
     id: "download",
@@ -104,45 +96,28 @@ export const APP_PAGES: readonly AppPage[] = [
     label: { key: "downloads.title" },
     descriptionKey: "downloads.intro",
     keywordsKey: "downloads.search_keywords",
-    group: "navigate",
   },
   {
     id: "terms",
     href: "/terms",
     label: { key: "legal.terms_link" },
     keywordsKey: "app.shell.search.kw.terms",
-    group: "navigate",
   },
   {
     id: "privacy",
     href: "/privacy",
     label: { key: "legal.privacy_link" },
     keywordsKey: "app.shell.search.kw.privacy_policy",
-    group: "navigate",
   },
   {
     id: "blog",
     href: "/blog",
     label: { key: "blog.title" },
     keywordsKey: "app.shell.search.kw.blog",
-    group: "navigate",
   },
 ];
 
 /** Split a localized keyword string into search terms. */
 export function splitKeywords(value: string): string[] {
   return value.split(/[\s,،、，]+/).filter(Boolean);
-}
-
-/**
- * Keep the items whose searchable text contains every query term.
- *
- * Matching per term (not the whole query as one substring) lets "api key"
- * or "delete account" find an item whose words are not adjacent.
- */
-export function matchesQuery(haystack: ReadonlyArray<string | undefined>, query: string): boolean {
-  const terms = query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return true;
-  const text = haystack.filter(Boolean).join(" ").toLocaleLowerCase();
-  return terms.every((term) => text.includes(term));
 }

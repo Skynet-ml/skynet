@@ -38,8 +38,6 @@
   "core/api/tests/test_email_verification.py": 2.1067487209802493,
   "core/api/tests/test_execution_runtimes_router.py": 0.0019541350193321705,
   "core/api/tests/test_experience.py": 0.46505555498879403,
-  "core/api/tests/test_folders_mcp_tools.py": 3.6452192711876705,
-  "core/api/tests/test_folders_router.py": 2.982178235135507,
   "core/api/tests/test_generalist_persistence.py": 1.0873662030790001,
   "core/api/tests/test_grant_access.py": 2.616261165996548,
   "core/api/tests/test_intake_interview_router.py": 0.45199341292027384,

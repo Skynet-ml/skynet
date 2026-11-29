@@ -209,3 +209,120 @@ void describe("BlackboxConfigCard scorer-run row", () => {
     assert.doesNotMatch(capped, /submit\.v2\.optimizer\.budget\.no_limit/);
   });
 });
+
+void describe("BlackboxConfigCard budget slide for a This Mac run", () => {
+  const budget = (patch: Record<string, unknown> = {}) => ({
+    id: "b-1",
+    total_cents: 100_000_000,
+    uncapped: true,
+    run_spent_cents: "0",
+    reserved_cents: "0",
+    job_id: "run-1",
+    ...patch,
+  });
+
+  // A static render cannot click, so this starts SummaryTabs on the Budget tab.
+  function renderBudget(
+    runJob: Partial<OptimizationStatusResponse>,
+    payload: Record<string, unknown> = { max_cost_cents: 100_000_000 },
+    local = true,
+    source?: "local" | "hosted",
+  ): string {
+    const react = require("react") as { useState: typeof React.useState };
+    const useState = react.useState;
+    react.useState = ((initial: unknown) =>
+      useState(initial === "general" ? "budget" : initial)) as typeof React.useState;
+    const before = process.env.APP_LOCAL_MODE;
+    if (local) process.env.APP_LOCAL_MODE = "1";
+    else delete process.env.APP_LOCAL_MODE;
+    try {
+      setClientLocale("en");
+      return renderToStaticMarkup(
+        <TooltipProvider>
+          <BlackboxConfigCard
+            job={{ ...job, status: "completed", ...runJob } as OptimizationStatusResponse}
+            payload={payload}
+            source={source}
+          />
+        </TooltipProvider>,
+      );
+    } finally {
+      react.useState = useState;
+      if (before === undefined) delete process.env.APP_LOCAL_MODE;
+      else process.env.APP_LOCAL_MODE = before;
+    }
+  }
+
+  const shares = [
+    { cli: "codex", limit: "weekly", percent: 20, used_percent: 5, stopped: false },
+    { cli: "claude", limit: "model:opus", percent: 10, used_percent: 10, stopped: true },
+  ];
+
+  void it("shows one bar for each plan share and no money", () => {
+    const html = renderBudget({ execution_budget: budget({ plan_shares: shares }) as never });
+    assert.equal(html.match(/role="progressbar"/g)?.length, 2);
+    assert.match(html, /usage_tab\.plan_share\.weekly/);
+    assert.match(html, /usage_tab\.plan_share\.model_weekly/);
+    assert.doesNotMatch(html, /\$1,000,000/);
+    assert.doesNotMatch(html, /submit\.budget\.label/);
+    assert.doesNotMatch(html, /usage_tab\.summary\.spent/);
+  });
+
+  void it("marks the share that stopped the run", () => {
+    const stopped = renderBudget({ execution_budget: budget({ plan_shares: shares }) as never });
+    assert.equal(stopped.match(/usage_tab\.plan_share\.stopped_badge/g)?.length, 1);
+    assert.equal(stopped.match(/usage_tab\.plan_share\.stopped</g)?.length, 1);
+    assert.match(stopped, /bg-destructive/);
+
+    const running = renderBudget({
+      execution_budget: budget({ plan_shares: [shares[0]] }) as never,
+    });
+    assert.doesNotMatch(running, /usage_tab\.plan_share\.stopped/);
+  });
+
+  void it("reads the shares from the terminal evidence when the job has no budget", () => {
+    const html = renderBudget({
+      execution_budget: null,
+      terminal_evidence: { execution_budget: budget({ plan_shares: shares }) } as never,
+    });
+    assert.equal(html.match(/role="progressbar"/g)?.length, 2);
+  });
+
+  void it("shows No limit once and no money for a run without plan shares", () => {
+    // A scorer-run cap keeps that row from also saying No limit.
+    const html = renderBudget(
+      { execution_budget: budget() as never },
+      { max_cost_cents: 100_000_000, budget: { max_scorer_runs: 10 } },
+    );
+    assert.match(html, /submit\.budget\.label/);
+    assert.equal(html.match(/submit\.v2\.optimizer\.budget\.no_limit/g)?.length, 1);
+    assert.doesNotMatch(html, /\$1,000,000/);
+    assert.doesNotMatch(html, /usage_tab\.pace\.spent_uncapped/);
+    assert.doesNotMatch(html, /role="progressbar"/);
+  });
+
+  void it("keeps a hosted run with no limit in money mode in the Mac app", () => {
+    const uncapped = { execution_budget: budget() as never };
+    const payload = { max_cost_cents: 100_000_000, budget: { max_scorer_runs: 10 } };
+    const hosted = renderBudget(uncapped, payload, true, "hosted");
+    assert.match(hosted, /usage_tab\.pace\.spent_uncapped/);
+    assert.doesNotMatch(hosted, /submit\.v2\.optimizer\.budget\.no_limit/);
+    const local = renderBudget(uncapped, payload, true, "local");
+    assert.doesNotMatch(local, /usage_tab\.pace\.spent_uncapped/);
+    assert.equal(local.match(/submit\.v2\.optimizer\.budget\.no_limit/g)?.length, 1);
+  });
+
+  void it("keeps a hosted run's money limit", () => {
+    const hosted = budget({ total_cents: 500, uncapped: false, run_spent_cents: "100" });
+    for (const html of [
+      renderBudget({ execution_budget: hosted as never }, { max_cost_cents: 500 }, false),
+      // The Mac app shows hosted runs too; a capped budget marks them.
+      renderBudget({ execution_budget: hosted as never }, { max_cost_cents: 500 }, true),
+    ]) {
+      assert.match(html, /\$5\.00/);
+      assert.match(html, /usage_tab\.pace\.spent_of_limit/);
+      assert.equal(html.match(/role="progressbar"/g)?.length, 1);
+      assert.doesNotMatch(html, /usage_tab\.plan_share/);
+    }
+  });
+});

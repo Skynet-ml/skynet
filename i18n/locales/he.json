@@ -453,6 +453,7 @@
     "hosted_link.page_failed_title": "ה-Mac הזה לא מקושר",
     "hosted_link.linked_unknown_account": "החשבון שלכם",
     "local.not_available": "התכונה הזו זמינה רק באפליקציית {term.appName} ל-Mac.",
+    "calibration.in_progress": "כיול תוכנית פועל עכשיו. נסו שוב כשהוא יסתיים.",
     "local.folder_not_picked": "{term.appName} קורא רק תיקייה שבחרתם באפליקציה. בחרו את התיקייה שוב.",
     "models.subscription_local_only": "מודלים של מנוי ומציעי CLI מקומיים פועלים רק באפליקציית {term.appName} ל-Mac.",
     "models.managed_unavailable_local": "אפליקציית ה-Mac לא יכולה להשתמש במודלים מנוהלים. בחר/י מודל של מנוי או מפתח ספק משלך.",
@@ -467,6 +468,8 @@
     "budget.conflict": "התקציב השתנה בלשונית אחרת. יש לרענן את היתרה לפני עדכון התקציב.",
     "budget.not_found": "התקציב הזה אינו זמין לחשבון שלך. יש לפתוח תקציב הגדרה חדש.",
     "budget.invalid": "הזינו תקרת הוצאה שמכסה שימוש שכבר הוצא או נשמר.",
+    "budget.plan_share_above_remainder": "למגבלת {limit} של {cli} נשארו רק {remaining_percent}%. בחרו חלק של {remaining_percent}% או פחות.",
+    "budget.plan_share_limit_missing": "לתוכנית {cli} אין מגבלת {limit}. בחרו מגבלה שהתוכנית מציגה.",
     "budget.below_minimum": "תקרת ההוצאה נמוכה מהמינימום שהריצה הזאת צריכה. הזינו תקרה גבוהה יותר."
   },
   "backend": {
