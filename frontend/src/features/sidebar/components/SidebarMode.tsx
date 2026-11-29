@@ -8,6 +8,7 @@ import { toast } from "react-toastify";
 import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
+  forkConversation,
   getConversation,
   useConversationStore,
   useGeneralistPanelStateOptional,
@@ -50,6 +51,8 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 
 const NO_IDS: ReadonlySet<string> = new Set();
+// The fork keeps the turns before this user turn; no chat has that many, so it keeps them all.
+const EVERY_USER_TURN = Number.MAX_SAFE_INTEGER;
 
 type ChatSort = "updatedAt" | "createdAt" | "manual";
 type ChatFilter = "all" | "unread";
@@ -324,6 +327,27 @@ export function SidebarChats({
     }
   }, []);
 
+  // One fork at a time: a second click during the call would save a second fork.
+  const forkingRef = React.useRef(false);
+  const fork = React.useCallback(
+    async (id: string) => {
+      if (forkingRef.current) return;
+      forkingRef.current = true;
+      try {
+        const forked = await forkConversation(id, EVERY_USER_TURN);
+        if (!forked) {
+          toast.error(msg("agent.fork.failed"));
+          return;
+        }
+        store.upsertFromMeta(forked.id, forked.title);
+        pick(forked.id);
+      } finally {
+        forkingRef.current = false;
+      }
+    },
+    [store, pick],
+  );
+
   const newChatLabel = msg("auto.features.agent.panel.components.conversationdrawer.new_chat");
   const optionsLabel = msg("sidebar.chats.options_aria");
   const unreadOnly = view.filter === "unread";
@@ -488,6 +512,7 @@ export function SidebarChats({
                     onPick={pick}
                     onRename={store.rename}
                     onCopy={copy}
+                    onFork={fork}
                     onTogglePin={store.togglePin}
                     onDelete={remove}
                   />
@@ -509,6 +534,7 @@ export function SidebarChats({
             onPick={pick}
             onRename={store.rename}
             onCopy={copy}
+            onFork={fork}
             onTogglePin={store.togglePin}
             onDelete={remove}
           />

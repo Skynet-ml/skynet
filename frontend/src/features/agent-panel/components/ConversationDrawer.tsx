@@ -4,7 +4,7 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import { PingDot } from "@/shared/ui/ping-dot";
 import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
-import { Copy, DotsThree, PencilSimple, PushPin, PushPinSlash, Trash } from "@/shared/ui/icons";
+import { Copy, DotsThree, GitFork, PencilSimple, PushPin, Trash } from "@/shared/ui/icons";
 
 import { Input } from "@/shared/ui/primitives/input";
 import { Popover as PopoverPrimitive } from "radix-ui";
@@ -54,6 +54,8 @@ export interface ConversationListProps {
   onRename: (id: string, title: string) => void;
   /** Copy the chat to the clipboard. */
   onCopy: (row: ConversationSummary) => void;
+  /** Save a copy of the whole chat as a new chat. */
+  onFork: (id: string) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
   onDelete: (id: string) => void;
 }
@@ -179,6 +181,7 @@ export function ConversationList({
   onPick,
   onRename,
   onCopy,
+  onFork,
   onTogglePin,
   onDelete,
 }: ConversationListProps) {
@@ -239,6 +242,7 @@ export function ConversationList({
               setRenaming(null);
             }}
             onCopy={() => onCopy(row)}
+            onFork={() => onFork(row.id)}
             onDelete={() => setDeleting(row)}
           />
         ));
@@ -361,6 +365,7 @@ interface RowProps {
   /** Called with the trimmed new title, or null when the user cancels. */
   onRenameEnd: (title: string | null) => void;
   onCopy: () => void;
+  onFork: () => void;
   onDelete: () => void;
 }
 
@@ -424,6 +429,7 @@ function ConversationRow({
   onRenameStart,
   onRenameEnd,
   onCopy,
+  onFork,
   onDelete,
 }: RowProps) {
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -544,59 +550,62 @@ function ConversationRow({
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
           >
-            <button
-              type="button"
-              onClick={() => {
-                onTogglePin(row.id, !row.pinned);
-                setMenuOpen(false);
-              }}
-              className={COMPACT_POPOVER_ITEM_CLASS}
-            >
-              {row.pinned ? (
-                <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} />
-              ) : (
-                <PushPin className={COMPACT_POPOVER_ICON_CLASS} />
-              )}
-              {row.pinned
-                ? msg("auto.features.agent.panel.components.conversationdrawer.unpin")
-                : msg("auto.features.agent.panel.components.conversationdrawer.pin")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                onRenameStart();
-              }}
-              className={COMPACT_POPOVER_ITEM_CLASS}
-            >
-              <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} />
-              {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                onCopy();
-              }}
-              className={COMPACT_POPOVER_ITEM_CLASS}
-            >
-              <Copy className={COMPACT_POPOVER_ICON_CLASS} />
-              {msg("agent.copy_chat.label")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                onDelete();
-              }}
-              className={cn(
-                COMPACT_POPOVER_ITEM_CLASS,
-                "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
-              )}
-            >
-              <Trash className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")} />
-              {msg("auto.features.agent.panel.components.conversationdrawer.delete_menu")}
-            </button>
+            <PopoverPrimitive.Close asChild>
+              <button type="button" onClick={onRenameStart} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">
+                  {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
+                </span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button type="button" onClick={onCopy} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <Copy className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("agent.copy_chat.label")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
+            <PopoverPrimitive.Close asChild>
+              <button
+                type="button"
+                onClick={() => onTogglePin(row.id, !row.pinned)}
+                className={COMPACT_POPOVER_ITEM_CLASS}
+              >
+                <PushPin
+                  className={cn(COMPACT_POPOVER_ICON_CLASS, row.pinned && "text-foreground")}
+                  aria-hidden="true"
+                />
+                <span className="flex-1 text-start">
+                  {row.pinned
+                    ? msg("auto.features.agent.panel.components.conversationdrawer.unpin")
+                    : msg("auto.features.agent.panel.components.conversationdrawer.pin")}
+                </span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button
+                type="button"
+                onClick={onDelete}
+                className={cn(
+                  COMPACT_POPOVER_ITEM_CLASS,
+                  "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
+                )}
+              >
+                <Trash
+                  className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")}
+                  aria-hidden="true"
+                />
+                <span className="flex-1 text-start">
+                  {msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+                </span>
+              </button>
+            </PopoverPrimitive.Close>
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>

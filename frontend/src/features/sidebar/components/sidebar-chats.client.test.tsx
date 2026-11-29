@@ -22,6 +22,7 @@ Object.assign(globalThis, {
   document: dom.window.document,
   HTMLElement: dom.window.HTMLElement,
   HTMLAnchorElement: dom.window.HTMLAnchorElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
   NodeFilter: dom.window.NodeFilter,
@@ -50,11 +51,14 @@ const { createRoot } = await import("react-dom/client");
 const { SidebarChats } = await import("./SidebarMode");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+const { toast } = await import("react-toastify");
+// The same file that next/navigation resolves to in this run, so it holds the same pushes.
+const { pushes } = await import("./__fixtures__/next-navigation-mock");
 
 after(() => dom.window.close());
 
-/** Mount the Chats view, inactive so it loads no list. */
-async function mount() {
+/** Mount the Chats view, inactive so it loads no list unless `active` is set. */
+async function mount(active = false) {
   window.localStorage.clear();
   const container = document.createElement("div");
   document.body.append(container);
@@ -63,7 +67,7 @@ async function mount() {
     root.render(
       <LocaleProvider initialLocale="en">
         <TooltipProvider>
-          <SidebarChats active={false} />
+          <SidebarChats active={active} />
         </TooltipProvider>
       </LocaleProvider>,
     ),
@@ -87,5 +91,101 @@ void test("the Chats heading shows New chat and no New optimization button", asy
     assert.equal(view.container.querySelector('[data-setup="new-optimization"]'), null);
   } finally {
     view.unmount();
+  }
+});
+
+const NOW = new Date().toISOString();
+const rawChat = (id: string, title: string) => ({
+  id,
+  title,
+  pinned: false,
+  archived_at: null,
+  created_at: NOW,
+  updated_at: NOW,
+});
+
+/**
+ * Serve one saved chat, "a", and answer its fork with `forkStatus`.
+ *
+ * Returns:
+ *   The bodies of the fork requests, and a function that puts the real fetch back.
+ */
+function serveChats(forkStatus: number) {
+  const real = globalThis.fetch;
+  const forkBodies: Array<{ user_turns: number }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/agent/conversations/a/fork") && init?.method === "POST") {
+      forkBodies.push(JSON.parse(String(init.body)) as { user_turns: number });
+      return new Response(JSON.stringify(rawChat("f1", "Tune the prompt (fork)")), {
+        status: forkStatus,
+      });
+    }
+    if (url.includes("/agent/conversations")) {
+      return new Response(JSON.stringify([rawChat("a", "Tune the prompt")]), { status: 200 });
+    }
+    return new Response("null", { status: 404 });
+  }) as typeof fetch;
+  return { forkBodies, restore: () => (globalThis.fetch = real) };
+}
+
+/** Let the pending fetches and renders end. */
+async function settle() {
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+}
+
+/** Open the first chat row's menu and click Fork. */
+async function clickFork(container: Element) {
+  const more = container.querySelector<HTMLElement>('button[aria-label="More actions"]');
+  assert.ok(more, container.innerHTML);
+  await React.act(async () => more.click());
+  const item = [...document.querySelectorAll<HTMLElement>("button")].find(
+    (b) => b.textContent === "Fork",
+  );
+  assert.ok(item, document.body.innerHTML);
+  await React.act(async () => item.click());
+  await settle();
+}
+
+void test("Fork in a chat row's menu saves a copy of the whole chat and opens it", async () => {
+  const server = serveChats(200);
+  pushes.length = 0;
+  const view = await mount(true);
+  try {
+    await settle();
+    await clickFork(view.container);
+    assert.equal(server.forkBodies.length, 1);
+    // The count is past any chat's last user turn, so the server copies every turn.
+    assert.ok(Number.isSafeInteger(server.forkBodies[0]!.user_turns));
+    assert.ok(server.forkBodies[0]!.user_turns > 1_000_000);
+    assert.deepEqual(pushes, ["/chat?chat=f1"]);
+    assert.ok(view.container.textContent!.includes("Tune the prompt (fork)"));
+  } finally {
+    view.unmount();
+    server.restore();
+  }
+});
+
+void test("a failed fork shows the failure toast and opens nothing", async () => {
+  const server = serveChats(500);
+  const errors: string[] = [];
+  const realError = toast.error;
+  toast.error = ((content: string) => {
+    errors.push(content);
+    return "";
+  }) as typeof toast.error;
+  pushes.length = 0;
+  const view = await mount(true);
+  try {
+    await settle();
+    await clickFork(view.container);
+    assert.equal(server.forkBodies.length, 1);
+    assert.deepEqual(errors, ["Could not fork the chat. Try again."]);
+    assert.deepEqual(pushes, []);
+    assert.ok(!view.container.textContent!.includes("(fork)"));
+  } finally {
+    view.unmount();
+    toast.error = realError;
+    server.restore();
   }
 });
