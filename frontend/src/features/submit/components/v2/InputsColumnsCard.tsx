@@ -3,10 +3,11 @@
 import * as React from "react";
 
 import { ColumnRoleRow } from "@/shared/ui/column-role-row";
+import { Warning } from "@/shared/ui/icons";
 import type { SplitFractions, SplitPlan } from "@/shared/types/api";
 
 import type { InputsDataState } from "../../hooks/use-inputs-data";
-import { splitSum } from "../../lib/inputs-mode";
+import { splitSum, tooFewToHoldOut } from "../../lib/inputs-mode";
 import { DEFAULT_UNIFIED_SPLIT, type InputsSlice } from "../../lib/wizard-v2";
 import { SplitSection } from "../steps/SplitSection";
 import { v2Msg } from "./ArtifactConfirmCard";
@@ -113,6 +114,17 @@ export function InputsColumnsCard({
           )}
         </div>
       </section>
+
+      {tooFewToHoldOut(inputs.cases.length, inputs.mode) && (
+        <p
+          role="note"
+          data-notice="not-held-out"
+          className="flex items-start gap-2 rounded-xl border border-[var(--warning-border)] bg-[var(--warning-dim)] px-4 py-3 text-xs text-[var(--warning)]"
+        >
+          <Warning className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+          <span>{t("optimization.reward.not_held_out")}</span>
+        </p>
+      )}
 
       {inputs.mode === "pairs" && inputs.cases.length > 0 && (
         <SplitSection w={splitControls} totalRows={inputs.cases.length} />
