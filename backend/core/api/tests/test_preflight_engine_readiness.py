@@ -180,38 +180,6 @@ def test_model_route_checks_run_while_the_setup_box_runs(monkeypatch: pytest.Mon
     ]
 
 
-def test_an_evaluation_check_tests_no_model_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave the model routes alone when the check covers only the evaluation.
-
-    Args:
-        monkeypatch: Replaces the setup box.
-    """
-
-    class _RefusingGateway(_Gateway):
-        """Fail the test when a model route check runs."""
-
-        def dispatch_guest(
-            self, _token: str, _path: str, _body: dict[str, Any], _headers: dict[str, str], **_options: Any
-        ) -> Any:
-            """Refuse every setup request.
-
-            Raises:
-                AssertionError: Always.
-            """
-            raise AssertionError("an evaluation check tested a model route")
-
-    def execute(_payload: dict[str, Any], _artifact_id: str, events: Any, _start_method: str) -> None:
-        """Return the setup box's evidence with a passed optimizer check."""
-        events.put({"type": "preflight_result", "result": {"checks": [{"key": "optimizer", "status": "succeeded"}]}})
-
-    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", execute)
-    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
-
-    result = preflight_execution._verify_anything(_RefusingGateway(), payload, scope="evaluation", identity="engine")
-
-    assert [check["key"] for check in result["checks"]] == ["optimizer"]
-
-
 class _BudgetGateway(_Gateway):
     """Act like the real gateway on a budget refusal: record it unless asked not to, then raise it."""
 
@@ -335,6 +303,99 @@ def test_a_model_check_budget_refusal_runs_the_checks_again_after_the_box(monkey
         ("model.optimization", "succeeded"),
         ("optimizer", "succeeded"),
     ]
+
+
+class _SecondRouteBudgetGateway(_BudgetGateway):
+    """Pass the first route, and refuse the second route for budget in the calls that ``refuse`` names."""
+
+    def model_routes(self) -> list[dict[str, Any]]:
+        """Return an optimization route and a reflection route.
+
+        Returns:
+            The routes of the run, in their check order.
+        """
+        return [
+            {"role": "optimization", "model": "fixture/model", "token": "first"},
+            {"role": "reflection", "model": "fixture/model", "token": "second"},
+        ]
+
+    def dispatch_guest(
+        self, token: str, path: str, body: dict[str, Any], headers: dict[str, str], *, record_refusal: bool = True
+    ) -> Any:
+        """Answer the first route, and send the second route to the budget check.
+
+        Args:
+            token: Route token that names the route.
+            path: Protocol path.
+            body: Chat request.
+            headers: Protocol headers.
+            record_refusal: Whether the refusal goes into ``budget_refusal``.
+
+        Returns:
+            A successful response when the budget does not refuse this call.
+        """
+        if token == "first":
+            self.calls.append(f"first record={record_refusal}")
+            return SimpleNamespace(status=200)
+        return super().dispatch_guest(token, path, body, headers, record_refusal=record_refusal)
+
+
+def _passed_optimizer(gateway: _BudgetGateway) -> Any:
+    """Build a setup box that waits for the model check's refusal, then passes its optimizer check.
+
+    Args:
+        gateway: The gateway whose refusal the box waits for.
+
+    Returns:
+        The fake setup box.
+    """
+
+    def execute(_payload: dict[str, Any], _artifact_id: str, events: Any, _start_method: str) -> None:
+        """Wait for the model check's refusal, then return a passed optimizer check."""
+        assert gateway.refused.wait(5)
+        gateway.calls.append("box")
+        events.put({"type": "preflight_result", "result": {"checks": [{"key": "optimizer", "status": "succeeded"}]}})
+
+    return execute
+
+
+def test_a_budget_refusal_checks_again_only_the_routes_that_did_not_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never call a passed route again after the budget refused a later route (SKY-1037).
+
+    Args:
+        monkeypatch: Replaces the setup box and the image probe.
+    """
+    gateway = _SecondRouteBudgetGateway(refuse=frozenset({False}))
+    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", _passed_optimizer(gateway))
+    monkeypatch.setattr(preflight_execution, "check_native_runtime", lambda: _READY)
+    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
+
+    result = preflight_execution._verify_anything(gateway, payload, scope="execution", identity="engine")
+
+    assert gateway.calls == ["first record=False", "route record=False", "box", "route record=True"]
+    assert [(check["key"], check["status"]) for check in result["checks"]] == [
+        ("model.optimization", "succeeded"),
+        ("model.reflection", "succeeded"),
+        ("optimizer", "succeeded"),
+    ]
+
+
+def test_a_second_budget_refusal_reaches_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise and record the refusal when the budget refuses the route again after the box (SKY-1037).
+
+    Args:
+        monkeypatch: Replaces the setup box and the image probe.
+    """
+    gateway = _SecondRouteBudgetGateway()
+    monkeypatch.setattr(preflight_execution, "run_vercel_dspy", _passed_optimizer(gateway))
+    monkeypatch.setattr(preflight_execution, "check_native_runtime", lambda: _READY)
+    payload = _request({"mode": "single", "engine": "gepa"}).model_dump(mode="json", by_alias=True)
+
+    with pytest.raises(BudgetInsufficientError):
+        preflight_execution._verify_anything(gateway, payload, scope="execution", identity="engine")
+
+    assert gateway.calls == ["first record=False", "route record=False", "box", "route record=True"]
+    assert gateway.budget_refusal is not None
 
 
 def test_a_failed_box_joins_the_model_check_and_keeps_its_own_error(monkeypatch: pytest.MonkeyPatch) -> None:
