@@ -70,9 +70,9 @@ SANDBOX_PROTOCOL = 26
 # validation, so the worker reads no image before 25.
 # Protocol 26 (SKY-1034) removes ``proposer.max_tool_calls``,
 # ``proposer.max_no_eval_seconds`` and ``deadline_seconds`` from the request,
-# and ``tool_cap_reached`` from the ShinkaEvolve editor reply. An image before
-# 26 still stops a session on the old caps, so the worker reads no image
-# before 26.
+# and ``tool_cap_reached`` from the ShinkaEvolve editor reply. The request
+# shape changed, and an image at 25 holds the engine code from before the
+# removal, so the worker reads no image before 26.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

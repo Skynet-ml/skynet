@@ -1457,7 +1457,10 @@ catch the failure in the program, as above, and let the metric score it.
     setting (SKY-1034). The scorer-run cap and the spending budget stop a
     run. An older request that holds `max_tool_calls`,
     `max_no_eval_seconds` or `deadline_seconds` still loads, and the run
-    ignores these keys.
+    ignores these keys. One accepted limit (Gilad, 2026-11-28): a run from
+    before SKY-1032 stores a tool-call cap of 100. If one of its sessions
+    ended at that cap, the run cannot recover on the new code. Its replay
+    does not match the recorded steps, and the run fails.
 - A service or MCP server that breaks the secret rules below.
 - An unknown section, or a setting that the format does not define in any
   section. A missing `version`, a `version` that is not `1`, or invalid TOML.

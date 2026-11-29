@@ -36,7 +36,7 @@ def test_guest_event_framing_and_protocol_keep_their_image_names() -> None:
     assert vercel_dspy.EVENT_PREFIX == isolated_runner.EVENT_PREFIX
     assert SANDBOX_PROTOCOL == 26
     # A bump must decide again which older images can read the new request. An
-    # image before 26 still stops a session on the removed caps (SKY-1034).
+    # image before 26 holds the engine code from before the cap removal (SKY-1034).
     assert {26} == READABLE_PROTOCOLS
 
 
