@@ -77,6 +77,7 @@ const HANDS_ON: Record<string, string> = {
   providers: "features/billing/components/ByokKeysSection.tsx",
   connectors: "features/connectors/components/ConnectorsTab.tsx",
   notifications: "features/settings/components/NotificationsTab.tsx",
+  calibration: "features/plan-calibration/components/PlanCalibrationCard.tsx",
 };
 
 test("each hands-on stop opens its Settings tab on the real controls, with no question", () => {
@@ -112,6 +113,29 @@ test("the model key stop shows only after a bring-your-own-key answer", () => {
   assert.ok(setupStops("byok").some((s) => s.id === "providers"));
   assert.ok(!setupStops("platform").some((s) => s.id === "providers"));
   assert.ok(setupStops("byok").length <= MAX_SETUP_STOPS);
+});
+
+test("only the Mac app shows the plan calibration stop", () => {
+  assert.ok(setupStops("platform", true).some((s) => s.id === "calibration"));
+  assert.ok(!setupStops("platform").some((s) => s.id === "calibration"));
+  assert.ok(setupStops("platform", true).length <= MAX_SETUP_STOPS);
+});
+
+test("the calibration card is on the Usage tab in every resource mode", () => {
+  // UsageTab shows `localPanel` only while the resource mode is Local, but the
+  // tour stop runs in every Mac app, so the card's anchor must not sit in it.
+  const modal = readFileSync(join(SRC, "features/settings/components/SettingsModal.tsx"), "utf8");
+  const usage = modal.slice(modal.indexOf('<TabsContent value="usage">'));
+  const tab = usage.slice(0, usage.indexOf("</TabsContent>"));
+  assert.ok(tab.includes("<PlanCalibrationCard />"), "the Usage tab has no calibration card");
+  const open = tab.indexOf("localPanel={");
+  let end = open < 0 ? tab.length : open + "localPanel=".length;
+  for (let depth = 0; end < tab.length; end++) {
+    if (tab[end] === "{") depth++;
+    if (tab[end] === "}" && --depth === 0) break;
+  }
+  const panel = open < 0 ? "" : tab.slice(open, end);
+  assert.ok(!panel.includes("PlanCalibrationCard"), "the card shows only in the Local resource mode");
 });
 
 test("a CLI subscription answer adds no stop", () => {

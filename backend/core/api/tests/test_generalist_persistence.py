@@ -1994,3 +1994,77 @@ def test_sees_images_is_false_before_the_catalog_loads(monkeypatch: pytest.Monke
     monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: None)
 
     assert agent_mod._sees_images(ModelConfig(name="openai/gpt-test")) is False
+
+
+def _post_bound_turn(client: TestClient, workspace: Any, conversation_id: str | None = None) -> Any:
+    """POST one turn that names a chat binding.
+
+    Args:
+        client: Bound test client.
+        workspace: The ``workspace`` field of the request.
+        conversation_id: Existing conversation to continue, if any.
+
+    Returns:
+        The streaming ``Response``.
+    """
+    return client.post(
+        "/optimizations/generalist-agent",
+        json={"user_message": "hi", "conversation_id": conversation_id, "workspace": workspace},
+        headers={"Authorization": f"Bearer {_session_token()}"},
+    )
+
+
+def _binding(engine: Engine) -> list[tuple[Any, Any, Any]]:
+    """Read the binding of every stored conversation.
+
+    Args:
+        engine: The test engine.
+
+    Returns:
+        One ``(repo_provider, repository, repo_path)`` tuple per conversation.
+    """
+    with Session(engine) as session:
+        return [(c.repo_provider, c.repository, c.repo_path) for c in session.query(AgentConversationModel)]
+
+
+def test_first_turn_stores_the_workspace_and_a_later_turn_keeps_it(
+    persistence_client: tuple[TestClient, Engine],
+) -> None:
+    """The turn that creates the chat binds it; a later turn's workspace changes nothing."""
+    client, engine = persistence_client
+    _fund(engine)
+
+    first = _post_bound_turn(client, {"repo_provider": "gitlab", "repository": "team/app", "repo_path": None})
+    assert first.status_code == 200, first.text
+    with Session(engine) as session:
+        cid = session.query(AgentConversationModel).one().id
+    later = _post_bound_turn(client, {"repo_provider": "github", "repository": "octo/other", "repo_path": None}, cid)
+    unbound = _post_bound_turn(client, None, cid)
+
+    assert (later.status_code, unbound.status_code) == (200, 200)
+    assert _binding(engine) == [("gitlab", "team/app", None)]
+
+
+def test_turn_rejects_a_bad_workspace_shape(persistence_client: tuple[TestClient, Engine]) -> None:
+    """A host binding without ``repository`` is a 422 and stores no chat."""
+    client, engine = persistence_client
+    _fund(engine)
+
+    resp = _post_bound_turn(client, {"repo_provider": "github", "repository": None, "repo_path": None})
+
+    assert resp.status_code == 422
+    assert _binding(engine) == []
+
+
+def test_turn_refuses_a_local_folder_outside_desktop_local_mode(
+    persistence_client: tuple[TestClient, Engine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hosted turn cannot bind a chat to a path on the server, and stores no chat."""
+    client, engine = persistence_client
+    _fund(engine)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", False)
+
+    resp = _post_bound_turn(client, {"repo_provider": "local", "repository": None, "repo_path": "/etc"})
+
+    assert resp.status_code == 400
+    assert _binding(engine) == []

@@ -24,7 +24,7 @@ registerHooks({
 });
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { RunOverview } = await import("./RunOverview");
+const { RunOverview, planShareSummary } = await import("./RunOverview");
 const { hostedRunBlock } = await import("../../hooks/use-unified-wizard");
 
 function render(state: WizardV2State, hardening: HardeningJob | null = null): string {
@@ -353,5 +353,42 @@ void describe("hardeningDefaultModel", () => {
   void it("uses the first model when the catalog marks no default", () => {
     assert.equal(hardeningDefaultModel(null, [first], false, null), "first");
     assert.equal(hardeningDefaultModel(null, [], false, null), "");
+  });
+});
+
+void describe("planShareSummary", () => {
+  void it("names each plan share, or says the run has no limit", () => {
+    setClientLocale("en");
+    assert.equal(
+      planShareSummary([{ cli: "codex", limit: "weekly", percent: 5 }], true),
+      "submit.budget.plan_share.mode.uncapped",
+    );
+    assert.equal(planShareSummary([], false), "—");
+    const summary = planShareSummary(
+      [
+        { cli: "codex", limit: "weekly", percent: 5 },
+        { cli: "claude", limit: "model:Opus", percent: 12 },
+      ],
+      false,
+    );
+    assert.equal(summary, "submit.budget.plan_share.summary");
+    // With a template in place, the parts read in the order the limits came.
+    const held = globalThis.__APP_REQUEST_MESSAGES__;
+    globalThis.__APP_REQUEST_MESSAGES__ = { "submit.budget.plan_share.summary": "{shares}!" };
+    try {
+      assert.equal(
+        planShareSummary(
+          [
+            { cli: "codex", limit: "weekly", percent: 5 },
+            { cli: "claude", limit: "model:Opus", percent: 12 },
+          ],
+          false,
+        ),
+        // The CLI names come from the catalog too, so they read as keys here.
+        "subscription.cli.codex 5% · subscription.cli.claude Opus 12%!",
+      );
+    } finally {
+      globalThis.__APP_REQUEST_MESSAGES__ = held;
+    }
   });
 });

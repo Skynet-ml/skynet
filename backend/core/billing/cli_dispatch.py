@@ -32,8 +32,10 @@ import httpx
 
 from .. import config
 from ..config import Settings
+from ..local.calibration_state import IN_PROGRESS_KEY, blocks_work
 from ..local.cli_catalog import CliProvider, RetiredEffort, cli_efforts, cli_fast, cli_model_arg, current_cli_slug
 from ..local.cli_probe import read_cli_limits, write_cli_limit
+from ..local.plan_share import enforce_call
 from .cli_runners import RUNNERS, CliCompletion, CliRunError, SubscriptionRateLimitedError
 from .model_dispatch import ModelHTTPResult
 from .openrouter_quotes import fetch_endpoint_prices
@@ -644,13 +646,15 @@ class CliDispatcher:
 
         Returns:
             The answer in the request's protocol, a 429 for a capped
-            subscription, a 502 for a failed CLI, or a 422 for a path a CLI
-            cannot serve.
+            subscription, a 502 for a failed CLI, a 422 for a path a CLI
+            cannot serve, or a 409 while a plan calibration runs.
 
         Raises:
             UnpricedOperationError: When the request names another model or path.
         """
         del protocol_headers
+        if blocks_work(self.settings):
+            return _error(409, IN_PROGRESS_KEY, "A plan calibration is running; try again when it ends.")
         if path in _UNSUPPORTED_PATHS:
             return _error(
                 422, "subscription.unsupported_path", "Subscription models serve only chat completions and messages."
@@ -663,12 +667,15 @@ class CliDispatcher:
             request, Decimal(0), self.policy, {"provider": "subscription", "cli": self.cli, "model": self.model}
         )
 
+        served: dict[str, Any] = {}
+
         def send() -> PaidResult[ModelHTTPResult]:
             """Run the CLI and report a zero charge with its usage as evidence."""
             result, evidence = self._answer(path, request, stream)
+            served.update(evidence)
             return PaidResult(value=result, provider_usd=Decimal(0), evidence=evidence)
 
-        return self.runtime.execute(
+        result = self.runtime.execute(
             quote,
             self.policy,
             send,
@@ -677,6 +684,16 @@ class CliDispatcher:
             role=self.role,
             attempt=attempt,
         )
+        usage = served.get("usage")
+        if isinstance(usage, dict):
+            enforce_call(
+                self.runtime,
+                self.settings,
+                cli=str(served.get("cli") or self.cli),
+                model=self.model,
+                tokens=int(usage.get("total_tokens") or 0),
+            )
+        return result
 
     def stop_batch(self) -> None:
         """Do nothing: subscription calls never wait on a batch."""

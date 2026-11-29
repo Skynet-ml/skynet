@@ -134,7 +134,7 @@ export function MessageActions({
         {/* Each tooltip opens only on a real hover; a hoverable one stayed open
           while the pointer moved on to the next button. */}
         {text.length > 0 && (
-          <Tooltip disableHoverableContent>
+          <Tooltip>
             {/* The tooltip repeats the label, so screen readers must not read it twice. */}
             <TooltipTrigger asChild aria-describedby={undefined}>
               <Button
@@ -153,7 +153,7 @@ export function MessageActions({
           </Tooltip>
         )}
         {onRegenerate && (
-          <Tooltip disableHoverableContent>
+          <Tooltip>
             {/* The tooltip repeats the label, so screen readers must not read it twice. */}
             <TooltipTrigger asChild aria-describedby={undefined}>
               <Button
@@ -178,7 +178,7 @@ export function MessageActions({
         {rows.length > 0 && (
           // The card is wide and sits over the row. A hoverable card kept it open
           // while the pointer moved under it to the next button.
-          <Tooltip disableHoverableContent>
+          <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="ghost" size="icon-xs" aria-label={msg("shared.agent.info.label")}>
                 <Info className="size-3.5" />
@@ -212,7 +212,7 @@ export function MessageTime({ createdAt }: { createdAt?: number }) {
   // Its own provider: the user bubble renders it outside the actions row.
   return (
     <TooltipProvider>
-      <Tooltip disableHoverableContent>
+      <Tooltip>
         {/* The hidden text gives screen readers the full date. An explicit undefined
           replaces the aria-describedby that Radix sets while open, so it is not read twice. */}
         <TooltipTrigger asChild aria-describedby={undefined}>

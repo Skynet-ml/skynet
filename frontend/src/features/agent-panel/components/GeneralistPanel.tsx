@@ -51,7 +51,6 @@ import {
 } from "@/shared/ui/agent/line-comments";
 import { AppMark } from "@/shared/ui/app-mark";
 import { ComposerModelMenu, type ModelMenuHandle } from "@/shared/ui/agent/composer-model-menu";
-import { CopyChatMenu } from "@/shared/ui/agent/copy-chat-menu";
 import {
   labelsOnlyValue,
   resolveSlashOption,
@@ -111,6 +110,8 @@ import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
+import { WorkspaceChip } from "./WorkspaceChip";
+import type { ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
@@ -436,6 +437,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   const store = useConversationStore({ enabled: panelDock !== null });
   const reloadTitleLater = useTitleReloads(store.reloadTitle);
+  // A new chat keeps its repository or folder here until its first turn creates it.
+  const [draftWorkspace, setDraftWorkspace] = React.useState<ChatWorkspace | null>(null);
+  const draftWorkspaceRef = React.useRef(draftWorkspace);
+  React.useEffect(() => {
+    draftWorkspaceRef.current = draftWorkspace;
+  }, [draftWorkspace]);
+  // The binding of a chat whose list row does not have it yet (a new chat, or one opened by link).
+  const [workspaceOverride, setWorkspaceOverride] = React.useState<{
+    id: string;
+    workspace: ChatWorkspace | null;
+  } | null>(null);
 
   const handleConversationMeta = React.useCallback(
     (id: string, title: string, ctx: SessionEventContext) => {
@@ -444,6 +456,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (adopted) keepSetupChat(adopted);
       if (!ctx.isActive) return;
       store.setActiveId(id);
+      // The first turn sent the draft binding, and the server saved it with the new chat.
+      if (draftWorkspaceRef.current) {
+        setWorkspaceOverride({ id, workspace: draftWorkspaceRef.current });
+        setDraftWorkspace(null);
+      }
       // The user is actively in this conversation — every new turn is "seen"
       // by definition. Without this, the row would render as unread the
       // moment the server bumps its updated_at.
@@ -455,6 +472,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode,
+    workspace: inSetup ? null : draftWorkspace,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
     onConversationTitle: store.applyTitle,
@@ -505,6 +523,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         const detail = await getConversation(id);
         if (!detail) return;
         agent.openConversation(id, hideKickoffs(detail.messages));
+        setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
       }
       store.setActiveId(id);
       store.markSeen(id);
@@ -515,6 +534,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const handleNewConversation = React.useCallback(() => {
     agent.newSession();
     store.setActiveId(null);
+    setDraftWorkspace(null);
   }, [agent, store]);
 
   // ?chat=<id> is how every surface opens one chat (the sidebar's Chats view,
@@ -757,6 +777,30 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A new chat starts on the side picked in the header.
   const { web } = useResourceMode();
   const webChat = agentConversationId !== null ? isHostedConversation(agentConversationId) : web;
+  const rowWorkspace =
+    agentConversationId === null
+      ? undefined
+      : store.conversations.find((c) => c.id === agentConversationId)?.workspace;
+  const shownWorkspace =
+    agentConversationId === null
+      ? draftWorkspace
+      : rowWorkspace !== undefined
+        ? rowWorkspace
+        : workspaceOverride?.id === agentConversationId
+          ? workspaceOverride.workspace
+          : null;
+  const changeWorkspace = (workspace: ChatWorkspace | null) => {
+    if (agentConversationId === null) {
+      setDraftWorkspace(workspace);
+      return;
+    }
+    const id = agentConversationId;
+    const before = shownWorkspace;
+    setWorkspaceOverride({ id, workspace });
+    void store.setWorkspace(id, workspace).then((ok) => {
+      if (!ok) setWorkspaceOverride({ id, workspace: before });
+    });
+  };
   const localMenu = useLocalAgentMenuModels(agent.model, webChat);
   // Not in activeBusy: that also locks the composer, which stays open during /compact.
   // It counts as busy for the live chat, so a fork that returns during it does not
@@ -1503,72 +1547,38 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           </span>
         </div>
       )}
-      <div
-        className={cn(
-          "flex items-center justify-between gap-2 border-b border-border/40 px-3 py-2.5 shrink-0",
-          chatFloat && "hidden",
-        )}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex size-6 shrink-0 overflow-hidden rounded-full bg-secondary">
-            <AppMark className="size-full" aria-hidden="true" />
-          </span>
+      {wizardCtx?.changesToggle && !chatFloat && (
+        <div className="flex shrink-0 items-center justify-end border-b border-border/40 px-3 py-1.5">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-pressed={wizardCtx.changesToggle.open}
+                onClick={wizardCtx.changesToggle.toggle}
+                className={cn(
+                  "text-muted-foreground hover:text-foreground",
+                  wizardCtx.changesToggle.open && "text-foreground",
+                )}
+                aria-label={msg("submit.agentic_ide.changes_tab")}
+              >
+                <GitDiff className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipShortcuts
+                rows={[
+                  {
+                    label: msg("submit.agentic_ide.changes_tab"),
+                    keys: [commandKey(), commandKey() === "⌘" ? "⌥" : "Alt", "B"],
+                  },
+                ]}
+              />
+            </TooltipContent>
+          </Tooltip>
         </div>
-        <div className="flex items-center gap-1 shrink-0">
-          <CopyChatMenu messages={agent.messages} />
-          {wizardCtx?.changesToggle && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-pressed={wizardCtx.changesToggle.open}
-                  onClick={wizardCtx.changesToggle.toggle}
-                  className={cn(
-                    "text-muted-foreground hover:text-foreground",
-                    wizardCtx.changesToggle.open && "text-foreground",
-                  )}
-                  aria-label={msg("submit.agentic_ide.changes_tab")}
-                >
-                  <GitDiff className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                <TooltipShortcuts
-                  rows={[
-                    {
-                      label: msg("submit.agentic_ide.changes_tab"),
-                      keys: [commandKey(), commandKey() === "⌘" ? "⌥" : "Alt", "B"],
-                    },
-                  ]}
-                />
-              </TooltipContent>
-            </Tooltip>
-          )}
-          {!inSetup && agent.messages.length > 0 && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={handleNewConversation}
-                  className="text-muted-foreground hover:text-foreground"
-                  aria-label={msg(
-                    "auto.features.agent.panel.components.generalistpanel.new_conversation",
-                  )}
-                >
-                  <Plus className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {msg("auto.features.agent.panel.components.generalistpanel.new_conversation")}
-              </TooltipContent>
-            </Tooltip>
-          )}
-        </div>
-      </div>
+      )}
 
       {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives. */}
       <div
@@ -1783,6 +1793,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             {/* Every agent screen, setup too: in Ask mode the setup agent's file writes wait for approval. */}
             <TrustToggle mode={trustMode} onCycle={cycleTrust} plain />
             {inSetup && modelMenuNode}
+            {!inSetup && (
+              <WorkspaceChip
+                value={shownWorkspace}
+                onChange={changeWorkspace}
+                allowFolder={!webChat}
+                chats={store.conversations}
+              />
+            )}
           </>
         }
         sendAriaLabel={msg("auto.features.agent.panel.components.generalistpanel.literal.6")}
@@ -1820,7 +1838,7 @@ function FloatButton({
   children: React.ReactNode;
 }) {
   return (
-    <TooltipButton delayDuration={250} tooltip={label}>
+    <TooltipButton tooltip={label}>
       <button
         type="button"
         aria-label={label}

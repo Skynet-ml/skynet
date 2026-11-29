@@ -7,7 +7,7 @@
 import { diffStats, lineDiff } from "@/shared/lib/line-diff";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 
-import type { WizardState } from "./types";
+import type { PlanShare, WizardState } from "./types";
 
 export const WIZARD_WRITE_TOOL = "update_wizard_state";
 /** The agent's column-role tool; its roles land on the Inputs roles card. */
@@ -62,6 +62,39 @@ export function rolesFields(
   const input_fields = columns.filter(([, role]) => role === "input").map(([column]) => column);
   const expected_field = columns.find(([, role]) => role === "output")?.[0];
   return input_fields.length > 0 && expected_field ? { input_fields, expected_field } : null;
+}
+
+/**
+ * Read a This Mac run's plan shares out of a tool result or write. An entry
+ * is well formed by the server's rule, the same as `isPlanShare` in the
+ * submit feature: `cli` is codex or claude, `limit` is `weekly` or
+ * `model:<name>` (200 characters at most), and `percent` is a finite number
+ * above 0 and at most 100, kept as given.
+ *
+ * Args:
+ *   value: The `plan_shares` value, as the agent sent it.
+ *
+ * Returns:
+ *   The shares, empty for no limit; null when any entry is malformed, so a
+ *   bad write changes nothing.
+ */
+export function parsePlanShares(value: unknown): PlanShare[] | null {
+  if (!Array.isArray(value)) return null;
+  const shares = value.filter(
+    (entry): entry is PlanShare =>
+      isRecord(entry) &&
+      (entry.cli === "codex" || entry.cli === "claude") &&
+      typeof entry.limit === "string" &&
+      entry.limit.length <= 200 &&
+      (entry.limit === "weekly" || /^model:[^\n]+$/.test(entry.limit)) &&
+      typeof entry.percent === "number" &&
+      Number.isFinite(entry.percent) &&
+      entry.percent > 0 &&
+      entry.percent <= 100,
+  );
+  return shares.length === value.length
+    ? shares.map(({ cli, limit, percent }) => ({ cli, limit, percent }))
+    : null;
 }
 
 /** The workspace file each code field writes; its change shows as a diff. */

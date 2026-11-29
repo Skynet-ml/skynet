@@ -23,6 +23,7 @@ function stub(id: string, exports: Record<string, unknown>) {
 stub("next/navigation", { useRouter: () => ({ push: () => {} }) });
 stub("next-auth/react", { useSession: () => ({ data: null }) });
 stub("@/features/agent-panel", {
+  listConversations: () => Promise.resolve([]),
   queueAgentPrompt: () => {},
   useGeneralistPanelStateOptional: () => null,
 });

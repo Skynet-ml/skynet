@@ -21,6 +21,24 @@ export interface ExecutionBudget {
   uncapped: boolean;
   /** Whether the limit also counts setup checks (SKY-925); fixed when the budget is created. */
   setup_in_total: boolean;
+  /**
+   * A This Mac run's shares of its CLI plan's weekly limits. Absent or empty
+   * means the run has no limit; such a run spends no money.
+   */
+  plan_shares?: PlanShare[];
+}
+
+/** One share of a CLI subscription's weekly limit that a This Mac run may use. */
+export interface PlanShare {
+  cli: "codex" | "claude";
+  /** "weekly" for the plan's weekly limit, or "model:<name>" for one model's weekly limit. */
+  limit: string;
+  /** The share of the weekly limit the run may use, in percent. */
+  percent: number;
+  /** The run's own draw on the weekly limit so far, in percent. */
+  used_percent: number;
+  /** This share stopped the run. */
+  stopped: boolean;
 }
 
 export interface ExecutionBudgetRef {

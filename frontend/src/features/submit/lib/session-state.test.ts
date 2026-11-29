@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
+import type { WizardV2State } from "./wizard-v2.ts";
+
 const srcUrl = new URL("../../../", import.meta.url).href;
 
 registerHooks({
@@ -177,6 +179,124 @@ test("a saved spending limit survives any number of reloads", async () => {
     assert.equal(draft.optimizer.maxCostCents, 150, `reload ${reload}: the limit saved`);
     raw = encodeWizardSession("a@x.io", draft);
   }
+});
+
+test("a Remote limit survives a This Mac switch, a reload and a switch back", async () => {
+  const { planBudgetUncapped, restoreSavedLimit } = await import("./budget-limit.ts");
+  const base = initialWizardV2State("guided");
+  let draft: WizardV2State = { ...base, optimizer: { ...base.optimizer, maxCostCents: 2000 } };
+  const server = { limit: 2000 as number | null, uncapped: false };
+  // usePlanBudgetUncapped's effect: apply the override to the server budget and the slice.
+  const settle = (planBudget: boolean) => {
+    const next = planBudgetUncapped(
+      planBudget,
+      server.uncapped,
+      draft.optimizer.budgetUncappedForced ?? false,
+      server.limit,
+      500,
+      true,
+    );
+    if (!next) return;
+    server.uncapped = next.uncapped;
+    draft = {
+      ...draft,
+      optimizer: {
+        ...draft.optimizer,
+        budgetUncapped: next.uncapped,
+        budgetUncappedForced: next.forced,
+      },
+    };
+  };
+
+  settle(true);
+  assert.equal(server.uncapped, true, "a This Mac run sets no money limit");
+  const restored = decodeWizardSession(encodeWizardSession("a@x.io", draft), "a@x.io", STEPS);
+  assert.ok(restored);
+  draft = restored;
+  // The page-load server budget starts unset.
+  server.limit = null;
+  server.uncapped = false;
+  restoreSavedLimit(restored.optimizer, {
+    budget: {
+      setMaxCostCents: (cents) => {
+        server.limit = cents;
+      },
+      setBudgetUncapped: (uncapped) => {
+        server.uncapped = uncapped;
+      },
+    },
+    patchSaved: (patch) => {
+      draft = { ...draft, optimizer: { ...draft.optimizer, ...patch } };
+    },
+  });
+  settle(true);
+  assert.equal(server.uncapped, true, "after the reload, This Mac still sets no money limit");
+  settle(false);
+  assert.equal(server.uncapped, false, "back on Remote, the limit applies again");
+  assert.equal(server.limit, 2000, "back on Remote, the user's limit comes back");
+  assert.equal(draft.optimizer.budgetUncapped, false);
+  assert.equal(draft.optimizer.maxCostCents, 2000);
+});
+
+test("a limit set once is still known after a reload, and an older draft still loads", async () => {
+  const { planBudgetUncapped } = await import("./budget-limit.ts");
+  const base = initialWizardV2State("guided");
+  // The user cleared the limit on Web, then This Mac forced "No limit".
+  const cleared: WizardV2State = {
+    ...base,
+    optimizer: { ...base.optimizer, maxCostCents: null, budgetUncapped: true, budgetUncappedForced: true, limitSet: true },
+  };
+  const restored = decodeWizardSession(encodeWizardSession("a@x.io", cleared), "a@x.io", STEPS);
+  assert.ok(restored);
+  assert.equal(restored.optimizer.limitSet, true);
+  // After the reload the in-memory flag is false again; the saved one keeps the cleared limit.
+  assert.deepEqual(planBudgetUncapped(false, true, true, null, 500, false || (restored.optimizer.limitSet ?? false)), {
+    uncapped: false,
+    forced: false,
+  });
+
+  const { limitSet: _limitSet, ...older } = cleared.optimizer;
+  const old = decodeWizardSession(
+    JSON.stringify({ account: "a@x.io", state: { ...cleared, optimizer: older } }),
+    "a@x.io",
+    STEPS,
+  );
+  assert.ok(old);
+  assert.equal(old.optimizer.limitSet, undefined);
+});
+
+test("a user's own No limit stays on a switch to This Mac and back", async () => {
+  const { planBudgetUncapped } = await import("./budget-limit.ts");
+  assert.equal(planBudgetUncapped(true, true, false, 1500, 500, true), null);
+  assert.equal(planBudgetUncapped(false, true, false, 1500, 500, true), null);
+  assert.deepEqual(planBudgetUncapped(true, false, false, 1500, 500, true), { uncapped: true, forced: true });
+  assert.deepEqual(planBudgetUncapped(false, true, true, 1500, 500, true), { uncapped: false, forced: false });
+  assert.deepEqual(planBudgetUncapped(false, true, true, null, 500, false), {
+    uncapped: false,
+    forced: false,
+    limit: 500,
+  });
+});
+
+test("a limit the user cleared stays cleared on a switch to This Mac and back", async () => {
+  const { planBudgetUncapped } = await import("./budget-limit.ts");
+  assert.deepEqual(planBudgetUncapped(false, true, true, null, 500, true), {
+    uncapped: false,
+    forced: false,
+  });
+});
+
+test("the default written on a switch back to Remote follows the floor until the user edits it", async () => {
+  const { followDefaultLimit } = await import("./budget-limit.ts");
+  // The floor loads after the switch: the written default moves up with it.
+  assert.deepEqual(followDefaultLimit(500, 500, 812, false), { written: 812, limit: 812 });
+  assert.deepEqual(followDefaultLimit(812, 812, 812, false), { written: 812 });
+  // The user changed the limit: it is theirs, and it no longer follows.
+  assert.deepEqual(followDefaultLimit(500, 2000, 812, false), { written: null });
+  assert.deepEqual(followDefaultLimit(500, null, 812, false), { written: null });
+  // "No limit" or no written default: nothing to follow.
+  assert.deepEqual(followDefaultLimit(500, 500, 812, true), { written: 500 });
+  assert.deepEqual(followDefaultLimit(null, 500, 812, false), { written: null });
 });
 
 test("only a setup with an answer, data or a later step is worth offering back", () => {

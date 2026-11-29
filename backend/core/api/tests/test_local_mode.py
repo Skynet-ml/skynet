@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -17,7 +18,11 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
+from ...i18n_en import t_en
+from ...local import plan_share
+from ...local.calibration_state import IN_PROGRESS_KEY, state_path, write_state
 from ...local.cli_probe import clear_probe_cache
+from ...local.tests.test_plan_calibration import FakeProcesses, FakeRuns, ProcessInfo, ScriptedPlan, fake_calibrator
 from ...models.blackbox import HOST_CLI_AUTO_KEY, BlackboxProposer
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
@@ -38,7 +43,9 @@ from ..preflight_execution import WizardPreflightCheck, WizardPreflightRequest, 
 from ..routers import submissions as _sub_mod
 from ..routers import wizard_preflight
 from ..routers.accounts import create_accounts_router
+from ..routers.local_plan_calibration import create_local_plan_calibration_router
 from ..routers.local_runtime import create_local_runtime_router
+from ..routers.optimizations._local import execution_budget_view
 from .conftest import bypass_auth
 from .test_agent_engine import _CODEX_ID, _status
 from .test_protected_submissions import _Harness, _payload
@@ -54,7 +61,7 @@ harness = _harness_fixture
 
 _SECRET = "test-internal-secret"
 _REAL_ENSURE_API_BUDGET = _sub_mod._ensure_api_budget
-_LOCAL_PATHS = ("/local/status", "/auth/local/session")
+_LOCAL_PATHS = ("/local/status", "/auth/local/session", "/local/plan-calibration")
 _SUBSCRIPTION_MODELS = {
     "reflection_model": {
         "name": "anthropic/claude-sonnet-4.6",
@@ -1211,3 +1218,413 @@ def test_local_wizard_check_without_a_cli_survives_a_new_engine_cli(
     assert submitted.status_code == 201, submitted.text
     job = harness.store.get_job(submitted.json()["optimization_id"], include_payload=True)
     assert job["payload"]["proposer"].get("host_cli") is None
+
+
+def _codex_weekly(used: float | None) -> dict[str, Any]:
+    """Build a quota read with a codex weekly window.
+
+    Args:
+        used: The weekly used percent, or ``None`` for an unavailable read.
+
+    Returns:
+        ``{cli: quota}`` in ``read_cli_quotas`` shape.
+    """
+    if used is None:
+        return {"codex": {"status": "unavailable", "windows": [], "models": []}}
+    window = {"window": "7d", "used_percent": used, "resets_at": "2026-12-01T00:00:00+00:00"}
+    return {"codex": {"status": "ok", "windows": [window], "models": []}}
+
+
+_CODEX_SHARE = {"plan_shares": [{"cli": "codex", "limit": "weekly", "percent": 10}]}
+
+
+def _quotas_read(monkeypatch: pytest.MonkeyPatch, quotas: dict[str, Any], age: float | None = 0.0) -> None:
+    """Make the submit read fixed quotas whose good readings are ``age`` seconds old.
+
+    Args:
+        monkeypatch: Pytest fixture.
+        quotas: ``{cli: quota}`` for the read.
+        age: The age of every ``ok`` reading, or ``None`` for no known read time.
+    """
+    monkeypatch.setattr(_sub_mod, "read_cli_quotas", lambda _settings: quotas)
+    monkeypatch.setattr(_sub_mod, "quota_age", lambda _cli, _quota: age)
+
+
+def test_plan_share_above_the_remainder_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A share above what the weekly limit has left gets 422 and creates no job.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _quotas_read(monkeypatch, _codex_weekly(94.0))
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE))
+
+    assert resp.status_code == 422, resp.text
+    body = resp.json()
+    assert body["code"] == "budget.plan_share_above_remainder"
+    assert body["params"] == {"cli": "codex", "limit": "weekly", "remaining_percent": 6.0}
+    assert store.created_ids() == []
+    assert not (tmp_path / plan_share.PLAN_SHARES_FILENAME).exists()
+
+
+def test_plan_share_is_accepted_when_the_reading_is_unavailable(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """An unavailable quota read does not refuse the run; the meter starts without a baseline.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _quotas_read(monkeypatch, _codex_weekly(None))
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE))
+
+    assert resp.status_code == 201, resp.text
+    budget_id = store._jobs[resp.json()["optimization_id"]]["payload"]["execution_budget_id"]
+    [state] = plan_share.read_run(settings, str(budget_id))["shares"]
+    assert state["base_used"] is None
+
+
+def test_plan_share_on_a_limit_the_plan_does_not_show_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A readable plan with no such limit gets 422, because the share could never be metered.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _quotas_read(monkeypatch, _codex_weekly(30.0))
+    share = {"plan_shares": [{"cli": "codex", "limit": "model:Opus", "percent": 10}]}
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **share))
+
+    assert resp.status_code == 422, resp.text
+    body = resp.json()
+    assert body["code"] == "budget.plan_share_limit_missing"
+    assert body["params"] == {"cli": "codex", "limit": "model:Opus"}
+    assert store.created_ids() == []
+    assert not (tmp_path / plan_share.PLAN_SHARES_FILENAME).exists()
+
+
+@pytest.mark.parametrize("limit", ["model:", "model:   ", "model:\t"])
+def test_plan_share_with_a_blank_model_name_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path, limit: str) -> None:
+    """A model limit with an empty or blank name fails validation and reads no quota.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        tmp_path: The local state directory.
+        limit: The blank model limit.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _quotas_read(monkeypatch, _codex_weekly(30.0))
+    share = {"plan_shares": [{"cli": "codex", "limit": limit, "percent": 10}]}
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **share))
+
+    assert resp.status_code == 422, resp.text
+    assert store.created_ids() == []
+
+
+def test_plan_share_ignores_a_reading_older_than_a_minute(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """An old good reading, served because the fresh read failed, neither refuses the run nor sets its baseline.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _quotas_read(monkeypatch, _codex_weekly(94.0), age=120.0)
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE))
+
+    assert resp.status_code == 201, resp.text
+    budget_id = store._jobs[resp.json()["optimization_id"]]["payload"]["execution_budget_id"]
+    [state] = plan_share.read_run(settings, str(budget_id))["shares"]
+    assert state["base_used"] is None
+
+
+def test_accepted_plan_share_registers_the_run(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """An accepted share stores its start reading under the run's budget, and the view shows it.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _quotas_read(monkeypatch, _codex_weekly(30.0))
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE))
+
+    assert resp.status_code == 201, resp.text
+    budget_id = str(store._jobs[resp.json()["optimization_id"]]["payload"]["execution_budget_id"])
+    assert plan_share.read_run(settings, budget_id)["shares"][0]["base_used"] == 30.0
+    view = execution_budget_view(
+        SimpleNamespace(engine=None),
+        {"status": "running", "terminal_evidence": {"execution_budget": {"id": budget_id}}},
+    )
+    assert view["plan_shares"] == [
+        {"cli": "codex", "limit": "weekly", "percent": 10.0, "used_percent": 0.0, "stopped": False}
+    ]
+
+
+def test_failed_submit_stores_no_plan_share(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A submit that fails before its job exists stores no share, so a retry on the same budget uses its own shares.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode, the quota read and the job quota.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _quotas_read(monkeypatch, _codex_weekly(30.0))
+    real_quota = _sub_mod.enforce_job_quota
+
+    def _full(_store: Any, _username: str) -> None:
+        """Refuse the job like a full job quota.
+
+        Args:
+            _store: Unused.
+            _username: Unused.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("quota.jobs_exceeded", status=429)
+
+    monkeypatch.setattr(_sub_mod, "enforce_job_quota", _full)
+    headers = {"Idempotency-Key": "plan-share-retry"}
+
+    failed = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE), headers=headers)
+
+    assert failed.status_code == 429, failed.text
+    assert not (tmp_path / plan_share.PLAN_SHARES_FILENAME).exists()
+    monkeypatch.setattr(_sub_mod, "enforce_job_quota", real_quota)
+    changed = {"plan_shares": [{"cli": "codex", "limit": "weekly", "percent": 5}]}
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **changed), headers=headers)
+
+    assert resp.status_code == 201, resp.text
+    budget_id = str(store._jobs[resp.json()["optimization_id"]]["payload"]["execution_budget_id"])
+    assert [state["percent"] for state in plan_share.read_run(settings, budget_id)["shares"]] == [5.0]
+
+
+def test_run_without_plan_shares_is_unchanged(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """No share means no quota read, no state file and no ``plan_shares`` in the view.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+
+    def _no_read(_settings: Any) -> dict[str, Any]:
+        """Fail the test when the submit reads quotas.
+
+        Args:
+            _settings: Unused.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("a run without plan shares must not read quotas")
+
+    monkeypatch.setattr(_sub_mod, "read_cli_quotas", _no_read)
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, plan_shares=[]))
+
+    assert resp.status_code == 201, resp.text
+    with Session(store.engine) as session:
+        budget = session.scalars(select(ExecutionBudgetModel)).one()
+    assert budget.uncapped is True
+    assert not (tmp_path / plan_share.PLAN_SHARES_FILENAME).exists()
+    view = execution_budget_view(
+        SimpleNamespace(engine=None),
+        {"status": "success", "terminal_evidence": {"execution_budget": {"id": budget.id}}},
+    )
+    assert "plan_shares" not in view
+
+
+@pytest.fixture
+def calibration_client(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[tuple[TestClient, Any, ScriptedPlan]]:
+    """Build a client over the plan calibration routes with a fully fake calibrator.
+
+    The calibrator's process list, killer, CLI and quota reader are fakes, so
+    no route call here can stop a real process or spend plan usage.
+
+    Args:
+        monkeypatch: Pytest fixture used to turn on local mode.
+        tmp_path: The calibrator's state directory and fake CLI folder.
+
+    Yields:
+        The client, the calibrator's settings and the scripted plan. The plan
+        holds every CLI call until a test releases it.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    calibration_settings = settings.model_copy(
+        update={
+            "local_mode": True,
+            "local_state_dir": str(tmp_path / "state"),
+            "claude_bin": str(tmp_path / "claude"),
+            "codex_bin": str(tmp_path / "codex"),
+        }
+    )
+    (tmp_path / "claude").write_text("#!/bin/sh\n")
+    (tmp_path / "claude").chmod(0o755)
+    plan = ScriptedPlan()
+    plan.release.clear()
+    procs = FakeProcesses([ProcessInfo(pid=20, ppid=1, exe=str(tmp_path / "claude"))])
+    calibrator = fake_calibrator(
+        calibration_settings, plan=plan, procs=procs, runs=FakeRuns([{"id": "run-1", "label": "My run"}])
+    )
+    app = FastAPI()
+    app.include_router(create_local_plan_calibration_router(calibrator=calibrator))
+    bypass_auth(app)
+    yield TestClient(app), calibration_settings, plan
+    calibrator.cancel()
+    plan.release.set()
+    calibrator.join(5)
+
+
+def test_calibration_status_shows_the_contract_fields(calibration_client: tuple[TestClient, Any, ScriptedPlan]) -> None:
+    """The status lists the state, the schedule, the rates and what quiet mode would stop.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+    """
+    client, _calibration_settings, _plan = calibration_client
+
+    body = client.get("/local/plan-calibration").json()
+
+    assert body == {
+        "status": "idle",
+        "started_at": None,
+        "finished_at": None,
+        "interval_days": None,
+        "next_run_at": None,
+        "rates": [],
+        "would_stop": [
+            {"kind": "skynet_run", "label": "My run", "pid": None},
+            {"kind": "cli_process", "label": "claude", "pid": 20},
+        ],
+    }
+
+
+@pytest.mark.parametrize("body", [{}, {"confirm": False}])
+def test_calibration_start_needs_confirm(calibration_client: tuple[TestClient, Any, ScriptedPlan], body: dict) -> None:
+    """A start without ``confirm: true`` is refused and starts nothing.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+        body: A request body without a true confirm.
+    """
+    client, calibration_settings, _plan = calibration_client
+
+    response = client.post("/local/plan-calibration/start", json=body)
+
+    assert response.status_code == 422
+    assert client.get("/local/plan-calibration").json()["status"] == "idle"
+    assert not state_path(calibration_settings).exists()
+
+
+def test_calibration_start_then_busy_then_cancel(calibration_client: tuple[TestClient, Any, ScriptedPlan]) -> None:
+    """A confirmed start answers 202, a second start 409, and cancel returns to idle.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+    """
+    client, _calibration_settings, plan = calibration_client
+
+    started = client.post("/local/plan-calibration/start", json={"confirm": True})
+    busy = client.post("/local/plan-calibration/start", json={"confirm": True})
+    assert plan.called.wait(5)
+    cancelled = client.post("/local/plan-calibration/cancel")
+
+    assert started.status_code == 202, started.text
+    assert started.json()["status"] == "running"
+    assert busy.status_code == 409
+    # The bare test app has no DomainError handler, so only the English detail is sent.
+    assert busy.json()["detail"] == t_en(IN_PROGRESS_KEY)
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "idle"
+
+
+@pytest.mark.parametrize("interval", [0, 31, "x"])
+def test_calibration_schedule_refuses_an_out_of_range_interval(
+    calibration_client: tuple[TestClient, Any, ScriptedPlan], interval: Any
+) -> None:
+    """Only 1 to 30 days, or ``null``, is a schedule.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+        interval: A bad interval.
+    """
+    client, _calibration_settings, _plan = calibration_client
+
+    assert client.put("/local/plan-calibration/schedule", json={"interval_days": interval}).status_code == 422
+
+
+def test_calibration_schedule_sets_and_clears_the_interval(
+    calibration_client: tuple[TestClient, Any, ScriptedPlan],
+) -> None:
+    """A valid interval sets ``next_run_at``; ``null`` clears both.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+    """
+    client, _calibration_settings, _plan = calibration_client
+
+    weekly = client.put("/local/plan-calibration/schedule", json={"interval_days": 7})
+    cleared = client.put("/local/plan-calibration/schedule", json={"interval_days": None})
+
+    assert weekly.status_code == 200
+    assert weekly.json()["interval_days"] == 7
+    assert weekly.json()["next_run_at"] is not None
+    assert cleared.json()["interval_days"] is None
+    assert cleared.json()["next_run_at"] is None
+
+
+def test_calibration_routes_are_404_outside_local_mode(
+    calibration_client: tuple[TestClient, Any, ScriptedPlan], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hosted deployments answer 404 on every calibration route.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+        monkeypatch: Pytest fixture used to turn local mode off.
+    """
+    client, _calibration_settings, plan = calibration_client
+    monkeypatch.setattr(settings, "local_mode", False)
+
+    assert client.get("/local/plan-calibration").status_code == 404
+    assert client.post("/local/plan-calibration/start", json={"confirm": True}).status_code == 404
+    assert client.post("/local/plan-calibration/cancel").status_code == 404
+    assert client.put("/local/plan-calibration/schedule", json={"interval_days": 7}).status_code == 404
+    assert not plan.called.is_set()
+
+
+def test_submit_is_refused_while_a_plan_calibration_runs(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A run submitted during a calibration gets 409 and creates no job.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    write_state(state_path(settings), {"status": "running"})
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN))
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["code"] == IN_PROGRESS_KEY
+    assert store.created_ids() == []

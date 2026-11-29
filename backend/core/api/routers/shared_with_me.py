@@ -1,8 +1,8 @@
 """Grantee controls for items another user shared with the caller.
 
 Google Drive lets a person manage what others share with them without touching
-the owner's copy. These routes do the same for runs, datasets, tagging sessions
-and folders. Each one acts only on the caller's own grant row:
+the owner's copy. These routes do the same for runs, datasets and tagging
+sessions. Each one acts only on the caller's own grant row:
 
 * ``POST   /shared-with-me/{kind}/{item_id}/hide`` — remove the item from the
   caller's "Shared with me" view. Access does not change.
@@ -12,10 +12,7 @@ and folders. Each one acts only on the caller's own grant row:
   A caller can never raise it.
 * ``DELETE /shared-with-me/{kind}/{item_id}`` — remove the caller's own access.
 
-A run or subfolder can also give access through a shared parent folder. That
-access has no grant row of its own, so the routes answer 409
-``sharing.access_inherited`` with the folder name; the caller changes it on that
-folder. An owner holds no grant row, so these routes can never remove an owner.
+An owner holds no grant row, so these routes can never remove an owner.
 """
 
 from __future__ import annotations
@@ -30,24 +27,20 @@ from sqlalchemy.orm import Session
 from ...storage.models import (
     DatasetShareGrantModel,
     OptimizationShareGrantModel,
-    RunFolderShareGrantModel,
     TaggingSessionShareGrantModel,
 )
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
-from ..folder_access import folder_chain, folder_of_run
-from ..folder_access import get_grant as get_folder_grant
 from ..sharing_access import _normalize_username, role_rank
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-SharedKind = Literal["optimizations", "datasets", "tagging-sessions", "folders"]
+SharedKind = Literal["optimizations", "datasets", "tagging-sessions"]
 
 _GRANT_TABLES: dict[str, tuple[Any, str]] = {
     "optimizations": (OptimizationShareGrantModel, "optimization_id"),
     "datasets": (DatasetShareGrantModel, "dataset_id"),
     "tagging-sessions": (TaggingSessionShareGrantModel, "session_id"),
-    "folders": (RunFolderShareGrantModel, "folder_id"),
 }
 
 
@@ -55,35 +48,6 @@ class SharedRoleRequest(BaseModel):
     """Request body for ``PATCH /shared-with-me/{kind}/{item_id}``."""
 
     role: Literal["viewer", "editor"]
-
-
-def _inheriting_folder_name(session: Session, kind: str, item_id: str, username: str) -> str | None:
-    """Return the name of the folder that gives the caller inherited access.
-
-    Args:
-        session: Open DB session.
-        kind: Item kind from the route.
-        item_id: Item the caller tries to change.
-        username: Normalized caller username.
-
-    Returns:
-        The nearest parent folder the caller owns or holds a grant on, or
-        ``None`` when no parent folder gives access (or the kind has no
-        folders).
-    """
-    if kind == "optimizations":
-        folder_id = folder_of_run(session, item_id)
-        chain = folder_chain(session, folder_id) if folder_id else []
-    elif kind == "folders":
-        chain = folder_chain(session, item_id)[1:]
-    else:
-        return None
-    for folder in chain:
-        if _normalize_username(folder.owner_username) == username:
-            return folder.name
-        if get_folder_grant(session, folder.id, username) is not None:
-            return folder.name
-    return None
 
 
 def _own_grant(session: Session, kind: str, item_id: str, username: str) -> Any:
@@ -99,17 +63,14 @@ def _own_grant(session: Session, kind: str, item_id: str, username: str) -> Any:
         The caller's grant row.
 
     Raises:
-        DomainError: 409 ``sharing.access_inherited`` when access comes only
-            from a parent folder; 404 ``sharing.grant_not_found`` otherwise.
+        DomainError: 404 ``sharing.grant_not_found`` when the caller holds no
+            grant on the item.
     """
     model, column = _GRANT_TABLES[kind]
     grant = session.get(model, {column: item_id, "grantee_username": username})
-    if grant is not None:
-        return grant
-    folder_name = _inheriting_folder_name(session, kind, item_id, username)
-    if folder_name is not None:
-        raise DomainError("sharing.access_inherited", status=409, folder=folder_name)
-    raise DomainError("sharing.grant_not_found", status=404)
+    if grant is None:
+        raise DomainError("sharing.grant_not_found", status=404)
+    return grant
 
 
 def create_shared_with_me_router(*, job_store) -> APIRouter:

@@ -21,7 +21,6 @@ import {
 } from "@/features/agent-panel";
 import { IntakeHost } from "@/features/experience";
 import { NotificationBell } from "@/features/notifications";
-import { ChatHistoryButton } from "@/features/sidebar";
 
 const HEADER_HEIGHT_PX = 53;
 const TABBAR_HEIGHT_PX = 56;
@@ -90,8 +89,6 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
           {APP_NAME}
         </Link>
         <div className="flex items-center gap-1">
-          {/* The phone has no sidebar, so the chat list opens from here. */}
-          {generalistEnabled && pathname === "/chat" && <ChatHistoryButton />}
           <GlobalSearch />
           <NotificationBell />
         </div>

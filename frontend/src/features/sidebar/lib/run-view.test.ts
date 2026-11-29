@@ -10,7 +10,6 @@ const jiti = createJiti(import.meta.url, {
 const {
   DEFAULT_RUN_VIEW,
   filterByOwner,
-  folderLinkPlan,
   freshPolls,
   isFiltered,
   landPages,
@@ -161,21 +160,23 @@ test("keeps loaded pinned and active rows that are older than another list's las
   assert.deepEqual(jobs.map((j) => j.optimization_id), ["m", "s1", "s2", "r", "p"]);
 });
 
-test("a folder link opens the folder and its ancestors in the Optimizations view", () => {
-  const folder = (id: string, parent_id: string | null, owner: string) =>
-    ({ id, parent_id, owner, name: id }) as Parameters<typeof folderLinkPlan>[0][number];
-  const folders = [folder("root", null, "Owner@x.test"), folder("child", "root", "owner@x.test")];
-  assert.equal(folderLinkPlan(folders, "missing", "me@x.test", DEFAULT_RUN_VIEW), null);
-
-  const shared = folderLinkPlan(folders, "child", "me@x.test", { ...DEFAULT_RUN_VIEW, owner: "mine" });
-  assert.deepEqual(shared, {
-    open: ["child", "root"],
-    view: { ...DEFAULT_RUN_VIEW, owner: "all" },
-    mode: "optimizations",
+test("a stored organize choice comes back; an old view without one reads as Recent", () => {
+  assert.equal(DEFAULT_RUN_VIEW.organize, "recent");
+  assert.equal(parseRunView(JSON.stringify({ organize: "workspace" })).organize, "workspace");
+  assert.equal(parseRunView(JSON.stringify({ organize: "folder" })).organize, "recent");
+  assert.deepEqual(parseRunView(JSON.stringify({ owner: "mine", sort: "name" })), {
+    ...DEFAULT_RUN_VIEW,
+    owner: "mine",
+    sort: "name",
   });
+  assert.equal(isFiltered({ ...DEFAULT_RUN_VIEW, organize: "workspace" }), false);
+});
 
-  const kept = { ...DEFAULT_RUN_VIEW, owner: "mine" as const };
-  const own = folderLinkPlan(folders, "child", "owner@x.test", kept);
-  assert.equal(own?.view, kept);
-  assert.equal(own?.mode, "optimizations");
+test("a stored view from the folder grouping reads as the default view", () => {
+  const stored = JSON.stringify({ group: "folder", sort: "recent" });
+  assert.deepEqual(parseRunView(stored), DEFAULT_RUN_VIEW);
+  assert.deepEqual(parseRunView(JSON.stringify({ group: "none", sort: "name" })), {
+    ...DEFAULT_RUN_VIEW,
+    sort: "name",
+  });
 });

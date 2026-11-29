@@ -453,6 +453,7 @@
     "hosted_link.page_failed_title": "This Mac is not linked",
     "hosted_link.linked_unknown_account": "your account",
     "local.not_available": "This feature is available only in the {term.appName} Mac app.",
+    "calibration.in_progress": "A plan calibration is running. Try again when it ends.",
     "local.folder_not_picked": "{term.appName} reads only a folder that you picked in the app. Pick the folder again.",
     "models.subscription_local_only": "Subscription models and host CLI proposers run only in the {term.appName} Mac app.",
     "models.managed_unavailable_local": "The Mac app cannot use managed models. Pick a subscription model or your own provider key.",
@@ -467,6 +468,8 @@
     "budget.conflict": "This budget changed in another tab. Refresh its balance before updating it.",
     "budget.not_found": "This budget is unavailable for your account. Start a new setup budget.",
     "budget.invalid": "Enter a spending limit that covers usage already spent or reserved.",
+    "budget.plan_share_above_remainder": "Your {limit} limit for {cli} has only {remaining_percent}% left. Choose a share of {remaining_percent}% or less.",
+    "budget.plan_share_limit_missing": "Your {cli} plan has no {limit} limit. Choose a limit that your plan shows.",
     "budget.below_minimum": "The spending limit is below the minimum this run needs. Enter a higher limit."
   }
 }

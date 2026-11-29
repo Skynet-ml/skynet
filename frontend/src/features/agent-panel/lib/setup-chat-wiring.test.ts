@@ -110,6 +110,7 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   const meta = expression(panel, "handleConversationMeta", {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
+    draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {},
   });
   meta("c1", "Title", { isActive: true, conversationId: "c1" });
   meta("c2", "Other", { isActive: false, conversationId: "c2" });
@@ -327,6 +328,7 @@ test("the agent's Back request stays hidden in the chat history", async () => {
     getConversation: async () => ({ messages: stored }),
     agent: { activateConversation: () => false, openConversation: (id: string, m: unknown[]) => opened.push([id, m]) },
     store: { setActiveId: () => {}, markSeen: () => {} },
+    setWorkspaceOverride: () => {},
   });
   await pick("c1");
   const shown = opened[0][1] as { hidden?: boolean }[];

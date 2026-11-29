@@ -29,11 +29,16 @@ class SidebarJobItem(BaseModel):
     # Caller's share role on this run ("viewer"/"editor"/"owner"); only set on
     # the "shared with me" listing, None for the caller's own optimizations.
     role: str | None = None
-    # Folder the run is filed in (each run has at most one), or None when unfiled.
-    folder_id: str | None = None
     # True when the run belongs to a continuous plan: enabled from it, its
     # current version, or started by one of its scheduled checks.
     automated: bool = False
+    # The run's repository or folder, so the sidebar can group runs by it. All
+    # three stay None when the run has no repository target. ``repo_provider``
+    # is "local" for a folder on the user's computer, and ``repo_path`` holds
+    # only that folder's absolute path.
+    repo_provider: str | None = None
+    repository: str | None = None
+    repo_path: str | None = None
 
 
 class SidebarJobsResponse(BaseModel):

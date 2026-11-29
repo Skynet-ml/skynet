@@ -24,6 +24,7 @@ sees which subscription the bars belong to.
 
 from __future__ import annotations
 
+import contextvars
 import getpass
 import json
 import os
@@ -43,6 +44,7 @@ from typing import Any
 import httpx
 
 from ..config import Settings
+from .calibration_state import note_started, spawn_guard
 from .cli_probe import CLI_IDS, cli_binary, cli_env
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -305,20 +307,28 @@ def refresh_claude_sign_in(settings: Settings) -> bool:
         "--strict-mcp-config",
     ]
     with tempfile.TemporaryDirectory(prefix="skynet-claude-refresh-") as cwd:
+        with spawn_guard():
+            try:
+                process = subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=cwd,
+                    env=cli_env(),
+                )
+            except OSError:
+                return False
+            # Quiet mode spares the plan calibrator's own sign-in refresh.
+            note_started(process.pid)
         try:
-            result = subprocess.run(
-                command,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                cwd=cwd,
-                env=cli_env(),
-                timeout=_REFRESH_TIMEOUT_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
+            process.communicate(timeout=_REFRESH_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
             return False
-    return result.returncode == 0
+    return process.returncode == 0
 
 
 def read_claude_quota(
@@ -453,18 +463,21 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     wanted = {request["id"] for request in requests}
     answers: dict[Any, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="skynet-codex-quota-") as cwd:
-        try:
-            process = subprocess.Popen(
-                [cli_binary("codex", settings), "app-server"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                cwd=cwd,
-                env=cli_env(),
-            )
-        except OSError:
-            return answers
+        with spawn_guard():
+            try:
+                process = subprocess.Popen(
+                    [cli_binary("codex", settings), "app-server"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    cwd=cwd,
+                    env=cli_env(),
+                )
+            except OSError:
+                return answers
+            # Quiet mode spares the plan calibrator's own quota reads.
+            note_started(process.pid)
         timer = threading.Timer(_TIMEOUT_SECONDS, process.kill)
         timer.start()
         try:
@@ -706,8 +719,31 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
         "codex": lambda: read_codex_quota(settings),
     }
     with ThreadPoolExecutor(max_workers=len(CLI_IDS), thread_name_prefix="cli-quota") as pool:
-        futures = {cli: pool.submit(_cached_quota, cli, readers[cli]) for cli in CLI_IDS}
+        # A copied context carries the plan calibrator's bypass into the reader threads.
+        futures = {
+            cli: pool.submit(contextvars.copy_context().run, _cached_quota, cli, readers[cli]) for cli in CLI_IDS
+        }
         return {cli: future.result() for cli, future in futures.items()}
+
+
+def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
+    """Return how many seconds ago a served ``ok`` quota was read from the CLI.
+
+    A failed read serves the last good quota again, so the age counts from
+    that good read, not from the reuse.
+
+    Args:
+        cli: The CLI id.
+        quota: A quota that :func:`read_cli_quotas` served for that CLI.
+
+    Returns:
+        The age in seconds, or ``None`` when ``quota`` is not the CLI's last good read.
+    """
+    with _cache_lock:
+        good = _last_good.get(cli)
+    if good is None or good[1] is not quota:
+        return None
+    return time.monotonic() - good[0]
 
 
 def clear_quota_cache() -> None:

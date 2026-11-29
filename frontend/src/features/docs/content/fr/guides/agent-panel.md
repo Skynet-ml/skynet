@@ -4,12 +4,10 @@ Le panneau de l'agent est un assistant conversationnel intégré à Skynet. Il p
 
 Le panneau s'ouvre sur le côté de l'application. Quand vous le réduisez, une pastille portant le libellé **Ouvrir l'agent** reste à l'écran. Cliquez sur la pastille pour rouvrir le panneau.
 
-Cliquez sur **Ce que je peux faire** pour voir la liste des outils de l'agent.
-
 ### Conversations
 
-- **Nouvelle conversation** démarre une discussion vide.
-- **Conversations passées** liste vos anciennes discussions. Vous pouvez les rechercher, les épingler, les renommer et les supprimer.
+- Ouvrez le mode **Discussions** dans la barre latérale pour voir vos discussions. Cliquez-y sur **Nouveau chat** pour démarrer une discussion vide.
+- Chaque ligne de discussion a un menu à trois points avec **Épingler**, **Renommer le chat**, **Copier la conversation** et **Supprimer**.
 
 ### Envoyer un message
 
@@ -43,13 +41,11 @@ L'agent peut aussi agir. Les actions sûres comprennent :
 - Trouver les modèles disponibles.
 - Mettre à jour l'assistant de soumission et vos préférences.
 - Préparer un jeu de données d'exemple.
-- Créer un dossier.
 
 Les actions destructrices comprennent :
 
 - Supprimer une ou plusieurs exécutions.
 - Soumettre, annuler, cloner, réessayer, reprendre ou relancer une exécution, et annuler plusieurs exécutions.
-- Supprimer, déplacer ou mettre à jour un dossier, et déplacer des exécutions entre dossiers.
 
 > [!NOTE]
 > Les outils web (recherche, récupération d'une URL, exploration d'un site) ne sont disponibles que si une clé de recherche web est configurée sur le serveur. Si vous ne les voyez pas, votre instance Skynet ne les propose pas.

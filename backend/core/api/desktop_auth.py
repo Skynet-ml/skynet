@@ -55,7 +55,6 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
     "/datasets",
     "/execution-budgets",
     "/execution-runtimes",
-    "/folders",
     "/models",
     "/notifications",
     "/optimizations",

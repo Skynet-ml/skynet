@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Settings
-from ..local import cli_isolation, cli_probe
+from ..local import calibration_state, cli_isolation, cli_probe
 
 _LIMIT_TEXT = re.compile(
     r"usage limit|rate limit|rate-limit|hit your limit|limit reached|limit exceeded|quota|too many requests",
@@ -241,19 +241,23 @@ def _start(provider: str, argv: list[str], env: Mapping[str, str], cwd: Path) ->
     Raises:
         CliRunError: When the binary is missing.
     """
-    try:
-        return subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=cwd,
-            env=dict(env),
-            start_new_session=True,
-        )
-    except FileNotFoundError as error:
-        raise CliRunError(provider, f"{provider} is not installed", transient=False, started=False) from error
+    with calibration_state.spawn_guard():
+        try:
+            process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=cwd,
+                env=dict(env),
+                start_new_session=True,
+            )
+        except FileNotFoundError as error:
+            raise CliRunError(provider, f"{provider} is not installed", transient=False, started=False) from error
+        # Quiet mode spares the plan calibrator's own CLI processes.
+        calibration_state.note_started(process.pid)
+    return process
 
 
 def _kill_group(process: subprocess.Popen[str]) -> None:

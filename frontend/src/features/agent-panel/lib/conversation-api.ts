@@ -14,6 +14,7 @@ import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable, webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
 import { parseStoredMedia } from "./stored-media";
 
@@ -34,6 +35,8 @@ export interface ConversationSummary {
   preview: string | null;
   /** "hosted" for a chat on the linked web account; its id is a hosted key. */
   source?: ApiSource;
+  /** The repository or folder the chat works in; null when it has none, absent when not read yet. */
+  workspace?: ChatWorkspace | null;
 }
 
 export interface ConversationDetail extends ConversationSummary {
@@ -48,6 +51,7 @@ interface RawSummary {
   created_at: string;
   updated_at: string;
   preview?: string | null;
+  workspace?: unknown;
 }
 
 interface RawMessage {
@@ -70,7 +74,8 @@ interface RawDetail extends RawSummary {
   messages: RawMessage[];
 }
 
-function toSummary(raw: RawSummary, source: ApiSource = "local"): ConversationSummary {
+/** Map a server conversation row to the app's shape; exported for its unit test. */
+export function toSummary(raw: RawSummary, source: ApiSource = "local"): ConversationSummary {
   return {
     id: sourceKey(source, raw.id),
     ...(source === "hosted" ? { source } : {}),
@@ -80,6 +85,7 @@ function toSummary(raw: RawSummary, source: ApiSource = "local"): ConversationSu
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
     preview: raw.preview ?? null,
+    workspace: parseWorkspace(raw.workspace),
   };
 }
 
@@ -230,6 +236,8 @@ export async function loadConversation(
 export interface ConversationPatch {
   title?: string;
   pinned?: boolean;
+  /** A workspace binds the chat to it; null clears the binding. */
+  workspace?: ChatWorkspace | null;
 }
 
 export async function patchConversation(
@@ -241,7 +249,9 @@ export async function patchConversation(
     const res = await fetchWithAuthRetry(conversationUrl(conversationId), {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
+      body: JSON.stringify(
+        patch.workspace === undefined ? patch : { ...patch, workspace: rawWorkspace(patch.workspace) },
+      ),
     });
     if (!res.ok) return null;
     const raw = (await res.json()) as RawSummary;

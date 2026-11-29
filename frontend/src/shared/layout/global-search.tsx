@@ -6,9 +6,8 @@ import { useRouter } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import {
-  ArrowUpRight,
+  ChatsCircle,
   MagnifyingGlass,
-  PaperPlaneTilt,
   Robot,
   SignIn,
   SignOut,
@@ -16,9 +15,14 @@ import {
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 
-import { queueAgentPrompt, useGeneralistPanelStateOptional } from "@/features/agent-panel";
+import {
+  listConversations,
+  queueAgentPrompt,
+  useGeneralistPanelStateOptional,
+} from "@/features/agent-panel";
 import { SETTINGS_TABS, useSettingsModal, visibleSettingsTabs } from "@/features/settings";
-import { APP_PAGES, matchesQuery, splitKeywords } from "@/shared/lib/app-pages";
+import { APP_PAGES, splitKeywords } from "@/shared/lib/app-pages";
+import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { APP_PAGE_ICONS, appPageDescription, appPageKeywords, appPageLabel } from "@/shared/lib/app-pages-ui";
 import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
@@ -27,6 +31,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { unlinkHostedAccount, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { startHostedSignIn } from "@/shared/layout/account-menu";
 import { cn } from "@/shared/lib/utils";
+import { Spinner } from "@/shared/ui/spinner";
 import {
   Dialog,
   DialogContent,
@@ -35,7 +40,8 @@ import {
   DialogTitle,
 } from "@/shared/ui/primitives/dialog";
 
-type SearchGroup = "quick" | "navigate" | "actions" | "settings" | "ask";
+type SearchGroup = "chats" | "pages" | "actions" | "settings" | "ask";
+type SearchScope = "all" | "chats" | "pages" | "actions" | "settings";
 
 type SearchItem = {
   id: string;
@@ -47,7 +53,12 @@ type SearchItem = {
   run: () => void;
 };
 
-const GROUP_ORDER: SearchGroup[] = ["quick", "navigate", "actions", "settings", "ask"];
+const SCOPES: SearchScope[] = ["all", "chats", "pages", "actions", "settings"];
+// The All tab shows a few results of each kind; a scoped tab shows more.
+const ALL_LIMIT = 5;
+const SCOPED_LIMIT = 20;
+
+type ChatRow = { id: string; title: string; pinned: boolean; updatedAt: string; preview: string | null };
 
 /** Render the global navigation/search trigger and its command palette. */
 export function GlobalSearch() {
@@ -60,7 +71,10 @@ export function GlobalSearch() {
   const agentPanel = useGeneralistPanelStateOptional();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
+  const [scope, setScope] = React.useState<SearchScope>("all");
   const [activeIndex, setActiveIndex] = React.useState(0);
+  const [chats, setChats] = React.useState<ChatRow[]>([]);
+  const [chatsLoading, setChatsLoading] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   // Read the Mac app's link again each time the palette opens.
   const account = useLinkedAccount(open);
@@ -73,7 +87,7 @@ export function GlobalSearch() {
       (page) => !(isLocalMode() && page.id === "download"),
     ).map((page) => ({
       id: `page-${page.id}`,
-      group: page.group,
+      group: "pages",
       label: appPageLabel(page),
       description: appPageDescription(page),
       keywords: appPageKeywords(page),
@@ -135,17 +149,53 @@ export function GlobalSearch() {
       icon: SETTINGS_TABS[tab].icon,
       run: () => openTo(tab),
     }));
-    return [...pages, ...actions, ...settings];
-  }, [agentPanel, isAdmin, openTo, router, locale, linkState]);
+    // Pinned chats first, then the last updated, as the chat list shows them.
+    const time = (iso: string) => new Date(iso).getTime() || 0;
+    const chatItems: SearchItem[] = [...chats]
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || time(b.updatedAt) - time(a.updatedAt))
+      .map((chat) => ({
+        id: `chat-${chat.id}`,
+        group: "chats",
+        label:
+          chat.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled"),
+        description: chat.preview || undefined,
+        keywords: [],
+        icon: ChatsCircle,
+        run: () => router.push(`/chat?chat=${encodeURIComponent(chat.id)}`),
+      }));
+    return [...chatItems, ...pages, ...actions, ...settings];
+  }, [agentPanel, isAdmin, openTo, router, locale, linkState, chats]);
 
   const filteredItems = React.useMemo(() => {
     const trimmed = query.trim();
-    if (!trimmed) return items.filter((item) => item.group !== "settings");
-    const matches = items.filter((item) =>
-      matchesQuery([item.label, item.description, ...item.keywords], query),
+    const limit = scope === "all" ? ALL_LIMIT : SCOPED_LIMIT;
+    const inScope = items.filter((item) => scope === "all" || item.group === scope);
+    if (!trimmed) {
+      // With no query, All shows the recent chats and every page and action.
+      let chatCount = 0;
+      return inScope.filter((item) => {
+        if (item.group === "chats") return ++chatCount <= limit;
+        return scope !== "all" || item.group !== "settings";
+      });
+    }
+    const scored = inScope
+      .map((item) => ({
+        item,
+        score: fuzzyScoreEntry(trimmed, item.label, [item.description, ...item.keywords]),
+      }))
+      .filter((entry) => entry.score > 0)
+      // The sort is stable, so equal scores keep the list order.
+      .sort((a, b) => b.score - a.score);
+    // The group with the best match comes first; `scored` is in score order.
+    const groups = [...new Set(scored.map((entry) => entry.item.group))];
+    const matches = groups.flatMap((group) =>
+      scored
+        .filter((entry) => entry.item.group === group)
+        .slice(0, limit)
+        .map((entry) => entry.item),
     );
-    if (!agentPanel) return matches;
-    // Last row, so it is the default only when no page, action or setting matches.
+    if (!agentPanel || scope !== "all") return matches;
+    // Last row, so it is the default only when nothing else matches.
     const ask: SearchItem = {
       id: "ask-agent",
       group: "ask",
@@ -160,19 +210,41 @@ export function GlobalSearch() {
       },
     };
     return [...matches, ask];
-  }, [agentPanel, items, query, router]);
+  }, [agentPanel, items, query, router, scope]);
 
   React.useEffect(() => {
     setActiveIndex(0);
-  }, [filteredItems.length, query]);
+  }, [filteredItems.length, query, scope]);
+
+  const activeId = filteredItems[activeIndex]
+    ? `global-search-${filteredItems[activeIndex].id}`
+    : undefined;
+  React.useEffect(() => {
+    if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
 
   React.useEffect(() => {
     if (!open) {
       setQuery("");
+      setScope("all");
       return;
     }
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
+    // The chats load again each time the palette opens, so new chats show.
+    const controller = new AbortController();
+    setChatsLoading(true);
+    void listConversations(undefined, controller.signal)
+      .then((rows) => {
+        if (rows && !controller.signal.aborted) setChats(rows);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setChatsLoading(false);
+      });
+    return () => {
+      cancelAnimationFrame(frame);
+      controller.abort();
+    };
   }, [open]);
 
   React.useEffect(() => {
@@ -193,27 +265,54 @@ export function GlobalSearch() {
   };
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "ArrowDown") {
+    const count = filteredItems.length;
+    const key = event.key;
+    // Ctrl+J/N and Ctrl+K/P move the selection, as in a terminal picker.
+    const ctrl = event.ctrlKey && !event.metaKey && !event.altKey ? key.toLowerCase() : "";
+    if (key === "Tab") {
       event.preventDefault();
-      setActiveIndex((index) => (index + 1) % Math.max(filteredItems.length, 1));
-    } else if (event.key === "ArrowUp") {
+      const step = event.shiftKey ? SCOPES.length - 1 : 1;
+      setScope((current) => SCOPES[(SCOPES.indexOf(current) + step) % SCOPES.length]!);
+    } else if (key === "ArrowDown" || ctrl === "j" || ctrl === "n") {
       event.preventDefault();
-      setActiveIndex(
-        (index) =>
-          (index - 1 + Math.max(filteredItems.length, 1)) % Math.max(filteredItems.length, 1),
-      );
-    } else if (event.key === "Enter" && filteredItems[activeIndex]) {
+      event.stopPropagation();
+      setActiveIndex((index) => (index + 1) % Math.max(count, 1));
+    } else if (key === "ArrowUp" || ctrl === "k" || ctrl === "p") {
+      event.preventDefault();
+      event.stopPropagation();
+      setActiveIndex((index) => (index - 1 + Math.max(count, 1)) % Math.max(count, 1));
+    } else if (key === "Home" && count > 0) {
+      event.preventDefault();
+      setActiveIndex(0);
+    } else if (key === "End" && count > 0) {
+      event.preventDefault();
+      setActiveIndex(count - 1);
+    } else if (key === "Enter" && filteredItems[activeIndex]) {
       event.preventDefault();
       selectItem(filteredItems[activeIndex]);
     }
   };
 
   const groupLabels: Record<SearchGroup, string> = {
-    quick: msg("app.shell.search.quick_actions"),
-    navigate: msg("app.shell.search.navigate"),
+    chats: msg("app.shell.search.scope.chats"),
+    pages: msg("app.shell.search.scope.pages"),
     actions: msg("app.shell.search.actions"),
     settings: msg("app.shell.search.settings"),
     ask: "",
+  };
+  const scopeLabels: Record<SearchScope, string> = {
+    all: msg("app.shell.search.scope.all"),
+    chats: groupLabels.chats,
+    pages: groupLabels.pages,
+    actions: groupLabels.actions,
+    settings: groupLabels.settings,
+  };
+  const placeholders: Record<SearchScope, string> = {
+    all: msg("app.shell.search.placeholder_all"),
+    chats: msg("app.shell.search.placeholder_chats"),
+    pages: msg("app.shell.search.placeholder_pages"),
+    actions: msg("app.shell.search.placeholder_actions"),
+    settings: msg("app.shell.search.placeholder_settings"),
   };
 
   return (
@@ -258,11 +357,8 @@ export function GlobalSearch() {
             <DialogTitle>{msg("app.shell.search.title")}</DialogTitle>
             <DialogDescription>{msg("app.shell.search.description")}</DialogDescription>
           </DialogHeader>
-          <div className="group flex h-[58px] items-center gap-3 border-b border-border/60 px-4 focus-within:bg-white/50 dark:focus-within:bg-white/5">
-            <MagnifyingGlass
-              className="size-5 shrink-0 text-primary/60 transition-colors group-focus-within:text-primary"
-              aria-hidden="true"
-            />
+          <div className="flex h-12 items-center gap-2.5 px-4">
+            <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <input
               ref={inputRef}
               id="global-search-input"
@@ -270,116 +366,115 @@ export function GlobalSearch() {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleInputKeyDown}
-              placeholder={msg("app.shell.search.placeholder")}
-              aria-label={msg("app.shell.search.placeholder")}
+              placeholder={placeholders[scope]}
+              aria-label={placeholders[scope]}
               aria-controls="global-search-results"
-              aria-activedescendant={
-                filteredItems[activeIndex]
-                  ? `global-search-${filteredItems[activeIndex].id}`
-                  : undefined
-              }
+              aria-activedescendant={activeId}
               role="combobox"
               aria-expanded="true"
               autoComplete="off"
               spellCheck={false}
               dir={dir}
-              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.95rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/90"
+              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/80"
             />
+            {chatsLoading && <Spinner size="xs" className="shrink-0 text-muted-foreground" />}
           </div>
 
           <div
             id="global-search-results"
             role="listbox"
             aria-label={msg("app.shell.search.results")}
-            className="max-h-[min(28rem,60vh)] overflow-y-auto p-2"
+            className="h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5"
           >
             {filteredItems.length > 0 ? (
-              GROUP_ORDER.map((group) => {
+              [...new Set(filteredItems.map((item) => item.group))].map((group) => {
                 const groupItems = filteredItems.filter((item) => item.group === group);
                 if (groupItems.length === 0) return null;
                 return (
-                  <section
-                    key={group}
-                    className={cn(
-                      "pb-2 last:pb-0",
-                      group === "ask" &&
-                        filteredItems.length > 1 &&
-                        "mt-1 border-t border-border/60 pt-2",
-                    )}
-                  >
+                  <section key={group}>
                     {group !== "ask" && (
-                      <p className="px-2 pb-1.5 pt-2 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/65">
+                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground/80">
                         {groupLabels[group]}
                       </p>
                     )}
-                    <div className="space-y-0.5">
-                      {groupItems.map((item) => {
-                        const index = filteredItems.indexOf(item);
-                        const selected = activeIndex === index;
-                        const Icon = item.icon;
-                        return (
-                          <button
-                            key={item.id}
-                            id={`global-search-${item.id}`}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            onMouseEnter={() => setActiveIndex(index)}
-                            onClick={() => selectItem(item)}
-                            className={cn(
-                              "group/item flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-start outline-none transition-[background-color,color] duration-100",
-                              selected
-                                ? "bg-primary-fill/[0.09] text-foreground"
-                                : "text-foreground/80 hover:bg-accent/55",
-                            )}
-                          >
+                    {groupItems.map((item) => {
+                      const index = filteredItems.indexOf(item);
+                      const selected = activeIndex === index;
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          id={`global-search-${item.id}`}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onMouseMove={() => setActiveIndex(index)}
+                          onClick={() => selectItem(item)}
+                          className={cn(
+                            "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-start text-[0.8125rem] outline-none",
+                            group === "ask" && "mt-1.5",
+                            selected ? "bg-accent text-foreground" : "text-foreground/85",
+                          )}
+                        >
+                          <Icon
+                            className="size-4 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <span dir="auto" className="min-w-0 shrink truncate text-start">
+                            {item.label}
+                          </span>
+                          {item.description && (
                             <span
-                              className={cn(
-                                "flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors duration-100",
-                                selected
-                                  ? "bg-primary-fill/[0.12] text-primary"
-                                  : "bg-muted/70 text-muted-foreground group-hover/item:text-primary",
-                              )}
+                              dir="auto"
+                              className="min-w-0 flex-1 basis-0 truncate text-start text-xs text-muted-foreground/70"
                             >
-                              <Icon className="size-[1.05rem]" aria-hidden="true" />
+                              {item.description}
                             </span>
-                            <span className="min-w-0 flex-1">
-                              <span dir="auto" className="block truncate text-start text-sm font-medium">
-                                {item.label}
-                              </span>
-                              {item.description && (
-                                <span className="mt-0.5 block truncate text-xs text-muted-foreground/75">
-                                  {item.description}
-                                </span>
-                              )}
-                            </span>
-                            {selected && (
-                              <span className="hidden shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground sm:flex">
-                                {item.group === "ask"
-                                  ? msg("app.shell.search.ask")
-                                  : msg("app.shell.search.open")}
-                                {item.group === "ask" ? (
-                                  <PaperPlaneTilt className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                                ) : (
-                                  <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                                )}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
+                          )}
+                        </button>
+                      );
+                    })}
                   </section>
                 );
               })
             ) : (
-              <div className="flex min-h-36 flex-col items-center justify-center gap-2 px-6 text-center">
-                <MagnifyingGlass className="size-5 text-primary/30" aria-hidden="true" />
-                <p className="text-sm font-medium text-foreground/75">
-                  {msg("app.shell.search.no_results")}
-                </p>
-              </div>
+              <p className="flex h-full items-center justify-center text-[0.8125rem] text-muted-foreground">
+                {chatsLoading && scope === "chats" ? "" : msg("app.shell.search.no_matches")}
+              </p>
             )}
+          </div>
+
+          <div className="flex min-w-0 shrink-0 select-none items-center gap-2 overflow-x-auto border-t border-border/60 px-2 py-1">
+            <div
+              role="radiogroup"
+              aria-label={msg("app.shell.search.scope_aria")}
+              className="flex items-center gap-0.5"
+            >
+              {SCOPES.map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={scope === value}
+                  // The input keeps the focus, so typing and the arrow keys go on.
+                  tabIndex={-1}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setScope(value)}
+                  className={cn(
+                    "h-6 shrink-0 cursor-pointer rounded-md px-2 text-xs transition-colors duration-100",
+                    scope === value
+                      ? "bg-accent font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {scopeLabels[value]}
+                </button>
+              ))}
+            </div>
+            <span className="ms-auto hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground/70 sm:flex">
+              <Kbd>{"Tab"}</Kbd>
+              {msg("app.shell.search.tab_hint")}
+            </span>
           </div>
         </DialogContent>
       </Dialog>

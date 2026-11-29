@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { shareDialogPlan, type ShareDialogKind } from "./share-dialog-plan.ts";
 
-const LINK_ONLY: ShareDialogKind[] = ["dataset", "folder", "tagger"];
+const LINK_ONLY: ShareDialogKind[] = ["dataset", "tagger"];
 
 void describe("shareDialogPlan in the hosted app", () => {
   for (const kind of ["optimization", ...LINK_ONLY] as ShareDialogKind[]) {

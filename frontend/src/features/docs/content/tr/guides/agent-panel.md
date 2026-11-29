@@ -4,12 +4,10 @@ Aracı paneli, Skynet içindeki bir sohbet asistanıdır. Çalıştırmalarını
 
 Panel uygulamanın yan tarafında açılır. Paneli küçülttüğünüzde ekranda **Ajanı aç** etiketli bir hap düğmesi kalır. Paneli yeniden açmak için bu düğmeye tıklayın.
 
-Ajanın araçlarının listesini görmek için **Neler yapabilirim** düğmesine tıklayın.
-
 ### Konuşmalar
 
-- **Yeni konuşma**, boş bir sohbet başlatır.
-- **Geçmiş konuşmalar**, eski sohbetlerinizi listeler. Bunları arayabilir, sabitleyebilir, yeniden adlandırabilir ve silebilirsiniz.
+- Sohbetlerinizi görmek için kenar çubuğunda **Sohbetler** modunu açın. Boş bir sohbet başlatmak için orada **Yeni sohbet** düğmesine tıklayın.
+- Her sohbet satırında **Sabitle**, **Sohbeti yeniden adlandır**, **Sohbeti kopyala** ve **Sil** seçeneklerini içeren üç noktalı bir menü vardır.
 
 ### Mesaj gönderin
 
@@ -43,13 +41,11 @@ Ajan işlem de yapabilir. Güvenli işlemler şunlardır:
 - Kullanılabilir modelleri bulmak.
 - Gönderme sihirbazını ve tercihlerinizi güncellemek.
 - Bir örnek veri kümesini hazırlamak.
-- Bir klasör oluşturmak.
 
 Yıkıcı işlemler şunlardır:
 
 - Bir veya birçok çalıştırmayı silmek.
 - Bir çalıştırmayı göndermek, iptal etmek, klonlamak, yeniden denemek, devam ettirmek veya baştan başlatmak ve birçok çalıştırmayı iptal etmek.
-- Bir klasörü silmek, taşımak veya güncellemek ve çalıştırmaları klasörler arasında taşımak.
 
 > [!NOTE]
 > Web araçları (arama, bir URL getirme, bir siteyi tarama) yalnızca sunucuda bir web arama anahtarı kuruluysa kullanılabilir. Bunları görmüyorsanız Skynet örneğiniz bu araçları sunmuyordur.

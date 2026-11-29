@@ -19,7 +19,6 @@ import {
   ArrowCounterClockwise,
   Play,
   XCircle,
-  FolderOpen,
 } from "@/shared/ui/icons";
 import {
   SIDEBAR_RUNS_LAYOUT_KEY,
@@ -28,7 +27,9 @@ import {
   sidebarRunGroups,
 } from "./SidebarMoreSkeleton";
 import { SidebarChats, SidebarModeToggle } from "./SidebarMode";
-import { isGeneralistAgentEnabled } from "@/features/agent-panel";
+import { isGeneralistAgentEnabled, parseWorkspace, workspaceKey } from "@/features/agent-panel";
+import { WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
+import { groupByWorkspace } from "../lib/workspace-groups";
 import { useSidebarMode } from "../lib/use-sidebar-mode";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { cn } from "@/shared/lib/utils";
@@ -43,11 +44,9 @@ import {
   pauseJob,
   restartJob,
   resumeJob,
-  listFolders,
-  unhideSharedItem,
 } from "@/shared/lib/api";
 import { runHref, sourceFromParam, type ApiSource } from "@/shared/lib/api-route";
-import type { RunFolder, SidebarJobItem } from "@/shared/lib/api";
+import type { SidebarJobItem } from "@/shared/lib/api";
 import {
   STATUS_DOT_COLOR,
   STATUS_DOT_FALLBACK,
@@ -89,20 +88,13 @@ import {
   COMPACT_POPOVER_PANEL_CLASS,
 } from "@/shared/ui/compact-popover-menu";
 import { Input } from "@/shared/ui/primitives/input";
-import {
-  FolderDialogs,
-  FolderTree,
-  NewFolderButton,
-  SidebarFilterMenu,
-  childrenByParent,
-  type FolderDialogState,
-} from "./SidebarFolders";
+import { NewOptimizationButton, SidebarFilterMenu } from "./SidebarHeadingActions";
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, useSidebarCollapsed } from "../hooks/use-sidebar-collapsed";
+import { useChatsOnExpand } from "../hooks/use-chats-on-expand";
 import {
   DEFAULT_RUN_VIEW,
   applyRunView,
   filterByOwner,
-  folderLinkPlan,
   freshPolls,
   landPages,
   mergeRunLists,
@@ -115,9 +107,13 @@ import {
   type RunView,
 } from "../lib/run-view";
 import { ROW_MOTION, rowTransition } from "../lib/row-motion";
+import {
+  RUN_GROUPS_COLLAPSED_KEY,
+  readCollapsedGroups,
+  toggleCollapsedGroup,
+} from "../lib/collapsed-groups";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { SharedItemMenuItems, useSharedItemActions } from "@/shared/ui/shared-item-menu";
-import { topFolderName } from "@/shared/lib/shared-with-me";
 
 const NAV_ITEMS = perLocale(() =>
   APP_PAGES.filter((page) => page.sidebar).map((page) => ({
@@ -146,7 +142,6 @@ const SIDEBAR_COLLAPSE_AT = 150;
 const SIDEBAR_EXPAND_AT = 196;
 const SIDEBAR_WIDTH_STORAGE_KEY = "app.sidebar.width";
 const SIDEBAR_VIEW_STORAGE_KEY = "app.sidebar.view";
-const FOLDERS_EXPANDED_STORAGE_KEY = "app.sidebar.folders.expanded";
 const DESKTOP_MQ = "(min-width: 768px)";
 
 /** The two run lists the sidebar merges: runs the caller owns, and runs shared with them. */
@@ -182,14 +177,9 @@ export function Sidebar() {
     shared: false,
   });
   const [loadingMore, setLoadingMore] = React.useState(false);
-  const [folders, setFolders] = React.useState<RunFolder[]>([]);
-  // Bumped on every refresh so open folders refetch their runs alongside the list.
-  const [folderVersion, setFolderVersion] = React.useState(0);
-  const [expandedFolders, setExpandedFolders] = React.useState<Set<string>>(() => new Set());
   const [view, setView] = React.useState<RunView>(DEFAULT_RUN_VIEW);
   const paged = React.useMemo(() => pagedLists(view.owner, listsDone), [view.owner, listsDone]);
   const loadedAll = !paged.mine && !paged.shared;
-  const [folderDialog, setFolderDialog] = React.useState<FolderDialogState | null>(null);
   const [width, setWidth] = React.useState(SIDEBAR_DEFAULT_WIDTH);
   // Arms the collapse/expand width glide for the discrete snap only; continuous
   // resize drags leave it false so the rail tracks the cursor 1:1.
@@ -200,6 +190,7 @@ export function Sidebar() {
   // full rail, so the hook gates the icon-rail on the breakpoint.
   const { collapsed, isCollapsed, setCollapsed, setCollapsedPersist } = useSidebarCollapsed(isDesktop, armSnap);
   const effectiveWidth = isCollapsed ? SIDEBAR_COLLAPSED_WIDTH : width;
+  useChatsOnExpand(isCollapsed, pathname, chatsEnabled, setMode);
   // Collapsed tooltips read toward the content area: right in LTR, left in RTL.
   const tooltipSide = isRtl ? "left" : "right";
 
@@ -213,11 +204,6 @@ export function Sidebar() {
       if (Number.isFinite(n)) setWidth(clampSidebarWidth(n));
       setCollapsed(window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "1");
       setView(parseRunView(window.localStorage.getItem(SIDEBAR_VIEW_STORAGE_KEY)));
-      const expandedRaw = window.localStorage.getItem(FOLDERS_EXPANDED_STORAGE_KEY);
-      const expandedIds: unknown = expandedRaw ? JSON.parse(expandedRaw) : [];
-      if (Array.isArray(expandedIds)) {
-        setExpandedFolders(new Set(expandedIds.filter((id) => typeof id === "string")));
-      }
     } catch {
       /* localStorage unavailable */
     }
@@ -308,16 +294,6 @@ export function Sidebar() {
   const listRef = React.useRef<HTMLDivElement>(null);
   const sentinelRef = React.useRef<HTMLDivElement | null>(null);
 
-  const fetchFolders = React.useCallback(async () => {
-    try {
-      const res = await listFolders();
-      setFolders(res.folders);
-      setFolderVersion((v) => v + 1);
-    } catch (err) {
-      console.warn("sidebar folders fetch failed:", err);
-    }
-  }, []);
-
   const hostedRetry = useHostedRetry();
   const { web } = useResourceMode();
   // The side the listed runs belong to; the other side's runs never show.
@@ -340,7 +316,6 @@ export function Sidebar() {
   const ownerRef = React.useRef(view.owner);
   const ownActiveRef = React.useRef(false);
   const fetchData = React.useCallback(async (read: { mine: boolean; shared: boolean } = BOTH_LISTS) => {
-    void fetchFolders();
     const started = { ...pageSeqRef.current };
     try {
       // A linked Mac lists the side picked in the header. A failed or
@@ -388,7 +363,7 @@ export function Sidebar() {
       console.warn("sidebar fetch failed:", err);
       if (isCurrentSide(web)) setJobsSide(web);
     }
-  }, [listPage, fetchFolders, hostedRetry.failed, web, isCurrentSide]);
+  }, [listPage, hostedRetry.failed, web, isCurrentSide]);
 
   React.useEffect(() => {
     const read = newlyShownLists(ownerRef.current, view.owner, ownActiveRef.current);
@@ -551,73 +526,10 @@ export function Sidebar() {
     }
   }, []);
 
-  const toggleFolder = React.useCallback((folderId: string, force?: boolean) => {
-    setExpandedFolders((prev) => {
-      const next = new Set(prev);
-      const open = force ?? !next.has(folderId);
-      if (open) next.add(folderId);
-      else next.delete(folderId);
-      try {
-        window.localStorage.setItem(FOLDERS_EXPANDED_STORAGE_KEY, JSON.stringify([...next]));
-      } catch {
-        /* noop */
-      }
-      return next;
-    });
-  }, []);
-
-  // ``?folder=<id>`` (set by the share-link claim page) opens that folder and
-  // every ancestor, clears an owner filter that would hide it, and switches the
-  // sidebar to Optimizations, where folders show.
-  const folderParam = searchParams.get("folder");
-  // Opening a folder link shows the folder again if the caller hid it from view.
-  const unhiddenFolderParamRef = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    if (!folderParam || unhiddenFolderParamRef.current === folderParam) return;
-    unhiddenFolderParamRef.current = folderParam;
-    void unhideSharedItem("folders", folderParam).then(fetchFolders, () => {});
-  }, [folderParam, fetchFolders]);
-  // Applied once per param value, so the 30s refresh doesn't re-open a folder
-  // the user has since collapsed.
-  const handledFolderParamRef = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    if (!folderParam || handledFolderParamRef.current === folderParam) return;
-    const plan = folderLinkPlan(folders, folderParam, sessionUser, view);
-    if (!plan) return;
-    for (const id of plan.open) toggleFolder(id, true);
-    handledFolderParamRef.current = folderParam;
-    if (plan.view !== view) updateView(plan.view);
-    setMode(plan.mode);
-  }, [folderParam, folders, sessionUser, toggleFolder, view, updateView, setMode]);
-
-  const groupByFolder = view.group === "folder";
-  const childMap = React.useMemo(() => childrenByParent(folders), [folders]);
-  // The owner filter splits top-level folders the way it splits runs: folders
-  // I own are "mine", everything else is "shared".
-  const rootFolders = React.useMemo(
-    () =>
-      (childMap.get(null) ?? []).filter(
-        (f) =>
-          view.owner === "all" ||
-          (f.owner.toLowerCase() === sessionUser) === (view.owner === "mine"),
-      ),
-    [childMap, sessionUser, view.owner],
+  const listedJobs = React.useMemo(
+    () => applyRunView(filterByOwner(jobs, sharedKeys, view.owner), view),
+    [jobs, sharedKeys, view],
   );
-  // Filed runs live inside their folder, so the flat list drops them while
-  // grouping by folder; a run filed in a folder I can't see stays listed.
-  const visibleFolderIds = React.useMemo(() => new Set(folders.map((f) => f.id)), [folders]);
-  const listedJobs = React.useMemo(() => {
-    const owned = filterByOwner(jobs, sharedKeys, view.owner);
-    return applyRunView(
-      groupByFolder
-        ? owned.filter(
-            // Folders are local; hosted runs always stay in the flat list.
-            (j) => j.source === "hosted" || !j.folder_id || !visibleFolderIds.has(j.folder_id),
-          )
-        : owned,
-      view,
-    );
-  }, [jobs, sharedKeys, groupByFolder, visibleFolderIds, view]);
   const groupedJobs = React.useMemo(
     () =>
       view.sort === "name"
@@ -627,53 +539,54 @@ export function Sidebar() {
         : groupJobsByRecency(listedJobs),
     [listedJobs, view.sort],
   );
-
-  const onFolderDone = React.useCallback(
-    (result?: { createdId?: string; deletedIds?: string[] }) => {
-      if (result?.createdId && folderDialog?.kind === "create") {
-        if (folderDialog.parentId) toggleFolder(folderDialog.parentId, true);
-        else if (view.owner === "shared") updateView({ ...view, owner: "all" });
-      }
-      if (result?.deletedIds?.length) {
-        const gone = new Set(result.deletedIds);
-        setExpandedFolders((prev) => new Set([...prev].filter((id) => !gone.has(id))));
-      }
-      window.dispatchEvent(new Event("optimizations-changed"));
-    },
-    [folderDialog, toggleFolder, view, updateView],
+  const byWorkspace = view.organize === "workspace";
+  const workspaceGroups = React.useMemo(
+    () =>
+      byWorkspace
+        ? groupByWorkspace(
+            listedJobs,
+            (job) => {
+              const workspace = parseWorkspace(job);
+              return workspace ? workspaceKey(workspace) : null;
+            },
+            (job) => new Date(job.created_at ?? 0).getTime() || 0,
+          )
+        : [],
+    [byWorkspace, listedJobs],
   );
+  // The stored closed groups load after the first paint, as the view does.
+  const [collapsedGroups, setCollapsedGroups] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  React.useEffect(() => {
+    setCollapsedGroups(readCollapsedGroups(RUN_GROUPS_COLLAPSED_KEY));
+  }, []);
+  const toggleGroup = React.useCallback((key: string) => {
+    setCollapsedGroups((current) => toggleCollapsedGroup(RUN_GROUPS_COLLAPSED_KEY, current, key));
+  }, []);
 
   const isOpenRun = (job: SidebarJobItem) =>
     pathname === `/optimizations/${job.optimization_id}` &&
     activeSource === (job.source ?? "local");
-  const renderJob = (job: SidebarJobItem, isShared: boolean, inheritedFrom?: string | null) => (
+  const renderJob = (job: SidebarJobItem, isShared: boolean) => (
     <JobRow
       key={runKey(job)}
       job={job}
       isShared={isShared}
-      inheritedFrom={inheritedFrom}
       isActive={isOpenRun(job)}
       onDelete={handleDelete}
       onRefresh={fetchData}
-      onMove={() =>
-        setFolderDialog({
-          kind: "move-runs",
-          optimizationIds: [job.optimization_id],
-          currentFolderId: job.folder_id ?? null,
-        })
-      }
     />
   );
-  const showFolders = groupByFolder && rootFolders.length > 0;
 
   // The first page lands into an empty list; remembering its groups lets that
   // first load draw the same date headings and rows instead of three bare bones.
   const runGroupsHint = useLayoutHint<number[]>(SIDEBAR_RUNS_LAYOUT_KEY);
   const runGroupSizes = groupedJobs.map((group) => group.jobs.length).join(",");
   React.useEffect(() => {
-    if (showFolders || !runGroupSizes) return;
+    if (!runGroupSizes) return;
     rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, sidebarRunGroups(runGroupSizes.split(",").map(Number)));
-  }, [showFolders, runGroupSizes]);
+  }, [runGroupSizes]);
 
   const deleteJobInfo = React.useMemo(() => {
     if (!deleteConfirm) return null;
@@ -746,7 +659,9 @@ export function Sidebar() {
           role="navigation"
           aria-label={msg("auto.features.sidebar.components.sidebar.literal.7")}
         >
-          {NAV_ITEMS.map((item) => (
+          {/* Expanded, New optimization is the Optimizations heading's button; the
+              icon rail hides that heading, so it keeps this entry. */}
+          {NAV_ITEMS.filter((item) => isCollapsed || item.href !== "/submit").map((item) => (
             <NavItem
               key={item.href}
               href={item.href}
@@ -796,7 +711,7 @@ export function Sidebar() {
         {chatsEnabled && (
           <div
             className={cn(
-              "min-h-0 flex-1 overflow-y-auto px-1 pb-2 no-scrollbar",
+              "min-h-0 flex-1 overflow-y-auto px-3 pb-2 no-scrollbar",
               (isCollapsed || mode !== "chats") && "hidden",
             )}
           >
@@ -814,7 +729,9 @@ export function Sidebar() {
             {msg("sidebar.runs_heading")}
           </p>
           <SidebarFilterMenu view={view} onChange={updateView} />
-          <NewFolderButton onClick={() => setFolderDialog({ kind: "create", parentId: null })} />
+          <NewOptimizationButton
+            onStart={pathname !== "/submit" ? newOptimization.start : undefined}
+          />
         </div>
 
         {/* Collapsed rail hides the run list (no icon form for a text list), but
@@ -838,63 +755,61 @@ export function Sidebar() {
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.14, ease: "easeOut" }}
                   >
-                    {showFolders && (
-                      <div className="mb-2">
-                        <FolderTree
-                          folders={rootFolders}
-                          childMap={childMap}
-                          expanded={expandedFolders}
-                          onToggle={toggleFolder}
-                          view={view}
-                          version={folderVersion}
-                          renderRun={(job) =>
-                            renderJob(
-                              job,
-                              job.role != null && job.role !== "owner",
-                              job.folder_id ? topFolderName(folders, job.folder_id) : null,
-                            )
-                          }
-                          onAction={setFolderDialog}
-                        />
-                      </div>
-                    )}
+                    {byWorkspace &&
+                      workspaceGroups.map((group) => {
+                        const key = group.key ?? "none";
+                        const open = !collapsedGroups.has(key);
+                        return (
+                          <div key={key} className="mt-2 first:mt-0">
+                            <WorkspaceGroupHeader
+                              workspace={group.items[0] ? parseWorkspace(group.items[0]) : null}
+                              open={open}
+                              onToggle={() => toggleGroup(key)}
+                            />
+                            {open &&
+                              group.items.map((job) => renderJob(job, sharedKeys.has(runKey(job))))}
+                          </div>
+                        );
+                      })}
                     {/* One flat list, not a div per group, so a run keeps its
                         element when a sort moves it under another heading. */}
-                    <AnimatePresence initial={false}>
-                      {groupedJobs.flatMap((group, groupIdx) => [
-                        <motion.p
-                          key={`group:${group.label}`}
-                          layout="position"
-                          initial={ROW_MOTION.initial}
-                          animate={ROW_MOTION.animate}
-                          exit={ROW_MOTION.exit}
-                          transition={rowTransition(0)}
-                          className={cn(
-                            "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 px-2 py-1.5",
-                            groupIdx > 0 && "mt-2",
-                          )}
-                        >
-                          <span>{group.label}</span>
-                          <span className="tabular-nums text-muted-foreground/40 font-normal">
-                            {group.jobs.length}
-                          </span>
-                        </motion.p>,
-                        ...group.jobs.map((job, idx) => (
-                          <motion.div
-                            key={runKey(job)}
+                    {!byWorkspace && (
+                      <AnimatePresence initial={false}>
+                        {groupedJobs.flatMap((group, groupIdx) => [
+                          <motion.p
+                            key={`group:${group.label}`}
                             layout="position"
                             initial={ROW_MOTION.initial}
                             animate={ROW_MOTION.animate}
                             exit={ROW_MOTION.exit}
-                            transition={rowTransition(idx)}
+                            transition={rowTransition(0)}
+                            className={cn(
+                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 px-2 py-1.5",
+                              groupIdx > 0 && "mt-2",
+                            )}
                           >
-                            {renderJob(job, sharedKeys.has(runKey(job)))}
-                          </motion.div>
-                        )),
-                      ])}
-                    </AnimatePresence>
+                            <span>{group.label}</span>
+                            <span className="tabular-nums text-muted-foreground/40 font-normal">
+                              {group.jobs.length}
+                            </span>
+                          </motion.p>,
+                          ...group.jobs.map((job, idx) => (
+                            <motion.div
+                              key={runKey(job)}
+                              layout="position"
+                              initial={ROW_MOTION.initial}
+                              animate={ROW_MOTION.animate}
+                              exit={ROW_MOTION.exit}
+                              transition={rowTransition(idx)}
+                            >
+                              {renderJob(job, sharedKeys.has(runKey(job)))}
+                            </motion.div>
+                          )),
+                        ])}
+                      </AnimatePresence>
+                    )}
                     {groupedJobs.length > 0 && <div className="h-2" aria-hidden="true" />}
-                    {loadedAll && groupedJobs.length === 0 && !showFolders && jobs.length > 0 && (
+                    {loadedAll && groupedJobs.length === 0 && jobs.length > 0 && (
                       <p className="px-2 py-6 text-center text-[0.6875rem] text-muted-foreground/60">
                         {msg("sidebar.filter.no_match")}
                       </p>
@@ -902,7 +817,6 @@ export function Sidebar() {
                     {loadedAll &&
                       !hostedRetry.pending &&
                       groupedJobs.length === 0 &&
-                      !showFolders &&
                       jobs.length === 0 && (
                       <EmptyState
                         icon={PaperPlaneTilt}
@@ -967,13 +881,6 @@ export function Sidebar() {
         confirmLabel={msg("auto.features.sidebar.components.sidebar.literal.10")}
         onConfirm={confirmDelete}
         pending={deleteLoading}
-      />
-
-      <FolderDialogs
-        dialog={folderDialog}
-        folders={folders}
-        onClose={() => setFolderDialog(null)}
-        onDone={onFolderDone}
       />
     </aside>
   );
@@ -1122,20 +1029,15 @@ export function canPauseRun(
 function JobRow({
   job,
   isShared,
-  inheritedFrom,
   isActive,
   onDelete,
   onRefresh,
-  onMove,
 }: {
   job: SidebarJobItem;
   isShared: boolean;
-  /** Folder whose share gives this run's access; the row then offers no grant controls. */
-  inheritedFrom?: string | null;
   isActive: boolean;
   onDelete: (e: React.MouseEvent, id: string) => void;
   onRefresh: () => void;
-  onMove: () => void;
 }) {
   const router = useRouter();
   const isRtl = getActiveDir() === "rtl";
@@ -1435,15 +1337,6 @@ function JobRow({
                   </button>
                 </PopoverPrimitive.Close>
 
-                {canEdit && (
-                  <PopoverPrimitive.Close asChild>
-                    <button type="button" onClick={onMove} className={COMPACT_POPOVER_ITEM_CLASS}>
-                      <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-                      <span className="flex-1 text-start">{msg("folders.move_run")}</span>
-                    </button>
-                  </PopoverPrimitive.Close>
-                )}
-
                 {canEdit &&
                   (job.status === "failed" ||
                     job.status === "cancelled" ||
@@ -1564,7 +1457,7 @@ function JobRow({
                 {isShared && (
                   <>
                     <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
-                    <SharedItemMenuItems actions={shared} inheritedFrom={inheritedFrom} />
+                    <SharedItemMenuItems actions={shared} />
                   </>
                 )}
               </PopoverPrimitive.Content>

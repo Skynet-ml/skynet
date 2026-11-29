@@ -1,7 +1,6 @@
-import type { RunFolder, SidebarJobItem } from "@/shared/lib/api";
+import type { SidebarJobItem } from "@/shared/lib/api";
 import { isActiveStatus } from "@/shared/constants/job-status";
 import { allLoaded, appendRuns, runKey, type SourceTotals } from "./merge-runs";
-import type { SidebarMode } from "./use-sidebar-mode";
 
 type ActivityWindow = "all" | "7" | "30" | "90";
 type StatusFilter = "all" | "active" | "success" | "stopped";
@@ -9,17 +8,18 @@ type StatusFilter = "all" | "active" | "success" | "stopped";
 type AutomationFilter = "all" | "automated" | "manual";
 /** Runs the caller owns against runs others shared with them. */
 export type OwnerFilter = "all" | "mine" | "shared";
-type GroupBy = "folder" | "none";
 export type SortBy = "recent" | "name";
+/** One list, or one group for each repository or folder. */
+export type RunOrganize = "recent" | "workspace";
 
-/** How the sidebar filters, groups and sorts its runs. */
+/** How the sidebar filters and sorts its runs. */
 export interface RunView {
   owner: OwnerFilter;
   activity: ActivityWindow;
   status: StatusFilter;
   automation: AutomationFilter;
-  group: GroupBy;
   sort: SortBy;
+  organize: RunOrganize;
 }
 
 export const DEFAULT_RUN_VIEW: RunView = {
@@ -27,8 +27,8 @@ export const DEFAULT_RUN_VIEW: RunView = {
   activity: "all",
   status: "all",
   automation: "all",
-  group: "folder",
   sort: "recent",
+  organize: "recent",
 };
 
 const VIEW_OPTIONS: { [K in keyof RunView]: ReadonlyArray<RunView[K]> } = {
@@ -36,8 +36,8 @@ const VIEW_OPTIONS: { [K in keyof RunView]: ReadonlyArray<RunView[K]> } = {
   activity: ["all", "7", "30", "90"],
   status: ["all", "active", "success", "stopped"],
   automation: ["all", "automated", "manual"],
-  group: ["folder", "none"],
   sort: ["recent", "name"],
+  organize: ["recent", "workspace"],
 };
 
 /** Rebuild a view from stored JSON, dropping anything unknown. */
@@ -58,7 +58,7 @@ export function parseRunView(raw: string | null): RunView {
   }
 }
 
-/** True when any filter (not grouping or sorting) narrows the list. */
+/** True when any filter (not sorting) narrows the list. */
 export function isFiltered(view: RunView): boolean {
   return (
     view.owner !== "all" ||
@@ -320,59 +320,4 @@ export function applyRunView(
     kept.sort((a, b) => runDisplayName(a).localeCompare(runDisplayName(b)));
   }
   return kept;
-}
-
-/** Order sibling folders: by name, or most recently changed first. */
-export function sortFolders(folders: RunFolder[], sort: SortBy): RunFolder[] {
-  const copy = [...folders];
-  if (sort === "name") return copy.sort((a, b) => a.name.localeCompare(b.name));
-  return copy.sort(
-    (a, b) =>
-      (Date.parse(b.updated_at ?? b.created_at ?? "") || 0) -
-      (Date.parse(a.updated_at ?? a.created_at ?? "") || 0),
-  );
-}
-
-/** What the sidebar does to show the folder that a `?folder=<id>` link names. */
-export interface FolderLinkPlan {
-  /** The folder and every ancestor, to expand. */
-  open: string[];
-  /** The view with an owner filter that would hide the folder cleared. */
-  view: RunView;
-  /** The folder lives in the run list, so the sidebar shows Optimizations. */
-  mode: SidebarMode;
-}
-
-/**
- * Plan how the sidebar shows a linked folder.
- *
- * Args:
- *   folders: The folders the caller can see.
- *   folderId: The folder the link names.
- *   sessionUser: The caller's lowercase identity.
- *   view: The current run view.
- *
- * Returns:
- *   The plan, or null while the folder is not loaded.
- */
-export function folderLinkPlan(
-  folders: RunFolder[],
-  folderId: string,
-  sessionUser: string,
-  view: RunView,
-): FolderLinkPlan | null {
-  const byId = new Map(folders.map((f) => [f.id, f]));
-  const target = byId.get(folderId);
-  if (!target) return null;
-  const open: string[] = [];
-  let cursor: RunFolder | undefined = target;
-  let root = target;
-  while (cursor) {
-    open.push(cursor.id);
-    root = cursor;
-    cursor = cursor.parent_id ? byId.get(cursor.parent_id) : undefined;
-  }
-  const owned = root.owner.toLowerCase() === sessionUser;
-  const hidden = view.owner !== "all" && (view.owner === "mine") !== owned;
-  return { open, view: hidden ? { ...view, owner: "all" } : view, mode: "optimizations" };
 }

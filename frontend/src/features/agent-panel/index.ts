@@ -26,8 +26,17 @@ export {
 export {
   CONVERSATION_DELETED_EVENT,
   deleteConversation,
+  getConversation,
+  listConversations,
 } from "./lib/conversation-api";
 export { ConversationList } from "./components/ConversationDrawer";
+export {
+  parseWorkspace,
+  workspaceFullName,
+  workspaceKey,
+  workspaceShortName,
+  type ChatWorkspace,
+} from "./lib/chat-workspace";
 export { useConversationStore } from "./hooks/use-conversation-store";
 export { queueAgentPrompt } from "./lib/prompt-queue";
 export { dispatchGeneralistEvent } from "./lib/stream-events";

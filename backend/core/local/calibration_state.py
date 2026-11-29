@@ -1,0 +1,264 @@
+"""Hold the plan calibration's state file and the gate that refuses work while it runs.
+
+The pre-run plan calibration (:mod:`core.local.plan_calibration`) measures
+how many weekly-limit percent points one CLI token costs. While it runs, the
+plan's used percent must move only for the calibrator's own calls, so the run
+submit, the CLI dispatcher and the host agent refuse new work with
+``calibration.in_progress``.
+
+This module is a leaf: the dispatcher, the host agent, the CLI runners and
+the plan-share meter import it, and it imports none of them. The state lives
+in ``<local_state_dir>/plan_calibration.json``, so forked workers and the API
+see the same status.
+
+The calibrator's own calls pass the gate inside :func:`calibrator_bypass`, a
+context variable that only code in this process can set. Each CLI process
+that starts inside the bypass is noted, so quiet mode spares it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import fcntl
+import json
+import os
+import re
+import tempfile
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from ..config import Settings
+
+CALIBRATION_FILENAME = "plan_calibration.json"
+IN_PROGRESS_KEY = "calibration.in_progress"
+RUNNING = "running"
+
+_lock = threading.Lock()
+_bypass: contextvars.ContextVar[bool] = contextvars.ContextVar("plan_calibration_bypass", default=False)
+_started_lock = threading.Lock()
+_started: set[int] = set()
+# Held by the calibrator from its CLI spawn until note_started, and by each
+# quiet-mode sweep, so a sweep never sees a calibrator CLI before it is noted.
+spawn_lock = threading.Lock()
+
+
+def state_path(settings: Settings) -> Path | None:
+    """Return the state file path, or ``None`` without a state directory.
+
+    Args:
+        settings: Settings with ``local_state_dir``.
+
+    Returns:
+        ``<local_state_dir>/plan_calibration.json``, or ``None``.
+    """
+    if not settings.local_state_dir:
+        return None
+    return Path(settings.local_state_dir) / CALIBRATION_FILENAME
+
+
+@contextlib.contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """Hold the state file's lock, across threads and processes.
+
+    Args:
+        path: The state file path.
+
+    Yields:
+        Nothing; the lock is held while the block runs.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _lock, path.with_suffix(".lock").open("a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def read_state(path: Path) -> dict[str, Any]:
+    """Read the calibration state from the file.
+
+    Args:
+        path: The state file path.
+
+    Returns:
+        The state; a missing or bad file gives ``{}``.
+    """
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def write_state(path: Path, state: Mapping[str, Any]) -> None:
+    """Replace the state file atomically, so a reader never sees half of it.
+
+    Args:
+        path: The state file path.
+        state: The whole calibration state.
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".plan_calibration.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, indent=2, sort_keys=True)
+        Path(tmp_name).replace(path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def calibration_running(settings: Settings) -> bool:
+    """Tell whether a calibration runs now, in this process or another.
+
+    Args:
+        settings: Settings with ``local_mode`` and ``local_state_dir``.
+
+    Returns:
+        ``True`` in local mode when the state file says ``running``.
+    """
+    path = state_path(settings)
+    if not settings.local_mode or path is None:
+        return False
+    return read_state(path).get("status") == RUNNING
+
+
+def blocks_work(settings: Settings) -> bool:
+    """Tell whether new CLI work must wait for the calibration.
+
+    Args:
+        settings: Settings with ``local_mode`` and ``local_state_dir``.
+
+    Returns:
+        ``True`` while a calibration runs, except for the calibrator's own calls.
+    """
+    return not _bypass.get() and calibration_running(settings)
+
+
+@contextlib.contextmanager
+def calibrator_bypass() -> Iterator[None]:
+    """Let the calibrator's own calls pass the gate in this context.
+
+    Worker threads get the bypass only through a copied context
+    (``contextvars.copy_context().run``).
+
+    Yields:
+        Nothing; the bypass holds while the block runs.
+    """
+    token = _bypass.set(True)
+    try:
+        yield
+    finally:
+        _bypass.reset(token)
+
+
+def bypass_active() -> bool:
+    """Tell whether the current context is the calibrator's.
+
+    Returns:
+        ``True`` inside :func:`calibrator_bypass`.
+    """
+    return _bypass.get()
+
+
+@contextlib.contextmanager
+def spawn_guard() -> Iterator[None]:
+    """Hold :data:`spawn_lock` around a CLI spawn and its :func:`note_started`, inside the bypass only.
+
+    Outside the bypass nothing is held, so other callers never wait for a sweep.
+
+    Yields:
+        Nothing; the lock holds while the block runs.
+    """
+    if not _bypass.get():
+        yield
+        return
+    with spawn_lock:
+        yield
+
+
+def note_started(pid: int) -> None:
+    """Record a CLI process that the calibrator started, so quiet mode spares it.
+
+    Outside the bypass this does nothing, so other callers' processes stay
+    unknown and quiet mode stops them.
+
+    Args:
+        pid: The new process id.
+    """
+    if not _bypass.get():
+        return
+    with _started_lock:
+        _started.add(int(pid))
+
+
+def started_pids() -> set[int]:
+    """Return the CLI processes the calibrator started.
+
+    Returns:
+        A copy of the recorded process ids.
+    """
+    with _started_lock:
+        return set(_started)
+
+
+def forget_started() -> None:
+    """Forget the recorded calibrator processes, when a calibration ends."""
+    with _started_lock:
+        _started.clear()
+
+
+def _normalized(text: str) -> str:
+    """Keep only the lowercase letters and digits of a model name.
+
+    Args:
+        text: A model slug or a limit's display name.
+
+    Returns:
+        The normalized text.
+    """
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] = ()) -> float | None:
+    """Find a share's starting rate in the saved calibration.
+
+    A rate for one of the run's models wins. When none of them has one, the
+    highest saved rate for the CLI and limit is used: a high rate stops the
+    run early, never late.
+
+    Args:
+        settings: Settings with ``local_state_dir``.
+        cli: The share's CLI.
+        limit: The share's limit, ``weekly`` or ``model:<name>``; case is ignored.
+        models: The run's model ids on this CLI; empty when not known.
+
+    Returns:
+        Percent points per token, or ``None`` with no saved rate.
+    """
+    path = state_path(settings)
+    if path is None:
+        return None
+    wanted = limit.strip().lower()
+    candidates = [
+        entry
+        for entry in read_state(path).get("rates") or []
+        if isinstance(entry, dict)
+        and entry.get("cli") == cli
+        and str(entry.get("limit", "")).strip().lower() == wanted
+        and isinstance(entry.get("percent_per_million_tokens"), int | float)
+        and entry["percent_per_million_tokens"] > 0
+    ]
+    if not candidates:
+        return None
+    run_models = [_normalized(model) for model in models if model]
+    matching = [
+        entry
+        for entry in candidates
+        if _normalized(str(entry.get("model", ""))) and any(_normalized(str(entry["model"])) in m for m in run_models)
+    ]
+    best = max(float(entry["percent_per_million_tokens"]) for entry in matching or candidates)
+    return best / 1_000_000

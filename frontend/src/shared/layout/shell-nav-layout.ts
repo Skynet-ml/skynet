@@ -26,6 +26,7 @@ const GAP_OFFSET_PX = SIDEBAR_EDGE_INSET_PX + BACK_FORWARD_PX + HEADER_PAD_PX + 
 /**
  * The gap between the toggle and the Back button, read live from the sidebar
  * width variable. A collapsed rail is too narrow for the inset, so the gap
- * never drops below NAV_GAP_PX.
+ * never drops below NAV_GAP_PX. In the Mac app the header starts after the
+ * traffic lights; --titlebar-inset is that extra start padding.
  */
-export const BACK_FORWARD_GAP_CSS = `max(${NAV_GAP_PX}px, calc(var(--app-sidebar-width, ${DEFAULT_SIDEBAR_PX}px) - ${GAP_OFFSET_PX}px))`;
+export const BACK_FORWARD_GAP_CSS = `max(${NAV_GAP_PX}px, calc(var(--app-sidebar-width, ${DEFAULT_SIDEBAR_PX}px) - ${GAP_OFFSET_PX}px - var(--titlebar-inset, 0px)))`;
