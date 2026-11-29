@@ -26,6 +26,7 @@ export {
 export {
   CONVERSATION_DELETED_EVENT,
   deleteConversation,
+  forkConversation,
   getConversation,
   listConversations,
 } from "./lib/conversation-api";
