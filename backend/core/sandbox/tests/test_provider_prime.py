@@ -129,6 +129,10 @@ class FakeCloud:
     list_calls: list[dict[str, Any]] = field(default_factory=list)
     create_error: BaseException | None = None
     create_hangs: bool = False
+    # Tests that end a start wait for this, not a fixed sleep: on a slow runner
+    # the reserve thread is still running and the cancel ends the start before
+    # the create (SKY-1043).
+    create_called: asyncio.Event = field(default_factory=asyncio.Event)
     wait_hangs: bool = False
     exec_hangs: bool = False
     exec_error: BaseException | None = None
@@ -201,6 +205,7 @@ class FakeClient:
             The sandbox view.
         """
         CLOUD.calls.append("create")
+        CLOUD.create_called.set()
         if CLOUD.create_error is not None:
             raise CLOUD.create_error
         box = BoxState(id=f"sbx-{next(CLOUD.ids)}", labels=list(request["labels"]), request=dict(request))
@@ -772,7 +777,7 @@ async def test_stop_during_start_deletes_the_sandbox(fake_sdk: FakeCloud) -> Non
     fake_sdk.create_hangs = True
     env = PrimeEnvironment(_spec())
     start = asyncio.ensure_future(env.start())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(fake_sdk.create_called.wait(), 5)
     await env.stop()
     with pytest.raises(SandboxInfraError, match="during its start"):
         await start
@@ -784,7 +789,7 @@ async def test_cancelled_start_deletes_the_sandbox(fake_sdk: FakeCloud) -> None:
     """Keep the cancel and leak no sandbox when the caller cancels the start."""
     fake_sdk.wait_hangs = True
     start = asyncio.ensure_future(PrimeEnvironment(_spec()).start())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(fake_sdk.create_called.wait(), 5)
     start.cancel()
     with pytest.raises(asyncio.CancelledError):
         await start
@@ -1068,7 +1073,7 @@ async def test_a_cancelled_create_settles_the_lost_sandbox(fake_sdk: FakeCloud) 
     fake_sdk.create_hangs = True
     recorder = UsageRecorder()
     start = asyncio.ensure_future(_protected(recorder).start())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(fake_sdk.create_called.wait(), 5)
     start.cancel()
     with pytest.raises(asyncio.CancelledError):
         await start
@@ -1478,7 +1483,7 @@ async def test_a_lost_sandbox_whose_delete_fails_still_settles(
     fake_sdk.create_hangs = True
     recorder = UsageRecorder()
     start = asyncio.ensure_future(_protected(recorder).start())
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(fake_sdk.create_called.wait(), 5)
     start.cancel()
     with pytest.raises(asyncio.CancelledError):
         await start
