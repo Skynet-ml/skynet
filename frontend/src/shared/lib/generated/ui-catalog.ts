@@ -7148,7 +7148,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "optimization.resume.failed": "לא ניתן להמשיך את האופטימיזציה",
   "optimization.resume.success": "האופטימיזציה ממשיכה",
   "optimization.resume_tooltip": "המשך/המשיכי את האופטימיזציה מהנקודה שבה נעצרה",
-  "optimization.reward.not_held_out": "יש מעט מדי מקרים, ולכן לא נשמר אף מקרה בצד. הציונים הסופיים נמדדו על מקרים שהאופטימייזר ראה, ולכן הם לא תוצאה על נתונים שמורים.",
+  "optimization.reward.not_held_out": "יש מעט מדי מקרים, ולכן אי אפשר לשמור מקרים בצד. הציונים הסופיים נמדדים על מקרים שהאופטימייזר רואה, ולכן הם לא תוצאה על נתונים שמורים.",
   "optimization.storage_label": "נפח האחסון של האופטימיזציה — לחצו לניהול",
   "optimizations.detail.title": "פרטי אופטימיזציה",
   "optimizations.duration.lt_0_1s": "<0.1ש׳",

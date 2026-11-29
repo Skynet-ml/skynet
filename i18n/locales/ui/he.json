@@ -1691,7 +1691,7 @@
   "optimization.delete.failed": "מחיקה נכשלה",
   "optimization.logged_metrics.baseline_col": "בסיס",
   "optimization.logged_metrics.metric_col": "מדד",
-  "optimization.reward.not_held_out": "יש מעט מדי מקרים, ולכן לא נשמר אף מקרה בצד. הציונים הסופיים נמדדו על מקרים שהאופטימייזר ראה, ולכן הם לא תוצאה על נתונים שמורים.",
+  "optimization.reward.not_held_out": "יש מעט מדי מקרים, ולכן אי אפשר לשמור מקרים בצד. הציונים הסופיים נמדדים על מקרים שהאופטימייזר רואה, ולכן הם לא תוצאה על נתונים שמורים.",
   "optimization.pause": "השהה/השהי",
   "optimization.pause.failed": "לא ניתן להשהות את האופטימיזציה",
   "optimization.pause.success": "האופטימיזציה הושהתה",

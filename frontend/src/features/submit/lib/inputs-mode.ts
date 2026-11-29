@@ -167,6 +167,11 @@ export function heldOutCounts(
   return { ...counts, heldOut: counts.test > 0 };
 }
 
+/** Whether a pairs dataset is too small for the server to hold any case out for the final score. */
+export function tooFewToHoldOut(total: number, mode: DataMode | null): boolean {
+  return mode === "pairs" && total > 0 && total < MIN_PAIRS_FOR_HELD_OUT;
+}
+
 /** Sum of the split fractions, rounded the way the split editor shows it. */
 export function splitSum(split: SplitFractions): number {
   return Math.round((split.train + split.val + split.test) * 100) / 100;

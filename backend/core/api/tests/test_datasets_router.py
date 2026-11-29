@@ -306,3 +306,14 @@ def test_column_roles_accept_a_file_wider_than_100_columns(datasets_client: Test
     wizard_state = resp.json()["wizard_state"]
     assert wizard_state["dataset_columns"] == columns
     assert wizard_state["columns_configured"] is True
+
+
+def test_validate_warns_when_too_few_cases_are_held_out(datasets_client: TestClient) -> None:
+    """Under five rows the split is valid but warns that no case is held out; five rows warn nothing."""
+    fractions = {"train": 0.5, "val": 0.25, "test": 0.25}
+    small = datasets_client.post("/datasets/validate", json={"row_count": 4, "fractions": fractions}).json()
+    assert small["valid"] is True
+    assert len(small["warnings"]) == 1
+    assert "not a held-out result" in small["warnings"][0]
+    enough = datasets_client.post("/datasets/validate", json={"row_count": 5, "fractions": fractions}).json()
+    assert enough["warnings"] == []
