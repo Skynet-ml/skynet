@@ -98,7 +98,6 @@ from .models import (
     ProgressEventModel,
     RunCallModel,
     RunCandidateModel,
-    RunFolderItemModel,
     SandboxTrialModel,
     StoragePackModel,
     TreeObjectModel,
@@ -492,7 +491,7 @@ def delete_run_rows(session: Session, run_ids: list[str], embeddings: ColumnElem
 
     A run delete and an account delete both call this before any other lock. The order is fixed:
     the jobs in key order, then the log, progress, embedding, checkpoint, trial, agent run, call,
-    candidate and folder rows, then the wallet and budget locks. A resume locks the job and then
+    candidate rows, then the wallet and budget locks. A resume locks the job and then
     the wallet, and a checkpoint write locks the job and then its checkpoint row. If a delete took
     a row or wallet lock before the job lock, it and such a writer could each wait for the other,
     and PostgreSQL would abort one (SKY-733).
@@ -520,7 +519,6 @@ def delete_run_rows(session: Session, run_ids: list[str], embeddings: ColumnElem
         BlackboxAgentRunModel,
         RunCallModel,
         RunCandidateModel,
-        RunFolderItemModel,
     ):
         deleted += _delete_rows(session, delete(model).where(model.optimization_id.in_(run_ids)))
     # The budgets close but stay: with their ledger rows they are the money record, with no key to the jobs.

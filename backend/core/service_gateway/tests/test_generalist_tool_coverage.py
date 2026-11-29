@@ -14,7 +14,6 @@ from core.service_gateway.agents.generalist import (
     _DESTRUCTIVE_TOOLS,
     _POST_SUBMIT_TOOLS,
     _SAFE_MUTATIONS,
-    _needs_approval,
 )
 
 # Agent-tagged routes the generalist deliberately does not see. Each one has a
@@ -24,16 +23,8 @@ _HIDDEN_FROM_GENERALIST = {
     "submit_unified_run_optimize_post",
     # Needs a black-box run ordinal the agent has no listing for, and returns a full transcript.
     "get_agent_run_optimizations",
-    # Folder organizing and the per-run cost breakdown are their own feature;
-    # this list keeps them out until that change gives them to the generalist.
-    "list_folders",
-    "list_folder_runs",
-    "list_runs_for_organizing",
-    "create_folder",
-    "update_folder",
-    "move_folder",
-    "move_runs_to_folder",
-    "delete_folder",
+    # The per-run cost breakdown is its own feature; this list keeps it out
+    # until that change gives it to the generalist.
     "get_usage_optimizations",
     # Metric hardening is a new feature; the generalist gets hardening tools in a later change.
     "create_hardening_job",
@@ -51,8 +42,6 @@ _HIDDEN_FROM_GENERALIST = {
     # The tree diff is the same owner-only debug data, read by the candidate replay (SKY-1022).
     "diff_trees_optimizations",
 }
-
-_FOLDER_WRITES = ("create_folder", "update_folder", "move_folder", "move_runs_to_folder", "delete_folder")
 
 
 @pytest.fixture(scope="module")
@@ -93,12 +82,3 @@ def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: s
     listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS
     assert sorted(agent_tool_names - listed - _HIDDEN_FROM_GENERALIST) == []
     assert sorted(_HIDDEN_FROM_GENERALIST - agent_tool_names) == []
-
-
-def test_folder_writes_keep_their_approval_cards() -> None:
-    """Exposed folder writes still ask first; the ones that change access ask even in auto-safe."""
-    for name in _FOLDER_WRITES:
-        assert _needs_approval(name, "ask") is True
-    for name in ("update_folder", "move_folder", "move_runs_to_folder", "delete_folder"):
-        assert _needs_approval(name, "auto_safe") is True
-    assert _needs_approval("create_folder", "auto_safe") is False

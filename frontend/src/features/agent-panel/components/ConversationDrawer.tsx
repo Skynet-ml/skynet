@@ -3,7 +3,8 @@
 import { EmptyState } from "@/shared/ui/empty-state";
 import { PingDot } from "@/shared/ui/ping-dot";
 import * as React from "react";
-import { DotsThree, PencilSimple, PushPin, PushPinSlash, Trash } from "@/shared/ui/icons";
+import { Reorder, useDragControls } from "motion/react";
+import { Copy, DotsThree, PencilSimple, PushPin, PushPinSlash, Trash } from "@/shared/ui/icons";
 
 import { Input } from "@/shared/ui/primitives/input";
 import { Popover as PopoverPrimitive } from "radix-ui";
@@ -13,15 +14,17 @@ import {
   COMPACT_POPOVER_PANEL_CLASS,
 } from "@/shared/ui/compact-popover-menu";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
-import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ConversationDrawerSkeleton } from "./ConversationDrawerSkeleton";
 
 import type { ConversationSummary } from "../lib/conversation-api";
+import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
+
+/** The date field a chat list sorts by. */
+export type ConversationSortField = "updatedAt" | "createdAt";
 
 /** The props of the chat list. */
 export interface ConversationListProps {
@@ -33,9 +36,24 @@ export interface ConversationListProps {
   unreadIds: ReadonlySet<string>;
   /** Conversations with a turn still streaming or waiting in the queue. */
   busyIds: ReadonlySet<string>;
-  query: string;
+  /** The date that orders the rows, names their day groups and shows as their age. */
+  sortBy?: ConversationSortField;
+  /** The empty-state title; the default says that no chat exists. */
+  emptyTitle?: string;
+  /**
+   * Set when the user orders the rows by hand. The list then shows the rows in the given
+   * order with no day groups, and a drag or Alt+Arrow moves a row inside its group.
+   * It gets the ids of that group in their new order.
+   */
+  onReorder?: (ids: string[]) => void;
+  /** Show the rows with no day groups and no section labels, pinned rows first. */
+  flat?: boolean;
+  /** Hide each row's repository or folder name, as a group heading above the rows shows it. */
+  hideWorkspace?: boolean;
   onPick: (id: string) => void;
   onRename: (id: string, title: string) => void;
+  /** Copy the chat to the clipboard. */
+  onCopy: (row: ConversationSummary) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
   onDelete: (id: string) => void;
 }
@@ -54,7 +72,11 @@ function dayStart(date: Date): number {
 
 // Pinned, then Today, Yesterday and one group for each older calendar date,
 // as the Codex chat list does.
-function groupConversationsByRecency(rows: ConversationSummary[]): ConversationGroup[] {
+function groupConversationsByRecency(
+  rows: ConversationSummary[],
+  sortBy: ConversationSortField,
+  manual: boolean,
+): ConversationGroup[] {
   const pinned: ConversationSummary[] = [];
   const dated = new Map<string, ConversationGroup>();
   const today = dayStart(new Date());
@@ -64,7 +86,13 @@ function groupConversationsByRecency(rows: ConversationSummary[]): ConversationG
       pinned.push(row);
       continue;
     }
-    const updated = new Date(row.updatedAt ?? 0);
+    if (manual) {
+      const group = dated.get("manual") ?? { key: "manual", label: "", rows: [] };
+      group.rows.push(row);
+      dated.set("manual", group);
+      continue;
+    }
+    const updated = new Date(row[sortBy] ?? 0);
     let key = "unknown";
     let label = msg("auto.features.agent.panel.components.conversationdrawer.section_unknown_date");
     if (!Number.isNaN(updated.getTime())) {
@@ -143,12 +171,19 @@ export function ConversationList({
   activeId,
   unreadIds,
   busyIds,
-  query,
+  sortBy = "updatedAt",
+  emptyTitle,
+  onReorder,
+  flat = false,
+  hideWorkspace = false,
   onPick,
   onRename,
+  onCopy,
   onTogglePin,
   onDelete,
 }: ConversationListProps) {
+  // What a screen reader hears after a keyboard move.
+  const [moveStatus, setMoveStatus] = React.useState("");
   const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
   const [deleting, setDeleting] = React.useState<ConversationSummary | null>(null);
 
@@ -165,46 +200,70 @@ export function ConversationList({
     return (
       <EmptyState
         variant="list"
-        title={
-          query.trim()
-            ? msg("auto.features.agent.panel.components.conversationdrawer.no_results")
-            : msg("auto.features.agent.panel.components.conversationdrawer.empty")
-        }
+        title={emptyTitle ?? msg("auto.features.agent.panel.components.conversationdrawer.empty")}
       />
     );
   }
   return (
     <div className="swap-in">
-      {groupConversationsByRecency(conversations).map((group) => (
-        <div key={group.key} className="mt-3">
-          <div className="px-2 pb-1 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
-            {group.label}
+      {groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat).map((group) => {
+        const ids = group.rows.map((row) => row.id);
+        const move = (id: string, delta: number) => {
+          const from = ids.indexOf(id);
+          const to = from + delta;
+          if (!onReorder || to < 0 || to >= ids.length) return;
+          const next = [...ids];
+          next[from] = ids[to]!;
+          next[to] = id;
+          onReorder(next);
+          setMoveStatus(
+            formatMsg("sidebar.chats.moved_position", { position: to + 1, count: ids.length }),
+          );
+        };
+        const rows = group.rows.map((row) => (
+          <ConversationRow
+            key={row.id}
+            row={row}
+            active={row.id === activeId}
+            unread={unreadIds.has(row.id)}
+            busy={busyIds.has(row.id)}
+            age={shortAge(row[sortBy])}
+            hideWorkspace={hideWorkspace}
+            onMove={onReorder ? (delta) => move(row.id, delta) : undefined}
+            onPick={onPick}
+            onTogglePin={onTogglePin}
+            renaming={renaming?.id === row.id}
+            onRenameStart={() => setRenaming(row)}
+            onRenameEnd={(title) => {
+              if (title && title !== row.title) onRename(row.id, title);
+              setRenaming(null);
+            }}
+            onCopy={() => onCopy(row)}
+            onDelete={() => setDeleting(row)}
+          />
+        ));
+        return (
+          <div key={group.key} className="mt-2 first:mt-0">
+            {group.label && !flat && (
+              <div className="px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+                {group.label}
+              </div>
+            )}
+            {onReorder ? (
+              <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
+                {rows}
+              </Reorder.Group>
+            ) : (
+              <ul>{rows}</ul>
+            )}
           </div>
-          <ul className="space-y-px">
-            {group.rows.map((row) => (
-              <ConversationRow
-                key={row.id}
-                row={row}
-                active={row.id === activeId}
-                unread={unreadIds.has(row.id)}
-                busy={busyIds.has(row.id)}
-                onPick={onPick}
-                onTogglePin={onTogglePin}
-                onRename={() => setRenaming(row)}
-                onDelete={() => setDeleting(row)}
-              />
-            ))}
-          </ul>
+        );
+      })}
+      {onReorder && (
+        <div role="status" aria-live="polite" className="sr-only">
+          {moveStatus}
         </div>
-      ))}
-      <RenameDialog
-        row={renaming}
-        onClose={() => setRenaming(null)}
-        onSave={(title) => {
-          if (renaming && title !== renaming.title) onRename(renaming.id, title);
-          setRenaming(null);
-        }}
-      />
+      )}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
@@ -222,66 +281,64 @@ export function ConversationList({
   );
 }
 
+const REVEAL_STEP_MS = 30;
+const REVEAL_GRAPHEME_MS = 90;
+// Letters of these scripts join or stack, so a title in one of them shows word by word.
+const JOINING_SCRIPT =
+  /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}]/u;
+
 /**
- * The "Rename chat" dialog. Each open starts with that chat's full title in the
- * draft and the focus selects all of it. It stays mounted, so closing animates.
+ * Split a title into the parts that show one after the other.
  *
  * Args:
- *   row: The chat to rename, or null when the dialog is closed.
- *   onClose: Called on Cancel, Escape or a click outside.
- *   onSave: Called with the trimmed, non-empty title.
+ *   text: The chat title.
+ *
+ * Returns:
+ *   The graphemes of the title, or its words when its letters join.
  */
-function RenameDialog({
-  row,
-  onClose,
-  onSave,
-}: {
-  row: ConversationSummary | null;
-  onClose: () => void;
-  onSave: (title: string) => void;
-}) {
-  const [draft, setDraft] = React.useState(row?.title ?? "");
-  const [shownRow, setShownRow] = React.useState(row);
-  if (row !== shownRow) {
-    setShownRow(row);
-    if (row) setDraft(row.title);
+function revealParts(text: string): string[] {
+  if (typeof Intl.Segmenter !== "function") return Array.from(text);
+  const granularity = JOINING_SCRIPT.test(text) ? "word" : "grapheme";
+  return Array.from(new Intl.Segmenter(undefined, { granularity }).segment(text), (s) => s.segment);
+}
+
+/**
+ * A chat title that shows a new text one grapheme after the other, each from a blur,
+ * as the session list of the Claude desktop app does. The first text shows at once.
+ *
+ * Args:
+ *   text: The title to show.
+ *   from: The title the row showed before this component mounted, when it showed one.
+ */
+function RevealTitle({ text, from = text }: { text: string; from?: string }) {
+  const [shown, setShown] = React.useState(from);
+  const [revealing, setRevealing] = React.useState(false);
+  if (text !== shown) {
+    setShown(text);
+    setRevealing(true);
   }
-  const trimmed = draft.trim();
+  const parts = React.useMemo(() => (revealing ? revealParts(text) : []), [revealing, text]);
+  React.useEffect(() => {
+    if (!revealing) return;
+    // Plain text comes back after the last part, so the letters shape and truncate as one run.
+    const timer = window.setTimeout(
+      () => setRevealing(false),
+      parts.length * REVEAL_STEP_MS + REVEAL_GRAPHEME_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [revealing, parts]);
+  if (!revealing) return text;
   return (
-    <Dialog open={row !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md">
-        <form
-          className="contents"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (trimmed) onSave(trimmed);
-          }}
-        >
-          <DialogTitleRow
-            title={msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
-            description={msg("auto.features.agent.panel.components.conversationdrawer.rename_hint")}
-          />
-          <Input
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onFocus={(e) => e.currentTarget.select()}
-            placeholder={msg(
-              "auto.features.agent.panel.components.conversationdrawer.rename_placeholder",
-            )}
-            aria-label={msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
-          />
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              {msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
-            </Button>
-            <Button type="submit" disabled={!trimmed}>
-              {msg("auto.features.agent.panel.components.conversationdrawer.save")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <>
+      <span className="sr-only">{text}</span>
+      <span aria-hidden="true" className="title-reveal">
+        {parts.map((part, index) => (
+          <span key={index} style={{ "--i": index } as React.CSSProperties}>
+            {part}
+          </span>
+        ))}
+      </span>
+    </>
   );
 }
 
@@ -290,179 +347,278 @@ interface RowProps {
   active: boolean;
   unread: boolean;
   busy: boolean;
+  /** The short age that shows at the row's end. */
+  age: string;
+  /** Hide the repository or folder name. */
+  hideWorkspace: boolean;
+  /** Set when the user can move the row: called with -1 (up) or 1 (down). */
+  onMove?: (delta: number) => void;
   onPick: (id: string) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
-  onRename: () => void;
+  /** The row shows its title in a text field. */
+  renaming: boolean;
+  onRenameStart: () => void;
+  /** Called with the trimmed new title, or null when the user cancels. */
+  onRenameEnd: (title: string | null) => void;
+  onCopy: () => void;
   onDelete: () => void;
 }
 
-// Hidden actions must not take clicks. Touch screens have no hover, so they
-// always show the actions there (the age gives way to them).
-const ROW_ACTIONS_CLASS =
-  "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100";
-
-const HOVER_BUTTON_CLASS =
-  "size-6 rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground";
+/**
+ * The text field that takes the place of a chat row while the user renames the chat.
+ * Enter or a click outside saves; Escape cancels.
+ *
+ * Args:
+ *   title: The chat's title before the rename.
+ *   onEnd: Called one time, with the trimmed text, or null on Escape.
+ */
+function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | null) => void }) {
+  const [draft, setDraft] = React.useState(title);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  // Enter ends the rename, which removes the field; that blur must not end it again.
+  const ended = React.useRef(false);
+  const end = (value: string | null) => {
+    if (ended.current) return;
+    ended.current = true;
+    onEnd(value);
+  };
+  React.useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+  return (
+    <div className="px-2 py-1.5">
+      <Input
+        ref={inputRef}
+        type="text"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            end(draft.trim());
+          }
+          if (e.key === "Escape") end(null);
+        }}
+        onBlur={() => end(draft.trim())}
+        maxLength={120}
+        aria-label={msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
+        className="h-7 px-2 text-[0.6875rem] font-medium"
+        dir="auto"
+      />
+    </div>
+  );
+}
 
 function ConversationRow({
   row,
   active,
   unread,
   busy,
+  age,
+  hideWorkspace,
+  onMove,
   onPick,
   onTogglePin,
-  onRename,
+  renaming,
+  onRenameStart,
+  onRenameEnd,
+  onCopy,
   onDelete,
 }: RowProps) {
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const controls = useDragControls();
+  // A drag that ends on the row also sends a click; that click must not open the chat.
+  const dragged = React.useRef(false);
   const showUnread = unread && !active;
   const title =
     row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
 
-  return (
-    <li className="group/row relative">
+  // The rename field takes the place of the title, so the title mounts again after a rename.
+  // It starts from the title of before the rename, so a changed title shows part by part.
+  const [wasRenaming, setWasRenaming] = React.useState(renaming);
+  const [titleBeforeRename, setTitleBeforeRename] = React.useState<string>();
+  if (renaming !== wasRenaming) {
+    setWasRenaming(renaming);
+    if (renaming) setTitleBeforeRename(title);
+  }
+  const body = renaming ? (
+    <RenameField title={row.title} onEnd={onRenameEnd} />
+  ) : (
+    // The same box, type and spacing as an optimization row, so the two lists line up.
+    <div
+      className={cn(
+        "flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 py-2 text-[0.6875rem] transition-all duration-150 lg:min-h-0",
+        active
+          ? "bg-sidebar-accent text-sidebar-accent-foreground"
+          : cn(
+              "hover:bg-sidebar-accent/30 hover:text-foreground",
+              menuOpen && "bg-sidebar-accent/30",
+              showUnread ? "text-foreground" : "text-muted-foreground",
+            ),
+      )}
+    >
       <button
         type="button"
-        onClick={() => onPick(row.id)}
+        onClick={() => {
+          if (!dragged.current) onPick(row.id);
+        }}
+        onPointerDown={onMove ? (e) => controls.start(e) : undefined}
+        onKeyDown={
+          onMove
+            ? (e) => {
+                if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                e.preventDefault();
+                onMove(e.key === "ArrowUp" ? -1 : 1);
+              }
+            : undefined
+        }
         aria-current={active ? "page" : undefined}
         className={cn(
-          "flex h-11 w-full lg:h-[30px] cursor-pointer items-center gap-1.5 rounded-lg ps-2 pe-2 text-start text-sm transition-colors duration-100",
+          "flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-2 overflow-hidden rounded-sm text-start lg:min-h-0",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-          active
-            ? "bg-accent text-foreground"
-            : cn(
-                "hover:bg-accent/60",
-                menuOpen && "bg-accent/60",
-                showUnread ? "text-foreground" : "text-foreground/80",
-              ),
         )}
       >
         {busy ? (
           <span aria-label={msg("agent.parallel.busy_indicator")} className="shrink-0">
             <PingDot size="sm" tone="agent" />
           </span>
-        ) : showUnread ? (
-          <span
-            aria-label={msg(
-              "auto.features.agent.panel.components.conversationdrawer.unread_indicator",
-            )}
-            className="size-2 shrink-0 rounded-full bg-primary-fill"
-          />
         ) : (
-          row.pinned && (
-            <PushPin className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          showUnread && (
+            <span
+              aria-label={msg(
+                "auto.features.agent.panel.components.conversationdrawer.unread_indicator",
+              )}
+              className="size-1.5 shrink-0 rounded-full bg-primary-fill"
+            />
           )
         )}
-        <span className={cn("min-w-0 flex-1 truncate", showUnread && "font-medium")}>{title}</span>
+        <span className="block min-w-0 flex-1 truncate font-medium leading-tight" title={title}>
+          <RevealTitle text={title} from={titleBeforeRename} />
+        </span>
+        {row.workspace && !hideWorkspace && (
+          <span
+            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70"
+            title={workspaceFullName(row.workspace)}
+            dir="auto"
+          >
+            {workspaceShortName(row.workspace)}
+          </span>
+        )}
         {row.source === "hosted" && (
           <span className="shrink-0 rounded border border-border px-1 text-[0.625rem] font-medium text-muted-foreground">
             {msg("agent.web_chat.tag")}
           </span>
         )}
-        {/* The age gives way to the row actions on hover, in the same place. */}
-        <span
-          className={cn(
-            "shrink-0 text-xs tabular-nums text-muted-foreground",
-            "pointer-coarse:hidden group-hover/row:invisible group-focus-within/row:invisible",
-            menuOpen && "invisible",
-          )}
-        >
-          {shortAge(row.updatedAt)}
+        {row.pinned && (
+          <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
+        )}
+        <span className="shrink-0 text-[0.625rem] tabular-nums text-muted-foreground/70">
+          {age}
         </span>
       </button>
-      <div
-        className={cn(
-          "absolute inset-y-0 end-1 flex items-center gap-0.5",
-          ROW_ACTIONS_CLASS,
-          menuOpen && "pointer-events-auto opacity-100",
-        )}
-      >
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          autoTooltip={false}
-          onClick={() => onTogglePin(row.id, !row.pinned)}
-          className={HOVER_BUTTON_CLASS}
-          aria-label={
-            row.pinned
-              ? msg("auto.features.agent.panel.components.conversationdrawer.unpin")
-              : msg("auto.features.agent.panel.components.conversationdrawer.pin")
-          }
-        >
-          {row.pinned ? (
-            <PushPinSlash className="size-3.5" aria-hidden="true" />
-          ) : (
-            <PushPin className="size-3.5" aria-hidden="true" />
-          )}
-        </Button>
-        <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
-          <PopoverPrimitive.Trigger asChild>
-            <Button
+      <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        <PopoverPrimitive.Trigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            autoTooltip={false}
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+            aria-label={msg("auto.features.agent.panel.components.conversationdrawer.row_menu")}
+          >
+            <DotsThree
+              className={cn(
+                "size-3.5 transition-colors duration-150 motion-reduce:transition-none",
+                menuOpen && "text-foreground",
+              )}
+              aria-hidden="true"
+            />
+          </Button>
+        </PopoverPrimitive.Trigger>
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Content
+            align="end"
+            side="bottom"
+            sideOffset={6}
+            collisionPadding={8}
+            className={COMPACT_POPOVER_PANEL_CLASS}
+          >
+            <button
               type="button"
-              variant="ghost"
-              size="icon-xs"
-              autoTooltip={false}
-              className={cn(HOVER_BUTTON_CLASS, menuOpen && "bg-foreground/10 text-foreground")}
-              aria-label={msg("auto.features.agent.panel.components.conversationdrawer.row_menu")}
+              onClick={() => {
+                onTogglePin(row.id, !row.pinned);
+                setMenuOpen(false);
+              }}
+              className={COMPACT_POPOVER_ITEM_CLASS}
             >
-              <DotsThree className="size-3.5" aria-hidden="true" />
-            </Button>
-          </PopoverPrimitive.Trigger>
-          <PopoverPrimitive.Portal>
-            <PopoverPrimitive.Content
-              align="end"
-              side="bottom"
-              sideOffset={6}
-              collisionPadding={8}
-              className={COMPACT_POPOVER_PANEL_CLASS}
+              {row.pinned ? (
+                <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} />
+              ) : (
+                <PushPin className={COMPACT_POPOVER_ICON_CLASS} />
+              )}
+              {row.pinned
+                ? msg("auto.features.agent.panel.components.conversationdrawer.unpin")
+                : msg("auto.features.agent.panel.components.conversationdrawer.pin")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onRenameStart();
+              }}
+              className={COMPACT_POPOVER_ITEM_CLASS}
             >
-              <button
-                type="button"
-                onClick={() => {
-                  onTogglePin(row.id, !row.pinned);
-                  setMenuOpen(false);
-                }}
-                className={COMPACT_POPOVER_ITEM_CLASS}
-              >
-                {row.pinned ? (
-                  <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} />
-                ) : (
-                  <PushPin className={COMPACT_POPOVER_ICON_CLASS} />
-                )}
-                {row.pinned
-                  ? msg("auto.features.agent.panel.components.conversationdrawer.unpin")
-                  : msg("auto.features.agent.panel.components.conversationdrawer.pin")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onRename();
-                }}
-                className={COMPACT_POPOVER_ITEM_CLASS}
-              >
-                <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} />
-                {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onDelete();
-                }}
-                className={cn(
-                  COMPACT_POPOVER_ITEM_CLASS,
-                  "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
-                )}
-              >
-                <Trash className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")} />
-                {msg("auto.features.agent.panel.components.conversationdrawer.delete_menu")}
-              </button>
-            </PopoverPrimitive.Content>
-          </PopoverPrimitive.Portal>
-        </PopoverPrimitive.Root>
-      </div>
-    </li>
+              <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} />
+              {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onCopy();
+              }}
+              className={COMPACT_POPOVER_ITEM_CLASS}
+            >
+              <Copy className={COMPACT_POPOVER_ICON_CLASS} />
+              {msg("agent.copy_chat.label")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onDelete();
+              }}
+              className={cn(
+                COMPACT_POPOVER_ITEM_CLASS,
+                "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
+              )}
+            >
+              <Trash className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")} />
+              {msg("auto.features.agent.panel.components.conversationdrawer.delete_menu")}
+            </button>
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
+    </div>
+  );
+  if (!onMove) return <li className="group/row relative">{body}</li>;
+  return (
+    <Reorder.Item
+      value={row.id}
+      dragListener={false}
+      dragControls={controls}
+      onDragStart={() => {
+        dragged.current = true;
+      }}
+      onDragEnd={() => {
+        window.setTimeout(() => {
+          dragged.current = false;
+        }, 0);
+      }}
+      className="group/row relative select-none"
+    >
+      {body}
+    </Reorder.Item>
   );
 }

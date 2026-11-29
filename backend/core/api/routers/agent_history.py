@@ -4,7 +4,8 @@ Backs the agent panel's history drawer. Each user owns their own threads;
 ownership is enforced on every read and write by comparing the
 authenticated principal to the row's ``username``. The companion writer
 that *populates* these tables lives in :mod:`generalist_agent` — this
-router only reads, renames, pins, and archives.
+router only reads, renames, pins, binds to a repository or local folder,
+and archives.
 
 A run keeps the setup chat that created it (``jobs.conversation_id``), and
 :func:`conversation_detail` builds that chat for ``GET /optimizations/{id}/chat``.
@@ -18,11 +19,11 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, load_only
@@ -45,12 +46,42 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_media import attach_media_to_chat
+from .connectors import local_folder
 
 logger = logging.getLogger(__name__)
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_LIST = 100
 DEFAULT_LIST = 50
+LOCAL_PROVIDER = "local"
+
+
+# The repository or local folder a chat is about. A ``local`` binding names the
+# folder in ``repo_path``; a host binding names ``owner/name`` in ``repository``.
+class ConversationWorkspace(BaseModel):
+    repo_provider: Literal["github", "gitlab", "bitbucket", "local"]
+    repository: str | None = Field(default=None, max_length=255)
+    repo_path: str | None = Field(default=None, max_length=4096)
+
+    @model_validator(mode="after")
+    def _one_source(self) -> ConversationWorkspace:
+        """Keep exactly the source field that the provider uses, stripped.
+
+        Returns:
+            The binding with its source field stripped.
+
+        Raises:
+            ValueError: When the provider's source field is blank or the other field is set.
+        """
+        local = self.repo_provider == LOCAL_PROVIDER
+        used, unused = ("repo_path", "repository") if local else ("repository", "repo_path")
+        value = (getattr(self, used) or "").strip()
+        if not value:
+            raise ValueError(f"{used} is required for repo_provider {self.repo_provider!r}")
+        if getattr(self, unused) is not None:
+            raise ValueError(f"{unused} must be null for repo_provider {self.repo_provider!r}")
+        setattr(self, used, value)
+        return self
 
 
 class ConversationSummary(BaseModel):
@@ -63,6 +94,7 @@ class ConversationSummary(BaseModel):
     created_at: datetime
     updated_at: datetime
     preview: str | None = Field(default=None, description="Trimmed first user message.")
+    workspace: ConversationWorkspace | None = None
 
 
 class ConversationDetail(BaseModel):
@@ -75,6 +107,7 @@ class ConversationDetail(BaseModel):
     created_at: datetime
     updated_at: datetime
     messages: list[ConversationMessage]
+    workspace: ConversationWorkspace | None = None
 
 
 class ConversationMessage(BaseModel):
@@ -108,6 +141,8 @@ class ConversationPatchRequest(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
     pinned: bool | None = None
+    # Explicit null unbinds the chat; an absent field keeps its binding.
+    workspace: ConversationWorkspace | None = None
 
 
 # Fork keeps every turn before the user turn with this 0-based number.
@@ -133,7 +168,47 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         created_at=cast(datetime, row.created_at),
         updated_at=cast(datetime, row.updated_at),
         preview=preview,
+        workspace=row_workspace(row),
     )
+
+
+def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
+    """Read a conversation's repository or local folder binding.
+
+    Args:
+        row: Loaded ``AgentConversationModel``.
+
+    Returns:
+        The binding, or ``None`` for an unbound chat.
+    """
+    if not row.repo_provider:
+        return None
+    return ConversationWorkspace(repo_provider=row.repo_provider, repository=row.repository, repo_path=row.repo_path)
+
+
+def bind_workspace(row: AgentConversationModel, workspace: ConversationWorkspace | None) -> None:
+    """Store a conversation's binding, or clear it, after the local folder check.
+
+    The binding only names the source. The agent's file tools check the
+    folder again on every read, so storing it gives no file access.
+
+    Args:
+        row: The conversation to bind; the caller commits it.
+        workspace: The new binding, or ``None`` to unbind the chat.
+
+    Raises:
+        DomainError: 400 ``local.not_available`` for a local folder outside
+            desktop local mode; 400 ``connectors.invalid_ref`` or
+            ``local.folder_not_picked`` for a folder the app may not read.
+    """
+    if workspace is not None and workspace.repo_provider == LOCAL_PROVIDER:
+        # The local folder routes answer 404 here; a 404 on a chat PATCH would read as an unknown chat.
+        if not settings.local_mode:
+            raise DomainError("local.not_available", status=400)
+        local_folder(cast(str, workspace.repo_path))
+    row.repo_provider = cast(Any, workspace.repo_provider if workspace else None)
+    row.repository = cast(Any, workspace.repository if workspace else None)
+    row.repo_path = cast(Any, workspace.repo_path if workspace else None)
 
 
 def create_agent_history_router(*, job_store) -> APIRouter:
@@ -266,18 +341,19 @@ def create_agent_history_router(*, job_store) -> APIRouter:
     @router.patch(
         "/agent/conversations/{conversation_id}",
         response_model=ConversationSummary,
-        summary="Rename or pin/unpin a conversation",
+        summary="Rename, pin/unpin or bind a conversation",
     )
     def patch_conversation(
         conversation_id: str,
         req: ConversationPatchRequest,
         user: AuthenticatedUserDep,
     ) -> ConversationSummary:
-        """Patch ``title`` and/or ``pinned`` on an owned conversation.
+        """Patch ``title``, ``pinned`` and/or ``workspace`` on an owned conversation.
 
         Args:
             conversation_id: UUID of the conversation to patch.
             req: Partial update body; at least one field must be supplied.
+                An explicit ``workspace: null`` unbinds the chat.
             user: Authenticated caller; must own the row.
 
         Returns:
@@ -285,9 +361,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 422 when no field supplied, 404 when unknown,
-                403 when the caller does not own the row.
+                403 when the caller does not own the row, 400 when a local
+                folder binding is refused (see :func:`bind_workspace`).
         """
-        if req.title is None and req.pinned is None:
+        if req.title is None and req.pinned is None and "workspace" not in req.model_fields_set:
             raise DomainError("agent.conversation.patch_requires_field", status=422)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
@@ -299,6 +376,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.title = cast(Any, req.title.strip())
             if req.pinned is not None:
                 row.pinned = cast(Any, req.pinned)
+            if "workspace" in req.model_fields_set:
+                bind_workspace(row, req.workspace)
             row.updated_at = cast(Any, datetime.now(UTC))
             session.commit()
             session.refresh(row)
@@ -375,6 +454,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 title=source.title,
                 pinned=False,
                 archived_at=None,
+                # A fork is about the same repository or folder as its source.
+                repo_provider=source.repo_provider,
+                repository=source.repository,
+                repo_path=source.repo_path,
                 created_at=now,
                 updated_at=now,
             )
@@ -523,7 +606,7 @@ def conversation_detail(
             )
         )
     if run_started_at is not None:
-        # The owner's later pins, archives and turns are not part of this run's setup.
+        # The owner's later pins, archives, bindings and turns are not part of this run's setup.
         return ConversationDetail(
             id=cast(str, row.id),
             title=cast(str, row.title),
@@ -541,6 +624,7 @@ def conversation_detail(
         created_at=cast(datetime, row.created_at),
         updated_at=cast(datetime, row.updated_at),
         messages=messages,
+        workspace=row_workspace(row),
     )
 
 

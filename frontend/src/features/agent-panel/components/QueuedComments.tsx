@@ -31,7 +31,7 @@ function IconAction({
   children: React.ReactNode;
 }) {
   return (
-    <TooltipButton delayDuration={250} tooltip={label}>
+    <TooltipButton tooltip={label}>
       <button
         type="button"
         onClick={onClick}
@@ -63,7 +63,7 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
   const goTo = msg("agent.line_comments.go_to");
   return (
     <li className="group flex h-7 items-center gap-2 ps-2.5 pe-1.5 text-xs transition-colors hover:bg-foreground/[0.03]">
-      <TooltipButton delayDuration={250} tooltip={goTo}>
+      <TooltipButton tooltip={goTo}>
         <button
           type="button"
           onClick={() => onOpen(c)}

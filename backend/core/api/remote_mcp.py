@@ -53,7 +53,7 @@ from .mcp_oauth import (
 )
 from .response_limits import AGENT_DEFAULT_LIST, AGENT_MAX_LIST, clamp_limit
 from .routers._helpers import _grant_role, build_summary, load_job_for_user
-from .routers.constants import VALID_STATUSES
+from .routers.constants import FINAL_STATUSES, VALID_STATUSES
 from .routers.optimizations._local import execution_budget_view
 from .routers.optimizations.detail import _delta_offset
 from .routers.optimizations.lifecycle import cancel_optimization
@@ -62,7 +62,6 @@ from .sharing_access import ShareRole, role_rank
 logger = logging.getLogger(__name__)
 
 _PRINCIPAL_STATE_KEY = "mcp_principal"
-_TERMINAL_STATUSES = frozenset({"success", "failed", "cancelled", "stopped"})
 _STORED_REASON_TERMS = ("cancellationReason", "pauseReason")
 _CANDIDATE_PAGE = 500
 
@@ -217,12 +216,12 @@ def get_run(
     job_data = _run_access(job_store, optimization_id, user, ShareRole.viewer)
     summary = _run_summary(job_data, locale)
     status = str(summary.get("status"))
-    result = job_data.get("result") if status in _TERMINAL_STATUSES else None
+    result = job_data.get("result") if status in FINAL_STATUSES else None
     return {
         "run": summary,
         "execution_budget": execution_budget_view(job_store, job_data),
         "result": result if isinstance(result, dict) else None,
-        "terminal": status in _TERMINAL_STATUSES,
+        "terminal": status in FINAL_STATUSES,
     }
 
 
@@ -259,7 +258,7 @@ def get_run_progress(
     return {
         "optimization_id": optimization_id,
         "status": status,
-        "terminal": status in _TERMINAL_STATUSES,
+        "terminal": status in FINAL_STATUSES,
         "progress_offset": offset,
         # Not ``count``: events that arrive after the count read are already in ``events``.
         "next_since": offset + len(events),

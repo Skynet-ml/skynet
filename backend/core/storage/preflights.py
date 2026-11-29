@@ -34,6 +34,7 @@ _COSMETIC_FIELDS = {
     "execution_budget_revision",
     "execution_budget_generation",
     "max_cost_cents",
+    "plan_shares",
     "dataset_filename",
     "recipe",
     # The setup chat names the run's origin, not an input it executes.

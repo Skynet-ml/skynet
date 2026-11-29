@@ -31,6 +31,7 @@ import {
   type ConversationSummary,
   type ListConversationsParams,
 } from "../lib/conversation-api";
+import type { ChatWorkspace } from "../lib/chat-workspace";
 
 const LAST_SEEN_STORAGE_KEY = "app.agent.conversations.lastSeen";
 
@@ -109,6 +110,8 @@ export interface ConversationStoreState {
   refresh: (params?: ListConversationsParams) => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
   togglePin: (id: string, pinned: boolean) => Promise<void>;
+  /** Bind a chat to a repository or folder, or clear it with null. Resolves false when the save fails. */
+  setWorkspace: (id: string, workspace: ChatWorkspace | null) => Promise<boolean>;
   remove: (id: string) => Promise<boolean>;
   upsertFromMeta: (id: string, title: string) => void;
   /** Set a model title, only on a listed row that still shows ``cutTitle``. */
@@ -249,6 +252,24 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     [conversations, applyPatch, announce],
   );
 
+  const setWorkspace = React.useCallback(
+    async (id: string, workspace: ChatWorkspace | null) => {
+      const prevRows = conversations;
+      setConversations((rows) =>
+        rows.map((row) => (row.id === id ? { ...row, workspace } : row)),
+      );
+      const updated = await patchConversation(id, { workspace });
+      if (updated) {
+        applyPatch(updated);
+        announce();
+      } else {
+        setConversations(prevRows);
+      }
+      return updated !== null;
+    },
+    [conversations, applyPatch, announce],
+  );
+
   const remove = React.useCallback(
     async (id: string) => {
       const prevRows = conversations;
@@ -339,6 +360,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     refresh,
     rename,
     togglePin,
+    setWorkspace,
     remove,
     upsertFromMeta,
     applyTitle,

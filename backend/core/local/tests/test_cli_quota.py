@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from ...config import Settings
-from .. import cli_quota
+from .. import calibration_state, cli_quota
 
 # Shapes from real reads (codex-cli 0.163.0 and Claude's usage endpoint), with synthetic values.
 CODEX_LIMITS = {
@@ -273,6 +273,18 @@ def test_refresh_runs_the_local_cost_command_once_per_period(tmp_path: Path) -> 
     assert runs == [["-p", "/cost", "--no-session-persistence", "--setting-sources", "project", "--strict-mcp-config"]]
 
 
+def test_refresh_inside_the_calibrator_is_noted_for_quiet_mode(tmp_path: Path) -> None:
+    """A refresh that the calibrator starts records its process, so quiet mode does not stop it."""
+    settings, _log = _fake_claude(tmp_path, 0)
+    calibration_state.forget_started()
+    try:
+        with calibration_state.calibrator_bypass():
+            assert cli_quota.refresh_claude_sign_in(settings) is True
+        assert len(calibration_state.started_pids()) == 1
+    finally:
+        calibration_state.forget_started()
+
+
 def test_refresh_fails_when_claude_fails_or_is_missing(tmp_path: Path) -> None:
     """A non-zero exit or a missing binary is not a refresh."""
     settings, _log = _fake_claude(tmp_path, 1)
@@ -380,6 +392,24 @@ def test_an_unavailable_read_drops_a_good_quota_older_than_the_limit(monkeypatch
     now[0] += 2
     later = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
     assert later["status"] == "unavailable"
+
+
+def test_quota_age_counts_from_the_good_read_not_from_its_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A good quota served again after a failed read keeps the age of its own read."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    now = [1_000.0]
+    monkeypatch.setattr(cli_quota.time, "monotonic", lambda: now[0])
+    good = _good_quota("2030-01-01T00:00:00+00:00")
+    served = cli_quota._cached_quota("claude", lambda: good)
+    assert cli_quota.quota_age("claude", served) == 0.0
+
+    now[0] += 90
+    served = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
+
+    assert served == good
+    assert cli_quota.quota_age("claude", served) == 90.0
+    assert cli_quota.quota_age("codex", served) is None
+    assert cli_quota.quota_age("claude", _good_quota(None)) is None
 
 
 def test_an_unavailable_read_keeps_a_fresh_good_quota(monkeypatch: pytest.MonkeyPatch) -> None:

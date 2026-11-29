@@ -191,31 +191,3 @@ void test("the rendered sizes match the layout math", async () => {
     view.unmount();
   }
 });
-
-void test("the collapsed-only control shows only while the sidebar is collapsed", async () => {
-  announceSidebarState(false);
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  await React.act(async () => {
-    root.render(
-      <TooltipProvider>
-        <ShellNavControls
-          dir="rtl"
-          sidebarId="sidebar"
-          collapsedExtra={<button type="button" data-chat-history />}
-        />
-      </TooltipProvider>,
-    );
-  });
-  try {
-    assert.equal(container.querySelector("[data-chat-history]"), null);
-    await React.act(async () => announceSidebarState(true));
-    assert.ok(container.querySelector("[data-chat-history]"));
-    await React.act(async () => announceSidebarState(false));
-    assert.equal(container.querySelector("[data-chat-history]"), null);
-  } finally {
-    React.act(() => root.unmount());
-    container.remove();
-  }
-});

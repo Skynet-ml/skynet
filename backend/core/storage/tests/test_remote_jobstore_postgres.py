@@ -32,6 +32,7 @@ from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic.config import Config
@@ -595,6 +596,53 @@ def test_claim_orders_by_user_in_flight_then_age(store: RemoteDBJobStore) -> Non
         assert claimed == [f"{prefix}-a1", f"{prefix}-b1", f"{prefix}-a2"]
     finally:
         store.delete_jobs(ids)
+
+
+def test_list_rows_read_the_repository_target_from_jsonb(store: RemoteDBJobStore) -> None:
+    """The sidebar list reads ``payload.target.repo`` with JSONB path operators on Postgres.
+
+    SQLite tests cover the same query with ``json_extract``. Here a missing key, a
+    ``target: null``, a JSON ``null`` payload and a run with no payload update each read as no repo.
+
+    Args:
+        store: The live store.
+    """
+    username = f"repo-list-{uuid.uuid4().hex[:8]}"
+    payloads: dict[str, Any] = {
+        "hosted": {"target": {"kind": "repo", "repo": {"provider": "github", "repository": "acme/ranker"}}},
+        "folder": {
+            "target": {
+                "kind": "repo",
+                "repo": {"provider": "local", "repository": "local/ranker", "path": "/Users/me/ranker"},
+            }
+        },
+        "other": {"target": {"kind": "other"}},
+        "no_repo": {"target": {"kind": "repo"}},
+        "null_target": {"target": None},
+        "no_target": {"rows": [1]},
+        "null_payload": None,
+    }
+    ids = {name: f"{username}-{name}" for name in [*payloads, "untouched"]}
+    for name, oid in ids.items():
+        store.create_job(oid, username=username)
+        if name in payloads:
+            store.update_job(oid, payload=payloads[name])
+    try:
+        rows = {row["optimization_id"]: row for row in store.list_jobs(username=username)}
+
+        assert set(rows) == set(ids.values())
+        assert all(row["payload"] is None for row in rows.values())
+        assert rows[ids["hosted"]]["repo"] == {"provider": "github", "repository": "acme/ranker", "path": None}
+        assert rows[ids["folder"]]["repo"] == {
+            "provider": "local",
+            "repository": "local/ranker",
+            "path": "/Users/me/ranker",
+        }
+        assert rows[ids["no_repo"]]["repo"] == {"provider": None, "repository": None, "path": None}
+        for name in ("other", "null_target", "no_target", "null_payload", "untouched"):
+            assert rows[ids[name]]["repo"] is None, name
+    finally:
+        store.delete_jobs(list(ids.values()))
 
 
 @pytest.fixture

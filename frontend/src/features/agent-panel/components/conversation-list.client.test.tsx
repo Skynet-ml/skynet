@@ -64,19 +64,22 @@ async function mount() {
   document.body.append(container);
   const root = createRoot(container);
   const noop = () => {};
-  const show = (rows: typeof ROWS, loading = false) =>
+  const renames: Array<[string, string]> = [];
+  const copies: string[] = [];
+  const show = (rows: typeof ROWS, loading = false, hideWorkspace = false) =>
     React.act(async () =>
       root.render(
         <LocaleProvider initialLocale="en">
           <ConversationList
             conversations={rows as never}
             loading={loading}
+            hideWorkspace={hideWorkspace}
             activeId={null}
             unreadIds={new Set()}
             busyIds={new Set()}
-            query=""
             onPick={noop}
-            onRename={noop}
+            onRename={(id: string, title: string) => renames.push([id, title])}
+            onCopy={(row: { id: string }) => copies.push(row.id)}
             onTogglePin={noop}
             onDelete={noop}
           />
@@ -84,7 +87,7 @@ async function mount() {
       ),
     );
   await show(ROWS);
-  return { container, root, show };
+  return { container, root, show, renames, copies };
 }
 
 /** Open row `index`'s menu and pick the action named `label`. */
@@ -108,88 +111,165 @@ async function click(el: Element) {
   });
 }
 
-void test("hidden row actions take no clicks until hover or focus, and show on touch", async () => {
+/** Type `value` into the rename field. */
+async function typeTitle(value: string) {
+  await React.act(async () => {
+    const input = renameInput()!;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+/** Press `key` in the rename field. */
+async function press(key: string) {
+  await React.act(async () => {
+    renameInput()!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    );
+  });
+}
+
+void test("a chat row has the box of an optimization row, and Pin is only in its menu", async () => {
   const { container, root } = await mount();
-  const pin = container.querySelector('button[aria-label="Pin"]');
-  assert.ok(pin, container.innerHTML);
-  const actions = pin.parentElement!.className.split(/\s+/);
-  for (const cls of [
-    "pointer-events-none",
-    "opacity-0",
-    "group-hover/row:pointer-events-auto",
-    "group-focus-within/row:pointer-events-auto",
-    "pointer-coarse:pointer-events-auto",
-    "pointer-coarse:opacity-100",
-  ]) {
-    assert.ok(actions.includes(cls), `missing ${cls}`);
+  assert.equal(container.querySelector('button[aria-label="Pin"]'), null);
+  const box = container.querySelector("li > div")!.className.split(/\s+/);
+  for (const cls of ["min-h-[44px]", "lg:min-h-0", "px-2", "py-2", "text-[0.6875rem]"]) {
+    assert.ok(box.includes(cls), `missing ${cls}`);
   }
-  const row = container.querySelector("li > button")!.className.split(/\s+/);
-  assert.ok(row.includes("h-11") && row.includes("lg:h-[30px]"));
+  await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
+  assert.ok([...document.querySelectorAll("button")].some((b) => b.textContent === "Pin"));
   await React.act(async () => root.unmount());
   container.remove();
 });
 
-void test("each rename opens with that chat's full title in the draft", async () => {
+void test("rename opens a field in that chat's row, with the full title selected", async () => {
   const { container, root } = await mount();
   for (const [index, title] of [
     [0, "Tune the ranking prompt"],
     [1, "Fix the flaky metric"],
   ] as const) {
-    const menus = container.querySelectorAll('button[aria-label="More actions"]');
-    assert.equal(menus.length, 2, container.innerHTML);
-    await click(menus[index]!);
-    const rename = [...document.querySelectorAll("button")].find(
-      (b) => b.textContent === "Rename chat",
-    );
-    assert.ok(rename, document.body.innerHTML);
-    await click(rename);
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="Rename chat"]');
+    await pickAction(container, index, "Rename chat");
+    const input = renameInput();
     assert.ok(input, document.body.innerHTML);
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+    assert.equal(input.closest("li"), container.querySelectorAll("li")[index]);
     assert.equal(input.value, title);
     assert.deepEqual([input.selectionStart, input.selectionEnd], [0, title.length]);
-    const cancel = [...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel");
-    await click(cancel!);
+    await press("Escape");
+    assert.equal(renameInput(), null);
   }
   await React.act(async () => root.unmount());
   container.remove();
 });
 
-void test("a chat that leaves the list closes its dialog, and the dialog does not come back", async () => {
+void test("Enter saves the trimmed title one time, and Escape or no change saves nothing", async () => {
+  const { container, root, renames } = await mount();
+  await pickAction(container, 0, "Rename chat");
+  await typeTitle("  New name  ");
+  await press("Enter");
+  assert.equal(renameInput(), null);
+  assert.deepEqual(renames, [["a", "New name"]]);
+
+  await pickAction(container, 1, "Rename chat");
+  await typeTitle("Half typed");
+  await press("Escape");
+  await pickAction(container, 1, "Rename chat");
+  assert.equal(renameInput()!.value, "Fix the flaky metric");
+  await press("Enter");
+  await pickAction(container, 1, "Rename chat");
+  await typeTitle("   ");
+  await press("Enter");
+  assert.deepEqual(renames, [["a", "New name"]]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a chat that leaves the list closes its rename field and its delete dialog", async () => {
   const { container, root, show } = await mount();
-  for (const [label, text] of [
-    ["Rename chat", "Keep it short and recognizable"],
-    ["Delete…", "Delete chat?"],
-  ] as const) {
-    await pickAction(container, 0, label);
-    assert.ok(dialogShows(text), document.body.innerHTML);
-    await show([], true);
-    assert.equal(dialogShows(text), false);
-    await show(ROWS);
-    assert.equal(dialogShows(text), false);
-    await pickAction(container, 0, label);
-    assert.ok(dialogShows(text));
-    await show(ROWS.slice(1));
-    assert.equal(dialogShows(text), false);
-    await show(ROWS);
-    assert.equal(dialogShows(text), false);
-  }
+  await pickAction(container, 0, "Rename chat");
+  assert.ok(renameInput());
+  await show(ROWS.slice(1));
+  assert.equal(renameInput(), null);
+  await show(ROWS);
+  assert.equal(renameInput(), null);
+
+  await pickAction(container, 0, "Delete…");
+  assert.ok(dialogShows("Delete chat?"), document.body.innerHTML);
+  await show([], true);
+  assert.equal(dialogShows("Delete chat?"), false);
+  await show(ROWS);
+  assert.equal(dialogShows("Delete chat?"), false);
   await React.act(async () => root.unmount());
   container.remove();
 });
 
-void test("opening the same chat's rename again drops the last draft", async () => {
-  const { container, root } = await mount();
+void test("a new title shows part by part, then as plain text; the first title does not", async () => {
+  const { container, root, show } = await mount();
+  assert.equal(container.querySelector(".title-reveal"), null);
+  await show([{ ...ROWS[0]!, title: "Ranking" }, ROWS[1]!]);
+  const reveal = container.querySelector(".title-reveal");
+  assert.ok(reveal, container.innerHTML);
+  assert.equal(reveal.children.length, 7);
+  assert.equal(reveal.textContent, "Ranking");
+  await React.act(async () => new Promise((r) => setTimeout(r, 400)));
+  assert.equal(container.querySelector(".title-reveal"), null);
+  assert.ok(container.textContent!.includes("Ranking"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("the title that comes back after a rename shows part by part when it is new", async () => {
+  const { container, root, show } = await mount();
   await pickAction(container, 0, "Rename chat");
-  await React.act(async () => {
-    const input = renameInput()!;
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    set.call(input, "Half typed");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  assert.equal(renameInput()!.value, "Half typed");
-  await click([...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!);
-  await pickAction(container, 0, "Rename chat");
-  assert.equal(renameInput()!.value, "Tune the ranking prompt");
+  // The store sets the new title while the field still has the place of the title.
+  await show([{ ...ROWS[0]!, title: "New name" }, ROWS[1]!]);
+  await press("Escape");
+  assert.equal(container.querySelector(".title-reveal")?.textContent, "New name");
+  await pickAction(container, 1, "Rename chat");
+  await press("Escape");
+  assert.equal(container.querySelectorAll(".title-reveal").length, 1);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Copy chat in a row's menu copies that chat", async () => {
+  const { container, root, copies } = await mount();
+  await pickAction(container, 1, "Copy chat");
+  assert.deepEqual(copies, ["b"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a row in a repository group does not repeat the repository's name", async () => {
+  const { container, root, show } = await mount();
+  const rows = [
+    { ...ROWS[0]!, workspace: { provider: "github", repository: "acme/ranker", path: null } },
+  ] as never;
+  await show(rows, false, true);
+  const row = container.querySelector("li")!;
+  assert.equal(row.querySelector('[title="acme/ranker"]'), null);
+  assert.ok(!row.textContent!.includes("ranker"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a row shows its repository's short name, with the full name as its tip; a row without one shows none", async () => {
+  const { container, root, show } = await mount();
+  await show([
+    { ...ROWS[0]!, workspace: { provider: "github", repository: "acme/ranker", path: null } },
+    { ...ROWS[1]!, workspace: null },
+  ] as never);
+  const [bound, unbound] = [...container.querySelectorAll("li")];
+  const tag = bound!.querySelector('[title="acme/ranker"]');
+  assert.ok(tag, bound!.innerHTML);
+  assert.equal(tag.textContent, "ranker");
+  assert.equal(unbound!.querySelector('[title="acme/ranker"]'), null);
+  assert.ok(!unbound!.textContent!.includes("ranker"));
+  const box = bound!.querySelector("div")!.className.split(/\s+/);
+  for (const cls of ["min-h-[44px]", "lg:min-h-0", "px-2", "py-2", "text-[0.6875rem]"]) {
+    assert.ok(box.includes(cls), `missing ${cls}`);
+  }
   await React.act(async () => root.unmount());
   container.remove();
 });

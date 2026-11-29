@@ -47,6 +47,17 @@ test("the balance has to fund the same floor, capped or not", () => {
   assert.equal(short(false, null), null);
 });
 
+test("a capped limit above the balance holds, with the limit as the balance it needs", () => {
+  const choice = (uncapped: boolean, balance: number | null) =>
+    budgetShortfall(floor, { uncapped, limit: 500, balance });
+
+  assert.deepEqual(choice(false, 499), { kind: "above_balance", needed: 500 });
+  assert.equal(choice(false, 500), null);
+  assert.equal(choice(true, 499), null);
+  assert.equal(choice(false, null), null);
+  assert.equal(metricStepHeld(floor, { uncapped: false, limit: 500, balance: 499 }, true, false), true);
+});
+
 test("a short limit is named before a short balance", () => {
   assert.deepEqual(budgetShortfall(floor, { uncapped: false, limit: 100, balance: 0 }), {
     kind: "limit",

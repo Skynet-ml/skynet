@@ -8,8 +8,8 @@ registerHooks({
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    if (specifier === "./run-floor") {
-      return { shortCircuit: true, url: new URL("./run-floor.ts", context.parentURL).href };
+    if (specifier === "./run-floor" || specifier === "./plan-share") {
+      return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);
   },
@@ -194,6 +194,16 @@ const {
   max_no_eval_seconds: _maxNoEvalSeconds,
   ...CLONED_PROPOSER
 } = LEGACY_REPO_RUN.proposer;
+
+test("a clone carries a This Mac run's plan shares over, with the limit on", () => {
+  const slices = cloneToSlices({
+    ...LEGACY_REPO_RUN,
+    plan_shares: [{ cli: "claude", limit: "model:Opus", percent: 12 }],
+  });
+  assert.deepEqual(slices.optimizer.planShares, [{ cli: "claude", limit: "model:Opus", percent: 12 }]);
+  assert.equal(slices.optimizer.planShareUncapped, false);
+  assert.equal(cloneToSlices(LEGACY_REPO_RUN).optimizer.planShares, undefined);
+});
 
 test("a stored legacy repository run clones every setting the wizard holds", () => {
   const slices = cloneToSlices(LEGACY_REPO_RUN, "Repo check: CV (ShinkaEvolve)");

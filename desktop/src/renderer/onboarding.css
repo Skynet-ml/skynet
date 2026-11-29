@@ -101,6 +101,14 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
   user-select: none;
+  /* The window has no title bar, so the page moves the window. */
+  -webkit-app-region: drag;
+}
+
+button,
+a,
+input {
+  -webkit-app-region: no-drag;
 }
 
 .shell {

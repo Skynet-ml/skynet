@@ -164,7 +164,6 @@ function ToolButton({
 }) {
   return (
     <TooltipButton
-      delayDuration={250}
       tooltip={
         <span className="flex items-center gap-2">
           {label}
@@ -201,7 +200,7 @@ function RepoHostButton({ host }: { host: RepoHostLink }) {
   const { name, Mark } = REPO_HOSTS[host.provider];
   const label = formatMsg("submit.agentic_ide.review.open_on_host", { host: name });
   return (
-    <TooltipButton delayDuration={250} tooltip={label}>
+    <TooltipButton tooltip={label}>
       <a href={host.url} target="_blank" rel="noreferrer" aria-label={label} className={iconButton}>
         <Mark size={16} />
       </a>
@@ -212,7 +211,7 @@ function RepoHostButton({ host }: { host: RepoHostLink }) {
 /** A menu trigger with a tooltip; Radix needs the trigger inside the tooltip. */
 function MenuButton({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <TooltipButton delayDuration={250} tooltip={label}>
+    <TooltipButton tooltip={label}>
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label={label} className={iconButton}>
           {children}
@@ -287,7 +286,7 @@ function SourceMenu({
   if (!onSource) return <span className={sourcePill}>{label}</span>;
   return (
     <DropdownMenu>
-      <TooltipButton delayDuration={250} tooltip={msg("submit.agentic_ide.review.source_menu")}>
+      <TooltipButton tooltip={msg("submit.agentic_ide.review.source_menu")}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
@@ -820,7 +819,7 @@ export function ReviewPane({
         if (o) setJumpQuery("");
       }}
     >
-      <TooltipButton delayDuration={250} tooltip={jumpLabel}>
+      <TooltipButton tooltip={jumpLabel}>
         <PopoverTrigger asChild>
           <button type="button" aria-label={jumpLabel} className={iconButton}>
             <FileMagnifyingGlassIcon className="size-4" />
