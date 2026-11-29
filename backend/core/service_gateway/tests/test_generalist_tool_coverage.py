@@ -48,6 +48,8 @@ _HIDDEN_FROM_GENERALIST = {
     "list_run_candidates_optimizations",
     # The step log is the same owner-only debug data, read by the step viewer (SKY-726).
     "list_steps_optimizations",
+    # The tree diff is the same owner-only debug data, read by the candidate replay (SKY-1022).
+    "diff_trees_optimizations",
 }
 
 _FOLDER_WRITES = ("create_folder", "update_folder", "move_folder", "move_runs_to_folder", "delete_folder")

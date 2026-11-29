@@ -82,6 +82,21 @@ def _swarm_config(**overrides: Any) -> swarm_10k.SwarmConfig:
     return swarm_10k.SwarmConfig(**fields)
 
 
+def _create_swarm_tables(url: str) -> None:
+    """Create the swarm tables, as a pass does before it starts a shard process.
+
+    The step log store reads the ``jobs`` table when it starts (SKY-731), so a shard process needs the tables.
+
+    Args:
+        url: The shard's database URL.
+    """
+    engine = create_engine(url)
+    try:
+        swarm_10k._reset(engine, [])
+    finally:
+        engine.dispose()
+
+
 def _pass_figures(shards: int, **overrides: Any) -> dict[str, Any]:
     """Return the figures of one swarm pass that meets every gate.
 
@@ -577,6 +592,7 @@ def test_swarm_shard_stops_its_drivers_when_one_fails(monkeypatch: pytest.Monkey
         "worker_id": "swarm-w",
         "flush_max_bytes": swarm_10k.SQLITE_FLUSH_MAX_BYTES,
     }
+    _create_swarm_tables(shard["url"])
     started = time.monotonic()
     swarm_10k._shard_process(
         _swarm_config(agents=2), shard, [("run", "agent-0"), ("run", "agent-1")], threading.Barrier(1), results
@@ -3685,6 +3701,7 @@ def test_swarm_shard_stops_its_drivers_on_ctrl_c(monkeypatch: pytest.MonkeyPatch
         "worker_id": "swarm-w",
         "flush_max_bytes": swarm_10k.SQLITE_FLUSH_MAX_BYTES,
     }
+    _create_swarm_tables(shard["url"])
     swarm_10k._shard_process(
         _swarm_config(agents=2), shard, [("run", "agent-0"), ("run", "agent-1")], threading.Barrier(1), results
     )
