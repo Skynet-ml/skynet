@@ -374,6 +374,7 @@ void test("a library pick override does not mark the columns as set", () => {
   });
   assert.deepEqual(override, {
     source_dataset_id: "ds-1",
+    staged_dataset_id: undefined,
     dataset_ready: true,
     dataset_columns: ["question", "answer"],
   });
@@ -522,6 +523,7 @@ void test("an upload clears the earlier roles and hands off no roles", () => {
     ["set", "staged_dataset_id", "staged-1"],
     ["set", "dataset_columns", ["question", "answer"]],
     ["set", "dataset_ready", true],
+    ["clear", "source_dataset_id"],
     ["clear", "input_fields"],
     ["clear", "expected_field"],
     ["clear", "columns_configured"],
@@ -534,14 +536,20 @@ void test("an upload clears the earlier roles and hands off no roles", () => {
   });
   assert.deepEqual(override, {
     staged_dataset_id: "staged-1",
+    source_dataset_id: undefined,
     dataset_ready: true,
     dataset_columns: ["question", "answer"],
   });
 
   calls.length = 0;
   const unstaged = applyDatasetUpload(wizard, dataset, undefined);
-  assert.equal(unstaged.override, undefined, "no staged id, no override");
+  assert.deepEqual(
+    unstaged.override,
+    { source_dataset_id: undefined },
+    "no staged id: only an earlier pick's id goes",
+  );
   assert.deepEqual(calls, [
+    ["clear", "source_dataset_id"],
     ["clear", "input_fields"],
     ["clear", "expected_field"],
     ["clear", "columns_configured"],
@@ -607,7 +615,12 @@ void test("a confirmed dataset waits in the draft as a card and sends nothing", 
   assert.ok(live.api.holds(live.draft), "the draft holds the card");
   const taken = live.api.take(live.draft);
   assert.deepEqual(taken, {
-    override: { staged_dataset_id: "staged-1", dataset_ready: true, dataset_columns: ["q", "a"] },
+    override: {
+      staged_dataset_id: "staged-1",
+      source_dataset_id: undefined,
+      dataset_ready: true,
+      dataset_columns: ["q", "a"],
+    },
   });
   assert.ok(calls.some(([op, key]) => op === "set" && key === "staged_dataset_id"));
   assert.ok(calls.some(([op, key]) => op === "clear" && key === "input_fields"));
@@ -673,13 +686,59 @@ void test("a library pick waits in the draft and applies its override on Send", 
   );
   assert.match(live.draft, /<attached_file name="Saved QA" id="[0-9a-f-]{36}">/);
   assert.equal(calls.length, 0);
+  const handed: unknown[] = [];
+  const onHanded = (e: Event) => handed.push((e as CustomEvent).detail);
+  window.addEventListener("wizard:dataset-staged", onHanded);
   const taken = live.api.take(live.draft);
+  window.removeEventListener("wizard:dataset-staged", onHanded);
+  const pick = {
+    source_dataset_id: "lib-1",
+    name: "Saved QA",
+    columns: ["q", "a"],
+    column_roles: { q: "input", a: "output" },
+    row_count: 5,
+  };
+  assert.deepEqual(handed, [pick], "Send hands the pick to the wizard's inputs");
+  assert.deepEqual(
+    JSON.parse(window.sessionStorage.getItem("wizard:staged-dataset") ?? "null"),
+    pick,
+    "a wizard that mounts later adopts it",
+  );
   assert.deepEqual(taken?.override, {
     source_dataset_id: "lib-1",
+    staged_dataset_id: undefined,
     dataset_ready: true,
     dataset_columns: ["q", "a"],
   });
-  assert.ok(calls.some(([op, key]) => op === "set" && key === "source_dataset_id"));
+  assert.deepEqual(calls, [
+    ["clear", "staged_dataset_id"],
+    ["set", "source_dataset_id", "lib-1"],
+    ["set", "dataset_columns", ["q", "a"]],
+    ["set", "dataset_ready", true],
+    ["set", "input_fields", ["q"]],
+    ["set", "expected_field", "a"],
+    ["set", "columns_configured", true],
+  ]);
+  await unmount();
+});
+
+void test("a library pick without an input and an output leaves the roles to the agent", async () => {
+  const { live, calls, unmount } = await mountDatasetDraft(async () => undefined);
+  await React.act(async () =>
+    live.api.attachLibrary({
+      sourceDatasetId: "lib-2",
+      name: "Saved pages",
+      rowCount: 3,
+      columns: ["url"],
+      columnRoles: { url: "input" },
+    } as never),
+  );
+  live.api.take(live.draft);
+  assert.deepEqual(calls.slice(-3), [
+    ["clear", "input_fields"],
+    ["clear", "expected_field"],
+    ["clear", "columns_configured"],
+  ]);
   await unmount();
 });
 
