@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...api import account_data_service
-from ...api.account_data_service import delete_account
+from ...api.account_data_service import delete_account, export_account
 from ..artifacts import (
     MAX_CONTENT_BYTES,
     ArtifactContentTooLargeError,
@@ -138,13 +138,15 @@ def test_rewrite_and_update_append_versions(engine: Engine) -> None:
     ]
 
 
-@pytest.mark.parametrize(("content", "count"), [("x", 0), ("aa", 2)])
-def test_update_needs_exactly_one_match(engine: Engine, content: str, count: int) -> None:
-    """An update refuses text that occurs 0 times or more than once."""
+@pytest.mark.parametrize(
+    ("content", "old_string", "count"), [("x", "a", 0), ("aa", "a", 2), ("aaaa", "a", 2), ("aaa", "aa", 2)]
+)
+def test_update_needs_exactly_one_match(engine: Engine, content: str, old_string: str, count: int) -> None:
+    """An update refuses text that occurs 0 times or more than once, overlapping matches included."""
     store = ArtifactStore(engine)
     created = store.create(_OWNER, conversation_id="chat-owner", kind="code", title="t", content=content)
     with pytest.raises(ArtifactEditMatchError) as caught:
-        store.update(_OWNER, created.id, old_string="a", new_string="b")
+        store.update(_OWNER, created.id, old_string=old_string, new_string="b")
     assert caught.value.count == count
     assert store.get(_OWNER, created.id).latest_version == 1
 
@@ -243,3 +245,21 @@ def test_account_deletion_removes_the_accounts_artifacts(engine: Engine, monkeyp
             assert set(session.scalars(select(model.artifact_id))) == {kept.id}, model.__tablename__
         assert list(session.scalars(select(ArtifactLibraryEntryModel.username))) == [_OTHER]
         assert list(session.scalars(select(ArtifactJobModel.username))) == [_OTHER]
+
+
+def test_account_export_lists_the_accounts_artifacts_with_versions(engine: Engine) -> None:
+    """The account export holds the account's artifacts with every version, and no other account's."""
+    store = ArtifactStore(engine)
+    owned = store.create(_OWNER, conversation_id="chat-owner", kind="code", title="t", content="a = 1")
+    store.rewrite(_OWNER, owned.id, content="a = 2", message_id="m2")
+    store.create(_OTHER, conversation_id="chat-other", kind="code", title="t", content="y")
+    with Session(engine) as session:
+        bundle = export_account(session, _OWNER)
+    [artifact] = bundle["artifacts"]
+    assert artifact["id"] == owned.id
+    assert artifact["conversation_id"] == "chat-owner"
+    assert artifact["latest_version"] == 2
+    assert [(v["number"], v["content"], v["message_id"]) for v in artifact["versions"]] == [
+        (1, "a = 1", None),
+        (2, "a = 2", "m2"),
+    ]

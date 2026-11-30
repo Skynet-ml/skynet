@@ -58,7 +58,7 @@ class ArtifactEditMatchError(ValueError):
         """Keep how many times the text occurs.
 
         Args:
-            count: The number of matches (0, or 2 and more).
+            count: The number of matches: 0, or 2 for two or more.
         """
         super().__init__(f"old_string matches {count} times")
         self.count = count
@@ -103,6 +103,27 @@ def _check_size(content: str) -> None:
     """
     if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
         raise ArtifactContentTooLargeError
+
+
+def _match_count(content: str, old_string: str) -> int:
+    """Count the matches of ``old_string`` in ``content``, stopping at 2.
+
+    Matches can overlap, because each one is a separate place to replace:
+    ``"aa"`` occurs twice in ``"aaa"``, where ``str.count`` finds it once.
+
+    Args:
+        content: The newest content.
+        old_string: The text to find; empty text matches nothing.
+
+    Returns:
+        0, 1, or 2 when the text occurs two or more times.
+    """
+    if not old_string:
+        return 0
+    first = content.find(old_string)
+    if first == -1:
+        return 0
+    return 1 if content.find(old_string, first + 1) == -1 else 2
 
 
 def _to_record(row: ArtifactModel, content: str) -> ArtifactRecord:
@@ -367,7 +388,7 @@ class ArtifactStore:
         with Session(self._engine) as session:
             row = self._owned(session, username, artifact_id, lock=True)
             current = self._content(session, row.id, row.latest_version)
-            count = current.count(old_string) if old_string else 0
+            count = _match_count(current, old_string)
             if count != 1:
                 raise ArtifactEditMatchError(count)
             content = current.replace(old_string, new_string, 1)

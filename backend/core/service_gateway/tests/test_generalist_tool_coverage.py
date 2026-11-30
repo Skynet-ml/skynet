@@ -41,6 +41,15 @@ _HIDDEN_FROM_GENERALIST = {
     "list_steps_optimizations",
     # The tree diff is the same owner-only debug data, read by the candidate replay (SKY-1022).
     "diff_trees_optimizations",
+    # Artifacts are behind a rollout switch (SKY-1046); a later artifact change gives them to the generalist.
+    "create_artifact",
+    "rewrite_artifact",
+    "update_artifact",
+    "get_artifact",
+    "list_artifacts",
+    "list_artifact_versions",
+    "get_artifact_version",
+    "delete_artifact",
 }
 
 

@@ -79,6 +79,7 @@ from ..storage.models import (
     ArtifactLibraryEntryModel,
     ArtifactModel,
     ArtifactShareModel,
+    ArtifactVersionModel,
     BillingCustomerModel,
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
@@ -340,6 +341,41 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
         )
 
+    artifacts = session.scalars(
+        select(ArtifactModel)
+        .where(ArtifactModel.username == username)
+        .order_by(ArtifactModel.created_at, ArtifactModel.id)
+    ).all()
+    artifacts_out = []
+    for artifact in artifacts:
+        versions = session.scalars(
+            select(ArtifactVersionModel)
+            .where(ArtifactVersionModel.artifact_id == artifact.id)
+            .order_by(ArtifactVersionModel.number)
+        ).all()
+        artifacts_out.append(
+            {
+                "id": artifact.id,
+                "conversation_id": artifact.conversation_id,
+                "kind": artifact.kind,
+                "title": artifact.title,
+                "latest_version": artifact.latest_version,
+                "dataset_id": artifact.dataset_id,
+                "budget_cap_cents": artifact.budget_cap_cents,
+                "created_at": _iso(artifact.created_at),
+                "updated_at": _iso(artifact.updated_at),
+                "versions": [
+                    {
+                        "number": version.number,
+                        "content": version.content,
+                        "message_id": version.message_id,
+                        "created_at": _iso(version.created_at),
+                    }
+                    for version in versions
+                ],
+            }
+        )
+
     customer = session.get(BillingCustomerModel, username)
     ledger = session.scalars(
         select(WalletLedgerModel).where(WalletLedgerModel.username == username).order_by(WalletLedgerModel.created_at)
@@ -531,6 +567,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "datasets": datasets_out,
         "tagging_sessions": tagging_out,
         "agent_conversations": conversations_out,
+        "artifacts": artifacts_out,
         "setup_draft": setup_draft,
         "chat_media": chat_media,
         "billing": billing,
