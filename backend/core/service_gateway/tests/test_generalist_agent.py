@@ -2958,37 +2958,78 @@ def _turn_guard(state: dict[str, Any], message: str = "hi") -> tuple[Any, _TurnA
     return screen_turn_guard(cast(WizardState, state), turn, message, events.append), turn, events
 
 
-def test_turn_guard_refuses_a_statement_once_on_a_done_screen() -> None:
-    """A done screen's statement-only reply is refused once, and the shown text is taken back."""
-    guard, _, events = _turn_guard({**_READY, "wizard_screen": "brief"})
-    refusal = guard({"assistant_message": "I saved the goal."})
-    assert refusal
-    assert "continue_to_next_screen" in refusal
-    assert [event["event"] for event in events] == ["message_reset", "tool_start", "tool_end"]
-    assert events[1]["data"]["tool"] == "turn_check"
-    assert events[1]["data"]["arguments"] == {"reply": "I saved the goal."}
-    assert events[2]["data"]["result"] == {"missing": [], "feedback": refusal}
-    # The panel and the saved chat read any other status as a failed step.
-    assert events[2]["data"]["status"] == "ok"
-    assert guard({"assistant_message": "I saved the goal."}) is None
-
-
-def test_turn_guard_names_what_an_unfinished_screen_needs() -> None:
-    """On an unfinished screen the refusal says what to ask for."""
-    guard, _, _ = _turn_guard({"wizard_screen": "brief"})
+def test_turn_guard_refuses_a_statement_once_on_an_unfinished_screen() -> None:
+    """An unfinished screen's statement-only reply is refused once, and the shown text is taken back."""
+    guard, _, events = _turn_guard({"wizard_screen": "brief"})
     refusal = guard({"assistant_message": "Noted."})
     assert refusal
     assert "task_objective" in refusal
+    assert [event["event"] for event in events] == ["message_reset", "tool_start", "tool_end"]
+    assert events[1]["data"]["tool"] == "turn_check"
+    assert events[1]["data"]["arguments"] == {"reply": "Noted."}
+    assert events[2]["data"]["result"]["feedback"] == refusal
+    assert "task_objective" in " ".join(events[2]["data"]["result"]["missing"])
+    # The panel and the saved chat read any other status as a failed step.
+    assert events[2]["data"]["status"] == "ok"
+    assert guard({"assistant_message": "Noted."}) is None
+
+
+def test_turn_guard_refuses_a_statement_while_the_screen_has_an_issue() -> None:
+    """A screen issue counts as a need, so a done screen with one still refuses a statement."""
+    guard, _, _ = _turn_guard({**_READY, "wizard_screen": "brief", "screen_issue": "The goal is too vague."})
+    refusal = guard({"assistant_message": "Noted."})
+    assert refusal
+    assert "The goal is too vague." in refusal
+
+
+def test_turn_guard_drops_the_screen_issue_after_a_write() -> None:
+    """A write this turn can fix the turn-start issue, so a statement ends the turn (SKY-754).
+
+    The same rule as continue_to_next_screen: a lower spending limit fixes
+    "limit above balance", and the stale issue must not refuse the reply.
+    """
+    guard, turn, events = _turn_guard({"wizard_screen": "budget", "screen_issue": "The limit is above your balance."})
+    turn.wizard_patch["spending_limit_usd"] = 5
+    assert guard({"assistant_message": "I lowered the limit to $5."}) is None
+    assert events == []
+    assert not turn.end_refused
+
+
+def test_turn_guard_keeps_the_screen_issue_after_a_write_off_the_screen() -> None:
+    """A write to a field of no screen cannot fix the issue, so the statement is refused once (SKY-754)."""
+    guard, turn, _ = _turn_guard({"wizard_screen": "budget", "screen_issue": "The limit is above your balance."})
+    turn.wizard_patch["job_description"] = "a run"
+    refusal = guard({"assistant_message": "I saved the description."})
+    assert refusal
+    assert "The limit is above your balance." in refusal
+    assert guard({"assistant_message": "I saved the description."}) is None
+
+
+def test_turn_guard_lets_a_complete_screen_end_on_a_statement() -> None:
+    """On a complete screen a statement ends the turn: no refusal, no turn_check step (SKY-754)."""
+    guard, turn, events = _turn_guard({**_READY, "wizard_screen": "brief"})
+    assert guard({"assistant_message": "I saved the goal."}) is None
+    assert events == []
+    assert not turn.end_refused
+
+
+def test_turn_guard_counts_a_write_that_completes_the_screen() -> None:
+    """A write this turn that fills the last field lets the reply end on a statement."""
+    guard, turn, events = _turn_guard({"wizard_screen": "brief"})
+    turn.wizard_patch.update({key: _READY[key] for key in _READY})
+    assert guard({"assistant_message": "I saved the goal."}) is None
+    assert events == []
 
 
 def test_turn_guard_accepts_a_question_or_a_move() -> None:
-    """A question, in any script's question mark, or a screen move ends the turn."""
-    guard, turn, _ = _turn_guard({**_READY, "wizard_screen": "brief"})
+    """On an unfinished screen, a question, in any script's question mark, or a screen move ends the turn."""
+    guard, turn, events = _turn_guard({"wizard_screen": "brief"})
     assert guard({"assistant_message": "How much may it spend?"}) is None
     assert guard({"assistant_message": "\u0643\u0645\u061f"}) is None
     turn.screen_moved = True
     assert guard({"assistant_message": "Moved on."}) is None
     assert not turn.end_refused
+    assert events == []
 
 
 @pytest.mark.asyncio
@@ -3018,7 +3059,8 @@ async def test_ask_user_shows_one_question_with_choices() -> None:
     }
     assert turn.asked
     assert "already shown" in await ask.acall(question="Again?", options_json=options)
-    guard, guard_turn, _ = _turn_guard({**_READY, "wizard_screen": "brief"})
+    # An unfinished screen, so only the asked question lets the statement end the turn.
+    guard, guard_turn, _ = _turn_guard({"wizard_screen": "brief"})
     guard_turn.asked = True
     assert guard({"assistant_message": "Pick a measure."}) is None
 
