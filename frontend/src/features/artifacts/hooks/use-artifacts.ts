@@ -27,6 +27,8 @@ export interface ArtifactDraft {
   kind: ArtifactKind | null;
   /** The text so far; null before the arguments arrive, or for an edit by replacement. */
   content: string | null;
+  /** The placeholder call (`pending:N`) whose draft tab this started call takes over. */
+  replaces?: string;
 }
 
 /** A draft's call ended with no saved result. */
@@ -142,6 +144,17 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
     case "draft": {
       const { draft } = action;
       const key = draft.artifactId ?? draftKey(draft.callId);
+      const from = draft.replaces ? draftKey(draft.replaces) : null;
+      const placeholder = state.tabs.find((t) => t.key === from && t.writing && t.callId === draft.replaces);
+      if (placeholder) {
+        // The started call takes the placeholder's place and keeps the user's selection.
+        const tabs = state.tabs.some((t) => t.key === key)
+          ? state.tabs.filter((t) => t !== placeholder)
+          : state.tabs.map((t) => (t === placeholder ? { ...t, key, id: draft.artifactId } : t));
+        const selected = state.selected === from ? key : state.selected;
+        const next = paneReducer({ tabs, selected }, { type: "draft", draft: { ...draft, replaces: undefined } });
+        return { ...next, selected };
+      }
       const existing = state.tabs.find((t) => t.key === key);
       if (existing) {
         if (existing.writing && existing.callId === draft.callId && existing.draft === draft.content)
@@ -290,6 +303,7 @@ export function useArtifactPane(
     const draft = (e: Event) => {
       const detail = (e as CustomEvent<ArtifactDraft>).detail;
       dispatch({ type: "draft", draft: detail });
+      if (detail.replaces && started.delete(detail.replaces)) started.add(detail.callId);
       // Only a draft's start shows the pane, so a user who hides it keeps it hidden.
       if (started.has(detail.callId) || !onScreen()) return;
       started.add(detail.callId);

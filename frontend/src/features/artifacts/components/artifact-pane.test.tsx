@@ -320,6 +320,48 @@ void it("a tool_pending row opens a Writing tab at once; its start takes it over
   await view.unmount();
 });
 
+void it("a call's start takes over its placeholder's tab in place, with no new selection or pane open", async () => {
+  let opened = 0;
+  // The chat keys each card by its call id, so the started call mounts a new card.
+  const view = (c: never) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </>
+  );
+  const pending = call({ id: "pending:0" });
+  const started = call({ id: "c-start", payload: { arguments: { title: "Page", kind: "html", content: "<p>" } } });
+  const page = await mount(view(pending));
+  await act(async () => void openArtifact({ id: "a2", title: "Other", kind: "markdown" }));
+  assert.equal(opened, 2);
+  // The user goes back to Changes, or hides the pane, before the call starts.
+  await act(async () => page.host.querySelector<HTMLButtonElement>(TAB)?.click());
+  await page.render(view(started));
+  await flush();
+  assert.deepEqual(artifactTabs(page.host), ["Page", "Other"], "the tab keeps its place");
+  assert.equal(page.host.querySelector(TAB)?.getAttribute("aria-current"), "true", "Changes stays selected");
+  assert.equal(opened, 2, "the start does not show the pane again");
+  await page.unmount();
+});
+
+void it("a call's start keeps its placeholder's tab selected when the user stayed on it", async () => {
+  let opened = 0;
+  const view = (c: never) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </>
+  );
+  const page = await mount(view(call({ id: "pending:0" })));
+  await page.render(view(call({ id: "c-stay", payload: { arguments: { title: "Page", kind: "html" } } })));
+  await flush();
+  const tabs = [...page.host.querySelectorAll(TAB)];
+  assert.deepEqual(artifactTabs(page.host), ["Page"]);
+  assert.equal(tabs[1]?.getAttribute("aria-current"), "true");
+  assert.equal(opened, 1);
+  await page.unmount();
+});
+
 void it("a placeholder the turn clears takes its draft tab away", async () => {
   const view = await mount(
     <>
