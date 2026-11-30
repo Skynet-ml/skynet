@@ -80,56 +80,64 @@ export function ArtifactHeader({
       active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
     );
 
+  // Below 32rem of pane width the controls take a second row, so the title keeps room (SKY-1065).
   return (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-2">
-      {onBack && (
-        <Button variant="ghost" size="icon-sm" aria-label={msg("artifacts.back")} onClick={onBack}>
-          <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
-        </Button>
-      )}
-      <div className="flex min-w-0 flex-1 items-baseline gap-2">
-        <h2 className="truncate text-sm font-medium text-foreground">
-          {title || msg("artifacts.untitled")}
-        </h2>
-        <span className="shrink-0 text-xs text-muted-foreground">{kindLabel(kind)}</span>
+    <div className="@container shrink-0 border-b border-border/60">
+      <div className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5 @lg:h-11 @lg:flex-nowrap @lg:py-0">
+        {onBack && (
+          <Button variant="ghost" size="icon-sm" aria-label={msg("artifacts.back")} onClick={onBack}>
+            <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
+          </Button>
+        )}
+        <div className="flex min-w-0 flex-1 items-baseline gap-2">
+          <h2 className="truncate text-sm font-medium text-foreground">
+            {title || msg("artifacts.untitled")}
+          </h2>
+          {/* The title gives up its width first, and the label's cap keeps 3rem of it; a min-width would pad a short title. */}
+          <span className="min-w-0 max-w-[calc(100%-3.5rem)] shrink-[0.01] truncate text-xs text-muted-foreground">
+            {kindLabel(kind)}
+          </span>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2 @max-lg:basis-full">
+          {versions}
+          <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted/40 p-0.5">
+            <button
+              type="button"
+              aria-pressed={view === "preview"}
+              className={viewClass(view === "preview")}
+              onClick={() => onView("preview")}
+            >
+              {msg("artifacts.preview")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === "code"}
+              className={viewClass(view === "code")}
+              onClick={() => onView("code")}
+            >
+              {msg("artifacts.code")}
+            </button>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={copied ? msg("artifacts.copied") : msg("artifacts.copy")}
+            disabled={content === null}
+            onClick={copy}
+          >
+            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={msg("artifacts.download")}
+            disabled={content === null}
+            onClick={download}
+          >
+            <DownloadSimple aria-hidden />
+          </Button>
+        </div>
       </div>
-      {versions}
-      <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted/40 p-0.5">
-        <button
-          type="button"
-          aria-pressed={view === "preview"}
-          className={viewClass(view === "preview")}
-          onClick={() => onView("preview")}
-        >
-          {msg("artifacts.preview")}
-        </button>
-        <button
-          type="button"
-          aria-pressed={view === "code"}
-          className={viewClass(view === "code")}
-          onClick={() => onView("code")}
-        >
-          {msg("artifacts.code")}
-        </button>
-      </div>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label={copied ? msg("artifacts.copied") : msg("artifacts.copy")}
-        disabled={content === null}
-        onClick={copy}
-      >
-        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label={msg("artifacts.download")}
-        disabled={content === null}
-        onClick={download}
-      >
-        <DownloadSimple aria-hidden />
-      </Button>
     </div>
   );
 }
