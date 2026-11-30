@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "Агент достиг лимита шагов.",
   "artifacts.job.reason.model_failed": "Вызов модели завершился ошибкой.",
   "artifacts.job.reason.budget_needed": "Задайте лимит бюджета для артефакта, прежде чем он начнёт запускать задачи.",
+  "artifacts.job.reason.no_funds": "В кошельке нет средств, поэтому задача остановлена.",
+  "artifacts.job.reason.unavailable": "Песочница или модель были недоступны, поэтому задача завершилась ошибкой.",
   "artifacts.question.job.title_script": "Разрешить этому артефакту запустить задачу скрипта?",
   "artifacts.question.job.title_agent": "Разрешить этому артефакту запустить задачу агента?",
   "artifacts.question.job.text": "Задача выполняется в песочнице без доступа к сети и расходует бюджет этого артефакта. Она просит запустить:",

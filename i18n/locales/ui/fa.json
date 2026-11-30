@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "عامل به محدودیت تعداد گام‌هایش رسید.",
   "artifacts.job.reason.model_failed": "فراخوانی مدل ناموفق بود.",
   "artifacts.job.reason.budget_needed": "پیش از آنکه خروجی کاری اجرا کند، برای آن سقف بودجه تعیین کنید.",
+  "artifacts.job.reason.no_funds": "کیف پول موجودی ندارد، پس کار متوقف شد.",
+  "artifacts.job.reason.unavailable": "سندباکس یا مدل در دسترس نبود، پس کار ناموفق بود.",
   "artifacts.question.job.title_script": "به این خروجی اجازه می‌دهید یک کار اسکریپت اجرا کند؟",
   "artifacts.question.job.title_agent": "به این خروجی اجازه می‌دهید یک کار عامل اجرا کند؟",
   "artifacts.question.job.text": "کار در محیط اجرای ایزوله و بدون شبکه اجرا می‌شود و از بودجه‌ی این خروجی خرج می‌کند. درخواست اجرای این مورد را دارد:",

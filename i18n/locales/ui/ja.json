@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "エージェントがステップ数の上限に達しました。",
   "artifacts.job.reason.model_failed": "モデルの呼び出しに失敗しました。",
   "artifacts.job.reason.budget_needed": "ジョブを実行する前に、アーティファクトの予算上限を設定してください。",
+  "artifacts.job.reason.no_funds": "ウォレットに残高がないため、ジョブが停止しました。",
+  "artifacts.job.reason.unavailable": "サンドボックスまたはモデルを利用できなかったため、ジョブが失敗しました。",
   "artifacts.question.job.title_script": "このアーティファクトにスクリプトジョブの実行を許可しますか？",
   "artifacts.question.job.title_agent": "このアーティファクトにエージェントジョブの実行を許可しますか？",
   "artifacts.question.job.text": "ジョブはネットワークなしのサンドボックスで実行され、このアーティファクトの予算を使います。実行を求めている内容:",

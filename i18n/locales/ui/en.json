@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "The agent reached its step limit.",
   "artifacts.job.reason.model_failed": "The model call failed.",
   "artifacts.job.reason.budget_needed": "Set a budget cap for the artifact before it runs jobs.",
+  "artifacts.job.reason.no_funds": "The wallet has no funds, so the job stopped.",
+  "artifacts.job.reason.unavailable": "The sandbox or the model was not available, so the job failed.",
   "artifacts.question.job.title_script": "Allow this artifact to run a script job?",
   "artifacts.question.job.title_agent": "Allow this artifact to run an agent job?",
   "artifacts.question.job.text": "The job runs in a sandbox with no network and spends this artifact's budget. It asks to run:",

@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "智能体已达到步数上限。",
   "artifacts.job.reason.model_failed": "模型调用失败。",
   "artifacts.job.reason.budget_needed": "请先为产物设置预算上限，再让它运行任务。",
+  "artifacts.job.reason.no_funds": "钱包没有余额，任务已停止。",
+  "artifacts.job.reason.unavailable": "沙盒或模型不可用，任务已失败。",
   "artifacts.question.job.title_script": "允许此产物运行脚本任务吗？",
   "artifacts.question.job.title_agent": "允许此产物运行智能体任务吗？",
   "artifacts.question.job.text": "任务在无网络的沙箱中运行，并消耗此产物的预算。它请求运行：",

@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "एजेंट अपनी चरण सीमा तक पहुँच गया।",
   "artifacts.job.reason.model_failed": "मॉडल कॉल विफल हुई।",
   "artifacts.job.reason.budget_needed": "आर्टिफ़ैक्ट के जॉब चलाने से पहले उसकी बजट सीमा सेट करें।",
+  "artifacts.job.reason.no_funds": "वॉलेट में धनराशि नहीं है, इसलिए जॉब रुक गया।",
+  "artifacts.job.reason.unavailable": "सैंडबॉक्स या मॉडल उपलब्ध नहीं था, इसलिए जॉब विफल हुआ।",
   "artifacts.question.job.title_script": "क्या इस आर्टिफ़ैक्ट को स्क्रिप्ट जॉब चलाने दें?",
   "artifacts.question.job.title_agent": "क्या इस आर्टिफ़ैक्ट को एजेंट जॉब चलाने दें?",
   "artifacts.question.job.text": "जॉब बिना नेटवर्क वाले सैंडबॉक्स में चलता है और इस आर्टिफ़ैक्ट का बजट खर्च करता है। यह इसे चलाने की अनुमति माँगता है:",

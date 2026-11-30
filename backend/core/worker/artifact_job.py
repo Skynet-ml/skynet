@@ -38,11 +38,12 @@ from sqlalchemy import Engine
 from ..api.errors import DomainError
 from ..api.routers.artifact_jobs import model_route
 from ..billing.artifact_budget import ModelRoute
-from ..billing.budgets import BudgetInsufficientError, BudgetService
+from ..billing.budgets import AccountFundsError, BudgetInsufficientError, BudgetService
 from ..billing.model_dispatch import OpenRouterDispatcher
 from ..billing.model_gateway import ModelGateway
+from ..billing.operation_pricing import UnpricedOperationError
 from ..billing.protected_execution import bind_protected_sandbox
-from ..billing.runtime import BudgetRuntime, UsagePendingError
+from ..billing.runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
 from ..billing.signals import BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import HOSTED_TARGET_URLS, Settings
@@ -469,13 +470,20 @@ def run_claimed_job(
             status, reason, summary = _run_script(jobs, record, box)
         else:
             status, reason, summary = _run_agent(jobs, record, box, monitor, clock)
+    except AccountFundsError:
+        # A subclass of the cap error: the wallet is empty, not the artifact's cap.
+        status, reason = "stopped", "no_funds"
     except CAP_ERRORS:
         status, reason = "stopped", "cap_reached"
     except DomainError as error:
         # The reason is the last part of the code, such as ``budget_needed``.
         status, reason = "failed", error.code.rsplit(".", 1)[-1]
-    except ModelCallError:
+    except (ModelCallError, ProviderFailedError):
         status, reason = "failed", "model_failed"
+    except (UnpricedOperationError, ServiceError) as error:
+        # The deployment has no protected sandbox or no price, or the broker refused a step.
+        logger.warning("Artifact job %s could not run: %s", record.id, error)
+        status, reason = "failed", "unavailable"
     except Exception:  # isolation boundary: a broken job must end its row, not the worker thread
         if monitor is None or not monitor.ended.is_set():
             logger.exception("Artifact job %s failed", record.id)

@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "Gli argomenti non sono adatti allo strumento {tool}.",
     "artifacts.jobs.not_found": "Il job non esiste.",
     "artifacts.jobs.max_runtime": "Un job può durare al massimo {max} secondi.",
-    "artifacts.jobs.bad_request": "Un job di script richiede un comando. Un job dell’agente richiede un prompt.",
+    "artifacts.jobs.bad_request": "Un job di script richiede un comando. Un job dell’agente richiede un prompt e un modello.",
     "artifacts.jobs.bad_files": "I file del job non sono validi. Usa percorsi relativi e contenuto testuale.",
     "artifacts.jobs.limit_artifact": "Questo artefatto ha già {max} job attivi. Fermane uno, o attendi che uno finisca.",
     "artifacts.jobs.limit_user": "Hai già {max} job attivi. Fermane uno, o attendi che uno finisca.",

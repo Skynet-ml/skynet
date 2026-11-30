@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "Der Agent hat sein Schrittlimit erreicht.",
   "artifacts.job.reason.model_failed": "Der Modellaufruf ist fehlgeschlagen.",
   "artifacts.job.reason.budget_needed": "Legen Sie ein Budgetlimit für das Artefakt fest, bevor es Jobs ausführt.",
+  "artifacts.job.reason.no_funds": "Das Guthaben ist leer, daher wurde der Job gestoppt.",
+  "artifacts.job.reason.unavailable": "Die Sandbox oder das Modell war nicht verfügbar, daher ist der Job fehlgeschlagen.",
   "artifacts.question.job.title_script": "Darf dieses Artefakt einen Skript-Job ausführen?",
   "artifacts.question.job.title_agent": "Darf dieses Artefakt einen Agent-Job ausführen?",
   "artifacts.question.job.text": "Der Job läuft in einer Sandbox ohne Netzwerk und verbraucht das Budget dieses Artefakts. Er möchte Folgendes ausführen:",

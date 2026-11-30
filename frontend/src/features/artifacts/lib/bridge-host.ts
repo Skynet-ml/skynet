@@ -239,7 +239,9 @@ let jobQuestions = 0;
 
 // Bidi controls could make the shown text read unlike the text that runs, and
 // blank-looking characters could push the real text out of view (SKY-1053).
-const HIDDEN_CHARS = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}\u115f\u1160\u2800\u3164\uffa0]/gu;
+// Unassigned and private-use characters draw as nothing or as any glyph a font picks.
+const HIDDEN_CHARS =
+  /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}\p{Cn}\p{Co}\p{Default_Ignorable_Code_Point}\u115f\u1160\u2800\u3164\uffa0]/gu;
 // A letter with many marks draws its ink over the lines around it; real text needs two at most.
 const STACKED_MARKS = /\p{M}{3,}/gu;
 // Every break the card's <pre> can show as a new line.

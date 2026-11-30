@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "O agente atingiu o limite de passos.",
   "artifacts.job.reason.model_failed": "A chamada ao modelo falhou.",
   "artifacts.job.reason.budget_needed": "Defina um limite de orçamento para o artefato antes que ele execute tarefas.",
+  "artifacts.job.reason.no_funds": "A carteira não tem saldo, por isso a tarefa parou.",
+  "artifacts.job.reason.unavailable": "A sandbox ou o modelo não estava disponível, por isso a tarefa falhou.",
   "artifacts.question.job.title_script": "Permitir que este artefato execute uma tarefa de script?",
   "artifacts.question.job.title_agent": "Permitir que este artefato execute uma tarefa de agente?",
   "artifacts.question.job.text": "A tarefa é executada em uma sandbox sem rede e usa o orçamento deste artefato. Ela pede para executar:",

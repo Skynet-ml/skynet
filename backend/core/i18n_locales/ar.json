@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "الوسائط لا تناسب الأداة {tool}.",
     "artifacts.jobs.not_found": "المهمة غير موجودة.",
     "artifacts.jobs.max_runtime": "يمكن أن تعمل المهمة {max} ثانية على الأكثر.",
-    "artifacts.jobs.bad_request": "تحتاج مهمة النص البرمجي إلى أمر. تحتاج مهمة الوكيل إلى موجّه.",
+    "artifacts.jobs.bad_request": "تحتاج مهمة النص البرمجي إلى أمر. تحتاج مهمة الوكيل إلى موجّه ونموذج.",
     "artifacts.jobs.bad_files": "ملفات المهمة غير صالحة. استخدم مسارات نسبية ومحتوى نصيًا.",
     "artifacts.jobs.limit_artifact": "لدى هذا العنصر {max} مهام نشطة بالفعل. أوقف واحدة، أو انتظر حتى تنتهي إحداها.",
     "artifacts.jobs.limit_user": "لديك {max} مهام نشطة بالفعل. أوقف واحدة، أو انتظر حتى تنتهي إحداها.",

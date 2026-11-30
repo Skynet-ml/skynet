@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "Агент досяг ліміту кроків.",
   "artifacts.job.reason.model_failed": "Виклик моделі завершився помилкою.",
   "artifacts.job.reason.budget_needed": "Задайте ліміт бюджету для артефакту, перш ніж він запускатиме завдання.",
+  "artifacts.job.reason.no_funds": "У гаманці немає коштів, тому завдання зупинено.",
+  "artifacts.job.reason.unavailable": "Пісочниця або модель були недоступні, тому завдання завершилося помилкою.",
   "artifacts.question.job.title_script": "Дозволити цьому артефакту запустити завдання скрипта?",
   "artifacts.question.job.title_agent": "Дозволити цьому артефакту запустити завдання агента?",
   "artifacts.question.job.text": "Завдання виконується в пісочниці без доступу до мережі й витрачає бюджет цього артефакту. Воно просить запустити:",

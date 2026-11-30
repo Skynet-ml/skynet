@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "인수가 {tool} 도구에 맞지 않습니다.",
     "artifacts.jobs.not_found": "작업이 없습니다.",
     "artifacts.jobs.max_runtime": "작업은 최대 {max}초 동안 실행할 수 있습니다.",
-    "artifacts.jobs.bad_request": "스크립트 작업에는 명령이 필요합니다. 에이전트 작업에는 프롬프트가 필요합니다.",
+    "artifacts.jobs.bad_request": "스크립트 작업에는 명령이 필요합니다. 에이전트 작업에는 프롬프트와 모델이 필요합니다.",
     "artifacts.jobs.bad_files": "작업 파일이 올바르지 않습니다. 상대 경로와 텍스트 내용을 사용하세요.",
     "artifacts.jobs.limit_artifact": "이 아티팩트에는 이미 활성 작업이 {max}개 있습니다. 하나를 중지하거나 하나가 끝날 때까지 기다리세요.",
     "artifacts.jobs.limit_user": "이미 활성 작업이 {max}개 있습니다. 하나를 중지하거나 하나가 끝날 때까지 기다리세요.",

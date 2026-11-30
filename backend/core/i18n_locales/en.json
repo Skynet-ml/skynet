@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "The arguments do not fit the {tool} tool.",
     "artifacts.jobs.not_found": "The job does not exist.",
     "artifacts.jobs.max_runtime": "A job can run for {max} seconds at most.",
-    "artifacts.jobs.bad_request": "A script job needs a command. An agent job needs a prompt.",
+    "artifacts.jobs.bad_request": "A script job needs a command. An agent job needs a prompt and a model.",
     "artifacts.jobs.bad_files": "The job files are not valid. Use relative paths and text content.",
     "artifacts.jobs.limit_artifact": "This artifact already has {max} active jobs. Stop one, or wait for one to end.",
     "artifacts.jobs.limit_user": "You already have {max} active jobs. Stop one, or wait for one to end.",

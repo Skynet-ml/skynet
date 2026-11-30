@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "הארגומנטים לא מתאימים לכלי {tool}.",
     "artifacts.jobs.not_found": "המשימה לא קיימת.",
     "artifacts.jobs.max_runtime": "משימה יכולה לרוץ {max} שניות לכל היותר.",
-    "artifacts.jobs.bad_request": "משימת סקריפט צריכה פקודה. משימת סוכן צריכה הנחיה.",
+    "artifacts.jobs.bad_request": "משימת סקריפט צריכה פקודה. משימת סוכן צריכה הנחיה ומודל.",
     "artifacts.jobs.bad_files": "קובצי המשימה לא תקינים. יש להשתמש בנתיבים יחסיים ובתוכן טקסט.",
     "artifacts.jobs.limit_artifact": "לתוצר הזה כבר יש {max} משימות פעילות. יש לעצור אחת, או לחכות שאחת תסתיים.",
     "artifacts.jobs.limit_user": "כבר יש לך {max} משימות פעילות. יש לעצור אחת, או לחכות שאחת תסתיים.",

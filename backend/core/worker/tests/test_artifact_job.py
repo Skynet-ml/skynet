@@ -19,7 +19,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...api.routers import artifact_jobs as artifact_jobs_router
-from ...billing.budgets import BudgetInsufficientError
+from ...billing.budgets import AccountFundsError, BudgetInsufficientError
+from ...billing.operation_pricing import UnpricedOperationError
+from ...billing.runtime import ProviderFailedError
 from ...billing.signals import BudgetReached
 from ...billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ...config import HOSTED_TARGET_URLS, Settings
@@ -256,6 +258,25 @@ def test_the_cap_at_open_stops_the_job_with_cap_reached(engine: Engine, error: B
     _run(engine, error)
     job = jobs.get(_OWNER, job_id)
     assert (job.status, job.reason) == ("stopped", "cap_reached")
+
+
+@pytest.mark.parametrize(
+    ("error", "ended"),
+    [
+        (AccountFundsError("empty wallet"), ("stopped", "no_funds")),
+        (UnpricedOperationError("no price"), ("failed", "unavailable")),
+        (ServiceError("sandbox refused"), ("failed", "unavailable")),
+        (ProviderFailedError("provider failed"), ("failed", "model_failed")),
+    ],
+)
+def test_an_expected_failure_ends_the_job_with_its_own_reason(
+    engine: Engine, error: BaseException, ended: tuple[str, str]
+) -> None:
+    """An empty wallet, a missing price, a sandbox refusal or a failed provider is not an internal error."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    _run(engine, error)
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ended
 
 
 def test_the_cap_in_an_agent_step_stops_the_job(engine: Engine) -> None:

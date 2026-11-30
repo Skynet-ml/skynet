@@ -123,7 +123,9 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
             className="overflow-hidden whitespace-pre-wrap break-all border-s-2 border-foreground/30 ps-1.5"
             style={{ marginInlineStart: `${row.indent}ch`, ...(row.prose ? {} : LOGICAL_ORDER) }}
           >
-            {row.text || "\u00a0"}
+            {/* A prompt is the user's own words, maybe RTL; its inner block takes their direction
+                while the border and the indent stay in place. */}
+            {row.prose ? <div dir="auto">{row.text || "\u00a0"}</div> : row.text || "\u00a0"}
           </div>
         ) : (
           // The wrapped part starts right of a file line's "- ", so it cannot pass for one.

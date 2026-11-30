@@ -1075,6 +1075,14 @@ describe("askChatForJobStart", () => {
     await shown[0]!.choose(null);
   });
 
+  it("shows invisible, unassigned and private-use characters as a replacement mark", async () => {
+    const { shown, deps } = chat();
+    const command = "a\uFE0F\u{E0100}b x\u034Fy p\u2065q \uE000";
+    void askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command } }, deps);
+    assert.equal(shown[0]!.detail!.split("\n")[1], "  \u2502 a\ufffd\ufffdb x\ufffdy p\ufffdq \ufffd");
+    await shown[0]!.choose(null);
+  });
+
   it("marks only the prompt's lines as prose; the card shows every other line in logical order", async () => {
     const { shown, deps } = chat();
     void askChatForJobStart({ artifactId: "a1", spec: { kind: "agent", prompt: "\u05d0 1\n2", model: "m", title: "t" } }, deps);

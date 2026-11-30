@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "智能體到咗步數上限。",
   "artifacts.job.reason.model_failed": "模型呼叫失敗。",
   "artifacts.job.reason.budget_needed": "喺成品執行工作之前，請先幫佢設定預算上限。",
+  "artifacts.job.reason.no_funds": "錢包冇餘額，所以工作停咗。",
+  "artifacts.job.reason.unavailable": "沙盒或者模型用唔到，所以工作失敗咗。",
   "artifacts.question.job.title_script": "要唔要允許呢個成品執行腳本工作？",
   "artifacts.question.job.title_agent": "要唔要允許呢個成品執行智能體工作？",
   "artifacts.question.job.text": "工作喺冇網絡嘅沙盒入面運行，會用呢個成品嘅預算。佢要求執行：",

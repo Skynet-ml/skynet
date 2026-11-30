@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "L’agent a atteint sa limite d’étapes.",
   "artifacts.job.reason.model_failed": "L’appel au modèle a échoué.",
   "artifacts.job.reason.budget_needed": "Définissez un plafond de budget pour l’artefact avant qu’il n’exécute des tâches.",
+  "artifacts.job.reason.no_funds": "Le portefeuille n’a plus de fonds, donc la tâche s’est arrêtée.",
+  "artifacts.job.reason.unavailable": "Le bac à sable ou le modèle n’était pas disponible, donc la tâche a échoué.",
   "artifacts.question.job.title_script": "Autoriser cet artefact à exécuter une tâche de script ?",
   "artifacts.question.job.title_agent": "Autoriser cet artefact à exécuter une tâche d’agent ?",
   "artifacts.question.job.text": "La tâche s’exécute dans une sandbox sans réseau et consomme le budget de cet artefact. Elle demande à exécuter :",

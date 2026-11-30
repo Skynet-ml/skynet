@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "Bağımsız değişkenler {tool} aracına uymuyor.",
     "artifacts.jobs.not_found": "İş mevcut değil.",
     "artifacts.jobs.max_runtime": "Bir iş en fazla {max} saniye çalışabilir.",
-    "artifacts.jobs.bad_request": "Betik işi bir komut gerektirir. Ajan işi bir istem gerektirir.",
+    "artifacts.jobs.bad_request": "Betik işi bir komut gerektirir. Ajan işi bir istem ve bir model gerektirir.",
     "artifacts.jobs.bad_files": "İş dosyaları geçerli değil. Göreli yollar ve metin içeriği kullanın.",
     "artifacts.jobs.limit_artifact": "Bu yapıtın zaten {max} etkin işi var. Birini durdurun veya birinin bitmesini bekleyin.",
     "artifacts.jobs.limit_user": "Zaten {max} etkin işiniz var. Birini durdurun veya birinin bitmesini bekleyin.",

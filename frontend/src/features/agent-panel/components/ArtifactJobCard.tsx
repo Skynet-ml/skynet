@@ -28,6 +28,8 @@ const REASONS: Record<string, () => string> = {
   step_limit: () => msg("artifacts.job.reason.step_limit"),
   model_failed: () => msg("artifacts.job.reason.model_failed"),
   budget_needed: () => msg("artifacts.job.reason.budget_needed"),
+  no_funds: () => msg("artifacts.job.reason.no_funds"),
+  unavailable: () => msg("artifacts.job.reason.unavailable"),
 };
 
 const STATUS_LABELS: Record<ArtifactJobStatus, () => string> = {

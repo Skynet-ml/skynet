@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "Ajan adım sınırına ulaştı.",
   "artifacts.job.reason.model_failed": "Model çağrısı başarısız oldu.",
   "artifacts.job.reason.budget_needed": "Yapıt iş çalıştırmadan önce ona bir bütçe sınırı belirleyin.",
+  "artifacts.job.reason.no_funds": "Cüzdanda bakiye yok, bu yüzden iş durdu.",
+  "artifacts.job.reason.unavailable": "Korumalı alan veya model kullanılamadı, bu yüzden iş başarısız oldu.",
   "artifacts.question.job.title_script": "Bu yapıtın bir betik işi çalıştırmasına izin verilsin mi?",
   "artifacts.question.job.title_agent": "Bu yapıtın bir ajan işi çalıştırmasına izin verilsin mi?",
   "artifacts.question.job.text": "İş ağ erişimi olmayan bir sandbox'ta çalışır ve bu yapıtın bütçesini harcar. Şunu çalıştırmak istiyor:",

@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "参数不适用于 {tool} 工具。",
     "artifacts.jobs.not_found": "任务不存在。",
     "artifacts.jobs.max_runtime": "任务最多可运行 {max} 秒。",
-    "artifacts.jobs.bad_request": "脚本任务需要命令。智能体任务需要提示词。",
+    "artifacts.jobs.bad_request": "脚本任务需要命令。智能体任务需要提示词和模型。",
     "artifacts.jobs.bad_files": "任务文件无效。请使用相对路径和文本内容。",
     "artifacts.jobs.limit_artifact": "此产物已有 {max} 个活跃任务。请停止一个，或等待一个结束。",
     "artifacts.jobs.limit_user": "你已有 {max} 个活跃任务。请停止一个，或等待一个结束。",

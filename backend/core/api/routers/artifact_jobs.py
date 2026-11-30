@@ -15,7 +15,6 @@ Hidden from the public Scalar reference.
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -193,9 +192,10 @@ def _check_files(files: dict[str, str]) -> None:
     """
     total = 0
     for path, text in files.items():
-        # The broker refuses any ``..`` part, also one that normalizes away, so refuse it here with a 422.
-        parts = PurePosixPath(path).parts
-        if path.startswith("/") or ".." in parts or "\\" in path or len(text) > MAX_JOB_FILE_CHARS:
+        # The broker refuses an absolute path and any empty, ``.`` or ``..`` part, also one that
+        # normalizes away, so refuse it here with a 422 and not as a failed job.
+        parts = path.split("/")
+        if {"", ".", ".."} & set(parts) or "\\" in path or len(text) > MAX_JOB_FILE_CHARS:
             raise DomainError("artifacts.jobs.bad_files", status=422)
         total += len(text)
     if len(files) > MAX_JOB_FILES or total > MAX_JOB_FILES_CHARS:

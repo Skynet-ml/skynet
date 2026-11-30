@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "L’agente ha raggiunto il limite di passaggi.",
   "artifacts.job.reason.model_failed": "La chiamata al modello non è riuscita.",
   "artifacts.job.reason.budget_needed": "Imposta un limite di budget per l’artefatto prima che esegua dei job.",
+  "artifacts.job.reason.no_funds": "Il portafoglio non ha fondi, quindi il job si è fermato.",
+  "artifacts.job.reason.unavailable": "La sandbox o il modello non era disponibile, quindi il job non è riuscito.",
   "artifacts.question.job.title_script": "Consentire a questo artefatto di eseguire un job di script?",
   "artifacts.question.job.title_agent": "Consentire a questo artefatto di eseguire un job dell’agente?",
   "artifacts.question.job.text": "Il job viene eseguito in una sandbox senza rete e usa il budget di questo artefatto. Chiede di eseguire:",

@@ -219,6 +219,9 @@ def test_a_run_time_above_six_hours_is_refused(harness: _Harness) -> None:
         {"files": {"../x": "y"}},
         {"files": {"/etc/x": "y"}},
         {"files": {"a/../b": "y"}},
+        {"files": {".": "y"}},
+        {"files": {"a/": "y"}},
+        {"files": {"a//b": "y"}},
         {"kind": "agent", "prompt": "do it"},
     ],
 )

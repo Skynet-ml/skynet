@@ -4797,6 +4797,8 @@
   "artifacts.job.reason.step_limit": "وصل الوكيل إلى حد الخطوات.",
   "artifacts.job.reason.model_failed": "فشل استدعاء النموذج.",
   "artifacts.job.reason.budget_needed": "حدّد حدًا أقصى لميزانية العنصر قبل أن يشغّل المهام.",
+  "artifacts.job.reason.no_funds": "المحفظة بلا رصيد، لذلك توقفت المهمة.",
+  "artifacts.job.reason.unavailable": "لم يكن صندوق العزل أو النموذج متاحًا، لذلك فشلت المهمة.",
   "artifacts.question.job.title_script": "هل تسمح لهذا العنصر بتشغيل مهمة نص برمجي؟",
   "artifacts.question.job.title_agent": "هل تسمح لهذا العنصر بتشغيل مهمة وكيل؟",
   "artifacts.question.job.text": "تعمل المهمة في بيئة معزولة بدون شبكة وتستهلك ميزانية هذا العنصر. تطلب تشغيل:",

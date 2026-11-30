@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "Os argumentos não servem para a ferramenta {tool}.",
     "artifacts.jobs.not_found": "A tarefa não existe.",
     "artifacts.jobs.max_runtime": "Uma tarefa pode ser executada por no máximo {max} segundos.",
-    "artifacts.jobs.bad_request": "Uma tarefa de script precisa de um comando. Uma tarefa de agente precisa de um prompt.",
+    "artifacts.jobs.bad_request": "Uma tarefa de script precisa de um comando. Uma tarefa de agente precisa de um prompt e de um modelo.",
     "artifacts.jobs.bad_files": "Os arquivos da tarefa não são válidos. Use caminhos relativos e conteúdo de texto.",
     "artifacts.jobs.limit_artifact": "Este artefato já tem {max} tarefas ativas. Pare uma ou espere uma terminar.",
     "artifacts.jobs.limit_user": "Você já tem {max} tarefas ativas. Pare uma ou espere uma terminar.",

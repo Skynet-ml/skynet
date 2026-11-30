@@ -493,7 +493,7 @@
     "artifacts.bridge.connector_bad_args": "آرگومان‌ها با ابزار {tool} سازگار نیستند.",
     "artifacts.jobs.not_found": "این کار وجود ندارد.",
     "artifacts.jobs.max_runtime": "هر کار حداکثر {max} ثانیه می‌تواند اجرا شود.",
-    "artifacts.jobs.bad_request": "کار اسکریپت به یک فرمان نیاز دارد. کار عامل به یک پرامپت نیاز دارد.",
+    "artifacts.jobs.bad_request": "کار اسکریپت به یک فرمان نیاز دارد. کار عامل به یک پرامپت و یک مدل نیاز دارد.",
     "artifacts.jobs.bad_files": "فایل‌های کار معتبر نیستند. از مسیرهای نسبی و محتوای متنی استفاده کنید.",
     "artifacts.jobs.limit_artifact": "این خروجی از قبل {max} کار فعال دارد. یکی را متوقف کنید، یا صبر کنید تا یکی تمام شود.",
     "artifacts.jobs.limit_user": "شما از قبل {max} کار فعال دارید. یکی را متوقف کنید، یا صبر کنید تا یکی تمام شود.",
