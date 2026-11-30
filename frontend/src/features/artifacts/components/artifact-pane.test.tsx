@@ -362,6 +362,44 @@ void it("a call's start keeps its placeholder's tab selected when the user staye
   await page.unmount();
 });
 
+void it("a call that starts and ends in one render still takes its placeholder's tab in place", async () => {
+  // One network chunk can carry tool_start and tool_end, so the started card mounts already done.
+  const cases = [
+    ["error", { status: "error", endedAt: 1, payload: { arguments: { title: "Page", kind: "html" } } }],
+    [
+      "save",
+      {
+        status: "done",
+        endedAt: Date.now(),
+        payload: {
+          arguments: { title: "Page", kind: "html", content: "<p>" },
+          result: { id: "a-save", title: "Page", kind: "html", latest_version: 1 },
+        },
+      },
+    ],
+  ] as const;
+  for (const [name, over] of cases) {
+    const view = (c: never) => (
+      <>
+        <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+        <ArtifactCard key={(c as { id: string }).id} call={c} />
+      </>
+    );
+    const page = await mount(view(call({ id: "pending:0" })));
+    await act(async () => void openArtifact({ id: "a2", title: "Other", kind: "markdown" }));
+    await act(async () => page.host.querySelector<HTMLButtonElement>(TAB)?.click());
+    await page.render(view(call({ id: `c-one-${name}`, ...over })));
+    await flush();
+    assert.deepEqual(artifactTabs(page.host), ["Page", "Other"], `${name}: the tab keeps its place`);
+    if (name === "error") {
+      assert.equal(page.host.querySelector(TAB)?.getAttribute("aria-current"), "true", "error: Changes stays selected");
+      await act(async () => [...page.host.querySelectorAll<HTMLButtonElement>(TAB)][1]?.click());
+      assert.ok(page.host.textContent?.includes(msg("artifacts.card_failed")), "error: the tab shows the failure");
+    }
+    await page.unmount();
+  }
+});
+
 void it("an edit of an artifact with no open tab takes the loaded artifact's title", async () => {
   let state = paneReducer(EMPTY_PANE, {
     type: "draft",

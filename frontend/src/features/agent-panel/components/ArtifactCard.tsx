@@ -99,11 +99,16 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const takeover = React.useRef<{ callId: string; replaces?: string } | null>(null);
   const placeholder = isPendingToolCall(call);
   React.useEffect(() => {
-    if (!running) return;
     if (takeover.current?.callId !== call.id) {
+      // One network chunk can carry `tool_start` and `tool_end`, so a started call can mount already ended.
       const at = placeholder ? -1 : handoffs.findIndex((h) => h.tool === call.tool);
       takeover.current = { callId: call.id, replaces: at < 0 ? undefined : handoffs.splice(at, 1)[0]?.callId };
+      const { replaces } = takeover.current;
+      // An ended call renames the placeholder's tab first, so its end or save acts on that tab.
+      if (!running && replaces)
+        publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content, replaces });
     }
+    if (!running) return;
     const { replaces } = takeover.current;
     publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content, replaces });
   }, [running, call.id, call.tool, placeholder, id, title, kind, content]);
