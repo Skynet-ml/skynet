@@ -1,5 +1,5 @@
-// Client for the artifact routes (SKY-1046), the bridge routes (SKY-1049)
-// and the Model block's budget route (SKY-1050).
+// Client for the artifact routes (SKY-1046), the bridge routes (SKY-1049),
+// the Model block's budget route (SKY-1050) and the Connectors block's grant route (SKY-1052).
 // Every artifact call and type of the frontend goes through this module.
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
@@ -71,6 +71,14 @@ export function setArtifactBudget(id: string, capCents: number): Promise<{ cap_c
   return call(`${bridge(id)}/budget`, send("PUT", { cap_cents: capCents }));
 }
 
+/**
+ * Allow an artifact to use one of the user's connectors (SKY-1052). Only the
+ * chat card calls this; the frame's bridge has no method for it.
+ */
+export function grantArtifactConnector(id: string, connector: string): Promise<{ connector: string }> {
+  return call(`${bridge(id)}/connectors/grant`, send("PUT", { connector }));
+}
+
 /** The bridge routes, as the frame's host calls them. */
 export const bridgeApi: BridgeApi = {
   dataRead: (id, params): Promise<BridgeDataPage> => call(`${bridge(id)}/data/read`, send("POST", params)),
@@ -83,4 +91,6 @@ export const bridgeApi: BridgeApi = {
   modelCall: (id, params): Promise<{ text: string; spent_cents: number; cap_cents: number }> =>
     call(`${bridge(id)}/model/call`, send("POST", params)),
   modelEstimate: (id, params): Promise<ModelEstimate> => call(`${bridge(id)}/model/estimate`, send("POST", params)),
+  connectorCall: (id, params): Promise<unknown> =>
+    call(`${bridge(id)}/connectors/call`, send("POST", params)).then((body) => (body as { result: unknown }).result),
 };

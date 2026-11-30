@@ -288,6 +288,61 @@ def test_account_export_lists_the_accounts_artifacts_with_versions(engine: Engin
     ]
 
 
+def test_account_export_lists_the_connector_grants_of_each_artifact(engine: Engine) -> None:
+    """The account export lists the connector grants of the account's artifacts (SKY-1052)."""
+    store = ArtifactStore(engine)
+    owned = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    other = store.create(_OTHER, conversation_id="chat-other", kind="html", title="t", content="<p>")
+    store.grant_connector(_OWNER, owned.id, "github")
+    store.grant_connector(_OTHER, other.id, "notion")
+    with Session(engine) as session:
+        bundle = export_account(session, _OWNER)
+    [artifact] = bundle["artifacts"]
+    assert [(g["connector"], g["allowed"]) for g in artifact["connector_grants"]] == [("github", True)]
+    assert artifact["connector_grants"][0]["created_at"]
+
+
+def test_grant_connector_belongs_to_one_user_and_one_artifact(engine: Engine) -> None:
+    """A grant allows one connector on one artifact for its owner only (SKY-1052)."""
+    store = ArtifactStore(engine)
+    first = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    second = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    assert not store.connector_granted(_OWNER, first.id, "github")
+    store.grant_connector(_OWNER, first.id, "github")
+    store.grant_connector(_OWNER, first.id, "github")
+    assert store.connector_granted(_OWNER, first.id, "github")
+    assert not store.connector_granted(_OWNER, first.id, "notion")
+    assert not store.connector_granted(_OWNER, second.id, "github")
+    with pytest.raises(ArtifactNotFoundError):
+        store.connector_granted(_OTHER, first.id, "github")
+    with pytest.raises(ArtifactNotFoundError):
+        store.grant_connector(_OTHER, first.id, "notion")
+    assert _count(engine, ArtifactConnectorGrantModel) == 1
+
+
+def test_a_new_version_keeps_the_connector_grant(engine: Engine) -> None:
+    """A rewrite adds a version and keeps the artifact's grants (SKY-1052)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    store.grant_connector(_OWNER, record.id, "github")
+    store.rewrite(_OWNER, record.id, content="<p>2", message_id="m2")
+    assert store.connector_granted(_OWNER, record.id, "github")
+
+
+def test_a_denied_grant_row_does_not_allow(engine: Engine) -> None:
+    """A stored row with ``allowed`` false does not allow the connector (SKY-1052)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    with Session(engine) as session:
+        session.add(
+            ArtifactConnectorGrantModel(artifact_id=record.id, connector="github", username=_OWNER, allowed=False)
+        )
+        session.commit()
+    assert not store.connector_granted(_OWNER, record.id, "github")
+    store.grant_connector(_OWNER, record.id, "github")
+    assert store.connector_granted(_OWNER, record.id, "github")
+
+
 def test_bind_dataset_sets_the_dataset_for_the_owner_only(engine: Engine) -> None:
     """The owner binds a dataset; another account gets not found and changes nothing (SKY-1049)."""
     store = ArtifactStore(engine)

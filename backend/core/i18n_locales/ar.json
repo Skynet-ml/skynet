@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "لا يوجد سعر لهذا النموذج، لذا لا يمكن للعنصر استدعاؤه.",
     "artifacts.bridge.model_failed": "فشل استدعاء النموذج. حاول مرة أخرى.",
     "artifacts.bridge.model_pending": "لم تتم تسوية تكلفة استدعاء سابق للنموذج بعد. حاول مرة أخرى بعد لحظة.",
-    "artifacts.bridge.model_refused": "رفض مزوّد النموذج الاستدعاء."
+    "artifacts.bridge.model_refused": "رفض مزوّد النموذج الاستدعاء.",
+    "artifacts.bridge.connector_grant_needed": "اسمح لهذا العنصر باستخدام {connector_name} في الدردشة، ثم استخدم العنصر مرة أخرى.",
+    "artifacts.bridge.connector_bad_args": "الوسائط لا تناسب الأداة {tool}."
   }
 }

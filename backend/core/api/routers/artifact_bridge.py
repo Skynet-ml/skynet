@@ -11,17 +11,22 @@ Every route first checks that the caller owns the artifact, and answers 404
 when not. The routes carry no ``agent`` tag: they serve the page, not the
 generalist. The router has no routes while ``artifacts_enabled`` is off.
 
+The Connectors block (SKY-1052) runs a read tool of a connector that the
+user connected, with the credential the broker loads here; the page never
+sees it. The first call for each connector answers ``connector_grant_needed``
+until the user allows that connector for the artifact in the chat.
+
 Hidden from the public Scalar reference.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from ...billing.artifact_budget import (
@@ -39,6 +44,10 @@ from ...billing.data_policy import data_policy_for
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.runtime import UsagePendingError
 from ...config import settings
+from ...connectors import registry
+from ...connectors.pruning import browse_importable
+from ...connectors.transport import label
+from ...connectors.vault import ConnectorVault
 from ...storage.artifacts import (
     MAX_STORAGE_KEY_CHARS,
     ArtifactNotFoundError,
@@ -67,6 +76,7 @@ from ..model_catalog import require_known_model
 from ..openrouter_byok import own_openrouter_key
 from ..sharing_access import ShareRole, _normalize_username
 from ._helpers import enforce_storage_quota
+from .connectors import HubPreviewResponse, connector_secret
 from .execution_budgets import budget_http_error
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -82,6 +92,7 @@ MAX_PROMPT_CHARS = 100_000
 MAX_OUTPUT_TOKENS = 4096
 MAX_ESTIMATE_ROWS = 100_000
 ModelName = Annotated[str, Field(min_length=1, max_length=200, description="The exact provider/model slug.")]
+ConnectorSlug = Annotated[str, Field(min_length=1, max_length=64, description="The connector's provider slug.")]
 
 
 # The body of ``POST /artifacts/{id}/bridge/data/read``.
@@ -207,6 +218,43 @@ class BridgeBudgetResponse(BaseModel):
     spent_cents: int
 
 
+# The body of ``POST /artifacts/{id}/bridge/connectors/call``. Only the read tools of
+# the connector contract are open to a page; the import and write paths are not.
+class BridgeConnectorCallRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector: ConnectorSlug
+    tool: Literal["browse", "preview"]
+    args: dict[str, Any] = Field(default_factory=dict, description="The tool's arguments.")
+
+
+# The arguments of the ``browse`` tool.
+class BridgeBrowseArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    location: str = Field(default="", max_length=2048)
+    search: str = Field(default="", max_length=200)
+
+
+# The arguments of the ``preview`` tool.
+class BridgePreviewArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ref: str = Field(min_length=1, max_length=2048)
+
+
+# The result of one connector tool call.
+class BridgeConnectorCallResponse(BaseModel):
+    result: Any
+
+
+# The body and the result of ``PUT /artifacts/{id}/bridge/connectors/grant``.
+class BridgeConnectorGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connector: ConnectorSlug
+
+
 # The free price catalog read answers fast; a slow catalog must not hold a request thread for minutes.
 CATALOG_TIMEOUT_SECONDS = 10.0
 # The catalog reader assumes the catalog's shape, so a body that is not JSON or
@@ -267,6 +315,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         return router
     artifacts = ArtifactStore(job_store.engine)
     datasets = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine))
+    vault = ConnectorVault(job_store.engine)
 
     def _artifact(user: AuthenticatedUser, artifact_id: str) -> ArtifactRecord:
         """Load the caller's artifact.
@@ -729,5 +778,96 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         except BudgetError as error:
             raise budget_http_error(error) from error
         return BridgeBudgetResponse(cap_cents=state.cap_cents, spent_cents=state.spent_cents)
+
+    @router.post(
+        "/artifacts/{artifact_id}/bridge/connectors/call",
+        response_model=BridgeConnectorCallResponse,
+        operation_id="artifact_bridge_connector_call",
+        summary="Run one read tool of a connector the user allowed for the artifact",
+    )
+    def connector_call(
+        artifact_id: str, body: BridgeConnectorCallRequest, user: AuthenticatedUserDep
+    ) -> BridgeConnectorCallResponse:
+        """Run one read tool of the caller's connector, with the caller's stored credential.
+
+        Args:
+            artifact_id: The artifact.
+            body: The connector, the tool and its arguments.
+            user: The caller; must own the artifact. The connector and the grant are the caller's.
+
+        Returns:
+            The tool's result: the listing for ``browse``, the first rows for ``preview``.
+
+        Raises:
+            DomainError: 404 for a foreign artifact or an unknown connector;
+                422 ``artifacts.bridge.connector_bad_args`` for bad arguments;
+                409 ``artifacts.bridge.connector_grant_needed`` with the
+                connector name and the tool until the caller allows the
+                connector for this artifact, connected or not; then 409
+                ``connectors.not_connected`` with the connector name when the
+                caller has not connected it. A provider failure keeps its
+                connector code.
+        """
+        _artifact(user, artifact_id)
+        module = registry.get_provider(body.connector)
+        try:
+            args = (BridgeBrowseArgs if body.tool == "browse" else BridgePreviewArgs).model_validate(body.args)
+        except ValidationError:
+            raise DomainError("artifacts.bridge.connector_bad_args", status=422, tool=body.tool) from None
+        # The grant comes before the credential: a page with no grant must not learn which
+        # connectors the user connected, and must not make the vault refresh a token.
+        try:
+            granted = artifacts.connector_granted(user.username, artifact_id, body.connector)
+        except ArtifactNotFoundError:
+            raise _not_found() from None
+        if not granted:
+            raise DomainError(
+                "artifacts.bridge.connector_grant_needed",
+                status=409,
+                connector=body.connector,
+                connector_name=label(body.connector),
+                tool=body.tool,
+            )
+        secret = connector_secret(vault, user.username, body.connector)
+        if isinstance(args, BridgeBrowseArgs):
+            entries = browse_importable(module, secret, args.location, args.search)
+            return BridgeConnectorCallResponse(result={"entries": [vars(entry) for entry in entries]})
+        # Only the preview contract's fields reach the page, as on the connectors hub.
+        preview = HubPreviewResponse.model_validate(module.preview(secret, args.ref))
+        return BridgeConnectorCallResponse(result=preview.model_dump())
+
+    @router.put(
+        "/artifacts/{artifact_id}/bridge/connectors/grant",
+        response_model=BridgeConnectorGrant,
+        operation_id="artifact_bridge_grant_connector",
+        summary="Allow an artifact to use one of the caller's connectors",
+    )
+    def grant_connector(
+        artifact_id: str, body: BridgeConnectorGrant, user: AuthenticatedUserDep
+    ) -> BridgeConnectorGrant:
+        """Keep the caller's allow for the artifact to use one connector.
+
+        The chat card calls this when the user allows the connector. The page
+        cannot: the frame bridge has no method for it, so a page never grants
+        itself a connector.
+
+        Args:
+            artifact_id: The artifact.
+            body: The connector.
+            user: The caller; must own the artifact. The grant is the caller's.
+
+        Returns:
+            The allowed connector.
+
+        Raises:
+            DomainError: 404 for a foreign artifact or an unknown connector.
+        """
+        _artifact(user, artifact_id)
+        registry.get_provider(body.connector)
+        try:
+            artifacts.grant_connector(user.username, artifact_id, body.connector)
+        except ArtifactNotFoundError:
+            raise _not_found() from None
+        return BridgeConnectorGrant(connector=body.connector)
 
     return router

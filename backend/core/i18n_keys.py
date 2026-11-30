@@ -59,6 +59,8 @@ class I18nKey(StrEnum):
     ARTIFACTS_BRIDGE_BUSY = 'artifacts.bridge.busy'
     ARTIFACTS_BRIDGE_CAP_REACHED = 'artifacts.bridge.cap_reached'
     ARTIFACTS_BRIDGE_CONFLICT = 'artifacts.bridge.conflict'
+    ARTIFACTS_BRIDGE_CONNECTOR_BAD_ARGS = 'artifacts.bridge.connector_bad_args'
+    ARTIFACTS_BRIDGE_CONNECTOR_GRANT_NEEDED = 'artifacts.bridge.connector_grant_needed'
     ARTIFACTS_BRIDGE_MODEL_FAILED = 'artifacts.bridge.model_failed'
     ARTIFACTS_BRIDGE_MODEL_PENDING = 'artifacts.bridge.model_pending'
     ARTIFACTS_BRIDGE_MODEL_REFUSED = 'artifacts.bridge.model_refused'

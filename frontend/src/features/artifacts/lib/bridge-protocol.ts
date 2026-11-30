@@ -47,6 +47,12 @@ const MAX_MODEL_CHARS = 200;
 const MAX_PROMPT_CHARS = 100_000;
 const MAX_OUTPUT_TOKENS = 4096;
 const MAX_ESTIMATE_ROWS = 100_000;
+const MAX_CONNECTOR_CHARS = 64;
+const MAX_REF_CHARS = 2048;
+const MAX_SEARCH_CHARS = 200;
+/** The read tools of a connector that an artifact may run (SKY-1052). */
+export const CONNECTOR_TOOLS = ["browse", "preview"] as const;
+export type ConnectorTool = (typeof CONNECTOR_TOOLS)[number];
 
 export const BRIDGE_METHODS = [
   "data.read",
@@ -55,6 +61,7 @@ export const BRIDGE_METHODS = [
   "storage.set",
   "model.call",
   "model.estimate",
+  "connectors.call",
 ] as const;
 export type BridgeMethod = (typeof BRIDGE_METHODS)[number];
 
@@ -72,6 +79,10 @@ export type BridgeErrorCode =
   | "budget_needed"
   | "cap_reached"
   | "no_credit"
+  | "connector_grant_needed"
+  | "connector_denied"
+  | "not_connected"
+  | "reconnect_required"
   | "failed";
 
 export interface BridgeRowWrite {
@@ -88,6 +99,7 @@ export interface BridgeParams {
   "storage.set": { key: string; value: unknown };
   "model.call": { model: string; prompt: string; max_tokens?: number };
   "model.estimate": { model: string; prompt: string; rows?: number; max_tokens?: number };
+  "connectors.call": { connector: string; tool: ConnectorTool; args?: Record<string, unknown> };
 }
 
 export type BridgeRequest = {
@@ -103,6 +115,8 @@ export interface BridgeError {
   /** For a reached cap: the spend and the cap, in cents. */
   spent_cents?: number;
   cap_cents?: number;
+  /** For a connector the user did not connect, or must connect again: its name or slug. */
+  connector?: string;
 }
 
 /** A cost range in cents; a BYOK call has no Skynet model fee. */
@@ -207,6 +221,17 @@ function isRowWrite(value: unknown, budget: Budget): value is BridgeRowWrite {
   );
 }
 
+// The same arguments as the connector route takes for each tool.
+function isConnectorArgs(tool: ConnectorTool, args: unknown): boolean {
+  if (!isObj(args)) return false;
+  if (tool === "preview") return hasOnly(args, ["ref"]) && isText(args.ref, 1, MAX_REF_CHARS);
+  return (
+    hasOnly(args, ["location", "search"]) &&
+    (args.location === undefined || isText(args.location, 0, MAX_REF_CHARS)) &&
+    (args.search === undefined || isText(args.search, 0, MAX_SEARCH_CHARS))
+  );
+}
+
 const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
   "data.read": (p) =>
     hasOnly(p, ["limit", "offset"]) &&
@@ -232,6 +257,11 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
     isText(p.prompt, 1, MAX_PROMPT_CHARS) &&
     (p.rows === undefined || isInt(p.rows, 1, MAX_ESTIMATE_ROWS)) &&
     (p.max_tokens === undefined || isInt(p.max_tokens, 1, MAX_OUTPUT_TOKENS)),
+  "connectors.call": (p) =>
+    hasOnly(p, ["connector", "tool", "args"]) &&
+    isText(p.connector, 1, MAX_CONNECTOR_CHARS) &&
+    (CONNECTOR_TOOLS as readonly unknown[]).includes(p.tool) &&
+    (p.args === undefined || isConnectorArgs(p.tool as ConnectorTool, p.args)),
 };
 
 function isMethod(value: unknown): value is BridgeMethod {

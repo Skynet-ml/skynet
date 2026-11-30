@@ -344,6 +344,10 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "artifacts.bridge.model_failed": "The model call failed. Try again.",
     "artifacts.bridge.model_pending": "The cost of an earlier model call is not settled yet. Try again in a moment.",
     "artifacts.bridge.model_refused": "The model provider refused the call.",
+    "artifacts.bridge.connector_grant_needed": (
+        "Allow this artifact to use {connector_name} in the chat, then use the artifact again."
+    ),
+    "artifacts.bridge.connector_bad_args": "The arguments do not fit the {tool} tool.",
 }
 
 

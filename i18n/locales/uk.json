@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "Ця модель не має ціни, тому артефакт не може її викликати.",
     "artifacts.bridge.model_failed": "Виклик моделі не вдався. Спробуйте ще раз.",
     "artifacts.bridge.model_pending": "Вартість попереднього виклику моделі ще не розраховано. Спробуйте ще раз за мить.",
-    "artifacts.bridge.model_refused": "Постачальник моделі відхилив виклик."
+    "artifacts.bridge.model_refused": "Постачальник моделі відхилив виклик.",
+    "artifacts.bridge.connector_grant_needed": "Дозвольте в чаті цьому артефакту використовувати {connector_name}, а потім знову скористайтеся артефактом.",
+    "artifacts.bridge.connector_bad_args": "Аргументи не підходять для інструмента {tool}."
   }
 }

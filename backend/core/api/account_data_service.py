@@ -353,6 +353,14 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             .where(ArtifactVersionModel.artifact_id == artifact.id)
             .order_by(ArtifactVersionModel.number)
         ).all()
+        grants = session.scalars(
+            select(ArtifactConnectorGrantModel)
+            .where(
+                ArtifactConnectorGrantModel.artifact_id == artifact.id,
+                ArtifactConnectorGrantModel.username == username,
+            )
+            .order_by(ArtifactConnectorGrantModel.connector)
+        ).all()
         artifacts_out.append(
             {
                 "id": artifact.id,
@@ -372,6 +380,10 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
                         "created_at": _iso(version.created_at),
                     }
                     for version in versions
+                ],
+                "connector_grants": [
+                    {"connector": grant.connector, "allowed": grant.allowed, "created_at": _iso(grant.created_at)}
+                    for grant in grants
                 ],
             }
         )
