@@ -572,6 +572,10 @@ class _TurnAuthoringFlag:
         # Fields ``update_wizard_state`` wrote this turn, so a later
         # ``continue_to_next_screen`` judges the screen as it now stands.
         self.wizard_patch: dict[str, Any] = {}
+        # A dataset patch lets the page derive the data mode from the rows and
+        # roles (use-unified-wizard.tsx), so the mode the snapshot or an
+        # earlier write holds is unknown until this turn writes it again.
+        self.data_mode_unknown = False
         # Set by a write that picks another repository. The form then clears the
         # branch and the drafts, so the read tools drop them for the rest of the
         # turn, also when a later write picks the first repository again (SKY-756).
@@ -642,9 +646,105 @@ _NO_DATASET_ROWS = (
     "No dataset rows can be read: no dataset is set, or the staged file expired. The user adds a file "
     "on the Data screen: call go_back_to_screen with screen_id source."
 )
+_WIZARD_NO_CHANGE = "No change: every field already holds that value, so nothing was saved."
+_PLACEHOLDER_STRINGS = frozenset({"", "null", "none", "undefined"})
+# Optional text fields that an empty string clears, as the wizard route does
+# (core/api/routers/wizard.py). Gilad: the agent must be able to clear them.
+_CLEARABLE_FIELDS = frozenset({"job_description", "task_background"})
+# The wizard route strips these before it stores them, so a resend with other
+# outer spaces changes nothing.
+_STRIPPED_TEXT_FIELDS = frozenset({"job_name", "job_description", "task_objective", "task_background"})
+# The update_wizard_state fields that the form copies back into the shared
+# wizard state on each edit (``outgoing`` in
+# frontend/src/features/submit/hooks/use-unified-wizard.tsx). Only for these
+# is the turn-start snapshot the form's value; the agent's own earlier write to
+# any other field stays in the snapshot after the user changes it.
+# staged_dataset_id stays out: a chat upload's id overrides the form's in the
+# sent snapshot (persistentExtras in use-generalist-agent.ts), so the form may
+# hold another id or none.
+_FORM_SYNCED_FIELDS = frozenset(
+    {
+        "job_name",
+        "job_description",
+        "is_private",
+        "task_objective",
+        "task_background",
+        "repository",
+        "data_mode",
+        "optimizer_choice",
+        "run_code",
+        "metric_code",
+        "plan_shares",
+    }
+)
+
+
+def _is_clear(key: str, value: Any) -> bool:
+    """Tell whether a wizard write value clears a clearable text field.
+
+    Args:
+        key: The field name.
+        value: The value sent or stored.
+
+    Returns:
+        ``True`` when ``key`` is in :data:`_CLEARABLE_FIELDS` and ``value``
+        is ``None`` or a blank string.
+    """
+    return key in _CLEARABLE_FIELDS and (value is None or (isinstance(value, str) and not value.strip()))
+
+
+def _stored_form(key: str, value: Any) -> Any:
+    """Put a wizard value in the form the wizard route stores, for the unchanged-value check.
+
+    Args:
+        key: The field name.
+        value: The value sent or stored.
+
+    Returns:
+        ``None`` for a blank field in :data:`_CLEARABLE_FIELDS`, the
+        stripped text for a field in :data:`_STRIPPED_TEXT_FIELDS`, else
+        ``value``.
+    """
+    if key in _STRIPPED_TEXT_FIELDS and isinstance(value, str):
+        value = value.strip()
+    return None if _is_clear(key, value) else value
+
+
+def _placeholder_error(fields: dict[str, Any]) -> str | None:
+    """Refuse a wizard write that sends a placeholder or empty string as a value.
+
+    An empty string for a field in :data:`_CLEARABLE_FIELDS` clears it and
+    is not refused. A refusal for such a field says how to clear it.
+
+    Args:
+        fields: The ``update_wizard_state`` call's fields.
+
+    Returns:
+        A one-line refusal that names the fields, or ``None`` when every
+        string is a real value or a clear.
+    """
+    bad = [
+        key
+        for key, value in fields.items()
+        if isinstance(value, str) and value.strip().lower() in _PLACEHOLDER_STRINGS and not _is_clear(key, value)
+    ]
+    if not bad:
+        return None
+    clear_hints = "".join(f" To clear {key}, send an empty string." for key in bad if key in _CLEARABLE_FIELDS)
+    return (
+        f"Refused, nothing was saved: {', '.join(bad)} got an empty or placeholder string; "
+        f"to keep a field unchanged, leave it out of the call.{clear_hints}"
+    )
+
+
 # These tools report a failure as ``{"error": ...}`` data, not as an exception.
 # API tools stay out: a field named "error" in their result is not a failure.
 _ERROR_RESULT_TOOLS = frozenset({LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL})
+
+# These dataset routes return a wizard patch that the page applies. The turn
+# records it, so a later write compares against it. The file tools stay out:
+# their patch holds only part of the drafts map, and they record their own.
+_WIZARD_PATCH_TOOLS = frozenset({_SAMPLE_STAGE_TOOL, "set_column_roles_datasets_column_roles_post"})
 
 
 class _ApprovalGatedTool:
@@ -756,8 +856,10 @@ class _ApprovalGatedTool:
             **kwargs: Keyword arguments forwarded to the underlying tool.
 
         Returns:
-            The wrapped tool's return value, or ``"User declined"`` (with the
-            user's note, when they wrote one) when the call is rejected.
+            The wrapped tool's return value, ``"User declined"`` (with the
+            user's note, when they wrote one) when the call is rejected, or
+            ``_WIZARD_NO_CHANGE`` when an ``update_wizard_state`` call
+            changes no field.
 
         Raises:
             asyncio.CancelledError: If the surrounding stream is cancelled.
@@ -793,6 +895,19 @@ class _ApprovalGatedTool:
                 "source_dataset_id": self._wizard_state.get("source_dataset_id"),
             }
             kwargs = {key: value for key, value in ids.items() if value}
+        # A placeholder skips the dedup, so the refusal below runs even when
+        # the stored value is the same placeholder.
+        if self._tool_name == "update_wizard_state" and kwargs and _placeholder_error(kwargs) is None:
+            # The model resends stored values in every call, so each "Updated
+            # setup" row showed fields that did not change (SKY-758).
+            known = self._known_values(kwargs)
+            kwargs = {
+                key: value
+                for key, value in kwargs.items()
+                if key not in known or _stored_form(key, known[key]) != _stored_form(key, value)
+            }
+            if not kwargs:
+                return _WIZARD_NO_CHANGE
         self._emit(
             {
                 "event": "tool_start",
@@ -808,11 +923,15 @@ class _ApprovalGatedTool:
             if self._tool_name == DATASET_ROWS_TOOL and not kwargs:
                 raise ValueError(_NO_DATASET_ROWS)
             if self._tool_name == "update_wizard_state":
-                order_error = validate_wizard_screen(
+                order_error = _placeholder_error(kwargs) or validate_wizard_screen(
                     self._tool_name, kwargs, self._wizard_state, moved_to=self._authoring_flag.moved_to
                 )
                 if order_error is None and self._tool_name == "update_wizard_state":
-                    order_error = validate_wizard_patch_order(kwargs, self._wizard_state)
+                    # The dedup drops fields this turn already wrote, so the
+                    # order check must see those writes.
+                    order_error = validate_wizard_patch_order(
+                        kwargs, cast(WizardState, {**self._wizard_state, **self._authoring_flag.wizard_patch})
+                    )
                 if order_error is None and "plan_shares" in kwargs:
                     problems = plan_share_problems(kwargs["plan_shares"], self._wizard_state)
                     if problems:
@@ -949,6 +1068,8 @@ class _ApprovalGatedTool:
                 if isinstance(shown, dict):
                     shown = {**shown, "previous": self._previous_values(kwargs)}
                 self._authoring_flag.wizard_patch.update(kwargs)
+                if "data_mode" in kwargs:
+                    self._authoring_flag.data_mode_unknown = False
                 if str(kwargs.get("job_name") or "").strip():
                     self._authoring_flag.job_named = True
             elif self._tool_name == GITHUB_CREATE_REPO_TOOL and isinstance(shown, dict) and shown.get("full_name"):
@@ -956,6 +1077,18 @@ class _ApprovalGatedTool:
                 created = {"repository": shown["full_name"], "repo_created_by_skynet": True}
                 shown = {**shown, "wizard_state": created}
                 self._authoring_flag.wizard_patch.update(created)
+            elif (
+                self._tool_name in _WIZARD_PATCH_TOOLS
+                and isinstance(shown, dict)
+                and isinstance(shown.get("wizard_state"), dict)
+            ):
+                applied = dict(shown["wizard_state"])
+                if "staged_dataset_id" in applied:
+                    # The page skips a staged sample's old DSPy metric_code
+                    # (use-unified-wizard.tsx), so the form keeps its own.
+                    applied.pop("metric_code", None)
+                self._authoring_flag.wizard_patch.update(applied)
+                self._authoring_flag.data_mode_unknown = True
             failed = self._tool_name in _ERROR_RESULT_TOOLS and isinstance(shown, dict) and bool(shown.get("error"))
             self._emit(
                 {
@@ -1005,6 +1138,33 @@ class _ApprovalGatedTool:
             else:
                 previous[key] = current.get(key)
         return previous
+
+    def _known_values(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Read the fields of a wizard write whose stored value the agent knows for sure.
+
+        Args:
+            kwargs: The ``update_wizard_state`` call's fields.
+
+        Returns:
+            Field name to its stored value. A field the form copies back
+            (:data:`_FORM_SYNCED_FIELDS`) reads the turn-start snapshot with
+            this turn's writes on top. Any other field reads only this turn's
+            writes: the user may have changed it in the form since the
+            snapshot, so it is absent when this turn did not write it.
+            ``data_mode`` is absent after a dataset patch until this turn
+            writes it again.
+        """
+        previous = self._previous_values(kwargs)
+        patch = self._authoring_flag.wizard_patch
+        known: dict[str, Any] = {}
+        for key in kwargs:
+            if key == "data_mode" and self._authoring_flag.data_mode_unknown:
+                continue
+            if key in _FORM_SYNCED_FIELDS:
+                known[key] = previous[key]
+            elif key in patch:
+                known[key] = patch[key]
+        return known
 
     def _keep_existing_job_name(self, serialized: Any) -> Any:
         """Drop a staged sample's default ``job_name`` when the run is already named.
@@ -1472,7 +1632,7 @@ def validate_wizard_patch_order(patch: dict[str, Any], state: WizardState) -> st
 
     Args:
         patch: The keyword arguments of the ``update_wizard_state`` call.
-        state: The turn-start wizard snapshot.
+        state: The turn-start wizard snapshot with this turn's earlier writes on top.
 
     Returns:
         ``None`` when the patch respects the order; otherwise a one-line
@@ -2988,7 +3148,11 @@ This screen:
   name, so put a short name drawn from the user's task into your first
   ``update_wizard_state`` call, beside this screen's fields. Never write
   a placeholder name: with no task from the user yet, write nothing.
-  Leave out every field you do not set; never send an empty string for it.
+  Leave out every field you do not set; never send an empty string for it,
+  except to clear ``job_description`` or ``task_background`` when the user
+  asks: an empty string clears that field.
+  ``update_wizard_state`` drops a value that is already stored and refuses
+  ``"null"``, ``"None"``, ``"undefined"`` and empty strings (except that clear).
 * When the user says something a later screen needs (a budget, a model
   preference, "keep it cheap"), call ``remember_for_later`` with it.
 * When this screen is complete and the user wants to move on, call
