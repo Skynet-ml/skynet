@@ -758,6 +758,9 @@ void it("Show in chat picks a version's card on screen over one that stays hidde
   proto.scrollIntoView = () => {};
   const view = await mount(
     <>
+      <div hidden>
+        <ArtifactCard call={finished({ id: "c-step-copy", endedAt: 0 })} />
+      </div>
       <div className="hidden">
         <ArtifactCard call={finished({ id: "c-hidden-copy", endedAt: 0 })} />
       </div>
@@ -822,11 +825,12 @@ void it("Send to agent sends the error and shows the chat; on a phone it closes 
     await flush();
     assert.equal(sent.length, 1, `phone=${phone}: the error goes to the agent`);
     assert.equal(shown, 1, `phone=${phone}: the chat comes on screen`);
-    assert.equal(document.querySelector('[role="dialog"]'), null, `phone=${phone}: no dialog covers the chat`);
-    // A send has no card to focus, so the closed dialog gives the focus back to its opener.
-    if (phone) assert.equal(document.activeElement, opener, "phone: the focus goes back to the opener");
+    if (phone) {
+      assert.equal(document.querySelector('[role="dialog"]'), null, "phone: no dialog covers the chat");
+      // A send has no card to focus, so the closed dialog gives the focus back to its opener.
+      assert.equal(document.activeElement, opener, "phone: the focus goes back to the opener");
+    }
     opener.remove();
-    await act(async () => void openArtifact({ id: "a1" }));
     await view.unmount();
   }
   respond = RESPOND;

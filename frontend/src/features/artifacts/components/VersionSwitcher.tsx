@@ -19,6 +19,9 @@ export function cardKey(artifactId: string, version: number): string {
   return `${artifactId}:${version}`;
 }
 
+// The chat hides with the `hidden` class; a wizard step it left hides with the attribute.
+const HIDDEN = ".hidden, [hidden]";
+
 // The chat cards on the page, by `cardKey`, with a count for a key that two cards share.
 const cards = new Map<string, number>();
 const cardListeners = new Set<() => void>();
@@ -66,10 +69,10 @@ export function showInChat(artifactId: string, version: number, frames = 10): bo
       `[data-artifact-card="${CSS.escape(cardKey(artifactId, version))}"]`,
     ),
   ];
-  const card = found.find((c) => !c.closest(".hidden")) ?? found[0];
+  const card = found.find((c) => !c.closest(HIDDEN)) ?? found[0];
   if (!card) return false;
   // The host shows the chat in a React render that can come after this frame, so a hidden card waits for it.
-  if (frames > 0 && card.closest(".hidden")) {
+  if (frames > 0 && card.closest(HIDDEN)) {
     requestAnimationFrame(() => void showInChat(artifactId, version, frames - 1));
     return true;
   }
