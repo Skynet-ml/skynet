@@ -959,10 +959,17 @@ void it("with the switch on, a finished card is a button that names the artifact
 });
 
 // SKY-1068: an English title in the Hebrew UI must truncate at its own end, so each card state's title takes its direction from its text.
-void it("every card state's title takes its direction from its own text", async () => {
+// jsdom does no layout, so the check reads the classes that keep both lines on the icon side: a
+// short title of the other direction would otherwise align to its own start, away from the icon.
+void it("every card state's title takes its direction from its own text and stays on the icon side", async () => {
   const TITLE = "A long dashboard for the sales team";
-  const titleSpan = (root: ParentNode) =>
-    [...root.querySelectorAll("span")].find((s) => s.textContent === TITLE);
+  const titleSpan = (root: ParentNode) => {
+    const span = [...root.querySelectorAll("span")].find((s) => s.textContent === TITLE);
+    const column = span?.parentElement?.classList;
+    assert.ok(column?.contains("flex") && column.contains("flex-col") && column.contains("items-start"));
+    assert.ok(span?.classList.contains("max-w-full") && span.classList.contains("truncate"));
+    return span;
+  };
   const markup = (c: never) => {
     const box = document.createElement("div");
     box.innerHTML = renderToStaticMarkup(<ArtifactCard call={c} />);
