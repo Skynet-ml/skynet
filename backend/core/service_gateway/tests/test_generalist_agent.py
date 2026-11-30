@@ -3926,6 +3926,9 @@ def test_artifact_rule_says_what_the_issue_asks() -> None:
     assert "Only a dataset with the owner role binds" in text
     assert "Hebrew and right-to-left" in text
     assert "Never put a secret" in text
+    # The connector route takes a provider slug, not a display name.
+    assert "connector is the provider slug, for example google_drive" in text
+    assert "the next call asks again" in text
     # Blocks, not a fixed flow: the section never walks the user through labeling steps.
     assert "tagger" not in text
 
