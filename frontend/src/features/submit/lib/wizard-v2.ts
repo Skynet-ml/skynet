@@ -143,6 +143,8 @@ export interface InputsSlice {
   mode: DataMode | null;
   cases: UnifiedCase[];
   stagedDatasetId: string | null;
+  /** The library dataset the setup chat picked; the run sends it by reference. Unset in an older draft. */
+  sourceDatasetId?: string | null;
   datasetLabel: string | null;
   columns: string[];
   sampleRows: Array<Record<string, unknown>>;
@@ -238,6 +240,7 @@ export function initialWizardV2State(
       mode: "single",
       cases: [],
       stagedDatasetId: null,
+      sourceDatasetId: null,
       datasetLabel: null,
       columns: [],
       sampleRows: [],

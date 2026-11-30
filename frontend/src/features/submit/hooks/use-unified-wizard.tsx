@@ -292,7 +292,9 @@ export function hostedRunBlock({
   ].filter((model): model is ModelConfig => Boolean(model));
   if (models.some(isSubscriptionModel)) return "submit.v2.run_on.blocked.cli_model";
   if (request.proposer?.host_cli) return "submit.v2.run_on.blocked.host_cli";
-  if (request.staged_dataset_id) return "submit.v2.run_on.blocked.staged_data";
+  // A library dataset id, like a staged one, names a row on this Mac's server only.
+  if (request.staged_dataset_id || request.source_dataset_id)
+    return "submit.v2.run_on.blocked.staged_data";
   return null;
 }
 
@@ -366,7 +368,7 @@ const SAMPLE_ROWS = 5;
  * the agent panel decide the inputs and the Output; without an Output every
  * column is an input until inference refines it.
  */
-function inputsFromRows(
+export function inputsFromRows(
   rows: Row[],
   columns: string[],
   label: string | null,
@@ -376,6 +378,7 @@ function inputsFromRows(
   const table = {
     datasetLabel: label,
     stagedDatasetId: stagedId,
+    sourceDatasetId: null,
     columns,
     sampleRows: rows.slice(0, SAMPLE_ROWS),
     rowCount: rows.length,
@@ -392,6 +395,66 @@ function inputsFromRows(
     expectedField: null,
     cases: pairs ? rowsToCases(rows, columns, null) : rows[0] ? [singleInputCase(rows[0])] : [],
   };
+}
+
+/**
+ * Inputs for a library dataset the setup chat picked. The run sends only its
+ * id, so no rows load.
+ *
+ * Args:
+ *   detail: The handoff, with `source_dataset_id`, `name`, `columns`,
+ *     `column_roles` and `row_count`.
+ *
+ * Returns:
+ *   The inputs, or null when the handoff names no library dataset.
+ */
+export function libraryPickInputs(detail: Record<string, unknown>): Partial<InputsSlice> | null {
+  const id = detail.source_dataset_id;
+  if (typeof id !== "string" || !id) return null;
+  const columns = Array.isArray(detail.columns)
+    ? detail.columns.filter((c): c is string => typeof c === "string")
+    : [];
+  const saved = (detail.column_roles ?? {}) as Record<string, unknown>;
+  // As in the agent panel: saved roles count only with an input and an
+  // Output; else no column has a role until the agent sets them.
+  const complete =
+    columns.some((c) => saved[c] === "input") && columns.some((c) => saved[c] === "output");
+  const roles: Record<string, ColumnRole> = {};
+  for (const c of columns) {
+    const role = saved[c];
+    roles[c] = complete && (role === "input" || role === "output") ? role : "ignore";
+  }
+  return {
+    sourceDatasetId: id,
+    stagedDatasetId: null,
+    datasetLabel: typeof detail.name === "string" ? detail.name : null,
+    columns,
+    sampleRows: [],
+    rowCount: typeof detail.row_count === "number" ? detail.row_count : 0,
+    rationale: "",
+    ...inputsFromRoles(columns, roles, []),
+  };
+}
+
+/**
+ * Take a library pick that the setup chat handed over. The wizard's own state
+ * holds the pick from now on, so the session key goes: kept, it would put the
+ * pick into a later setup that the user never gave it.
+ *
+ * Args:
+ *   detail: The handoff detail.
+ *
+ * Returns:
+ *   The inputs, or null when the handoff names no library dataset.
+ */
+export function takeLibraryPick(detail: Record<string, unknown>): Partial<InputsSlice> | null {
+  const picked = libraryPickInputs(detail);
+  if (picked) {
+    try {
+      window.sessionStorage.removeItem(STAGED_HANDOFF_KEY);
+    } catch {}
+  }
+  return picked;
 }
 
 function readWizardSession(): string | null {
@@ -1163,6 +1226,11 @@ export function WizardV2Provider({
     const adopt = (detail: unknown, fromSession = false) => {
       if (!detail || typeof detail !== "object") return;
       const d = detail as Record<string, unknown>;
+      const picked = takeLibraryPick(d);
+      if (picked) {
+        patchInputs(picked);
+        return;
+      }
       if (!Array.isArray(d.dataset) || d.dataset.length === 0) return;
       const rows = d.dataset as Row[];
       const ws = (d.wizard_state ?? {}) as Record<string, unknown>;
@@ -1367,6 +1435,7 @@ export function WizardV2Provider({
       github_connected: githubConnected,
       data_mode: inputs.mode ?? undefined,
       staged_dataset_id: inputs.stagedDatasetId ?? undefined,
+      source_dataset_id: inputs.sourceDatasetId ?? undefined,
       optimizer_choice: optimizer.choice,
       run_code: workspace.runCode || undefined,
       metric_code: workspace.metricCode || undefined,
