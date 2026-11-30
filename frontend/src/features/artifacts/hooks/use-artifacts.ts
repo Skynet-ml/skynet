@@ -57,6 +57,8 @@ export interface PaneTab {
   version: number | null;
   /** A call writes the artifact now. */
   writing: boolean;
+  /** The call that writes the artifact now, so an older call's end leaves it alone. */
+  callId: string | null;
   /** The text the running call writes; null when no call runs or its text is not known. */
   draft: string | null;
   /** The call that wrote this new artifact failed, so nothing was saved. */
@@ -106,16 +108,24 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
         kind: drafted?.kind ?? null,
         version: null,
         writing: false,
+        callId: null,
         draft: null,
         failed: false,
         reload: 0,
       };
+      // An older call's save reloads the artifact but keeps a newer call's draft on screen.
+      if (existing?.writing && action.callId && existing.callId !== action.callId)
+        return {
+          tabs: state.tabs.map((t) => (t.key === action.id ? { ...t, reload: t.reload + 1 } : t)),
+          selected: action.id,
+        };
       const tab: PaneTab = {
         ...base,
         title: action.title || base.title,
         kind: action.kind ?? base.kind,
         version: action.version ?? null,
         writing: false,
+        callId: null,
         draft: null,
         failed: false,
         reload: base.reload + 1,
@@ -134,7 +144,8 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
       const key = draft.artifactId ?? draftKey(draft.callId);
       const existing = state.tabs.find((t) => t.key === key);
       if (existing) {
-        if (existing.writing && existing.draft === draft.content) return state;
+        if (existing.writing && existing.callId === draft.callId && existing.draft === draft.content)
+          return state;
         // Only the draft's start selects the tab, so later chunks do not take the user back.
         const starts = !existing.writing;
         return {
@@ -145,6 +156,7 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
                   title: t.title || draft.title,
                   kind: t.kind ?? draft.kind,
                   writing: true,
+                  callId: draft.callId,
                   draft: draft.content,
                   failed: false,
                   version: null,
@@ -161,6 +173,7 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
         kind: draft.kind,
         version: null,
         writing: true,
+        callId: draft.callId,
         draft: draft.content,
         failed: false,
         reload: 0,
@@ -170,13 +183,13 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
     case "draft_end": {
       const key = action.artifactId ?? draftKey(action.callId);
       const tab = state.tabs.find((t) => t.key === key);
-      if (!tab?.writing) return state;
+      if (!tab?.writing || tab.callId !== action.callId) return state;
       // A saved artifact goes back to its saved latest version.
       if (tab.id)
         return {
           ...state,
           tabs: state.tabs.map((t) =>
-            t.key === key ? { ...t, writing: false, draft: null, reload: t.reload + 1 } : t,
+            t.key === key ? { ...t, writing: false, callId: null, draft: null, reload: t.reload + 1 } : t,
           ),
         };
       // A new artifact that failed keeps its tab with the failure; a dropped row takes its tab away.
@@ -184,7 +197,7 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
         return {
           ...state,
           tabs: state.tabs.map((t) =>
-            t.key === key ? { ...t, writing: false, draft: null, failed: true } : t,
+            t.key === key ? { ...t, writing: false, callId: null, draft: null, failed: true } : t,
           ),
         };
       return paneReducer(state, { type: "close", key });

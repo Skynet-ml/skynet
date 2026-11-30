@@ -193,6 +193,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
             kind,
             version: alone.version,
             writing: false,
+            callId: null,
             draft: null,
             failed: false,
             reload: 0,

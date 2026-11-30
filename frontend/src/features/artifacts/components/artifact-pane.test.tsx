@@ -278,6 +278,23 @@ void it("a failed call ends its draft: a new artifact shows the failure, a rewri
   assert.deepEqual(state, EMPTY_PANE);
 });
 
+void it("an older call's end or save leaves a newer call's draft of the same artifact alone", () => {
+  const draft = (callId: string, content: string) =>
+    ({ type: "draft", draft: { callId, artifactId: "a1", title: "T", kind: "html", content } }) as const;
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1" });
+  state = paneReducer(state, draft("c1", "<p>old"));
+  state = paneReducer(state, draft("c2", "<p>new"));
+  state = paneReducer(state, { type: "draft_end", callId: "c1", artifactId: "a1", failed: true });
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.draft, "<p>new");
+  state = paneReducer(state, { type: "open", id: "a1", callId: "c1" });
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.draft, "<p>new");
+  state = paneReducer(state, { type: "draft_end", callId: "c2", artifactId: "a1", failed: true });
+  assert.equal(state.tabs[0]?.writing, false);
+  assert.equal(state.tabs[0]?.draft, null);
+});
+
 void it("a tool_pending row opens a Writing tab at once; its start takes it over; an error shows the failure", async () => {
   const card = (c: never) => (
     <>
