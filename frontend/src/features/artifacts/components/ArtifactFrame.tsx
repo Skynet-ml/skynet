@@ -9,7 +9,7 @@ import { CircleNotch } from "@/shared/ui/icons";
 import { bindArtifactDataset, bridgeApi } from "../lib/api";
 import { createBridgeHost } from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
-import { frameDocument, parseFrameError } from "../lib/frame-document";
+import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
 
 function newToken(): string {
@@ -17,6 +17,11 @@ function newToken(): string {
     ? crypto.randomUUID()
     : String(Math.random()).slice(2);
 }
+
+// The ready message comes right after the document's load, so a load with none is another page.
+const READY_WAIT_MS = 2000;
+// A document that reloads itself says it loaded again; a page that never ends its load does not.
+const LEAVE_WAIT_MS = 5000;
 
 /**
  * Ask in the chat which of the user's own datasets the artifact uses.
@@ -65,21 +70,74 @@ export function ArtifactFrame({
   /** The saved artifact; without it, every bridge call answers "unavailable". */
   artifactId?: string | null;
 }) {
-  const ref = React.useRef<HTMLIFrameElement | null>(null);
   // A new document gets a new token, so a late error from the old one does not attach to it.
   const token = React.useMemo(newToken, [kind, content]);
   const frame = React.useMemo(() => frameDocument(kind, content, token), [kind, content, token]);
-  const [loadedDoc, setLoadedDoc] = React.useState<string | null>(null);
-  // The sandbox lets a frame move itself to another page, and the policy covers
-  // only the first document. A second load of the same document is that move,
-  // so the frame goes. A reload would run the move again, in a loop.
-  const [movedDoc, setMovedDoc] = React.useState<string | null>(null);
+  if (!frame) return null;
+  // A new document gets a new iframe, so its sandbox and its counts start fresh.
+  return (
+    <LiveFrame
+      key={token}
+      doc={frame.doc}
+      scripts={frame.scripts}
+      token={token}
+      title={title}
+      onError={onError}
+      artifactId={artifactId}
+    />
+  );
+}
+
+/** One document's frame: it shows the document only while the document is its own. */
+function LiveFrame({
+  doc,
+  scripts,
+  token,
+  title,
+  onError,
+  artifactId,
+}: {
+  doc: string;
+  scripts: boolean;
+  token: string;
+  title: string;
+  onError: (message: string) => void;
+  artifactId: string | null;
+}) {
+  const ref = React.useRef<HTMLIFrameElement | null>(null);
+  // The sandbox lets a frame move itself to another page, and the policy covers only
+  // the first document. So a frame that runs scripts shows only while its own document
+  // says it loaded. Each document of this frame posts one leave message before the next
+  // load, so a load with more loads than leaves before it comes after the hook was
+  // removed, and the frame goes. A move with no ready message in time removes it too. A
+  // reload would run the move again, in a loop.
+  const [loads, setLoads] = React.useState(0);
+  const [lefts, setLefts] = React.useState(0);
+  // The leave message and the next load can both come before React renders, so the
+  // load compares counts that do not wait for a render.
+  const counts = React.useRef({ loads: 0, lefts: 0 });
+  const [ready, setReady] = React.useState(false);
+  const [moved, setMoved] = React.useState(false);
   const onErrorRef = React.useRef(onError);
   React.useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
-
+  const live = React.useRef(true);
   React.useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const move = React.useCallback(() => {
+    if (!live.current) return;
+    setMoved(true);
+    onErrorRef.current(msg("artifacts.frame_navigated"));
+  }, []);
+
+  // A layout effect listens before the browser runs the frame's document, so its ready
+  // message cannot come first.
+  React.useLayoutEffect(() => {
     // A new document gets a new host, so its rate limit starts again.
     const bridge = createBridgeHost({
       token,
@@ -91,33 +149,51 @@ export function ArtifactFrame({
     const listen = (event: MessageEvent) => {
       // Any frame can post here; only this frame's window with its token counts.
       if (event.source !== ref.current?.contentWindow) return;
+      if (isFrameReady(event.data, token)) return setReady(true);
+      if (isFrameLeft(event.data, token)) {
+        setReady(false);
+        return setLefts(++counts.current.lefts);
+      }
       const error = parseFrameError(event.data, token);
-      if (error) onErrorRef.current(error);
+      if (error !== null) onErrorRef.current(error || msg("artifacts.preview_error_unknown"));
       else void bridge(event);
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
   }, [token, artifactId]);
 
-  if (!frame) return null;
-  const onLoad = () => {
-    if (loadedDoc !== frame.doc) return setLoadedDoc(frame.doc);
-    setMovedDoc(frame.doc);
-    onErrorRef.current(msg("artifacts.frame_navigated"));
-  };
-  if (movedDoc === frame.doc) return <div className="h-full min-h-0 w-full bg-white" />;
+  const waits = scripts && !ready && (loads > lefts || lefts > 0);
+  const wait = loads > lefts ? READY_WAIT_MS : LEAVE_WAIT_MS;
+  React.useEffect(() => {
+    if (!waits) return;
+    const timer = setTimeout(move, wait);
+    return () => clearTimeout(timer);
+  }, [waits, wait, loads, move]);
+
+  const shown = scripts ? ready : loads > 0;
+  // The load and the leave message come from different task sources, so the browser can
+  // run the load first. The check waits one task for a leave message on its way.
+  const onLoad = () =>
+    setTimeout(() => {
+      const now = counts.current;
+      if (scripts ? now.loads > now.lefts : now.loads > 0) return move();
+      if (live.current) setLoads(++now.loads);
+    }, 0);
+  if (moved) return <div className="h-full min-h-0 w-full bg-white" />;
   return (
     <div className="relative h-full min-h-0 w-full bg-white">
       <iframe
         ref={ref}
         title={title}
-        srcDoc={frame.doc}
-        sandbox={frame.scripts ? "allow-scripts" : ""}
+        srcDoc={doc}
+        sandbox={scripts ? "allow-scripts" : ""}
         referrerPolicy="no-referrer"
         className="absolute inset-0 size-full border-0"
+        // A page under the cover gets no clicks or keys.
+        inert={!shown}
         onLoad={onLoad}
       />
-      {loadedDoc !== frame.doc && <FrameLoading label={msg("artifacts.loading")} />}
+      {!shown && <FrameLoading label={msg("artifacts.loading")} />}
     </div>
   );
 }

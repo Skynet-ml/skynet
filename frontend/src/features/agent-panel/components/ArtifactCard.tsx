@@ -11,6 +11,7 @@ import {
   openArtifact,
   publishArtifactDraft,
   useArtifactsEnabled,
+  useChatCard,
   type ArtifactKind,
 } from "@/features/artifacts";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -22,11 +23,13 @@ import { queueAgentPrompt } from "../lib/prompt-queue";
 
 // A call that ended this long ago is from a saved chat: its card does not open the pane.
 const FRESH_MS = 15_000;
+const stale = (endedAt: number | null) => Date.now() - (endedAt ?? 0) > FRESH_MS;
 // Each call opens its artifact once, even when its card mounts again.
 const autoOpened = new Set<string>();
-// Placeholder rows that went while running. A started call of the same tool
-// takes one over in the same effects pass; the rest end their draft after it.
-const handoffs: Array<{ callId: string; tool: string }> = [];
+// Rows that went while running. A started call of the same tool takes a
+// placeholder's entry (tool set) in the same effects pass; the rest end their
+// draft after it.
+const handoffs: Array<{ callId: string; tool: string | null }> = [];
 
 interface ArtifactCallInfo {
   id: string | null;
@@ -88,7 +91,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const info = artifactCallInfo(call);
   const { id, title, kind, version, content } = info;
   const running = call.status === "running";
-  // With the account's switch off there is no pane and no artifact route, so the card opens nothing.
+  // With the deployment's artifacts setting off there is no pane and no artifact route, so the card opens nothing.
   const enabled = useArtifactsEnabled();
   // A saved chat stores a write it never finished as "done" with no end time.
   const unfinished = call.status === "done" && call.endedAt === null;
@@ -99,19 +102,32 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const takeover = React.useRef<{ callId: string; replaces?: string } | null>(null);
   const placeholder = isPendingToolCall(call);
   React.useEffect(() => {
-    if (!running) return;
+    // StrictMode runs the cleanup below and then this effect again: the row takes its own entry back.
+    const own = handoffs.findIndex((h) => h.callId === call.id);
+    if (own >= 0) handoffs.splice(own, 1);
     if (takeover.current?.callId !== call.id) {
-      const at = placeholder ? -1 : handoffs.findIndex((h) => h.tool === call.tool);
+      // One network chunk can carry `tool_start` and `tool_end`, so a started call can mount already ended.
+      // A call that ended long ago is from a saved chat, so it takes no running placeholder's tab.
+      const old = !running && stale(call.endedAt);
+      const at = placeholder || old ? -1 : handoffs.findIndex((h) => h.tool === call.tool);
       takeover.current = { callId: call.id, replaces: at < 0 ? undefined : handoffs.splice(at, 1)[0]?.callId };
+      const { replaces } = takeover.current;
+      // An ended call renames the placeholder's tab first, so its end or save acts on that tab.
+      if (!running && replaces)
+        publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content, replaces });
     }
+    if (!running) return;
     const { replaces } = takeover.current;
     publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content, replaces });
-  }, [running, call.id, call.tool, placeholder, id, title, kind, content]);
+  }, [running, call.id, call.tool, call.endedAt, placeholder, id, title, kind, content]);
 
   // The id of a finished, saved artifact; null while the call runs or when it saved nothing.
   const saved = !running && call.status !== "error" && !unfinished ? id : null;
   // A call that fails, is stopped or saves nothing ends its draft, so no tab stays "Writing…".
   const ended = !running && !saved;
+  const cardRef = React.useRef<HTMLButtonElement>(null);
+  // The same condition as the button's `data-artifact-card` below.
+  useChatCard(enabled && saved && version !== null ? cardKey(saved, version) : null, cardRef);
   React.useEffect(() => {
     if (ended) endArtifactDraft({ callId: call.id, artifactId: id, failed: true });
   }, [ended, call.id, id]);
@@ -128,9 +144,9 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     return () => {
       if (!row.current.running) return;
       const end = { callId, artifactId: row.current.id, failed: false };
-      if (!placeholder) return endArtifactDraft(end);
-      // At `tool_start` the started call's card mounts after this cleanup runs.
-      const handoff = { callId, tool: call.tool };
+      // At `tool_start` the started call's card mounts after this cleanup runs and
+      // takes a placeholder's entry. Only a placeholder's entry has a tool to match.
+      const handoff = { callId, tool: placeholder ? call.tool : null };
       handoffs.push(handoff);
       queueMicrotask(() => {
         const at = handoffs.indexOf(handoff);
@@ -145,8 +161,9 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     if (!enabled || running || ended || !id || autoOpened.has(call.id)) return;
     autoOpened.add(call.id);
     // Here the call is "done" and not unfinished, so it has an end time.
-    if (Date.now() - (call.endedAt ?? 0) > FRESH_MS) return;
-    openArtifact({ id, callId: call.id, title, kind });
+    if (stale(call.endedAt)) return;
+    // The pane can mount in the same commit after this card, so the open waits for its listeners.
+    queueMicrotask(() => openArtifact({ id, callId: call.id, title, kind }));
   }, [enabled, running, ended, id, call.id, call.endedAt, title, kind]);
 
   const name = title || msg("artifacts.untitled");
@@ -193,6 +210,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   return (
     <>
       <button
+        ref={cardRef}
         type="button"
         data-artifact-card={version !== null ? cardKey(saved, version) : undefined}
         aria-label={formatMsg("artifacts.card_label", { title: name, meta })}
@@ -211,6 +229,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
         <ArtifactDialog
           tab={{
             key: saved,
+            slot: saved,
             id: saved,
             title,
             kind,
@@ -220,6 +239,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
             draft: null,
             failed: false,
             reload: 0,
+            saved: 0,
           }}
           onClose={() => setAlone(null)}
           onVersion={(v) => setAlone({ version: v })}

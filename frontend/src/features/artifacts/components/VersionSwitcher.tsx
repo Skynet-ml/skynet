@@ -19,27 +19,77 @@ export function cardKey(artifactId: string, version: number): string {
   return `${artifactId}:${version}`;
 }
 
+// The chat hides with the `hidden` class; a wizard step it left hides with the attribute.
+const HIDDEN = ".hidden, [hidden]";
+
+// The chat cards on the page, by `cardKey`; two cards can share a key.
+const cards = new Map<string, Set<HTMLElement>>();
+const cardListeners = new Set<() => void>();
+let cardsChanged = 0;
+
+/** Add or remove one card element and tell the version menus. */
+function changeCards(key: string, card: HTMLElement, add: boolean) {
+  const set = cards.get(key) ?? new Set<HTMLElement>();
+  if (add) set.add(card);
+  else set.delete(card);
+  if (set.size > 0) cards.set(key, set);
+  else cards.delete(key);
+  cardsChanged++;
+  cardListeners.forEach((listener) => listener());
+}
+
+/** Call `listener` each time a card comes or goes. */
+function subscribeCards(listener: () => void) {
+  cardListeners.add(listener);
+  return () => void cardListeners.delete(listener);
+}
+
+/**
+ * Mark a chat card for one version as on the page while the caller is mounted.
+ *
+ * Args:
+ *   key: The card's `cardKey`, or null when the card shows no version.
+ *   ref: The card's element, set whenever `key` is not null.
+ */
+export function useChatCard(key: string | null, ref: React.RefObject<HTMLElement | null>) {
+  React.useEffect(() => {
+    const card = ref.current;
+    if (key === null || !card) return;
+    changeCards(key, card, true);
+    return () => changeCards(key, card, false);
+  }, [key, ref]);
+}
+
 /**
  * Scroll the chat to the card of the call that made a version.
  *
  * Args:
  *   artifactId: The artifact.
  *   version: The version's number.
+ *   frames: How many more frames to wait for a hidden card to show.
  *
  * Returns:
- *   False when the chat does not show that card.
+ *   False when no card for that version is on the page.
  */
-export function showInChat(artifactId: string, version: number): boolean {
-  const card = document.querySelector<HTMLElement>(
-    `[data-artifact-card="${CSS.escape(cardKey(artifactId, version))}"]`,
-  );
+export function showInChat(artifactId: string, version: number, frames = 10): boolean {
+  const found = [
+    ...document.querySelectorAll<HTMLElement>(
+      `[data-artifact-card="${CSS.escape(cardKey(artifactId, version))}"]`,
+    ),
+  ];
+  const card = found.find((c) => !c.closest(HIDDEN)) ?? found[0];
   if (!card) return false;
+  // The host shows the chat in a React render that can come after this frame, so a hidden card waits for it.
+  if (frames > 0 && card.closest(HIDDEN)) {
+    requestAnimationFrame(() => void showInChat(artifactId, version, frames - 1));
+    return true;
+  }
   card.scrollIntoView({ block: "center", behavior: "smooth" });
   card.focus({ preventScroll: true });
   return true;
 }
 
-/** The version menu: every version, newest first, and a link to the chat message of the shown one. */
+/** The version menu: every version, newest first, and a link to the chat card of the shown one. */
 export function VersionSwitcher({
   artifactId,
   versions,
@@ -62,9 +112,23 @@ export function VersionSwitcher({
     () => [...versions].sort((a, b) => b.number - a.number),
     [versions],
   );
-  const current = versions.find((v) => v.number === shown);
+  // The agent's tools save no message id, so the button shows when the version's card is in the chat.
+  React.useSyncExternalStore(
+    subscribeCards,
+    () => cardsChanged,
+    () => 0,
+  );
+  const [root, setRoot] = React.useState<HTMLDivElement | null>(null);
+  // The wizard keeps other steps mounted under `[hidden]`; only a card in the menu's own step counts.
+  // The two share that ancestor whether the step is on screen or not, so a step change needs no render.
+  const step = root?.closest("[hidden]") ?? null;
+  const inChat =
+    root !== null &&
+    [...(cards.get(cardKey(artifactId, shown)) ?? [])].some(
+      (card) => (card.closest("[hidden]") ?? null) === step,
+    );
   return (
-    <div className="flex items-center gap-1">
+    <div ref={setRoot} className="flex items-center gap-1">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -94,7 +158,7 @@ export function VersionSwitcher({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      {current?.message_id != null && (
+      {inChat && (
         <Button
           variant="ghost"
           size="icon-sm"

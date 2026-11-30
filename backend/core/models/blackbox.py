@@ -126,6 +126,8 @@ CLAUDE_CODE_RETIRED = "Claude Code is no longer available as an agent harness. C
 TARGET_RETIRED = (
     "Every run optimizes a repository. Text and agent targets are no longer accepted; set target.kind to repo."
 )
+# The setup check's evaluation scope skips this model, so it reuses the text.
+ONE_DATASET = "Send one dataset: cases, staged_dataset_id or source_dataset_id."
 # Extra optimization models a single run may add beyond the reflection model.
 BLACKBOX_MAX_EXTRA_REFLECTION_MODELS = 4
 # Stands in for ``module_name`` in the job overview and notifications.
@@ -805,7 +807,11 @@ class BlackboxRunRequest(BaseModel):
     # By-reference twin of ``cases`` for agent callers: a dataset already staged
     # server-side, so the rows never travel through the model's tool arguments.
     staged_dataset_id: str | None = Field(default=None, min_length=1, max_length=64)
-    # How staged rows map to cases, as in the unified run's data block.
+    # A dataset from the user's library, picked by reference (SKY-1060). Submit
+    # checks read access, loads its rows on the server and records the id in
+    # the run's overview, so runs-by-dataset finds the run.
+    source_dataset_id: str | None = Field(default=None, min_length=1, max_length=64)
+    # How staged or library rows map to cases, as in the unified run's data block.
     input_fields: list[str] = Field(default_factory=list)
     expected_field: str | None = None
     seed: int | None = None
@@ -931,8 +937,11 @@ class BlackboxRunRequest(BaseModel):
                 folder names a provider other than ``docker``; or when an iteration cap is
                 supplied outside a single Meta-Harness, AutoSaddler or
                 ShinkaEvolve run; or when extra optimization models are sent
-                to a single run of another engine.
+                to a single run of another engine; or when a library dataset
+                comes with inline cases or a staged dataset.
         """
+        if self.source_dataset_id and (self.cases or self.staged_dataset_id):
+            raise ValueError(ONE_DATASET)
         if self.target.kind == BLACKBOX_TARGET_REPO:
             self._ensure_repo_run()
             local = self.target.repo is not None and self.target.repo.provider == LOCAL_REPO_PROVIDER

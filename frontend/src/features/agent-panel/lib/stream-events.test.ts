@@ -21,6 +21,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onPlan: record("plan"),
       onToolPending: record("toolPending"),
       onToolPendingClear: record("toolPendingClear"),
+      onToolArgsPatch: record("toolArgsPatch"),
       onToolStart: record("toolStart"),
       onToolEnd: record("toolEnd"),
       onToolOutput: record("toolOutput"),
@@ -191,7 +192,22 @@ test("a pending tool call reaches its handler, a nameless one never", () => {
     ["tool_pending", { index: 0, tool: "update_wizard_state" }],
     ["tool_pending", { index: 1 }],
   ]);
-  assert.deepEqual(calls, [["toolPending", { tool: "update_wizard_state" }]]);
+  assert.deepEqual(calls, [["toolPending", { tool: "update_wizard_state", index: 0 }]]);
+});
+
+test("an artifact call's streamed content reaches its handler with the pending row's index", () => {
+  const calls = dispatch([
+    ["tool_pending", { index: 2, tool: "create_artifact" }],
+    ["tool_args_patch", { index: 2, tool: "create_artifact", chunk: "<p>שלום" }],
+    ["tool_args_patch", { index: 2, tool: "create_artifact", chunk: "" }],
+    ["tool_args_patch", { tool: "create_artifact", chunk: "no index" }],
+    ["tool_args_patch", { index: 2, tool: "create_artifact", chunk: "</p>" }],
+  ]);
+  assert.deepEqual(calls, [
+    ["toolPending", { tool: "create_artifact", index: 2 }],
+    ["toolArgsPatch", { index: 2, tool: "create_artifact", chunk: "<p>שלום" }],
+    ["toolArgsPatch", { index: 2, tool: "create_artifact", chunk: "</p>" }],
+  ]);
 });
 
 test("a step start clears the pending tool rows", () => {
@@ -199,7 +215,7 @@ test("a step start clears the pending tool rows", () => {
     ["tool_pending", { index: 0, tool: "list_models" }],
     ["tool_pending_clear", {}],
   ]);
-  assert.deepEqual(calls, [["toolPending", { tool: "list_models" }], ["toolPendingClear"]]);
+  assert.deepEqual(calls, [["toolPending", { tool: "list_models", index: 0 }], ["toolPendingClear"]]);
 });
 
 test("compaction events reach their handlers in order", () => {

@@ -482,3 +482,88 @@ for (const drop of ["pending clear", "stop"] as const) {
     }
   });
 }
+
+// SKY-1059: an artifact call's streamed text reaches its placeholder row, and only that row.
+test("an artifact call's streamed content fills its placeholder row until its start replaces it", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const rows = () => agent().messages[agent().messages.length - 1]?.toolCalls ?? [];
+  const content = (id: string) =>
+    (rows().find((c) => c.id === id)?.payload?.arguments as { content?: string } | undefined)?.content;
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onToolPending!({ tool: "list_models", index: 0 }));
+    await act(() => h.onToolPending!({ tool: "create_artifact", index: 1 }));
+    await act(() => h.onToolArgsPatch!({ index: 1, tool: "create_artifact", chunk: "<p>שלו" }));
+    await act(() => h.onToolArgsPatch!({ index: 1, tool: "create_artifact", chunk: "ם</p>" }));
+    await act(() => h.onToolArgsPatch!({ index: 7, tool: "create_artifact", chunk: "nobody" }));
+    assert.equal(content("pending:1"), "<p>שלום</p>");
+    assert.equal(rows().find((c) => c.id === "pending:0")?.payload, undefined, "the other row stays as it was");
+    await act(() =>
+      h.onToolStart!({ id: "t1", tool: "create_artifact", reason: "", arguments: { title: "P", content: "<p>full</p>" } }),
+    );
+    assert.equal(content("t1"), "<p>full</p>", "the full arguments replace the streamed text");
+    assert.equal(rows().find((c) => c.id === "pending:1"), undefined);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a step start forgets the pending rows, so a later patch for the same index changes nothing", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onToolPending!({ tool: "create_artifact", index: 0 }));
+    await act(() => h.onToolArgsPatch!({ index: 0, tool: "create_artifact", chunk: "old" }));
+    await act(() => h.onToolPendingClear!());
+    await act(() => h.onToolArgsPatch!({ index: 0, tool: "create_artifact", chunk: "stale" }));
+    await act(() => h.onToolPending!({ tool: "create_artifact", index: 0 }));
+    await act(() => h.onToolArgsPatch!({ index: 0, tool: "create_artifact", chunk: "new" }));
+    const last = agent().messages[agent().messages.length - 1];
+    assert.deepEqual(
+      last?.toolCalls?.map((c) => [c.id, (c.payload?.arguments as { content?: string })?.content]),
+      [["pending:1", "new"]],
+    );
+  } finally {
+    await unmount();
+  }
+});
+
+test("an override's undefined key drops an older sticky value, then lets the wizard's value through (SKY-1060)", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const calls: Call[] = [];
+  Object.assign(globalThis, { agentTestCalls: calls });
+  const agent: { current: Agent | null } = { current: null };
+  function Probe({ wizardState }: { wizardState: Record<string, unknown> }) {
+    agent.current = useGeneralistAgent({ wizardState: wizardState as never, trustMode: "ask" as never });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const show = (wizardState: Record<string, unknown>) =>
+    React.act(async () => root.render(React.createElement(Probe, { wizardState })));
+  const act = (fn: () => void) => React.act(async () => fn());
+  const sent = (i: number) => calls[i]!.req.wizard_state as Record<string, unknown>;
+  try {
+    await show({});
+    await act(() => agent.current!.send("upload", { staged_dataset_id: "up-1" }));
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() =>
+      agent.current!.send("pick", { source_dataset_id: "lib-1", staged_dataset_id: undefined }),
+    );
+    await act(() => calls[1]!.handlers.onDone!(done));
+    assert.equal(sent(1).staged_dataset_id, undefined, "the pick drops the upload's id");
+    assert.equal(sent(1).source_dataset_id, "lib-1");
+    // The agent then stages a sample, which the wizard snapshot carries.
+    await show({ staged_dataset_id: "sample-1" });
+    await act(() => agent.current!.send("next"));
+    assert.equal(sent(2).staged_dataset_id, "sample-1");
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});

@@ -29,7 +29,7 @@ export interface ArtifactVersion {
   number: number;
   content: string;
   /** The chat message that made this version, or null. */
-  message_id: string | number | null;
+  message_id: string | null;
   created_at: string;
 }
 
@@ -63,20 +63,18 @@ export interface BridgeStorageWrite {
   bytes_used: number;
 }
 
-/** The kinds this viewer draws; the others show their code only (SKY-1048). */
-const STATIC_KINDS: ReadonlySet<ArtifactKind> = new Set([
+const KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
   "markdown",
   "code",
   "html",
   "svg",
   "diagram",
   "react",
+  "component_view",
+  "app",
 ]);
 
 /** Whether a string is an artifact kind. */
 export function isArtifactKind(value: unknown): value is ArtifactKind {
-  return (
-    typeof value === "string" &&
-    (STATIC_KINDS.has(value as ArtifactKind) || value === "component_view" || value === "app")
-  );
+  return typeof value === "string" && KINDS.has(value);
 }

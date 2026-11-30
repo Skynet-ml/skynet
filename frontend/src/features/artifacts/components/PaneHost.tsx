@@ -28,11 +28,15 @@ export function ArtifactDialog({
   onVersion: (version: number | null) => void;
   onTitle?: (title: string) => void;
   onSendError?: (prompt: string) => void;
-  /** Bring the chat on screen before "Show in chat" scrolls to the card. */
+  /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
 }) {
-  // "Show in chat" closes the dialog first; the scroll waits for its focus to go back.
-  const showAfterClose = React.useRef<(() => void) | null>(null);
+  // "Show in chat" and "Send to agent" close the dialog first; the scroll waits for its focus to go back.
+  const showAfterClose = React.useRef<{ show?: () => void } | null>(null);
+  // The dialog has no trigger, so Radix would put the focus on the body when it closes.
+  const [opener] = React.useState(() =>
+    typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null),
+  );
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
@@ -41,23 +45,30 @@ export function ArtifactDialog({
         className="inset-0 flex h-dvh max-h-none w-full max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 shadow-none sm:max-w-none"
         style={{ zIndex: 50 }}
         onCloseAutoFocus={(event) => {
-          const show = showAfterClose.current;
-          if (!show) return;
+          const after = showAfterClose.current;
           showAfterClose.current = null;
+          if (after) onShowChat?.();
+          if (after?.show) {
+            event.preventDefault();
+            requestAnimationFrame(after.show);
+            return;
+          }
+          // A send has no card to focus, so the focus goes back as on a plain close.
+          if (!opener?.isConnected) return;
           event.preventDefault();
-          onShowChat?.();
-          requestAnimationFrame(show);
+          opener.focus();
         }}
       >
         <DialogTitle className="sr-only">{tab.title || msg("artifacts.untitled")}</DialogTitle>
         <ArtifactPane
+          key={tab.slot}
           tab={tab}
           onVersion={onVersion}
           onTitle={onTitle}
           onSendError={onSendError}
           onBack={onClose}
           onShowChat={(show) => {
-            showAfterClose.current = show;
+            showAfterClose.current = { show };
             onClose();
           }}
         />
@@ -89,11 +100,17 @@ export function PaneHost({
   /** An artifact opened or the agent started one, so the host shows the pane. */
   onOpen?: () => void;
   onSendError?: (prompt: string) => void;
-  /** Bring the chat on screen before "Show in chat" scrolls to the card. */
+  /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, enabled, root);
+  // A window that narrows to a phone opens no dialog by itself; only a later open shows one.
+  const [wasPhone, setWasPhone] = React.useState(phone);
+  if (wasPhone !== phone) {
+    setWasPhone(phone);
+    if (phone && state.selected !== CHANGES_TAB) dispatch({ type: "select", key: CHANGES_TAB });
+  }
   const tabs = enabled ? state.tabs : [];
   const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
   const select = (key: string) => dispatch({ type: "select", key });
@@ -106,6 +123,17 @@ export function PaneHost({
     const current = root.current?.querySelector<HTMLElement>('[role="group"] [aria-current="true"]');
     (current ?? changesPane.current)?.focus();
   });
+  // The dialog is a portal, so a step that goes hidden would leave it over the next step.
+  // The agent can move the wizard while the dialog is open.
+  const dialogOpen = phone && Boolean(selected);
+  React.useEffect(() => {
+    if (!dialogOpen) return;
+    const watch = new MutationObserver(() => {
+      if (root.current?.closest("[hidden]")) dispatch({ type: "select", key: CHANGES_TAB });
+    });
+    watch.observe(document.body, { attributes: true, attributeFilter: ["hidden"], subtree: true });
+    return () => watch.disconnect();
+  }, [dialogOpen, dispatch]);
   const onVersion = (version: number | null) =>
     selected && dispatch({ type: "version", key: selected.key, version });
   const onTitle = (title: string) => selected && dispatch({ type: "title", key: selected.key, title });
@@ -137,7 +165,7 @@ export function PaneHost({
             const name = tab.title || msg("artifacts.untitled");
             const active = state.selected === tab.key;
             return (
-              <div key={tab.key} className={cn(tabClass(active), "ps-2.5 pe-1")}>
+              <div key={tab.slot} className={cn(tabClass(active), "ps-2.5 pe-1")}>
                 <button
                   type="button"
                   aria-current={active || undefined}
@@ -173,21 +201,21 @@ export function PaneHost({
       {selected && !phone && (
         <div className="min-h-0 flex-1">
           <ArtifactPane
-            key={selected.key}
+            key={selected.slot}
             tab={selected}
             onVersion={onVersion}
             onTitle={onTitle}
             onSendError={onSendError}
             onShowChat={(show) => {
               onShowChat?.();
-              requestAnimationFrame(show);
+              if (show) requestAnimationFrame(show);
             }}
           />
         </div>
       )}
+      {/* The dialog stays open from one tab to the next, so it keeps the element to give focus back to. */}
       {selected && phone && (
         <ArtifactDialog
-          key={selected.key}
           tab={selected}
           onClose={() => select(CHANGES_TAB)}
           onVersion={onVersion}

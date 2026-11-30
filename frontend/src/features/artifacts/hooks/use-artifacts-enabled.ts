@@ -7,17 +7,16 @@ import { getAccountExperience } from "@/shared/lib/api";
 let cached: Promise<boolean> | null = null;
 
 function load(): Promise<boolean> {
-  // The switch comes with SKY-1046; a server without it, or any failure, reads as off.
+  // The setting comes with SKY-1046 and is one value for the whole deployment, so one
+  // answer serves the page. A server without it, or any failure, reads as off. A failure
+  // stays off until the page loads again, so no two views of the page disagree.
   cached ??= getAccountExperience()
     .then((r) => (r as { artifacts_enabled?: unknown }).artifacts_enabled === true)
-    .catch(() => {
-      cached = null;
-      return false;
-    });
+    .catch(() => false);
   return cached;
 }
 
-/** Whether the account has artifacts on; false until the server says so. */
+/** Whether the deployment serves artifacts; false until the server says so. */
 export function useArtifactsEnabled(): boolean {
   const [enabled, setEnabled] = React.useState(false);
   React.useEffect(() => {
