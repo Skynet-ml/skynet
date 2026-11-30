@@ -9,6 +9,7 @@ import {
   parseFrameError,
   scriptJson,
 } from "./frame-document.ts";
+import { BRIDGE_REQUEST } from "./bridge-protocol.ts";
 
 test("embedded JSON cannot close the script tag", () => {
   const json = scriptJson("</script><script>alert(1)</script>");
@@ -57,6 +58,20 @@ test("every CDN script is pinned and carries its integrity hash", () => {
     assert.match(tag, /integrity="sha384-[A-Za-z0-9+/]{64}"/);
     assert.match(tag, /crossorigin="anonymous"/);
   }
+});
+
+test("frames with scripts get the bridge client, with no token, cookie or API origin", () => {
+  for (const kind of ["html", "diagram", "react"] as const) {
+    const doc = frameDocument(kind, "x", "t9")?.doc ?? "";
+    assert.ok(doc.includes("window.skynet"), kind);
+    assert.ok(doc.includes(BRIDGE_REQUEST), kind);
+    assert.doesNotMatch(doc, /Authorization|Bearer|document\.cookie|localStorage|skynetml\.com|localhost|\/artifacts\//);
+    assert.doesNotMatch(doc, /connect-src/);
+  }
+  // The client comes before the artifact's own code, so the page can use it at once.
+  const html = frameDocument("html", "<p>x</p>", "t9")?.doc ?? "";
+  assert.ok(html.indexOf("window.skynet") < html.indexOf("<p>x</p>"));
+  assert.doesNotMatch(frameDocument("svg", "<svg></svg>", "t9")?.doc ?? "", /window\.skynet/);
 });
 
 test("markdown and code do not draw in a frame", () => {

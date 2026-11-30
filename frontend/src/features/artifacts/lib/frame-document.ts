@@ -6,6 +6,8 @@
  * parent, which shows them and never sends them to the agent on its own.
  */
 
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { bridgeClient } from "./bridge-client.ts";
 import type { ArtifactKind } from "./types";
 
 /** The `type` of the message a frame posts for an uncaught error. */
@@ -74,11 +76,12 @@ function errorHook(token: string): string {
 }
 
 function head(token: string, style = ""): string {
+  // SVG passes no token: it runs no scripts, so it gets no bridge client.
   return (
     `<!doctype html><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `${errorHook(token)}${style ? `<style>${style}</style>` : ""}`
+    `${errorHook(token)}${token ? bridgeClient(scriptJson(token)) : ""}${style ? `<style>${style}</style>` : ""}`
   );
 }
 

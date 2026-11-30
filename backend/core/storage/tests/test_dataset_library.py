@@ -1,0 +1,115 @@
+"""Tests for the column writes of the dataset library store (SKY-1049).
+
+The artifact bridge writes labels into a dataset column by column. The store
+checks each row's revision first, so a write never overwrites a row that
+changed after the read.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.pool import StaticPool
+
+from ..dataset_library import (
+    DatasetLibraryStore,
+    DatasetRowConflictError,
+    PostgresDatasetBlobStore,
+    RowWrite,
+    row_revision,
+)
+from ..models import Base
+
+_OWNER = "owner@example.test"
+
+
+@pytest.fixture
+def store() -> Iterator[DatasetLibraryStore]:
+    """Yield a library store on in-memory SQLite.
+
+    Yields:
+        The store.
+    """
+    engine: Engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    yield DatasetLibraryStore(engine, PostgresDatasetBlobStore(engine))
+    engine.dispose()
+
+
+def _save(store: DatasetLibraryStore, rows: list[dict], column_schema: dict | None = None) -> str:
+    """Save rows as a new dataset of the owner.
+
+    Args:
+        store: The store.
+        rows: The rows.
+        column_schema: The column schema, empty when not given.
+
+    Returns:
+        The dataset id.
+    """
+    staged = store.stage(rows, column_schema or {})
+    return store.commit_staged(owner_username=_OWNER, name="d", source="upload", staged=staged).id
+
+
+def test_row_revision_changes_when_a_value_changes() -> None:
+    """The revision depends on the values, not on the key order."""
+    assert row_revision({"a": 1, "b": "x"}) == row_revision({"b": "x", "a": 1})
+    assert row_revision({"a": 1}) != row_revision({"a": 2})
+
+
+def test_write_columns_sets_values_and_creates_a_missing_column(store: DatasetLibraryStore) -> None:
+    """A write sets the values, adds a new column to every row and to the order."""
+    dataset_id = _save(store, [{"text": "a"}, {"text": "b"}], {"column_order": ["text"]})
+    rows = store.get_rows(dataset_id)
+    result = store.write_columns(dataset_id, [RowWrite(row_id=1, rev=row_revision(rows[1]), values={"label": "spam"})])
+    assert result is not None
+    record, created = result
+    assert created == ["label"]
+    assert record.column_schema["column_order"] == ["text", "label"]
+    assert record.column_count == 2
+    assert store.get_rows(dataset_id) == [{"text": "a", "label": None}, {"text": "b", "label": "spam"}]
+
+
+def test_write_columns_keeps_every_row_and_column(store: DatasetLibraryStore) -> None:
+    """A write changes only the named cells; it never removes a row or a column."""
+    dataset_id = _save(store, [{"text": "a", "label": "x"}, {"text": "b", "label": "y"}])
+    rows = store.get_rows(dataset_id)
+    store.write_columns(dataset_id, [RowWrite(row_id=0, rev=row_revision(rows[0]), values={"label": "z"})])
+    assert store.get_rows(dataset_id) == [{"text": "a", "label": "z"}, {"text": "b", "label": "y"}]
+    assert store.get_dataset(dataset_id).row_count == 2
+
+
+def test_write_columns_refuses_a_stale_revision_and_writes_nothing(store: DatasetLibraryStore) -> None:
+    """A row that changed after the read fails the whole write with its current value."""
+    dataset_id = _save(store, [{"text": "a"}, {"text": "b"}])
+    rows = store.get_rows(dataset_id)
+    stale = row_revision(rows[1])
+    store.write_columns(dataset_id, [RowWrite(row_id=1, rev=stale, values={"text": "changed"})])
+    with pytest.raises(DatasetRowConflictError) as exc:
+        store.write_columns(
+            dataset_id,
+            [
+                RowWrite(row_id=0, rev=row_revision(rows[0]), values={"label": "ok"}),
+                RowWrite(row_id=1, rev=stale, values={"label": "late"}),
+            ],
+        )
+    assert exc.value.row_id == 1
+    assert exc.value.current == {"text": "changed"}
+    assert exc.value.rev == row_revision({"text": "changed"})
+    assert store.get_rows(dataset_id) == [{"text": "a"}, {"text": "changed"}]
+
+
+def test_write_columns_treats_a_missing_row_as_a_conflict(store: DatasetLibraryStore) -> None:
+    """A row id past the end is a conflict with no current value."""
+    dataset_id = _save(store, [{"text": "a"}])
+    with pytest.raises(DatasetRowConflictError) as exc:
+        store.write_columns(dataset_id, [RowWrite(row_id=5, rev="0", values={"label": "x"})])
+    assert exc.value.row_id == 5
+    assert exc.value.current is None
+
+
+def test_write_columns_on_an_unknown_dataset_returns_none(store: DatasetLibraryStore) -> None:
+    """An unknown dataset gives None, as the other store methods do."""
+    assert store.write_columns("missing", [RowWrite(row_id=0, rev="0", values={"a": 1})]) is None

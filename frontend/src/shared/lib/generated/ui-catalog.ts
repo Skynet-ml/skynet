@@ -485,6 +485,11 @@ export type MessageKey =
   | "artifacts.old_version"
   | "artifacts.preview"
   | "artifacts.preview_error"
+  | "artifacts.question.dataset.empty"
+  | "artifacts.question.dataset.text"
+  | "artifacts.question.dataset.title"
+  | "artifacts.question.dismiss"
+  | "artifacts.question.failed"
   | "artifacts.retry"
   | "artifacts.send_error"
   | "artifacts.show_in_chat"
@@ -5226,6 +5231,11 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "artifacts.old_version": "מוצגת גרסה {n}. הגרסה האחרונה היא {latest}.",
   "artifacts.preview": "תצוגה מקדימה",
   "artifacts.preview_error": "התצוגה המקדימה נעצרה עם שגיאה:",
+  "artifacts.question.dataset.empty": "התוצר קורא וכותב מאגר נתונים, אבל אין לכם מאגרים משלכם. כדאי להעלות מאגר, ואז להשתמש בתוצר שוב.",
+  "artifacts.question.dataset.text": "התוצר קורא וכותב מאגר נתונים. כדאי לבחור אחד מהמאגרים שלכם, ואז להשתמש בתוצר שוב.",
+  "artifacts.question.dataset.title": "בחירת מאגר נתונים לתוצר",
+  "artifacts.question.dismiss": "לא עכשיו",
+  "artifacts.question.failed": "הבחירה לא נשמרה. כדאי לנסות שוב.",
   "artifacts.retry": "ניסיון חוזר",
   "artifacts.send_error": "שליחה לסוכן",
   "artifacts.show_in_chat": "הצגה בצ׳אט",
@@ -19540,6 +19550,11 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "artifacts.old_version": "You see version {n}. The latest is version {latest}.",
   "artifacts.preview": "Preview",
   "artifacts.preview_error": "The preview stopped with an error:",
+  "artifacts.question.dataset.empty": "The artifact reads and writes a dataset, but you have no datasets of your own. Upload one, then use the artifact again.",
+  "artifacts.question.dataset.text": "The artifact reads and writes a dataset. Pick one of your datasets, then use the artifact again.",
+  "artifacts.question.dataset.title": "Pick a dataset for this artifact",
+  "artifacts.question.dismiss": "Not now",
+  "artifacts.question.failed": "The choice was not saved. Try again.",
   "artifacts.retry": "Try again",
   "artifacts.send_error": "Send to agent",
   "artifacts.show_in_chat": "Show in chat",

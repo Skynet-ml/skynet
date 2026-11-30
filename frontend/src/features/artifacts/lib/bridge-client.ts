@@ -1,0 +1,43 @@
+/**
+ * The bridge's client: an inline script for the artifact's frame (SKY-1049).
+ * It gives the artifact's code `window.skynet.data` and
+ * `window.skynet.storage`. Each call posts one request to the parent with the
+ * document's token and waits for the answer with the same id. The script
+ * holds no credential and no API address; the host makes every request.
+ */
+
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { BRIDGE_REQUEST, BRIDGE_RESPONSE } from "./bridge-protocol.ts";
+
+// A call that gets no answer in this time fails, so the artifact does not wait forever.
+const TIMEOUT_MS = 30_000;
+
+/**
+ * Build the client script for one frame document.
+ *
+ * Args:
+ *   tokenJson: The document's token, as JSON that is safe in an inline script.
+ *
+ * Returns:
+ *   A `<script>` tag that defines `window.skynet`. A failed call rejects
+ *   with an Error whose `code` is the bridge's error code.
+ */
+export function bridgeClient(tokenJson: string): string {
+  const req = JSON.stringify(BRIDGE_REQUEST);
+  const res = JSON.stringify(BRIDGE_RESPONSE);
+  return (
+    `<script>(function(){var n=0,wait={};` +
+    `addEventListener("message",function(e){var d=e.data;` +
+    `if(e.source!==parent||!d||d.type!==${res}||!wait[d.id])return;` +
+    `var w=wait[d.id];delete wait[d.id];clearTimeout(w.t);` +
+    `if(d.ok){w.ok(d.result)}else{var x=new Error(d.error&&d.error.code||"failed");` +
+    `x.code=x.message;x.detail=d.error;w.no(x)}});` +
+    `function call(m,p){return new Promise(function(ok,no){var id="c"+(++n);` +
+    `var t=setTimeout(function(){delete wait[id];var x=new Error("timeout");x.code="timeout";no(x)},${TIMEOUT_MS});` +
+    `wait[id]={ok:ok,no:no,t:t};parent.postMessage({type:${req},token:${tokenJson},id:id,method:m,params:p||{}},"*")})}` +
+    `window.skynet=Object.freeze({` +
+    `data:Object.freeze({read:function(o){return call("data.read",o)},writeColumns:function(rows){return call("data.write_columns",{rows:rows})}}),` +
+    `storage:Object.freeze({get:function(k){return call("storage.get",{key:k})},set:function(k,v){return call("storage.set",{key:k,value:v})}})` +
+    `});})()</script>`
+  );
+}

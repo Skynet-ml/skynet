@@ -19,9 +19,12 @@ from ...api import account_data_service
 from ...api.account_data_service import delete_account, export_account
 from ..artifacts import (
     MAX_CONTENT_BYTES,
+    MAX_STORAGE_ARTIFACT_BYTES,
+    MAX_STORAGE_VALUE_BYTES,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
     ArtifactNotFoundError,
+    ArtifactStorageLimitError,
     ArtifactStore,
     ArtifactTextUnstorableError,
     delete_conversation_artifacts,
@@ -283,3 +286,89 @@ def test_account_export_lists_the_accounts_artifacts_with_versions(engine: Engin
         (1, "a = 1", None),
         (2, "a = 2", "m2"),
     ]
+
+
+def test_bind_dataset_sets_the_dataset_for_the_owner_only(engine: Engine) -> None:
+    """The owner binds a dataset; another account gets not found and changes nothing (SKY-1049)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    assert store.bind_dataset(_OWNER, record.id, "ds-1").dataset_id == "ds-1"
+    with pytest.raises(ArtifactNotFoundError):
+        store.bind_dataset(_OTHER, record.id, "ds-2")
+    assert store.get(_OWNER, record.id).dataset_id == "ds-1"
+
+
+def test_mark_label_write_keeps_the_first_time(engine: Engine) -> None:
+    """The first data write sets ``first_label_write_at``; a later write keeps it (SKY-1049)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    store.mark_label_write(_OWNER, record.id)
+    with Session(engine) as session:
+        first = session.get(ArtifactModel, record.id).first_label_write_at
+    assert first is not None
+    store.mark_label_write(_OWNER, record.id)
+    with Session(engine) as session:
+        assert session.get(ArtifactModel, record.id).first_label_write_at == first
+
+
+def test_storage_keeps_a_json_value_for_each_artifact_and_user(engine: Engine) -> None:
+    """A value set by one user is read back by that user only (SKY-1049)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    assert store.storage_get(_OWNER, record.id, "k") == (False, None)
+    store.storage_set(_OWNER, record.id, "k", {"done": [1, 2], "note": "שלום"})
+    assert store.storage_get(_OWNER, record.id, "k") == (True, {"done": [1, 2], "note": "שלום"})
+    with pytest.raises(ArtifactNotFoundError):
+        store.storage_get(_OTHER, record.id, "k")
+    with Session(engine) as session:
+        [row] = session.scalars(select(ArtifactStorageModel)).all()
+    # The stored key names the user, so a later share grant gets its own values.
+    assert row.key != "k"
+    assert row.key.endswith("/k")
+
+
+def test_storage_set_with_null_deletes_the_key(engine: Engine) -> None:
+    """Setting a key to null removes it and gives its bytes back (SKY-1049)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    store.storage_set(_OWNER, record.id, "k", [1])
+    assert store.storage_set(_OWNER, record.id, "k", None) == 0
+    assert store.storage_get(_OWNER, record.id, "k") == (False, None)
+    assert _count(engine, ArtifactStorageModel) == 0
+
+
+def test_storage_refuses_a_value_above_the_key_limit(engine: Engine) -> None:
+    """A value above 256 KB gets the key limit error and is not stored (SKY-1049)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    with pytest.raises(ArtifactStorageLimitError) as exc:
+        store.storage_set(_OWNER, record.id, "k", "x" * MAX_STORAGE_VALUE_BYTES)
+    assert exc.value.limit == "key"
+    assert _count(engine, ArtifactStorageModel) == 0
+
+
+def test_storage_refuses_a_write_above_the_artifact_limit(engine: Engine) -> None:
+    """The artifact's keys together stay at or below 5 MB; a replace counts the new size only (SKY-1049)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    value = "x" * (MAX_STORAGE_VALUE_BYTES - 10)
+    keys = MAX_STORAGE_ARTIFACT_BYTES // (MAX_STORAGE_VALUE_BYTES - 8)
+    for index in range(keys):
+        store.storage_set(_OWNER, record.id, f"k{index}", value)
+    # Replacing a key with a value of the same size fits.
+    store.storage_set(_OWNER, record.id, "k0", value)
+    with pytest.raises(ArtifactStorageLimitError) as exc:
+        store.storage_set(_OWNER, record.id, "one-more", value)
+    assert exc.value.limit == "artifact"
+    assert store.storage_get(_OWNER, record.id, "one-more") == (False, None)
+
+
+def test_storage_refuses_text_that_postgres_cannot_hold(engine: Engine) -> None:
+    """A NUL in a key or in a nested value is refused before the write (SKY-1049)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    with pytest.raises(ArtifactTextUnstorableError):
+        store.storage_set(_OWNER, record.id, "k", {"a": ["ok", "bad\x00"]})
+    with pytest.raises(ArtifactTextUnstorableError):
+        store.storage_set(_OWNER, record.id, "k", {"bad\x00": 1})
+    assert _count(engine, ArtifactStorageModel) == 0

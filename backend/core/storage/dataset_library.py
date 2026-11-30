@@ -234,6 +234,60 @@ def _column_count(rows: list[dict[str, Any]], column_schema: dict[str, Any]) -> 
     return len(rows[0]) if rows else 0
 
 
+@dataclass(frozen=True)
+class RowWrite:
+    """New values for some columns of one row, with the revision the writer read."""
+
+    row_id: int
+    rev: str
+    values: dict[str, Any]
+
+
+class DatasetRowConflictError(Exception):
+    """A row changed after the writer read it, or it does not exist."""
+
+    def __init__(self, row_id: int, current: dict[str, Any] | None) -> None:
+        """Keep the row and its current values.
+
+        Args:
+            row_id: The row index the write named.
+            current: The row as it is now, or ``None`` when the row does not exist.
+        """
+        super().__init__(f"row {row_id} changed")
+        self.row_id = row_id
+        self.current = current
+        self.rev = row_revision(current) if current is not None else None
+
+
+def row_revision(row: dict[str, Any]) -> str:
+    """Return a short revision that changes when any value of the row changes.
+
+    Args:
+        row: One dataset row.
+
+    Returns:
+        16 hex characters of the SHA-256 of the row's canonical JSON.
+    """
+    raw = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=_JSON_SEPARATORS, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def dataset_columns(rows: list[dict[str, Any]], column_schema: dict[str, Any]) -> list[str]:
+    """Return the dataset's column names in display order.
+
+    Args:
+        rows: The dataset rows.
+        column_schema: Saved column schema; its ``column_order`` wins when present.
+
+    Returns:
+        The column names.
+    """
+    order = column_schema.get("column_order")
+    if isinstance(order, list) and order:
+        return [str(name) for name in order]
+    return list(rows[0].keys()) if rows else []
+
+
 class DatasetLibraryStore:
     """Metadata CRUD plus blob lifecycle for the personal dataset library."""
 
@@ -288,9 +342,7 @@ class DatasetLibraryStore:
             compressed=compressed,
         )
 
-    def commit_staged(
-        self, *, owner_username: str, name: str, source: str, staged: StagedDataset
-    ) -> DatasetRecord:
+    def commit_staged(self, *, owner_username: str, name: str, source: str, staged: StagedDataset) -> DatasetRecord:
         """Persist staged bytes as a new dataset (caller has gated size/quota).
 
         Args:
@@ -436,6 +488,73 @@ class DatasetLibraryStore:
         )
         return result
 
+    def write_columns(self, dataset_id: str, writes: list[RowWrite]) -> tuple[DatasetRecord, list[str]] | None:
+        """Set some columns of some rows, all or nothing (SKY-1049).
+
+        A column that does not exist yet is added to every row as null and to
+        ``column_order`` when the schema has one. No row or column is ever
+        removed.
+
+        Args:
+            dataset_id: Dataset to write.
+            writes: The rows to change, each with the revision the writer read.
+
+        Returns:
+            The updated record and the names of the new columns, or ``None``
+            when the dataset or its rows are unknown.
+
+        Raises:
+            DatasetRowConflictError: When a row changed after the read or does
+                not exist; nothing is written.
+        """
+        with Session(self._engine) as session:
+            # FOR NO KEY UPDATE serializes two writers of one dataset but still
+            # lets the blob upsert, on another connection, check its foreign key.
+            row = session.scalars(
+                select(DatasetModel).where(DatasetModel.id == dataset_id).with_for_update(key_share=True)
+            ).one_or_none()
+            if row is None:
+                return None
+            rows = self.get_rows(dataset_id)
+            if rows is None:
+                return None
+            for write in writes:
+                current = rows[write.row_id] if 0 <= write.row_id < len(rows) else None
+                if current is None or row_revision(current) != write.rev:
+                    raise DatasetRowConflictError(write.row_id, current)
+            schema = dict(row.column_schema or {})
+            columns = dataset_columns(rows, schema)
+            created: list[str] = []
+            for write in writes:
+                for name in write.values:
+                    if name not in columns and name not in created:
+                        created.append(name)
+            for write in writes:
+                rows[write.row_id].update(write.values)
+            if created:
+                for item in rows:
+                    for name in created:
+                        item.setdefault(name, None)
+                order = schema.get("column_order")
+                if isinstance(order, list) and order:
+                    schema["column_order"] = [*order, *created]
+            raw = serialize_rows(rows)
+            compressed = gzip.compress(raw)
+            self._blobs.put(
+                dataset_id,
+                DatasetBlob(content_type=_CONTENT_TYPE_JSON, compression=_COMPRESSION_GZIP, data=compressed),
+            )
+            row.row_count = len(rows)
+            row.column_count = _column_count(rows, schema)
+            row.byte_size = len(raw)
+            row.stored_bytes = len(compressed)
+            row.content_hash = content_hash(raw)
+            row.column_schema = schema
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+            session.refresh(row)
+            return _to_record(row), created
+
     def rename_dataset(self, dataset_id: str, name: str) -> DatasetRecord | None:
         """Rename a dataset's library entry.
 
@@ -492,8 +611,6 @@ class DatasetLibraryStore:
         """
         with Session(self._engine) as session:
             session.execute(delete(DatasetBlobModel).where(DatasetBlobModel.dataset_id == dataset_id))
-            deleted = session.execute(
-                delete(DatasetModel).where(DatasetModel.id == dataset_id)
-            ).rowcount
+            deleted = session.execute(delete(DatasetModel).where(DatasetModel.id == dataset_id)).rowcount
             session.commit()
         return bool(deleted)
