@@ -832,6 +832,8 @@ def test_screen_prompts_forbid_unconfirmed_claims() -> None:
     """Both prompts tell the agent not to claim writes or screen moves a tool did not confirm."""
     assert "Say only what a tool result confirms." in (GENERALIST_SYSTEM_PROMPT or "")
     assert "Say only what a tool result confirms." in screen_signature("brief").instructions
+    assert "An error result is a failure." in (GENERALIST_SYSTEM_PROMPT or "")
+    assert "An error result is a failure." in screen_signature("brief").instructions
     assert "the only kind new runs take" not in SCREEN_FOCUS["artifact"]
 
 
