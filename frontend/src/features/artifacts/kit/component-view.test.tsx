@@ -1426,3 +1426,55 @@ void it("Keep mine after a conflict writes with the latest revision, also with a
   assert.ok(!text(view.host).includes(msg("artifacts.kit.save.conflict")));
   view.unmount();
 });
+
+void it("a Retry after a failed save still sends the revision the user saw", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  await type(numberInput(view.host), "0.5");
+  api.rows[0]!.values.text = "other row";
+  api.rows[0]!.rev = "rX";
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  api.writeError = { status: 500, code: "x" };
+  await blur(numberInput(view.host));
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r1");
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1, rev: "rX", current: { text: "other row", label: null } } };
+  await click(button(view.host, msg("artifacts.retry")));
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r1");
+  assert.equal(api.rows[0]!.values.score, undefined);
+  view.unmount();
+});
+
+void it("after Keep mine, the next save on a row with typed text writes with no new conflict", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  await type(view.host.querySelector<HTMLInputElement>('input[type="text"]')!, "a reason");
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "agent";
+  api.writeError = CONFLICT("agent");
+  await click(button(view.host, "spam"));
+  await click(button(view.host, msg("artifacts.kit.save.keep_mine")));
+  assert.equal(api.rows[0]!.values.label, "spam");
+  await click(button(view.host, "ham"));
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r9+");
+  assert.equal(api.rows[0]!.values.label, "ham");
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.save.conflict")));
+  view.unmount();
+});
+
+void it("after Keep the other value, the next save on a row with typed text writes with no new conflict", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  await type(view.host.querySelector<HTMLInputElement>('input[type="text"]')!, "a reason");
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "agent";
+  api.writeError = CONFLICT("agent");
+  await click(button(view.host, "spam"));
+  await click(button(view.host, msg("artifacts.kit.save.keep_theirs")));
+  await click(button(view.host, "ham"));
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r9");
+  assert.equal(api.rows[0]!.values.label, "ham");
+  view.unmount();
+});

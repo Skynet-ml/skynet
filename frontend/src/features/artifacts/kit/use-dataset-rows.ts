@@ -229,7 +229,8 @@ async function flush(api: DataApi, store: Store, rowId: number): Promise<void> {
   // A save queued before the last one failed waits: after a conflict, only the
   // user's choice may write over the other change.
   if (store.codes.has(rowId)) return;
-  const rev = store.writeRevs.get(rowId) ?? row?.rev;
+  const seen = store.writeRevs.get(rowId);
+  const rev = seen ?? row?.rev;
   store.writeRevs.delete(rowId);
   if (!row || rev === undefined) {
     store.codes.set(rowId, "not_found");
@@ -260,13 +261,15 @@ async function flush(api: DataApi, store: Store, rowId: number): Promise<void> {
     // A conflict with no revision means the row is gone; a retry cannot help.
     const gone = mapped.code === "conflict" && typeof mapped.rev !== "string";
     store.codes.set(rowId, gone ? "not_found" : mapped.code);
+    // A retry after another error still sends the revision the user saw.
+    if (seen !== undefined && !store.writeRevs.has(rowId)) store.writeRevs.set(rowId, seen);
     // A row that changed elsewhere takes its new value and revision, so the view
     // shows the other change. The user's values stay until the user chooses.
     if (mapped.code === "conflict" && typeof mapped.rev === "string") {
       // The user's choice after a conflict writes over the latest change, not the seen revision.
-      store.writeRevs.delete(rowId);
       const current = mapped.current;
       const rev = mapped.rev;
+      store.writeRevs.delete(rowId);
       setRows(store, (rows) =>
         rows.map((r) =>
           r.id === rowId
@@ -385,7 +388,20 @@ function saveRow(api: DataApi, store: Store, rowId: number, values: Record<strin
   enqueue(api, store, rowId);
 }
 
+/**
+ * After the user's choice on a conflict, the typed text on the row counts as typed on the latest change.
+ *
+ * Args:
+ *   store: The artifact's store.
+ *   rowId: The row.
+ */
+function seeConflict(store: Store, rowId: number): void {
+  const row = store.snapshot.rows.find((r) => r.id === rowId);
+  if (row && store.codes.get(rowId) === "conflict" && store.bases.has(rowId)) store.bases.set(rowId, row.rev);
+}
+
 function retryRow(api: DataApi, store: Store, rowId: number): void {
+  seeConflict(store, rowId);
   store.codes.delete(rowId);
   showSave(store, rowId);
   enqueue(api, store, rowId);
@@ -393,6 +409,7 @@ function retryRow(api: DataApi, store: Store, rowId: number): void {
 
 function discardRow(store: Store, rowId: number): void {
   const gone = store.codes.get(rowId) === "not_found";
+  seeConflict(store, rowId);
   store.writeRevs.delete(rowId);
   store.pending.delete(rowId);
   store.codes.delete(rowId);
