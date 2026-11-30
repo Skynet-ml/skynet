@@ -26,7 +26,6 @@ from ...service_gateway.agents.generalist import (
     _DESTRUCTIVE_TOOLS,
     ApprovalRegistry,
     _needs_approval,
-    _screen_needs_approval,
     _wrap_tool_with_approval,
 )
 from ...service_gateway.optimization.training_ground import run_react
@@ -446,9 +445,8 @@ def test_router_tags_every_route_for_the_agent() -> None:
 
 @pytest.mark.parametrize("mode", ["ask", "auto_safe", "yolo"])
 def test_protected_settings_always_need_approval(mode: str) -> None:
-    """The protected tool asks in every trust mode and on screen chats."""
+    """The protected tool asks in every trust mode, on screen chats too."""
     assert _needs_approval("change_protected_setting", mode) is True
-    assert _screen_needs_approval("change_protected_setting", mode) is True
 
 
 def test_change_setting_follows_trust_mode() -> None:

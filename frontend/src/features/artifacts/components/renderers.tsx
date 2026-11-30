@@ -19,24 +19,26 @@ import { ArtifactFrame } from "./ArtifactFrame";
  *   code: The text.
  *
  * Returns:
- *   The tokens for this exact text, or null while they load or when no grammar matches.
+ *   The tokens for this exact text and grammar, or null while they load or when no grammar matches.
  */
 function useTokens(language: string, code: string): CodeToken[] | null {
-  const [result, setResult] = React.useState<{ code: string; tokens: CodeToken[] } | null>(null);
+  const [result, setResult] = React.useState<{ language: string; code: string; tokens: CodeToken[] } | null>(
+    null,
+  );
   React.useEffect(() => {
     if (language === "text") return;
     let live = true;
     void import("@/shared/ui/agent/markdown-highlight")
       .then((m) => m.highlightTokens(language, code))
       .then((tokens) => {
-        if (live && tokens) setResult({ code, tokens });
+        if (live && tokens) setResult({ language, code, tokens });
       })
       .catch(() => {});
     return () => {
       live = false;
     };
   }, [language, code]);
-  return result?.code === code ? result.tokens : null;
+  return result?.language === language && result.code === code ? result.tokens : null;
 }
 
 /** The artifact's text as code: highlighted, left to right in every locale. */
@@ -68,6 +70,38 @@ export function ArtifactCode({
   );
 }
 
+// A click on an SVG link loads a page into the frame: a srcdoc document resolves `#id`
+// against the app's URL, and a page that never ends its load would stay on screen. The
+// SVG frame runs no script that could stop it, so every link loses its target.
+// DOMPurify drops <use> by default because it can load another file; a <use> of a
+// shape in the same SVG is safe, so only that target stays. The URL parser trims C0
+// control characters and spaces, so the check trims them too.
+const fixLinks = (node: Element, data: { attrName: string; attrValue: string; keepAttr: boolean }) => {
+  if (!/^(xlink:)?href$/.test(data.attrName)) return;
+  const tag = node.nodeName.toLowerCase();
+  const local = data.attrValue.replace(/^[\u0000-\u0020]+/, "").startsWith("#");
+  if (tag === "a" || (tag === "use" && !local)) data.keepAttr = false;
+};
+
+/**
+ * Sanitize an SVG artifact for its preview frame.
+ *
+ * Args:
+ *   content: The artifact's SVG text.
+ *
+ * Returns:
+ *   The SVG with no scripts, no link targets and no use of another file.
+ */
+function sanitizeSvg(content: string): string {
+  // The hook is global to DOMPurify, so it lives only for this call.
+  DOMPurify.addHook("uponSanitizeAttribute", fixLinks);
+  try {
+    return DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: ["use"] });
+  } finally {
+    DOMPurify.removeHook("uponSanitizeAttribute", fixLinks);
+  }
+}
+
 /**
  * Draw an artifact by kind. Markdown renders in the app with no raw HTML,
  * SVG is sanitized and drawn in a frame with no scripts, and HTML, diagrams
@@ -87,13 +121,7 @@ export function ArtifactPreview({
   /** The saved artifact the frame shows, so its bridge can call the artifact's routes. */
   artifactId?: string | null;
 }) {
-  const svg = React.useMemo(
-    () =>
-      kind === "svg"
-        ? DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true } })
-        : "",
-    [kind, content],
-  );
+  const svg = React.useMemo(() => (kind === "svg" ? sanitizeSvg(content) : ""), [kind, content]);
   switch (kind) {
     case "markdown":
       return (

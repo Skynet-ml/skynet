@@ -33,6 +33,10 @@ export function ArtifactDialog({
 }) {
   // "Show in chat" closes the dialog first; the scroll waits for its focus to go back.
   const showAfterClose = React.useRef<(() => void) | null>(null);
+  // The dialog has no trigger, so Radix would put the focus on the body when it closes.
+  const [opener] = React.useState(() =>
+    typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null),
+  );
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
@@ -42,7 +46,11 @@ export function ArtifactDialog({
         style={{ zIndex: 50 }}
         onCloseAutoFocus={(event) => {
           const show = showAfterClose.current;
-          if (!show) return;
+          if (!show) {
+            if (!opener?.isConnected) return;
+            event.preventDefault();
+            return opener.focus();
+          }
           showAfterClose.current = null;
           event.preventDefault();
           onShowChat?.();
@@ -51,6 +59,7 @@ export function ArtifactDialog({
       >
         <DialogTitle className="sr-only">{tab.title || msg("artifacts.untitled")}</DialogTitle>
         <ArtifactPane
+          key={tab.slot}
           tab={tab}
           onVersion={onVersion}
           onTitle={onTitle}
@@ -94,6 +103,12 @@ export function PaneHost({
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, enabled, root);
+  // A window that narrows to a phone opens no dialog by itself; only a later open shows one.
+  const [wasPhone, setWasPhone] = React.useState(phone);
+  if (wasPhone !== phone) {
+    setWasPhone(phone);
+    if (phone && state.selected !== CHANGES_TAB) dispatch({ type: "select", key: CHANGES_TAB });
+  }
   const tabs = enabled ? state.tabs : [];
   const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
   const select = (key: string) => dispatch({ type: "select", key });
@@ -106,6 +121,17 @@ export function PaneHost({
     const current = root.current?.querySelector<HTMLElement>('[role="group"] [aria-current="true"]');
     (current ?? changesPane.current)?.focus();
   });
+  // The dialog is a portal, so a step that goes hidden would leave it over the next step.
+  // The agent can move the wizard while the dialog is open.
+  const dialogOpen = phone && Boolean(selected);
+  React.useEffect(() => {
+    if (!dialogOpen) return;
+    const watch = new MutationObserver(() => {
+      if (root.current?.closest("[hidden]")) dispatch({ type: "select", key: CHANGES_TAB });
+    });
+    watch.observe(document.body, { attributes: true, attributeFilter: ["hidden"], subtree: true });
+    return () => watch.disconnect();
+  }, [dialogOpen, dispatch]);
   const onVersion = (version: number | null) =>
     selected && dispatch({ type: "version", key: selected.key, version });
   const onTitle = (title: string) => selected && dispatch({ type: "title", key: selected.key, title });
@@ -137,7 +163,7 @@ export function PaneHost({
             const name = tab.title || msg("artifacts.untitled");
             const active = state.selected === tab.key;
             return (
-              <div key={tab.key} className={cn(tabClass(active), "ps-2.5 pe-1")}>
+              <div key={tab.slot} className={cn(tabClass(active), "ps-2.5 pe-1")}>
                 <button
                   type="button"
                   aria-current={active || undefined}
@@ -173,7 +199,7 @@ export function PaneHost({
       {selected && !phone && (
         <div className="min-h-0 flex-1">
           <ArtifactPane
-            key={selected.key}
+            key={selected.slot}
             tab={selected}
             onVersion={onVersion}
             onTitle={onTitle}
@@ -185,9 +211,9 @@ export function PaneHost({
           />
         </div>
       )}
+      {/* The dialog stays open from one tab to the next, so it keeps the element to give focus back to. */}
       {selected && phone && (
         <ArtifactDialog
-          key={selected.key}
           tab={selected}
           onClose={() => select(CHANGES_TAB)}
           onVersion={onVersion}
