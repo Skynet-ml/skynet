@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..billing.byok_bridge import payload_uses_token_source
+from ..billing.byok_bridge import BYOK_ROUTES_KEY, payload_uses_token_source
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
 from ..local.cli_catalog import parse_subscription_model_id
@@ -85,7 +85,8 @@ def normalize_model_token_sources(
         source = config.token_source or payload.token_source
         config.token_source = source
         config.base_url = None
-        for field in ("api_key", "api_base", "base_url"):
+        # Route candidates come only from the vault (SKY-959), never from the client.
+        for field in ("api_key", "api_base", "base_url", BYOK_ROUTES_KEY):
             config.extra.pop(field, None)
         if source == TOKEN_SOURCE_MANAGED:
             config.byok_provider = None

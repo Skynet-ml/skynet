@@ -25,7 +25,7 @@ from ..i18n_en import t_en
 from ..local.cli_catalog import CliProvider, parse_subscription_model_id
 from ..storage.run_call_store import call_candidate_key
 from .budgets import BudgetError, BudgetInsufficientError, settled_charges
-from .byok_bridge import BYOK_ROUTES_KEY
+from .byok_bridge import BYOK_ROUTES_KEY, ByokRoutes
 from .byok_upstreams import (
     OPENROUTER,
     ProviderUpstream,
@@ -1548,7 +1548,7 @@ class ModelGateway:
                 raise UnpricedOperationError("An explicit custom endpoint cannot be silently rerouted.")
             model = str(extra.get("model") or config.get("name", "")).removeprefix("openrouter/")
             policy = ChargePolicy("byok_model" if source == "byok" else "managed_model")
-            if source == "byok" and isinstance(routes, list):
+            if source == "byok" and isinstance(routes, ByokRoutes):
                 candidates = self._route_candidates(config, model, routes, managed_key=managed_key)
             else:
                 key = extra.get("api_key") if source == "byok" else managed_key

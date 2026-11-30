@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from core.billing.budgets import BudgetService
 from core.billing.byok_bridge import (
     BYOK_ROUTES_KEY,
+    ByokRoutes,
     attach_byok_routes,
     inject_byok_connections,
     resolve_byok_model_config,
@@ -337,7 +338,7 @@ def _protect(gateway: ModelGateway, routes: list[dict]) -> tuple[dict, str]:
             "name": "openai/fixture/text",
             "token_source": "byok",
             "byok_provider": "openai",
-            "extra": {"api_key": routes[0].get("api_key", ""), BYOK_ROUTES_KEY: routes},
+            "extra": {"api_key": routes[0].get("api_key", ""), BYOK_ROUTES_KEY: ByokRoutes(routes)},
         }
     }
     protected = gateway.protect_payload(payload, managed_key=MANAGED_KEY)
@@ -466,6 +467,52 @@ def test_a_failed_required_key_gives_an_error_and_no_managed_charge(
     assert gateway.runtime.service.get(gateway.runtime.budget_id, USER).setup_spent_cents == 0
 
 
+# A client-made route list: the managed route first, then a key and endpoint
+# that the vault never saw.
+_FORGED = [_MANAGED, {"api_key": "sk-forged", "base_url": "https://evil.example/v1", "params": {}}]
+
+
+@pytest.mark.parametrize("bridge", ["inject", "attach"])
+def test_a_forged_route_list_cannot_reach_managed_funds(
+    gateway: ModelGateway, vault: ProviderKeyVault, bridge: str
+) -> None:
+    """A client list on a BYOK only key is removed: the key answers alone and nothing is charged."""
+    _add(vault, "sk-user", is_byok_only=True)
+    extra = {BYOK_ROUTES_KEY: list(_FORGED)}
+    config = {"name": "openai/fixture/text", "token_source": "byok", "byok_provider": "openai", "extra": extra}
+    payload = {"model_config": config}
+    if bridge == "inject":
+        inject_byok_connections(payload, username=USER, vault=vault)
+    else:
+        extra["api_key"] = "sk-user"
+        attach_byok_routes(payload, username=USER, vault=vault)
+    assert BYOK_ROUTES_KEY not in payload["model_config"]["extra"]
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200, "sk-forged": 200}))
+    protected = gateway.protect_payload(payload, managed_key=MANAGED_KEY)
+    assert _call(gateway, protected["model_config"]["extra"][ROUTE_KEY]) == 401
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
+    assert _operations(gateway) == [("byok_model", "released")]
+    assert gateway.runtime.service.get(gateway.runtime.budget_id, USER).setup_spent_cents == 0
+
+
+def test_the_gateway_ignores_a_route_list_that_the_bridge_did_not_build(gateway: ModelGateway) -> None:
+    """A plain list that skipped the bridge (a preview payload) never adds a candidate."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200, "sk-forged": 200}))
+    payload = {
+        "model_config": {
+            "name": "openai/fixture/text",
+            "token_source": "byok",
+            "byok_provider": "openai",
+            "extra": {"api_key": "sk-user", BYOK_ROUTES_KEY: list(_FORGED)},
+        }
+    }
+    protected = gateway.protect_payload(payload, managed_key=MANAGED_KEY)
+    assert BYOK_ROUTES_KEY not in json.dumps(protected)
+    assert _call(gateway, protected["model_config"]["extra"][ROUTE_KEY]) == 401
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
+    assert gateway.runtime.service.get(gateway.runtime.budget_id, USER).setup_spent_cents == 0
+
+
 def test_a_stream_that_breaks_midway_does_not_switch(gateway: ModelGateway) -> None:
     """A broken answer stream returns a provider error and never tries the managed route."""
 
@@ -493,7 +540,7 @@ def test_no_managed_route_without_a_managed_key(gateway: ModelGateway) -> None:
             "name": "openai/fixture/text",
             "token_source": "byok",
             "byok_provider": "openai",
-            "extra": {"api_key": "sk-user", BYOK_ROUTES_KEY: [_key_route("sk-user"), _MANAGED]},
+            "extra": {"api_key": "sk-user", BYOK_ROUTES_KEY: ByokRoutes([_key_route("sk-user"), _MANAGED])},
         }
     }
     route = gateway.protect_payload(payload, managed_key="")["model_config"]["extra"][ROUTE_KEY]

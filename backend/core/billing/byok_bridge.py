@@ -46,6 +46,28 @@ _GRID_MODEL_LIST_KEYS = ("generation_models", "reflection_models", "extra_reflec
 BYOK_ROUTES_KEY = "_skynet_byok_routes"
 
 
+# The route list is a tuple of this type, never a plain list. Client JSON can
+# only make plain lists, so the gateway uses a list only when this bridge built
+# it from the vault. A forged list cannot add the managed route that a key's
+# mode forbids, or carry its own key and endpoint.
+class ByokRoutes(tuple):
+    """Route candidates that the BYOK bridge built from the vault."""
+
+    __slots__ = ()
+
+
+def strip_byok_routes(payload_dict: dict[str, Any]) -> None:
+    """Remove any route list from every model config of a payload, in place.
+
+    Args:
+        payload_dict: A payload that may carry client model configs.
+    """
+    for cfg in _model_config_dicts(payload_dict):
+        extra = cfg.get("extra")
+        if isinstance(extra, dict):
+            extra.pop(BYOK_ROUTES_KEY, None)
+
+
 def provider_slug_for_model(name: str) -> str | None:
     """Return the provider slug prefixing a LiteLLM model string, or ``None``.
 
@@ -203,6 +225,7 @@ def inject_byok_connections(
         DomainError: 400 ``billing.byok_model_not_served`` when the model's
             prefix names a provider the chosen connection cannot route to.
     """
+    strip_byok_routes(payload_dict)
     for cfg in _model_config_dicts(payload_dict):
         if (cfg.get("token_source") or default_token_source) != TOKEN_SOURCE_BYOK:
             continue
@@ -267,6 +290,7 @@ def attach_byok_routes(
         vault: The provider-key vault.
         default_token_source: Legacy job-level source for configs without one.
     """
+    strip_byok_routes(payload_dict)
     for cfg in _model_config_dicts(payload_dict):
         if (cfg.get("token_source") or default_token_source) != TOKEN_SOURCE_BYOK:
             continue
@@ -295,7 +319,7 @@ def _route_candidates(
     configured_provider: str | None,
     *,
     custom: bool,
-) -> list[dict[str, Any]] | None:
+) -> ByokRoutes | None:
     """Build a BYOK config's route candidates from the vault's route plan.
 
     Args:
@@ -348,7 +372,7 @@ def _route_candidates(
     if plan.managed and not custom:
         routes.append({"managed": True, "model": _managed_model(name, provider, configured_provider)})
     routes += keys(plan.fallbacks)
-    return routes if len(routes) > 1 else None
+    return ByokRoutes(routes) if len(routes) > 1 else None
 
 
 def _managed_model(name: str, provider: str, configured_provider: str | None) -> str:

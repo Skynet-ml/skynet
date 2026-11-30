@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Protocol
@@ -451,7 +451,6 @@ class ProviderDispatcher:
         data_policy: DataPolicy | None = None,
         embeddings: bool = False,
         upstream: ProviderUpstream = OPENROUTER,
-        fallbacks: Sequence[ProviderDispatcher] = (),
     ) -> None:
         """Bind one model role to a trusted transport and pricing policy.
 
@@ -469,9 +468,6 @@ class ProviderDispatcher:
             embeddings: Serve only ``/embeddings`` for an embeddings model,
                 instead of the chat protocols.
             upstream: Fixed provider endpoint and permitted protocols.
-            fallbacks: The role's next candidates, in order: other BYOK keys
-                or the managed route. A call moves to the next one when this
-                route refuses it with an auth, quota or rate-limit status.
         """
         self.runtime = runtime
         if upstream != OPENROUTER and policy.kind != "byok_model":
@@ -487,7 +483,9 @@ class ProviderDispatcher:
         self._data_policy = data_policy if upstream == OPENROUTER else None
         self.embeddings = embeddings
         self.upstream = upstream
-        self.fallbacks = tuple(fallbacks)
+        # The role's next candidates, in order: other BYOK keys or the managed
+        # route. ModelGateway.register sets them once every candidate is built.
+        self.fallbacks: tuple[ProviderDispatcher, ...] = ()
 
     def dispatch(
         self,
