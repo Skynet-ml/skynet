@@ -4817,7 +4817,7 @@
   "artifacts.kit.judge.default_prompt": "Прочитай строку и выбери метку, которая подходит лучше всего.",
   "artifacts.kit.judge.test": "{n, plural, one {Проверить на # размеченной строке} few {Проверить на # размеченных строках} many {Проверить на # размеченных строках} other {Проверить на # размеченных строках}}",
   "artifacts.kit.judge.need_labels": "Сначала разметьте несколько строк, затем проверьте на них судью.",
-  "artifacts.kit.judge.running": "Проверка: {done} из {total} строк",
+  "artifacts.kit.judge.running": "Проверка: {done} из {total}",
   "artifacts.kit.judge.agreement": "Судья согласен с вашими метками в {percent}% строк ({agreed} из {total}).",
   "artifacts.question.dismiss": "Не сейчас",
   "artifacts.question.failed": "Выбор не сохранён. Попробуйте ещё раз.",

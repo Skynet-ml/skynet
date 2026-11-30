@@ -4817,7 +4817,7 @@
   "artifacts.kit.judge.default_prompt": "Прочитай рядок і вибери мітку, яка підходить найкраще.",
   "artifacts.kit.judge.test": "{n, plural, one {Перевірити на # розміченому рядку} few {Перевірити на # розмічених рядках} many {Перевірити на # розмічених рядках} other {Перевірити на # розмічених рядках}}",
   "artifacts.kit.judge.need_labels": "Спершу розмітьте кілька рядків, потім перевірте на них суддю.",
-  "artifacts.kit.judge.running": "Перевірка: {done} з {total} рядків",
+  "artifacts.kit.judge.running": "Перевірка: {done} з {total}",
   "artifacts.kit.judge.agreement": "Суддя погоджується з вашими мітками в {percent}% рядків ({agreed} з {total}).",
   "artifacts.question.dismiss": "Не зараз",
   "artifacts.question.failed": "Вибір не збережено. Спробуйте ще раз.",

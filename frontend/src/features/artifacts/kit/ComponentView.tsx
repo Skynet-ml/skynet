@@ -316,6 +316,7 @@ function LiveView({
   // Text that was not valid when the view last closed comes back (S3).
   const [allDrafts, setAllDrafts] = React.useState<RowDrafts>(() => data.drafts);
   const budgetOpen = React.useRef(false);
+  const noticeId = React.useId();
 
   const valueOf = React.useCallback(
     (row: DatasetRow, column: string) => {
@@ -561,7 +562,12 @@ function LiveView({
     const conflicts = Object.entries(data.saves)
       .filter(([id, save]) => save.status === "error" && save.code === "conflict" && elsewhere(id))
       .map(([id]) => Number(id));
-    const typed = Object.keys(allDrafts).map(Number).filter((id) => id !== current?.id);
+    // Only text that a field can still show counts: the row and its control must still exist.
+    const shown = new Set(data.rows.map((row) => row.id));
+    const typed = Object.entries(allDrafts)
+      .filter(([id, drafts]) => shown.has(Number(id)) && view.controls.some((c) => Object.hasOwn(drafts, c.column)))
+      .map(([id]) => Number(id))
+      .filter((id) => id !== current?.id);
     const gone = Object.entries(data.saves)
       .filter(([id, save]) => save.status === "error" && save.code === "not_found" && elsewhere(id))
       .map(([id]) => Number(id));
@@ -572,11 +578,11 @@ function LiveView({
       setFilter({ query: "", unlabeled: false });
       setCurrentId(rowId);
     };
-    const notice = (text: string, rowId: number) => (
+    const notice = (text: string, rowId: number, id: string) => (
       <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
         <Warning className="size-3.5 shrink-0" aria-hidden />
-        {text}
-        <Button type="button" variant="outline" size="xs" onClick={() => open(rowId)}>
+        <span id={id}>{text}</span>
+        <Button type="button" variant="outline" size="xs" aria-describedby={id} onClick={() => open(rowId)}>
           {msg("artifacts.kit.open_row")}
         </Button>
       </p>
@@ -597,7 +603,7 @@ function LiveView({
             </Button>
           </p>
         )}
-        {conflicts.length > 0 && notice(formatMsg("artifacts.kit.save.conflict_rows", { n: conflicts.length }), conflicts[0]!)}
+        {conflicts.length > 0 && notice(formatMsg("artifacts.kit.save.conflict_rows", { n: conflicts.length }), conflicts[0]!, `${noticeId}-conflicts`)}
         {gone.length > 0 && (
           <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
             <Warning className="size-3.5 shrink-0" aria-hidden />
@@ -607,7 +613,7 @@ function LiveView({
             </Button>
           </p>
         )}
-        {typed.length > 0 && notice(formatMsg("artifacts.kit.draft_rows", { n: typed.length }), typed[0]!)}
+        {typed.length > 0 && notice(formatMsg("artifacts.kit.draft_rows", { n: typed.length }), typed[0]!, `${noticeId}-drafts`)}
         {data.total > data.rows.length && (
           <p className="text-xs text-muted-foreground">
             {formatMsg("artifacts.kit.first_rows", { shown: data.rows.length, total: data.total })}

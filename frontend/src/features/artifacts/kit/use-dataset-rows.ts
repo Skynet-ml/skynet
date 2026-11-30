@@ -59,7 +59,7 @@ export interface DatasetRows {
   save: (rowId: number, values: Record<string, unknown>) => void;
   /** Send the row's unsaved values again; after a conflict, they write over the other change. */
   retry: (rowId: number) => void;
-  /** Drop the row's unsaved values and keep the saved ones. */
+  /** Drop the row's unsaved values and keep the saved ones; conflict values that wait come back. */
   discard: (rowId: number) => void;
   reload: () => void;
   /** The typed text that a closed view left, for the view that opens next. */
@@ -84,6 +84,8 @@ interface Store {
   snapshot: Snapshot;
   pending: Map<number, Record<string, unknown>>;
   codes: Map<number, BridgeErrorCode>;
+  // The user's conflict values that wait for a choice while a new edit on the row saves.
+  held: Map<number, Record<string, unknown>>;
   chains: Map<number, Promise<void>>;
   drafts: RowDrafts;
   /** The saves queued or on the way. */
@@ -122,6 +124,7 @@ function storeFor(api: DataApi, artifactId: string): Store {
       snapshot: EMPTY,
       pending: new Map(),
       codes: new Map(),
+      held: new Map(),
       chains: new Map(),
       drafts: {},
       busy: 0,
@@ -143,7 +146,7 @@ function storeFor(api: DataApi, artifactId: string): Store {
  */
 function keepOrDrop(store: Store): void {
   const needed =
-    store.listeners.size > 0 || store.busy > 0 || store.pending.size > 0 || Object.keys(store.drafts).length > 0;
+    store.listeners.size > 0 || store.busy > 0 || store.pending.size > 0 || store.held.size > 0 || Object.keys(store.drafts).length > 0;
   const held = store.all.get(store.key);
   if (needed && !held) store.all.set(store.key, store);
   else if (!needed && held === store) store.all.delete(store.key);
@@ -233,6 +236,7 @@ async function flush(api: DataApi, store: Store, rowId: number): Promise<void> {
     if (Object.keys(left).length) store.pending.set(rowId, left);
     else store.pending.delete(rowId);
     store.codes.delete(rowId);
+    if (!store.pending.has(rowId)) restoreHeld(store, rowId);
   } catch (error) {
     const mapped = bridgeError(error);
     // A conflict with no revision means the row is gone; a retry cannot help.
@@ -253,6 +257,21 @@ async function flush(api: DataApi, store: Store, rowId: number): Promise<void> {
     }
   }
   showSave(store, rowId);
+}
+
+/**
+ * Bring back the conflict values that waited while a new edit on the row saved.
+ *
+ * Args:
+ *   store: The artifact's store.
+ *   rowId: The row.
+ */
+function restoreHeld(store: Store, rowId: number): void {
+  const waiting = store.held.get(rowId);
+  if (!waiting) return;
+  store.held.delete(rowId);
+  store.pending.set(rowId, waiting);
+  store.codes.set(rowId, "conflict");
 }
 
 function enqueue(api: DataApi, store: Store, rowId: number): void {
@@ -291,7 +310,8 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
   const local = new Map(store.snapshot.rows.map((row) => [row.id, row]));
   const rows = result.rows.map((row) => {
     const kept = local.get(row.id);
-    const fresh = (store.written.get(row.id) ?? 0) > writesBefore || store.pending.has(row.id);
+    const fresh =
+      (store.written.get(row.id) ?? 0) > writesBefore || store.pending.has(row.id) || store.held.has(row.id);
     return kept && fresh ? kept : row;
   });
   // A row that is gone from the dataset drops its failed save: nothing can save it.
@@ -301,6 +321,7 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
     if (code !== "not_found" || ids.has(rowId)) continue;
     store.codes.delete(rowId);
     store.pending.delete(rowId);
+    store.held.delete(rowId);
     delete saves[rowId];
   }
   store.loaded = true;
@@ -318,10 +339,20 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
  *   values: The new values, by column.
  */
 function saveRow(api: DataApi, store: Store, rowId: number, values: Record<string, unknown>): void {
-  // After a conflict the row shows the other change, so a new edit starts from
-  // what the screen shows: the values the user did not see again do not go out.
-  const base = store.codes.get(rowId) === "conflict" ? {} : store.pending.get(rowId);
-  store.pending.set(rowId, { ...base, ...values });
+  const others = (record: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(record).filter(([column]) => !Object.hasOwn(values, column)));
+  if (store.codes.get(rowId) === "conflict") {
+    // A new edit on a conflict row sends only its own columns. The user's other conflict
+    // values wait for the user's choice, and an edit of the same column is that choice.
+    const waiting = { ...store.held.get(rowId), ...others(store.pending.get(rowId) ?? {}) };
+    if (Object.keys(waiting).length) store.held.set(rowId, waiting);
+    store.pending.set(rowId, { ...values });
+  } else {
+    store.pending.set(rowId, { ...store.pending.get(rowId), ...values });
+    const waiting = others(store.held.get(rowId) ?? {});
+    if (Object.keys(waiting).length) store.held.set(rowId, waiting);
+    else store.held.delete(rowId);
+  }
   store.codes.delete(rowId);
   showSave(store, rowId);
   enqueue(api, store, rowId);
@@ -336,6 +367,7 @@ function retryRow(api: DataApi, store: Store, rowId: number): void {
 function discardRow(store: Store, rowId: number): void {
   store.pending.delete(rowId);
   store.codes.delete(rowId);
+  restoreHeld(store, rowId);
   showSave(store, rowId);
 }
 

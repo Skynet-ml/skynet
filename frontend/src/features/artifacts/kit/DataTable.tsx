@@ -52,8 +52,8 @@ export function DataTable({ node, kit }: { node: DataTableNode; kit: KitState })
           <thead className="bg-muted/50 text-xs text-muted-foreground">
             <tr>
               {columns.map((column) => (
-                <th key={column} scope="col" dir="auto" className="px-2 py-1.5 text-start font-medium">
-                  {column}
+                <th key={column} scope="col" className="px-2 py-1.5 text-start font-medium">
+                  <span dir="auto">{column}</span>
                 </th>
               ))}
             </tr>
@@ -69,10 +69,12 @@ export function DataTable({ node, kit }: { node: DataTableNode; kit: KitState })
                   onClick={() => kit.select(row.id)}
                 >
                   {columns.map((column, i) => (
-                    <td key={column} dir="auto" className="max-w-64 truncate px-2 py-1.5 text-start">
+                    // The cell aligns with the table; only its value takes its own direction.
+                    <td key={column} className="max-w-64 truncate px-2 py-1.5 text-start">
                       {i === 0 ? (
                         <button
                           type="button"
+                          dir="auto"
                           className="max-w-full truncate text-start underline-offset-2 hover:underline"
                           onClick={(event) => {
                             event.stopPropagation();
@@ -82,7 +84,7 @@ export function DataTable({ node, kit }: { node: DataTableNode; kit: KitState })
                           {cell(kit.valueOf(row, column)) || formatMsg("artifacts.kit.table.row", { id: row.id + 1 })}
                         </button>
                       ) : (
-                        cell(kit.valueOf(row, column))
+                        <span dir="auto">{cell(kit.valueOf(row, column))}</span>
                       )}
                     </td>
                   ))}
@@ -99,8 +101,10 @@ export function DataTable({ node, kit }: { node: DataTableNode; kit: KitState })
             variant="ghost"
             size="icon-xs"
             aria-label={msg("artifacts.kit.table.previous_page")}
-            disabled={shownPage === 0}
-            onClick={() => setPage(shownPage - 1)}
+            // aria-disabled, not disabled: a disabled button drops the focus out of the view, and its keys stop.
+            aria-disabled={shownPage === 0 || undefined}
+            className="aria-disabled:opacity-50"
+            onClick={() => shownPage > 0 && setPage(shownPage - 1)}
           >
             <Prev aria-hidden />
           </Button>
@@ -110,8 +114,9 @@ export function DataTable({ node, kit }: { node: DataTableNode; kit: KitState })
             variant="ghost"
             size="icon-xs"
             aria-label={msg("artifacts.kit.table.next_page")}
-            disabled={shownPage >= pages - 1}
-            onClick={() => setPage(shownPage + 1)}
+            aria-disabled={shownPage >= pages - 1 || undefined}
+            className="aria-disabled:opacity-50"
+            onClick={() => shownPage < pages - 1 && setPage(shownPage + 1)}
           >
             <Next aria-hidden />
           </Button>

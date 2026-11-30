@@ -781,7 +781,7 @@ void it("S1: keep my value writes over the other change only on the user's choic
   view.unmount();
 });
 
-void it("S1: a new choice on a conflict row saves only what the screen shows", async () => {
+void it("S1: an edit of another column on a conflict row saves alone and the conflict waits for a choice", async () => {
   const api = fakeApi(ROWS);
   const view = await mount(api, NUMBER_VIEW);
   api.rows[0]!.rev = "r9";
@@ -792,6 +792,23 @@ void it("S1: a new choice on a conflict row saves only what the screen shows", a
   await blur(numberInput(view.host));
   assert.deepEqual(api.writes.at(-1), [{ id: 1, rev: "r9", values: { score: 0.5 } }], "the unseen value does not go out");
   assert.equal(api.rows[0]!.values.label, "ham");
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.conflict")), "the user still chooses");
+  await click(button(view.host, msg("artifacts.kit.save.keep_mine")));
+  assert.deepEqual(api.writes.at(-1)?.[0]?.values, { label: "spam" });
+  assert.equal(api.rows[0]!.values.label, "spam");
+  view.unmount();
+});
+
+void it("S1: a new choice in the conflict column is the user's choice", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "ham";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "spam"));
+  await click(button(view.host, "spam"));
+  assert.equal(api.rows[0]!.values.label, "spam");
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.save.conflict")));
   view.unmount();
 });
 
@@ -1014,6 +1031,7 @@ void it("the row counts read right for one row", () => {
     "artifacts.kit.save.conflict_rows",
     "artifacts.kit.draft_rows",
     "artifacts.kit.judge.test",
+    "artifacts.kit.save.gone_rows",
   ] as const) {
     for (const locale of ["en", "he"] as const) {
       setClientLocale(locale);
@@ -1052,4 +1070,83 @@ void it("a save on a row that is gone shows on another row, and the next read dr
   await settle();
   assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.save.gone_rows", { n: 1 })));
   view.unmount();
+});
+
+void it("typed text on a row that is gone shows no notice", async () => {
+  const api = fakeApi(ROWS);
+  let view = await mount(api, NUMBER_VIEW);
+  await type(view.host.querySelector<HTMLInputElement>('input[type="search"]')!, "second");
+  await settle();
+  await type(numberInput(view.host), "7");
+  view.unmount();
+  await settle();
+  api.rows.splice(1, 1);
+  view = await mount(api, NUMBER_VIEW);
+  assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.draft_rows", { n: 1 })));
+  view.unmount();
+});
+
+void it("the table's last-page button keeps the focus in the view", async () => {
+  const many: Row[] = Array.from({ length: 4 }, (_, i) => ({ id: i + 1, rev: `r${i + 1}`, values: { text: `row ${i + 1}`, label: null } }));
+  const table = JSON.stringify({ version: 1, children: [{ type: "data_table", page_size: 2 }, { type: "row_viewer" }] });
+  const view = await mount(fakeApi(many), table);
+  const next = () => view.host.querySelector<HTMLButtonElement>(`button[aria-label="${msg("artifacts.kit.table.next_page")}"]`)!;
+  await click(next());
+  assert.equal(next().disabled, false);
+  assert.equal(next().getAttribute("aria-disabled"), "true");
+  await click(next());
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.table.page", { n: 2, total: 2 })));
+  view.unmount();
+});
+
+void it("a table cell keeps the table's alignment and gives its value its own direction", async () => {
+  const view = await mount(fakeApi(ROWS), JSON.stringify({ version: 1, children: [{ type: "data_table", page_size: 5 }] }));
+  const cells = [...view.host.querySelectorAll("th, td")];
+  assert.ok(cells.length > 0);
+  for (const cell of cells) assert.equal(cell.getAttribute("dir"), null);
+  assert.ok(view.host.querySelector('td [dir="auto"]'));
+  view.unmount();
+});
+
+void it("a number that is not valid names its reason to a screen reader", async () => {
+  const view = await mount(fakeApi(ROWS), NUMBER_VIEW);
+  await type(numberInput(view.host), "7");
+  const id = numberInput(view.host).getAttribute("aria-describedby");
+  assert.ok(id);
+  assert.ok(view.host.querySelector(`[id="${id}"]`)?.textContent);
+  view.unmount();
+});
+
+void it("each Open button names its notice", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "ham";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "spam"));
+  await press(view.host, "j");
+  const open = button(view.host, msg("artifacts.kit.open_row"));
+  const id = open.getAttribute("aria-describedby");
+  assert.ok(id);
+  assert.ok(view.host.querySelector(`[id="${id}"]`)?.textContent?.includes(formatMsg("artifacts.kit.save.conflict_rows", { n: 1 })));
+  view.unmount();
+});
+
+void it("the current row that is gone has a way to drop its value", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1 } };
+  await click(button(view.host, "spam"));
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.gone")));
+  await click(button(view.host, msg("shared.dismiss")));
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.save.gone")));
+  assert.equal(button(view.host, "spam").getAttribute("aria-pressed"), "false");
+  view.unmount();
+});
+
+void it("the counts read right for one row in English", () => {
+  setClientLocale("en");
+  assert.ok(!formatMsg("artifacts.kit.progress.count", { done: 1, total: 1 }).includes("rows"));
+  assert.ok(!formatMsg("artifacts.kit.judge.running", { done: 1, total: 1 }).includes("rows"));
+  setClientLocale("he");
 });

@@ -132,6 +132,7 @@ function ControlField({ c, kit, keyed }: { c: LabelControl; kit: KitState; keyed
   const value = kit.valueOf(row, c.column);
   const name = c.label ?? c.column;
   const labelId = React.useId();
+  const errorId = React.useId();
 
   if (c.control === "single" || c.control === "multi" || c.control === "yes_no") {
     // The controls read a cell as the judge and the progress do, so a saved "yes"
@@ -183,6 +184,7 @@ function ControlField({ c, kit, keyed }: { c: LabelControl; kit: KitState; keyed
   const draft = Object.hasOwn(kit.drafts, c.column) ? kit.drafts[c.column] : undefined;
   const text = draft ?? shown(value);
   const invalid = draft !== undefined && parseDraft(draft, c) === undefined;
+  const reason = invalid && c.control === "number";
   return (
     <label className="flex min-w-0 flex-col gap-1.5">
       <span dir="auto" className="text-xs font-medium text-muted-foreground">
@@ -196,6 +198,7 @@ function ControlField({ c, kit, keyed }: { c: LabelControl; kit: KitState; keyed
         inputMode={c.control === "number" ? "decimal" : undefined}
         value={text}
         aria-invalid={invalid || undefined}
+        aria-describedby={reason ? errorId : undefined}
         onChange={(event) => kit.setDraft(c.column, event.target.value)}
         onBlur={() => kit.commitDraft(c.column)}
         onKeyDown={(event) => {
@@ -204,8 +207,8 @@ function ControlField({ c, kit, keyed }: { c: LabelControl; kit: KitState; keyed
           kit.confirm();
         }}
       />
-      {invalid && c.control === "number" && (
-        <span className="text-xs text-destructive">
+      {reason && (
+        <span id={errorId} className="text-xs text-destructive">
           {c.min !== undefined && c.max !== undefined
             ? formatMsg("artifacts.kit.number_range", { min: c.min, max: c.max })
             : msg("artifacts.kit.number_invalid")}
@@ -266,7 +269,11 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
             <>
               <Warning className="size-3.5 text-destructive" aria-hidden />
               <span className="text-destructive">{saveErrorText(save.code)}</span>
-              {save.code !== "not_found" && (
+              {save.code === "not_found" ? (
+                <Button type="button" variant="outline" size="xs" onClick={() => kit.data.discard(row.id)}>
+                  {msg("shared.dismiss")}
+                </Button>
+              ) : (
                 <Button type="button" variant="outline" size="xs" onClick={() => kit.data.retry(row.id)}>
                   {msg("artifacts.retry")}
                 </Button>
