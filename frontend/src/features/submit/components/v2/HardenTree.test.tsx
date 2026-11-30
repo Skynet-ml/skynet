@@ -757,8 +757,11 @@ void describe("HardenSessionDrawer with an artifact", () => {
       });
       assert.deepEqual(verdicts, ["e2:false"]);
       verdicts.length = 0;
-      await React.act(async () => document.querySelector<HTMLElement>('[data-exploit="e1"]')!.focus());
+      // Focus that enters a card's frame picks the card and stays in the frame.
+      const frame = document.querySelector<HTMLIFrameElement>('[data-exploit="e1"] iframe')!;
+      await React.act(async () => frame.focus());
       assert.match(document.querySelector('[data-exploit="e1"]')!.className, /ring-2/);
+      assert.equal(document.activeElement === frame, true, "the frame keeps focus");
       const confirm = [...document.querySelectorAll<HTMLButtonElement>('[data-hardening-bar="verdict"] button')].find(
         (b) => b.textContent === "submit.v2.harden.exploit.confirm",
       )!;

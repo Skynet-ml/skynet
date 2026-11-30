@@ -54,7 +54,7 @@ function ExploitCard({
   onVerdict: (confirmed: boolean) => void;
   /** The job's artifact: the card shows its view, and the drawer's bar holds the verdict. */
   artifact: HardeningArtifact | null;
-  /** The card the drawer picked for the bar on its own: it shows the ring but takes no focus. */
+  /** A card picked with no focus move (the drawer's own pick, or a click or focus in the card): it shows the ring only. */
   quiet: React.RefObject<string | null>;
   /** Make this card the bar's target. */
   onPick: () => void;
@@ -83,6 +83,7 @@ function ExploitCard({
       tabIndex={-1}
       data-exploit={exploit.id}
       // With an artifact the bar acts on this card, so a click or focus in it (also in its frame) picks it.
+      // Focus stays where the user put it: moving it to the card would pull it out of the frame.
       onPointerDown={artifact ? onPick : undefined}
       onFocus={artifact ? onPick : undefined}
       className={cn(
@@ -340,7 +341,10 @@ export function HardenSessionDrawer({
             }}
             artifact={artifact}
             quiet={quiet}
-            onPick={() => pick(exploit.id)}
+            onPick={() => {
+              quiet.current = exploit.id;
+              onFocusCard(exploit.id);
+            }}
             t={t}
           />
         ))}
