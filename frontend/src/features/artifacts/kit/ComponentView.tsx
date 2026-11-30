@@ -400,7 +400,10 @@ function LiveView({
     () => () => {
       const { allDrafts: left, data: rows, controls } = closeWith.current;
       const kept: RowDrafts = {};
+      // A row that left the dataset cannot save; its text would only come back as a failed save.
+      const shown = new Set(rows.rows.map((row) => row.id));
       for (const [id, rowDrafts] of Object.entries(left)) {
+        if (!shown.has(Number(id))) continue;
         const { values, invalid } = splitDrafts(rowDrafts, controls);
         if (Object.keys(values).length) rows.save(Number(id), values);
         if (invalid.length) kept[Number(id)] = Object.fromEntries(invalid.map((column) => [column, rowDrafts[column]!]));

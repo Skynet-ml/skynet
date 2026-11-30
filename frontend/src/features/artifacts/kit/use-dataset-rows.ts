@@ -344,7 +344,7 @@ function saveRow(api: DataApi, store: Store, rowId: number, values: Record<strin
   if (store.codes.get(rowId) === "conflict") {
     // A new edit on a conflict row sends only its own columns. The user's other conflict
     // values wait for the user's choice, and an edit of the same column is that choice.
-    const waiting = { ...store.held.get(rowId), ...others(store.pending.get(rowId) ?? {}) };
+    const waiting = { ...others(store.held.get(rowId) ?? {}), ...others(store.pending.get(rowId) ?? {}) };
     if (Object.keys(waiting).length) store.held.set(rowId, waiting);
     store.pending.set(rowId, { ...values });
   } else {

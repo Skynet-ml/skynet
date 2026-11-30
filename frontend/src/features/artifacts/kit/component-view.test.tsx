@@ -728,7 +728,6 @@ void it("the progress bar shows 100% only when every row has a label", async () 
   view.unmount();
 });
 
-// Final-review fixes: S1 (conflicts), S2 (saves outlive the view), K1, K4, M1, M2, K2, S3.
 
 const CONFLICT = (label: string) => ({
   status: 409,
@@ -736,7 +735,7 @@ const CONFLICT = (label: string) => ({
   params: { row_id: 1, rev: "r9", current: { text: "first row", label } },
 });
 
-void it("S1: the bulk retry leaves out a conflict, and the conflict row shows the other value until the user chooses", async () => {
+void it("the bulk retry leaves out a conflict, and the conflict row shows the other value until the user chooses", async () => {
   setClientLocale("en");
   const api = fakeApi(ROWS);
   const view = await mount(api);
@@ -768,7 +767,7 @@ void it("S1: the bulk retry leaves out a conflict, and the conflict row shows th
   setClientLocale("he");
 });
 
-void it("S1: keep my value writes over the other change only on the user's choice", async () => {
+void it("keep my value writes over the other change only on the user's choice", async () => {
   const api = fakeApi(ROWS);
   const view = await mount(api);
   api.rows[0]!.rev = "r9";
@@ -781,7 +780,7 @@ void it("S1: keep my value writes over the other change only on the user's choic
   view.unmount();
 });
 
-void it("S1: an edit of another column on a conflict row saves alone and the conflict waits for a choice", async () => {
+void it("an edit of another column on a conflict row saves alone and the conflict waits for a choice", async () => {
   const api = fakeApi(ROWS);
   const view = await mount(api, NUMBER_VIEW);
   api.rows[0]!.rev = "r9";
@@ -799,7 +798,7 @@ void it("S1: an edit of another column on a conflict row saves alone and the con
   view.unmount();
 });
 
-void it("S1: a new choice in the conflict column is the user's choice", async () => {
+void it("a new choice in the conflict column is the user's choice", async () => {
   const api = fakeApi(ROWS);
   const view = await mount(api);
   api.rows[0]!.rev = "r9";
@@ -812,7 +811,7 @@ void it("S1: a new choice in the conflict column is the user's choice", async ()
   view.unmount();
 });
 
-void it("S2: a failed save still shows after the view closes and opens again", async () => {
+void it("a failed save still shows after the view closes and opens again", async () => {
   const api = fakeApi(ROWS);
   let view = await mount(api);
   api.writeError = { status: 500, code: "x" };
@@ -826,7 +825,7 @@ void it("S2: a failed save still shows after the view closes and opens again", a
   view.unmount();
 });
 
-void it("S2: a save that fails after the view closed shows when it opens again", async () => {
+void it("a save that fails after the view closed shows when it opens again", async () => {
   const api = fakeApi(ROWS);
   let view = await mount(api);
   let fail!: () => void;
@@ -847,7 +846,7 @@ void it("S2: a save that fails after the view closed shows when it opens again",
   view.unmount();
 });
 
-void it("K1: the move buttons keep focus at the first and the last row, so the keys still work", async () => {
+void it("the move buttons keep focus at the first and the last row, so the keys still work", async () => {
   const api = fakeApi(ROWS);
   const view = await mount(api);
   const prev = button(view.host, msg("artifacts.kit.previous"));
@@ -865,7 +864,7 @@ void it("K1: the move buttons keep focus at the first and the last row, so the k
   view.unmount();
 });
 
-void it("K4: a multi control adds to a saved single value, and yes or no shows a saved 'yes'", async () => {
+void it("a multi control adds to a saved single value, and yes or no shows a saved 'yes'", async () => {
   const content = JSON.stringify({
     version: 1,
     label_column: "tags",
@@ -903,7 +902,7 @@ const BIG_CONTROLS = Array.from({ length: 10 }, (_, i) => ({
   options: Array.from({ length: 50 }, (_, j) => `${i}-${j}-${"o".repeat(240)}`),
 }));
 
-void it("M1: AI help says when the label choices are too long for the model, and makes no call", async () => {
+void it("AI help says when the label choices are too long for the model, and makes no call", async () => {
   const api = fakeApi(ROWS);
   const content = JSON.stringify({
     version: 1,
@@ -917,7 +916,7 @@ void it("M1: AI help says when the label choices are too long for the model, and
   view.unmount();
 });
 
-void it("M1: every prompt that goes out stays under the bridge's limit", () => {
+void it("every prompt that goes out stays under the bridge's limit", () => {
   const values = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`v${i}`, "x".repeat(5_000)]));
   const row = { id: 1, rev: "r", values };
   const prompt = suggestionPrompt(row, BIG_CONTROLS.slice(0, 5), "g".repeat(20_000));
@@ -925,7 +924,7 @@ void it("M1: every prompt that goes out stays under the bridge's limit", () => {
   assert.equal(suggestionPrompt(row, BIG_CONTROLS, "g".repeat(20_000)), null);
 });
 
-void it("M2: the judge prompt follows a new saved prompt, but keeps the user's unsaved text", async () => {
+void it("the judge prompt follows a new saved prompt, but keeps the user's unsaved text", async () => {
   const api = fakeApi(ROWS);
   const viewWith = (prompt: string) =>
     JSON.stringify({ ...JSON.parse(VIEW), children: [...JSON.parse(VIEW).children.slice(0, 4), { type: "judge", model: "m1", prompt }] });
@@ -954,7 +953,7 @@ void it("M2: the judge prompt follows a new saved prompt, but keeps the user's u
   host.remove();
 });
 
-void it("K2: the table and the row viewer give the same row the same number", async () => {
+void it("the table and the row viewer give the same row the same number", async () => {
   const content = JSON.stringify({
     version: 1,
     label_column: "label",
@@ -974,7 +973,7 @@ void it("K2: the table and the row viewer give the same row the same number", as
   view.unmount();
 });
 
-void it("S3: typed text that is not valid survives closing the view, and text on a row the filter left saves", async () => {
+void it("typed text that is not valid survives closing the view, and text on a row the filter left saves", async () => {
   const api = fakeApi(ROWS);
   let view = await mount(api, NUMBER_VIEW);
   await type(numberInput(view.host), "0.5");
@@ -993,7 +992,7 @@ void it("S3: typed text that is not valid survives closing the view, and text on
   view.unmount();
 });
 
-void it("K2: the progress line gives the current row the same number as the row viewer, also under a filter", async () => {
+void it("the progress line gives the current row the same number as the row viewer, also under a filter", async () => {
   setClientLocale("en");
   const view = await mount(fakeApi(ROWS));
   await type(view.host.querySelector<HTMLInputElement>('input[type="search"]')!, "second");
@@ -1006,7 +1005,7 @@ void it("K2: the progress line gives the current row the same number as the row 
   setClientLocale("he");
 });
 
-void it("S1: a conflict on more than one column names each column of the user's value", async () => {
+void it("a conflict on more than one column names each column of the user's value", async () => {
   setClientLocale("en");
   const api = fakeApi(ROWS);
   const view = await mount(api, NUMBER_VIEW);
@@ -1210,5 +1209,40 @@ void it("the Retry and Dismiss buttons in the notices name their notice", async 
   const retry = button(view.host, msg("artifacts.retry"));
   const id = retry.getAttribute("aria-describedby");
   assert.ok(id && view.host.querySelector(`[id="${id}"]`)?.textContent?.includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })));
+  view.unmount();
+});
+
+void it("a new choice in a waiting conflict column drops that waiting value", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "ham";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "spam"));
+  api.writeError = CONFLICT("ham");
+  await type(numberInput(view.host), "0.5");
+  await blur(numberInput(view.host));
+  await click(button(view.host, "ham"));
+  assert.deepEqual(api.writes.at(-1)?.[0]?.values, { label: null });
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.save.conflict_mine", { value: "0.5" })), "only the score waits");
+  view.unmount();
+});
+
+void it("closing the view does not save typed text on a row that left the dataset", async () => {
+  const api = fakeApi(ROWS);
+  let view = await mount(api, NUMBER_VIEW);
+  await type(numberInput(view.host), "0.5");
+  await type(view.host.querySelector<HTMLInputElement>('input[type="search"]')!, "second");
+  await settle();
+  api.rows.splice(0, 1);
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  view.unmount();
+  await settle();
+  api.dataRead = () => new Promise(() => {});
+  view = await mount(api, NUMBER_VIEW);
+  assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.save.gone_rows", { n: 1 })));
   view.unmount();
 });
