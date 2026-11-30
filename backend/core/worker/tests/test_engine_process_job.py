@@ -1993,18 +1993,16 @@ def test_a_filled_in_host_cli_that_the_files_proposer_replaces_gets_no_host_agen
     publish.assert_called_once()
 
 
-def test_a_filled_in_host_cli_that_staging_keeps_is_checked_once_after_staging(
+def test_a_filled_in_host_cli_without_a_files_proposer_gets_no_host_agent(
     worker: BackgroundWorker, store: FakeJobStore
 ) -> None:
-    """Without ``[proposer] entry`` staging keeps the filled-in host CLI, so its check runs once, after it (SKY-753).
+    """Staging clears a filled-in host CLI also without ``[proposer] entry``, so no host agent is set up (SKY-978).
 
     Args:
         worker: The worker under test.
         store: The fake job store that holds the run.
     """
-    calls: list[str] = []
-    bind = MagicMock(return_value="host-token")
-    check = MagicMock(side_effect=lambda *_args, **_kwargs: calls.append("check"))
+    bind, check = MagicMock(return_value="host-token"), MagicMock()
     staged = MagicMock()
 
     def stage(payload: dict, **kwargs: object) -> tuple[dict, MagicMock]:
@@ -2017,9 +2015,10 @@ def test_a_filled_in_host_cli_that_staging_keeps_is_checked_once_after_staging(
         Returns:
             The staged payload and repository.
         """
-        calls.append("stage")
         payload["target"]["repo"][engine_module.ENVIRONMENT_KEY] = {}
         payload[REPO_SNAPSHOT_KEY] = {}
+        payload["proposer"]["host_cli"] = None
+        payload["proposer"].pop(HOST_CLI_AUTO_KEY)
         return payload, staged
 
     _gateway, publish, _staged = _run_repository_job(
@@ -2035,9 +2034,8 @@ def test_a_filled_in_host_cli_that_staging_keeps_is_checked_once_after_staging(
         ),
     )
 
-    assert calls == ["stage", "check"]
-    assert check.call_args.kwargs["cli"] == "claude"
-    bind.assert_called_once()
+    check.assert_not_called()
+    bind.assert_not_called()
     publish.assert_called_once()
 
 
