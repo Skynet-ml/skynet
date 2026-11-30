@@ -595,6 +595,27 @@ def test_a_catalog_that_is_not_json_is_a_catalog_failure(harness: _Harness, mode
     assert asked.json()["params"]["estimate"] is None
 
 
+@pytest.mark.parametrize(
+    "catalog",
+    [[], {"data": {"id": _CALL["model"], "endpoints": {"x": 1}}}, {"data": {"id": _CALL["model"], "endpoints": [1]}}],
+)
+def test_a_catalog_with_the_wrong_shape_is_a_catalog_failure(
+    harness: _Harness, model: _Provider, catalog: object
+) -> None:
+    """A JSON catalog of the wrong shape gives 502, a question with no estimate, and nothing paid."""
+    model.catalog = httpx.Response(200, json=catalog)
+    artifact_id = harness.artifact()
+    estimated = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/estimate", json={**_CALL, "rows": 2})
+    assert (estimated.status_code, estimated.json()["code"]) == (502, "artifacts.bridge.model_failed")
+    asked = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (asked.status_code, asked.json()["code"]) == (409, "artifacts.bridge.budget_needed")
+    assert asked.json()["params"]["estimate"] is None
+    harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500})
+    called = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (called.status_code, called.json()["code"]) == (502, "artifacts.bridge.model_failed")
+    assert model.posts == []
+
+
 def test_a_call_with_a_catalog_that_is_not_json_is_a_provider_failure(harness: _Harness, model: _Provider) -> None:
     """With a budget set, a catalog body that is not JSON gives 502 and sends nothing paid."""
     artifact_id = harness.artifact()

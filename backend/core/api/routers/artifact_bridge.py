@@ -201,6 +201,9 @@ class BridgeBudgetResponse(BaseModel):
 
 # The free price catalog read answers fast; a slow catalog must not hold a request thread for minutes.
 CATALOG_TIMEOUT_SECONDS = 10.0
+# The catalog reader assumes the catalog's shape, so a body that is not JSON or
+# has the wrong shape fails with one of these; each is a catalog failure.
+CATALOG_ERRORS = (httpx.HTTPError, json.JSONDecodeError, AttributeError, TypeError)
 
 
 def _client(timeout: float | None = None) -> httpx.Client:
@@ -522,7 +525,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         try:
             with _client(CATALOG_TIMEOUT_SECONDS) as client:
                 result = estimate(route=route, model=model, prompt=prompt, max_tokens=max_tokens, rows=1, client=client)
-        except (UnpricedOperationError, json.JSONDecodeError, httpx.HTTPError):
+        except (UnpricedOperationError, *CATALOG_ERRORS):
             return None
         return {"low_cents": result.low_cents, "high_cents": result.high_cents, "byok": result.byok}
 
@@ -588,8 +591,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             raise budget_http_error(error) from error
         except UnpricedOperationError:
             raise DomainError("artifacts.bridge.model_unpriced", status=422) from None
-        except (httpx.HTTPError, json.JSONDecodeError):
-            # The dispatch reads the price catalog before it reserves; a body that is not JSON fails there.
+        except CATALOG_ERRORS:
+            # The dispatch reads the price catalog before it reserves; a malformed catalog fails there.
             raise DomainError("artifacts.bridge.model_failed", status=502) from None
         except UsagePendingError:
             raise DomainError("artifacts.bridge.model_pending", status=424) from None
@@ -638,8 +641,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 )
         except UnpricedOperationError:
             raise DomainError("artifacts.bridge.model_unpriced", status=422) from None
-        except (httpx.HTTPError, json.JSONDecodeError):
-            # A catalog body that is not JSON is a catalog failure.
+        except CATALOG_ERRORS:
             raise DomainError("artifacts.bridge.model_failed", status=502) from None
         return BridgeModelEstimateResponse(low_cents=result.low_cents, high_cents=result.high_cents, byok=result.byok)
 
