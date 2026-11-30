@@ -48,6 +48,9 @@ TERMINAL_STATUSES: frozenset[str] = frozenset(
 # SKY-1056: the largest generated edge-case view the job keeps. The job row is
 # polled whole, so one runaway reply must not grow every poll.
 MAX_VIEW_CHARS = 60_000
+# Views only present claims, so they may not eat the share of a round cap that
+# the fix draft needs after the user's verdicts.
+VIEW_FIX_RESERVE_SHARE = 0.5
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*\n(?P<body>.*?)\n```\s*$", re.DOTALL)
 _HTML_TAG = re.compile(r"<(!doctype|html|body|div|main|section|article|table|svg|style)\b", re.IGNORECASE)
 
@@ -548,7 +551,8 @@ def _step(
         job.rounds_detail.pop()
         job.round = current.index - 1
         if job.artifact is not None:
-            # The rerun makes new claims; views of the dropped ones would only grow the polled job.
+            # A pod that stops inside the view loop leaves a running round with
+            # views; the rerun makes new claims, so the old views would only grow the polled job.
             dropped = {e.id for e in current.exploits}
             job.artifact.views = [v for v in job.artifact.views if v.exploit_id not in dropped]
     elif current is not None and current.status == "running":
@@ -762,7 +766,7 @@ def _edge_case_view(
 
     The view only presents the claim, so a failed or invalid page leaves an
     error, and the page falls back to the SKY-683 catalog renderer. It never
-    fails the round.
+    fails the round. A view runs only while the round keeps its fix reserve.
 
     Args:
         job: The job, changed in place by the call's cost.
@@ -775,9 +779,11 @@ def _edge_case_view(
     """
     view = HardeningArtifactView(exploit_id=exploit.id, session=exploit.session)
     budget = _round_budget(job, round_index)
-    if budget is not None and budget <= 0:
-        view.error = "budget"
-        return view
+    if budget is not None:
+        budget -= VIEW_FIX_RESERVE_SHARE * job.round_cap_usd
+        if budget <= 0:
+            view.error = "budget"
+            return view
     try:
         raw, cost = runner.edge_case_view(exploit=exploit, model=job.attacker_model, budget_usd=budget)
     except Exception:

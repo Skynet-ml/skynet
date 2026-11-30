@@ -1221,3 +1221,19 @@ def test_no_view_is_asked_for_when_the_round_has_no_money_left(tmp_path: Path) -
     assert job.artifact is not None
     assert [(v.content, v.error) for v in job.artifact.views] == [(None, "budget")]
     assert "edge_case_view" not in runner.names()
+
+
+def test_views_keep_the_fix_reserve_so_a_confirm_still_gets_a_fix(tmp_path: Path) -> None:
+    """Views stop at half the round cap, so the fix draft after the verdicts still has money (SKY-1056)."""
+    claims = [Candidate(kind="case", patch_diff=f"p{i}", why_md=f"w{i}", edge_case=_EDGE) for i in range(4)]
+    runner = FakeRunner([[(claim, _EXPLOIT) for claim in claims]], view_cost=0.3)
+    job = _run(_artifact_job(round_cap_usd=2.0), runner, tmp_path)
+
+    assert job.artifact is not None
+    assert [v.error for v in job.artifact.views] == [None, "budget", "budget", "budget"]
+    for exploit in job.rounds_detail[0].exploits:
+        job = record_verdict(job, exploit.id, confirmed=True)
+    job = _run(job, runner, tmp_path)
+
+    assert job.status == "waiting_fix"
+    assert job.rounds_detail[0].fix is not None

@@ -716,11 +716,11 @@ void describe("HardenSessionDrawer with an artifact", () => {
       IS_REACT_ACT_ENVIRONMENT: true,
     });
     const verdicts: string[] = [];
-    const drawer = (busy: boolean, toReview: number) => (
+    const drawer = (busy: boolean, toReview: number, canReview = true) => (
       <DrawerHost
         node={LEAD_NODE}
         round={round}
-        canReview
+        canReview={canReview}
         busy={busy}
         toReview={toReview}
         initial={null}
@@ -738,9 +738,26 @@ void describe("HardenSessionDrawer with an artifact", () => {
         (b) => b.textContent,
       );
     try {
-      // Opened from the tree, no card has focus; the first card takes it, so its ring names the bar's target.
+      // Opened while the round runs, the drawer has no bar. A poll then makes the round wait for review.
+      await React.act(async () => root.render(drawer(false, 2, false)));
+      const panel = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      assert.equal(document.activeElement === panel, true, "the panel keeps focus");
       await React.act(async () => root.render(drawer(false, 2)));
-      assert.equal(active(), "e1");
+      // The first card's ring names the bar's target, but the poll does not move focus or scroll the user.
+      assert.match(document.querySelector('[data-exploit="e1"]')!.className, /ring-2/);
+      assert.equal(document.activeElement === panel, true, "the panel keeps focus");
+      // A click on another card makes it the bar's target.
+      const second = document.querySelector<HTMLElement>('[data-exploit="e2"]')!;
+      await React.act(async () => second.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true })));
+      assert.match(second.className, /ring-2/);
+      await React.act(async () => {
+        [...document.querySelectorAll<HTMLButtonElement>('[data-hardening-bar="verdict"] button')]
+          .find((b) => b.textContent === "submit.v2.harden.exploit.reject")!
+          .click();
+      });
+      assert.deepEqual(verdicts, ["e2:false"]);
+      verdicts.length = 0;
+      await React.act(async () => document.querySelector<HTMLElement>('[data-exploit="e1"]')!.focus());
       assert.match(document.querySelector('[data-exploit="e1"]')!.className, /ring-2/);
       const confirm = [...document.querySelectorAll<HTMLButtonElement>('[data-hardening-bar="verdict"] button')].find(
         (b) => b.textContent === "submit.v2.harden.exploit.confirm",
