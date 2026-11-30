@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "Предложить метку",
   "artifacts.kit.ai.empty": "Модель не дала метку, подходящую к элементам управления.",
   "artifacts.kit.ai.accept": "Принять",
-  "artifacts.kit.ai.dismiss": "Отклонить",
   "artifacts.kit.model.budget_needed": "Одобрите бюджет в чате, чтобы использовать модель.",
   "artifacts.kit.model.cap_reached": "Артефакт достиг лимита бюджета. Увеличьте его в чате.",
   "artifacts.kit.model.no_credit": "На балансе недостаточно средств для модели.",

@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "پیشنهاد برچسب",
   "artifacts.kit.ai.empty": "مدل برچسبی متناسب با کنترل‌ها نداد.",
   "artifacts.kit.ai.accept": "پذیرش",
-  "artifacts.kit.ai.dismiss": "رد کردن",
   "artifacts.kit.model.budget_needed": "برای استفاده از مدل، یک بودجه را در گفت‌وگو تأیید کنید.",
   "artifacts.kit.model.cap_reached": "مصنوع به سقف بودجهٔ خود رسید. آن را در گفت‌وگو افزایش دهید.",
   "artifacts.kit.model.no_credit": "موجودی شما برای مدل کافی نیست.",

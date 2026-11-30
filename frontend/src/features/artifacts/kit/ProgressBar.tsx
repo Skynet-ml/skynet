@@ -14,7 +14,9 @@ import type { KitState } from "./ComponentView";
  *   kit: The view's state.
  */
 export function ProgressBar({ kit }: { kit: KitState }) {
-  const total = kit.data.rows.length;
+  // The dataset's count, not the loaded rows: the view loads only the first rows of a large
+  // dataset, and the rows it did not load still need a label.
+  const total = kit.data.total;
   const done = kit.labeledCount;
   // Round down, so 100% shows only when every row has a label.
   const percent = total ? Math.floor((done / total) * 100) : 0;

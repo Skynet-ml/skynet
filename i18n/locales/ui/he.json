@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "הצעת תיוג",
   "artifacts.kit.ai.empty": "המודל לא נתן תיוג שמתאים לפקדים.",
   "artifacts.kit.ai.accept": "קבלה",
-  "artifacts.kit.ai.dismiss": "ביטול",
   "artifacts.kit.model.budget_needed": "כדי להשתמש במודל יש לאשר תקציב בצ׳אט.",
   "artifacts.kit.model.cap_reached": "התוצר הגיע לתקרת התקציב שלו. אפשר להעלות אותה בצ׳אט.",
   "artifacts.kit.model.no_credit": "היתרה שלכם נמוכה מדי בשביל המודל.",

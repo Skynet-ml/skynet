@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "Suggest a label",
   "artifacts.kit.ai.empty": "The model gave no label that fits the controls.",
   "artifacts.kit.ai.accept": "Accept",
-  "artifacts.kit.ai.dismiss": "Dismiss",
   "artifacts.kit.model.budget_needed": "Approve a budget in the chat to use the model.",
   "artifacts.kit.model.cap_reached": "The artifact reached its budget cap. Raise it in the chat.",
   "artifacts.kit.model.no_credit": "Your balance is too low for the model.",

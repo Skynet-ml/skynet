@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "Запропонувати мітку",
   "artifacts.kit.ai.empty": "Модель не дала мітки, що підходить до елементів керування.",
   "artifacts.kit.ai.accept": "Прийняти",
-  "artifacts.kit.ai.dismiss": "Відхилити",
   "artifacts.kit.model.budget_needed": "Схваліть бюджет у чаті, щоб використовувати модель.",
   "artifacts.kit.model.cap_reached": "Артефакт досяг ліміту бюджету. Збільште його в чаті.",
   "artifacts.kit.model.no_credit": "На балансі недостатньо коштів для моделі.",

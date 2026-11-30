@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "Suggerisci un’etichetta",
   "artifacts.kit.ai.empty": "Il modello non ha dato un’etichetta adatta ai controlli.",
   "artifacts.kit.ai.accept": "Accetta",
-  "artifacts.kit.ai.dismiss": "Ignora",
   "artifacts.kit.model.budget_needed": "Approva un budget nella chat per usare il modello.",
   "artifacts.kit.model.cap_reached": "L’artefatto ha raggiunto il limite di budget. Aumentalo nella chat.",
   "artifacts.kit.model.no_credit": "Il tuo saldo è troppo basso per il modello.",

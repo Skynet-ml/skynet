@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "建议标注",
   "artifacts.kit.ai.empty": "模型未给出符合控件的标注。",
   "artifacts.kit.ai.accept": "接受",
-  "artifacts.kit.ai.dismiss": "忽略",
   "artifacts.kit.model.budget_needed": "请在聊天中批准预算以使用模型。",
   "artifacts.kit.model.cap_reached": "此工件已达到预算上限。请在聊天中提高上限。",
   "artifacts.kit.model.no_credit": "你的余额不足以使用模型。",

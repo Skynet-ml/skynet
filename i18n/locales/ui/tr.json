@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "Etiket öner",
   "artifacts.kit.ai.empty": "Model, denetimlere uyan bir etiket vermedi.",
   "artifacts.kit.ai.accept": "Kabul et",
-  "artifacts.kit.ai.dismiss": "Kapat",
   "artifacts.kit.model.budget_needed": "Modeli kullanmak için sohbette bir bütçe onaylayın.",
   "artifacts.kit.model.cap_reached": "Yapıt bütçe sınırına ulaştı. Sınırı sohbette yükseltin.",
   "artifacts.kit.model.no_credit": "Bakiyeniz model için çok düşük.",

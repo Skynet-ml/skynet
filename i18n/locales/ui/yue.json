@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "建議標記",
   "artifacts.kit.ai.empty": "模型冇俾出符合控制項嘅標記。",
   "artifacts.kit.ai.accept": "接受",
-  "artifacts.kit.ai.dismiss": "略過",
   "artifacts.kit.model.budget_needed": "喺對話入面批准預算先可以用模型。",
   "artifacts.kit.model.cap_reached": "呢個成品到咗預算上限。喺對話入面提高上限。",
   "artifacts.kit.model.no_credit": "你嘅餘額唔夠用模型。",

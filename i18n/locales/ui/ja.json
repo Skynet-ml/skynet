@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "ラベルを提案",
   "artifacts.kit.ai.empty": "モデルはコントロールに合うラベルを返しませんでした。",
   "artifacts.kit.ai.accept": "採用",
-  "artifacts.kit.ai.dismiss": "閉じる",
   "artifacts.kit.model.budget_needed": "モデルを使うには、チャットで予算を承認してください。",
   "artifacts.kit.model.cap_reached": "アーティファクトが予算上限に達しました。チャットで上限を上げてください。",
   "artifacts.kit.model.no_credit": "モデルを使うには残高が足りません。",

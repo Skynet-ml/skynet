@@ -223,7 +223,7 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
                 kit.focusView();
               }}
             >
-              {msg("artifacts.kit.ai.dismiss")}
+              {msg("shared.dismiss")}
             </Button>
           </div>
         </div>

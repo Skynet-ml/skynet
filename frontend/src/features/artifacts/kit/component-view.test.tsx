@@ -1490,7 +1490,7 @@ void it("a row button that goes away after its click gives the focus back to the
     await click(el);
     assert.ok(region.contains(document.activeElement), `${label}: the focus stays in the view`);
   };
-  for (const label of [msg("artifacts.kit.ai.accept"), msg("artifacts.kit.ai.dismiss")]) {
+  for (const label of [msg("artifacts.kit.ai.accept"), msg("shared.dismiss")]) {
     await click(button(view.host, msg("artifacts.kit.ai.suggest")));
     await clickFocused(label);
   }
@@ -1516,4 +1516,26 @@ void it("the Cantonese kit strings use one word for a row", () => {
   assert.ok(kit.length > 0);
   for (const [key, value] of kit) assert.ok(!value.includes("行"), key);
   assert.equal(catalog["artifacts.kit.judge.test"]?.split("列").length, 2, "judge.test says 列 once");
+});
+
+void it("the progress counts every row of the dataset, also the rows the view did not load", async () => {
+  const api = fakeApi(ROWS.map((r) => ({ ...r, values: { ...r.values, label: "spam" } })));
+  const read = api.dataRead;
+  // The view loads only the first rows of a large dataset.
+  api.dataRead = async (id, params) => ({ ...(await read(id, params)), total: 8000 });
+  const view = await mount(api);
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.progress.count", { done: 3, total: 8000 })));
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.progress.all_done")));
+  assert.equal(view.host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuemax"), "8000");
+  view.unmount();
+});
+
+void it("AI help's Dismiss is the same word as the kit's other Dismiss", async () => {
+  const api = fakeApi(ROWS);
+  api.modelAnswer = () => Promise.resolve({ text: 'Answer: {"label": "spam"}', spent_cents: 1, cap_cents: 50 });
+  const view = await mount(api);
+  await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+  const section = view.host.querySelector(`section[aria-label="${msg("artifacts.kit.ai.title")}"]`) ?? view.host;
+  assert.ok([...section.querySelectorAll("button")].some((b) => b.textContent === msg("shared.dismiss")));
+  view.unmount();
 });

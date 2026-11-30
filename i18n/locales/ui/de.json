@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "Label vorschlagen",
   "artifacts.kit.ai.empty": "Das Modell gab kein Label, das zu den Steuerelementen passt.",
   "artifacts.kit.ai.accept": "Übernehmen",
-  "artifacts.kit.ai.dismiss": "Verwerfen",
   "artifacts.kit.model.budget_needed": "Genehmigen Sie im Chat ein Budget, um das Modell zu nutzen.",
   "artifacts.kit.model.cap_reached": "Das Artefakt hat sein Budgetlimit erreicht. Erhöhen Sie es im Chat.",
   "artifacts.kit.model.no_credit": "Ihr Guthaben reicht für das Modell nicht aus.",

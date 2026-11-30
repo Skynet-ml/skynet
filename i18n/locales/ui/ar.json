@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "اقترح تصنيفًا",
   "artifacts.kit.ai.empty": "لم يقدم النموذج تصنيفًا يناسب عناصر التحكم.",
   "artifacts.kit.ai.accept": "قبول",
-  "artifacts.kit.ai.dismiss": "تجاهل",
   "artifacts.kit.model.budget_needed": "وافق على ميزانية في المحادثة لاستخدام النموذج.",
   "artifacts.kit.model.cap_reached": "بلغ العنصر الحد الأقصى لميزانيته. ارفعه في المحادثة.",
   "artifacts.kit.model.no_credit": "رصيدك منخفض جدًا لاستخدام النموذج.",

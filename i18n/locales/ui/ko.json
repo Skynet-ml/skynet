@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "레이블 제안",
   "artifacts.kit.ai.empty": "모델이 컨트롤에 맞는 레이블을 주지 않았습니다.",
   "artifacts.kit.ai.accept": "수락",
-  "artifacts.kit.ai.dismiss": "닫기",
   "artifacts.kit.model.budget_needed": "모델을 사용하려면 채팅에서 예산을 승인하세요.",
   "artifacts.kit.model.cap_reached": "아티팩트가 예산 한도에 도달했습니다. 채팅에서 한도를 올리세요.",
   "artifacts.kit.model.no_credit": "잔액이 부족하여 모델을 사용할 수 없습니다.",

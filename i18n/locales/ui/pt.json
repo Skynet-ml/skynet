@@ -4817,7 +4817,6 @@
   "artifacts.kit.ai.suggest": "Sugerir um rótulo",
   "artifacts.kit.ai.empty": "O modelo não deu nenhum rótulo que se encaixe nos controles.",
   "artifacts.kit.ai.accept": "Aceitar",
-  "artifacts.kit.ai.dismiss": "Descartar",
   "artifacts.kit.model.budget_needed": "Aprove um orçamento no chat para usar o modelo.",
   "artifacts.kit.model.cap_reached": "O artefato atingiu o limite de orçamento. Aumente-o no chat.",
   "artifacts.kit.model.no_credit": "Seu saldo é baixo demais para o modelo.",
