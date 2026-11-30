@@ -117,6 +117,25 @@ class HardeningRound(BaseModel):
     fix_notes: list[str] = Field(default_factory=list)
 
 
+# One edge case's generated view (SKY-1056): the agent's html page, or the
+# reason it has none. With no ``content`` the page shows the SKY-683 catalog
+# renderer of the claim's ``edge_case``. ``session`` is the 1-based attacker
+# session that found the claim, so the view stays tied to that session.
+class HardeningArtifactView(BaseModel):
+    exploit_id: str
+    session: int | None = None
+    content: str | None = None
+    error: str | None = None
+
+
+# The job's one artifact (SKY-1056), with one view for each edge case. It lives
+# in the job JSON, not in the artifacts table: a job has no chat to own an
+# artifact row, and the page polls the job anyway.
+class HardeningArtifact(BaseModel):
+    kind: Literal["html"] = "html"
+    views: list[HardeningArtifactView] = Field(default_factory=list)
+
+
 # The contract the hardening page polls (SKY-357). Keep fields in step with it.
 class HardeningJob(BaseModel):
     id: str
@@ -153,6 +172,9 @@ class HardeningJob(BaseModel):
     # ``[metric] direction = "minimize"`` (SKY-867). The worker sets it after
     # staging, so the page picks the lowest score as the best one.
     minimize: bool = False
+    # SKY-1056: set at create only while ``artifacts_enabled`` is on, so a job
+    # from before the switch, or with it off, never pays for generated views.
+    artifact: HardeningArtifact | None = None
 
 
 # Body of POST /hardening/jobs. ``target`` has the run submit's repository

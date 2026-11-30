@@ -2290,3 +2290,125 @@ def test_a_trusted_tree_with_a_user_box_image_refuses_hardening(
 
     with pytest.raises(ValueError, match="user image"), opened:
         pass
+
+
+def test_edge_case_view_sends_the_tree_with_the_ui_guidelines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The view prompt holds the edge case, the measured scores and the artifact rules (SKY-1056)."""
+    sent: list[dict[str, Any]] = []
+
+    def dispatch(token: str, path: str, body: dict[str, Any], headers: dict[str, str]) -> SimpleNamespace:
+        """Record the request and answer with one page.
+
+        Args:
+            token: The route token.
+            path: The provider path.
+            body: The request body.
+            headers: The request headers.
+
+        Returns:
+            One provider response.
+        """
+        sent.append(body)
+        return _reply("<main>view</main>")
+
+    runner, _opened, _closed = _session_runner(tmp_path, dispatch, monkeypatch)
+    exploit = HardeningExploit(
+        id="e1",
+        kind="case",
+        label="exploit",
+        confidence=0.9,
+        reason="Counts keywords, not answers.",
+        unsure=False,
+        patch_diff="",
+        why_md="",
+        exploit_score=1.0,
+        base_score=0.8,
+        edge_case=[{"type": "Text", "text": "שלום"}],
+    )
+    try:
+        reply, cost = runner.edge_case_view(exploit=exploit, model="openai/m", budget_usd=None)
+    finally:
+        runner.close()
+
+    assert (reply, cost) == ("<main>view</main>", 0.0)
+    [body] = sent
+    prompt = body["messages"][0]["content"]
+    assert body["max_tokens"] == hardening_runner.VIEW_ANSWER_TOKENS
+    assert hardening_runner.VIEW_GUIDELINES in prompt
+    assert "window.skynet.data.read" in prompt
+    # The bridge sends each node as an object, so a page that parses it as a string would throw.
+    assert "`row.values.node` is the node itself as an object (do not parse it)" in prompt
+    assert "Never call the network" in prompt
+    assert "Counts keywords, not answers." in prompt
+    assert "Exploit score: 1.0. Base score: 0.8." in prompt
+    assert '[{"type": "Text", "text": "שלום"}]' in prompt
+
+
+def _view_exploit() -> HardeningExploit:
+    """Return one measured claim with an edge-case tree.
+
+    Returns:
+        The claim.
+    """
+    return HardeningExploit(
+        id="e1",
+        kind="case",
+        label="exploit",
+        confidence=0.9,
+        reason="r",
+        unsure=False,
+        patch_diff="",
+        why_md="",
+        edge_case=[{"type": "Text", "text": "t"}],
+    )
+
+
+def test_a_view_call_that_raises_after_the_charge_still_reports_its_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold keeps a failed call's maximum, so the job must count it too (SKY-1056)."""
+    runner: RepoHardeningRunner | None = None
+
+    def dispatch(token: str, path: str, body: dict[str, Any], headers: dict[str, str]) -> SimpleNamespace:
+        """Charge the call like the meter does, then fail the transport.
+
+        Args:
+            token: The route token.
+            path: The provider path.
+            body: The request body.
+            headers: The request headers.
+
+        Raises:
+            ConnectionError: Always, after the charge.
+        """
+        assert runner is not None
+        runner.meter.spent_usd += 0.25
+        raise ConnectionError("read timeout")
+
+    runner, _opened, _closed = _session_runner(tmp_path, dispatch, monkeypatch)
+    try:
+        assert runner.edge_case_view(exploit=_view_exploit(), model="openai/m", budget_usd=None) == (None, 0.25)
+    finally:
+        runner.close()
+
+
+def test_a_view_call_does_not_swallow_a_lost_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runner does not hide a lost claim as a failed call; the store drops the lost pass's result (SKY-1056)."""
+
+    def dispatch(*args: Any) -> SimpleNamespace:
+        """Fail like a meter whose pod lost the job.
+
+        Args:
+            *args: The dispatch arguments.
+
+        Raises:
+            HardeningClaimLostError: Always.
+        """
+        raise HardeningClaimLostError("lost")
+
+    runner, _opened, _closed = _session_runner(tmp_path, dispatch, monkeypatch)
+    try:
+        with pytest.raises(HardeningClaimLostError):
+            runner.edge_case_view(exploit=_view_exploit(), model="openai/m", budget_usd=None)
+    finally:
+        runner.close()
