@@ -748,6 +748,39 @@ void it("Show in chat waits for a chat that the host shows in a later render", a
   respond = RESPOND;
 });
 
+void it("Show in chat picks a version's card on screen over one that stays hidden", async () => {
+  respond = NO_MESSAGE;
+  const g = globalThis as { CSS?: unknown };
+  const hadCss = "CSS" in g;
+  if (!hadCss) g.CSS = { escape: (v: string) => v };
+  const proto = dom.window.HTMLElement.prototype as { scrollIntoView?: () => void };
+  const oldScroll = proto.scrollIntoView;
+  proto.scrollIntoView = () => {};
+  const view = await mount(
+    <>
+      <div className="hidden">
+        <ArtifactCard call={finished({ id: "c-hidden-copy", endedAt: 0 })} />
+      </div>
+      <div data-shown="">
+        <ArtifactCard call={finished({ id: "c-shown-copy", endedAt: 0 })} />
+      </div>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+    </>,
+  );
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  const button = document.querySelector<HTMLElement>(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
+  assert.ok(button);
+  await act(async () => button.click());
+  await act(async () => new Promise<void>((r) => setTimeout(r, 30)));
+  assert.equal(document.activeElement, view.host.querySelector('[data-shown] [data-artifact-card="a1:1"]'));
+  await view.unmount();
+  proto.scrollIntoView = oldScroll;
+  if (!oldScroll) delete proto.scrollIntoView;
+  if (!hadCss) delete g.CSS;
+  respond = RESPOND;
+});
+
 void it("Send to agent sends the error and shows the chat; on a phone it closes the dialog first", async () => {
   respond = (url) =>
     Promise.resolve(

@@ -58,12 +58,15 @@ export function useChatCard(key: string | null) {
  *   frames: How many more frames to wait for a hidden card to show.
  *
  * Returns:
- *   False when the chat does not show that card.
+ *   False when no card for that version is on the page.
  */
 export function showInChat(artifactId: string, version: number, frames = 10): boolean {
-  const card = document.querySelector<HTMLElement>(
-    `[data-artifact-card="${CSS.escape(cardKey(artifactId, version))}"]`,
-  );
+  const found = [
+    ...document.querySelectorAll<HTMLElement>(
+      `[data-artifact-card="${CSS.escape(cardKey(artifactId, version))}"]`,
+    ),
+  ];
+  const card = found.find((c) => !c.closest(".hidden")) ?? found[0];
   if (!card) return false;
   // The host shows the chat in a React render that can come after this frame, so a hidden card waits for it.
   if (frames > 0 && card.closest(".hidden")) {
