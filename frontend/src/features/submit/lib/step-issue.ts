@@ -41,7 +41,11 @@ export function computeStepIssue(
       // A repository run takes inputs only when the interview found it needs them.
       if (!task.needsData) return null;
       const caseCount =
-        inputs.cases.length > 0 ? inputs.cases.length : inputs.stagedDatasetId ? inputs.rowCount : 0;
+        inputs.cases.length > 0
+          ? inputs.cases.length
+          : inputs.stagedDatasetId || inputs.sourceDatasetId
+            ? inputs.rowCount
+            : 0;
       return inputsIssue({
         mode: inputs.mode,
         caseCount,

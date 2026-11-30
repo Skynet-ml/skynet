@@ -13,6 +13,7 @@ import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
 import type { BlackboxRunRequest, CatalogModel } from "@/shared/types/api";
 import type { HardeningJob, HardeningStatus } from "@/shared/types/hardening";
+import { repoRunRequest } from "../../lib/repo-run";
 import { initialWizardV2State, type WizardV2State } from "../../lib/wizard-v2";
 
 // The model picker this screen reuses imports a stylesheet, which Node cannot load.
@@ -25,7 +26,9 @@ registerHooks({
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { RunOverview, planShareSummary } = await import("./RunOverview");
-const { hostedRunBlock } = await import("../../hooks/use-unified-wizard");
+const { hostedRunBlock, inputsFromRows, libraryPickInputs, takeLibraryPick } = await import(
+  "../../hooks/use-unified-wizard"
+);
 
 function render(state: WizardV2State, hardening: HardeningJob | null = null): string {
   setClientLocale("en");
@@ -156,6 +159,10 @@ void describe("hostedRunBlock", () => {
     );
     assert.equal(
       block({ request: request({ staged_dataset_id: "staged-1" }) }),
+      "submit.v2.run_on.blocked.staged_data",
+    );
+    assert.equal(
+      block({ request: request({ source_dataset_id: "lib-1" }) }),
       "submit.v2.run_on.blocked.staged_data",
     );
   });
@@ -393,5 +400,99 @@ void describe("planShareSummary", () => {
     } finally {
       globalThis.__APP_REQUEST_MESSAGES__ = held;
     }
+  });
+});
+
+void describe("library pick handoff", () => {
+  const pick = {
+    source_dataset_id: "lib-1",
+    name: "Saved QA",
+    columns: ["q", "a", "notes"],
+    column_roles: { q: "input", a: "output" },
+    row_count: 12,
+  };
+
+  void it("puts the pick in the wizard's inputs, so the run sends it", () => {
+    const state = initialWizardV2State();
+    const model = { name: "openai/gpt-default", token_source: "managed" as const };
+    state.task.objective = "Answer support questions.";
+    state.task.repo = { ...state.task.repo, repository: "acme/app", commit: "a".repeat(40) };
+    state.optimizer.choice = "gepa";
+    state.optimizer.reflectionModel = model;
+    state.optimizer.taskModel = model;
+    state.workspace.metricCode = "def score(repo_path, case=None):\n    return 1.0";
+    state.task.needsData = true;
+    state.inputs.stagedDatasetId = "staged-1";
+    state.inputs.cases = [{ input: { q: "old" } }];
+    Object.assign(state.inputs, libraryPickInputs(pick));
+    assert.equal(state.inputs.sourceDatasetId, "lib-1");
+    assert.equal(state.inputs.stagedDatasetId, null, "the pick replaces the upload");
+    assert.deepEqual(state.inputs.cases, []);
+    assert.deepEqual(state.inputs.columns, ["q", "a", "notes"]);
+    assert.deepEqual(state.inputs.inputFields, ["q"]);
+    assert.equal(state.inputs.expectedField, "a");
+    assert.equal(state.inputs.mode, "pairs");
+    assert.equal(state.inputs.rowCount, 12);
+    assert.equal(state.inputs.datasetLabel, "Saved QA");
+    const request = repoRunRequest(state, {
+      username: "u",
+      tokenSource: "managed",
+      maxCostCents: 500,
+    });
+    assert.ok(request);
+    assert.equal(request?.source_dataset_id, "lib-1");
+    assert.deepEqual(request?.input_fields, ["q"]);
+    assert.equal(request?.expected_field, "a");
+  });
+
+  void it("leaves the roles to the agent without an input and an Output", () => {
+    const inputs = libraryPickInputs({ ...pick, column_roles: { q: "input" } });
+    assert.deepEqual(inputs?.inputFields, []);
+    assert.equal(inputs?.expectedField, null);
+  });
+
+  void it("ignores an upload handoff", () => {
+    assert.equal(libraryPickInputs({ dataset: [{ q: "x" }], staged_dataset_id: "s" }), null);
+    assert.equal(libraryPickInputs({ ...pick, source_dataset_id: "" }), null);
+  });
+
+  void it("takes the pick out of the session key, so a later setup does not replay it", () => {
+    const kept = new Map([["wizard:staged-dataset", JSON.stringify(pick)]]);
+    const g = globalThis as { window?: unknown };
+    const before = g.window;
+    g.window = { sessionStorage: { removeItem: (k: string) => kept.delete(k) } };
+    try {
+      assert.equal(takeLibraryPick({ dataset: [{ q: "x" }] }), null);
+      assert.equal(kept.size, 1, "an upload handoff leaves the key alone");
+      assert.equal(takeLibraryPick(pick)?.sourceDatasetId, "lib-1");
+      assert.equal(kept.size, 0);
+    } finally {
+      g.window = before;
+    }
+  });
+
+  void it("a role edit after a pick builds no cases from an earlier table", async () => {
+    const { tableRows, useInputsData } = await import("../../hooks/use-inputs-data");
+    const state = initialWizardV2State();
+    // The Data screen's rows still hold file A when the chat picks dataset B.
+    state.inputs.cases = [{ input: { q: "from A" }, expected: { a: "x" } }];
+    Object.assign(state.inputs, libraryPickInputs(pick), { cases: state.inputs.cases });
+    assert.deepEqual(tableRows(state.inputs), []);
+    const patches: Array<Partial<WizardV2State["inputs"]>> = [];
+    let data: ReturnType<typeof useInputsData> | null = null;
+    function Probe() {
+      data = useInputsData({ state, patchInputs: (p: Partial<WizardV2State["inputs"]>) => patches.push(p) } as never);
+      return null;
+    }
+    renderToStaticMarkup(<Probe />);
+    data!.setColumnRole("notes", "input");
+    assert.deepEqual(patches[0]?.cases, []);
+    assert.deepEqual(patches[0]?.inputFields, ["q", "notes"]);
+  });
+
+  void it("an upload replaces the pick", () => {
+    const inputs = inputsFromRows([{ q: "x", a: "y" }], ["q", "a"], "qa.csv", "staged-2", null);
+    assert.equal(inputs.sourceDatasetId, null);
+    assert.equal(inputs.stagedDatasetId, "staged-2");
   });
 });

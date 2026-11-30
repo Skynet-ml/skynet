@@ -565,6 +565,15 @@ export function repoRunRequest(
         input_fields: inputs.inputFields,
         expected_field: inputs.expectedField,
       }),
+    // Cases or a staged id win, as the server refuses two datasets.
+    ...(task.needsData &&
+      inputs.cases.length === 0 &&
+      !inputs.stagedDatasetId &&
+      inputs.sourceDatasetId && {
+        source_dataset_id: inputs.sourceDatasetId,
+        input_fields: inputs.inputFields,
+        expected_field: inputs.expectedField,
+      }),
     budget,
     // A local folder never leaves this computer, so it runs only in the local box.
     ...(local

@@ -188,6 +188,7 @@ export function setupWorthKeeping(state: WizardV2State): boolean {
     Boolean(state.task.repo.repository.trim()) ||
     Boolean(state.task.repo.localPath?.trim()) ||
     state.inputs.cases.length > 0 ||
-    state.inputs.stagedDatasetId !== null
+    state.inputs.stagedDatasetId !== null ||
+    Boolean(state.inputs.sourceDatasetId)
   );
 }
