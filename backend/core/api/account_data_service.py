@@ -66,6 +66,7 @@ from ..sandbox.image_build import codebuild_client, stop_unfinished_builds
 from ..sandbox.image_registry import ImageRegistry, image_owner, image_registry
 from ..sandbox.vcr_copy import delete_copies
 from ..storage import tree_purge
+from ..storage.artifacts import delete_artifact_rows
 from ..storage.models import (
     AgentConversationModel,
     AgentEnginePreferenceModel,
@@ -73,6 +74,11 @@ from ..storage.models import (
     AgentMessageModel,
     AgentStagedDatasetModel,
     ApiTokenModel,
+    ArtifactConnectorGrantModel,
+    ArtifactJobModel,
+    ArtifactLibraryEntryModel,
+    ArtifactModel,
+    ArtifactShareModel,
     BillingCustomerModel,
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
@@ -698,6 +704,15 @@ def delete_account(
     _run_delete(delete(TaggingSessionShareLinkModel).where(TaggingSessionShareLinkModel.created_by == username))
     _run_delete(delete(TaggingSessionShareGrantModel).where(TaggingSessionShareGrantModel.grantee_username == username))
     _run_delete(delete(TaggingSessionShareGrantModel).where(TaggingSessionShareGrantModel.created_by == username))
+
+    # Artifacts go before the chats they belong to. The account's rows on
+    # artifacts of other accounts (library entries, shares, jobs, grants) go too.
+    artifact_ids = list(session.scalars(select(ArtifactModel.id).where(ArtifactModel.username == username)))
+    deleted += delete_artifact_rows(session, artifact_ids)
+    _run_delete(delete(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.username == username))
+    _run_delete(delete(ArtifactShareModel).where(ArtifactShareModel.created_by == username))
+    _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
+    _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 
     conversation_ids = list(
         session.scalars(select(AgentConversationModel.id).where(AgentConversationModel.username == username))

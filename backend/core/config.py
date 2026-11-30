@@ -761,6 +761,13 @@ class Settings(BaseSettings):
         ),
         alias="TELEMETRY_ENABLED",
     )
+    # A temporary switch for the artifacts rollout (SKY-1046). Staging sets it
+    # on; production stays off. SKY-1058 removes it.
+    artifacts_enabled: bool = Field(
+        default=False,
+        description="Serve the artifact routes. When off, every artifact route answers 404.",
+        alias="ARTIFACTS_ENABLED",
+    )
     sentry_dsn: SecretStr | None = Field(
         default=None,
         alias="SENTRY_DSN",
