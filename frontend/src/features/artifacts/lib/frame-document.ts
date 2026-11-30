@@ -1,0 +1,219 @@
+/**
+ * The documents the artifact preview frame loads. The frame has
+ * `sandbox="allow-scripts"` and no `allow-same-origin`, so its origin is
+ * opaque: it cannot read the app's cookies, storage or DOM. These documents
+ * add a content policy and a script that posts the frame's errors to the
+ * parent, which shows them and never sends them to the agent on its own.
+ */
+
+import type { ArtifactKind } from "./types";
+
+/** The `type` of the message a frame posts for an uncaught error. */
+export const FRAME_ERROR = "skynet-artifact-error";
+
+// The diagram and React previews load their pinned runtimes from this CDN.
+// Each script carries its file's SHA-384 hash, so a changed file does not run.
+const CDN = "https://cdn.jsdelivr.net";
+const MERMAID = script(
+  `${CDN}/npm/mermaid@11.4.1/dist/mermaid.min.js`,
+  "sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I",
+);
+const REACT = script(
+  `${CDN}/npm/react@18.3.1/umd/react.production.min.js`,
+  "sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z",
+);
+const REACT_DOM = script(
+  `${CDN}/npm/react-dom@18.3.1/umd/react-dom.production.min.js`,
+  "sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1",
+);
+const BABEL = script(
+  `${CDN}/npm/@babel/standalone@7.26.4/babel.min.js`,
+  "sha384-x/ilTFv/u/eu6YSmkFDZl5V5Mm/pkxxcVv2cVJOrr1J0rvILhMvRBCy6yA75wYBj",
+);
+
+function script(src: string, integrity: string): string {
+  return `<script src="${src}" integrity="${integrity}" crossorigin="anonymous"></script>`;
+}
+
+// No connect-src, and images only from data and blob URLs, so a preview
+// cannot send data out through a request. form-action and base-uri stop a
+// form post and a base URL that points links elsewhere. The policy cannot
+// stop the frame's script from moving the frame itself to another page.
+const CSP = [
+  "default-src 'none'",
+  `script-src 'unsafe-inline' 'unsafe-eval' ${CDN}`,
+  `style-src 'unsafe-inline' ${CDN}`,
+  "img-src data: blob:",
+  `font-src data: ${CDN}`,
+  "form-action 'none'",
+  "base-uri 'none'",
+].join("; ");
+
+/**
+ * Write a value as JSON that is safe inside an inline script.
+ *
+ * Args:
+ *   value: The value to embed.
+ *
+ * Returns:
+ *   JSON with every `<` escaped, so no text can close the script tag.
+ */
+export function scriptJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+function errorHook(token: string): string {
+  const t = scriptJson(token);
+  const type = scriptJson(FRAME_ERROR);
+  return (
+    `<script>(function(){function send(m){parent.postMessage({type:${type},token:${t},message:String(m).slice(0,2000)},"*")}` +
+    `window.__skynetError=send;` +
+    `addEventListener("error",function(e){send(e.message||e.error)});` +
+    `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});})()</script>`
+  );
+}
+
+function head(token: string, style = ""): string {
+  return (
+    `<!doctype html><meta charset="utf-8">` +
+    `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1">` +
+    `${errorHook(token)}${style ? `<style>${style}</style>` : ""}`
+  );
+}
+
+const DIAGRAM_STYLE =
+  "html,body{margin:0;background:#fff}body{display:grid;place-items:center;min-height:100vh}svg{max-width:100%}";
+
+function diagramDocument(source: string, token: string): string {
+  return (
+    `${head(token, DIAGRAM_STYLE)}${MERMAID}` +
+    `<div id="out"></div><script>` +
+    `mermaid.initialize({startOnLoad:false,securityLevel:"strict"});` +
+    `mermaid.render("d",${scriptJson(source)}).then(function(r){document.getElementById("out").innerHTML=r.svg},function(e){__skynetError(e&&e.message||e)});` +
+    `</script>`
+  );
+}
+
+function reactDocument(source: string, token: string): string {
+  // The component is a module: Babel turns its imports into require calls,
+  // which the shim answers with the frame's one React.
+  return (
+    `${head(token, "html,body{margin:0}")}${REACT}${REACT_DOM}${BABEL}` +
+    `<div id="root"></div><script>(function(){` +
+    `var mods={react:React,"react-dom":ReactDOM,"react-dom/client":ReactDOM};` +
+    `function req(n){if(n in mods)return mods[n];throw new Error("Cannot import "+n)}` +
+    `var code=Babel.transform(${scriptJson(source)},{filename:"App.tsx",presets:["react",["typescript",{isTSX:true,allExtensions:true}]],plugins:["transform-modules-commonjs"]}).code;` +
+    `var module={exports:{}};new Function("require","module","exports","React",code)(req,module,module.exports,React);` +
+    `var App=module.exports.default||module.exports.App||Object.values(module.exports).find(function(v){return typeof v==="function"});` +
+    `if(!App)throw new Error("The component has no default export");` +
+    `ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));` +
+    `})()</script>`
+  );
+}
+
+/**
+ * Build the preview frame's document for an artifact.
+ *
+ * Args:
+ *   kind: The artifact's kind; only html, svg, diagram and react draw in a frame.
+ *   content: The artifact's text. SVG must be sanitized first.
+ *   token: A random value the frame echoes in its error messages.
+ *
+ * Returns:
+ *   doc: the frame's `srcdoc`; scripts: whether the frame may run scripts.
+ *   Null for a kind that does not draw in a frame.
+ */
+export function frameDocument(
+  kind: ArtifactKind,
+  content: string,
+  token: string,
+): { doc: string; scripts: boolean } | null {
+  switch (kind) {
+    case "html":
+      // The page's own doctype and head tags after this head are parsed into
+      // the same document, and a later policy can only narrow this one.
+      return { doc: head(token) + content, scripts: true };
+    case "svg":
+      return {
+        doc:
+          head("", "html,body{margin:0;height:100%;background:#fff}body{display:grid;place-items:center}svg{max-width:100%;max-height:100vh}") +
+          content,
+        scripts: false,
+      };
+    case "diagram":
+      return { doc: diagramDocument(content, token), scripts: true };
+    case "react":
+      return { doc: reactDocument(content, token), scripts: true };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Read an error message that a preview frame posted.
+ *
+ * Args:
+ *   data: The message event's data.
+ *   token: The token the frame's document was built with.
+ *
+ * Returns:
+ *   The error text, or null when the message is not this frame's error.
+ */
+export function parseFrameError(data: unknown, token: string): string | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as { type?: unknown; token?: unknown; message?: unknown };
+  if (d.type !== FRAME_ERROR || d.token !== token || typeof d.message !== "string") return null;
+  return d.message || "Error";
+}
+
+const EXTENSIONS: Record<ArtifactKind, string> = {
+  markdown: "md",
+  code: "txt",
+  html: "html",
+  svg: "svg",
+  diagram: "mmd",
+  react: "tsx",
+  component_view: "json",
+  app: "txt",
+};
+
+/**
+ * Name the download of an artifact.
+ *
+ * Args:
+ *   title: The artifact's title.
+ *   kind: The artifact's kind.
+ *
+ * Returns:
+ *   A safe file name that ends in the kind's extension. A code artifact's
+ *   title names its language, so a title with an extension keeps it.
+ */
+export function downloadName(title: string, kind: ArtifactKind): string {
+  const base = title.trim().replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-") || "artifact";
+  if (kind === "code" && /\.[a-z][a-z0-9+#]{0,9}$/i.test(base)) return base;
+  const ext = `.${EXTENSIONS[kind]}`;
+  return base.toLowerCase().endsWith(ext) ? base : `${base}${ext}`;
+}
+
+/**
+ * Find the grammar name for an artifact's code view.
+ *
+ * Args:
+ *   kind: The artifact's kind.
+ *   title: The artifact's title; a code artifact's extension names its language.
+ *
+ * Returns:
+ *   A language name for the highlighter, or "text".
+ */
+export function codeLanguage(kind: ArtifactKind, title: string): string {
+  if (kind === "code") return /\.([a-z0-9+#]{1,10})$/i.exec(title.trim())?.[1]?.toLowerCase() ?? "text";
+  const byKind: Partial<Record<ArtifactKind, string>> = {
+    markdown: "markdown",
+    html: "html",
+    svg: "xml",
+    react: "tsx",
+    component_view: "json",
+  };
+  return byKind[kind] ?? "text";
+}

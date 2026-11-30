@@ -1,0 +1,314 @@
+"use client";
+
+import * as React from "react";
+
+import type { ArtifactKind } from "../lib/types";
+
+/**
+ * The pane's tabs: Changes, then one tab for each open artifact. The chat's
+ * artifact cards talk to the pane through two window events, so the chat and
+ * the pane do not share a React tree.
+ */
+
+export const ARTIFACT_OPEN_EVENT = "skynet:artifact-open";
+export const ARTIFACT_DRAFT_EVENT = "skynet:artifact-draft";
+export const ARTIFACT_DRAFT_END_EVENT = "skynet:artifact-draft-end";
+
+/** The selection key of the Changes tab. */
+export const CHANGES_TAB = "changes";
+
+/** What the agent writes while its artifact call still runs. */
+export interface ArtifactDraft {
+  /** The tool call's id. */
+  callId: string;
+  /** The artifact the call changes; null for a new one. */
+  artifactId: string | null;
+  title: string;
+  kind: ArtifactKind | null;
+  /** The text so far; null before the arguments arrive, or for an edit by replacement. */
+  content: string | null;
+}
+
+/** A draft's call ended with no saved result. */
+export interface ArtifactDraftEnd {
+  callId: string;
+  artifactId: string | null;
+  /** The call failed or was stopped; false when its row just went away. */
+  failed: boolean;
+}
+
+export interface ArtifactOpen {
+  id: string;
+  /** A version to show; null shows the latest. */
+  version?: number | null;
+  /** The call whose draft tab this artifact takes over. */
+  callId?: string;
+  title?: string;
+  kind?: ArtifactKind | null;
+}
+
+export interface PaneTab {
+  /** The artifact's id, or `draft:<call id>` for a new artifact still being written. */
+  key: string;
+  id: string | null;
+  title: string;
+  kind: ArtifactKind | null;
+  /** The version shown; null shows the latest. */
+  version: number | null;
+  /** A call writes the artifact now. */
+  writing: boolean;
+  /** The call that writes the artifact now, so an older call's end leaves it alone. */
+  callId: string | null;
+  /** The text the running call writes; null when no call runs or its text is not known. */
+  draft: string | null;
+  /** The call that wrote this new artifact failed, so nothing was saved. */
+  failed: boolean;
+  /** Bumps when the artifact changed, so the pane reads it again. */
+  reload: number;
+}
+
+export interface PaneState {
+  tabs: readonly PaneTab[];
+  /** `CHANGES_TAB` or a tab's key. */
+  selected: string;
+}
+
+export type PaneAction =
+  | ({ type: "open" } & ArtifactOpen)
+  | { type: "draft"; draft: ArtifactDraft }
+  | ({ type: "draft_end" } & ArtifactDraftEnd)
+  | { type: "close"; key: string }
+  | { type: "select"; key: string }
+  | { type: "version"; key: string; version: number | null };
+
+export const EMPTY_PANE: PaneState = { tabs: [], selected: CHANGES_TAB };
+
+const draftKey = (callId: string) => `draft:${callId}`;
+
+/**
+ * Apply one change to the pane's tabs.
+ *
+ * Args:
+ *   state: The tabs and the selection.
+ *   action: The change.
+ *
+ * Returns:
+ *   The new state. Closing a tab never deletes its artifact.
+ */
+export function paneReducer(state: PaneState, action: PaneAction): PaneState {
+  switch (action.type) {
+    case "open": {
+      const replaced = action.callId ? draftKey(action.callId) : null;
+      const existing = state.tabs.find((t) => t.key === action.id);
+      const drafted = replaced ? state.tabs.find((t) => t.key === replaced) : undefined;
+      const base: PaneTab = existing ?? {
+        key: action.id,
+        id: action.id,
+        title: drafted?.title ?? "",
+        kind: drafted?.kind ?? null,
+        version: null,
+        writing: false,
+        callId: null,
+        draft: null,
+        failed: false,
+        reload: 0,
+      };
+      // An older call's save reloads the artifact but keeps a newer call's draft on screen.
+      if (existing?.writing && action.callId && existing.callId !== action.callId)
+        return {
+          tabs: state.tabs.map((t) => (t.key === action.id ? { ...t, reload: t.reload + 1 } : t)),
+          selected: action.id,
+        };
+      const tab: PaneTab = {
+        ...base,
+        title: action.title || base.title,
+        kind: action.kind ?? base.kind,
+        version: action.version ?? null,
+        writing: false,
+        callId: null,
+        draft: null,
+        failed: false,
+        reload: base.reload + 1,
+      };
+      const tabs = state.tabs.filter((t) => t.key !== action.id);
+      const at = replaced ? tabs.findIndex((t) => t.key === replaced) : -1;
+      if (at >= 0) tabs[at] = tab;
+      else {
+        const old = state.tabs.findIndex((t) => t.key === action.id);
+        tabs.splice(old >= 0 ? old : tabs.length, 0, tab);
+      }
+      return { tabs, selected: tab.key };
+    }
+    case "draft": {
+      const { draft } = action;
+      const key = draft.artifactId ?? draftKey(draft.callId);
+      const existing = state.tabs.find((t) => t.key === key);
+      if (existing) {
+        if (existing.writing && existing.callId === draft.callId && existing.draft === draft.content)
+          return state;
+        // Only the draft's start selects the tab, so later chunks do not take the user back.
+        const starts = !existing.writing;
+        return {
+          tabs: state.tabs.map((t) =>
+            t.key === key
+              ? {
+                  ...t,
+                  title: t.title || draft.title,
+                  kind: t.kind ?? draft.kind,
+                  writing: true,
+                  callId: draft.callId,
+                  draft: draft.content,
+                  failed: false,
+                  version: null,
+                }
+              : t,
+          ),
+          selected: starts ? key : state.selected,
+        };
+      }
+      const tab: PaneTab = {
+        key,
+        id: draft.artifactId,
+        title: draft.title,
+        kind: draft.kind,
+        version: null,
+        writing: true,
+        callId: draft.callId,
+        draft: draft.content,
+        failed: false,
+        reload: 0,
+      };
+      return { tabs: [...state.tabs, tab], selected: key };
+    }
+    case "draft_end": {
+      const key = action.artifactId ?? draftKey(action.callId);
+      const tab = state.tabs.find((t) => t.key === key);
+      if (!tab?.writing || tab.callId !== action.callId) return state;
+      // A saved artifact goes back to its saved latest version.
+      if (tab.id)
+        return {
+          ...state,
+          tabs: state.tabs.map((t) =>
+            t.key === key ? { ...t, writing: false, callId: null, draft: null, reload: t.reload + 1 } : t,
+          ),
+        };
+      // A new artifact that failed keeps its tab with the failure; a dropped row takes its tab away.
+      if (action.failed)
+        return {
+          ...state,
+          tabs: state.tabs.map((t) =>
+            t.key === key ? { ...t, writing: false, callId: null, draft: null, failed: true } : t,
+          ),
+        };
+      return paneReducer(state, { type: "close", key });
+    }
+    case "close": {
+      const at = state.tabs.findIndex((t) => t.key === action.key);
+      if (at < 0) return state;
+      const tabs = state.tabs.filter((t) => t.key !== action.key);
+      if (state.selected !== action.key) return { tabs, selected: state.selected };
+      const next = tabs[Math.min(at, tabs.length - 1)];
+      return { tabs, selected: next?.key ?? CHANGES_TAB };
+    }
+    case "select":
+      if (action.key !== CHANGES_TAB && !state.tabs.some((t) => t.key === action.key)) return state;
+      return { ...state, selected: action.key };
+    case "version":
+      return {
+        ...state,
+        tabs: state.tabs.map((t) => (t.key === action.key ? { ...t, version: action.version } : t)),
+      };
+  }
+}
+
+// A pane on screen sets this while `openArtifact` dispatches; with none, a chat card opens the artifact itself.
+let shown = false;
+
+/**
+ * Open an artifact's tab in the pane and select it.
+ *
+ * Args:
+ *   open: The artifact and the version to show.
+ *
+ * Returns:
+ *   False when no pane is on screen to show it.
+ */
+export function openArtifact(open: ArtifactOpen): boolean {
+  shown = false;
+  window.dispatchEvent(new CustomEvent<ArtifactOpen>(ARTIFACT_OPEN_EVENT, { detail: open }));
+  return shown;
+}
+
+/** Show what a running artifact call writes, in the artifact's tab. */
+export function publishArtifactDraft(draft: ArtifactDraft): void {
+  window.dispatchEvent(new CustomEvent<ArtifactDraft>(ARTIFACT_DRAFT_EVENT, { detail: draft }));
+}
+
+/** End a running artifact call's draft: a saved artifact reverts, a new one fails or closes. */
+export function endArtifactDraft(end: ArtifactDraftEnd): void {
+  window.dispatchEvent(new CustomEvent<ArtifactDraftEnd>(ARTIFACT_DRAFT_END_EVENT, { detail: end }));
+}
+
+/**
+ * Hold the pane's tabs and follow the chat's open and draft events.
+ *
+ * Args:
+ *   onOpen: Called when an event opens or selects an artifact, so the host can show the pane.
+ *   enabled: False leaves the events alone, so the pane shows only Changes.
+ *   root: The pane's element. Under a `hidden` ancestor (a wizard step not on
+ *     screen) the pane takes no card click and does not ask to be shown.
+ *
+ * Returns:
+ *   The tabs and selection, and the dispatch for the pane's own controls.
+ */
+export function useArtifactPane(
+  onOpen?: () => void,
+  enabled = true,
+  root?: React.RefObject<HTMLElement | null>,
+): [PaneState, React.Dispatch<PaneAction>] {
+  const [state, dispatch] = React.useReducer(paneReducer, EMPTY_PANE);
+  const onOpenRef = React.useRef(onOpen);
+  React.useEffect(() => {
+    onOpenRef.current = onOpen;
+  }, [onOpen]);
+  React.useEffect(() => {
+    if (!enabled) return;
+    // UnifiedWizard keeps a visited step mounted under `hidden`.
+    const onScreen = () => !root?.current?.closest("[hidden]");
+    const open = (e: Event) => {
+      const detail = (e as CustomEvent<ArtifactOpen>).detail;
+      if (!onScreen()) {
+        // A finished call still settles its tab; a card click goes to the card's own dialog.
+        if (detail.callId) dispatch({ type: "open", ...detail });
+        return;
+      }
+      shown = true;
+      dispatch({ type: "open", ...detail });
+      onOpenRef.current?.();
+    };
+    const started = new Set<string>();
+    const draft = (e: Event) => {
+      const detail = (e as CustomEvent<ArtifactDraft>).detail;
+      dispatch({ type: "draft", draft: detail });
+      // Only a draft's start shows the pane, so a user who hides it keeps it hidden.
+      if (started.has(detail.callId) || !onScreen()) return;
+      started.add(detail.callId);
+      onOpenRef.current?.();
+    };
+    const end = (e: Event) => {
+      const detail = (e as CustomEvent<ArtifactDraftEnd>).detail;
+      // Placeholder ids (`pending:0`) start again each turn, so the next draft shows the pane again.
+      started.delete(detail.callId);
+      dispatch({ type: "draft_end", ...detail });
+    };
+    window.addEventListener(ARTIFACT_OPEN_EVENT, open);
+    window.addEventListener(ARTIFACT_DRAFT_EVENT, draft);
+    window.addEventListener(ARTIFACT_DRAFT_END_EVENT, end);
+    return () => {
+      window.removeEventListener(ARTIFACT_OPEN_EVENT, open);
+      window.removeEventListener(ARTIFACT_DRAFT_EVENT, draft);
+      window.removeEventListener(ARTIFACT_DRAFT_END_EVENT, end);
+    };
+  }, [enabled, root]);
+  return [state, dispatch];
+}

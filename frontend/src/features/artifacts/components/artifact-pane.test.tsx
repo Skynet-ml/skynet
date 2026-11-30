@@ -1,0 +1,558 @@
+/*
+ * node --test cannot load .tsx, so this runs through jiti (artifact-pane.render.test.ts
+ * spawns it inside `npm run test:unit`). To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { after, it } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { act } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+});
+// The classic JSX transform the test loader applies reads a global React.
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  CustomEvent: dom.window.CustomEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  // Radix Dialog reads these on mount.
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  NodeFilter: dom.window.NodeFilter,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Node: dom.window.Node,
+  Element: dom.window.Element,
+  // jsdom has no ResizeObserver; a stub that never fires is enough here.
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+  IS_REACT_ACT_ENVIRONMENT: true,
+  requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
+  // By default the pane's artifact read never answers, so the tab stays in its loading state.
+  fetch: (url: string) => respond(String(url)),
+});
+// The account's artifacts switch reads as on; any other read never answers.
+const RESPOND = (url: string) =>
+  url.includes("/account/experience")
+    ? Promise.resolve(Response.json({ artifacts_enabled: true }))
+    : new Promise<Response>(() => {});
+let respond: (url: string) => Promise<Response> = RESPOND;
+after(() => dom.window.close());
+const { createRoot } = await import("react-dom/client");
+const {
+  CHANGES_TAB,
+  EMPTY_PANE,
+  endArtifactDraft,
+  openArtifact,
+  paneReducer,
+  publishArtifactDraft,
+} = await import(
+  "../hooks/use-artifacts"
+);
+const { msg } = await import("@/shared/lib/messages");
+const { PaneHost } = await import("./PaneHost");
+const CHANGES_TEXT = "changes-pane";
+// The tab row's select buttons; each close button carries an aria-label.
+const TAB = '[role="group"] button:not([aria-label])';
+const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
+const { ArtifactFrame } = await import("./ArtifactFrame");
+const { FRAME_ERROR } = await import("../lib/frame-document");
+
+void it("an open adds a tab and selects it; a second open of it keeps one tab", () => {
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "Plan", kind: "markdown" });
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1"]);
+  assert.equal(state.selected, "a1");
+  state = paneReducer(state, { type: "select", key: CHANGES_TAB });
+  state = paneReducer(state, { type: "open", id: "a1", version: 2 });
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.tabs[0]?.version, 2);
+  assert.equal(state.tabs[0]?.title, "Plan");
+  assert.equal(state.selected, "a1");
+});
+
+void it("a draft opens a tab that the finished call's open takes over in place", () => {
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1" });
+  state = paneReducer(state, {
+    type: "draft",
+    draft: { callId: "c1", artifactId: null, title: "New", kind: "html", content: "<p>" },
+  });
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1", "draft:c1"]);
+  assert.equal(state.selected, "draft:c1");
+  state = paneReducer(state, { type: "select", key: "a1" });
+  // A later chunk of the same draft does not take the user back.
+  state = paneReducer(state, {
+    type: "draft",
+    draft: { callId: "c1", artifactId: null, title: "New", kind: "html", content: "<p>Hi" },
+  });
+  assert.equal(state.selected, "a1");
+  state = paneReducer(state, { type: "open", id: "a2", callId: "c1" });
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1", "a2"]);
+  assert.equal(state.tabs[1]?.draft, null);
+  assert.equal(state.tabs[1]?.title, "New");
+});
+
+void it("closing the selected tab selects its neighbor, then Changes", () => {
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1" });
+  state = paneReducer(state, { type: "open", id: "a2" });
+  state = paneReducer(state, { type: "close", key: "a2" });
+  assert.equal(state.selected, "a1");
+  state = paneReducer(state, { type: "close", key: "a1" });
+  assert.deepEqual(state, { tabs: [], selected: CHANGES_TAB });
+  assert.equal(paneReducer(state, { type: "select", key: "gone" }), state);
+});
+
+void it("with no artifact open the host shows the Changes pane alone, with no tab row", () => {
+  const html = renderToStaticMarkup(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  assert.match(html, /changes-pane/);
+  assert.doesNotMatch(html, /role="group"/);
+});
+
+void it("an open event adds a selected tab and shows the pane; close keeps the artifact", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  let opened = 0;
+  await act(async () => {
+    root.render(<PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />);
+  });
+  await act(async () => {
+    openArtifact({ id: "a1", title: "Plan", kind: "markdown" });
+  });
+  assert.equal(opened, 1);
+  const tabs = [...host.querySelectorAll(TAB)];
+  assert.deepEqual(
+    tabs.map((t) => t.getAttribute("aria-current")),
+    [null, "true"],
+  );
+  assert.match(tabs[1]?.textContent ?? "", /Plan/);
+  assert.ok(host.querySelector("h2")?.textContent?.includes("Plan"));
+
+  const close = host.querySelector<HTMLButtonElement>('[role="group"] button[aria-label]');
+  assert.ok(close);
+  await act(async () => close.click());
+  assert.equal(host.querySelector('[role="group"]'), null);
+  assert.match(host.textContent ?? "", /changes-pane/);
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+void it("a tab close keeps focus: on the selected tab, then on the Changes pane", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => {
+    openArtifact({ id: "a1", title: "One", kind: "markdown" });
+    openArtifact({ id: "a2", title: "Two", kind: "markdown" });
+  });
+  const closeButton = () => {
+    const close = view.host.querySelector<HTMLButtonElement>('[role="group"] button[aria-label]');
+    assert.ok(close);
+    close.focus();
+    return close;
+  };
+  let close = closeButton();
+  await act(async () => close.click());
+  const tabs = [...view.host.querySelectorAll<HTMLElement>(TAB)];
+  assert.equal(tabs[1]?.textContent, "Two");
+  assert.equal(document.activeElement, tabs[1]);
+
+  close = closeButton();
+  await act(async () => close.click());
+  assert.equal(view.host.querySelector('[role="group"]'), null);
+  assert.ok(document.activeElement?.textContent?.includes(CHANGES_TEXT));
+  assert.notEqual(document.activeElement, document.body);
+  await view.unmount();
+});
+
+void it("a fresh card waits for the switch, then opens its artifact once the switch reads as on", async () => {
+  let switchOn: (r: Response) => void = () => {};
+  respond = (url) =>
+    url.includes("/account/experience")
+      ? new Promise<Response>((r) => (switchOn = r))
+      : new Promise<Response>(() => {});
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const card = (
+    <ArtifactCard
+      call={
+        {
+          id: "c-switch",
+          tool: "create_artifact",
+          status: "done",
+          startedAt: 0,
+          endedAt: Date.now(),
+          payload: { result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 } },
+        } as never
+      }
+    />
+  );
+  await act(async () => root.render(<><PaneHost changes={<p>{CHANGES_TEXT}</p>} />{card}</>));
+  assert.equal(host.querySelector('[role="group"]'), null, "no open while the switch loads");
+  await act(async () => switchOn(Response.json({ artifacts_enabled: true })));
+  await act(async () => new Promise<void>((r) => setTimeout(r, 0)));
+  assert.ok(host.querySelector('[role="group"]'), "the artifact opens once the switch is on");
+  respond = RESPOND;
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+void it("until the account's switch reads as on, a finished card is a plain label", () => {
+  const html = renderToStaticMarkup(
+    <ArtifactCard
+      call={{
+        id: "c1",
+        tool: "create_artifact",
+        status: "done",
+        startedAt: 0,
+        endedAt: 0,
+        payload: {
+          arguments: { title: "Plan", kind: "markdown", content: "# Plan" },
+          result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 },
+        },
+      } as never}
+    />,
+  );
+  assert.doesNotMatch(html, /<button/);
+  assert.match(html, />Plan</);
+});
+
+const flush = () => act(async () => new Promise<void>((r) => setTimeout(r, 0)));
+
+async function mount(node: React.ReactNode) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(node));
+  return {
+    host,
+    render: (next: React.ReactNode) => act(async () => root.render(next)),
+    unmount: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+const call = (over: Record<string, unknown>) =>
+  ({
+    id: "c1",
+    tool: "create_artifact",
+    status: "running",
+    startedAt: 0,
+    endedAt: null,
+    ...over,
+  }) as never;
+
+const artifactTabs = (host: HTMLElement) =>
+  [...host.querySelectorAll(TAB)].slice(1).map((t) => t.textContent);
+
+void it("a failed call ends its draft: a new artifact shows the failure, a rewrite reverts", () => {
+  const draft = (artifactId: string | null) =>
+    ({ type: "draft", draft: { callId: "c1", artifactId, title: "T", kind: "html", content: "<p>" } }) as const;
+  let state = paneReducer(EMPTY_PANE, draft(null));
+  state = paneReducer(state, { type: "draft_end", callId: "c1", artifactId: null, failed: true });
+  assert.equal(state.tabs[0]?.writing, false);
+  assert.equal(state.tabs[0]?.failed, true);
+  assert.equal(state.tabs[0]?.draft, null);
+
+  state = paneReducer(EMPTY_PANE, { type: "open", id: "a1" });
+  const reload = state.tabs[0]?.reload ?? 0;
+  state = paneReducer(state, draft("a1"));
+  assert.equal(state.tabs[0]?.draft, "<p>");
+  state = paneReducer(state, { type: "draft_end", callId: "c1", artifactId: "a1", failed: true });
+  assert.equal(state.tabs[0]?.writing, false);
+  assert.equal(state.tabs[0]?.draft, null, "copy and download take the saved text again");
+  assert.equal(state.tabs[0]?.failed, false);
+  assert.equal(state.tabs[0]?.reload, reload + 1);
+
+  // A placeholder row that goes takes its tab with it.
+  state = paneReducer(EMPTY_PANE, draft(null));
+  state = paneReducer(state, { type: "draft_end", callId: "c1", artifactId: null, failed: false });
+  assert.deepEqual(state, EMPTY_PANE);
+});
+
+void it("an older call's end or save leaves a newer call's draft of the same artifact alone", () => {
+  const draft = (callId: string, content: string) =>
+    ({ type: "draft", draft: { callId, artifactId: "a1", title: "T", kind: "html", content } }) as const;
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1" });
+  state = paneReducer(state, draft("c1", "<p>old"));
+  state = paneReducer(state, draft("c2", "<p>new"));
+  state = paneReducer(state, { type: "draft_end", callId: "c1", artifactId: "a1", failed: true });
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.draft, "<p>new");
+  state = paneReducer(state, { type: "open", id: "a1", callId: "c1" });
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.draft, "<p>new");
+  state = paneReducer(state, { type: "draft_end", callId: "c2", artifactId: "a1", failed: true });
+  assert.equal(state.tabs[0]?.writing, false);
+  assert.equal(state.tabs[0]?.draft, null);
+});
+
+void it("a tool_pending row opens a Writing tab at once; its start takes it over; an error shows the failure", async () => {
+  const card = (c: never) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+      <ArtifactCard call={c} />
+    </>
+  );
+  const view = await mount(card(call({ id: "pending:0" })));
+  assert.equal(artifactTabs(view.host).length, 1);
+  assert.match(view.host.querySelector('[role="status"]')?.textContent ?? "", new RegExp(msg("artifacts.writing")));
+
+  await view.render(
+    card(call({ payload: { arguments: { title: "Page", kind: "html", content: "<p>Hi" } } })),
+  );
+  assert.deepEqual(artifactTabs(view.host), ["Page"]);
+
+  await view.render(
+    card(call({ status: "error", endedAt: 1, payload: { arguments: { title: "Page", kind: "html" } } })),
+  );
+  assert.deepEqual(artifactTabs(view.host), ["Page"]);
+  assert.ok(view.host.textContent?.includes(msg("artifacts.card_failed")));
+  assert.ok(!view.host.querySelector('[role="status"]'), "no tab stays Writing");
+  await view.unmount();
+});
+
+void it("a placeholder the turn clears takes its draft tab away", async () => {
+  const view = await mount(
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+      <ArtifactCard call={call({ id: "pending:1" })} />
+    </>,
+  );
+  assert.equal(artifactTabs(view.host).length, 1);
+  await view.render(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  assert.equal(view.host.querySelector('[role="group"]'), null);
+  await view.unmount();
+});
+
+void it("a failed versions read shows the error with a retry, not a load that never ends", async () => {
+  respond = (url) =>
+    Promise.resolve(
+      url.endsWith("/versions")
+        ? new Response("{}", { status: 500 })
+        : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: "# x", latest_version: 2 }),
+    );
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", version: 1 }));
+  await flush();
+  assert.ok(view.host.textContent?.includes(msg("artifacts.load_failed")));
+  assert.ok([...view.host.querySelectorAll("button")].some((b) => b.textContent === msg("artifacts.retry")));
+  respond = RESPOND;
+  await view.unmount();
+});
+
+void it("the switch turning on keeps the same Changes pane mounted", async () => {
+  const view = await mount(<PaneHost enabled={false} changes={<p id="changes">{CHANGES_TEXT}</p>} />);
+  const before = view.host.querySelector("#changes");
+  await act(async () => void openArtifact({ id: "a1", title: "Plan" }));
+  assert.equal(view.host.querySelector('[role="group"]'), null, "off ignores the chat's artifacts");
+  await view.render(<PaneHost enabled changes={<p id="changes">{CHANGES_TEXT}</p>} />);
+  assert.equal(view.host.querySelector("#changes"), before);
+  await view.render(<PaneHost enabled phone changes={<p id="changes">{CHANGES_TEXT}</p>} />);
+  assert.equal(view.host.querySelector("#changes"), before);
+  await view.unmount();
+});
+
+void it("on a phone the artifact opens as a modal dialog that takes focus and closes on Escape", async () => {
+  const view = await mount(<PaneHost phone changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", title: "Plan" }));
+  await flush();
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.ok(dialog);
+  assert.equal(view.host.querySelector('[role="group"]'), null);
+  assert.ok(dialog.contains(document.activeElement), "focus moves into the dialog");
+  const escape = () =>
+    act(async () => {
+      document.activeElement?.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  // Focus lands on the back control and opens its tooltip; the first Escape closes the tooltip.
+  await escape();
+  assert.ok(document.querySelector('[role="dialog"]'));
+  await escape();
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  await view.unmount();
+});
+
+void it("with no pane on screen a card click opens the artifact full screen", async () => {
+  const view = await mount(
+    <ArtifactCard
+      call={call({
+        status: "done",
+        endedAt: 0,
+        payload: { result: { id: "a9", title: "Solo", kind: "markdown", latest_version: 1 } },
+      })}
+    />,
+  );
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  await act(async () => view.host.querySelector<HTMLButtonElement>("button")?.click());
+  await flush();
+  assert.ok(document.querySelector('[role="dialog"]')?.textContent?.includes("Solo"));
+  await view.unmount();
+});
+
+const finished = (over: Record<string, unknown> = {}) =>
+  call({
+    status: "done",
+    endedAt: Date.now(),
+    payload: { result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 } },
+    ...over,
+  });
+
+void it("with the switch on, a finished card is a button that names the artifact", async () => {
+  const view = await mount(<ArtifactCard call={finished({ id: "c-button", endedAt: 0 })} />);
+  await flush();
+  const button = view.host.querySelector("button");
+  assert.equal(button?.getAttribute("data-artifact-card"), "a1:1");
+  assert.ok(button?.getAttribute("aria-label"));
+  assert.match(button?.textContent ?? "", /Plan/);
+  await view.unmount();
+});
+
+void it("no old-version notice shows while the artifact loads", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", version: 1 }));
+  assert.ok(view.host.textContent?.includes(msg("artifacts.loading")));
+  assert.ok(!view.host.textContent?.includes(msg("artifacts.show_latest")));
+  await view.unmount();
+});
+
+void it("a pane in a hidden wizard step takes no card click; the card opens its own dialog", async () => {
+  let opened = 0;
+  const view = await mount(
+    <>
+      <div hidden>
+        <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+      </div>
+      <ArtifactCard call={finished({ id: "c-hidden", endedAt: 0 })} />
+    </>,
+  );
+  await flush();
+  await act(async () => view.host.querySelector<HTMLButtonElement>("button[data-artifact-card]")?.click());
+  await flush();
+  assert.equal(opened, 0);
+  assert.equal(view.host.querySelector('[role="group"]'), null);
+  assert.ok(document.querySelector('[role="dialog"]'));
+  await view.unmount();
+});
+
+void it("a placeholder id that comes back in the next turn shows the pane again", async () => {
+  let opened = 0;
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />);
+  const draft = { callId: "pending:0", artifactId: null, title: "", kind: null, content: null };
+  for (let turn = 0; turn < 2; turn++) {
+    await act(async () => publishArtifactDraft(draft));
+    await act(async () => endArtifactDraft({ callId: "pending:0", artifactId: null, failed: false }));
+  }
+  assert.equal(opened, 2);
+  await view.unmount();
+});
+
+void it("a saved write that never finished shows as failed and does not open the pane", async () => {
+  let opened = 0;
+  const view = await mount(
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+      <ArtifactCard call={finished({ id: "c-saved", endedAt: null })} />
+    </>,
+  );
+  await flush();
+  assert.equal(opened, 0);
+  assert.equal(view.host.querySelector("button[data-artifact-card]"), null);
+  assert.ok(view.host.textContent?.includes(msg("artifacts.card_failed")));
+  await view.unmount();
+});
+
+void it("a draft from a hidden wizard step does not ask to show the pane", async () => {
+  let opened = 0;
+  const view = await mount(
+    <div hidden>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+    </div>,
+  );
+  const draft = { callId: "c-hidden-draft", artifactId: null, title: "", kind: null, content: null };
+  await act(async () => publishArtifactDraft(draft));
+  assert.equal(opened, 0);
+  await act(async () => endArtifactDraft({ callId: "c-hidden-draft", artifactId: null, failed: false }));
+  await view.unmount();
+});
+
+void it("a hidden pane still records the tab that a finished call opens", async () => {
+  let opened = 0;
+  const view = await mount(
+    <div hidden>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+    </div>,
+  );
+  await act(async () => void openArtifact({ id: "a1", callId: "c-hidden-open", title: "Plan" }));
+  assert.deepEqual(artifactTabs(view.host), ["Plan"]);
+  assert.equal(opened, 0);
+  await view.unmount();
+});
+
+void it("the old-version notice shows only for a version older than the latest", async () => {
+  const version = (n: number) => ({
+    artifact_id: "a1",
+    number: n,
+    content: `# v${n}`,
+    message_id: null,
+    created_at: "",
+  });
+  respond = (url) =>
+    Promise.resolve(
+      url.endsWith("/versions")
+        ? Response.json([version(1), version(2)])
+        : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: "# v2", latest_version: 2 }),
+    );
+  for (const [n, notice] of [
+    [1, true],
+    [2, false],
+    [3, false],
+  ] as const) {
+    const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+    await act(async () => void openArtifact({ id: "a1", version: n }));
+    await flush();
+    assert.ok(!view.host.textContent?.includes(msg("artifacts.loading")), `version ${n} loads`);
+    assert.equal(view.host.textContent?.includes(msg("artifacts.show_latest")), notice, `version ${n}`);
+    await view.unmount();
+  }
+  respond = RESPOND;
+});
+
+void it("a new document gets a new token, so a late error from the old one is ignored", async () => {
+  const errors: string[] = [];
+  const frame = (content: string) => (
+    <ArtifactFrame kind="html" content={content} title="T" onError={(m) => errors.push(m)} />
+  );
+  const view = await mount(frame("<p>old"));
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  const tokenOf = () => /token:"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const oldToken = tokenOf();
+  assert.ok(oldToken);
+  await view.render(frame("<p>new"));
+  const post = (token: string | undefined, message: string) =>
+    act(async () => {
+      window.dispatchEvent(
+        new dom.window.MessageEvent("message", {
+          data: { type: FRAME_ERROR, token, message },
+          source: iframe.contentWindow,
+        }),
+      );
+    });
+  await post(oldToken, "old error");
+  await post(tokenOf(), "new error");
+  assert.deepEqual(errors, ["new error"]);
+  await view.unmount();
+});

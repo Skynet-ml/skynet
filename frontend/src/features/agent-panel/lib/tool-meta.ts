@@ -525,14 +525,37 @@ function resolveMeta(def: ToolMetaDef): ToolMeta {
   };
 }
 
+// The artifact tools (SKY-1047) are matched by their operation id's start,
+// as the route's full name is set by the backend.
+const ARTIFACT_TOOL_RE = /^(create|rewrite|update)_artifact/;
+
+/** Whether a tool writes an artifact, so its call shows the artifact card. */
+export function isArtifactTool(tool: string): boolean {
+  return ARTIFACT_TOOL_RE.test(tool);
+}
+
+function artifactToolTitle(tool: string): string | undefined {
+  const verb = ARTIFACT_TOOL_RE.exec(tool)?.[1];
+  if (verb === "create") return msg("artifacts.tool.create");
+  if (verb === "rewrite") return msg("artifacts.tool.rewrite");
+  if (verb === "update") return msg("artifacts.tool.update");
+  return undefined;
+}
+
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
   // A read tool has no approval meta; keep its own icon so its running row
   // does not show the default check mark.
-  return { ...resolveMeta(DEFAULT_META), icon: TOOL_ICONS[tool] ?? DEFAULT_META.icon };
+  const icon = TOOL_ICONS[tool] ?? (isArtifactTool(tool) ? FileText : DEFAULT_META.icon);
+  return { ...resolveMeta(DEFAULT_META), icon };
 }
 
 export function getToolTitle(tool: string): string {
-  return TOOL_META[tool]?.title() ?? TOOL_TITLES[tool]?.() ?? prettifyToolName(tool);
+  return (
+    TOOL_META[tool]?.title() ??
+    TOOL_TITLES[tool]?.() ??
+    artifactToolTitle(tool) ??
+    prettifyToolName(tool)
+  );
 }
