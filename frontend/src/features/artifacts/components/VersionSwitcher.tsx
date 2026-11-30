@@ -46,6 +46,7 @@ export function VersionSwitcher({
   shown,
   latest,
   onPick,
+  onShowInChat,
 }: {
   artifactId: string;
   versions: readonly ArtifactVersion[];
@@ -54,6 +55,8 @@ export function VersionSwitcher({
   latest: number;
   /** Pick a version; null is the latest. */
   onPick: (version: number | null) => void;
+  /** Scroll the chat to the shown version's card; the host may first bring the chat on screen. */
+  onShowInChat: () => void;
 }) {
   const sorted = React.useMemo(
     () => [...versions].sort((a, b) => b.number - a.number),
@@ -96,7 +99,7 @@ export function VersionSwitcher({
           variant="ghost"
           size="icon-sm"
           aria-label={msg("artifacts.show_in_chat")}
-          onClick={() => showInChat(artifactId, shown)}
+          onClick={onShowInChat}
         >
           <ChatCenteredDots aria-hidden />
         </Button>

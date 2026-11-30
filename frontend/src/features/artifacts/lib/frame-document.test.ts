@@ -24,6 +24,11 @@ test("html runs scripts behind the content policy, which comes first", () => {
   assert.ok(policy > 0 && policy < frame.doc.indexOf("<html>"));
   assert.match(frame.doc, /default-src 'none'/);
   assert.doesNotMatch(frame.doc, /connect-src/);
+  // An image URL would carry data out, so images come only from data and blob URLs.
+  assert.match(frame.doc, /img-src data: blob:;/);
+  assert.doesNotMatch(frame.doc, /https:[;"]/);
+  assert.match(frame.doc, /form-action 'none'/);
+  assert.match(frame.doc, /base-uri 'none'/);
   assert.ok(frame.doc.endsWith("<html><body>hi</body></html>"));
 });
 
@@ -41,6 +46,17 @@ test("diagram and react embed their source as escaped JSON", () => {
   assert.ok(!diagram.includes("B </script>"));
   const react = frameDocument("react", "export default () => <p>x</p>", "t1")?.doc ?? "";
   assert.ok(react.includes("Babel.transform"));
+});
+
+test("every CDN script is pinned and carries its integrity hash", () => {
+  const docs = [frameDocument("diagram", "graph TD", "t")?.doc, frameDocument("react", "x", "t")?.doc];
+  const tags = docs.join("").match(/<script src=[^>]*>/g) ?? [];
+  assert.equal(tags.length, 4);
+  for (const tag of tags) {
+    assert.match(tag, /src="https:\/\/cdn\.jsdelivr\.net\/npm\/[^"]+@\d+\.\d+\.\d+\//);
+    assert.match(tag, /integrity="sha384-[A-Za-z0-9+/]{64}"/);
+    assert.match(tag, /crossorigin="anonymous"/);
+  }
 });
 
 test("markdown and code do not draw in a frame", () => {
@@ -61,6 +77,13 @@ test("a download name is safe and has an extension", () => {
   assert.equal(downloadName("main.py", "code"), "main.py");
   assert.equal(downloadName("a/b:c", "html"), "a-b-c.html");
   assert.equal(downloadName("  ", "svg"), "artifact.svg");
+  // A version number in the title is not an extension.
+  assert.equal(downloadName("Pricing v2.0", "html"), "Pricing v2.0.html");
+  assert.equal(downloadName("Release notes v1.2", "markdown"), "Release notes v1.2.md");
+  assert.equal(downloadName("Release notes v1.2", "code"), "Release notes v1.2.txt");
+  assert.equal(downloadName("page.html", "html"), "page.html");
+  assert.equal(downloadName("Page.HTML", "html"), "Page.HTML");
+  assert.equal(downloadName("notes.txt", "markdown"), "notes.txt.md");
 });
 
 test("the code view's language comes from the kind or the file name", () => {

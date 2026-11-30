@@ -12,7 +12,7 @@ import type { Artifact, ArtifactVersion } from "../lib/types";
 import { ArtifactHeader, type ArtifactView } from "./ArtifactHeader";
 import { FrameLoading } from "./ArtifactFrame";
 import { ArtifactCode, ArtifactPreview } from "./renderers";
-import { VersionSwitcher } from "./VersionSwitcher";
+import { showInChat, VersionSwitcher } from "./VersionSwitcher";
 
 type Load =
   | { status: "loading" }
@@ -37,7 +37,8 @@ function useArtifact(id: string | null, reload: number): [Load, () => void] {
   React.useEffect(() => {
     if (!id) return;
     let live = true;
-    Promise.all([getArtifact(id), listArtifactVersions(id).catch(() => [])]).then(
+    // A failed versions read is a failed load: an old version needs the list to show.
+    Promise.all([getArtifact(id), listArtifactVersions(id)]).then(
       ([artifact, versions]) => {
         if (live) setLoad({ id, key, load: { status: "ready", artifact, versions } });
       },
@@ -77,12 +78,15 @@ export function ArtifactPane({
   onVersion,
   onSendError,
   onBack,
+  onShowChat,
 }: {
   tab: PaneTab;
   onVersion: (version: number | null) => void;
   /** Send a preview error to the agent; absent when the host has no chat. */
   onSendError?: (prompt: string) => void;
   onBack?: () => void;
+  /** Bring the chat on screen, then call `show` to scroll to the version's card. */
+  onShowChat?: (show: () => void) => void;
 }) {
   const [load, retry] = useArtifact(tab.id, tab.reload);
   const [view, setView] = React.useState<ArtifactView>("preview");
@@ -91,9 +95,11 @@ export function ArtifactPane({
   const artifact = load.status === "ready" ? load.artifact : null;
   const versions = load.status === "ready" ? load.versions : [];
   const latest = artifact?.latest_version ?? 0;
-  const old = tab.draft === null && tab.version !== null && tab.version !== latest ? tab.version : null;
+  const old = !tab.writing && tab.version !== null && tab.version !== latest ? tab.version : null;
   const oldContent = old === null ? null : (versions.find((v) => v.number === old)?.content ?? null);
-  const content = tab.draft ?? (old !== null ? oldContent : (artifact?.content ?? null));
+  const saved = old !== null ? oldContent : (artifact?.content ?? null);
+  // An edit by replacement sends no full text, so its draft keeps the saved text.
+  const content = tab.writing ? (tab.draft ?? saved) : saved;
   const kind = artifact?.kind ?? tab.kind;
   const title = artifact?.title || tab.title;
   const shownError = error && error.content === content ? error.message : null;
@@ -105,13 +111,20 @@ export function ArtifactPane({
   );
 
   let body: React.ReactNode;
-  if (tab.draft !== null) {
+  if (tab.writing) {
     body =
-      view === "code" || !kind ? (
-        <ArtifactCode content={tab.draft} kind={kind ?? "code"} title={title} />
+      view === "code" && content !== null ? (
+        <ArtifactCode content={content} kind={kind ?? "code"} title={title} />
       ) : (
         <FrameLoading label={msg("artifacts.writing")} />
       );
+  } else if (tab.failed) {
+    body = (
+      <p className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
+        <Warning className="size-4 shrink-0 text-destructive" aria-hidden />
+        {msg("artifacts.card_failed")}
+      </p>
+    );
   } else if (load.status === "deleted") {
     body = <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.deleted")}</p>;
   } else if (load.status === "error") {
@@ -141,13 +154,18 @@ export function ArtifactPane({
         onView={setView}
         onBack={onBack}
         versions={
-          artifact && versions.length > 0 && tab.draft === null ? (
+          artifact && versions.length > 0 && !tab.writing ? (
             <VersionSwitcher
               artifactId={artifact.id}
               versions={versions}
               shown={old ?? latest}
               latest={latest}
               onPick={onVersion}
+              onShowInChat={() => {
+                const show = () => void showInChat(artifact.id, old ?? latest);
+                if (onShowChat) onShowChat(show);
+                else show();
+              }}
             />
           ) : null
         }

@@ -1,67 +1,100 @@
 "use client";
 
 import * as React from "react";
-import { createPortal } from "react-dom";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { GitDiff, X } from "@/shared/ui/icons";
+import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 
 import { CHANGES_TAB, useArtifactPane, type PaneTab } from "../hooks/use-artifacts";
 import { ArtifactPane } from "./ArtifactPane";
 
 /**
+ * One artifact full screen, as a modal dialog: focus moves into it and stays
+ * there, and Escape or the back control closes it. The phone pane and a chat
+ * card with no pane on screen use it.
+ */
+export function ArtifactDialog({
+  tab,
+  onClose,
+  onVersion,
+  onSendError,
+  onShowChat,
+}: {
+  tab: PaneTab;
+  onClose: () => void;
+  onVersion: (version: number | null) => void;
+  onSendError?: (prompt: string) => void;
+  /** Bring the chat on screen before "Show in chat" scrolls to the card. */
+  onShowChat?: () => void;
+}) {
+  // "Show in chat" closes the dialog first; the scroll waits for its focus to go back.
+  const showAfterClose = React.useRef<(() => void) | null>(null);
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-describedby={undefined}
+        className="inset-0 flex h-dvh max-h-none w-full max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 shadow-none sm:max-w-none"
+        style={{ zIndex: 50 }}
+        onCloseAutoFocus={(event) => {
+          const show = showAfterClose.current;
+          if (!show) return;
+          showAfterClose.current = null;
+          event.preventDefault();
+          onShowChat?.();
+          requestAnimationFrame(show);
+        }}
+      >
+        <DialogTitle className="sr-only">{tab.title || msg("artifacts.untitled")}</DialogTitle>
+        <ArtifactPane
+          tab={tab}
+          onVersion={onVersion}
+          onSendError={onSendError}
+          onBack={onClose}
+          onShowChat={(show) => {
+            showAfterClose.current = show;
+            onClose();
+          }}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
  * The right pane's host: the Changes tab, then one tab for each open
  * artifact. With no artifact open it shows Changes alone, as before. At
  * phone width there is no tab row: an artifact opens full screen, with a
- * back control.
+ * back control. The Changes pane keeps one place in the tree in every mode,
+ * so it does not mount again when the switch or the width changes.
  */
 export function PaneHost({
   changes,
+  enabled = true,
   phone = false,
   onOpen,
   onSendError,
+  onShowChat,
 }: {
   /** The Changes pane. It stays mounted while an artifact shows. */
   changes: React.ReactNode;
+  /** False shows the Changes pane alone and ignores the chat's artifacts. */
+  enabled?: boolean;
   phone?: boolean;
   /** An artifact opened or the agent started one, so the host shows the pane. */
   onOpen?: () => void;
   onSendError?: (prompt: string) => void;
+  /** Bring the chat on screen before "Show in chat" scrolls to the card. */
+  onShowChat?: () => void;
 }) {
-  const [state, dispatch] = useArtifactPane(onOpen);
-  const selected: PaneTab | undefined = state.tabs.find((t) => t.key === state.selected);
+  const [state, dispatch] = useArtifactPane(onOpen, enabled);
+  const tabs = enabled ? state.tabs : [];
+  const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
   const select = (key: string) => dispatch({ type: "select", key });
-
-  const pane = selected && (
-    <ArtifactPane
-      key={selected.key}
-      tab={selected}
-      onVersion={(version) => dispatch({ type: "version", key: selected.key, version })}
-      onSendError={onSendError}
-      onBack={phone ? () => select(CHANGES_TAB) : undefined}
-    />
-  );
-
-  if (phone) {
-    return (
-      <>
-        {changes}
-        {pane &&
-          createPortal(
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label={selected.title || msg("artifacts.untitled")}
-              className="fixed inset-0 z-50 bg-background"
-            >
-              {pane}
-            </div>,
-            document.body,
-          )}
-      </>
-    );
-  }
+  const onVersion = (version: number | null) =>
+    selected && dispatch({ type: "version", key: selected.key, version });
 
   const tabClass = (active: boolean) =>
     cn(
@@ -70,7 +103,7 @@ export function PaneHost({
     );
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {state.tabs.length > 0 && (
+      {!phone && tabs.length > 0 && (
         <div
           role="tablist"
           aria-label={msg("artifacts.tabs")}
@@ -86,7 +119,7 @@ export function PaneHost({
             <GitDiff className="size-3.5" aria-hidden />
             {msg("submit.agentic_ide.changes_tab")}
           </button>
-          {state.tabs.map((tab) => {
+          {tabs.map((tab) => {
             const name = tab.title || msg("artifacts.untitled");
             const active = state.selected === tab.key;
             return (
@@ -113,8 +146,31 @@ export function PaneHost({
           })}
         </div>
       )}
-      <div className={cn("min-h-0 flex-1", selected && "hidden")}>{changes}</div>
-      {pane && <div className="min-h-0 flex-1">{pane}</div>}
+      <div className={cn("min-h-0 flex-1", selected && !phone && "hidden")}>{changes}</div>
+      {selected && !phone && (
+        <div className="min-h-0 flex-1">
+          <ArtifactPane
+            key={selected.key}
+            tab={selected}
+            onVersion={onVersion}
+            onSendError={onSendError}
+            onShowChat={(show) => {
+              onShowChat?.();
+              requestAnimationFrame(show);
+            }}
+          />
+        </div>
+      )}
+      {selected && phone && (
+        <ArtifactDialog
+          key={selected.key}
+          tab={selected}
+          onClose={() => select(CHANGES_TAB)}
+          onVersion={onVersion}
+          onSendError={onSendError}
+          onShowChat={onShowChat}
+        />
+      )}
     </div>
   );
 }

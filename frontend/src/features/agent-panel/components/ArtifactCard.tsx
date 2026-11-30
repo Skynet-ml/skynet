@@ -3,7 +3,9 @@
 import * as React from "react";
 
 import {
+  ArtifactDialog,
   cardKey,
+  endArtifactDraft,
   isArtifactKind,
   kindLabel,
   openArtifact,
@@ -13,6 +15,8 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { CircleNotch, FileText, Warning } from "@/shared/ui/icons";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
+
+import { queueAgentPrompt } from "../lib/prompt-queue";
 
 // A call that ended this long ago is from a saved chat: its card does not open the pane.
 const FRESH_MS = 15_000;
@@ -71,17 +75,41 @@ export function artifactCallInfo(call: AgentToolCall): ArtifactCallInfo {
 /**
  * The chat's card for an artifact call: its title, kind and version, as a
  * button that opens the artifact's tab. While the call runs, it streams
- * the call's text into the pane. A new result opens the pane once.
+ * the call's text into the pane; a `tool_pending` row opens the draft tab
+ * before its arguments arrive. A new result opens the pane once. With no
+ * pane on screen, the card opens the artifact full screen.
  */
 export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const info = artifactCallInfo(call);
   const { id, title, kind, version, content } = info;
   const running = call.status === "running";
+  // The version the card shows full screen, when no pane is on screen to take it.
+  const [alone, setAlone] = React.useState<{ version: number | null } | null>(null);
 
   React.useEffect(() => {
-    if (running && content !== null)
-      publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content });
+    if (running) publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content });
   }, [running, call.id, id, title, kind, content]);
+
+  // A call that fails, is stopped or saves nothing ends its draft, so no tab stays "Writing…".
+  const ended = !running && (call.status === "error" || !id);
+  React.useEffect(() => {
+    if (ended) endArtifactDraft({ callId: call.id, artifactId: id, failed: true });
+  }, [ended, call.id, id]);
+
+  // A row that goes while it runs (its call started under a new id, or the
+  // turn cleared its placeholder) takes its draft away.
+  const live = React.useRef({ running, id });
+  React.useEffect(() => {
+    live.current = { running, id };
+  });
+  React.useEffect(() => {
+    const callId = call.id;
+    const row = live;
+    return () => {
+      if (row.current.running)
+        endArtifactDraft({ callId, artifactId: row.current.id, failed: false });
+    };
+  }, [call.id]);
 
   React.useEffect(() => {
     if (running || !id || call.status !== "done" || autoOpened.has(call.id)) return;
@@ -100,7 +128,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const box =
     "flex w-full items-center gap-3 rounded-xl border border-border bg-card px-3 py-2 text-start";
 
-  if (running || call.status === "error" || !id) {
+  if (running || ended || !id) {
     const failed = !running;
     return (
       <div className={box} role={running ? "status" : undefined}>
@@ -120,18 +148,40 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   }
 
   return (
-    <button
-      type="button"
-      data-artifact-card={version !== null ? cardKey(id, version) : undefined}
-      aria-label={formatMsg("artifacts.card_label", { title: name, meta })}
-      className={`${box} cursor-pointer transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
-      onClick={() => openArtifact({ id, version, title, kind })}
-    >
-      <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="min-w-0">
-        <span className="block truncate text-sm font-medium text-foreground">{name}</span>
-        <span className="block text-xs text-muted-foreground">{meta}</span>
-      </span>
-    </button>
+    <>
+      <button
+        type="button"
+        data-artifact-card={version !== null ? cardKey(id, version) : undefined}
+        aria-label={formatMsg("artifacts.card_label", { title: name, meta })}
+        className={`${box} cursor-pointer transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
+        onClick={() => {
+          if (!openArtifact({ id, version, title, kind })) setAlone({ version });
+        }}
+      >
+        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium text-foreground">{name}</span>
+          <span className="block text-xs text-muted-foreground">{meta}</span>
+        </span>
+      </button>
+      {alone && (
+        <ArtifactDialog
+          tab={{
+            key: id,
+            id,
+            title,
+            kind,
+            version: alone.version,
+            writing: false,
+            draft: null,
+            failed: false,
+            reload: 0,
+          }}
+          onClose={() => setAlone(null)}
+          onVersion={(v) => setAlone({ version: v })}
+          onSendError={queueAgentPrompt}
+        />
+      )}
+    </>
   );
 }

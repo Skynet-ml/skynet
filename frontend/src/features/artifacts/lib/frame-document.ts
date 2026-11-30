@@ -12,20 +12,41 @@ import type { ArtifactKind } from "./types";
 export const FRAME_ERROR = "skynet-artifact-error";
 
 // The diagram and React previews load their pinned runtimes from this CDN.
+// Each script carries its file's SHA-384 hash, so a changed file does not run.
 const CDN = "https://cdn.jsdelivr.net";
-const MERMAID = `${CDN}/npm/mermaid@11.4.1/dist/mermaid.min.js`;
-const REACT = `${CDN}/npm/react@18.3.1/umd/react.production.min.js`;
-const REACT_DOM = `${CDN}/npm/react-dom@18.3.1/umd/react-dom.production.min.js`;
-const BABEL = `${CDN}/npm/@babel/standalone@7.26.4/babel.min.js`;
+const MERMAID = script(
+  `${CDN}/npm/mermaid@11.4.1/dist/mermaid.min.js`,
+  "sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I",
+);
+const REACT = script(
+  `${CDN}/npm/react@18.3.1/umd/react.production.min.js`,
+  "sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z",
+);
+const REACT_DOM = script(
+  `${CDN}/npm/react-dom@18.3.1/umd/react-dom.production.min.js`,
+  "sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1",
+);
+const BABEL = script(
+  `${CDN}/npm/@babel/standalone@7.26.4/babel.min.js`,
+  "sha384-x/ilTFv/u/eu6YSmkFDZl5V5Mm/pkxxcVv2cVJOrr1J0rvILhMvRBCy6yA75wYBj",
+);
 
-// No connect-src: a preview cannot send data anywhere. Images may load from
-// any https host, as a page the agent writes often links them.
+function script(src: string, integrity: string): string {
+  return `<script src="${src}" integrity="${integrity}" crossorigin="anonymous"></script>`;
+}
+
+// No connect-src, and images only from data and blob URLs, so a preview
+// cannot send data out through a request. form-action and base-uri stop a
+// form post and a base URL that points links elsewhere. The policy cannot
+// stop the frame's script from moving the frame itself to another page.
 const CSP = [
   "default-src 'none'",
   `script-src 'unsafe-inline' 'unsafe-eval' ${CDN}`,
   `style-src 'unsafe-inline' ${CDN}`,
-  "img-src data: blob: https:",
+  "img-src data: blob:",
   `font-src data: ${CDN}`,
+  "form-action 'none'",
+  "base-uri 'none'",
 ].join("; ");
 
 /**
@@ -66,7 +87,7 @@ const DIAGRAM_STYLE =
 
 function diagramDocument(source: string, token: string): string {
   return (
-    `${head(token, DIAGRAM_STYLE)}<script src="${MERMAID}"></script>` +
+    `${head(token, DIAGRAM_STYLE)}${MERMAID}` +
     `<div id="out"></div><script>` +
     `mermaid.initialize({startOnLoad:false,securityLevel:"strict"});` +
     `mermaid.render("d",${scriptJson(source)}).then(function(r){document.getElementById("out").innerHTML=r.svg},function(e){__skynetError(e&&e.message||e)});` +
@@ -78,8 +99,7 @@ function reactDocument(source: string, token: string): string {
   // The component is a module: Babel turns its imports into require calls,
   // which the shim answers with the frame's one React.
   return (
-    `${head(token, "html,body{margin:0}")}<script src="${REACT}"></script>` +
-    `<script src="${REACT_DOM}"></script><script src="${BABEL}"></script>` +
+    `${head(token, "html,body{margin:0}")}${REACT}${REACT_DOM}${BABEL}` +
     `<div id="root"></div><script>(function(){` +
     `var mods={react:React,"react-dom":ReactDOM,"react-dom/client":ReactDOM};` +
     `function req(n){if(n in mods)return mods[n];throw new Error("Cannot import "+n)}` +
@@ -166,11 +186,14 @@ const EXTENSIONS: Record<ArtifactKind, string> = {
  *   kind: The artifact's kind.
  *
  * Returns:
- *   A safe file name. A title that already ends in an extension keeps it.
+ *   A safe file name that ends in the kind's extension. A code artifact's
+ *   title names its language, so a title with an extension keeps it.
  */
 export function downloadName(title: string, kind: ArtifactKind): string {
   const base = title.trim().replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-") || "artifact";
-  return /\.[a-z0-9]{1,8}$/i.test(base) ? base : `${base}.${EXTENSIONS[kind]}`;
+  if (kind === "code" && /\.[a-z][a-z0-9+#]{0,9}$/i.test(base)) return base;
+  const ext = `.${EXTENSIONS[kind]}`;
+  return base.toLowerCase().endsWith(ext) ? base : `${base}${ext}`;
 }
 
 /**

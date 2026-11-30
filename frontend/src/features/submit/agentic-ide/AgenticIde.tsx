@@ -478,6 +478,9 @@ export function AgenticIde({
     if (tabs) setTab("changes");
     else setPaneOpen(true);
   }, [phone, tabs, setTab]);
+  const showChat = React.useCallback(() => {
+    if (tabs) setTab("chat");
+  }, [tabs, setTab]);
 
   const review = (
     <ReviewPane
@@ -499,15 +502,17 @@ export function AgenticIde({
       turn={turn}
     />
   );
-  const pane = artifactsEnabled ? (
+  // The host renders with the switch off too, so the Changes pane does not
+  // mount again when the account's switch loads.
+  const pane = (
     <PaneHost
       changes={review}
+      enabled={artifactsEnabled}
       phone={phone}
       onOpen={revealArtifact}
       onSendError={queueAgentPrompt}
+      onShowChat={showChat}
     />
-  ) : (
-    review
   );
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
