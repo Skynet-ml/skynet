@@ -1859,12 +1859,12 @@ async def test_a_draft_written_after_a_read_records_the_commit_it_read(monkeypat
 
 
 @pytest.mark.parametrize(("trust_mode", "asks"), [("ask", True), ("auto_safe", False), ("yolo", False)])
-def test_the_file_tools_ask_only_in_ask_mode_and_wizard_writes_never_do(trust_mode: str, asks: bool) -> None:
-    """Ask mode gates the file tools; the screen's wizard writes stay ungated in every mode."""
+def test_the_file_tools_and_wizard_writes_ask_only_in_ask_mode(trust_mode: str, asks: bool) -> None:
+    """Ask mode gates the file tools and the screen's wizard writes (SKY-755); protected settings always ask."""
     assert generalist_module._needs_approval(WRITE_FILE_TOOL, trust_mode) is asks
     assert generalist_module._needs_approval(EDIT_FILE_TOOL, trust_mode) is asks
-    assert generalist_module._screen_needs_approval("update_wizard_state", trust_mode) is False
-    assert generalist_module._screen_needs_approval("change_protected_setting", trust_mode) is True
+    assert generalist_module._needs_approval("update_wizard_state", trust_mode) is asks
+    assert generalist_module._needs_approval("change_protected_setting", trust_mode) is True
 
 
 @pytest.mark.asyncio
