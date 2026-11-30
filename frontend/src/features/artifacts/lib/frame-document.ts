@@ -37,14 +37,18 @@ function script(src: string, integrity: string): string {
   return `<script src="${src}" integrity="${integrity}" crossorigin="anonymous"></script>`;
 }
 
-// No connect-src, and images only from data and blob URLs, so a preview
-// cannot fetch, post or load an image from outside. form-action and base-uri
-// stop a form post and a base URL that points links elsewhere. The policy
-// cannot stop the frame's script from moving the frame itself to another
-// page, so a preview can still send one GET with data in its URL. The error
-// hook posts when the document leaves, and ArtifactFrame then removes the
-// frame, so the other page does not stay on screen. A second load of the
-// frame removes it too, for a move that comes before the hook runs.
+// The policy limits what a preview loads; it does not stop every way out.
+// With no connect-src, fetch, XHR, WebSocket and beacons fail, and images
+// come only from data and blob URLs. form-action and base-uri stop a form
+// post and a base URL that points links elsewhere. A preview can still send
+// data out: CSP does not cover WebRTC or DNS lookups, scripts and styles can
+// request any path on the CDN, and the frame can move itself to another page
+// with data in the URL. The sandbox keeps the app's cookies, storage and DOM
+// away, so what can leave is only the artifact's own content and what the
+// user types into the preview. When the frame moves, the error hook posts as
+// the document leaves and ArtifactFrame removes the frame, so the other page
+// does not stay on screen. A second load of the frame removes it too, for a
+// move that comes before the hook runs.
 const CSP = [
   "default-src 'none'",
   `script-src 'unsafe-inline' 'unsafe-eval' ${CDN}`,
@@ -73,9 +77,14 @@ function errorHook(token: string): string {
   const type = scriptJson(FRAME_ERROR);
   const left = scriptJson(FRAME_LEFT);
   // The hook keeps `parent` before the artifact's code runs, which can replace the global.
+  // A srcdoc document resolves `#id` against the app's URL, so a same-page link would
+  // load another page into the frame. The click hook scrolls in place instead.
   return (
     `<script>(function(){var P=parent;function send(m){P.postMessage({type:${type},token:${t},message:m==null?"":String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
+    `addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a[href],area[href]"),h=a&&a.getAttribute("href");` +
+    `if(!h||h.charAt(0)!=="#")return;e.preventDefault();var id=h.slice(1);try{id=decodeURIComponent(id)}catch(x){}` +
+    `var el=id&&document.getElementById(id);if(el)el.scrollIntoView();else if(!id||id.toLowerCase()==="top")scrollTo(0,0)},true);` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
     `addEventListener("pagehide",function(){P.postMessage({type:${left},token:${t}},"*")});})()</script>`

@@ -65,6 +65,7 @@ const TAB = '[role="group"] button:not([aria-label])';
 const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
 const { ArtifactFrame } = await import("./ArtifactFrame");
 const { FRAME_ERROR, FRAME_LEFT } = await import("../lib/frame-document");
+const { ArtifactPreview } = await import("./renderers");
 
 void it("an open adds a tab and selects it; a second open of it keeps one tab", () => {
   let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "Plan", kind: "markdown" });
@@ -608,6 +609,14 @@ void it("a draft from a hidden wizard step does not ask to show the pane", async
   const draft = { callId: "c-hidden-draft", artifactId: null, title: "", kind: null, content: null };
   await act(async () => publishArtifactDraft(draft));
   assert.equal(opened, 0);
+  // The draft does not take the selection, so a phone pane opens no dialog over the visible step.
+  await view.render(
+    <div hidden>
+      <PaneHost phone changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+    </div>,
+  );
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
   await act(async () => endArtifactDraft({ callId: "c-hidden-draft", artifactId: null, failed: false }));
   await view.unmount();
 });
@@ -622,7 +631,33 @@ void it("a hidden pane still records the tab that a finished call opens", async 
   await act(async () => void openArtifact({ id: "a1", callId: "c-hidden-open", title: "Plan" }));
   assert.deepEqual(artifactTabs(view.host), ["Plan"]);
   assert.equal(opened, 0);
+  await view.render(
+    <div hidden>
+      <PaneHost phone changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+    </div>,
+  );
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
   await view.unmount();
+});
+
+void it("an SVG link to its own page has no target, so a click cannot move the frame", async () => {
+  const svg =
+    '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a href="#x"><text>t</text></a>' +
+    '<a xlink:href=" #y"><text>u</text></a><a href="https://example.test/"><text>v</text></a>' +
+    '<linearGradient id="g" href="#x"/></svg>';
+  const view = await mount(<ArtifactPreview kind="svg" content={svg} title="Logo" onError={() => {}} />);
+  const doc = view.host.querySelector("iframe")?.getAttribute("srcdoc") ?? "";
+  assert.ok(doc.includes("<text>t</text>"));
+  assert.doesNotMatch(doc, /<a[^>]*href="\s*#/);
+  // A link to another page stays; the frame's second-load check handles it.
+  assert.match(doc, /<a href="https:\/\/example\.test\/">/);
+  // Only links lose a fragment target; a gradient still points at its source.
+  assert.match(doc, /<lineargradient id="g" href="#x"/i);
+  await view.unmount();
+  // The strip is local to this preview; other sanitizing keeps fragment links.
+  const DOMPurify = (await import("dompurify")).default;
+  assert.match(DOMPurify.sanitize('<a href="#x">x</a>'), /href="#x"/);
 });
 
 void it("the old-version notice shows only for a version older than the latest", async () => {

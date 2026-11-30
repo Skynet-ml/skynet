@@ -118,6 +118,31 @@ test("an error with no text posts an empty message, not \"undefined\"", () => {
   assert.equal(parseFrameError({ type: FRAME_ERROR, token: "a", message: "" }, "a"), "");
 });
 
+test("a same-page link scrolls in the frame and does not move the frame to another page", () => {
+  const { context, on } = runHook("t1");
+  const scrolled: string[] = [];
+  const element = (id: string) => ({ scrollIntoView: () => scrolled.push(id) });
+  context.document = { getElementById: (id: string) => (id === "a b" || id === "top" ? element(id) : null) };
+  context.scrollTo = (x: number, y: number) => scrolled.push(`top:${x},${y}`);
+  const click = (href: string | null) => {
+    let prevented = false;
+    const link = { getAttribute: (name: string) => (name === "href" ? href : null) };
+    on.click?.({
+      target: { closest: (selector: string) => (href !== null && selector.includes("[href]") ? link : null) },
+      preventDefault: () => (prevented = true),
+    });
+    return prevented;
+  };
+  assert.equal(click("#a%20b"), true);
+  assert.equal(click("#"), true);
+  assert.equal(click("#top"), true);
+  assert.equal(click("#missing"), true);
+  // A link to another page keeps its default, so the frame's leave check still sees it.
+  assert.equal(click("https://example.test/#a"), false);
+  assert.equal(click(null), false);
+  assert.deepEqual(scrolled, ["a b", "top:0,0", "top"]);
+});
+
 test("a download name is safe and has an extension", () => {
   assert.equal(downloadName("Report", "markdown"), "Report.md");
   assert.equal(downloadName("main.py", "code"), "main.py");

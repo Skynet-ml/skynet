@@ -79,6 +79,7 @@ export type PaneAction =
   | ({ type: "open" } & ArtifactOpen)
   | { type: "draft"; draft: ArtifactDraft }
   | ({ type: "draft_end" } & ArtifactDraftEnd)
+  | { type: "record"; action: ({ type: "open" } & ArtifactOpen) | { type: "draft"; draft: ArtifactDraft } }
   | { type: "close"; key: string }
   | { type: "select"; key: string }
   | { type: "title"; key: string; title: string }
@@ -216,6 +217,12 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
         };
       return paneReducer(state, { type: "close", key });
     }
+    case "record": {
+      // A pane off screen keeps its tabs current, but its selection stays, so a phone opens no dialog.
+      const next = paneReducer(state, action.action);
+      const kept = state.selected === CHANGES_TAB || next.tabs.some((t) => t.key === state.selected);
+      return { ...next, selected: kept ? state.selected : next.selected };
+    }
     case "close": {
       const at = state.tabs.findIndex((t) => t.key === action.key);
       if (at < 0) return state;
@@ -278,7 +285,8 @@ export function endArtifactDraft(end: ArtifactDraftEnd): void {
  *   onOpen: Called when an event opens or selects an artifact, so the host can show the pane.
  *   enabled: False leaves the events alone, so the pane shows only Changes.
  *   root: The pane's element. Under a `hidden` ancestor (a wizard step not on
- *     screen) the pane takes no card click and does not ask to be shown.
+ *     screen) the pane takes no card click, does not ask to be shown and
+ *     does not change its selection.
  *
  * Returns:
  *   The tabs and selection, and the dispatch for the pane's own controls.
@@ -301,7 +309,7 @@ export function useArtifactPane(
       const detail = (e as CustomEvent<ArtifactOpen>).detail;
       if (!onScreen()) {
         // A finished call still settles its tab; a card click goes to the card's own dialog.
-        if (detail.callId) dispatch({ type: "open", ...detail });
+        if (detail.callId) dispatch({ type: "record", action: { type: "open", ...detail } });
         return;
       }
       shown = true;
@@ -311,10 +319,15 @@ export function useArtifactPane(
     const started = new Set<string>();
     const draft = (e: Event) => {
       const detail = (e as CustomEvent<ArtifactDraft>).detail;
-      dispatch({ type: "draft", draft: detail });
+      const visible = onScreen();
+      dispatch(
+        visible
+          ? { type: "draft", draft: detail }
+          : { type: "record", action: { type: "draft", draft: detail } },
+      );
       if (detail.replaces && started.delete(detail.replaces)) started.add(detail.callId);
       // Only a draft's start shows the pane, so a user who hides it keeps it hidden.
-      if (started.has(detail.callId) || !onScreen()) return;
+      if (started.has(detail.callId) || !visible) return;
       started.add(detail.callId);
       onOpenRef.current?.();
     };
