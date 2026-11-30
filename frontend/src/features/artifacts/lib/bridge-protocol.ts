@@ -50,6 +50,16 @@ const MAX_ESTIMATE_ROWS = 100_000;
 const MAX_CONNECTOR_CHARS = 64;
 const MAX_REF_CHARS = 2048;
 const MAX_SEARCH_CHARS = 200;
+// The same limits as the job routes take (SKY-1053).
+const MAX_JOB_TITLE_CHARS = 200;
+const MAX_JOB_COMMAND_CHARS = 4000;
+const MAX_JOB_PROMPT_CHARS = 20_000;
+const MAX_JOB_PATH_CHARS = 255;
+const MIN_JOB_SECONDS = 10;
+const MAX_JOB_SECONDS = 21_600;
+/** The sandbox tools an agent job may get (SKY-1053). */
+export const JOB_TOOLS = ["run_command", "read_file", "write_file"] as const;
+export type JobTool = (typeof JOB_TOOLS)[number];
 /** The read tools of a connector that an artifact may run (SKY-1052). */
 export const CONNECTOR_TOOLS = ["browse", "preview"] as const;
 export type ConnectorTool = (typeof CONNECTOR_TOOLS)[number];
@@ -62,6 +72,9 @@ export const BRIDGE_METHODS = [
   "model.call",
   "model.estimate",
   "connectors.call",
+  "jobs.start",
+  "jobs.stop",
+  "jobs.list",
 ] as const;
 export type BridgeMethod = (typeof BRIDGE_METHODS)[number];
 
@@ -83,6 +96,7 @@ export type BridgeErrorCode =
   | "connector_denied"
   | "not_connected"
   | "reconnect_required"
+  | "job_limit"
   | "failed";
 
 export interface BridgeRowWrite {
@@ -100,6 +114,26 @@ export interface BridgeParams {
   "model.call": { model: string; prompt: string; max_tokens?: number };
   "model.estimate": { model: string; prompt: string; rows?: number; max_tokens?: number };
   "connectors.call": { connector: string; tool: ConnectorTool; args?: Record<string, unknown> };
+  "jobs.start": JobSpec;
+  "jobs.stop": { job_id: string };
+  "jobs.list": Record<string, never>;
+}
+
+/** A background job to start, as the job routes take it (SKY-1053). */
+export interface JobSpec {
+  kind: "script" | "agent";
+  title?: string;
+  /** The shell command of a script job. */
+  command?: string;
+  /** The files a script job gets, by relative path. */
+  files?: Record<string, string>;
+  /** The task of an agent job. */
+  prompt?: string;
+  tools?: JobTool[];
+  model?: string;
+  /** Let the job reach the network; off by default. */
+  network?: boolean;
+  max_seconds?: number;
 }
 
 export type BridgeRequest = {
@@ -117,6 +151,8 @@ export interface BridgeError {
   cap_cents?: number;
   /** For a connector the user did not connect, or must connect again: its name or slug. */
   connector?: string;
+  /** For a job limit: the most running jobs of the artifact or of the user. */
+  max?: number;
 }
 
 /** A cost range in cents; a BYOK call has no Skynet model fee. */
@@ -232,6 +268,13 @@ function isConnectorArgs(tool: ConnectorTool, args: unknown): boolean {
   );
 }
 
+function isJobFiles(files: unknown, budget: Budget): boolean {
+  if (!isObj(files)) return false;
+  return Object.entries(files).every(
+    ([path, text]) => isText(path, 1, MAX_JOB_PATH_CHARS) && typeof text === "string" && (budget.chars -= text.length) >= 0,
+  );
+}
+
 const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
   "data.read": (p) =>
     hasOnly(p, ["limit", "offset"]) &&
@@ -262,6 +305,20 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
     isText(p.connector, 1, MAX_CONNECTOR_CHARS) &&
     (CONNECTOR_TOOLS as readonly unknown[]).includes(p.tool) &&
     (p.args === undefined || isConnectorArgs(p.tool as ConnectorTool, p.args)),
+  "jobs.start": (p, budget) =>
+    hasOnly(p, ["kind", "title", "command", "files", "prompt", "tools", "model", "network", "max_seconds"]) &&
+    (p.kind === "script" || p.kind === "agent") &&
+    (p.title === undefined || isText(p.title, 0, MAX_JOB_TITLE_CHARS)) &&
+    (p.command === undefined || isText(p.command, 0, MAX_JOB_COMMAND_CHARS)) &&
+    (p.files === undefined || isJobFiles(p.files, budget)) &&
+    (p.prompt === undefined || isText(p.prompt, 0, MAX_JOB_PROMPT_CHARS)) &&
+    (p.tools === undefined ||
+      (Array.isArray(p.tools) && p.tools.every((tool) => (JOB_TOOLS as readonly unknown[]).includes(tool)))) &&
+    (p.model === undefined || isText(p.model, 1, MAX_MODEL_CHARS)) &&
+    (p.network === undefined || typeof p.network === "boolean") &&
+    (p.max_seconds === undefined || isInt(p.max_seconds, MIN_JOB_SECONDS, MAX_JOB_SECONDS)),
+  "jobs.stop": (p) => hasOnly(p, ["job_id"]) && isText(p.job_id, 1, MAX_ID_CHARS),
+  "jobs.list": (p) => hasOnly(p, []),
 };
 
 function isMethod(value: unknown): value is BridgeMethod {

@@ -27,6 +27,7 @@ from sqlalchemy.pool import StaticPool
 from core.api import mcp_mount
 from core.api.auth import get_authenticated_user
 from core.api.routers import artifacts as artifacts_router
+from core.api.routers.artifact_jobs import create_artifact_jobs_router
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.config import settings
 from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
@@ -79,6 +80,7 @@ from core.service_gateway.agents.generalist import (
 from core.service_gateway.agents.github_mcp import tool_from_mcp
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
+from core.storage.artifacts import ArtifactJobStore, ArtifactStore
 from core.storage.models import AgentConversationModel, AgentFeedbackReportModel, AgentMessageModel, Base
 
 from .test_pi_react import _simulated_pi
@@ -3863,14 +3865,26 @@ async def test_the_folder_shell_tools_never_ask_for_approval() -> None:
         assert [event["event"] for event in events] == ["tool_start", "tool_end"]
 
 
-_ARTIFACT_NAMES = {"create_artifact", "rewrite_artifact", "update_artifact", "get_artifact", "list_artifacts"}
+# The job tools of SKY-1053 come and go with the page tools, in one prompt section.
+_ARTIFACT_NAMES = {
+    "create_artifact",
+    "rewrite_artifact",
+    "update_artifact",
+    "get_artifact",
+    "list_artifacts",
+    "job_start",
+    "job_stop",
+    "job_list",
+    "job_output",
+    "job_message",
+}
 # The artifact routes the agent does not get in SKY-1047.
 _UNGIVEN_ARTIFACT_NAMES = {"list_artifact_versions", "get_artifact_version", "delete_artifact"}
 
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_artifact_tools_follow_the_switch(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
-    """The chat gets the five artifact tools only while ``artifacts_enabled`` is on (SKY-1047)."""
+    """The chat gets the artifact tools only while ``artifacts_enabled`` is on (SKY-1047)."""
     monkeypatch.setattr(settings, "artifacts_enabled", enabled)
     for state in (WizardState(), cast(WizardState, _READY)):
         allowed = tools_for(state)
@@ -4118,6 +4132,111 @@ async def test_turn_without_the_switch_or_a_stored_chat_has_no_artifact_tool(
     assert not offered & (_ARTIFACT_NAMES | _UNGIVEN_ARTIFACT_NAMES)
     assert "list_models_for_agent" in offered
     assert "* Artifacts:" not in lm.requests[0]["messages"][0]["content"]
+
+
+_JOB_NAMES = {"job_start", "job_stop", "job_list", "job_output", "job_message"}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_job_tools_follow_the_switch(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    """The chat gets the five job tools only while ``artifacts_enabled`` is on (SKY-1053)."""
+    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+    for state in (WizardState(), cast(WizardState, _READY)):
+        allowed = tools_for(state)
+        assert (allowed & _JOB_NAMES) == (_JOB_NAMES if enabled else set())
+
+
+def test_job_tools_ask_by_what_they_spend() -> None:
+    """A job start asks like a paid action; a stop and a message ask like a safe change; reads never ask."""
+    assert "job_start" in generalist_module._DESTRUCTIVE_TOOLS
+    assert {"job_stop", "job_message"} <= generalist_module._SAFE_MUTATIONS
+    for name in ("job_list", "job_output"):
+        assert name not in generalist_module._DESTRUCTIVE_TOOLS | generalist_module._SAFE_MUTATIONS
+
+
+def test_job_rule_names_each_job_tool_and_leaves_without_them() -> None:
+    """The artifact section names every job tool, and it leaves on a turn with no artifact tool."""
+    base = {"list_models_for_agent", "open_page", "update_wizard_state"}
+    with_tools = generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base | _ARTIFACT_NAMES | _JOB_NAMES)
+    without = generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base)
+    for name in _JOB_NAMES:
+        assert f"``{name}``" in with_tools
+        assert f"``{name}``" not in without
+
+
+@pytest.mark.asyncio
+async def test_projected_job_tools_reach_the_mcp_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The five job routes are agent tools in ``/mcp``; the card's own read is not."""
+    monkeypatch.setattr(settings, "artifacts_enabled", True)
+    app = FastAPI()
+    app.include_router(create_artifact_jobs_router(job_store=MagicMock()))
+    mcp = FastMCP.from_fastapi(
+        app=app,
+        name="test",
+        route_maps=[RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL), RouteMap(mcp_type=MCPType.EXCLUDE)],
+        mcp_component_fn=mcp_mount._trim_tool_spec,
+    )
+    async with Client(mcp) as client:
+        names = {spec.name for spec in await client.list_tools()}
+    assert names == _JOB_NAMES
+
+
+def _ended_job(engine: Any, username: str = "bob", chat: str = "c1") -> str:
+    """Create an artifact in a chat with one stopped job.
+
+    Args:
+        engine: The database.
+        username: The owner.
+        chat: The chat.
+
+    Returns:
+        The job id.
+    """
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id=chat, username=username, title="t"))
+        session.commit()
+    artifact = ArtifactStore(engine).create(username, conversation_id=chat, kind="app", title="t", content="x")
+    jobs = ArtifactJobStore(engine)
+    request = {"kind": "script", "title": "Count", "network": False, "max_seconds": 60, "command": "x", "files": {}}
+    job = jobs.create(username, artifact.id, request)
+    jobs.stop(username, job.id)
+    return job.id
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_job_notices_reach_the_next_turn_once(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    """An ended job gives one notice block on the chat's next turn, and none with the switch off."""
+    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    job_id = _ended_job(engine)
+    target = FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1)
+
+    block = generalist_module.job_notices_block(target)
+
+    if enabled:
+        assert block.startswith("<job_notices>\n")
+        notice = json.loads(block.splitlines()[1])
+        assert (notice["job_id"], notice["status"], notice["reason"]) == (job_id, "stopped", "stopped_by_user")
+        assert generalist_module.job_notices_block(target) == ""
+    else:
+        assert block == ""
+    assert generalist_module.job_notices_block(None) == ""
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_the_turn_puts_the_job_notices_before_the_user_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stored chat's turn shows the ended jobs to the model ahead of the user's words."""
+    monkeypatch.setattr(
+        generalist_module, "job_notices_block", lambda target: "<job_notices>\n{}\n</job_notices>\n\n" if target else ""
+    )
+    lm, _seen, _events = await _artifact_turn(
+        monkeypatch, enabled=True, stored=True, script=[("submit", {"assistant_message": "Hi."})]
+    )
+    user_text = json.dumps(lm.requests[0]["messages"], ensure_ascii=False)
+    assert "<job_notices>" in user_text
+    assert user_text.index("<job_notices>") < user_text.index("show my runs as a page")
 
 
 class _RecordingMCPSession:

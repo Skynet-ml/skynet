@@ -1,5 +1,6 @@
 // Client for the artifact routes (SKY-1046), the bridge routes (SKY-1049),
-// the Model block's budget route (SKY-1050) and the Connectors block's grant route (SKY-1052).
+// the Model block's budget route (SKY-1050), the Connectors block's grant route (SKY-1052)
+// and the job routes (SKY-1053).
 // Every artifact call and type of the frontend goes through this module.
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
@@ -93,4 +94,37 @@ export const bridgeApi: BridgeApi = {
   modelEstimate: (id, params): Promise<ModelEstimate> => call(`${bridge(id)}/model/estimate`, send("POST", params)),
   connectorCall: (id, params): Promise<unknown> =>
     call(`${bridge(id)}/connectors/call`, send("POST", params)).then((body) => (body as { result: unknown }).result),
+  jobStart: (id, spec): Promise<ArtifactJob> => call(`${bridge(id)}/jobs`, send("POST", spec)),
+  jobStop: (id, jobId): Promise<ArtifactJob> =>
+    call(`${bridge(id)}/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
+  jobList: (id): Promise<ArtifactJob[]> => call(`${bridge(id)}/jobs`),
 };
+
+/** A background job of an artifact, as the job routes return it (SKY-1053). */
+export interface ArtifactJob {
+  id: string;
+  artifact_id: string;
+  kind: string;
+  title: string;
+  status: "queued" | "running" | "completed" | "failed" | "stopped";
+  reason: string | null;
+  network: boolean;
+  max_seconds: number;
+  progress: { text: string; done?: number | null; total?: number | null } | null;
+  summary: string | null;
+  cost_cents: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const jobPath = (jobId: string) => `/artifact-jobs/${encodeURIComponent(jobId)}`;
+
+/** Read one of the user's jobs, for the chat's job card. */
+export function getArtifactJob(jobId: string): Promise<ArtifactJob> {
+  return call(jobPath(jobId));
+}
+
+/** Stop one of the user's jobs from the chat's job card. */
+export function stopArtifactJob(jobId: string): Promise<ArtifactJob> {
+  return call(`${jobPath(jobId)}/stop`, { method: "POST" });
+}

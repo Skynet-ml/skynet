@@ -62,6 +62,18 @@ function api(overrides: Partial<BridgeApi> = {}): BridgeApi & { calls: string[] 
       calls.push(`connector:${id}:${params.connector}:${params.tool}:${JSON.stringify(params.args)}`);
       return { entries: [] };
     },
+    jobStart: async (id, spec) => {
+      calls.push(`job-start:${id}:${spec.kind}:${spec.network ?? false}`);
+      return { id: "j1", artifact_id: id, status: "queued" };
+    },
+    jobStop: async (id, jobId) => {
+      calls.push(`job-stop:${id}:${jobId}`);
+      return { id: jobId, artifact_id: id, status: "stopped" };
+    },
+    jobList: async (id) => {
+      calls.push(`job-list:${id}`);
+      return [];
+    },
     ...overrides,
   };
 }
@@ -87,7 +99,7 @@ describe("parseBridgeMessage", () => {
   });
 
   it("rejects an unknown method with a typed error", () => {
-    const parsed = parseBridgeMessage(request("1", "jobs.start"), TOKEN);
+    const parsed = parseBridgeMessage(request("1", "jobs.restart"), TOKEN);
     assert.deepEqual(parsed, { kind: "reject", id: "1", code: "unknown_method" });
   });
 
@@ -122,6 +134,22 @@ describe("parseBridgeMessage", () => {
       ["connectors.call", { connector: "github", tool: "preview", args: {} }],
       ["connectors.call", { connector: "github", tool: "preview", args: { ref: "" } }],
       ["connectors.call", { connector: "github", tool: "preview", args: { ref: 1 } }],
+      ["jobs.start", {}],
+      ["jobs.start", { kind: "shell", command: "ls" }],
+      ["jobs.start", { kind: "script", command: "c".repeat(4001) }],
+      ["jobs.start", { kind: "script", title: "t".repeat(201) }],
+      ["jobs.start", { kind: "script", files: { "": "x" } }],
+      ["jobs.start", { kind: "script", files: { "a.py": 1 } }],
+      ["jobs.start", { kind: "agent", prompt: "p".repeat(20_001) }],
+      ["jobs.start", { kind: "agent", prompt: "p", tools: ["browse"] }],
+      ["jobs.start", { kind: "script", network: "yes" }],
+      ["jobs.start", { kind: "script", max_seconds: 9 }],
+      ["jobs.start", { kind: "script", max_seconds: 21_601 }],
+      ["jobs.start", { kind: "script", artifact_id: "other" }],
+      ["jobs.stop", {}],
+      ["jobs.stop", { job_id: "" }],
+      ["jobs.stop", { job_id: "j1", artifact_id: "other" }],
+      ["jobs.list", { artifact_id: "other" }],
     ];
     for (const [method, params] of bad) {
       assert.deepEqual(parseBridgeMessage(request("1", method, params), TOKEN), {
@@ -242,7 +270,7 @@ describe("createBridgeHost", () => {
   it("answers an unknown method with a typed error", async () => {
     const frame = fakeFrame();
     const { handle } = host(frame);
-    await handle({ source: frame, data: request("9", "jobs.start") });
+    await handle({ source: frame, data: request("9", "jobs.restart") });
     const reply = frame.posted[0]?.data;
     assert.equal(reply?.ok, false);
     assert.equal(reply && !reply.ok && reply.error.code, "unknown_method");
@@ -469,6 +497,69 @@ describe("createBridgeHost", () => {
     });
     assert.deepEqual(calls.calls, ['connector:a1:github:browse:{}', 'connector:a1:github:preview:{"ref":"r"}']);
     assert.deepEqual(frame.posted[0]?.data, { type: BRIDGE_RESPONSE, id: "1", ok: true, result: { entries: [] } });
+  });
+
+  it("starts, stops and lists jobs only on the frame's own artifact", async () => {
+    const frame = fakeFrame();
+    const calls = api();
+    const { handle } = host(frame, { api: calls });
+    await handle({
+      source: frame,
+      data: request("1", "jobs.start", { kind: "script", command: "python a.py", files: { "a.py": "print(1)" } }),
+    });
+    await handle({ source: frame, data: request("2", "jobs.start", { kind: "agent", prompt: "p", network: true }) });
+    await handle({ source: frame, data: request("3", "jobs.stop", { job_id: "j1" }) });
+    await handle({ source: frame, data: request("4", "jobs.list") });
+    assert.deepEqual(calls.calls, ["job-start:a1:script:false", "job-start:a1:agent:true", "job-stop:a1:j1", "job-list:a1"]);
+    assert.deepEqual(frame.posted[0]?.data, {
+      type: BRIDGE_RESPONSE,
+      id: "1",
+      ok: true,
+      result: { id: "j1", artifact_id: "a1", status: "queued" },
+    });
+  });
+
+  it("maps the job limits to job_limit with the most jobs, and asks the chat for a first cap", async () => {
+    const frame = fakeFrame();
+    const asked: ArtifactBudgetRequest[] = [];
+    const errors = [
+      Object.assign(new Error("x"), { status: 429, code: "artifacts.jobs.limit_artifact", params: { max: 3 } }),
+      Object.assign(new Error("x"), { status: 429, code: "artifacts.jobs.limit_user", params: { max: 10 } }),
+      Object.assign(new Error("x"), { status: 422, code: "artifacts.jobs.max_runtime", params: { max: 21600 } }),
+      Object.assign(new Error("x"), {
+        status: 409,
+        code: "artifacts.bridge.budget_needed",
+        params: { default_cap_cents: 500 },
+      }),
+    ];
+    let next = 0;
+    const { handle } = host(frame, {
+      api: api({ jobStart: async () => Promise.reject(errors[next++]) }),
+      onBudget: (budget) => asked.push(budget),
+    });
+    for (const id of ["1", "2", "3", "4"]) {
+      await handle({ source: frame, data: request(id, "jobs.start", { kind: "script", command: "ls" }) });
+    }
+    const codes = frame.posted.map(({ data }) => (data.ok ? null : data.error));
+    assert.deepEqual(codes, [
+      { code: "job_limit", max: 3 },
+      { code: "job_limit", max: 10 },
+      { code: "invalid_message" },
+      { code: "budget_needed" },
+    ]);
+    assert.equal(asked.length, 1);
+    assert.ok(asked[0]!.kind === "budget_needed");
+    assert.equal(asked[0]!.defaultCapCents, 500);
+    assert.equal(asked[0]!.estimate, null);
+  });
+
+  it("answers not_found for a job of another artifact", async () => {
+    const frame = fakeFrame();
+    const missing = Object.assign(new Error("x"), { status: 404, code: "artifacts.jobs.not_found" });
+    const { handle } = host(frame, { api: api({ jobStop: async () => Promise.reject(missing) }) });
+    await handle({ source: frame, data: request("1", "jobs.stop", { job_id: "other-job" }) });
+    const reply = frame.posted[0]?.data;
+    assert.equal(reply && !reply.ok && reply.error.code, "not_found");
   });
 
   const grantNeeded = () =>

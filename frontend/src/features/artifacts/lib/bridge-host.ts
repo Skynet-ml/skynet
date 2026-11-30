@@ -13,6 +13,10 @@
  * the user. The chat keeps an allow, and the host runs the call again; a deny fails
  * to the frame with `connector_denied` and keeps nothing, so the next call
  * asks again. The frame has no method that grants a connector.
+ *
+ * A frame can start, stop and list the background jobs of its own artifact
+ * (SKY-1053). A job start that needs a first cap asks the chat, as a model
+ * call does.
  */
 
 import {
@@ -45,6 +49,9 @@ export interface BridgeApi {
   modelCall(artifactId: string, params: BridgeParams["model.call"]): Promise<unknown>;
   modelEstimate(artifactId: string, params: BridgeParams["model.estimate"]): Promise<unknown>;
   connectorCall(artifactId: string, params: BridgeParams["connectors.call"]): Promise<unknown>;
+  jobStart(artifactId: string, spec: BridgeParams["jobs.start"]): Promise<unknown>;
+  jobStop(artifactId: string, jobId: string): Promise<unknown>;
+  jobList(artifactId: string): Promise<unknown>;
 }
 
 /** A connector call that needs the user's allow before it runs (SKY-1052). */
@@ -210,6 +217,8 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "connectors.expired": "reconnect_required",
   "connectors.reconnect_required": "reconnect_required",
   "connectors.invalid_ref": "invalid_message",
+  "artifacts.jobs.limit_artifact": "job_limit",
+  "artifacts.jobs.limit_user": "job_limit",
 };
 
 function paramsOf(error: unknown): Record<string, unknown> {
@@ -254,6 +263,7 @@ export function bridgeError(error: unknown): BridgeError {
   if (mapped === "not_connected" || mapped === "reconnect_required") {
     return { code: mapped, connector: typeof params.provider === "string" ? params.provider : undefined };
   }
+  if (mapped === "job_limit") return { code: mapped, max: cents(params.max) };
   if (mapped) return { code: mapped };
   if (e.status === 403) return { code: "forbidden" };
   if (e.status === 404) return { code: "not_found" };
@@ -277,6 +287,12 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
       return api.modelEstimate(artifactId, request.params);
     case "connectors.call":
       return api.connectorCall(artifactId, { ...request.params, args: request.params.args ?? {} });
+    case "jobs.start":
+      return api.jobStart(artifactId, request.params);
+    case "jobs.stop":
+      return api.jobStop(artifactId, request.params.job_id);
+    case "jobs.list":
+      return api.jobList(artifactId);
   }
 }
 

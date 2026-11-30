@@ -1,0 +1,609 @@
+"""Run artifact background jobs in a sandbox: a script or a small agent loop (SKY-1053).
+
+A job is a row in ``artifact_jobs``. A worker thread claims a queued row, opens
+one box on the artifact's budget, runs the job and ends the row. The box
+reaches only the Skynet API (and package registries when the job asks for
+network), and it gets a scoped token that opens the bridge's Data, Storage and
+Model blocks of its own artifact only. The token stops working when the row
+ends.
+
+A script prints ``SKYNET_PROGRESS {"text": ..., "done": ..., "total": ...}``
+lines to report progress; every other line goes into the job's output. An
+agent job runs its model loop here in the worker, on the same budget, and
+uses the box through its tools.
+
+A monitor thread writes a heartbeat about every five seconds with the cost so
+far. When the row is stopped or deleted, the monitor closes the box, which
+ends the command that runs in it. A worker that dies writes no heartbeat; the
+next claim pass fails its job with ``worker_lost`` and never runs it again.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import threading
+import time
+from collections.abc import Callable, Mapping
+from contextlib import suppress
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+from sqlalchemy import Engine
+
+from ..api.errors import DomainError
+from ..api.routers.artifact_jobs import model_route
+from ..billing.budgets import BudgetInsufficientError, BudgetService
+from ..billing.model_dispatch import OpenRouterDispatcher
+from ..billing.model_gateway import ModelGateway
+from ..billing.protected_execution import bind_protected_sandbox
+from ..billing.runtime import BudgetRuntime, UsagePendingError
+from ..billing.signals import BudgetReached
+from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
+from ..config import HOSTED_TARGET_URLS, Settings
+from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
+from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSession, SandboxSpec
+from ..storage.artifacts import ArtifactJobRecord, ArtifactJobStore, ArtifactStore
+
+logger = logging.getLogger(__name__)
+
+PROGRESS_PREFIX = "SKYNET_PROGRESS "
+HEARTBEAT_SECONDS = 5.0
+# The box outlives the job's own limit by this much, so the limit ends the
+# command and not the box under it.
+BOX_SLACK_SECONDS = 120
+AGENT_MAX_STEPS = 50
+AGENT_MAX_TOKENS = 4000
+AGENT_COMMAND_SECONDS = 600.0
+TOOL_RESULT_CHARS = 8000
+SUMMARY_TAIL_CHARS = 1000
+MODEL_TIMEOUT_SECONDS = 300.0
+# A refused reservation is the cap: the box's lifetime or the next model call
+# does not fit in the rest of the artifact's budget.
+CAP_ERRORS: tuple[type[BaseException], ...] = (BudgetReached, BudgetInsufficientError)
+
+AGENT_SYSTEM = (
+    "You run as a background job of a Skynet artifact, in a Linux sandbox. "
+    "Use the tools to do the task. Call ``report_progress`` after each step that takes time. "
+    "The sandbox has SKYNET_API_URL, SKYNET_JOB_TOKEN and SKYNET_ARTIFACT_ID set: send the token "
+    "as a Bearer header to the artifact bridge routes to read or write the artifact's data and storage, "
+    "or to call a model. When the task is done, call ``finish`` with a short summary."
+)
+
+_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    "run_command": {
+        "description": "Run a bash command in the sandbox and return its exit code and output.",
+        "parameters": {
+            "type": "object",
+            "properties": {"command": {"type": "string"}},
+            "required": ["command"],
+        },
+    },
+    "read_file": {
+        "description": "Read a text file in the sandbox, by a path relative to the work folder.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+    },
+    "write_file": {
+        "description": "Write a text file in the sandbox, by a path relative to the work folder.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+            "required": ["path", "content"],
+        },
+    },
+    "report_progress": {
+        "description": "Show one progress line on the job's chat card, with optional counts.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "done": {"type": "integer"},
+                "total": {"type": "integer"},
+            },
+            "required": ["text"],
+        },
+    },
+    "finish": {
+        "description": "End the job with a short summary of the result.",
+        "parameters": {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]},
+    },
+}
+
+
+class ModelCallError(RuntimeError):
+    """The provider answered an agent step with an error."""
+
+
+@dataclass
+class JobBox:
+    """The open box of one job, with its cost so far and the agent's model call.
+
+    Attributes:
+        session: The sandbox.
+        spent_cents: Returns the job's spend on the artifact's budget so far.
+        close: Closes the box and settles its usage.
+        chat: Sends one chat request and returns the assistant message; None
+            for a script job.
+    """
+
+    session: SandboxSession
+    spent_cents: Callable[[], int]
+    close: Callable[[], None]
+    chat: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+
+BoxOpener = Callable[[ArtifactJobRecord, str], JobBox]
+
+
+def job_api_url(settings: Settings) -> str:
+    """Return the public API origin that the box calls with its token.
+
+    Args:
+        settings: The deployment settings.
+
+    Returns:
+        The staging or production API of this deployment, else the hosted API setting.
+    """
+    known = HOSTED_TARGET_URLS.get(settings.app_environment)
+    return known[1] if known else settings.hosted_api_url
+
+
+def job_hosts(api_url: str, network: bool) -> tuple[str, ...]:
+    """Return the hosts that a job's box may reach.
+
+    The sandbox broker takes only named hosts, so "network on" means the
+    package registries as well as the API, not the whole internet.
+
+    Args:
+        api_url: The API origin.
+        network: Whether the job asked for network.
+
+    Returns:
+        The sorted host names.
+    """
+    hosts = {urlsplit(api_url).hostname or ""} - {""}
+    if network:
+        hosts |= set(PACKAGE_REGISTRY_HOSTS)
+    return tuple(sorted(hosts))
+
+
+def parse_progress(line: str) -> tuple[str, int | None, int | None] | None:
+    """Read one ``SKYNET_PROGRESS`` line.
+
+    Args:
+        line: One output line, without its line end.
+
+    Returns:
+        The text and the optional done and total counts, or None when the
+        line is not a valid progress line.
+    """
+    if not line.startswith(PROGRESS_PREFIX):
+        return None
+    try:
+        value = json.loads(line[len(PROGRESS_PREFIX) :])
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+        return None
+    counts = [value.get(key) for key in ("done", "total")]
+    done, total = (item if isinstance(item, int) and not isinstance(item, bool) else None for item in counts)
+    return value["text"], done, total
+
+
+class OutputSink:
+    """Split a command's streamed output into lines: progress lines update the card, the rest is output."""
+
+    def __init__(self, jobs: ArtifactJobStore, job_id: str) -> None:
+        """Bind the sink to one job.
+
+        Args:
+            jobs: The job store.
+            job_id: The job.
+        """
+        self._jobs = jobs
+        self._job_id = job_id
+        self._partial = ""
+        self._lock = threading.Lock()
+        self.tail = ""
+
+    def __call__(self, _stream: str, data: str) -> None:
+        """Take one piece of output from stdout or stderr.
+
+        Args:
+            _stream: ``stdout`` or ``stderr``; both go to one output.
+            data: The new text.
+        """
+        with self._lock:
+            text = self._partial + data
+            *lines, self._partial = text.split("\n")
+            self._write(lines)
+
+    def flush(self) -> None:
+        """Write the last line that had no line end."""
+        with self._lock:
+            if self._partial:
+                self._write([self._partial])
+                self._partial = ""
+
+    def _write(self, lines: list[str]) -> None:
+        """Store the complete lines.
+
+        Args:
+            lines: Lines without their line ends.
+        """
+        plain: list[str] = []
+        for line in lines:
+            progress = parse_progress(line)
+            if progress is None:
+                plain.append(line)
+            else:
+                self._jobs.progress(self._job_id, *progress)
+        if plain:
+            text = "\n".join(plain) + "\n"
+            self._jobs.append_output(self._job_id, text)
+            self.tail = (self.tail + text)[-SUMMARY_TAIL_CHARS:]
+
+
+class Monitor:
+    """Write the job's heartbeat and close its box when the row is stopped or gone."""
+
+    def __init__(self, jobs: ArtifactJobStore, job_id: str, box: JobBox, interval: float) -> None:
+        """Prepare the monitor thread.
+
+        Args:
+            jobs: The job store.
+            job_id: The job.
+            box: The job's box.
+            interval: Seconds between heartbeats.
+        """
+        self._jobs = jobs
+        self._job_id = job_id
+        self._box = box
+        self._interval = interval
+        self._done = threading.Event()
+        self.ended = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name=f"artifact-job-{job_id}", daemon=True)
+
+    def start(self) -> None:
+        """Start the heartbeat thread."""
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the heartbeat thread and wait for it."""
+        self._done.set()
+        self._thread.join(timeout=self._interval + 5)
+
+    def _loop(self) -> None:
+        """Beat until the job ends; close the box when the row is no longer running."""
+        while not self._done.wait(self._interval):
+            try:
+                status = self._jobs.heartbeat(self._job_id, self._box.spent_cents())
+            except Exception:  # isolation boundary: one failed beat must not end the job; the sweep is the backstop
+                logger.warning("Artifact job %s heartbeat failed", self._job_id, exc_info=True)
+                continue
+            if status != "running":
+                self.ended.set()
+                with suppress(Exception):
+                    self._box.session.close()
+                return
+
+
+def _run_script(jobs: ArtifactJobStore, record: ArtifactJobRecord, box: JobBox) -> tuple[str, str | None, str]:
+    """Write the job's files and run its command.
+
+    Args:
+        jobs: The job store.
+        record: The job.
+        box: The job's box.
+
+    Returns:
+        The end status, the reason and the summary.
+    """
+    files = record.request.get("files") or {}
+    if files:
+        box.session.write_files(files)
+    sink = OutputSink(jobs, record.id)
+    result = box.session.run(str(record.request["command"]), timeout_seconds=float(record.max_seconds), on_output=sink)
+    sink.flush()
+    if result.timed_out:
+        return "failed", "time_limit", sink.tail
+    if result.exit_code != 0:
+        return "failed", "exit_code", f"Exit code {result.exit_code}.\n{sink.tail}"
+    return "completed", None, sink.tail
+
+
+def _tool_call(
+    jobs: ArtifactJobStore,
+    record: ArtifactJobRecord,
+    box: JobBox,
+    name: str,
+    args: Mapping[str, Any],
+    seconds_left: float,
+) -> str:
+    """Run one agent tool call.
+
+    Args:
+        jobs: The job store.
+        record: The job.
+        box: The job's box.
+        name: The tool name.
+        args: The tool arguments.
+        seconds_left: The time left before the job's limit.
+
+    Returns:
+        The tool result for the model.
+    """
+    allowed = set(record.request.get("tools") or ()) | {"report_progress"}
+    if name not in allowed:
+        return f"The tool {name} is not available."
+    if name == "report_progress":
+        done, total = (args.get(key) if isinstance(args.get(key), int) else None for key in ("done", "total"))
+        jobs.progress(record.id, str(args.get("text") or ""), done, total)
+        return "ok"
+    if name == "read_file":
+        text = box.session.read_file(str(args.get("path") or ""))
+        return "The file does not exist." if text is None else text[:TOOL_RESULT_CHARS]
+    if name == "write_file":
+        box.session.write_files({str(args.get("path") or ""): str(args.get("content") or "")})
+        return "ok"
+    sink = OutputSink(jobs, record.id)
+    result = box.session.run(
+        str(args.get("command") or ""),
+        timeout_seconds=max(1.0, min(AGENT_COMMAND_SECONDS, seconds_left)),
+        on_output=sink,
+    )
+    sink.flush()
+    output = (result.stdout + result.stderr)[-TOOL_RESULT_CHARS:]
+    return f"exit {result.exit_code}{' (timed out)' if result.timed_out else ''}\n{output}"
+
+
+def _run_agent(
+    jobs: ArtifactJobStore,
+    record: ArtifactJobRecord,
+    box: JobBox,
+    monitor: Monitor,
+    clock: Callable[[], float],
+) -> tuple[str, str | None, str | None]:
+    """Run the agent's model loop until it finishes, stops or meets a limit.
+
+    Args:
+        jobs: The job store.
+        record: The job.
+        box: The job's box and model call.
+        monitor: Tells when the row was stopped.
+        clock: Monotonic seconds.
+
+    Returns:
+        The end status, the reason and the summary.
+    """
+    assert box.chat is not None
+    request = record.request
+    names = [*(request.get("tools") or ()), "report_progress", "finish"]
+    tools = [{"type": "function", "function": {"name": name, **_TOOL_SCHEMAS[name]}} for name in names]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": AGENT_SYSTEM},
+        {"role": "user", "content": str(request["prompt"])},
+    ]
+    deadline = clock() + record.max_seconds
+    for _ in range(AGENT_MAX_STEPS):
+        if monitor.ended.is_set():
+            return "stopped", "stopped_by_user", None
+        if clock() >= deadline:
+            return "failed", "time_limit", None
+        messages.extend({"role": "user", "content": text} for text in jobs.take_messages(record.id))
+        reply = box.chat(
+            {"model": request["model"], "messages": messages, "tools": tools, "max_tokens": AGENT_MAX_TOKENS}
+        )
+        messages.append(reply)
+        content = reply.get("content") if isinstance(reply.get("content"), str) else ""
+        if content:
+            jobs.append_output(record.id, content + "\n")
+        calls = reply.get("tool_calls") or []
+        if not calls:
+            return "completed", None, content
+        for call in calls:
+            function = call.get("function") or {}
+            name = str(function.get("name") or "")
+            try:
+                args = json.loads(function.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            if not isinstance(args, dict):
+                args = {}
+            if name == "finish":
+                return "completed", None, str(args.get("summary") or content)
+            result = _tool_call(jobs, record, box, name, args, deadline - clock())
+            messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
+    return "failed", "step_limit", None
+
+
+def run_claimed_job(
+    jobs: ArtifactJobStore,
+    record: ArtifactJobRecord,
+    token: str,
+    open_box: BoxOpener,
+    *,
+    heartbeat_seconds: float = HEARTBEAT_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> ArtifactJobRecord | None:
+    """Run one claimed job to its end and write the end state with its chat notice.
+
+    Args:
+        jobs: The job store.
+        record: The claimed, running job.
+        token: The job's scoped token.
+        open_box: Opens the job's box on the artifact's budget.
+        heartbeat_seconds: Seconds between heartbeats.
+        clock: Monotonic seconds, for the agent's time limit.
+
+    Returns:
+        The ended job, or None when its artifact was deleted.
+    """
+    status, reason, summary = "failed", "internal_error", None
+    box: JobBox | None = None
+    monitor: Monitor | None = None
+    try:
+        box = open_box(record, token)
+        monitor = Monitor(jobs, record.id, box, heartbeat_seconds)
+        monitor.start()
+        if record.kind == "script":
+            status, reason, summary = _run_script(jobs, record, box)
+        else:
+            status, reason, summary = _run_agent(jobs, record, box, monitor, clock)
+    except CAP_ERRORS:
+        status, reason = "stopped", "cap_reached"
+    except DomainError as error:
+        # The reason is the last part of the code, such as ``budget_needed``.
+        status, reason = "failed", error.code.rsplit(".", 1)[-1]
+    except ModelCallError:
+        status, reason = "failed", "model_failed"
+    except Exception:  # isolation boundary: a broken job must end its row, not the worker thread
+        if monitor is None or not monitor.ended.is_set():
+            logger.exception("Artifact job %s failed", record.id)
+    finally:
+        if monitor is not None:
+            monitor.stop()
+    cost = None
+    if box is not None:
+        with suppress(UsagePendingError):
+            box.close()
+        with suppress(Exception):
+            cost = box.spent_cents()
+    # A stop or a delete already ended the row; ``finish`` keeps that state.
+    return jobs.finish(record.id, status, reason=reason, summary=summary, cost_cents=cost)  # type: ignore[arg-type]
+
+
+def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, token: str) -> JobBox:
+    """Open a job's box, and its model call, on the artifact's budget.
+
+    The box opens through the protected broker, which reserves its lifetime
+    on the budget before the box starts and settles the usage when it closes.
+
+    Args:
+        engine: The database.
+        settings: The deployment settings.
+        record: The claimed job.
+        token: The job's scoped token, which goes into the box's environment.
+
+    Returns:
+        The open box.
+
+    Raises:
+        DomainError: When the artifact has no budget, or the agent's model has no route.
+        BudgetInsufficientError: When the box's lifetime does not fit in the cap.
+    """
+    artifact = ArtifactStore(engine).get(record.username, record.artifact_id)
+    if artifact.budget_id is None:
+        raise DomainError("artifacts.bridge.budget_needed", status=409)
+    budget_id = artifact.budget_id
+    service = BudgetService(engine=engine)
+    start = Decimal(str(service.get(budget_id, record.username).limit_spent_cents))
+    route = model_route(engine, record.username, str(record.request["model"])) if record.kind == "agent" else None
+    runtime = BudgetRuntime(service, username=record.username, budget_id=budget_id, generation=0, phase="setup")
+    gateway = ModelGateway(runtime)
+    client = httpx.Client(timeout=MODEL_TIMEOUT_SECONDS, trust_env=False)
+
+    def spent_cents() -> int:
+        """Return the budget's spend since the job opened its box, rounded up to a cent."""
+        now = Decimal(str(service.get(budget_id, record.username).limit_spent_cents))
+        return max(0, math.ceil(now - start))
+
+    def close() -> None:
+        """Close the box and the model transport, and settle their usage."""
+        try:
+            gateway.close()
+        finally:
+            client.close()
+
+    try:
+        api_url = job_api_url(settings)
+        hosts = job_hosts(api_url, record.network)
+        lifetime = record.max_seconds + BOX_SLACK_SECONDS
+        bind_protected_sandbox(gateway, settings, owner_id=f"artifact-job:{record.id}", lifetime_seconds=lifetime)
+        gateway.allow_guest_hosts(hosts)
+        descriptor = gateway.protect_payload({}, managed_key="", allow_batch=False)["_budget_gateway_descriptor"]
+        session = RemoteSandboxRuntime(descriptor["url"], descriptor["control_token"]).open(
+            SandboxSpec(
+                lifetime_seconds=min(lifetime, float(descriptor["lifetime_seconds"])),
+                env={
+                    "SKYNET_API_URL": api_url,
+                    "SKYNET_JOB_TOKEN": token,
+                    "SKYNET_ARTIFACT_ID": record.artifact_id,
+                },
+                allowed_hosts=hosts,
+                operation_key=f"artifact-job:{record.id}",
+            )
+        )
+    except BaseException:
+        close()
+        raise
+    chat = None
+    if route is not None:
+        dispatcher = OpenRouterDispatcher(
+            runtime,
+            api_key=route.api_key,
+            model=str(record.request["model"]),
+            role="agent",
+            policy=route.policy,
+            client=client,
+            data_policy=route.data_policy,
+        )
+
+        def chat(body: dict[str, Any]) -> dict[str, Any]:
+            """Send one agent step through the protected dispatch.
+
+            Args:
+                body: The chat request.
+
+            Returns:
+                The assistant message.
+
+            Raises:
+                ModelCallError: When the provider answers with an error or no message.
+            """
+            result = dispatcher.dispatch("/chat/completions", body)
+            if result.status >= 400:
+                raise ModelCallError(f"The model answered {result.status}.")
+            try:
+                message = json.loads(result.body)["choices"][0]["message"]
+            except (ValueError, KeyError, IndexError, TypeError) as error:
+                raise ModelCallError("The model answer has no message.") from error
+            if not isinstance(message, dict):
+                raise ModelCallError("The model answer has no message.")
+            return message
+
+    return JobBox(session=session, spent_cents=spent_cents, close=close, chat=chat)
+
+
+def run_next_artifact_job(
+    engine: Engine,
+    settings: Settings,
+    *,
+    open_box: BoxOpener | None = None,
+    heartbeat_seconds: float = HEARTBEAT_SECONDS,
+) -> bool:
+    """Fail the jobs whose worker died, then claim and run one queued job.
+
+    Args:
+        engine: The database.
+        settings: The deployment settings.
+        open_box: Opens a job's box; the protected sandbox when None.
+        heartbeat_seconds: Seconds between heartbeats.
+
+    Returns:
+        Whether a job was claimed.
+    """
+    jobs = ArtifactJobStore(engine)
+    for job_id in jobs.sweep_stale():
+        logger.warning("Artifact job %s lost its worker", job_id)
+    claimed = jobs.claim()
+    if claimed is None:
+        return False
+    record, token = claimed
+    opener = open_box or (lambda job, secret: open_job_box(engine, settings, job, secret))
+    run_claimed_job(jobs, record, token, opener, heartbeat_seconds=heartbeat_seconds)
+    return True

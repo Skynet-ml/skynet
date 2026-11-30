@@ -93,6 +93,7 @@ from ..storage import JobStore
 from ..storage.models import JobModel
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import completed_properties, failed_properties
+from .artifact_job import run_next_artifact_job
 from .budget_probe import (
     STOP_REASON_BUDGET_REACHED,
     budget_pace,
@@ -145,6 +146,8 @@ logger = logging.getLogger(__name__)
 # Continues the 7421370000xx advisory-lock series (issuing_float uses ...06).
 _SANDBOX_SWEEP_LOCK_KEY = 742137000007
 _SANDBOX_SWEEP_INTERVAL_SECONDS = 300.0
+# Each slot runs one artifact job at a time; a job mostly waits on its box.
+ARTIFACT_JOB_SLOTS = 4
 # Paused is included: pause kills the child like a cancel does, and resume
 # resets the row to pending and starts new boxes, so no paused box is reused.
 _SANDBOX_SWEEP_STATUSES = frozenset(
@@ -1783,6 +1786,13 @@ class BackgroundWorker:
         threading.Thread(
             target=self._sandbox_sweep_loop, args=(self._sweep_stop,), name="sandbox-sweeper", daemon=True
         ).start()
+        if settings.artifacts_enabled and getattr(self._job_store, "engine", None) is not None:
+            # Daemon threads: a job cut off by shutdown writes no heartbeat, and
+            # the next claim pass fails it as worker_lost (SKY-1053).
+            for i in range(ARTIFACT_JOB_SLOTS):
+                threading.Thread(
+                    target=self._artifact_job_loop, args=(self._sweep_stop,), name=f"artifact-job-{i}", daemon=True
+                ).start()
 
         logger.info("Started %d background workers", self._num_workers)
 
@@ -2249,6 +2259,22 @@ class BackgroundWorker:
             logger.error("Optimization %s subprocess did not terminate cleanly", optimization_id)
         else:
             logger.info("Optimization %s subprocess terminated", optimization_id)
+
+    def _artifact_job_loop(self, stop_event: threading.Event) -> None:
+        """Claim and run artifact background jobs until the worker stops (SKY-1053).
+
+        Args:
+            stop_event: Set by ``stop`` to end this loop.
+        """
+        engine = self._job_store.engine
+        while not stop_event.is_set():
+            try:
+                ran = run_next_artifact_job(engine, settings)
+            except Exception:  # isolation boundary: a failed pass must not end the job thread
+                logger.warning("Artifact job pass failed", exc_info=True)
+                ran = False
+            if not ran:
+                stop_event.wait(self._poll_interval)
 
     def _sandbox_sweep_loop(self, stop_event: threading.Event) -> None:
         """Sweep the boxes of terminal jobs every interval until the worker stops.

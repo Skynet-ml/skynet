@@ -8,7 +8,7 @@ the Postgres cascade.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import Engine, create_engine, func, select
@@ -18,11 +18,20 @@ from sqlalchemy.pool import StaticPool
 from ...api import account_data_service
 from ...api.account_data_service import delete_account, export_account
 from ..artifacts import (
+    JOB_HEARTBEAT_TIMEOUT_SECONDS,
+    JOB_NOTICE_TOOL,
     MAX_CONTENT_BYTES,
+    MAX_JOB_OUTPUT_CHARS,
+    MAX_JOBS_PER_ARTIFACT,
+    MAX_JOBS_PER_USER,
     MAX_STORAGE_ARTIFACT_BYTES,
     MAX_STORAGE_VALUE_BYTES,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
+    ArtifactJobLimitError,
+    ArtifactJobNotFoundError,
+    ArtifactJobStateError,
+    ArtifactJobStore,
     ArtifactNotFoundError,
     ArtifactStorageLimitError,
     ArtifactStore,
@@ -31,6 +40,7 @@ from ..artifacts import (
 )
 from ..models import (
     AgentConversationModel,
+    AgentMessageModel,
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
@@ -456,3 +466,214 @@ def test_storage_refuses_text_that_postgres_cannot_hold(engine: Engine) -> None:
     with pytest.raises(ArtifactTextUnstorableError):
         store.storage_set(_OWNER, record.id, "k", {"bad\x00": 1})
     assert _count(engine, ArtifactStorageModel) == 0
+
+
+_SCRIPT = {"kind": "script", "title": "t", "network": False, "max_seconds": 60, "command": "echo hi", "files": {}}
+_AGENT = {"kind": "agent", "title": "t", "network": False, "max_seconds": 60, "prompt": "p", "tools": [], "model": "m"}
+
+
+def _artifact(engine: Engine, username: str = _OWNER, chat: str = "chat-owner") -> str:
+    """Create one artifact for a job test.
+
+    Args:
+        engine: The engine.
+        username: The owner.
+        chat: The owner's chat.
+
+    Returns:
+        The artifact id.
+    """
+    return ArtifactStore(engine).create(username, conversation_id=chat, kind="app", title="t", content="x").id
+
+
+def _notices(engine: Engine) -> list[AgentMessageModel]:
+    """Read the job notice messages.
+
+    Args:
+        engine: The engine.
+
+    Returns:
+        The notice rows.
+    """
+    with Session(engine) as session:
+        rows = session.scalars(select(AgentMessageModel)).all()
+        return [row for row in rows if (row.tool_calls or [{}])[0].get("tool") == JOB_NOTICE_TOOL]
+
+
+def test_job_goes_queued_running_completed_with_one_notice(engine: Engine) -> None:
+    """A job moves queued, running, completed, and its end writes one chat notice."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    assert job.status == "queued"
+    claimed = jobs.claim()
+    assert claimed is not None
+    running, token = claimed
+    assert running.status == "running"
+    assert token.startswith("skyj_")
+    assert jobs.claim() is None
+    jobs.progress(job.id, "half", 1, 2)
+    assert jobs.get(_OWNER, job.id).progress == {"text": "half", "done": 1, "total": 2}
+    done = jobs.finish(job.id, "completed", summary="ok", cost_cents=3)
+    assert done is not None
+    assert (done.status, done.summary, done.cost_cents) == ("completed", "ok", 3)
+    jobs.finish(job.id, "failed")
+    assert jobs.get(_OWNER, job.id).status == "completed"
+    notices = _notices(engine)
+    assert len(notices) == 1
+    assert (notices[0].role, notices[0].conversation_id) == ("assistant", "chat-owner")
+    assert notices[0].tool_calls[0]["payload"]["result"]["status"] == "completed"
+
+
+def test_job_fails_with_a_reason(engine: Engine) -> None:
+    """A failed job keeps its reason."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    jobs.finish(job.id, "failed", reason="exit_code")
+    assert (jobs.get(_OWNER, job.id).status, jobs.get(_OWNER, job.id).reason) == ("failed", "exit_code")
+
+
+def test_stop_ends_the_job_and_a_late_finish_keeps_the_stop(engine: Engine) -> None:
+    """A stop ends the job at once; the worker's later finish only adds the cost."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    stopped = jobs.stop(_OWNER, job.id)
+    assert (stopped.status, stopped.reason) == ("stopped", "stopped_by_user")
+    assert jobs.heartbeat(job.id) == "stopped"
+    jobs.finish(job.id, "completed", cost_cents=7)
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.cost_cents) == ("stopped", 7)
+    assert len(_notices(engine)) == 1
+
+
+def test_stop_of_a_queued_job_never_runs_it(engine: Engine) -> None:
+    """A stopped queued job is never claimed."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.stop(_OWNER, job.id)
+    assert jobs.claim() is None
+
+
+def test_another_account_cannot_see_or_stop_a_job(engine: Engine) -> None:
+    """Every call on another account's job is not found."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    for call in (
+        lambda: jobs.get(_OTHER, job.id),
+        lambda: jobs.stop(_OTHER, job.id),
+        lambda: jobs.output(_OTHER, job.id, 0, 10),
+        lambda: jobs.queue_message(_OTHER, job.id, "x"),
+    ):
+        with pytest.raises(ArtifactJobNotFoundError):
+            call()
+    with pytest.raises(ArtifactNotFoundError):
+        jobs.create(_OTHER, job.artifact_id, _SCRIPT)
+    assert jobs.list_jobs(_OTHER) == []
+
+
+def test_artifact_limit_refuses_the_fourth_active_job(engine: Engine) -> None:
+    """An artifact runs at most three active jobs; an ended job frees a place."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    created = [jobs.create(_OWNER, artifact_id, _SCRIPT) for _ in range(MAX_JOBS_PER_ARTIFACT)]
+    with pytest.raises(ArtifactJobLimitError) as caught:
+        jobs.create(_OWNER, artifact_id, _SCRIPT)
+    assert (caught.value.scope, caught.value.limit) == ("artifact", 3)
+    jobs.stop(_OWNER, created[0].id)
+    jobs.create(_OWNER, artifact_id, _SCRIPT)
+
+
+def test_user_limit_refuses_the_eleventh_active_job(engine: Engine) -> None:
+    """A user runs at most ten active jobs across artifacts."""
+    jobs = ArtifactJobStore(engine)
+    for _ in range(MAX_JOBS_PER_USER // 2):
+        artifact_id = _artifact(engine)
+        jobs.create(_OWNER, artifact_id, _SCRIPT)
+        jobs.create(_OWNER, artifact_id, _SCRIPT)
+    with pytest.raises(ArtifactJobLimitError) as caught:
+        jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    assert (caught.value.scope, caught.value.limit) == ("user", 10)
+    jobs.create(_OTHER, _artifact(engine, _OTHER, "chat-other"), _SCRIPT)
+
+
+def test_token_belongs_to_one_running_job_and_expires_with_it(engine: Engine) -> None:
+    """The token finds its job only while it runs and only with the right secret."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    claimed = jobs.claim()
+    assert claimed is not None
+    _, token = claimed
+    found = jobs.for_token(token)
+    assert found is not None
+    assert found.id == job.id
+    assert jobs.for_token(token + "x") is None
+    assert jobs.for_token(f"skyj_{job.id}.wrong") is None
+    assert jobs.for_token("skyl_abc") is None
+    jobs.finish(job.id, "completed")
+    assert jobs.for_token(token) is None
+
+
+def test_heartbeat_loss_fails_the_job_as_worker_lost(engine: Engine) -> None:
+    """A running job with no heartbeat for five minutes fails as worker_lost, and nothing reruns it."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    assert jobs.sweep_stale(datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS - 30)) == []
+    assert jobs.sweep_stale(datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)) == [job.id]
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.reason) == ("failed", "worker_lost")
+    assert jobs.claim() is None
+    assert len(_notices(engine)) == 1
+
+
+def test_output_keeps_the_tail_with_absolute_offsets(engine: Engine) -> None:
+    """The output keeps its last part, and a reader behind the tail starts at the tail."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.append_output(job.id, "a" * MAX_JOB_OUTPUT_CHARS)
+    jobs.append_output(job.id, "bcd")
+    text, start, end, total = jobs.output(_OWNER, job.id, 0, 5)
+    assert (text, start, end, total) == ("aaaaa", 3, 8, MAX_JOB_OUTPUT_CHARS + 3)
+    text, start, end, total = jobs.output(_OWNER, job.id, total - 3, 100)
+    assert (text, end) == ("bcd", total)
+
+
+def test_messages_reach_a_running_agent_job_once(engine: Engine) -> None:
+    """A message goes to an active agent job once; a script job refuses it."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    agent = jobs.create(_OWNER, artifact_id, _AGENT)
+    script = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.queue_message(_OWNER, agent.id, "hello")
+    assert jobs.take_messages(agent.id) == ["hello"]
+    assert jobs.take_messages(agent.id) == []
+    with pytest.raises(ArtifactJobStateError):
+        jobs.queue_message(_OWNER, script.id, "x")
+    jobs.stop(_OWNER, agent.id)
+    with pytest.raises(ArtifactJobStateError):
+        jobs.queue_message(_OWNER, agent.id, "x")
+
+
+def test_notices_reach_the_agent_once(engine: Engine) -> None:
+    """The agent reads each ended job of its chat once, and never a running one."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    ended = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.stop(_OWNER, ended.id)
+    assert [job.id for job in jobs.take_notices(_OWNER, "chat-owner")] == [ended.id]
+    assert jobs.take_notices(_OWNER, "chat-owner") == []
+    assert jobs.take_notices(_OTHER, "chat-owner") == []
+
+
+def test_deleting_the_artifact_stops_its_jobs_first(engine: Engine) -> None:
+    """A deleted artifact stops its jobs, so the worker's heartbeat sees no job."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    job = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.claim()
+    ArtifactStore(engine).delete(_OWNER, artifact_id)
+    assert jobs.heartbeat(job.id) is None
+    assert jobs.finish(job.id, "completed") is None
+    assert _count(engine, ArtifactJobModel) == 0
