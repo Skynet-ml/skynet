@@ -3232,7 +3232,8 @@ Capabilities worth knowing about:
   no_dataset, conflict, budget_needed, cap_reached, no_credit) and whose
   ``detail`` holds the error. On rate_limited, wait and try again; a
   frame sends at most 30 calls in 5 seconds. A call with no answer in 30
-  seconds fails with timeout:
+  seconds fails with timeout, except connectors.call, which waits up to
+  10 minutes for the user's answer:
   - ``window.skynet.data.read({limit, offset})`` reads the bound dataset
     (limit 1 to 500, default 100) and returns ``{dataset_id, columns,
     rows: [{id, rev, values}], total, offset, limit}``.

@@ -3929,6 +3929,8 @@ def test_artifact_rule_says_what_the_issue_asks() -> None:
     # The connector route takes a provider slug, not a display name.
     assert "connector is the provider slug, for example google_drive" in text
     assert "the next call asks again" in text
+    # The client gives a connector call 10 minutes, not 30 seconds, for the grant question.
+    assert "except connectors.call, which waits up to 10 minutes for the user's answer" in text
     # Blocks, not a fixed flow: the section never walks the user through labeling steps.
     assert "tagger" not in text
 
