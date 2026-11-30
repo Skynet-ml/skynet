@@ -63,6 +63,8 @@ const CHANGES_TEXT = "changes-pane";
 // The tab row's select buttons; each close button carries an aria-label.
 const TAB = '[role="group"] button:not([aria-label])';
 const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
+const { ArtifactFrame } = await import("./ArtifactFrame");
+const { FRAME_ERROR } = await import("../lib/frame-document");
 
 void it("an open adds a tab and selects it; a second open of it keeps one tab", () => {
   let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "Plan", kind: "markdown" });
@@ -138,6 +140,65 @@ void it("an open event adds a selected tab and shows the pane; close keeps the a
   await act(async () => close.click());
   assert.equal(host.querySelector('[role="group"]'), null);
   assert.match(host.textContent ?? "", /changes-pane/);
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+void it("a tab close keeps focus: on the selected tab, then on the Changes pane", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => {
+    openArtifact({ id: "a1", title: "One", kind: "markdown" });
+    openArtifact({ id: "a2", title: "Two", kind: "markdown" });
+  });
+  const closeButton = () => {
+    const close = view.host.querySelector<HTMLButtonElement>('[role="group"] button[aria-label]');
+    assert.ok(close);
+    close.focus();
+    return close;
+  };
+  let close = closeButton();
+  await act(async () => close.click());
+  const tabs = [...view.host.querySelectorAll<HTMLElement>(TAB)];
+  assert.equal(tabs[1]?.textContent, "Two");
+  assert.equal(document.activeElement, tabs[1]);
+
+  close = closeButton();
+  await act(async () => close.click());
+  assert.equal(view.host.querySelector('[role="group"]'), null);
+  assert.ok(document.activeElement?.textContent?.includes(CHANGES_TEXT));
+  assert.notEqual(document.activeElement, document.body);
+  await view.unmount();
+});
+
+void it("a fresh card waits for the switch, then opens its artifact once the switch reads as on", async () => {
+  let switchOn: (r: Response) => void = () => {};
+  respond = (url) =>
+    url.includes("/account/experience")
+      ? new Promise<Response>((r) => (switchOn = r))
+      : new Promise<Response>(() => {});
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const card = (
+    <ArtifactCard
+      call={
+        {
+          id: "c-switch",
+          tool: "create_artifact",
+          status: "done",
+          startedAt: 0,
+          endedAt: Date.now(),
+          payload: { result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 } },
+        } as never
+      }
+    />
+  );
+  await act(async () => root.render(<><PaneHost changes={<p>{CHANGES_TEXT}</p>} />{card}</>));
+  assert.equal(host.querySelector('[role="group"]'), null, "no open while the switch loads");
+  await act(async () => switchOn(Response.json({ artifacts_enabled: true })));
+  await act(async () => new Promise<void>((r) => setTimeout(r, 0)));
+  assert.ok(host.querySelector('[role="group"]'), "the artifact opens once the switch is on");
+  respond = RESPOND;
   await act(async () => root.unmount());
   host.remove();
 });
@@ -393,5 +454,88 @@ void it("a saved write that never finished shows as failed and does not open the
   assert.equal(opened, 0);
   assert.equal(view.host.querySelector("button[data-artifact-card]"), null);
   assert.ok(view.host.textContent?.includes(msg("artifacts.card_failed")));
+  await view.unmount();
+});
+
+void it("a draft from a hidden wizard step does not ask to show the pane", async () => {
+  let opened = 0;
+  const view = await mount(
+    <div hidden>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+    </div>,
+  );
+  const draft = { callId: "c-hidden-draft", artifactId: null, title: "", kind: null, content: null };
+  await act(async () => publishArtifactDraft(draft));
+  assert.equal(opened, 0);
+  await act(async () => endArtifactDraft({ callId: "c-hidden-draft", artifactId: null, failed: false }));
+  await view.unmount();
+});
+
+void it("a hidden pane still records the tab that a finished call opens", async () => {
+  let opened = 0;
+  const view = await mount(
+    <div hidden>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+    </div>,
+  );
+  await act(async () => void openArtifact({ id: "a1", callId: "c-hidden-open", title: "Plan" }));
+  assert.deepEqual(artifactTabs(view.host), ["Plan"]);
+  assert.equal(opened, 0);
+  await view.unmount();
+});
+
+void it("the old-version notice shows only for a version older than the latest", async () => {
+  const version = (n: number) => ({
+    artifact_id: "a1",
+    number: n,
+    content: `# v${n}`,
+    message_id: null,
+    created_at: "",
+  });
+  respond = (url) =>
+    Promise.resolve(
+      url.endsWith("/versions")
+        ? Response.json([version(1), version(2)])
+        : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: "# v2", latest_version: 2 }),
+    );
+  for (const [n, notice] of [
+    [1, true],
+    [2, false],
+    [3, false],
+  ] as const) {
+    const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+    await act(async () => void openArtifact({ id: "a1", version: n }));
+    await flush();
+    assert.ok(!view.host.textContent?.includes(msg("artifacts.loading")), `version ${n} loads`);
+    assert.equal(view.host.textContent?.includes(msg("artifacts.show_latest")), notice, `version ${n}`);
+    await view.unmount();
+  }
+  respond = RESPOND;
+});
+
+void it("a new document gets a new token, so a late error from the old one is ignored", async () => {
+  const errors: string[] = [];
+  const frame = (content: string) => (
+    <ArtifactFrame kind="html" content={content} title="T" onError={(m) => errors.push(m)} />
+  );
+  const view = await mount(frame("<p>old"));
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  const tokenOf = () => /token:"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const oldToken = tokenOf();
+  assert.ok(oldToken);
+  await view.render(frame("<p>new"));
+  const post = (token: string | undefined, message: string) =>
+    act(async () => {
+      window.dispatchEvent(
+        new dom.window.MessageEvent("message", {
+          data: { type: FRAME_ERROR, token, message },
+          source: iframe.contentWindow,
+        }),
+      );
+    });
+  await post(oldToken, "old error");
+  await post(tokenOf(), "new error");
+  assert.deepEqual(errors, ["new error"]);
   await view.unmount();
 });

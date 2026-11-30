@@ -31,7 +31,8 @@ export function ArtifactFrame({
   onError: (message: string) => void;
 }) {
   const ref = React.useRef<HTMLIFrameElement | null>(null);
-  const [token] = React.useState(newToken);
+  // A new document gets a new token, so a late error from the old one does not attach to it.
+  const token = React.useMemo(newToken, [kind, content]);
   const frame = React.useMemo(() => frameDocument(kind, content, token), [kind, content, token]);
   const [loadedDoc, setLoadedDoc] = React.useState<string | null>(null);
   const onErrorRef = React.useRef(onError);

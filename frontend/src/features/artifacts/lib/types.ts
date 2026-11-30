@@ -34,7 +34,7 @@ export interface ArtifactVersion {
 }
 
 /** The kinds this viewer draws; the others show their code only (SKY-1048). */
-export const STATIC_KINDS: ReadonlySet<ArtifactKind> = new Set([
+const STATIC_KINDS: ReadonlySet<ArtifactKind> = new Set([
   "markdown",
   "code",
   "html",

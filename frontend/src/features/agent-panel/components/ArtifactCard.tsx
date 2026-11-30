@@ -24,7 +24,7 @@ const FRESH_MS = 15_000;
 // Each call opens its artifact once, even when its card mounts again.
 const autoOpened = new Set<string>();
 
-export interface ArtifactCallInfo {
+interface ArtifactCallInfo {
   id: string | null;
   title: string;
   kind: ArtifactKind | null;
@@ -57,7 +57,7 @@ const str = (v: unknown) => (typeof v === "string" && v ? v : null);
  * Returns:
  *   The artifact's id, title, kind and version, each null until known.
  */
-export function artifactCallInfo(call: AgentToolCall): ArtifactCallInfo {
+function artifactCallInfo(call: AgentToolCall): ArtifactCallInfo {
   const payload = record(call.payload);
   const args = record(payload.arguments);
   const outer = record(payload.result);
@@ -95,8 +95,10 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     if (running) publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content });
   }, [running, call.id, id, title, kind, content]);
 
+  // The id of a finished, saved artifact; null while the call runs or when it saved nothing.
+  const saved = !running && call.status !== "error" && !unfinished ? id : null;
   // A call that fails, is stopped or saves nothing ends its draft, so no tab stays "Writing…".
-  const ended = !running && (call.status === "error" || unfinished || !id);
+  const ended = !running && !saved;
   React.useEffect(() => {
     if (ended) endArtifactDraft({ callId: call.id, artifactId: id, failed: true });
   }, [ended, call.id, id]);
@@ -119,7 +121,8 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   React.useEffect(() => {
     if (!enabled || running || ended || !id || autoOpened.has(call.id)) return;
     autoOpened.add(call.id);
-    if (call.endedAt === null || Date.now() - call.endedAt > FRESH_MS) return;
+    // Here the call is "done" and not unfinished, so it has an end time.
+    if (Date.now() - (call.endedAt ?? 0) > FRESH_MS) return;
     openArtifact({ id, callId: call.id, title, kind });
   }, [enabled, running, ended, id, call.id, call.endedAt, title, kind]);
 
@@ -145,7 +148,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     );
   }
 
-  if (running || ended || !id) {
+  if (!saved) {
     const failed = !running;
     return (
       <div className={box} role={running ? "status" : undefined}>
@@ -168,11 +171,11 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     <>
       <button
         type="button"
-        data-artifact-card={version !== null ? cardKey(id, version) : undefined}
+        data-artifact-card={version !== null ? cardKey(saved, version) : undefined}
         aria-label={formatMsg("artifacts.card_label", { title: name, meta })}
         className={`${box} cursor-pointer transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
         onClick={() => {
-          if (!openArtifact({ id, version, title, kind })) setAlone({ version });
+          if (!openArtifact({ id: saved, version, title, kind })) setAlone({ version });
         }}
       >
         <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -184,8 +187,8 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
       {alone && (
         <ArtifactDialog
           tab={{
-            key: id,
-            id,
+            key: saved,
+            id: saved,
             title,
             kind,
             version: alone.version,

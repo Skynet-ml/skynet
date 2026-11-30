@@ -94,6 +94,15 @@ export function PaneHost({
   const tabs = enabled ? state.tabs : [];
   const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
   const select = (key: string) => dispatch({ type: "select", key });
+  // A close removes the focused button with its tab, so focus moves to the selected tab after it.
+  const refocus = React.useRef(false);
+  const changesPane = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    const current = root.current?.querySelector<HTMLElement>('[role="group"] [aria-current="true"]');
+    (current ?? changesPane.current)?.focus();
+  });
   const onVersion = (version: number | null) =>
     selected && dispatch({ type: "version", key: selected.key, version });
 
@@ -137,7 +146,10 @@ export function PaneHost({
                   type="button"
                   aria-label={formatMsg("artifacts.close_tab", { title: name })}
                   className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-accent"
-                  onClick={() => dispatch({ type: "close", key: tab.key })}
+                  onClick={() => {
+                    refocus.current = true;
+                    dispatch({ type: "close", key: tab.key });
+                  }}
                 >
                   <X className="size-3" aria-hidden />
                 </button>
@@ -146,7 +158,14 @@ export function PaneHost({
           })}
         </div>
       )}
-      <div className={cn("min-h-0 flex-1", selected && !phone && "hidden")}>{changes}</div>
+      {/* With the last artifact closed there is no tab row, so the Changes pane takes the focus. */}
+      <div
+        ref={changesPane}
+        tabIndex={-1}
+        className={cn("min-h-0 flex-1 outline-none", selected && !phone && "hidden")}
+      >
+        {changes}
+      </div>
       {selected && !phone && (
         <div className="min-h-0 flex-1">
           <ArtifactPane

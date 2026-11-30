@@ -7,9 +7,6 @@ export {
   endArtifactDraft,
   openArtifact,
   publishArtifactDraft,
-  type ArtifactDraft,
-  type ArtifactOpen,
-  type PaneTab,
 } from "./hooks/use-artifacts";
 export { useArtifactsEnabled } from "./hooks/use-artifacts-enabled";
-export { isArtifactKind, type Artifact, type ArtifactKind, type ArtifactVersion } from "./lib/types";
+export { isArtifactKind, type ArtifactKind } from "./lib/types";
