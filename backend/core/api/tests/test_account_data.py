@@ -53,6 +53,7 @@ from ...storage.models import (
     ApiTokenModel,
     Base,
     BillingCustomerModel,
+    BillingProviderKeyModel,
     ChatMediaModel,
     DatasetModel,
     ExecutionBudgetModel,
@@ -246,6 +247,35 @@ def test_export_returns_owned_data_without_secrets(harness: SimpleNamespace) -> 
     assert body["account"]["intake_profile"] is None
     # No other account's rows leak into this export.
     assert all(job["optimization_id"] != f"job-{_OTHER}" for job in body["optimizations"])
+
+
+def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
+    """A removed key keeps its label and tail, so the export lists it and marks it removed.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    removed_at = datetime.now(UTC)
+    with Session(harness.engine) as session:
+        session.add_all(
+            [
+                BillingProviderKeyModel(
+                    username=_EMAIL, provider="openai", last4="1111", secret_ciphertext=b"x", sort_order=0
+                ),
+                BillingProviderKeyModel(
+                    username=_EMAIL,
+                    provider="openai",
+                    last4="2222",
+                    secret_ciphertext=b"",
+                    sort_order=1,
+                    deleted_at=removed_at,
+                ),
+            ]
+        )
+        session.commit()
+    keys = sorted(harness.client.get("/account/export").json()["provider_keys"], key=lambda key: key["last4"])
+    assert [(key["last4"], key["deleted_at"] is None) for key in keys] == [("1111", True), ("2222", False)]
+    assert all("secret_ciphertext" not in key for key in keys)
 
 
 def test_export_carries_the_saved_setup_draft_until_it_is_deleted(harness: SimpleNamespace) -> None:
