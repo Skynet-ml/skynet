@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .models import DatasetBlobModel, DatasetModel
@@ -244,6 +245,14 @@ class RowWrite:
     values: dict[str, Any]
 
 
+# PostgreSQL's lock_not_available: a NOWAIT lock found the row held by another transaction.
+_LOCK_NOT_AVAILABLE = "55P03"
+
+
+class DatasetBusyError(Exception):
+    """Another write holds the dataset's lock."""
+
+
 class DatasetColumnLimitError(Exception):
     """A write adds more new columns than its limit allows."""
 
@@ -262,6 +271,33 @@ class DatasetRowConflictError(Exception):
         self.row_id = row_id
         self.current = current
         self.rev = row_revision(current) if current is not None else None
+
+
+def _lock_dataset(session: Session, dataset_id: str) -> DatasetModel | None:
+    """Lock a dataset row for a column write, without waiting for another writer.
+
+    Args:
+        session: The session of the write.
+        dataset_id: The dataset to lock.
+
+    Returns:
+        The locked row, or ``None`` when the dataset is unknown.
+
+    Raises:
+        DatasetBusyError: When another transaction holds the lock.
+    """
+    # FOR NO KEY UPDATE serializes two writers of one dataset but still lets the blob
+    # upsert, on another connection, check its foreign key. The writer that holds the
+    # lock takes more pool connections, so a writer that waited would hold a connection
+    # the holder may need; NOWAIT refuses at once instead.
+    try:
+        return session.scalars(
+            select(DatasetModel).where(DatasetModel.id == dataset_id).with_for_update(key_share=True, nowait=True)
+        ).one_or_none()
+    except OperationalError as error:
+        if getattr(error.orig, "pgcode", None) != _LOCK_NOT_AVAILABLE:
+            raise
+        raise DatasetBusyError from None
 
 
 def row_revision(row: dict[str, Any]) -> str:
@@ -530,13 +566,11 @@ class DatasetLibraryStore:
                 not exist; nothing is written.
             DatasetColumnLimitError: When the write adds more than
                 ``max_new_columns`` columns; nothing is written.
+            DatasetBusyError: When another write holds the dataset; nothing
+                is written.
         """
         with Session(self._engine) as session:
-            # FOR NO KEY UPDATE serializes two writers of one dataset but still
-            # lets the blob upsert, on another connection, check its foreign key.
-            row = session.scalars(
-                select(DatasetModel).where(DatasetModel.id == dataset_id).with_for_update(key_share=True)
-            ).one_or_none()
+            row = _lock_dataset(session, dataset_id)
             if row is None:
                 return None
             rows = self.get_rows(dataset_id)

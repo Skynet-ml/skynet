@@ -99,6 +99,28 @@ describe("parseBridgeMessage", () => {
     }
   });
 
+  it("refuses shared references that unfold into a huge value, and does it fast", () => {
+    // postMessage keeps shared references, so 60 levels of [n, n] unfold into 2^60 values.
+    let shared: unknown = 1;
+    for (let i = 0; i < 60; i++) shared = [shared, shared];
+    const cycle: unknown[] = [];
+    cycle.push(cycle, cycle);
+    const start = Date.now();
+    for (const value of [shared, cycle]) {
+      const data = structuredClone(request("1", "storage.set", { key: "k", value }));
+      assert.deepEqual(parseBridgeMessage(data, TOKEN), { kind: "reject", id: "1", code: "invalid_message" });
+    }
+    assert.ok(Date.now() - start < 1000, `took ${Date.now() - start} ms`);
+  });
+
+  it("counts one budget across all the rows of a write", () => {
+    const big = Array.from({ length: 1000 }, () => 0);
+    const rows = Array.from({ length: 500 }, (_, id) => ({ id, rev: "r", values: { label: big } }));
+    assert.equal(parseBridgeMessage(request("1", "data.write_columns", { rows }), TOKEN).kind, "reject");
+    const small = rows.map((row) => ({ ...row, values: { label: big.slice(0, 100) } }));
+    assert.equal(parseBridgeMessage(request("1", "data.write_columns", { rows: small }), TOKEN).kind, "request");
+  });
+
   it("accepts a valid request", () => {
     const parsed = parseBridgeMessage(
       request("7", "data.write_columns", { rows: [{ id: 2, rev: "abc", values: { label: "spam" } }] }),
@@ -209,6 +231,7 @@ describe("createBridgeHost", () => {
       [{ status: 413, code: "artifacts.bridge.storage_full" }, "storage_full"],
       [{ status: 413, code: "dataset.library.too_large" }, "storage_full"],
       [{ status: 409, code: "user.storage.quota_exceeded" }, "storage_full"],
+      [{ status: 409, code: "artifacts.bridge.busy" }, "rate_limited"],
       [{ status: 403, code: "dataset.library.forbidden" }, "forbidden"],
       [{ status: 404, code: "artifacts.not_found" }, "not_found"],
       [{ status: 0 }, "failed"],

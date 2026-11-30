@@ -23,7 +23,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import settings
 from ...registry.core import ServiceRegistry
 from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES
-from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
+from ...storage.dataset_library import DatasetBusyError, DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
 from ...storage.models import AgentConversationModel, ArtifactModel, Base, DatasetShareGrantModel
 from ...storage.remote import RemoteDBJobStore
 from ..app import create_app
@@ -271,6 +271,28 @@ def test_write_columns_refuses_unstorable_text_and_writes_nothing(harness: _Harn
     )
     assert (response.status_code, response.json()["code"]) == (422, "artifacts.text_unstorable")
     assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
+
+
+def test_write_columns_while_another_write_holds_the_dataset_is_busy(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that finds the dataset locked gets a typed 409, so the frame can try again."""
+    artifact_id = harness.artifact(harness.ds_alice)
+
+    def busy(*_args: object, **_kwargs: object) -> None:
+        """Act as a store whose dataset another write holds.
+
+        Raises:
+            DatasetBusyError: Always.
+        """
+        raise DatasetBusyError
+
+    monkeypatch.setattr(DatasetLibraryStore, "write_columns", busy)
+    response = harness.client.post(
+        f"/artifacts/{artifact_id}/bridge/data/write_columns",
+        json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": {"label": "x"}}]},
+    )
+    assert (response.status_code, response.json()["code"]) == (409, "artifacts.bridge.busy")
 
 
 def test_write_columns_refuses_too_many_new_columns(harness: _Harness) -> None:

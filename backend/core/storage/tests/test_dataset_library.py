@@ -11,10 +11,13 @@ from collections.abc import Iterator
 
 import pytest
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import StaticPool
 
 from .. import dataset_library
 from ..dataset_library import (
+    DatasetBusyError,
     DatasetColumnLimitError,
     DatasetLibraryStore,
     DatasetRowConflictError,
@@ -138,6 +141,53 @@ def test_write_columns_stops_at_the_new_column_limit_and_writes_nothing(
     assert store.get_rows(dataset_id) == [{"text": "a"}]
     write = RowWrite(row_id=0, rev=rev, values={"text": "b", "x": 1})
     assert store.write_columns(dataset_id, [write], max_new_columns=1) is not None
+
+
+class _LockSession:
+    """A session that keeps the lock statement and answers it as Postgres would."""
+
+    def __init__(self, pgcode: str | None) -> None:
+        """Keep the error code the lock answers with.
+
+        Args:
+            pgcode: The Postgres error code to raise, or ``None`` to lock at once.
+        """
+        self.pgcode = pgcode
+        self.statement = None
+
+    def scalars(self, statement: object) -> object:
+        """Keep the statement, then raise the configured lock error or lock.
+
+        Args:
+            statement: The lock statement.
+
+        Returns:
+            A result with no row.
+
+        Raises:
+            OperationalError: When an error code was set.
+        """
+        self.statement = statement
+        if self.pgcode is not None:
+            orig = type("PgError", (Exception,), {"pgcode": self.pgcode})()
+            raise OperationalError("SELECT", {}, orig)
+        return type("Result", (), {"one_or_none": lambda _self: None})()
+
+
+def test_the_dataset_lock_does_not_wait_for_another_writer() -> None:
+    """A writer that waited for the lock would hold a pool connection the holder may need."""
+    session = _LockSession(None)
+    assert dataset_library._lock_dataset(session, "d") is None  # type: ignore[arg-type]
+    sql = str(session.statement.compile(dialect=postgresql.dialect()))
+    assert sql.endswith("FOR NO KEY UPDATE NOWAIT")
+
+
+def test_a_held_dataset_lock_is_busy_and_other_errors_pass() -> None:
+    """Postgres's lock_not_available becomes the typed busy error; any other error is raised as is."""
+    with pytest.raises(DatasetBusyError):
+        dataset_library._lock_dataset(_LockSession("55P03"), "d")  # type: ignore[arg-type]
+    with pytest.raises(OperationalError):
+        dataset_library._lock_dataset(_LockSession("57014"), "d")  # type: ignore[arg-type]
 
 
 def test_write_columns_on_an_unknown_dataset_returns_none(store: DatasetLibraryStore) -> None:

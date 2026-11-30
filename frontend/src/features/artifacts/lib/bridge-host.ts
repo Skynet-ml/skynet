@@ -46,6 +46,8 @@ export interface BridgeHostOptions {
 const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "artifacts.bridge.no_dataset": "no_dataset",
   "artifacts.bridge.conflict": "conflict",
+  // Another write holds the dataset; the frame may try again, as after a rate limit.
+  "artifacts.bridge.busy": "rate_limited",
   "artifacts.bridge.storage_key_too_large": "storage_key_too_large",
   "artifacts.bridge.storage_full": "storage_full",
   "dataset.library.too_large": "storage_full",

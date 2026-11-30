@@ -24,6 +24,9 @@ const MAX_COLUMN_CHARS = 255;
 const MAX_REV_CHARS = 64;
 const MAX_ID_CHARS = 64;
 const MAX_JSON_DEPTH = 64;
+// postMessage keeps shared references and cycles, so a small message can unfold into a
+// huge tree. Every check of one message shares this budget of visited values.
+const MAX_JSON_NODES = 200_000;
 
 export const BRIDGE_METHODS = ["data.read", "data.write_columns", "storage.get", "storage.set"] as const;
 export type BridgeMethod = (typeof BRIDGE_METHODS)[number];
@@ -118,44 +121,46 @@ function isText(value: unknown, min: number, max: number): value is string {
  * Args:
  *   value: The value to check.
  *   depth: How deep the check is in the value.
+ *   budget: The values the check may still visit, shared by every check of one message.
  *
  * Returns:
- *   True for null, booleans, finite numbers, strings, arrays and plain objects of these.
+ *   True for null, booleans, finite numbers, strings, arrays and plain objects of these,
+ *   within the depth and the budget.
  */
-export function isJsonValue(value: unknown, depth = 0): boolean {
-  if (depth > MAX_JSON_DEPTH) return false;
+export function isJsonValue(value: unknown, depth = 0, budget = { left: MAX_JSON_NODES }): boolean {
+  if (depth > MAX_JSON_DEPTH || --budget.left < 0) return false;
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every((item) => isJsonValue(item, depth + 1));
+  if (Array.isArray(value)) return value.every((item) => isJsonValue(item, depth + 1, budget));
   if (!isObj(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
-  return Object.values(value).every((item) => isJsonValue(item, depth + 1));
+  return Object.values(value).every((item) => isJsonValue(item, depth + 1, budget));
 }
 
-function isRowWrite(value: unknown): value is BridgeRowWrite {
+function isRowWrite(value: unknown, budget: { left: number }): value is BridgeRowWrite {
   if (!isObj(value) || !hasOnly(value, ["id", "rev", "values"])) return false;
   if (!isInt(value.id, 0) || !isText(value.rev, 1, MAX_REV_CHARS) || !isObj(value.values)) return false;
   const columns = Object.keys(value.values);
   return (
     columns.length > 0 &&
     columns.every((column) => column.length >= 1 && column.length <= MAX_COLUMN_CHARS) &&
-    isJsonValue(value.values)
+    isJsonValue(value.values, 0, budget)
   );
 }
 
-const PARAMS: Record<BridgeMethod, (params: Obj) => boolean> = {
+const PARAMS: Record<BridgeMethod, (params: Obj, budget: { left: number }) => boolean> = {
   "data.read": (p) =>
     hasOnly(p, ["limit", "offset"]) &&
     (p.limit === undefined || isInt(p.limit, 1, MAX_READ_ROWS)) &&
     (p.offset === undefined || isInt(p.offset, 0)),
-  "data.write_columns": (p) =>
+  "data.write_columns": (p, budget) =>
     hasOnly(p, ["rows"]) &&
     Array.isArray(p.rows) &&
     p.rows.length >= 1 &&
     p.rows.length <= MAX_WRITE_ROWS &&
-    p.rows.every(isRowWrite),
+    p.rows.every((row) => isRowWrite(row, budget)),
   "storage.get": (p) => hasOnly(p, ["key"]) && isText(p.key, 1, MAX_KEY_CHARS),
-  "storage.set": (p) =>
-    hasOnly(p, ["key", "value"]) && isText(p.key, 1, MAX_KEY_CHARS) && "value" in p && isJsonValue(p.value),
+  "storage.set": (p, budget) =>
+    hasOnly(p, ["key", "value"]) && isText(p.key, 1, MAX_KEY_CHARS) && "value" in p && isJsonValue(p.value, 0, budget),
 };
 
 function isMethod(value: unknown): value is BridgeMethod {
@@ -180,7 +185,7 @@ export function parseBridgeMessage(data: unknown, token: string): ParsedBridgeMe
   const id = data.id;
   if (!isMethod(data.method)) return { kind: "reject", id, code: "unknown_method" };
   const params = data.params === undefined ? {} : data.params;
-  if (!isObj(params) || !PARAMS[data.method](params)) return { kind: "reject", id, code: "invalid_message" };
+  if (!isObj(params) || !PARAMS[data.method](params, { left: MAX_JSON_NODES })) return { kind: "reject", id, code: "invalid_message" };
   return { kind: "request", request: { id, method: data.method, params } as BridgeRequest };
 }
 

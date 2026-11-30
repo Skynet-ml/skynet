@@ -33,6 +33,7 @@ from ...storage.artifacts import (
     is_storable,
 )
 from ...storage.dataset_library import (
+    DatasetBusyError,
     DatasetColumnLimitError,
     DatasetLibraryStore,
     DatasetRecord,
@@ -284,7 +285,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         Raises:
             DomainError: 404, 403 or 409 as :func:`_bound_dataset` says; 409
                 ``artifacts.bridge.conflict`` with the row's current value
-                when it changed after the read; 422 for unstorable text.
+                when it changed after the read; 409 ``artifacts.bridge.busy``
+                while another write holds the dataset; 422 for unstorable text.
         """
         dataset_id = _bound_dataset(user, artifact_id, ShareRole.owner)
         # Postgres JSON cannot hold a NUL or a lone surrogate, and the rows are saved
@@ -316,6 +318,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
 
         try:
             result = datasets.write_columns(dataset_id, writes, gate, max_new_columns=MAX_NEW_COLUMNS)
+        except DatasetBusyError:
+            raise DomainError("artifacts.bridge.busy", status=409) from None
         except DatasetColumnLimitError:
             raise DomainError("artifacts.bridge.too_many_columns", status=422, max=MAX_NEW_COLUMNS) from None
         except DatasetRowConflictError as exc:
