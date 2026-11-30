@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "لم يتم حفظ العنصر.",
   "artifacts.tool.create": "إنشاء عنصر",
   "artifacts.tool.rewrite": "إعادة كتابة عنصر",
-  "artifacts.tool.update": "تعديل عنصر"
+  "artifacts.tool.update": "تعديل عنصر",
+  "artifacts.question.dataset.title": "اختر مجموعة بيانات لهذا العنصر",
+  "artifacts.question.dataset.text": "يقرأ العنصر مجموعة بيانات ويكتب فيها. اختر إحدى مجموعات بياناتك، ثم استخدم العنصر مرة أخرى.",
+  "artifacts.question.dataset.empty": "يقرأ العنصر مجموعة بيانات ويكتب فيها، لكن ليس لديك مجموعات بيانات خاصة بك. ارفع واحدة، ثم استخدم العنصر مرة أخرى.",
+  "artifacts.question.dismiss": "ليس الآن",
+  "artifacts.question.failed": "لم يُحفظ الاختيار. حاول مرة أخرى."
 }

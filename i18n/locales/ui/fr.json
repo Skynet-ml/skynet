@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "L’artefact n’a pas été enregistré.",
   "artifacts.tool.create": "Créer un artefact",
   "artifacts.tool.rewrite": "Réécrire l’artefact",
-  "artifacts.tool.update": "Modifier l’artefact"
+  "artifacts.tool.update": "Modifier l’artefact",
+  "artifacts.question.dataset.title": "Choisir un jeu de données pour cet artefact",
+  "artifacts.question.dataset.text": "L'artefact lit et écrit un jeu de données. Choisissez l'un de vos jeux de données, puis utilisez à nouveau l'artefact.",
+  "artifacts.question.dataset.empty": "L'artefact lit et écrit un jeu de données, mais vous n'avez aucun jeu de données à vous. Importez-en un, puis utilisez à nouveau l'artefact.",
+  "artifacts.question.dismiss": "Pas maintenant",
+  "artifacts.question.failed": "Le choix n'a pas été enregistré. Réessayez."
 }

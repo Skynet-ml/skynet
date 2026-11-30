@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "成品冇儲存到。",
   "artifacts.tool.create": "建立成品",
   "artifacts.tool.rewrite": "重寫成品",
-  "artifacts.tool.update": "編輯成品"
+  "artifacts.tool.update": "編輯成品",
+  "artifacts.question.dataset.title": "為呢個成品揀一個數據集",
+  "artifacts.question.dataset.text": "呢個成品會讀寫一個數據集。揀一個你自己嘅數據集，然後再用多次個成品。",
+  "artifacts.question.dataset.empty": "呢個成品會讀寫一個數據集，但係你冇自己嘅數據集。上載一個，然後再用多次個成品。",
+  "artifacts.question.dismiss": "唔係而家",
+  "artifacts.question.failed": "未能儲存你嘅選擇。請再試一次。"
 }

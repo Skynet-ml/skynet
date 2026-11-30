@@ -154,7 +154,9 @@ export function ArtifactPane({
   } else if (view === "code") {
     body = <ArtifactCode content={content} kind={kind} title={title} />;
   } else {
-    body = <ArtifactPreview content={content} kind={kind} title={title} onError={reportError} />;
+    body = (
+      <ArtifactPreview content={content} kind={kind} title={title} onError={reportError} artifactId={tab.id} />
+    );
   }
 
   return (

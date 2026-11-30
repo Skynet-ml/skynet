@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "Yapıt kaydedilmedi.",
   "artifacts.tool.create": "Yapıt oluştur",
   "artifacts.tool.rewrite": "Yapıtı yeniden yaz",
-  "artifacts.tool.update": "Yapıtı düzenle"
+  "artifacts.tool.update": "Yapıtı düzenle",
+  "artifacts.question.dataset.title": "Bu yapıt için bir veri kümesi seçin",
+  "artifacts.question.dataset.text": "Yapıt bir veri kümesini okur ve ona yazar. Kendi veri kümelerinizden birini seçin, sonra yapıtı yeniden kullanın.",
+  "artifacts.question.dataset.empty": "Yapıt bir veri kümesini okur ve ona yazar, ancak size ait bir veri kümesi yok. Bir tane yükleyin, sonra yapıtı yeniden kullanın.",
+  "artifacts.question.dismiss": "Şimdi değil",
+  "artifacts.question.failed": "Seçim kaydedilmedi. Yeniden deneyin."
 }

@@ -342,7 +342,9 @@ class DatasetLibraryStore:
             compressed=compressed,
         )
 
-    def commit_staged(self, *, owner_username: str, name: str, source: str, staged: StagedDataset) -> DatasetRecord:
+    def commit_staged(
+        self, *, owner_username: str, name: str, source: str, staged: StagedDataset
+    ) -> DatasetRecord:
         """Persist staged bytes as a new dataset (caller has gated size/quota).
 
         Args:
@@ -611,6 +613,8 @@ class DatasetLibraryStore:
         """
         with Session(self._engine) as session:
             session.execute(delete(DatasetBlobModel).where(DatasetBlobModel.dataset_id == dataset_id))
-            deleted = session.execute(delete(DatasetModel).where(DatasetModel.id == dataset_id)).rowcount
+            deleted = session.execute(
+                delete(DatasetModel).where(DatasetModel.id == dataset_id)
+            ).rowcount
             session.commit()
         return bool(deleted)

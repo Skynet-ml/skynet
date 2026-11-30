@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "L’artefatto non è stato salvato.",
   "artifacts.tool.create": "Crea artefatto",
   "artifacts.tool.rewrite": "Riscrivi artefatto",
-  "artifacts.tool.update": "Modifica artefatto"
+  "artifacts.tool.update": "Modifica artefatto",
+  "artifacts.question.dataset.title": "Scegli un dataset per questo artefatto",
+  "artifacts.question.dataset.text": "L'artefatto legge e scrive un dataset. Scegli uno dei tuoi dataset, poi usa di nuovo l'artefatto.",
+  "artifacts.question.dataset.empty": "L'artefatto legge e scrive un dataset, ma non hai dataset tuoi. Caricane uno, poi usa di nuovo l'artefatto.",
+  "artifacts.question.dismiss": "Non ora",
+  "artifacts.question.failed": "La scelta non è stata salvata. Riprova."
 }

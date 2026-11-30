@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "아티팩트가 저장되지 않았습니다.",
   "artifacts.tool.create": "아티팩트 만들기",
   "artifacts.tool.rewrite": "아티팩트 다시 쓰기",
-  "artifacts.tool.update": "아티팩트 편집"
+  "artifacts.tool.update": "아티팩트 편집",
+  "artifacts.question.dataset.title": "이 아티팩트의 데이터셋 선택",
+  "artifacts.question.dataset.text": "이 아티팩트는 데이터셋을 읽고 씁니다. 내 데이터셋 중 하나를 선택한 다음 아티팩트를 다시 사용하세요.",
+  "artifacts.question.dataset.empty": "이 아티팩트는 데이터셋을 읽고 쓰지만 내 데이터셋이 없습니다. 하나를 업로드한 다음 아티팩트를 다시 사용하세요.",
+  "artifacts.question.dismiss": "나중에",
+  "artifacts.question.failed": "선택이 저장되지 않았습니다. 다시 시도하세요."
 }

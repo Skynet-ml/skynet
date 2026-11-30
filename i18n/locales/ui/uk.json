@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "Артефакт не збережено.",
   "artifacts.tool.create": "Створити артефакт",
   "artifacts.tool.rewrite": "Переписати артефакт",
-  "artifacts.tool.update": "Змінити артефакт"
+  "artifacts.tool.update": "Змінити артефакт",
+  "artifacts.question.dataset.title": "Виберіть набір даних для цього артефакту",
+  "artifacts.question.dataset.text": "Артефакт читає і записує набір даних. Виберіть один зі своїх наборів даних, потім знову скористайтеся артефактом.",
+  "artifacts.question.dataset.empty": "Артефакт читає і записує набір даних, але у вас немає власних наборів даних. Завантажте один, потім знову скористайтеся артефактом.",
+  "artifacts.question.dismiss": "Не зараз",
+  "artifacts.question.failed": "Вибір не збережено. Спробуйте ще раз."
 }

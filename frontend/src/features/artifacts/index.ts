@@ -9,4 +9,5 @@ export {
   publishArtifactDraft,
 } from "./hooks/use-artifacts";
 export { useArtifactsEnabled } from "./hooks/use-artifacts-enabled";
+export { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "./lib/bridge-protocol";
 export { isArtifactKind, type ArtifactKind } from "./lib/types";

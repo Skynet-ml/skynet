@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "产物未保存。",
   "artifacts.tool.create": "创建产物",
   "artifacts.tool.rewrite": "重写产物",
-  "artifacts.tool.update": "编辑产物"
+  "artifacts.tool.update": "编辑产物",
+  "artifacts.question.dataset.title": "为此产物选择数据集",
+  "artifacts.question.dataset.text": "此产物会读写一个数据集。请选择一个你自己的数据集，然后再次使用此产物。",
+  "artifacts.question.dataset.empty": "此产物会读写一个数据集，但你没有自己的数据集。请上传一个，然后再次使用此产物。",
+  "artifacts.question.dismiss": "暂不",
+  "artifacts.question.failed": "未能保存你的选择。请重试。"
 }

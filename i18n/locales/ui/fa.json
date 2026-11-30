@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "خروجی ذخیره نشد.",
   "artifacts.tool.create": "ساخت خروجی",
   "artifacts.tool.rewrite": "بازنویسی خروجی",
-  "artifacts.tool.update": "ویرایش خروجی"
+  "artifacts.tool.update": "ویرایش خروجی",
+  "artifacts.question.dataset.title": "یک مجموعه داده برای این خروجی انتخاب کنید",
+  "artifacts.question.dataset.text": "این خروجی یک مجموعه داده را می‌خواند و در آن می‌نویسد. یکی از مجموعه داده‌های خود را انتخاب کنید و دوباره از خروجی استفاده کنید.",
+  "artifacts.question.dataset.empty": "این خروجی یک مجموعه داده را می‌خواند و در آن می‌نویسد، اما شما مجموعه داده‌ای از خود ندارید. یکی بارگذاری کنید و دوباره از خروجی استفاده کنید.",
+  "artifacts.question.dismiss": "الان نه",
+  "artifacts.question.failed": "انتخاب ذخیره نشد. دوباره تلاش کنید."
 }

@@ -2,28 +2,17 @@
 
 import * as React from "react";
 
+import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ChatCenteredDots, CircleNotch } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
-// The artifact frame's host posts its questions with this window event and
-// detail (SKY-1049: `ARTIFACT_QUESTION_EVENT` and `ArtifactQuestion` in the
-// artifacts feature's bridge protocol, which its public API does not export).
-const QUESTION_EVENT = "skynet:artifact-question";
+import { artifactCallInfo } from "./ArtifactCard";
 
-interface ChatQuestion {
-  id: string;
-  artifactId: string;
-  title: string;
-  text: string;
-  choices: Array<{ id: string; label: string }>;
-  choose: (choiceId: string | null) => Promise<boolean>;
-}
-
-function isQuestion(value: unknown): value is ChatQuestion {
-  const q = value as Partial<ChatQuestion> | null;
+function isQuestion(value: unknown): value is ArtifactQuestion {
+  const q = value as Partial<ArtifactQuestion> | null;
   return (
     !!q &&
     typeof q.id === "string" &&
@@ -37,7 +26,7 @@ function isQuestion(value: unknown): value is ChatQuestion {
 
 // One store for the open questions and the chat's artifact cards. A question
 // shows under the last card of its artifact, so it shows once.
-let questions: ChatQuestion[] = [];
+let questions: ArtifactQuestion[] = [];
 const slots: Array<{ key: object; artifactId: string }> = [];
 let version = 0;
 const listeners = new Set<() => void>();
@@ -55,7 +44,7 @@ function subscribe(listener: () => void): () => void {
 const snapshot = () => version;
 
 if (typeof window !== "undefined") {
-  window.addEventListener(QUESTION_EVENT, (event) => {
+  window.addEventListener(ARTIFACT_QUESTION_EVENT, (event) => {
     const question = (event as CustomEvent<unknown>).detail;
     if (!isQuestion(question)) return;
     questions = [...questions.filter((q) => q.id !== question.id), question];
@@ -68,34 +57,12 @@ function removeQuestion(id: string): void {
   changed();
 }
 
-/** Read an artifact call's artifact id from its result or its arguments. */
-function callArtifactId(call: AgentToolCall): string | null {
-  const parse = (value: unknown): Record<string, unknown> => {
-    if (typeof value === "string") {
-      try {
-        return parse(JSON.parse(value));
-      } catch {
-        return {};
-      }
-    }
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  };
-  const payload = parse(call.payload);
-  const result = parse(payload.result);
-  const artifact = parse(result.artifact);
-  const args = parse(payload.arguments);
-  for (const id of [artifact.id, result.id, result.artifact_id, args.artifact_id]) {
-    if (typeof id === "string" && id) return id;
-  }
-  return null;
-}
-
 /**
  * The open question of an artifact call's artifact, when this call's card
  * is the last card of that artifact in the chat.
  */
 export function ArtifactQuestionSlot({ call }: { call: AgentToolCall }) {
-  const artifactId = callArtifactId(call);
+  const artifactId = artifactCallInfo(call).id;
   const [key] = React.useState(() => ({}));
   React.useEffect(() => {
     if (!artifactId) return;
@@ -125,7 +92,7 @@ export function ArtifactQuestionCard({
   onDone,
   className,
 }: {
-  question: Pick<ChatQuestion, "title" | "text" | "choices" | "choose">;
+  question: Pick<ArtifactQuestion, "title" | "text" | "choices" | "choose">;
   onDone: () => void;
   className?: string;
 }) {

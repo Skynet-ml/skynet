@@ -61,7 +61,7 @@ const str = (v: unknown) => (typeof v === "string" && v ? v : null);
  * Returns:
  *   The artifact's id, title, kind and version, each null until known.
  */
-function artifactCallInfo(call: AgentToolCall): ArtifactCallInfo {
+export function artifactCallInfo(call: AgentToolCall): ArtifactCallInfo {
   const payload = record(call.payload);
   const args = record(payload.arguments);
   const outer = record(payload.result);

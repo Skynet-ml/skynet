@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "Das Artefakt wurde nicht gespeichert.",
   "artifacts.tool.create": "Artefakt erstellen",
   "artifacts.tool.rewrite": "Artefakt neu schreiben",
-  "artifacts.tool.update": "Artefakt bearbeiten"
+  "artifacts.tool.update": "Artefakt bearbeiten",
+  "artifacts.question.dataset.title": "Datensatz für dieses Artefakt wählen",
+  "artifacts.question.dataset.text": "Das Artefakt liest und schreibt einen Datensatz. Wähle einen deiner Datensätze und nutze das Artefakt dann erneut.",
+  "artifacts.question.dataset.empty": "Das Artefakt liest und schreibt einen Datensatz, aber du hast keine eigenen Datensätze. Lade einen hoch und nutze das Artefakt dann erneut.",
+  "artifacts.question.dismiss": "Nicht jetzt",
+  "artifacts.question.failed": "Die Auswahl wurde nicht gespeichert. Versuche es erneut."
 }

@@ -4738,5 +4738,10 @@
   "artifacts.card_failed": "アーティファクトは保存されませんでした。",
   "artifacts.tool.create": "アーティファクトを作成",
   "artifacts.tool.rewrite": "アーティファクトを書き直す",
-  "artifacts.tool.update": "アーティファクトを編集"
+  "artifacts.tool.update": "アーティファクトを編集",
+  "artifacts.question.dataset.title": "このアーティファクトのデータセットを選択",
+  "artifacts.question.dataset.text": "このアーティファクトはデータセットを読み書きします。自分のデータセットを1つ選んでから、もう一度アーティファクトを使ってください。",
+  "artifacts.question.dataset.empty": "このアーティファクトはデータセットを読み書きしますが、自分のデータセットがありません。1つアップロードしてから、もう一度アーティファクトを使ってください。",
+  "artifacts.question.dismiss": "今はしない",
+  "artifacts.question.failed": "選択を保存できませんでした。もう一度お試しください。"
 }
