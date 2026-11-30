@@ -4749,5 +4749,13 @@
   "artifacts.question.dataset.text": "Yapıt bir veri kümesini okur ve ona yazar. Kendi veri kümelerinizden birini seçin, sonra yapıtı yeniden kullanın.",
   "artifacts.question.dataset.empty": "Yapıt bir veri kümesini okur ve ona yazar, ancak size ait bir veri kümesi yok. Bir tane yükleyin, sonra yapıtı yeniden kullanın.",
   "artifacts.question.dismiss": "Şimdi değil",
-  "artifacts.question.failed": "Seçim kaydedilmedi. Yeniden deneyin."
+  "artifacts.question.failed": "Seçim kaydedilmedi. Yeniden deneyin.",
+  "artifacts.budget.needed.title": "Bu yapıt için bir bütçe belirleyin",
+  "artifacts.budget.needed.text": "Bu yapıt ücretli bir model çağrısı istiyor. Bir çağrı {low} ile {high} arasında tutar. Bir üst sınır belirleyin, ardından yapıtı yeniden kullanın.",
+  "artifacts.budget.needed.text_no_estimate": "Bu yapıt ücretli bir model çağrısı istiyor. Bir üst sınır belirleyin, ardından yapıtı yeniden kullanın.",
+  "artifacts.budget.needed.byok": "Bu yapıt kendi anahtarınızla bir model çağrısı istiyor. {term.appName} model ücreti eklemez. Sağlayıcınız ücreti anahtarınıza yansıtır ve bu üst sınır o harcamayı sınırlamaz. Bir üst sınır belirleyin, ardından yapıtı yeniden kullanın.",
+  "artifacts.budget.set": "{amount} üst sınır belirle",
+  "artifacts.budget.reached.title": "Bu yapıt bütçe üst sınırına ulaştı",
+  "artifacts.budget.reached.text": "Bu yapıt {cap} üst sınırının {spent} kadarını harcadı. Üst sınırı yükseltin, ardından yapıtı yeniden kullanın.",
+  "artifacts.budget.raise": "Üst sınırı {amount} yap"
 }

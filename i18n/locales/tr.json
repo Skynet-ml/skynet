@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "{name} adlı bir MCP sunucusu bağlantısı yok.",
     "mcp_connection.unknown_connector": "Bilinmeyen bağlayıcı: {name}. Önce bunu bir MCP sunucusu olarak bağlayın.",
     "mcp_connection.invalid_preset": "Bu MCP sunucusu listede yok.",
-    "mcp_connection.invalid_request": "Bir ön ayar ya da bir ad ve MCP sunucusu URL'si verin."
+    "mcp_connection.invalid_request": "Bir ön ayar ya da bir ad ve MCP sunucusu URL'si verin.",
+    "artifacts.not_found": "Bu yapıt yok veya size ait değil.",
+    "artifacts.content_too_large": "Yapıtın içeriği 1 MB sınırını aşıyor.",
+    "artifacts.text_unstorable": "Metin, kaydedilemeyen bir karakter içeriyor.",
+    "artifacts.update.no_match": "Değiştirilecek metin yapıtta yok.",
+    "artifacts.update.multiple_matches": "Değiştirilecek metin yapıtta {count} kez geçiyor. Daha uzun ve benzersiz bir metin verin.",
+    "artifacts.bridge.no_dataset": "Bu yapıtın veri kümesi yok. Sohbette bir veri kümesi seçin, ardından yapıtı yeniden kullanın.",
+    "artifacts.bridge.busy": "Veri kümesi başka bir değişiklikle meşgul. Yeniden deneyin.",
+    "artifacts.bridge.too_many_columns": "Değişiklik çok fazla yeni sütun ekliyor. Sınır {max}.",
+    "artifacts.bridge.conflict": "{row_id} satırı, yapıt onu okuduktan sonra değişti. Yeniden okuyun, sonra tekrar deneyin.",
+    "artifacts.bridge.storage_key_too_large": "Kaydedilecek değer bir anahtarın sınırını aşıyor.",
+    "artifacts.bridge.storage_full": "Yapıtın depolama alanı dolu.",
+    "artifacts.bridge.model_unavailable": "Bu sunucuda model çağrıları kullanılamıyor.",
+    "artifacts.bridge.budget_needed": "Bu yapıtın bütçesi yok. Sohbette bir üst sınır belirleyin, ardından yapıtı yeniden kullanın.",
+    "artifacts.bridge.cap_reached": "Bu yapıt, {cap_cents} sentlik üst sınırının {spent_cents} sentini harcadı. Sohbette üst sınırı artırın, ardından yapıtı yeniden kullanın.",
+    "artifacts.bridge.model_unpriced": "Bu modelin fiyatı yok, bu yüzden yapıt onu çağıramaz.",
+    "artifacts.bridge.model_failed": "Model çağrısı başarısız oldu. Yeniden deneyin.",
+    "artifacts.bridge.model_pending": "Önceki bir model çağrısının maliyeti henüz kesinleşmedi. Birazdan yeniden deneyin.",
+    "artifacts.bridge.model_refused": "Model sağlayıcısı çağrıyı reddetti."
   }
 }

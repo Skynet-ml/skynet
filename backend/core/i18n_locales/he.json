@@ -470,7 +470,25 @@
     "budget.invalid": "הזינו תקרת הוצאה שמכסה שימוש שכבר הוצא או נשמר.",
     "budget.plan_share_above_remainder": "למגבלת {limit} של {cli} נשארו רק {remaining_percent}%. בחרו חלק של {remaining_percent}% או פחות.",
     "budget.plan_share_limit_missing": "לתוכנית {cli} אין מגבלת {limit}. בחרו מגבלה שהתוכנית מציגה.",
-    "budget.below_minimum": "תקרת ההוצאה נמוכה מהמינימום שהריצה הזאת צריכה. הזינו תקרה גבוהה יותר."
+    "budget.below_minimum": "תקרת ההוצאה נמוכה מהמינימום שהריצה הזאת צריכה. הזינו תקרה גבוהה יותר.",
+    "artifacts.not_found": "התוצר הזה לא קיים או לא שייך לך.",
+    "artifacts.content_too_large": "התוכן של התוצר גדול ממגבלת 1 MB.",
+    "artifacts.text_unstorable": "הטקסט מכיל תו שאי אפשר לשמור.",
+    "artifacts.update.no_match": "הטקסט להחלפה לא נמצא בתוצר.",
+    "artifacts.update.multiple_matches": "הטקסט להחלפה מופיע {count} פעמים בתוצר. יש לתת טקסט ארוך וייחודי יותר.",
+    "artifacts.bridge.no_dataset": "לתוצר אין {term.dataset}. יש לבחור {term.dataset} בצ'אט, ואז להשתמש בתוצר שוב.",
+    "artifacts.bridge.busy": "ה{term.dataset} עסוק בשינוי אחר. יש לנסות שוב.",
+    "artifacts.bridge.too_many_columns": "השינוי מוסיף יותר מדי עמודות חדשות. המגבלה היא {max}.",
+    "artifacts.bridge.conflict": "השורה {row_id} השתנתה אחרי שהתוצר קרא אותה. יש לקרוא אותה שוב ולנסות שוב.",
+    "artifacts.bridge.storage_key_too_large": "הערך לשמירה גדול מהמגבלה למפתח אחד.",
+    "artifacts.bridge.storage_full": "האחסון של התוצר מלא.",
+    "artifacts.bridge.model_unavailable": "קריאות למודל לא זמינות בשרת הזה.",
+    "artifacts.bridge.budget_needed": "לתוצר אין תקציב. יש להגדיר תקרה בצ'אט, ואז להשתמש בתוצר שוב.",
+    "artifacts.bridge.cap_reached": "התוצר הוציא {spent_cents} סנט מתוך תקרה של {cap_cents} סנט. יש להעלות את התקרה בצ'אט, ואז להשתמש בתוצר שוב.",
+    "artifacts.bridge.model_unpriced": "למודל הזה אין מחיר, ולכן התוצר לא יכול לקרוא לו.",
+    "artifacts.bridge.model_failed": "הקריאה למודל נכשלה. יש לנסות שוב.",
+    "artifacts.bridge.model_pending": "העלות של קריאה קודמת למודל עדיין לא סוכמה. יש לנסות שוב בעוד רגע.",
+    "artifacts.bridge.model_refused": "ספק המודל דחה את הקריאה."
   },
   "backend": {
     "sampleDatasets": {

@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "هیچ اتصال سرور MCP با نام {name} وجود ندارد.",
     "mcp_connection.unknown_connector": "اتصال‌دهندهٔ ناشناخته: {name}. ابتدا آن را به‌عنوان سرور MCP متصل کنید.",
     "mcp_connection.invalid_preset": "این سرور MCP در فهرست نیست.",
-    "mcp_connection.invalid_request": "یک پیش‌تنظیم، یا یک نام و نشانی سرور MCP بدهید."
+    "mcp_connection.invalid_request": "یک پیش‌تنظیم، یا یک نام و نشانی سرور MCP بدهید.",
+    "artifacts.not_found": "این خروجی وجود ندارد یا متعلق به شما نیست.",
+    "artifacts.content_too_large": "محتوای خروجی از سقف ۱ مگابایت بیشتر است.",
+    "artifacts.text_unstorable": "متن نویسه‌ای دارد که نمی‌توان آن را ذخیره کرد.",
+    "artifacts.update.no_match": "متن مورد نظر برای جایگزینی در خروجی نیست.",
+    "artifacts.update.multiple_matches": "متن مورد نظر برای جایگزینی {count} بار در خروجی آمده است. متن طولانی‌تر و یکتایی بدهید.",
+    "artifacts.bridge.no_dataset": "این خروجی مجموعه داده ندارد. در گفتگو یک مجموعه داده انتخاب کنید، سپس دوباره از خروجی استفاده کنید.",
+    "artifacts.bridge.busy": "مجموعه داده درگیر تغییر دیگری است. دوباره تلاش کنید.",
+    "artifacts.bridge.too_many_columns": "این تغییر ستون‌های جدید زیادی اضافه می‌کند. سقف {max} است.",
+    "artifacts.bridge.conflict": "ردیف {row_id} پس از خواندن آن توسط خروجی تغییر کرد. دوباره آن را بخوانید، سپس دوباره تلاش کنید.",
+    "artifacts.bridge.storage_key_too_large": "مقدار ذخیره‌سازی از سقف یک کلید بیشتر است.",
+    "artifacts.bridge.storage_full": "فضای ذخیره‌سازی خروجی پر است.",
+    "artifacts.bridge.model_unavailable": "فراخوانی مدل در این سرور در دسترس نیست.",
+    "artifacts.bridge.budget_needed": "این خروجی بودجه ندارد. در گفتگو یک سقف تعیین کنید، سپس دوباره از خروجی استفاده کنید.",
+    "artifacts.bridge.cap_reached": "این خروجی {spent_cents} سنت از سقف {cap_cents} سنتی خود را خرج کرده است. سقف را در گفتگو بالا ببرید، سپس دوباره از خروجی استفاده کنید.",
+    "artifacts.bridge.model_unpriced": "این مدل قیمت ندارد، بنابراین خروجی نمی‌تواند آن را فراخوانی کند.",
+    "artifacts.bridge.model_failed": "فراخوانی مدل ناموفق بود. دوباره تلاش کنید.",
+    "artifacts.bridge.model_pending": "هزینه یک فراخوانی قبلی مدل هنوز تسویه نشده است. کمی بعد دوباره تلاش کنید.",
+    "artifacts.bridge.model_refused": "ارائه‌دهنده مدل فراخوانی را رد کرد."
   }
 }

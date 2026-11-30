@@ -4749,5 +4749,13 @@
   "artifacts.question.dataset.text": "El artefacto lee y escribe un conjunto de datos. Elige uno de tus conjuntos de datos y vuelve a usar el artefacto.",
   "artifacts.question.dataset.empty": "El artefacto lee y escribe un conjunto de datos, pero no tienes conjuntos de datos propios. Sube uno y vuelve a usar el artefacto.",
   "artifacts.question.dismiss": "Ahora no",
-  "artifacts.question.failed": "No se guardó la elección. Inténtalo de nuevo."
+  "artifacts.question.failed": "No se guardó la elección. Inténtalo de nuevo.",
+  "artifacts.budget.needed.title": "Define un presupuesto para este artefacto",
+  "artifacts.budget.needed.text": "Este artefacto pide una llamada de pago al modelo. Una llamada cuesta de {low} a {high}. Define un límite y luego vuelve a usar el artefacto.",
+  "artifacts.budget.needed.text_no_estimate": "Este artefacto pide una llamada de pago al modelo. Define un límite y luego vuelve a usar el artefacto.",
+  "artifacts.budget.needed.byok": "Este artefacto pide una llamada al modelo con tu propia clave. {term.appName} no añade ninguna tarifa de modelo. Tu proveedor cobra a tu clave, y este límite no limita ese gasto. Define un límite y luego vuelve a usar el artefacto.",
+  "artifacts.budget.set": "Definir un límite de {amount}",
+  "artifacts.budget.reached.title": "Este artefacto alcanzó su límite de presupuesto",
+  "artifacts.budget.reached.text": "Este artefacto gastó {spent} de su límite de {cap}. Sube el límite y luego vuelve a usar el artefacto.",
+  "artifacts.budget.raise": "Subir el límite a {amount}"
 }

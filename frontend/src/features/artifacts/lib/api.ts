@@ -1,10 +1,11 @@
-// Client for the artifact routes (SKY-1046) and the bridge routes (SKY-1049).
+// Client for the artifact routes (SKY-1046), the bridge routes (SKY-1049)
+// and the Model block's budget route (SKY-1050).
 // Every artifact call and type of the frontend goes through this module.
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 
 import type { BridgeApi } from "./bridge-host";
-import type { BridgeRowWrite } from "./bridge-protocol";
+import type { BridgeRowWrite, ModelEstimate } from "./bridge-protocol";
 import type {
   Artifact,
   ArtifactVersion,
@@ -62,6 +63,14 @@ export function bindArtifactDataset(id: string, datasetId: string): Promise<{ da
   return call(`${bridge(id)}/dataset`, send("PUT", { dataset_id: datasetId }));
 }
 
+/**
+ * Set or raise the budget cap of an artifact. Only the chat's budget card
+ * calls this; the frame's bridge has no method for it.
+ */
+export function setArtifactBudget(id: string, capCents: number): Promise<{ cap_cents: number; spent_cents: number }> {
+  return call(`${bridge(id)}/budget`, send("PUT", { cap_cents: capCents }));
+}
+
 /** The bridge routes, as the frame's host calls them. */
 export const bridgeApi: BridgeApi = {
   dataRead: (id, params): Promise<BridgeDataPage> => call(`${bridge(id)}/data/read`, send("POST", params)),
@@ -71,4 +80,7 @@ export const bridgeApi: BridgeApi = {
     call(`${bridge(id)}/storage?key=${encodeURIComponent(key)}`),
   storageSet: (id, key, value): Promise<BridgeStorageWrite> =>
     call(`${bridge(id)}/storage`, send("PUT", { key, value })),
+  modelCall: (id, params): Promise<{ text: string; spent_cents: number; cap_cents: number }> =>
+    call(`${bridge(id)}/model/call`, send("POST", params)),
+  modelEstimate: (id, params): Promise<ModelEstimate> => call(`${bridge(id)}/model/estimate`, send("POST", params)),
 };

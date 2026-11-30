@@ -12,6 +12,8 @@ export const BRIDGE_REQUEST = "skynet-bridge-request";
 export const BRIDGE_RESPONSE = "skynet-bridge-response";
 /** The window event that asks the chat a question for an artifact. */
 export const ARTIFACT_QUESTION_EVENT = "skynet:artifact-question";
+/** The window event that asks the chat for an artifact's budget cap (SKY-1050). */
+export const ARTIFACT_BUDGET_EVENT = "skynet:artifact-budget";
 
 /** Each frame may post this many requests in each window of time. */
 export const RATE_LIMIT = { count: 30, windowMs: 5_000 } as const;
@@ -41,7 +43,19 @@ function newBudget(): Budget {
   return { nodes: MAX_JSON_NODES, chars: MAX_PARAMS_CHARS };
 }
 
-export const BRIDGE_METHODS = ["data.read", "data.write_columns", "storage.get", "storage.set"] as const;
+const MAX_MODEL_CHARS = 200;
+const MAX_PROMPT_CHARS = 100_000;
+const MAX_OUTPUT_TOKENS = 4096;
+const MAX_ESTIMATE_ROWS = 100_000;
+
+export const BRIDGE_METHODS = [
+  "data.read",
+  "data.write_columns",
+  "storage.get",
+  "storage.set",
+  "model.call",
+  "model.estimate",
+] as const;
 export type BridgeMethod = (typeof BRIDGE_METHODS)[number];
 
 export type BridgeErrorCode =
@@ -55,6 +69,9 @@ export type BridgeErrorCode =
   | "not_found"
   | "storage_key_too_large"
   | "storage_full"
+  | "budget_needed"
+  | "cap_reached"
+  | "no_credit"
   | "failed";
 
 export interface BridgeRowWrite {
@@ -69,6 +86,8 @@ export interface BridgeParams {
   "data.write_columns": { rows: BridgeRowWrite[] };
   "storage.get": { key: string };
   "storage.set": { key: string; value: unknown };
+  "model.call": { model: string; prompt: string; max_tokens?: number };
+  "model.estimate": { model: string; prompt: string; rows?: number; max_tokens?: number };
 }
 
 export type BridgeRequest = {
@@ -81,7 +100,26 @@ export interface BridgeError {
   row_id?: number;
   current?: unknown;
   rev?: string | null;
+  /** For a reached cap: the spend and the cap, in cents. */
+  spent_cents?: number;
+  cap_cents?: number;
 }
+
+/** A cost range in cents; a BYOK call has no Skynet model fee. */
+export interface ModelEstimate {
+  low_cents: number;
+  high_cents: number;
+  byok: boolean;
+}
+
+/**
+ * The detail of `ARTIFACT_BUDGET_EVENT`: a paid call of an artifact needs a
+ * first cap, or does not fit in its cap. The chat turns it into a question.
+ */
+export type ArtifactBudgetRequest = { artifactId: string; done: () => void } & (
+  | { kind: "budget_needed"; defaultCapCents: number; estimate: ModelEstimate | null }
+  | { kind: "cap_reached"; spentCents: number; capCents: number }
+);
 
 export type BridgeResponse =
   | { type: typeof BRIDGE_RESPONSE; id: string; ok: true; result: unknown }
@@ -183,6 +221,17 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
   "storage.get": (p) => hasOnly(p, ["key"]) && isText(p.key, 1, MAX_KEY_CHARS),
   "storage.set": (p, budget) =>
     hasOnly(p, ["key", "value"]) && isText(p.key, 1, MAX_KEY_CHARS) && "value" in p && isJsonValue(p.value, 0, budget),
+  "model.call": (p) =>
+    hasOnly(p, ["model", "prompt", "max_tokens"]) &&
+    isText(p.model, 1, MAX_MODEL_CHARS) &&
+    isText(p.prompt, 1, MAX_PROMPT_CHARS) &&
+    (p.max_tokens === undefined || isInt(p.max_tokens, 1, MAX_OUTPUT_TOKENS)),
+  "model.estimate": (p) =>
+    hasOnly(p, ["model", "prompt", "rows", "max_tokens"]) &&
+    isText(p.model, 1, MAX_MODEL_CHARS) &&
+    isText(p.prompt, 1, MAX_PROMPT_CHARS) &&
+    (p.rows === undefined || isInt(p.rows, 1, MAX_ESTIMATE_ROWS)) &&
+    (p.max_tokens === undefined || isInt(p.max_tokens, 1, MAX_OUTPUT_TOKENS)),
 };
 
 function isMethod(value: unknown): value is BridgeMethod {

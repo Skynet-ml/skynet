@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "Немає підключення до MCP-сервера з ім'ям {name}.",
     "mcp_connection.unknown_connector": "Невідомий конектор: {name}. Спочатку підключіть його як MCP-сервер.",
     "mcp_connection.invalid_preset": "Цього MCP-сервера немає у списку.",
-    "mcp_connection.invalid_request": "Вкажіть пресет або ім'я та URL MCP-сервера."
+    "mcp_connection.invalid_request": "Вкажіть пресет або ім'я та URL MCP-сервера.",
+    "artifacts.not_found": "Цей артефакт не існує або не належить вам.",
+    "artifacts.content_too_large": "Вміст артефакту перевищує ліміт 1 МБ.",
+    "artifacts.text_unstorable": "Текст містить символ, який не можна зберегти.",
+    "artifacts.update.no_match": "Тексту для заміни немає в артефакті.",
+    "artifacts.update.multiple_matches": "Текст для заміни трапляється в артефакті {count} разів. Укажіть довший унікальний текст.",
+    "artifacts.bridge.no_dataset": "Цей артефакт не має набору даних. Виберіть набір у чаті, а потім знову скористайтеся артефактом.",
+    "artifacts.bridge.busy": "Набір даних зайнятий іншою зміною. Спробуйте ще раз.",
+    "artifacts.bridge.too_many_columns": "Зміна додає забагато нових стовпців. Ліміт: {max}.",
+    "artifacts.bridge.conflict": "Рядок {row_id} змінився після того, як артефакт його прочитав. Прочитайте його знову й спробуйте ще раз.",
+    "artifacts.bridge.storage_key_too_large": "Значення для збереження перевищує ліміт для одного ключа.",
+    "artifacts.bridge.storage_full": "Сховище артефакту заповнене.",
+    "artifacts.bridge.model_unavailable": "Виклики моделі недоступні на цьому сервері.",
+    "artifacts.bridge.budget_needed": "Цей артефакт не має бюджету. Задайте ліміт у чаті, а потім знову скористайтеся артефактом.",
+    "artifacts.bridge.cap_reached": "Цей артефакт витратив {spent_cents} центів зі свого ліміту {cap_cents} центів. Підвищте ліміт у чаті, а потім знову скористайтеся артефактом.",
+    "artifacts.bridge.model_unpriced": "Ця модель не має ціни, тому артефакт не може її викликати.",
+    "artifacts.bridge.model_failed": "Виклик моделі не вдався. Спробуйте ще раз.",
+    "artifacts.bridge.model_pending": "Вартість попереднього виклику моделі ще не розраховано. Спробуйте ще раз за мить.",
+    "artifacts.bridge.model_refused": "Постачальник моделі відхилив виклик."
   }
 }
