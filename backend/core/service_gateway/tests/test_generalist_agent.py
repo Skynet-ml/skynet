@@ -30,8 +30,12 @@ from core.service_gateway.agents.generalist import (
     _WIZARD_NO_CHANGE,
     AUTOMATIC_TURN_PREFIX,
     CLONE_FOCUS,
+    CONTINUE_TOOL,
     DATASET_ROWS_TOOL,
     GENERALIST_SYSTEM_PROMPT,
+    GITHUB_CREATE_REPO_TOOL,
+    GO_BACK_TOOL,
+    REMEMBER_TOOL,
     SCREEN_FOCUS,
     ApprovalRegistry,
     ThinkingSummaries,
@@ -41,7 +45,6 @@ from core.service_gateway.agents.generalist import (
     _history_from_chat,
     _needs_approval,
     _never_ask,
-    _screen_needs_approval,
     _screen_problems,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
@@ -242,7 +245,7 @@ def test_screen_allows_only_screenless_fields_on_a_screen_without_fields() -> No
 
 
 def test_no_screen_writes_code_through_the_wizard_write() -> None:
-    """metric.py goes only through the file tools, which ask in Ask mode; the wizard write never asks."""
+    """metric.py goes only through the file tools, never through the wizard write."""
     for code in ({"run_code": "x"}, {"metric_code": "y"}):
         for screen in ("metric", "check", "brief"):
             assert validate_wizard_screen("update_wizard_state", code, WizardState(wizard_screen=screen)) is not None
@@ -1888,11 +1891,247 @@ def test_auto_safe_gates_only_destructive() -> None:
     assert _needs_approval("submit_unified_run_optimize_post", "auto_safe") is True
 
 
-def test_screen_agent_never_asks() -> None:
-    """A screen agent works without approvals in every trust mode."""
-    for mode in ("ask", "auto_safe", "yolo"):
-        assert _screen_needs_approval("update_wizard_state", mode) is False
-        assert _screen_needs_approval("stage_sample_dataset_datasets_samples", mode) is False
+_SETUP_WRITES = (
+    "update_wizard_state",
+    "stage_sample_dataset_datasets_samples",
+    "set_column_roles_datasets_column_roles_post",
+    # Setup checks and lookups in _SAFE_MUTATIONS ask in Ask mode too (SKY-755).
+    "validate_code_validate_code_post",
+    "profile_datasets_profile_post",
+    "discover_models_models_discover_post",
+    CONTINUE_TOOL,
+    GO_BACK_TOOL,
+)
+_SETUP_READS = (
+    "list_models_for_agent",
+    "list_datasets_for_agent",
+    "get_wallet_for_agent",
+    "optimizer_catalog_optimizers_get",
+    "blackbox_engines_blackbox_engines_get",
+    "list_sample_datasets_datasets_samples_get",
+)
+
+
+@pytest.mark.parametrize(("mode", "asks"), [("ask", True), ("auto_safe", False), ("yolo", False)])
+def test_setup_writes_and_screen_moves_follow_the_trust_mode(mode: str, asks: bool) -> None:
+    """Ask mode asks before each setup write and screen move; reads and the other modes do not (SKY-755)."""
+    for tool in _SETUP_WRITES:
+        assert _needs_approval(tool, mode) is asks, tool
+    for tool in _SETUP_READS:
+        assert _needs_approval(tool, mode) is False, tool
+    assert _needs_approval("change_protected_setting", mode) is True
+    assert _needs_approval("request_secret", mode) is True
+    # Gilad: a screen note is saved in every mode without a card.
+    assert _needs_approval(REMEMBER_TOOL, mode) is False
+    # The Repository screen's create-repository call asks in Ask and Auto mode.
+    assert _needs_approval(GITHUB_CREATE_REPO_TOOL, mode) is (mode != "yolo")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ask", "auto_safe", "yolo"])
+@pytest.mark.parametrize(
+    ("name", "kwargs"),
+    [
+        ("update_wizard_state", {}),
+        (CONTINUE_TOOL, {}),
+        (GO_BACK_TOOL, {"screen_id": "brief", "request": "Change the task"}),
+        ("list_models_for_agent", {}),
+        (REMEMBER_TOOL, {"note": "Keep it cheap"}),
+    ],
+)
+async def test_a_screen_agent_call_pauses_for_approval_only_on_an_ask_mode_write(
+    mode: str, name: str, kwargs: dict[str, Any]
+) -> None:
+    """On a setup screen, a wizard write and a screen move wait for the user in Ask mode; a read never does."""
+    events: list[dict] = []
+    registry = ApprovalRegistry()
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool(name, return_value="done"),
+        trust_mode=mode,
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, {**_READY, "wizard_screen": "artifact"}),
+    )
+    call = asyncio.create_task(tool.func._async_body(**kwargs))
+    for _ in range(100):
+        if call.done() or any(event["event"] == "pending_approval" for event in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [event["data"] for event in events if event["event"] == "pending_approval"]
+    if mode == "ask" and name not in ("list_models_for_agent", REMEMBER_TOOL):
+        assert [entry["tool"] for entry in pending] == [name]
+        assert registry.resolve(pending[0]["id"], False)
+        assert await call == "User declined"
+    else:
+        assert pending == []
+        assert await call == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "kwargs", "refusal"),
+    [
+        (CONTINUE_TOOL, {}, "Can't continue yet"),
+        (GO_BACK_TOOL, {"screen_id": "metric", "request": "Change it"}, "Not an earlier screen"),
+        (GO_BACK_TOOL, {"screen_id": "brief", "request": "  "}, "Empty request"),
+    ],
+)
+async def test_ask_mode_shows_no_card_for_a_screen_move_the_tool_refuses(
+    name: str, kwargs: dict[str, Any], refusal: str
+) -> None:
+    """A move that cannot happen returns its refusal before the approval card (SKY-755)."""
+    events: list[dict] = []
+    calls: list[dict] = []
+
+    async def move(**sent: Any) -> str:
+        """Record a call that must not happen.
+
+        Args:
+            **sent: The call's arguments.
+
+        Returns:
+            A marker string.
+        """
+        calls.append(sent)
+        return "moved"
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(move, name=name),
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(wizard_screen="source"),
+    )
+    result = await asyncio.wait_for(tool.func._async_body(**kwargs), timeout=5)
+    assert isinstance(result, str)
+    assert result.startswith(refusal)
+    assert calls == []
+    assert [event for event in events if event["event"] == "pending_approval"] == []
+    end = next(event for event in events if event["event"] == "tool_end")
+    assert end["data"]["result"] == result
+
+
+class _CountingReviewer:
+    """Stand in for the paid auto-review and record each tool it reviews."""
+
+    def __init__(self) -> None:
+        """Start with no reviews."""
+        self.reviewed: list[str] = []
+
+    async def review(self, tool: str, arguments: dict[str, Any]) -> None:
+        """Record the tool and give no verdict, which would show a card.
+
+        Args:
+            tool: The tool name.
+            arguments: The call's arguments.
+        """
+        self.reviewed.append(tool)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["update_wizard_state", "stage_sample_dataset_datasets_samples", CONTINUE_TOOL, GO_BACK_TOOL]
+)
+async def test_auto_mode_runs_a_screen_tool_with_no_review_and_no_card(name: str) -> None:
+    """In Auto mode a screen chat's setup write or screen move skips the paid review (SKY-755)."""
+    events: list[dict] = []
+    flag = _TurnAuthoringFlag()
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool(name, return_value="done"),
+        trust_mode="auto_safe",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(wizard_screen="source"),
+        authoring_flag=flag,
+    )
+    # A card would wait for the user, so the call must end on its own.
+    assert await asyncio.wait_for(tool.func._async_body(), timeout=5) == "done"
+    assert reviewer.reviewed == []
+    assert [event for event in events if event["event"] == "pending_approval"] == []
+
+
+@pytest.mark.asyncio
+async def test_auto_mode_still_reviews_a_setup_write_outside_a_screen_chat() -> None:
+    """The chat with no wizard screen keeps the auto-review for a wizard write."""
+    flag = _TurnAuthoringFlag()
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool("update_wizard_state", return_value="done"),
+        trust_mode="auto_safe",
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(),
+        authoring_flag=flag,
+    )
+    call = asyncio.create_task(tool.func._async_body())
+    for _ in range(100):
+        if any(event["event"] == "pending_approval" for event in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [event["data"] for event in events if event["event"] == "pending_approval"]
+    assert reviewer.reviewed == ["update_wizard_state"]
+    assert registry.resolve(pending[0]["id"], False)
+    assert await call == "User declined"
+
+
+async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A screen chat's setup tools get the default trust-mode rule, not a screen-only rule that never asks."""
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    rules: dict[str, Any] = {}
+    real_wrap = generalist_module._wrap_tool_with_approval
+
+    def spy_wrap(tool: dspy.Tool, **kwargs: Any) -> dspy.Tool:
+        """Record each tool's approval rule, then wrap it as usual.
+
+        Args:
+            tool: The tool to wrap.
+            **kwargs: The wrapper's keyword arguments.
+
+        Returns:
+            The wrapped tool.
+        """
+        rules[tool.name] = kwargs.get("needs_approval")
+        return real_wrap(tool, **kwargs)
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    monkeypatch.setattr(generalist_module, "_wrap_tool_with_approval", spy_wrap)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    lm = _ScriptedLM([("submit", {"assistant_message": "What is the task?"})])
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(wizard_screen="brief"),
+        chat_history=[],
+        user_message="hi",
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=lm,
+        reply_language="English",
+    )
+
+    assert "update_wizard_state" in rules
+    assert rules["update_wizard_state"] is None
+    assert rules[CONTINUE_TOOL] is None
 
 
 def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:

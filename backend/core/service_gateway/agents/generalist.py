@@ -503,7 +503,9 @@ def _needs_approval(tool_name: str, trust_mode: TrustMode) -> bool:
         return False
     if tool_name in _DESTRUCTIVE_TOOLS:
         return True
-    return trust_mode == "ask" and (tool_name in _SAFE_MUTATIONS or tool_name in _ASK_FILE_TOOLS)
+    return trust_mode == "ask" and (
+        tool_name in _SAFE_MUTATIONS or tool_name in _ASK_FILE_TOOLS or tool_name in _ASK_SCREEN_MOVES
+    )
 
 
 def chat_rule_allowed(tool_name: str) -> bool:
@@ -535,25 +537,6 @@ def chat_rules(tool_names: list[str] | None) -> set[str]:
         At most :data:`CHAT_RULES_MAX_TOOLS` names that :func:`chat_rule_allowed` accepts.
     """
     return {name for name in (tool_names or [])[:CHAT_RULES_MAX_TOOLS] if chat_rule_allowed(name)}
-
-
-def _screen_needs_approval(tool_name: str, trust_mode: TrustMode) -> bool:
-    """Let a wizard screen agent call its tools without asking.
-
-    A screen agent only fills the setup the user is looking at and moves
-    between its screens. Its wizard tools cannot start a run, so the trust
-    mode does not apply to them. Only the protected settings still ask. The
-    Metric screen's file tools are not wizard tools: they follow the trust
-    mode through :func:`_needs_approval`.
-
-    Args:
-        tool_name: The MCP tool's registered name.
-        trust_mode: The caller's selected trust level, ignored here.
-
-    Returns:
-        True only for a tool in ``_ALWAYS_CONFIRM_TOOLS``.
-    """
-    return tool_name in _ALWAYS_CONFIRM_TOOLS
 
 
 class _TurnAuthoringFlag:
@@ -970,11 +953,21 @@ class _ApprovalGatedTool:
                 not gated
                 and not ruled
                 and self._authoring_flag.auto_review is not None
+                and not ("wizard_screen" in self._wizard_state and self._tool_name in _UNREVIEWED_SCREEN_TOOLS)
                 and self._needs_approval(self._tool_name, "ask")
             ):
                 verdict = await self._authoring_flag.auto_review.review(self._tool_name, kwargs)
                 gated = verdict is None or not verdict.allowed
                 denied = verdict is not None and not verdict.allowed
+            # Ask mode must not ask for a screen move that the tool then refuses.
+            if gated and (refusal := self._screen_move_refusal(kwargs)):
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": self._tool_name, "status": "ok", "result": refusal},
+                    }
+                )
+                return refusal
             if gated:
                 fut = self._registry.register(pending_key)
                 pending: dict[str, Any] = {
@@ -1138,6 +1131,25 @@ class _ApprovalGatedTool:
             else:
                 previous[key] = current.get(key)
         return previous
+
+    def _screen_move_refusal(self, kwargs: dict[str, Any]) -> str | None:
+        """Run a screen move's own refusal checks before its approval card.
+
+        Args:
+            kwargs: The tool call's arguments.
+
+        Returns:
+            The refusal that ``continue_to_next_screen`` or
+            ``go_back_to_screen`` would return, or ``None`` for any other
+            tool or a move that can go.
+        """
+        if self._tool_name == CONTINUE_TOOL:
+            return _continue_refusal(self._wizard_state, self._authoring_flag, kwargs.get("note"))
+        if self._tool_name == GO_BACK_TOOL:
+            return _go_back_refusal(
+                self._wizard_state, str(kwargs.get("screen_id") or ""), str(kwargs.get("request") or "")
+            )
+        return None
 
     def _known_values(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Read the fields of a wizard write whose stored value the agent knows for sure.
@@ -1675,8 +1687,8 @@ _SCREEN_FIELDS: dict[str, frozenset[str]] = {
     "models": frozenset({"model_config", "reflection_model_config"}),
     # ``screen_fields`` keeps one of the two: dollars on Remote, plan shares on This Mac.
     "budget": frozenset({"spending_limit_usd", "plan_shares"}),
-    # metric.py goes only through ``write_workspace_file``, which asks in Ask
-    # mode; ``update_wizard_state`` would write it without a prompt.
+    # metric.py goes only through ``write_workspace_file``, never through
+    # ``update_wizard_state``.
     "metric": frozenset(),
     "check": frozenset(),
     "overview": frozenset(),
@@ -1891,6 +1903,12 @@ REMEMBER_TOOL = "remember_for_later"
 CONTINUE_TOOL = "continue_to_next_screen"
 SETUP_CHECK_TOOL = "check_setup"
 GO_BACK_TOOL = "go_back_to_screen"
+# The setup screen moves, also not agent routes. Like the setup writes they ask
+# only in Ask mode (SKY-755).
+_ASK_SCREEN_MOVES: frozenset[str] = frozenset({CONTINUE_TOOL, GO_BACK_TOOL})
+# In Auto mode a screen chat's own tools run with no paid auto-review, as before
+# SKY-755: a review on each setup step would show a card to a no-credit account.
+_UNREVIEWED_SCREEN_TOOLS: frozenset[str] = frozenset().union(*_SCREEN_ALLOWED_TOOLS.values()) | _ASK_SCREEN_MOVES
 ASK_USER_TOOL = "ask_user"
 _MAX_SCREEN_NOTES = 10
 _MAX_NOTE_CHARS = 1000
@@ -2464,6 +2482,62 @@ def _moved_message(screen: str, *, jump: bool = False) -> str:
     )
 
 
+def _continue_refusal(state: WizardState, turn: _TurnAuthoringFlag, note: str | None) -> str | None:
+    """Say why ``continue_to_next_screen`` cannot move the wizard now.
+
+    Args:
+        state: The turn-start wizard snapshot; carries ``wizard_screen``.
+        turn: The turn's shared flag, with this turn's writes.
+        note: The move's optional note.
+
+    Returns:
+        The refusal the agent reads, or ``None`` when the move can go.
+    """
+    screen = str(state.get("wizard_screen") or "")
+    problems = _screen_problems(screen, cast(WizardState, {**state, **turn.wizard_patch}))
+    issue = str(state.get("screen_issue") or "").strip()
+    # The wizard's own check ran on the turn-start values; once this turn
+    # wrote fields it is stale, and the backend checks above stand alone.
+    if issue and not turn.wizard_patch:
+        problems.append(issue)
+    if problems:
+        return "Can't continue yet: " + "; ".join(problems) + ". Fix this with the user, then try again."
+    if note and (refusal := _note_too_long(note)):
+        return refusal
+    return None
+
+
+def _earlier_screens(screen: str) -> tuple[str, ...]:
+    """List the screens before ``screen`` in wizard order.
+
+    Args:
+        screen: A screen id.
+
+    Returns:
+        The earlier screen ids, or ``()`` for a screen not in the order.
+    """
+    return _SCREEN_ORDER[: _SCREEN_ORDER.index(screen)] if screen in _SCREEN_ORDER else ()
+
+
+def _go_back_refusal(state: WizardState, screen_id: str, request: str) -> str | None:
+    """Say why ``go_back_to_screen`` cannot move the wizard now.
+
+    Args:
+        state: The turn-start wizard snapshot; carries ``wizard_screen``.
+        screen_id: The screen the agent asked to go back to.
+        request: What the user wants changed there.
+
+    Returns:
+        The refusal the agent reads, or ``None`` when the move can go.
+    """
+    earlier = _earlier_screens(str(state.get("wizard_screen") or ""))
+    if screen_id not in earlier:
+        return f"Not an earlier screen: {screen_id!r}. Earlier screens are {', '.join(earlier) or 'none'}."
+    if not request.strip():
+        return "Empty request: say what the user wants changed on that screen."
+    return None
+
+
 def screen_nav_tools(state: WizardState, turn: _TurnAuthoringFlag) -> list[dspy.Tool]:
     """Build the screen agent's own tools: questions with choices, notes, Continue and Back.
 
@@ -2493,17 +2567,9 @@ def screen_nav_tools(state: WizardState, turn: _TurnAuthoringFlag) -> list[dspy.
 
     async def continue_to_next_screen(note: str | None = None) -> Any:
         """Move the wizard on by one screen, once this screen is complete."""
-        merged = cast(WizardState, {**state, **turn.wizard_patch})
-        problems = _screen_problems(screen, merged)
-        issue = str(state.get("screen_issue") or "").strip()
-        # The wizard's own check ran on the turn-start values; once this turn
-        # wrote fields it is stale, and the backend checks above stand alone.
-        if issue and not turn.wizard_patch:
-            problems.append(issue)
-        if problems:
-            return "Can't continue yet: " + "; ".join(problems) + ". Fix this with the user, then try again."
-        if note and (refusal := _note_too_long(note)):
+        if refusal := _continue_refusal(state, turn, note):
             return refusal
+        merged = cast(WizardState, {**state, **turn.wizard_patch})
         if note and note.strip():
             _append_note(notes, screen, note)
         turn.screen_moved = True
@@ -2530,14 +2596,12 @@ def screen_nav_tools(state: WizardState, turn: _TurnAuthoringFlag) -> list[dspy.
             "message": _moved_message(known, jump=bool(target)),
         }
 
-    earlier = _SCREEN_ORDER[: _SCREEN_ORDER.index(screen)] if screen in _SCREEN_ORDER else ()
+    earlier = _earlier_screens(screen)
 
     async def go_back_to_screen(screen_id: str, request: str) -> Any:
         """Send the user back to an earlier screen with what to change there."""
-        if screen_id not in earlier:
-            return f"Not an earlier screen: {screen_id!r}. Earlier screens are {', '.join(earlier) or 'none'}."
-        if not request.strip():
-            return "Empty request: say what the user wants changed on that screen."
+        if refusal := _go_back_refusal(state, screen_id, request):
+            return refusal
         turn.screen_moved = True
         turn.moved_to = screen_id
         return {
@@ -4392,7 +4456,6 @@ async def _drive_generalist_agent(
                 staged_dataset_id=staged_id,
                 wizard_state=wizard_state,
                 authoring_flag=authoring_flag,
-                needs_approval=_screen_needs_approval if screen is not None else None,
                 approval_owner=approval_owner,
             )
             for spec in listing.tools
