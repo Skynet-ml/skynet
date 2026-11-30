@@ -2,7 +2,13 @@
 
 import * as React from "react";
 
-import { turnState, useWizardStateOptional, type DraftFiles } from "@/features/agent-panel";
+import {
+  queueAgentPrompt,
+  turnState,
+  useWizardStateOptional,
+  type DraftFiles,
+} from "@/features/agent-panel";
+import { PaneHost, useArtifactsEnabled } from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
@@ -22,6 +28,8 @@ const ASCENT_TOML = "ascent.toml";
 const DRAFT_ONLY = new Set([RUN_FILE, METRIC_FILE]);
 // Below this width the chat and the Changes pane become two tabs.
 const TABS_BELOW_PX = 1024;
+// Below this width an artifact opens full screen, over the chat.
+const PHONE_BELOW_PX = 640;
 
 type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" };
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
@@ -182,6 +190,8 @@ export function AgenticIde({
   const [setRoot, width] = useWidth();
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const tabs = width > 0 && width < TABS_BELOW_PX;
+  const phone = width > 0 && width < PHONE_BELOW_PX;
+  const artifactsEnabled = useArtifactsEnabled();
   const [tab, setTab] = React.useState<"chat" | "changes">("chat");
   const [paneOpen, setPaneOpen] = React.useState(false);
   const [chatShare, setChatShare] = React.useState(0.45);
@@ -462,7 +472,14 @@ export function AgenticIde({
     else setPaneOpen(false);
   }, [tabs, setTab]);
 
-  const pane = (
+  // An artifact the agent opens shows the pane; at phone width it opens over the chat.
+  const revealArtifact = React.useCallback(() => {
+    if (phone) return;
+    if (tabs) setTab("changes");
+    else setPaneOpen(true);
+  }, [phone, tabs, setTab]);
+
+  const review = (
     <ReviewPane
       files={paneFiles}
       request={focus}
@@ -481,6 +498,16 @@ export function AgenticIde({
       onFull={tabs ? undefined : () => setFull((f) => !f)}
       turn={turn}
     />
+  );
+  const pane = artifactsEnabled ? (
+    <PaneHost
+      changes={review}
+      phone={phone}
+      onOpen={revealArtifact}
+      onSendError={queueAgentPrompt}
+    />
+  ) : (
+    review
   );
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {

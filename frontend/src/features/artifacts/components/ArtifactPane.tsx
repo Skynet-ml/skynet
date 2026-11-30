@@ -1,0 +1,198 @@
+"use client";
+
+import * as React from "react";
+
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { Warning } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
+
+import type { PaneTab } from "../hooks/use-artifacts";
+import { ArtifactApiError, getArtifact, listArtifactVersions } from "../lib/api";
+import type { Artifact, ArtifactVersion } from "../lib/types";
+import { ArtifactHeader, type ArtifactView } from "./ArtifactHeader";
+import { FrameLoading } from "./ArtifactFrame";
+import { ArtifactCode, ArtifactPreview } from "./renderers";
+import { VersionSwitcher } from "./VersionSwitcher";
+
+type Load =
+  | { status: "loading" }
+  | { status: "ready"; artifact: Artifact; versions: readonly ArtifactVersion[] }
+  | { status: "error" }
+  | { status: "deleted" };
+
+/**
+ * Read an artifact and its versions each time its tab asks.
+ *
+ * Args:
+ *   id: The artifact, or null for a new one the agent still writes.
+ *   reload: Bumps when the artifact changed.
+ *
+ * Returns:
+ *   The load state and a retry.
+ */
+function useArtifact(id: string | null, reload: number): [Load, () => void] {
+  const [attempt, setAttempt] = React.useState(0);
+  const [load, setLoad] = React.useState<{ id: string; key: string; load: Load } | null>(null);
+  const key = `${id}:${reload}:${attempt}`;
+  React.useEffect(() => {
+    if (!id) return;
+    let live = true;
+    Promise.all([getArtifact(id), listArtifactVersions(id).catch(() => [])]).then(
+      ([artifact, versions]) => {
+        if (live) setLoad({ id, key, load: { status: "ready", artifact, versions } });
+      },
+      (error: unknown) => {
+        if (!live) return;
+        const gone = error instanceof ArtifactApiError && error.status === 404;
+        setLoad({ id, key, load: { status: gone ? "deleted" : "error" } });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, key]);
+  const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
+  // A reload keeps the last answer on screen until the new one comes, so the pane does not blink.
+  const current =
+    load && (load.key === key || (load.id === id && load.load.status === "ready"));
+  return [current ? load.load : { status: "loading" }, retry];
+}
+
+function Notice({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs text-foreground">
+      <span className="min-w-0 flex-1">{children}</span>
+      {action}
+    </div>
+  );
+}
+
+/**
+ * One artifact's view: the header, the old-version and error notices, and
+ * the Preview or Code body. While the agent writes, Code shows the text so
+ * far and Preview shows a loading cover of the same size.
+ */
+export function ArtifactPane({
+  tab,
+  onVersion,
+  onSendError,
+  onBack,
+}: {
+  tab: PaneTab;
+  onVersion: (version: number | null) => void;
+  /** Send a preview error to the agent; absent when the host has no chat. */
+  onSendError?: (prompt: string) => void;
+  onBack?: () => void;
+}) {
+  const [load, retry] = useArtifact(tab.id, tab.reload);
+  const [view, setView] = React.useState<ArtifactView>("preview");
+  const [error, setError] = React.useState<{ content: string; message: string } | null>(null);
+
+  const artifact = load.status === "ready" ? load.artifact : null;
+  const versions = load.status === "ready" ? load.versions : [];
+  const latest = artifact?.latest_version ?? 0;
+  const old = tab.draft === null && tab.version !== null && tab.version !== latest ? tab.version : null;
+  const oldContent = old === null ? null : (versions.find((v) => v.number === old)?.content ?? null);
+  const content = tab.draft ?? (old !== null ? oldContent : (artifact?.content ?? null));
+  const kind = artifact?.kind ?? tab.kind;
+  const title = artifact?.title || tab.title;
+  const shownError = error && error.content === content ? error.message : null;
+  const reportError = React.useCallback(
+    (message: string) => {
+      if (content !== null) setError({ content, message });
+    },
+    [content],
+  );
+
+  let body: React.ReactNode;
+  if (tab.draft !== null) {
+    body =
+      view === "code" || !kind ? (
+        <ArtifactCode content={tab.draft} kind={kind ?? "code"} title={title} />
+      ) : (
+        <FrameLoading label={msg("artifacts.writing")} />
+      );
+  } else if (load.status === "deleted") {
+    body = <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.deleted")}</p>;
+  } else if (load.status === "error") {
+    body = (
+      <div className="flex flex-col items-start gap-2 p-4 text-sm text-muted-foreground">
+        <p>{msg("artifacts.load_failed")}</p>
+        <Button variant="outline" size="xs" onClick={retry}>
+          {msg("artifacts.retry")}
+        </Button>
+      </div>
+    );
+  } else if (content === null || !kind) {
+    body = <FrameLoading label={msg("artifacts.loading")} />;
+  } else if (view === "code") {
+    body = <ArtifactCode content={content} kind={kind} title={title} />;
+  } else {
+    body = <ArtifactPreview content={content} kind={kind} title={title} onError={reportError} />;
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <ArtifactHeader
+        title={title}
+        kind={kind}
+        content={content}
+        view={view}
+        onView={setView}
+        onBack={onBack}
+        versions={
+          artifact && versions.length > 0 && tab.draft === null ? (
+            <VersionSwitcher
+              artifactId={artifact.id}
+              versions={versions}
+              shown={old ?? latest}
+              latest={latest}
+              onPick={onVersion}
+            />
+          ) : null
+        }
+      />
+      {old !== null && (
+        <Notice
+          action={
+            <Button variant="outline" size="xs" onClick={() => onVersion(null)}>
+              {msg("artifacts.show_latest")}
+            </Button>
+          }
+        >
+          {formatMsg("artifacts.old_version", { n: old, latest })}
+        </Notice>
+      )}
+      {shownError && (
+        <Notice
+          action={
+            onSendError && (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  onSendError(
+                    formatMsg("artifacts.fix_prompt", { title, error: shownError }),
+                  )
+                }
+              >
+                {msg("artifacts.send_error")}
+              </Button>
+            )
+          }
+        >
+          <span className="flex items-start gap-1.5">
+            <Warning className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
+            <span className="min-w-0">
+              {msg("artifacts.preview_error")}{" "}
+              <bdi dir="ltr" className="break-words font-mono">
+                {shownError}
+              </bdi>
+            </span>
+          </span>
+        </Notice>
+      )}
+      <div className="relative min-h-0 flex-1">{body}</div>
+    </div>
+  );
+}

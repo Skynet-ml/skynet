@@ -159,6 +159,7 @@ import {
   type SetupChat,
 } from "../lib/screen-agent";
 import { messageEdits } from "../lib/turn-edits";
+import { isArtifactTool } from "../lib/tool-meta";
 import {
   isWizardWrite,
   isWizardWriteStep,
@@ -1190,7 +1191,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       // A finished setup write with nothing to show renders nothing, so the turn drops it.
       if (isWizardWrite(call.tool) && !isWizardWriteStep(call, writeBefore?.[call.id])) return null;
       const renderer = getToolRenderer(call.tool);
-      if (renderer?.card && call.status !== "running") {
+      if (renderer?.card && (call.status !== "running" || renderer.live)) {
         return renderer.card(call);
       }
       const summary = renderer?.summary?.(call) ?? null;
@@ -1213,6 +1214,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const isStepCall = React.useCallback(
     (call: AgentToolCall) => {
       if (RICH_CARD_TOOLS.has(call.tool) || call.tool === ASK_USER_TOOL) return false;
+      // An artifact's card stands apart, so the user can open it from the chat.
+      if (isArtifactTool(call.tool)) return false;
       if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
       return !(SUBMIT_TOOLS.has(call.tool) && call.status !== "running");
     },
