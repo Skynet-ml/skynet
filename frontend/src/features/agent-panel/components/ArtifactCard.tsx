@@ -22,6 +22,7 @@ import { queueAgentPrompt } from "../lib/prompt-queue";
 
 // A call that ended this long ago is from a saved chat: its card does not open the pane.
 const FRESH_MS = 15_000;
+const stale = (endedAt: number | null) => Date.now() - (endedAt ?? 0) > FRESH_MS;
 // Each call opens its artifact once, even when its card mounts again.
 const autoOpened = new Set<string>();
 // Rows that went while running. A started call of the same tool takes a
@@ -105,7 +106,9 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     if (own >= 0) handoffs.splice(own, 1);
     if (takeover.current?.callId !== call.id) {
       // One network chunk can carry `tool_start` and `tool_end`, so a started call can mount already ended.
-      const at = placeholder ? -1 : handoffs.findIndex((h) => h.tool === call.tool);
+      // A call that ended long ago is from a saved chat, so it takes no running placeholder's tab.
+      const old = !running && stale(call.endedAt);
+      const at = placeholder || old ? -1 : handoffs.findIndex((h) => h.tool === call.tool);
       takeover.current = { callId: call.id, replaces: at < 0 ? undefined : handoffs.splice(at, 1)[0]?.callId };
       const { replaces } = takeover.current;
       // An ended call renames the placeholder's tab first, so its end or save acts on that tab.
@@ -115,7 +118,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     if (!running) return;
     const { replaces } = takeover.current;
     publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content, replaces });
-  }, [running, call.id, call.tool, placeholder, id, title, kind, content]);
+  }, [running, call.id, call.tool, call.endedAt, placeholder, id, title, kind, content]);
 
   // The id of a finished, saved artifact; null while the call runs or when it saved nothing.
   const saved = !running && call.status !== "error" && !unfinished ? id : null;
@@ -153,11 +156,10 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   React.useEffect(() => {
     if (!enabled || running || ended || !id || autoOpened.has(call.id)) return;
     autoOpened.add(call.id);
-    // Here the call is "done" and not unfinished, so it has an end time. An old save opens
-    // nothing, but a tab that the call took over still stops writing.
-    if (Date.now() - (call.endedAt ?? 0) > FRESH_MS)
-      return endArtifactDraft({ callId: call.id, artifactId: id, failed: false });
-    openArtifact({ id, callId: call.id, title, kind });
+    // Here the call is "done" and not unfinished, so it has an end time.
+    if (stale(call.endedAt)) return;
+    // The pane can mount in the same commit after this card, so the open waits for its listeners.
+    queueMicrotask(() => openArtifact({ id, callId: call.id, title, kind }));
   }, [enabled, running, ended, id, call.id, call.endedAt, title, kind]);
 
   const name = title || msg("artifacts.untitled");

@@ -103,9 +103,12 @@ function errorHook(token: string): string {
     `window.__skynetError=send;` +
     // The URL parser trims C0 control characters and spaces, an inline SVG link may use
     // xlink:href, and the path finds a link inside an open shadow root. A click on a
-    // control inside the link is the control's, so the link does not follow it.
+    // control inside the link is the control's, so the link does not follow it. A text
+    // field has no click of its own, so the link follows a click on it.
     `function frag(e){var p=e.composedPath(),a=null;for(var i=0;!a&&i<p.length;i++){var n=p[i].localName;` +
-    `if(n==="input"||n==="button"||n==="label"||n==="summary")return null;if(n==="a"||n==="area")a=p[i]}` +
+    `if(n==="button"||n==="label"||n==="summary"||` +
+    `n==="input"&&/^(checkbox|radio|submit|image|reset|button|file|color)$/.test(p[i].type))return null;` +
+    `if(n==="a"||n==="area")a=p[i]}` +
     `var h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").replace(/^[\\0- ]+|[\\0- ]+$/g,"");return h&&h.charAt(0)==="#"?h:null}` +
     // The capture listener adds the jump as the last listener of this click: on the window,
     // or on the link for a click that does not bubble. So every handler of the artifact

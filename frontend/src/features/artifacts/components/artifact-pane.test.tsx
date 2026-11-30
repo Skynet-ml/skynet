@@ -63,6 +63,7 @@ const CHANGES_TEXT = "changes-pane";
 // The tab row's select buttons; each close button carries an aria-label.
 const TAB = '[role="group"] button:not([aria-label])';
 const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
+const { useArtifactsEnabled } = await import("../hooks/use-artifacts-enabled");
 const { ArtifactFrame } = await import("./ArtifactFrame");
 const { FRAME_ERROR, FRAME_LEFT, FRAME_READY } = await import("../lib/frame-document");
 const { ArtifactCode, ArtifactPreview } = await import("./renderers");
@@ -425,7 +426,7 @@ void it("a call's start keeps its placeholder's tab selected when the user staye
 void it("a call that starts and ends in one render still takes its placeholder's tab in place", async () => {
   // One network chunk can carry tool_start and tool_end, so the started card mounts already done.
   const cases = [
-    ["error", { status: "error", endedAt: 1, payload: { arguments: { title: "Page", kind: "html" } } }],
+    ["error", { status: "error", endedAt: Date.now(), payload: { arguments: { title: "Page", kind: "html" } } }],
     [
       "save",
       {
@@ -1064,7 +1065,7 @@ void it("a focused writing tab keeps the focus through its takeover and save", a
   await page.unmount();
 });
 
-void it("a call that comes in long after its end still ends the placeholder's writing tab", async () => {
+void it("a saved call from another chat does not take a running placeholder's tab", async () => {
   const view = (c: never) => (
     <>
       <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
@@ -1088,9 +1089,44 @@ void it("a call that comes in long after its end still ends the placeholder's wr
     ),
   );
   await flush();
-  assert.deepEqual(artifactTabs(page.host), ["Page"]);
-  assert.ok(!page.host.textContent?.includes(msg("artifacts.writing")), "the tab no longer writes");
+  assert.equal(page.host.querySelector('[role="group"]'), null, "the placeholder's tab goes, and nothing opens");
   await page.unmount();
+});
+
+void it("a fresh card opens its artifact in a pane that mounts in the same commit after it", async () => {
+  function Host() {
+    return <PaneHost enabled={useArtifactsEnabled()} changes={<p>{CHANGES_TEXT}</p>} />;
+  }
+  const view = await mount(
+    <>
+      <ArtifactCard
+        call={call({
+          id: "c-same-commit",
+          status: "done",
+          endedAt: Date.now(),
+          payload: { result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 } },
+        })}
+      />
+      <Host />
+    </>,
+  );
+  await flush();
+  assert.deepEqual(artifactTabs(view.host), ["Plan"]);
+  await view.unmount();
+});
+
+void it("a phone width that comes later does not open the selected artifact over the chat", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", title: "Plan" }));
+  await flush();
+  assert.deepEqual(artifactTabs(view.host), ["Plan"]);
+  await view.render(<PaneHost phone changes={<p>{CHANGES_TEXT}</p>} />);
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  await act(async () => void openArtifact({ id: "a1", title: "Plan" }));
+  await flush();
+  assert.ok(document.querySelector('[role="dialog"]'), "an open on a phone still shows the dialog");
+  await view.unmount();
 });
 
 void it("a hidden pane still records the tab that a finished call opens", async () => {

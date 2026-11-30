@@ -103,6 +103,12 @@ export function PaneHost({
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, enabled, root);
+  // A window that narrows to a phone opens no dialog by itself; only a later open shows one.
+  const [wasPhone, setWasPhone] = React.useState(phone);
+  if (wasPhone !== phone) {
+    setWasPhone(phone);
+    if (phone && state.selected !== CHANGES_TAB) dispatch({ type: "select", key: CHANGES_TAB });
+  }
   const tabs = enabled ? state.tabs : [];
   const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
   const select = (key: string) => dispatch({ type: "select", key });
