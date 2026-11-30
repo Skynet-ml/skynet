@@ -81,6 +81,7 @@ export type PaneAction =
   | ({ type: "draft_end" } & ArtifactDraftEnd)
   | { type: "close"; key: string }
   | { type: "select"; key: string }
+  | { type: "title"; key: string; title: string }
   | { type: "version"; key: string; version: number | null };
 
 export const EMPTY_PANE: PaneState = { tabs: [], selected: CHANGES_TAB };
@@ -226,6 +227,14 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
     case "select":
       if (action.key !== CHANGES_TAB && !state.tabs.some((t) => t.key === action.key)) return state;
       return { ...state, selected: action.key };
+    case "title":
+      // An edit's draft has no title, so the tab takes the loaded artifact's title.
+      if (!action.title || !state.tabs.some((t) => t.key === action.key && t.title !== action.title))
+        return state;
+      return {
+        ...state,
+        tabs: state.tabs.map((t) => (t.key === action.key ? { ...t, title: action.title } : t)),
+      };
     case "version":
       return {
         ...state,

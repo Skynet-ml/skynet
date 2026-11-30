@@ -362,6 +362,31 @@ void it("a call's start keeps its placeholder's tab selected when the user staye
   await page.unmount();
 });
 
+void it("an edit of an artifact with no open tab takes the loaded artifact's title", async () => {
+  let state = paneReducer(EMPTY_PANE, {
+    type: "draft",
+    draft: { callId: "c1", artifactId: "A", title: "", kind: null, content: null },
+  });
+  state = paneReducer(state, { type: "draft_end", callId: "c1", artifactId: "A", failed: true });
+  assert.equal(state.tabs[0]?.title, "");
+  state = paneReducer(state, { type: "title", key: "A", title: "Real" });
+  assert.equal(state.tabs[0]?.title, "Real");
+  assert.equal(paneReducer(state, { type: "title", key: "A", title: "" }), state, "an empty title changes nothing");
+
+  respond = (url) =>
+    url.endsWith("/versions")
+      ? Promise.resolve(Response.json([]))
+      : Promise.resolve(Response.json({ id: "A", title: "Real", kind: "markdown", content: "# x", latest_version: 1 }));
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  const draft = { callId: "c-title", artifactId: "A", title: "", kind: null, content: null };
+  await act(async () => publishArtifactDraft(draft));
+  await act(async () => endArtifactDraft({ callId: "c-title", artifactId: "A", failed: true }));
+  await flush();
+  assert.deepEqual(artifactTabs(view.host), ["Real"]);
+  respond = RESPOND;
+  await view.unmount();
+});
+
 void it("a placeholder the turn clears takes its draft tab away", async () => {
   const view = await mount(
     <>
