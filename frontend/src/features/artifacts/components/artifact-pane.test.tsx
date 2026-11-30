@@ -572,6 +572,22 @@ void it("the old-version notice shows only for a version older than the latest",
   respond = RESPOND;
 });
 
+void it("the preview frame runs scripts only in an opaque origin, and SVG runs none", async () => {
+  for (const [kind, content, sandbox] of [
+    ["html", "<p>Hi</p>", "allow-scripts"],
+    ["react", "export default function App() { return <p>Hi</p>; }", "allow-scripts"],
+    ["diagram", "graph TD; A-->B", "allow-scripts"],
+    ["svg", '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>', ""],
+  ] as const) {
+    const view = await mount(<ArtifactFrame kind={kind} content={content} title="T" onError={() => {}} />);
+    const iframe = view.host.querySelector("iframe");
+    assert.ok(iframe, kind);
+    assert.equal(iframe.getAttribute("sandbox"), sandbox, kind);
+    assert.doesNotMatch(iframe.getAttribute("sandbox") ?? "", /allow-same-origin/, kind);
+    await view.unmount();
+  }
+});
+
 void it("a new document gets a new token, so a late error from the old one is ignored", async () => {
   const errors: string[] = [];
   const frame = (content: string) => (
