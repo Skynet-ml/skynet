@@ -1,9 +1,12 @@
 /**
  * The documents the artifact preview frame loads. The frame has
  * `sandbox="allow-scripts"` and no `allow-same-origin`, so its origin is
- * opaque: it cannot read the app's cookies, storage or DOM. These documents
- * add a content policy and a script that posts the frame's errors to the
- * parent, which shows them and never sends them to the agent on its own.
+ * opaque: it cannot read the app's cookies, storage or DOM. Every document
+ * adds a content policy. The documents that run scripts also add a hook that
+ * keeps same-page links in the frame and posts the frame's errors to the
+ * parent, which shows them and never sends them to the agent on its own. The
+ * SVG document runs no scripts, so ArtifactFrame's second-load check alone
+ * removes a frame that moves.
  */
 
 import type { ArtifactKind } from "./types";
@@ -44,11 +47,12 @@ function script(src: string, integrity: string): string {
 // data out: CSP does not cover WebRTC or DNS lookups, scripts and styles can
 // request any path on the CDN, and the frame can move itself to another page
 // with data in the URL. The sandbox keeps the app's cookies, storage and DOM
-// away, so what can leave is only the artifact's own content and what the
-// user types into the preview. When the frame moves, the error hook posts as
-// the document leaves and ArtifactFrame removes the frame, so the other page
-// does not stay on screen. A second load of the frame removes it too, for a
-// move that comes before the hook runs.
+// away. What can leave is the artifact's own content, what the user types into
+// the preview, and the app page's URL: a srcdoc document takes the parent's URL
+// as its base, so document.baseURI shows the page's path and query. When the
+// frame moves, the error hook posts as the document leaves and ArtifactFrame
+// removes the frame, so the other page does not stay on screen. A second load
+// of the frame removes it too, for a move that comes before the hook runs.
 const CSP = [
   "default-src 'none'",
   `script-src 'unsafe-inline' 'unsafe-eval' ${CDN}`,
@@ -83,10 +87,19 @@ function errorHook(token: string): string {
     `<script>(function(){var P=parent;function send(m){P.postMessage({type:${type},token:${t},message:m==null?"":String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
     // The URL parser trims spaces, and an inline SVG link may use xlink:href.
-    `addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a,area"),` +
-    `h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").trim();` +
-    `if(!h||h.charAt(0)!=="#")return;e.preventDefault();var id=h.slice(1);try{id=decodeURIComponent(id)}catch(x){}` +
-    `var el=id&&document.getElementById(id);if(el)el.scrollIntoView();else if(!id||id.toLowerCase()==="top")scrollTo(0,0)},true);` +
+    `function frag(e){var a=e.target&&e.target.closest&&e.target.closest("a,area"),` +
+    `h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").trim();return h&&h.charAt(0)==="#"?h.slice(1):null}` +
+    `function go(id){try{id=decodeURIComponent(id)}catch(x){}var el=id&&document.getElementById(id),n=id?document.getElementsByName(id):[];` +
+    `for(var i=0;!el&&i<n.length;i++)if(n[i].localName==="a")el=n[i];if(el)el.scrollIntoView();else if(!id||id.toLowerCase()==="top")scrollTo(0,0)}` +
+    // The window's bubble listener runs after the artifact's own handlers, so a click they
+    // cancel stays theirs. A handler that stops the click keeps it from the window, so the
+    // capture listener wraps the stop calls: they block the other page at once and scroll
+    // after the handlers finish, unless one of them cancels the click.
+    `addEventListener("click",function(e){var id=frag(e);if(id===null)return;var pd=e.preventDefault;` +
+    `function wrap(f){return function(){f.call(e);if(e.defaultPrevented)return;pd.call(e);var own=false;` +
+    `e.preventDefault=function(){own=true};setTimeout(function(){if(!own)go(id)},0)}}` +
+    `e.stopPropagation=wrap(e.stopPropagation);e.stopImmediatePropagation=wrap(e.stopImmediatePropagation)},true);` +
+    `addEventListener("click",function(e){var id=frag(e);if(id===null||e.defaultPrevented)return;e.preventDefault();go(id)});` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
     `addEventListener("pagehide",function(){P.postMessage({type:${left},token:${t}},"*")});})()</script>`

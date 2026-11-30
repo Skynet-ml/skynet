@@ -120,14 +120,16 @@ test("an error with no text posts an empty message, not \"undefined\"", () => {
   assert.equal(parseFrameError({ type: FRAME_ERROR, token: "a", message: "" }, "a"), "");
 });
 
-test("a same-page link scrolls in the frame and does not move the frame to another page", () => {
+test("a same-page link scrolls in the frame and does not move the frame to another page", async () => {
   const hook = /<script>(\(function\(\)\{[\s\S]*?)<\/script>/.exec(frameDocument("html", "", "t1")?.doc ?? "")?.[1];
   assert.ok(hook);
   const dom = new JSDOM(
     '<a id="spaced" href=" #intro "><b>in</b></a><a id="coded" href="#a%20b">c</a><a id="bare" href="#">t</a>' +
       '<a id="bad" href="#%zz">z</a><a id="out" href="https://example.test/#intro">o</a><a id="none">n</a>' +
       '<svg><a id="svg" xlink:href="#step"><text>s</text></a></svg>' +
-      '<map><area id="area" href="#intro"></map><p id="intro"></p><p id="a b"></p><p id="step"></p>',
+      '<map><area id="area" href="#intro"></map><a id="named" href="#sec">s</a><a id="own" href="#intro">m</a>' +
+      '<a id="stop" href="#step">p</a><a id="stopcancel" href="#step">q</a>' +
+      '<p id="intro"></p><p id="a b"></p><p id="step"></p><a name="sec"></a>',
     { runScripts: "outside-only" },
   );
   const { window } = dom;
@@ -137,6 +139,14 @@ test("a same-page link scrolls in the frame and does not move the frame to anoth
   };
   window.scrollTo = (() => scrolled.push("top")) as typeof window.scrollTo;
   window.eval(hook);
+  // The artifact's own handler cancels its link, so the hook leaves the click alone.
+  window.document.getElementById("own")?.addEventListener("click", (e) => e.preventDefault());
+  // A handler that stops the click before it reaches the window still gets no other page.
+  window.document.getElementById("stop")?.addEventListener("click", (e) => e.stopPropagation());
+  window.document.getElementById("stopcancel")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+  });
   const click = (id: string, child = false) => {
     const link = window.document.getElementById(id);
     assert.ok(link);
@@ -151,10 +161,16 @@ test("a same-page link scrolls in the frame and does not move the frame to anoth
   assert.equal(click("bad"), true);
   assert.equal(click("svg"), true);
   assert.equal(click("area"), true);
+  assert.equal(click("named"), true);
+  assert.equal(click("own"), true);
+  assert.equal(click("stop"), true);
+  assert.equal(click("stopcancel"), true);
   // A link to another page keeps its default, so the frame's leave check still sees it.
   assert.equal(click("out"), false);
   assert.equal(click("none"), false);
-  assert.deepEqual(scrolled, ["intro", "a b", "top", "step", "intro"]);
+  // A stopped click scrolls after its handlers finish, so a later cancel still counts.
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(scrolled, ["intro", "a b", "top", "step", "intro", "", "step"]);
   window.close();
 });
 
