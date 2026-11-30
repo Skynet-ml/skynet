@@ -130,8 +130,15 @@ def _day(text: str) -> datetime:
 
     Returns:
         The start of that day in UTC.
+
+    Raises:
+        argparse.ArgumentTypeError: ``text`` is not a date, so argparse names
+            the expected format and not this function.
     """
-    day = date.fromisoformat(text)
+    try:
+        day = date.fromisoformat(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {text!r}") from error
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
 

@@ -89,12 +89,14 @@ def _add_chat(engine: Engine, email: str) -> None:
         session.commit()
 
 
-def _add_artifact(engine: Engine, dataset_id: str, written_at: datetime | None, *, username: str = _OWNER) -> None:
+def _add_artifact(
+    engine: Engine, dataset_id: str | None, written_at: datetime | None, *, username: str = _OWNER
+) -> None:
     """Add one artifact bound to a dataset.
 
     Args:
         engine: The test engine.
-        dataset_id: The dataset the artifact binds to.
+        dataset_id: The dataset the artifact binds to, or ``None`` for no dataset.
         written_at: The first label write, or ``None`` for no write.
         username: The owner.
     """
@@ -224,6 +226,22 @@ def test_the_range_uses_the_first_write(engine: Engine) -> None:
     assert _rate(engine).labeled_datasets == 1
 
 
+def test_the_range_includes_since_and_excludes_until(engine: Engine) -> None:
+    """A first write at ``since`` counts, and a first write at ``until`` does not."""
+    until = _SINCE + timedelta(days=7)
+    _add_artifact(engine, "ds-at-since", _SINCE)
+    _add_artifact(engine, "ds-at-until", until)
+
+    assert _rate(engine, until=until).labeled_datasets == 1
+
+
+def test_an_artifact_without_a_dataset_does_not_count(engine: Engine) -> None:
+    """A label write from an artifact with no bound dataset names no dataset."""
+    _add_artifact(engine, None, _WRITE)
+
+    assert _rate(engine) == LabelToRunRate(labeled_datasets=0, used_datasets=0, rate=None)
+
+
 def test_check_internal_and_deleted_accounts_do_not_count(engine: Engine) -> None:
     """Artifacts of check, internal and deleted accounts are left out."""
     check = check_account_email("staging-sky-1051-a1b2c3")
@@ -255,3 +273,13 @@ def test_command_prints_the_three_numbers(
         "Used by a run within 7 days: 1",
         "Label-to-run rate: 50.0%",
     ]
+
+
+def test_command_rejects_a_bad_date_with_the_expected_format(capsys: pytest.CaptureFixture[str]) -> None:
+    """A date that does not parse names the expected format, not a function."""
+    with pytest.raises(SystemExit):
+        artifacts_metrics.main(["--since", "2026-13-01"])
+
+    error = capsys.readouterr().err
+    assert "expected YYYY-MM-DD" in error
+    assert "_day" not in error
