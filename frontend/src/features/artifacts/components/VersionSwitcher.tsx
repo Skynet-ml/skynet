@@ -22,17 +22,23 @@ export function cardKey(artifactId: string, version: number): string {
 // The chat hides with the `hidden` class; a wizard step it left hides with the attribute.
 const HIDDEN = ".hidden, [hidden]";
 
-// The chat cards on the page, by `cardKey`, with a count for a key that two cards share.
-const cards = new Map<string, number>();
+// The chat cards on the page, by `cardKey`; two cards can share a key.
+const cards = new Map<string, Set<HTMLElement>>();
 const cardListeners = new Set<() => void>();
+let cardsChanged = 0;
 
-function changeCards(key: string, by: number) {
-  const count = (cards.get(key) ?? 0) + by;
-  if (count > 0) cards.set(key, count);
+/** Add or remove one card element and tell the version menus. */
+function changeCards(key: string, card: HTMLElement, add: boolean) {
+  const set = cards.get(key) ?? new Set<HTMLElement>();
+  if (add) set.add(card);
+  else set.delete(card);
+  if (set.size > 0) cards.set(key, set);
   else cards.delete(key);
+  cardsChanged++;
   cardListeners.forEach((listener) => listener());
 }
 
+/** Call `listener` each time a card comes or goes. */
 function subscribeCards(listener: () => void) {
   cardListeners.add(listener);
   return () => void cardListeners.delete(listener);
@@ -43,13 +49,15 @@ function subscribeCards(listener: () => void) {
  *
  * Args:
  *   key: The card's `cardKey`, or null when the card shows no version.
+ *   ref: The card's element, set whenever `key` is not null.
  */
-export function useChatCard(key: string | null) {
+export function useChatCard(key: string | null, ref: React.RefObject<HTMLElement | null>) {
   React.useEffect(() => {
-    if (key === null) return;
-    changeCards(key, 1);
-    return () => changeCards(key, -1);
-  }, [key]);
+    const card = ref.current;
+    if (key === null || !card) return;
+    changeCards(key, card, true);
+    return () => changeCards(key, card, false);
+  }, [key, ref]);
 }
 
 /**
@@ -105,14 +113,22 @@ export function VersionSwitcher({
     [versions],
   );
   // The agent's tools save no message id, so the button shows when the version's card is in the chat.
-  const key = cardKey(artifactId, shown);
-  const inChat = React.useSyncExternalStore(
+  React.useSyncExternalStore(
     subscribeCards,
-    () => cards.has(key),
-    () => false,
+    () => cardsChanged,
+    () => 0,
   );
+  const [root, setRoot] = React.useState<HTMLDivElement | null>(null);
+  // The wizard keeps other steps mounted under `[hidden]`; only a card in the menu's own step counts.
+  // The two share that ancestor whether the step is on screen or not, so a step change needs no render.
+  const step = root?.closest("[hidden]") ?? null;
+  const inChat =
+    root !== null &&
+    [...(cards.get(cardKey(artifactId, shown)) ?? [])].some(
+      (card) => (card.closest("[hidden]") ?? null) === step,
+    );
   return (
-    <div className="flex items-center gap-1">
+    <div ref={setRoot} className="flex items-center gap-1">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button

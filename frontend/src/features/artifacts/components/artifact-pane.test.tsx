@@ -678,6 +678,44 @@ void it("Show in chat shows while the version's chat card is on the page, and go
   respond = RESPOND;
 });
 
+void it("Show in chat counts only a card in the pane's own wizard step", async () => {
+  respond = NO_MESSAGE;
+  const button = () => view.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
+  const view = await mount(
+    <>
+      <div hidden>
+        <ArtifactCard call={finished({ id: "c-other-step", endedAt: 0 })} />
+      </div>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+    </>,
+  );
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  assert.ok(view.host.querySelector('[data-artifact-card="a1:1"]'), "the other step holds the card");
+  assert.equal(button(), null, "a card in a step off screen is no target");
+  await view.unmount();
+
+  const step = (hidden: boolean) => (
+    <div hidden={hidden}>
+      <ArtifactCard call={finished({ id: "c-same-step", endedAt: 0 })} />
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+    </div>
+  );
+  const same = await mount(step(false));
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  await same.render(step(true));
+  await flush();
+  await same.render(step(false));
+  await flush();
+  assert.ok(
+    same.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`),
+    "the step's own card comes back with the step",
+  );
+  await same.unmount();
+  respond = RESPOND;
+});
+
 void it("on a phone Show in chat closes the dialog, shows the chat and focuses the card", async () => {
   respond = NO_MESSAGE;
   const g = globalThis as { CSS?: unknown };
