@@ -2309,6 +2309,25 @@ _METRIC_MAX_ITERS = 28
 _QUESTION_MARKS = ("?", "\u061f", "\uff1f")
 
 
+def _screen_complete(state: WizardState) -> bool:
+    """Return True when the screen on view needs nothing at the start of the turn.
+
+    The same test as :func:`screen_turn_guard`: no problem by the backend's
+    checks and no ``screen_issue`` from the wizard. The Check and Overview
+    screens never count, as their turns follow their own rules.
+
+    Args:
+        state: The turn-start wizard snapshot.
+
+    Returns:
+        True when the screen is complete.
+    """
+    screen = state.get("wizard_screen")
+    if not screen or screen in _FREE_END_SCREENS:
+        return False
+    return not _screen_problems(screen, state) and not str(state.get("screen_issue") or "").strip()
+
+
 def screen_turn_guard(
     state: WizardState,
     turn: _TurnAuthoringFlag,
@@ -3389,6 +3408,24 @@ CLONE_FOCUS = (
     "``wizard_state`` holds the whole current setup. Do not refill screens or continue by "
     "yourself; answer the user and change only what they ask for, on the screen on view."
 )
+# On a complete brief screen the agent answered with no filler question, then
+# called ``ask_user`` about how to score the run: the metric screen's question
+# (SKY-1062). A screen can pass its checks and still need the user (a budget
+# only they set, a small-dataset warning), so the rule keeps those questions.
+COMPLETE_SCREEN_RULE = (
+    "This screen passes its checks. Ask nothing that a later screen settles{example}, in text or "
+    "with ``ask_user``: that screen's assistant asks it there. Ask only what this screen's own "
+    "rules above still need from the user. When they need nothing more and you do not call "
+    "``continue_to_next_screen``, end on a statement, because the Continue button is the user's next step."
+)
+# The question the agent asked too early; only a screen before Metric names it.
+_METRIC_LATER = " (how the run scores each version: the Metric screen settles it)"
+# The brief focus asks for a measure until the user accepts one, but the check
+# only needs a goal; a complete brief takes the saved goal as accepted.
+_BRIEF_MEASURE_SAVED = (
+    "The saved ``task_objective`` counts as the measure the user accepted: do not ask how they "
+    "would judge a better version."
+)
 # One line per screen: what that screen's agent is for.
 # How much to spend is the user's call, never a default the agent picks.
 _ASK_FOR_BUDGET = (
@@ -3591,6 +3628,7 @@ def screen_signature(
     cloned: bool = False,
     plan_run: bool = False,
     tool_names: Collection[str] | None = None,
+    complete: bool = False,
 ) -> type[dspy.Signature]:
     """Build the signature the wizard's agent runs with on one screen.
 
@@ -3602,6 +3640,9 @@ def screen_signature(
             budget is a share of each weekly limit, not dollars.
         tool_names: Names of the tools the turn offers; the rules for a
             tool it lacks leave the prompt. ``None`` keeps every rule.
+        complete: The screen passes its checks at the start of the turn, so
+            the agent asks nothing a later screen settles
+            (:data:`COMPLETE_SCREEN_RULE`).
 
     Returns:
         :class:`GeneralistSig` with that screen's short instructions in
@@ -3616,6 +3657,11 @@ def screen_signature(
         focus = f"{focus}\n{_LOCAL_FOLDER}"
     if cloned:
         focus = f"{focus}\n* {CLONE_FOCUS}"
+    if complete:
+        before_metric = screen in _SCREEN_ORDER and _SCREEN_ORDER.index(screen) < _SCREEN_ORDER.index("metric")
+        focus = f"{focus}\n* " + COMPLETE_SCREEN_RULE.format(example=_METRIC_LATER if before_metric else "")
+        if screen == "brief":
+            focus = f"{focus} {_BRIEF_MEASURE_SAVED}"
     prompt = SCREEN_AGENT_PROMPT.format(
         app_name=APP_NAME,
         screen=screen,
@@ -4701,6 +4747,7 @@ async def _drive_generalist_agent(
                 cloned=bool(wizard_state.get("cloned_run")),
                 plan_run=is_plan_run(wizard_state),
                 tool_names=turn_tools,
+                complete=_screen_complete(wizard_state),
             )
         )
         if files_prompt:
