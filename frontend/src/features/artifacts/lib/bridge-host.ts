@@ -148,6 +148,8 @@ export interface GrantQuestionDeps {
   text: (key: MessageKey, params?: Record<string, string>) => string;
   /** Show the question in the chat. The default sends the chat's question event. */
   dispatch?: (question: ArtifactQuestion) => void;
+  /** Close a question that nobody may answer any more. The default sends the close event. */
+  withdraw?: (id: string) => void;
   waitMs?: number;
 }
 
@@ -167,6 +169,8 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
   const dispatch =
     deps.dispatch ??
     ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
+  const withdraw =
+    deps.withdraw ?? ((id: string) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_CLOSE_EVENT, { detail: id })));
   const id = `connector:${artifactId}:${connector}`;
   let open = openGrants.get(id);
   // The chat shows one card of an artifact; a grant card hidden behind a job card would
@@ -184,7 +188,11 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
       if (openGrants.get(id) === entry) openGrants.delete(id);
       resolve(allowed);
     };
-    const timer = setTimeout(() => finish(false), deps.waitMs ?? GRANT_WAIT_MS);
+    // A card left open after its timeout would hide a job question of the same artifact (SKY-1053).
+    const timer = setTimeout(() => {
+      finish(false);
+      withdraw(id);
+    }, deps.waitMs ?? GRANT_WAIT_MS);
     const question: ArtifactQuestion = {
       id,
       artifactId,
@@ -288,7 +296,7 @@ function marked(value: string, indent: string): string {
  *
  * The code and the task come first. Every line of a value starts with a mark,
  * so a value cannot fake a field line. Hidden characters, and marks after the
- * second on one letter, show as U+FFFD.
+ * fourth on one letter, show as U+FFFD.
  *
  * Args:
  *   spec: The job the frame asks to start.

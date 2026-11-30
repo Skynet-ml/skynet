@@ -218,7 +218,7 @@ def _account_exists(session: Session, username: str) -> bool:
     return session.scalar(select(UserModel.email).where(UserModel.email == username)) is not None
 
 
-def _require_account(request: Request, username: str) -> None:
+def require_account(request: Request, username: str) -> None:
     """Refuse a session JWT whose account no longer exists.
 
     Session JWTs are stateless: the frontend keeps minting them for a browser
@@ -355,7 +355,7 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
         username = str(payload.get("name") or payload.get("email") or payload.get("sub") or "").strip().lower()
         if not username:
             raise DomainError("auth.invalid_token", status=401)
-        _require_account(request, username)
+        require_account(request, username)
         role = str(payload.get("role") or "user").strip().lower()
         user = AuthenticatedUser(
             username=username,

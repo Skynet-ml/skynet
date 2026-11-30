@@ -904,15 +904,17 @@ describe("askChatForGrant", () => {
   function chat(grant: (artifactId: string, connector: string) => Promise<unknown> = async () => undefined) {
     const shown: ArtifactQuestion[] = [];
     const granted: string[] = [];
+    const withdrawn: string[] = [];
     const deps = {
       text,
       dispatch: (question: ArtifactQuestion) => shown.push(question),
+      withdraw: (id: string) => withdrawn.push(id),
       grant: async (artifactId: string, connector: string) => {
         granted.push(`${artifactId}:${connector}`);
         return grant(artifactId, connector);
       },
     };
-    return { shown, granted, deps };
+    return { shown, granted, withdrawn, deps };
   }
 
   let n = 0;
@@ -988,6 +990,12 @@ describe("askChatForGrant", () => {
     assert.equal(await shown[0]!.choose("allow"), true);
     assert.deepEqual(granted, []);
   });
+
+  it("closes the card of a question that times out, so a job question cannot hide behind it", async () => {
+    const { shown, withdrawn, deps } = chat();
+    assert.equal(await askChatForGrant(grantRequest(), { ...deps, waitMs: 5 }), false);
+    assert.deepEqual(withdrawn, [shown[0]!.id]);
+  });
 });
 
 describe("askChatForJobStart", () => {
@@ -1012,7 +1020,12 @@ describe("askChatForJobStart", () => {
     // first one and could get the click the user meant for the first.
     const { shown, deps } = chat();
     const grants: ArtifactQuestion[] = [];
-    const grantDeps = { text, grant: async () => undefined, dispatch: (q: ArtifactQuestion) => grants.push(q) };
+    const grantDeps = {
+      text,
+      grant: async () => undefined,
+      dispatch: (q: ArtifactQuestion) => grants.push(q),
+      withdraw: () => {},
+    };
     const ask = (connector: string) =>
       askChatForGrant({ artifactId: "x1", connector, connectorName: connector, tool: "browse" }, grantDeps);
     const start = () => askChatForJobStart({ artifactId: "x1", spec: { kind: "script", command: "ls" } }, deps);
