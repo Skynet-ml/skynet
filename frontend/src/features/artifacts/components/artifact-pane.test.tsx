@@ -661,6 +661,17 @@ void it("a writing tab that the user closes stays closed until its call ends", (
   assert.deepEqual(state.tabs.map((t) => t.key), ["a1", "draft:pending:0"]);
 });
 
+void it("a placeholder the turn clears while it is selected gives the view back to Changes", () => {
+  const draft = { type: "draft", draft: { callId: "pending:0", artifactId: null, title: "T", kind: "html", content: "" } } as const;
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "A" });
+  state = paneReducer(state, draft);
+  assert.equal(state.selected, "draft:pending:0");
+  // On a phone the dialog shows the selected tab, so another artifact must not take its place.
+  state = paneReducer(state, { type: "draft_end", callId: "pending:0", artifactId: null, failed: false });
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1"]);
+  assert.equal(state.selected, CHANGES_TAB);
+});
+
 void it("a hidden pane still records the tab that a finished call opens", async () => {
   let opened = 0;
   const view = await mount(
@@ -685,7 +696,8 @@ void it("an SVG link to its own page has no target, so a click cannot move the f
   const svg =
     '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a href="#x"><text>t</text></a>' +
     '<a xlink:href=" #y"><text>u</text></a><a href="https://example.test/"><text>v</text></a>' +
-    '<linearGradient id="g" href="#x"/></svg>';
+    '<linearGradient id="g" href="#x"/><defs><circle id="c" r="5"/></defs><use href="#c"/>' +
+    '<use xlink:href="data:image/svg+xml,<svg/>#c"/><use href="https://example.test/i.svg#c"/></svg>';
   const view = await mount(<ArtifactPreview kind="svg" content={svg} title="Logo" onError={() => {}} />);
   const doc = view.host.querySelector("iframe")?.getAttribute("srcdoc") ?? "";
   assert.ok(doc.includes("<text>t</text>"));
@@ -694,6 +706,10 @@ void it("an SVG link to its own page has no target, so a click cannot move the f
   assert.match(doc, /<a href="https:\/\/example\.test\/">/);
   // Only links lose a fragment target; a gradient still points at its source.
   assert.match(doc, /<lineargradient id="g" href="#x"/i);
+  // A shape reused from the same SVG stays; a use of another file loses its target.
+  assert.match(doc, /<use href="#c"><\/use>/);
+  assert.equal(doc.match(/<use/g)?.length, 3);
+  assert.doesNotMatch(doc, /<use[^>]*href="(data|https)/);
   await view.unmount();
   // The strip is local to this preview; other sanitizing keeps fragment links.
   const DOMPurify = (await import("dompurify")).default;

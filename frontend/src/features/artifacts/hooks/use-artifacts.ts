@@ -242,7 +242,10 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
             t.key === key ? { ...t, writing: false, callId: null, draft: null, failed: true } : t,
           ),
         };
-      return reduceTabs(state, { type: "close", key });
+      // On a phone the dialog shows the selected tab, so a row the turn took away
+      // gives the view back to Changes, not to another artifact.
+      const next = reduceTabs(state, { type: "close", key });
+      return state.selected === key ? { ...next, selected: CHANGES_TAB } : next;
     }
     case "record": {
       // A pane off screen keeps its tabs current, but its selection stays, so a phone opens no dialog.

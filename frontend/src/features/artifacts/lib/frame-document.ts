@@ -91,13 +91,18 @@ function errorHook(token: string): string {
     // finds a link inside an open shadow root.
     `function frag(e){var p=e.composedPath(),a=null;for(var i=0;!a&&i<p.length;i++)if(p[i].localName==="a"||p[i].localName==="area")a=p[i];` +
     `var h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").trim();return h&&h.charAt(0)==="#"?h:null}` +
-    // The window's bubble listener runs after the artifact's own handlers, so a click they
-    // cancel stays theirs. A handler that stops the click keeps it from the window, so the
-    // capture listener wraps the stop calls to block the other page; the artifact owns
-    // that click, so the frame does not jump.
-    `addEventListener("click",function(e){if(frag(e)===null)return;function wrap(f){return function(){f.call(e);e.preventDefault()}}` +
-    `e.stopPropagation=wrap(e.stopPropagation);e.stopImmediatePropagation=wrap(e.stopImmediatePropagation)},true);` +
-    `addEventListener("click",function(e){var h=frag(e);if(h===null||e.defaultPrevented)return;e.preventDefault();location.hash=h});` +
+    // The capture listener adds the jump as the last bubble listener of this click, so
+    // every handler of the artifact runs first, also one on the window, and a click they
+    // cancel stays theirs. A handler that stops the click keeps it from the window, so
+    // the stop calls block the other page at once and jump after the handlers finish,
+    // unless one of them cancels the click. An inline handler that stops the click and
+    // returns false cancels it without a call the hook sees, so that click still jumps.
+    `addEventListener("click",function(e){var h=frag(e);if(h===null)return;var pd=e.preventDefault,stopped=false;` +
+    `function wrap(f){return function(){f.call(e);if(stopped)return;stopped=true;if(e.defaultPrevented)return;pd.call(e);var own=false;` +
+    `e.preventDefault=function(){own=true};setTimeout(function(){if(!own)location.hash=h},0)}}` +
+    `e.stopPropagation=wrap(e.stopPropagation);e.stopImmediatePropagation=wrap(e.stopImmediatePropagation);` +
+    // A stopped click never reaches this listener, so the next click removes it.
+    `addEventListener("click",function(ev){if(ev!==e||stopped||e.defaultPrevented)return;e.preventDefault();location.hash=h},{once:true})},true);` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
     `addEventListener("pagehide",function(){P.postMessage({type:${left},token:${t}},"*")});})()</script>`

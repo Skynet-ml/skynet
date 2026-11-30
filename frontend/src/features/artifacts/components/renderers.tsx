@@ -70,10 +70,14 @@ export function ArtifactCode({
 
 // A srcdoc document resolves `#id` against the app's URL, so a click on a same-page
 // link would load another page into the frame. The SVG frame runs no script that
-// could scroll instead, so these links lose their target.
-const dropFragmentLink = (node: Element, data: { attrName: string; attrValue: string; keepAttr: boolean }) => {
-  if (node.nodeName.toLowerCase() === "a" && /^(xlink:)?href$/.test(data.attrName) && data.attrValue.trim().startsWith("#"))
-    data.keepAttr = false;
+// could jump instead, so these links lose their target. DOMPurify drops <use> by
+// default because it can load another file; a <use> of a shape in the same SVG is
+// safe, so only that target stays.
+const fixLinks = (node: Element, data: { attrName: string; attrValue: string; keepAttr: boolean }) => {
+  if (!/^(xlink:)?href$/.test(data.attrName)) return;
+  const tag = node.nodeName.toLowerCase();
+  const local = data.attrValue.trim().startsWith("#");
+  if ((tag === "a" && local) || (tag === "use" && !local)) data.keepAttr = false;
 };
 
 /**
@@ -83,15 +87,15 @@ const dropFragmentLink = (node: Element, data: { attrName: string; attrValue: st
  *   content: The artifact's SVG text.
  *
  * Returns:
- *   The SVG with no scripts and no same-page link targets.
+ *   The SVG with no scripts, no same-page link targets and no use of another file.
  */
 function sanitizeSvg(content: string): string {
   // The hook is global to DOMPurify, so it lives only for this call.
-  DOMPurify.addHook("uponSanitizeAttribute", dropFragmentLink);
+  DOMPurify.addHook("uponSanitizeAttribute", fixLinks);
   try {
-    return DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true } });
+    return DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: ["use"] });
   } finally {
-    DOMPurify.removeHook("uponSanitizeAttribute", dropFragmentLink);
+    DOMPurify.removeHook("uponSanitizeAttribute", fixLinks);
   }
 }
 
