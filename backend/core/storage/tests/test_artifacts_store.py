@@ -36,6 +36,7 @@ from ..artifacts import (
     ArtifactStorageLimitError,
     ArtifactStore,
     ArtifactTextUnstorableError,
+    _lock_user_jobs,
     delete_conversation_artifacts,
 )
 from ..models import (
@@ -595,6 +596,33 @@ def test_user_limit_refuses_the_eleventh_active_job(engine: Engine) -> None:
         jobs.create(_OWNER, _artifact(engine), _SCRIPT)
     assert (caught.value.scope, caught.value.limit) == ("user", 10)
     jobs.create(_OTHER, _artifact(engine, _OTHER, "chat-other"), _SCRIPT)
+
+
+def test_a_start_on_postgres_takes_the_users_job_lock() -> None:
+    """Two starts of one user on two artifacts wait for each other, so both cannot pass the user limit."""
+    statements: list[tuple[str, dict[str, str]]] = []
+
+    class FakeSession:
+        """A Postgres session that records its statements."""
+
+        def get_bind(self) -> object:
+            """Give a Postgres bind."""
+            return type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
+
+        def execute(self, statement: object, params: dict[str, str]) -> None:
+            """Record the statement."""
+            statements.append((str(statement), params))
+
+    _lock_user_jobs(FakeSession(), _OWNER)  # type: ignore[arg-type]
+    assert statements == [
+        ("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))", {"key": f"artifact-jobs:{_OWNER}"})
+    ]
+
+
+def test_a_start_on_sqlite_takes_no_advisory_lock(engine: Engine) -> None:
+    """SQLite has no advisory locks; its single writer already serializes the starts."""
+    with Session(engine) as session:
+        _lock_user_jobs(session, _OWNER)
 
 
 def test_token_belongs_to_one_running_job_and_expires_with_it(engine: Engine) -> None:

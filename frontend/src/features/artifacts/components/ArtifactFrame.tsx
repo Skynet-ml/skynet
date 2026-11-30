@@ -174,6 +174,7 @@ function LiveFrame({
   // message cannot come first.
   React.useLayoutEffect(() => {
     // A new document gets a new host, so its rate limit starts again.
+    const gone = new AbortController();
     const bridge = createBridgeHost({
       token,
       artifactId,
@@ -182,6 +183,7 @@ function LiveFrame({
       onNoDataset: (id) => void askForDataset(id),
       onGrant: askForConnector,
       onJobStart: askForJobStart,
+      signal: gone.signal,
       leaves: () => counts.current.lefts,
     });
     const listen = (event: MessageEvent) => {
@@ -197,7 +199,10 @@ function LiveFrame({
       else void bridge(event);
     };
     window.addEventListener("message", listen);
-    return () => window.removeEventListener("message", listen);
+    return () => {
+      window.removeEventListener("message", listen);
+      gone.abort();
+    };
   }, [token, artifactId]);
 
   const waits = scripts && !ready && (loads > lefts || lefts > 0);

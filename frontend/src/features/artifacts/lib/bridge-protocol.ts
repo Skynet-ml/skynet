@@ -191,6 +191,8 @@ export interface ArtifactQuestion {
   artifactId: string;
   title: string;
   text: string;
+  /** Exact data the user must see in full, such as a job's command; shown as code. */
+  detail?: string;
   choices: Array<{ id: string; label: string }>;
   /**
    * Act on the user's choice; null when the user dismisses the question.

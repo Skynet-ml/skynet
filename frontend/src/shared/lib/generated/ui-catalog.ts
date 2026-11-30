@@ -5310,7 +5310,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "artifacts.job.status.completed": "הושלמה",
   "artifacts.job.status.failed": "נכשלה",
   "artifacts.job.status.queued": "בתור",
-  "artifacts.job.status.running": "רצה",
+  "artifacts.job.status.running": "פועלת",
   "artifacts.job.status.stopped": "נעצרה",
   "artifacts.job.stop": "עצירה",
   "artifacts.job.stop_failed": "המשימה לא נעצרה. נסו שוב.",

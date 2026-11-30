@@ -11,7 +11,7 @@ import { CheckCircle, CircleNotch, Globe, Hourglass, Square, Warning } from "@/s
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
 
-import { artifactJob, isActiveJob, type ArtifactJobStatus, type ArtifactJobView } from "../lib/tool-results";
+import { artifactJob, isActiveJob, isLostJob, type ArtifactJobStatus, type ArtifactJobView } from "../lib/tool-results";
 
 import { ToolCallRow } from "./ToolCallRow";
 
@@ -43,6 +43,7 @@ function StatusIcon({ status }: { status: ArtifactJobStatus }) {
   if (status === "running") return <CircleNotch className={`${cls} animate-spin text-muted-foreground`} aria-hidden />;
   if (status === "queued") return <Hourglass className={`${cls} text-muted-foreground`} aria-hidden />;
   if (status === "completed") return <CheckCircle className={`${cls} text-muted-foreground`} aria-hidden />;
+  if (status === "stopped") return <Square className={`${cls} text-muted-foreground`} aria-hidden />;
   return <Warning className={`${cls} text-destructive`} aria-hidden />;
 }
 
@@ -69,12 +70,14 @@ function useLiveJob(initial: ArtifactJobView): [ArtifactJobView, (job: ArtifactJ
           const next = artifactJob(fresh);
           if (!gone && next) setJob(next);
         },
-        // A deleted job or a lost session keeps the last state; the next tick tries again.
-        () => undefined,
+        (error: unknown) => {
+          // A deleted job or a lost access never comes back; stop asking. Other errors try again.
+          if (isLostJob(error)) window.clearInterval(timer);
+        },
       );
     };
-    read();
     const timer = window.setInterval(read, POLL_MS);
+    read();
     return () => {
       gone = true;
       window.clearInterval(timer);
@@ -146,9 +149,8 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
       )}
       <div className="flex items-center gap-2">
         <span className="flex-1 text-xs text-muted-foreground">
-          {formatMsg("artifacts.job.cost", {
-            amount: formatCentsUsd(job.costCents ?? 0, getActiveIntlLocale()),
-          })}
+          {job.costCents !== null &&
+            formatMsg("artifacts.job.cost", { amount: formatCentsUsd(job.costCents, getActiveIntlLocale()) })}
         </span>
         {active && (
           <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>

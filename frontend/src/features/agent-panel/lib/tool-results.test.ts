@@ -29,6 +29,7 @@ const {
   writeCounts,
   writtenLines,
   isActiveJob,
+  isLostJob,
 } = await import("./tool-results.ts");
 
 void test("a host drops www. and a bad URL gives an empty host", () => {
@@ -795,7 +796,7 @@ void test("every parser returns its empty value for garbage input and does not t
   }
 });
 
-test("artifactJob reads a job view and refuses a result that is not a job", () => {
+void test("artifactJob reads a job view and refuses a result that is not a job", () => {
   const job = artifactJob({
     id: "j1",
     artifact_id: "a1",
@@ -830,4 +831,13 @@ test("artifactJob reads a job view and refuses a result that is not a job", () =
   assert.equal(isActiveJob("queued"), true);
   assert.equal(isActiveJob("running"), true);
   assert.equal(isActiveJob("stopped"), false);
+});
+
+void test("a job read that failed with 404 or 403 is lost; other failures try again", () => {
+  assert.equal(isLostJob({ status: 404 }), true);
+  assert.equal(isLostJob({ status: 403 }), true);
+  assert.equal(isLostJob({ status: 0 }), false);
+  assert.equal(isLostJob({ status: 503 }), false);
+  assert.equal(isLostJob(null), false);
+  assert.equal(isLostJob(new Error("x")), false);
 });

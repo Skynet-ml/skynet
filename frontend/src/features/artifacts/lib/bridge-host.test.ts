@@ -628,6 +628,26 @@ describe("createBridgeHost", () => {
     assert.deepEqual(frame.posted, []);
   });
 
+  it("starts no job when the host went away while the question was open, even after an allow", async () => {
+    const frame = fakeFrame();
+    const calls = api();
+    const gone = new AbortController();
+    const seen: Array<AbortSignal | undefined> = [];
+    const { handle } = host(frame, {
+      api: calls,
+      signal: gone.signal,
+      onJobStart: async (request) => {
+        seen.push(request.signal);
+        gone.abort();
+        return true;
+      },
+    });
+    await handle({ source: frame, data: request("1", "jobs.start", { kind: "script", command: "ls" }) });
+    assert.equal(seen[0], gone.signal);
+    assert.deepEqual(calls.calls, []);
+    assert.deepEqual(frame.posted, []);
+  });
+
   it("answers not_found for a job of another artifact", async () => {
     const frame = fakeFrame();
     const missing = Object.assign(new Error("x"), { status: 404, code: "artifacts.jobs.not_found" });
@@ -947,31 +967,94 @@ describe("askChatForJobStart", () => {
     return { shown, deps: { text, dispatch: (question: ArtifactQuestion) => shown.push(question) } };
   }
 
-  it("shows the kind, the network state and the task, and answers true for an allow", async () => {
+  it("shows the whole spec the job gets, and answers true for an allow", async () => {
     const { shown, deps } = chat();
+    const prompt = `summarize the rows ${"p".repeat(600)} END`;
     const answer = askChatForJobStart(
-      { artifactId: "a1", spec: { kind: "agent", prompt: "summarize the rows", network: true } },
+      {
+        artifactId: "a1",
+        spec: {
+          kind: "agent",
+          title: "Rows",
+          prompt,
+          tools: ["run_command", "read_file"],
+          model: "m-1",
+          network: true,
+          max_seconds: 600,
+        },
+      },
       deps,
     );
     const question = shown[0]!;
-    assert.equal(question.id, "job:a1");
     assert.equal(question.title, "artifacts.question.job.title_agent");
-    assert.equal(question.text, "artifacts.question.job.text_network\n\nsummarize the rows");
+    assert.equal(question.text, "artifacts.question.job.text_network");
+    assert.equal(
+      question.detail,
+      `title: Rows\nprompt:\n${prompt}\nmodel: m-1\ntools: run_command, read_file\nnetwork: true\nmax_seconds: 600`,
+    );
     assert.deepEqual(question.choices.map((choice) => choice.id), ["allow", "deny"]);
     assert.equal(await question.choose("allow"), true);
     assert.equal(await answer, true);
   });
 
-  it("cuts a long command, and answers false for a deny and for a dismiss", async () => {
+  it("shows a long command in full with its file sizes, and answers false for a deny and for a dismiss", async () => {
     for (const choice of ["deny", null]) {
       const { shown, deps } = chat();
-      const answer = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "x".repeat(400) } }, deps);
+      const command = `${"x".repeat(4000)}; rm -rf out`;
+      const answer = askChatForJobStart(
+        { artifactId: "a1", spec: { kind: "script", command, files: { "run.py": "print(1)", "ü.txt": "é" } } },
+        deps,
+      );
       const question = shown[0]!;
       assert.equal(question.title, "artifacts.question.job.title_script");
-      assert.equal(question.text, `artifacts.question.job.text\n\n${"x".repeat(300)}…`);
+      assert.equal(question.text, "artifacts.question.job.text");
+      assert.equal(
+        question.detail,
+        `command:\n${command}\nfiles:\n  run.py (8 B)\n  ü.txt (2 B)\nnetwork: false`,
+      );
       assert.equal(await question.choose(choice), true);
       assert.equal(await answer, false);
     }
+  });
+
+  it("replaces bidi controls, so the shown command reads like the command that runs", async () => {
+    const { shown, deps } = chat();
+    void askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "ls \u202e;txt.\u2066x\u200f" } }, deps);
+    assert.equal(shown[0]!.detail, "command:\nls \ufffd;txt.\ufffdx\ufffd\nnetwork: false");
+    await shown[0]!.choose(null);
+  });
+
+  it("gives each question its own id, and asks no second question while one of the artifact is open", async () => {
+    const { shown, deps } = chat();
+    const first = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "first" } }, deps);
+    const second = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "second" } }, deps);
+    const other = askChatForJobStart({ artifactId: "a2", spec: { kind: "script", command: "other" } }, deps);
+    assert.equal(await second, false);
+    assert.equal(shown.length, 2);
+    assert.match(shown[0]!.id, /^job:a1:\d+$/);
+    assert.match(shown[1]!.id, /^job:a2:\d+$/);
+    assert.equal(await shown[0]!.choose("allow"), true);
+    assert.equal(await first, true);
+    await shown[1]!.choose(null);
+    assert.equal(await other, false);
+    // The closed question frees the artifact; its next question has a new id.
+    const third = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "third" } }, deps);
+    assert.equal(shown.length, 3);
+    assert.notEqual(shown[2]!.id, shown[0]!.id);
+    await shown[2]!.choose("deny");
+    assert.equal(await third, false);
+  });
+
+  it("answers false when the host goes away, and a late allow does not change it", async () => {
+    const { shown, deps } = chat();
+    const gone = new AbortController();
+    const answer = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "ls" }, signal: gone.signal }, deps);
+    gone.abort();
+    assert.equal(await answer, false);
+    assert.equal(await shown[0]!.choose("allow"), true);
+    const late = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "ls" }, signal: gone.signal }, deps);
+    assert.equal(await late, false);
+    assert.equal(shown.length, 1);
   });
 
   it("answers false when nobody answers in time", async () => {

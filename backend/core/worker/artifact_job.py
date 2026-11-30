@@ -37,6 +37,7 @@ from sqlalchemy import Engine
 
 from ..api.errors import DomainError
 from ..api.routers.artifact_jobs import model_route
+from ..billing.artifact_budget import ModelRoute
 from ..billing.budgets import BudgetInsufficientError, BudgetService
 from ..billing.model_dispatch import OpenRouterDispatcher
 from ..billing.model_gateway import ModelGateway
@@ -502,7 +503,9 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
     budget_id = artifact.budget_id
     service = BudgetService(engine=engine)
     start = Decimal(str(service.get(budget_id, record.username).limit_spent_cents))
-    route = model_route(engine, record.username, str(record.request["model"])) if record.kind == "agent" else None
+    slug, route = (
+        model_route(engine, record.username, str(record.request["model"])) if record.kind == "agent" else ("", None)
+    )
     runtime = BudgetRuntime(service, username=record.username, budget_id=budget_id, generation=0, phase="setup")
     gateway = ModelGateway(runtime)
     client = httpx.Client(timeout=MODEL_TIMEOUT_SECONDS, trust_env=False)
@@ -538,45 +541,61 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
                 operation_key=f"artifact-job:{record.id}",
             )
         )
+        chat = None if route is None else _job_chat(runtime, route, slug, client)
     except BaseException:
         close()
         raise
-    chat = None
-    if route is not None:
-        dispatcher = OpenRouterDispatcher(
-            runtime,
-            api_key=route.api_key,
-            model=str(record.request["model"]),
-            role="agent",
-            policy=route.policy,
-            client=client,
-            data_policy=route.data_policy,
-        )
-
-        def chat(body: dict[str, Any]) -> dict[str, Any]:
-            """Send one agent step through the protected dispatch.
-
-            Args:
-                body: The chat request.
-
-            Returns:
-                The assistant message.
-
-            Raises:
-                ModelCallError: When the provider answers with an error or no message.
-            """
-            result = dispatcher.dispatch("/chat/completions", body)
-            if result.status >= 400:
-                raise ModelCallError(f"The model answered {result.status}.")
-            try:
-                message = json.loads(result.body)["choices"][0]["message"]
-            except (ValueError, KeyError, IndexError, TypeError) as error:
-                raise ModelCallError("The model answer has no message.") from error
-            if not isinstance(message, dict):
-                raise ModelCallError("The model answer has no message.")
-            return message
-
     return JobBox(session=session, spent_cents=spent_cents, close=close, chat=chat)
+
+
+def _job_chat(
+    runtime: BudgetRuntime, route: ModelRoute, slug: str, client: httpx.Client
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Make the agent's model call through the protected dispatch.
+
+    Args:
+        runtime: The budget runtime of the job's box.
+        route: The caller's key and charge policy for the model.
+        slug: The exact model slug, without the ``openrouter/`` prefix.
+        client: The model transport, which the box's close closes.
+
+    Returns:
+        A call that sends one agent step and returns the assistant message.
+    """
+    dispatcher = OpenRouterDispatcher(
+        runtime,
+        api_key=route.api_key,
+        model=slug,
+        role="agent",
+        policy=route.policy,
+        client=client,
+        data_policy=route.data_policy,
+    )
+
+    def chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Send one agent step through the protected dispatch.
+
+        Args:
+            body: The chat request.
+
+        Returns:
+            The assistant message.
+
+        Raises:
+            ModelCallError: When the provider answers with an error or no message.
+        """
+        result = dispatcher.dispatch("/chat/completions", body)
+        if result.status >= 400:
+            raise ModelCallError(f"The model answered {result.status}.")
+        try:
+            message = json.loads(result.body)["choices"][0]["message"]
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise ModelCallError("The model answer has no message.") from error
+        if not isinstance(message, dict):
+            raise ModelCallError("The model answer has no message.")
+        return message
+
+    return chat
 
 
 def run_next_artifact_job(

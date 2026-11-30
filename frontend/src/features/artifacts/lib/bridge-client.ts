@@ -49,7 +49,7 @@ export function bridgeClient(tokenJson: string): string {
     `storage:Object.freeze({get:function(k){return call("storage.get",{key:k})},set:function(k,v){return call("storage.set",{key:k,value:v})}}),` +
     `model:Object.freeze({call:function(o){return call("model.call",o)},estimate:function(o){return call("model.estimate",o)}}),` +
     `connectors:Object.freeze({call:function(o){return call("connectors.call",o,${CONNECTOR_TIMEOUT_MS})}}),` +
-    `jobs:Object.freeze({start:function(o){return call("jobs.start",o)},stop:function(id){return call("jobs.stop",{job_id:id})},list:function(){return call("jobs.list")}})` +
+    `jobs:Object.freeze({start:function(o){return call("jobs.start",o,${CONNECTOR_TIMEOUT_MS})},stop:function(id){return call("jobs.stop",{job_id:id})},list:function(){return call("jobs.list")}})` +
     `});})()</script>`
   );
 }

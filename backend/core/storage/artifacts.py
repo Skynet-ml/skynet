@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -847,6 +847,22 @@ class ArtifactJobNotFoundError(LookupError):
     """The job does not exist for this owner, or not for this artifact."""
 
 
+def _lock_user_jobs(session: Session, username: str) -> None:
+    """Serialize the job starts of one user until the transaction ends.
+
+    The artifact lock covers one artifact only, so two starts on two artifacts
+    could both pass the per-user limit. SQLite writes one at a time already.
+
+    Args:
+        session: The open transaction of the start.
+        username: The owner whose starts to serialize.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"artifact-jobs:{username}"}
+        )
+
+
 class ArtifactJobLimitError(Exception):
     """A start goes above the running-job limit of the artifact or of the user."""
 
@@ -1072,6 +1088,7 @@ class ArtifactJobStore:
         with Session(self._engine) as session:
             # The artifact lock serializes starts of one artifact, so two cannot pass its limit together.
             self._artifacts._owned(session, username, artifact_id, lock=True)
+            _lock_user_jobs(session, username)
             active = (
                 select(func.count()).select_from(ArtifactJobModel).where(ArtifactJobModel.status.in_(ACTIVE_JOB_STATES))
             )

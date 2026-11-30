@@ -18,6 +18,7 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...api.routers import artifact_jobs as artifact_jobs_router
 from ...billing.budgets import BudgetInsufficientError
 from ...billing.signals import BudgetReached
 from ...billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
@@ -496,6 +497,95 @@ def test_open_job_box_opens_a_guest_box_with_the_token_and_only_the_api_host(
     assert box.chat is None
     assert box.spent_cents() == 3
     box.close()
+    assert gateways[0].closed
+
+
+def test_open_job_box_gives_an_agent_job_its_model_call(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agent job gets a chat on the caller's own route and the stored model slug."""
+    jobs, _job_id = _job(engine, _AGENT)
+    ArtifactStore(engine).set_budget(_OWNER, jobs.list_jobs(_OWNER)[0].artifact_id, "budget-1", 500)
+    record, token = jobs.claim() or (None, "")
+    assert record is not None
+    gateways: list[_FakeGateway] = []
+    dispatchers: list[dict[str, Any]] = []
+
+    class FakeService:
+        """A budget service with no spend."""
+
+        def __init__(self, **_kwargs: Any) -> None:
+            """Take the engine."""
+
+        def get(self, _budget_id: str, _username: str) -> Any:
+            """Give no spend."""
+            return type("Snapshot", (), {"limit_spent_cents": 0})()
+
+    class FakeRemote:
+        """A broker client that gives a fake box."""
+
+        def __init__(self, _url: str, _control_token: str) -> None:
+            """Take the broker address."""
+
+        def open(self, _spec: Any) -> FakeSession:
+            """Give a fake box."""
+            return FakeSession()
+
+    def gateway(runtime: Any) -> _FakeGateway:
+        """Make and keep a fake gateway."""
+        gateways.append(_FakeGateway(runtime))
+        return gateways[-1]
+
+    def dispatcher(_runtime: Any, **kwargs: Any) -> Any:
+        """Record the dispatcher's route."""
+        dispatchers.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(artifact_job, "BudgetService", FakeService)
+    monkeypatch.setattr(artifact_job, "ModelGateway", gateway)
+    monkeypatch.setattr(artifact_job, "bind_protected_sandbox", lambda *_a, **_k: None)
+    monkeypatch.setattr(artifact_job, "RemoteSandboxRuntime", FakeRemote)
+    monkeypatch.setattr(artifact_job, "OpenRouterDispatcher", dispatcher)
+    monkeypatch.setattr(artifact_jobs_router, "require_known_model", lambda _model: None)
+    monkeypatch.setattr(artifact_jobs_router, "own_openrouter_key", lambda _engine, _username: "own-key")
+    box = artifact_job.open_job_box(engine, Settings(app_environment="staging"), record, token)
+    assert box.chat is not None
+    assert dispatchers[0]["model"] == "m"
+    assert dispatchers[0]["api_key"] == "own-key"
+    assert dispatchers[0]["policy"].kind == "byok_model"
+    box.close()
+    assert gateways[0].closed
+
+
+def test_open_job_box_closes_the_gateway_when_the_model_call_cannot_start(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure after the box opens still closes the gateway, so no box or reservation leaks."""
+    jobs, _job_id = _job(engine, _AGENT)
+    ArtifactStore(engine).set_budget(_OWNER, jobs.list_jobs(_OWNER)[0].artifact_id, "budget-1", 500)
+    record, token = jobs.claim() or (None, "")
+    assert record is not None
+    gateways: list[_FakeGateway] = []
+
+    def gateway(runtime: Any) -> _FakeGateway:
+        """Make and keep a fake gateway."""
+        gateways.append(_FakeGateway(runtime))
+        return gateways[-1]
+
+    def broken(_runtime: Any, **_kwargs: Any) -> Any:
+        """Fail like a bad route."""
+        raise RuntimeError("no dispatcher")
+
+    snapshot = type("Snapshot", (), {"limit_spent_cents": 0})()
+    monkeypatch.setattr(artifact_job, "BudgetService", lambda **_k: type("S", (), {"get": lambda *_a: snapshot})())
+    monkeypatch.setattr(artifact_job, "ModelGateway", gateway)
+    monkeypatch.setattr(artifact_job, "bind_protected_sandbox", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        artifact_job, "RemoteSandboxRuntime", lambda *_a: type("R", (), {"open": lambda *_b: FakeSession()})()
+    )
+    monkeypatch.setattr(artifact_job, "OpenRouterDispatcher", broken)
+    monkeypatch.setattr(artifact_jobs_router, "require_known_model", lambda _model: None)
+    monkeypatch.setattr(artifact_jobs_router, "own_openrouter_key", lambda _engine, _username: "own-key")
+    with pytest.raises(RuntimeError):
+        artifact_job.open_job_box(engine, Settings(app_environment="staging"), record, token)
     assert gateways[0].closed
 
 

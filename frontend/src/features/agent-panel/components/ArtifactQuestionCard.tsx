@@ -19,6 +19,7 @@ function isQuestion(value: unknown): value is ArtifactQuestion {
     typeof q.artifactId === "string" &&
     typeof q.title === "string" &&
     typeof q.text === "string" &&
+    (q.detail === undefined || typeof q.detail === "string") &&
     Array.isArray(q.choices) &&
     typeof q.choose === "function"
   );
@@ -92,7 +93,7 @@ export function ArtifactQuestionCard({
   onDone,
   className,
 }: {
-  question: Pick<ArtifactQuestion, "title" | "text" | "choices" | "choose">;
+  question: Pick<ArtifactQuestion, "title" | "text" | "detail" | "choices" | "choose">;
   onDone: () => void;
   className?: string;
 }) {
@@ -121,6 +122,14 @@ export function ArtifactQuestionCard({
         <div className="min-w-0 flex-1">
           <div className="text-[0.875rem] font-semibold leading-tight text-foreground">{question.title}</div>
           <div className="mt-1 text-[0.75rem] leading-snug text-muted-foreground">{question.text}</div>
+          {question.detail !== undefined && (
+            <pre
+              dir="ltr"
+              className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted px-2 py-1.5 text-start font-mono text-[0.7rem] leading-snug text-foreground"
+            >
+              {question.detail}
+            </pre>
+          )}
         </div>
       </div>
       {question.choices.length > 0 && (

@@ -69,7 +69,10 @@ export interface ConnectorGrantRequest {
 /** A job start of a frame that needs the user's allow before it runs (SKY-1053). */
 export interface JobStartRequest {
   artifactId: string;
+  /** The exact spec the host runs after an allow; the question shows all of it. */
   spec: BridgeParams["jobs.start"];
+  /** Aborts when the frame's host goes away; the open question then denies. */
+  signal?: AbortSignal;
 }
 
 // The calls of one frame that may wait for the same grant question.
@@ -102,6 +105,8 @@ export interface BridgeHostOptions {
    * allow. Without it, the host denies every job start.
    */
   onJobStart?: (request: JobStartRequest) => Promise<boolean>;
+  /** Aborts when the frame's document is gone, so a late allow starts no job. */
+  signal?: AbortSignal;
   now?: () => number;
 }
 
@@ -221,54 +226,89 @@ export interface JobQuestionDeps {
   waitMs?: number;
 }
 
-// The start question shows this much of the command or the prompt.
-const JOB_QUESTION_TASK_CHARS = 300;
+// One open job question per artifact: a new start waits for no card swap, so a
+// click always answers the request its card shows (SKY-1053).
+const openJobQuestions = new Set<string>();
+let jobQuestions = 0;
+
+// Bidi controls could make the shown text read unlike the text that runs.
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Write the full job spec for the start question, without file contents.
+ *
+ * Args:
+ *   spec: The job the frame asks to start.
+ *
+ * Returns:
+ *   The task text and every other field the job gets, one per line.
+ */
+function jobSpecText(spec: BridgeParams["jobs.start"]): string {
+  const lines: string[] = [];
+  if (spec.title) lines.push(`title: ${spec.title}`);
+  if (spec.command !== undefined) lines.push(`command:\n${spec.command}`);
+  if (spec.prompt !== undefined) lines.push(`prompt:\n${spec.prompt}`);
+  if (spec.model !== undefined) lines.push(`model: ${spec.model}`);
+  if (spec.tools !== undefined) lines.push(`tools: ${spec.tools.join(", ") || "-"}`);
+  const files = Object.entries(spec.files ?? {});
+  if (files.length > 0) {
+    const encoder = new TextEncoder();
+    lines.push(`files:\n${files.map(([path, body]) => `  ${path} (${encoder.encode(body).length} B)`).join("\n")}`);
+  }
+  lines.push(`network: ${spec.network === true}`);
+  if (spec.max_seconds !== undefined) lines.push(`max_seconds: ${spec.max_seconds}`);
+  return lines.join("\n").replace(BIDI_CONTROLS, "\ufffd");
+}
 
 /**
  * Ask in the chat whether the artifact may start one background job (SKY-1053).
  *
- * The allow is for this start only. Each start asks again, because each job
- * runs new code or a new prompt.
+ * The question shows the whole spec that runs, and the allow is for this
+ * start only: each start asks again, because each job runs new code or a new
+ * prompt. While one job question of the artifact is open, another start gets
+ * no question and is denied.
  *
  * Args:
  *   request: The artifact and the job it asks to start.
  *   deps: The translations and the chat.
  *
  * Returns:
- *   True for an allow; false for a deny, a dismiss, or no answer in time.
+ *   True for an allow; false for a deny, a dismiss, an abort, a question
+ *   that is already open, or no answer in time.
  */
 export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDeps): Promise<boolean> {
-  const { artifactId, spec } = request;
+  const { artifactId, spec, signal } = request;
   const { text } = deps;
+  if (openJobQuestions.has(artifactId) || signal?.aborted) return Promise.resolve(false);
   const dispatch =
     deps.dispatch ??
     ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
-  const task = (spec.kind === "agent" ? spec.prompt : spec.command) ?? "";
-  const cut = task.length > JOB_QUESTION_TASK_CHARS ? `${task.slice(0, JOB_QUESTION_TASK_CHARS)}…` : task;
+  openJobQuestions.add(artifactId);
   return new Promise<boolean>((resolve) => {
     let answered = false;
     const finish = (allowed: boolean) => {
+      if (answered) return;
       answered = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      openJobQuestions.delete(artifactId);
       resolve(allowed);
     };
-    const timer = setTimeout(() => finish(false), deps.waitMs ?? GRANT_WAIT_MS);
+    const abort = () => finish(false);
+    const timer = setTimeout(abort, deps.waitMs ?? GRANT_WAIT_MS);
+    signal?.addEventListener("abort", abort);
     dispatch({
-      id: `job:${artifactId}`,
+      id: `job:${artifactId}:${++jobQuestions}`,
       artifactId,
       title: text(spec.kind === "agent" ? "artifacts.question.job.title_agent" : "artifacts.question.job.title_script"),
-      text: [
-        text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text"),
-        cut,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      text: text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text"),
+      detail: jobSpecText(spec),
       choices: [
         { id: "allow", label: text("artifacts.question.job.allow") },
         { id: "deny", label: text("artifacts.question.job.deny") },
       ],
       choose: async (choiceId) => {
-        if (!answered) finish(choiceId === "allow");
+        finish(choiceId === "allow");
         return true;
       },
     });
@@ -383,7 +423,7 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
  *   that is not from this frame, and answers the others on the frame's window.
  */
 export function createBridgeHost(options: BridgeHostOptions): (event: { source: unknown; data: unknown }) => Promise<void> {
-  const { token, artifactId, frame, api, onNoDataset, onGrant, onJobStart } = options;
+  const { token, artifactId, frame, api, onNoDataset, onGrant, onJobStart, signal } = options;
   const onBudget = options.onBudget ?? askChatForBudget;
   const now = options.now ?? Date.now;
   const leaves = options.leaves ?? (() => 0);
@@ -470,14 +510,14 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
       if (!onJobStart) return fail({ code: "job_denied" });
       if (jobOpen) return fail({ code: "rate_limited" });
       jobOpen = true;
-      const allowed = await onJobStart({ artifactId, spec: parsed.request.params })
+      const allowed = await onJobStart({ artifactId, spec: parsed.request.params, signal })
         .catch(() => false)
         .finally(() => {
           jobOpen = false;
         });
+      // The page that made the call left, or its host is gone, so nobody would get the job.
+      if (leaves() !== left || signal?.aborted) return;
       if (!allowed) return fail({ code: "job_denied" });
-      // The page that made the call left, so nobody would get the job.
-      if (leaves() !== left) return;
     }
     try {
       const result = await run(api, artifactId, parsed.request);

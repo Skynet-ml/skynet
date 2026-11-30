@@ -1107,3 +1107,9 @@ export function artifactJob(value: unknown): ArtifactJobView | null {
 export function isActiveJob(status: ArtifactJobStatus): boolean {
   return status === "queued" || status === "running";
 }
+
+/** Whether a failed job read can never succeed again: the job is gone, or the user lost access to it. */
+export function isLostJob(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 404 || status === 403;
+}
