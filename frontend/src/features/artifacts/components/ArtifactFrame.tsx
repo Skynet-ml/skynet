@@ -190,7 +190,8 @@ function LiveFrame({
       api,
       onNoDataset: (id) => void askForDataset(id),
       onGrant: askForConnector,
-      onJobStart: askForJobStart,
+      // Routes of another host (SKY-1056) have no artifact row to run a job on; it asks nothing.
+      onJobStart: api === bridgeApi ? askForJobStart : undefined,
       signal: gone.signal,
       pageSignal: () => page.signal,
       leaves: () => counts.current.lefts,
