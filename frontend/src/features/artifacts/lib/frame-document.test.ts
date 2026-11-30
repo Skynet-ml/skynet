@@ -7,6 +7,7 @@ import { JSDOM } from "jsdom";
 import {
   FRAME_ERROR,
   FRAME_LEFT,
+  FRAME_READY,
   codeLanguage,
   downloadName,
   frameDocument,
@@ -83,10 +84,25 @@ function runHook(token: string) {
   assert.ok(hook);
   const posts: unknown[] = [];
   const on: Record<string, (e: unknown) => void> = {};
+  const document = { currentScript: null };
   const context = vm.createContext({
     // The hook's objects come from the vm's realm, so the test copies them out.
     parent: { postMessage: (m: unknown) => posts.push(JSON.parse(JSON.stringify(m))) },
     addEventListener: (type: string, fn: (e: unknown) => void) => (on[type] = fn),
+    document,
+    Event: class {
+      preventDefault() {}
+      stopPropagation() {}
+      stopImmediatePropagation() {}
+      get cancelBubble() {
+        return false;
+      }
+      set cancelBubble(_: boolean) {}
+      get returnValue() {
+        return true;
+      }
+      set returnValue(_: boolean) {}
+    },
   });
   context.window = context;
   vm.runInContext(hook, context);
@@ -100,10 +116,14 @@ test("the error hook posts through the parent it kept, also when the artifact re
   on.error?.({ message: "boom" });
   on.unhandledrejection?.({ reason: { message: "late" } });
   on.pagehide?.({});
+  // Only the document's own load is ready, not an image's or a script's.
+  on.load?.({ target: {} });
+  on.load?.({ target: context.document });
   assert.deepEqual(posts, [
     { type: FRAME_ERROR, token: "t1", message: "boom" },
     { type: FRAME_ERROR, token: "t1", message: "late" },
     { type: FRAME_LEFT, token: "t1" },
+    { type: FRAME_READY, token: "t1" },
   ]);
   assert.deepEqual(stolen, []);
 });
@@ -129,6 +149,7 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
       '<svg><a id="svg" xlink:href="#step"><text>s</text></a></svg><map><area id="area" href="#intro"></map>' +
       '<a id="own" href="#own">m</a><a id="stop" href="#stop">p</a><a id="stopcancel" href="#sc">q</a><a id="win" href="#win">w</a>' +
       '<a id="nest" href="#nest">i</a><button id="btn">b</button><a id="cb" href="#cb">c</a><a id="rv" href="#rv">r</a>' +
+      '<a id="flat" href="#flat">f</a><a id="proto" href="#proto">x</a><a id="protocancel" href="#pc">y</a>' +
       '<div id="host"></div>',
     { url: "about:srcdoc", runScripts: "outside-only" },
   );
@@ -151,16 +172,24 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
     e.stopPropagation();
     e.returnValue = false;
   });
+  // The Event methods taken from the prototype still count as the artifact's calls.
+  window.document.getElementById("proto")?.addEventListener("click", (e) => {
+    window.Event.prototype.stopPropagation.call(e);
+  });
+  window.document.getElementById("protocancel")?.addEventListener("click", (e) => {
+    window.Event.prototype.stopImmediatePropagation.call(e);
+    window.Event.prototype.preventDefault.call(e);
+  });
   // A window listener the artifact adds after the hook still runs before the jump.
   window.addEventListener("click", (e) => {
     if ((e.target as Element).id === "win") e.preventDefault();
   });
   const shadow = window.document.getElementById("host")?.attachShadow({ mode: "open" });
   if (shadow) shadow.innerHTML = '<a href="#shadow"><b>s</b></a>';
-  const click = async (target: Element | null | undefined) => {
+  const click = async (target: Element | null | undefined, bubbles = true) => {
     assert.ok(target);
     window.location.hash = "";
-    const event = new window.MouseEvent("click", { bubbles: true, cancelable: true, composed: true });
+    const event = new window.MouseEvent("click", { bubbles, cancelable: true, composed: true });
     target.dispatchEvent(event);
     // A stopped click jumps after its handlers finish, so a later cancel still counts.
     await new Promise((r) => setTimeout(r, 5));
@@ -182,9 +211,22 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
   // A click the artifact only stops still jumps, as it does in a normal page.
   assert.deepEqual(await click(byId("stop")), [true, "#stop"]);
   assert.deepEqual(await click(byId("cb")), [true, "#cb"]);
+  assert.deepEqual(await click(byId("proto")), [true, "#proto"]);
+  assert.deepEqual(await click(byId("protocancel")), [true, ""]);
+  // A click that does not bubble never reaches the window, so its jump waits on the link.
+  assert.deepEqual(await click(byId("flat"), false), [true, "#flat"]);
   // A link to another page keeps its default, so the frame's leave check still sees it.
   assert.deepEqual(await click(byId("out")), [false, ""]);
   assert.deepEqual(await click(byId("none")), [false, ""]);
+  window.close();
+});
+
+test("the artifact cannot read the frame's token", () => {
+  const dom = new JSDOM(frameDocument("html", "<p>x</p>", "secret-token")?.doc ?? "", { runScripts: "dangerously" });
+  const { window } = dom;
+  // A page the frame moves to could say it is ready if it knew the token.
+  assert.doesNotMatch(window.document.documentElement.outerHTML, /secret-token/);
+  assert.doesNotMatch(String((window as unknown as { __skynetError: unknown }).__skynetError), /secret-token/);
   window.close();
 });
 

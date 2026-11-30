@@ -3,10 +3,10 @@
  * `sandbox="allow-scripts"` and no `allow-same-origin`, so its origin is
  * opaque: it cannot read the app's cookies, storage or DOM. Every document
  * adds a content policy. The documents that run scripts also add a hook that
- * keeps same-page links in the frame and posts the frame's errors to the
- * parent, which shows them and never sends them to the agent on its own. The
- * SVG document runs no scripts, so ArtifactFrame's second-load check alone
- * removes a frame that moves.
+ * keeps same-page links in the frame, says when the document loaded, and posts
+ * the frame's errors to the parent, which shows them and never sends them to
+ * the agent on its own. The SVG document runs no scripts, so ArtifactFrame's
+ * second-load check alone removes a frame that moves.
  */
 
 import type { ArtifactKind } from "./types";
@@ -15,6 +15,8 @@ import type { ArtifactKind } from "./types";
 export const FRAME_ERROR = "skynet-artifact-error";
 /** The `type` of the message a frame posts when its document leaves. */
 export const FRAME_LEFT = "skynet-artifact-left";
+/** The `type` of the message a frame posts when its own document loaded. */
+export const FRAME_READY = "skynet-artifact-ready";
 
 // The diagram and React previews load their pinned runtimes from this CDN.
 // Each script carries its file's SHA-384 hash, so a changed file does not run.
@@ -52,7 +54,8 @@ function script(src: string, integrity: string): string {
 // as its base, so document.baseURI shows the page's path and query. When the
 // frame moves, the error hook posts as the document leaves and ArtifactFrame
 // removes the frame, so the other page does not stay on screen. A second load
-// of the frame removes it too, for a move that comes before the hook runs.
+// of the frame removes it too. A frame that runs scripts shows only after its
+// own document says it loaded, so a move before the first load never shows.
 const CSP = [
   "default-src 'none'",
   `script-src 'unsafe-inline' 'unsafe-eval' ${CDN}`,
@@ -80,39 +83,50 @@ function errorHook(token: string): string {
   const t = scriptJson(token);
   const type = scriptJson(FRAME_ERROR);
   const left = scriptJson(FRAME_LEFT);
+  const ready = scriptJson(FRAME_READY);
   // The hook keeps `parent` before the artifact's code runs, which can replace the global.
+  // The token lives only in the hook's closure and the hook's script removes itself, so
+  // the artifact cannot read it and a page the frame moves to cannot say it is ready.
   // A srcdoc document resolves `#id` against the app's URL, so a same-page link would
   // load another page into the frame. The hook sets the frame's own hash instead, so the
   // browser finds the target, sets :target and fires hashchange.
   return (
-    `<script>(function(){var P=parent;function send(m){P.postMessage({type:${type},token:${t},message:m==null?"":String(m).slice(0,2000)},"*")}` +
+    `<script>(function(){var P=parent,T=${t},S=document.currentScript;if(S)S.remove();` +
+    `function send(m){P.postMessage({type:${type},token:T,message:m==null?"":String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
     // The URL parser trims spaces, an inline SVG link may use xlink:href, and the path
     // finds a link inside an open shadow root.
     `function frag(e){var p=e.composedPath(),a=null;for(var i=0;!a&&i<p.length;i++)if(p[i].localName==="a"||p[i].localName==="area")a=p[i];` +
     `var h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").trim();return h&&h.charAt(0)==="#"?h:null}` +
-    // The capture listener adds the jump as the last bubble listener of this click, so
-    // every handler of the artifact runs first, also one on the window, and a click they
-    // cancel stays theirs. A handler that stops the click keeps it from the window, so
-    // the stop calls, and cancelBubble, block the other page at once and jump after the
-    // handlers finish, unless one of them cancels the click. After a stop, later handlers
-    // on the same element see the click as cancelled. An inline handler that stops the
-    // click and returns false cancels it without a call the hook sees, so it still jumps.
-    `var pend=[];addEventListener("click",function(e){` +
+    // The capture listener adds the jump as the last listener of this click: on the window,
+    // or on the link for a click that does not bubble. So every handler of the artifact
+    // runs first, and a click they cancel stays theirs. A handler that stops the click
+    // keeps it from the window, so a stop, by any of the Event methods or cancelBubble,
+    // blocks the other page at once and jumps after the handlers finish, unless one of
+    // them cancels the click. Limits: after a stop, later handlers on the same element see
+    // the click as cancelled; an inline handler that stops the click and returns false
+    // still jumps; and Event methods taken from a child frame get past the hook.
+    `var EP=Event.prototype,PD=EP.preventDefault,live=new WeakMap(),pend=[];` +
+    `function stop(e){var s=live.get(e);if(!s||s.stopped)return;s.stopped=true;if(e.defaultPrevented)return;PD.call(e);s.after=true;` +
+    `setTimeout(function(){if(!s.own)location.hash=s.h},0)}` +
+    `EP.preventDefault=function(){var s=live.get(this);if(s&&s.after)s.own=true;else PD.call(this)};` +
+    `["stopPropagation","stopImmediatePropagation"].forEach(function(n){var f=EP[n];EP[n]=function(){f.call(this);stop(this)}});` +
+    `function prop(n,set){var d=Object.getOwnPropertyDescriptor(EP,n);Object.defineProperty(EP,n,{configurable:true,enumerable:d.enumerable,get:d.get,set:function(v){set.call(this,v,d.set)}})}` +
+    `prop("cancelBubble",function(v,f){f.call(this,v);if(v)stop(this)});` +
+    `prop("returnValue",function(v,f){if(!v&&live.has(this))this.preventDefault();else f.call(this,v)});` +
+    `addEventListener("click",function(e){` +
     // A stopped click never reaches its jump listener, so the next click removes it. A
     // click that a handler starts inside this one must not remove this click's listener.
-    `pend=pend.filter(function(x){if(x.e.eventPhase!==0)return true;removeEventListener("click",x.fn)});` +
-    `var h=frag(e);if(h===null)return;var pd=e.preventDefault,stopped=false,own=false;` +
-    `function wrap(f){return function(){f.call(e);if(stopped)return;stopped=true;if(e.defaultPrevented)return;pd.call(e);` +
-    `e.preventDefault=function(){own=true};setTimeout(function(){if(!own)location.hash=h},0)}}` +
-    `var sp=wrap(e.stopPropagation);e.stopPropagation=sp;e.stopImmediatePropagation=wrap(e.stopImmediatePropagation);` +
-    `Object.defineProperty(e,"cancelBubble",{configurable:true,get:function(){return stopped},set:function(v){if(v)sp()}});` +
-    `Object.defineProperty(e,"returnValue",{configurable:true,get:function(){return!e.defaultPrevented},set:function(v){if(!v)e.preventDefault()}});` +
-    `function fn(ev){if(ev!==e)return;removeEventListener("click",fn);if(stopped||e.defaultPrevented)return;e.preventDefault();location.hash=h}` +
-    `pend.push({e:e,fn:fn});addEventListener("click",fn)},true);` +
+    `pend=pend.filter(function(x){if(x.e.eventPhase!==0)return true;x.t.removeEventListener("click",x.fn)});` +
+    `var h=frag(e);if(h===null)return;var s={h:h,stopped:false,after:false,own:false},t=e.bubbles?window:e.composedPath()[0];live.set(e,s);` +
+    `function fn(ev){if(ev!==e)return;t.removeEventListener("click",fn);if(s.stopped||e.defaultPrevented)return;PD.call(e);location.hash=h}` +
+    `pend.push({e:e,t:t,fn:fn});t.addEventListener("click",fn)},true);` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
-    `addEventListener("pagehide",function(){P.postMessage({type:${left},token:${t}},"*")});})()</script>`
+    // Capture listeners on the window also see each image's and script's load. The hook's
+    // listeners come first, so the artifact cannot stop them.
+    `addEventListener("load",function(e){if(e.target===document)P.postMessage({type:${ready},token:T},"*")},true);` +
+    `addEventListener("pagehide",function(){P.postMessage({type:${left},token:T},"*")},true);})()</script>`
   );
 }
 
@@ -222,9 +236,27 @@ export function parseFrameError(data: unknown, token: string): string | null {
  *   True when the message is this frame's leave message.
  */
 export function isFrameLeft(data: unknown, token: string): boolean {
+  return isFrameMessage(data, FRAME_LEFT, token);
+}
+
+/**
+ * Tell whether a message says that a preview frame's own document loaded.
+ *
+ * Args:
+ *   data: The message event's data.
+ *   token: The token the frame's document was built with.
+ *
+ * Returns:
+ *   True when the message is this frame's ready message.
+ */
+export function isFrameReady(data: unknown, token: string): boolean {
+  return isFrameMessage(data, FRAME_READY, token);
+}
+
+function isFrameMessage(data: unknown, type: string, token: string): boolean {
   if (!data || typeof data !== "object") return false;
   const d = data as { type?: unknown; token?: unknown };
-  return d.type === FRAME_LEFT && d.token === token;
+  return d.type === type && d.token === token;
 }
 
 const EXTENSIONS: Record<ArtifactKind, string> = {

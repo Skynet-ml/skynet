@@ -75,8 +75,8 @@ export interface PaneState {
   tabs: readonly PaneTab[];
   /** `CHANGES_TAB` or a tab's key. */
   selected: string;
-  /** The calls whose writing tab the user closed; their later drafts add no tab. */
-  closed: readonly string[];
+  /** The calls whose writing tab the user closed, with that tab's key; their later drafts add no tab. */
+  closed: ReadonlyArray<{ callId: string; key: string }>;
 }
 
 type TabState = Omit<PaneState, "closed">;
@@ -95,6 +95,14 @@ export const EMPTY_PANE: PaneState = { tabs: [], selected: CHANGES_TAB, closed: 
 
 const draftKey = (callId: string) => `draft:${callId}`;
 
+// Placeholder ids start again at `pending:0` each turn, so a saved tab can still hold a
+// slot that a new placeholder's key would take.
+function freeSlot(tabs: readonly PaneTab[], key: string): string {
+  let slot = key;
+  for (let n = 1; tabs.some((t) => t.slot === slot); n++) slot = `${key}~${n}`;
+  return slot;
+}
+
 /**
  * Apply one change to the pane's tabs.
  *
@@ -108,24 +116,24 @@ const draftKey = (callId: string) => `draft:${callId}`;
 export function paneReducer(state: PaneState, action: PaneAction): PaneState {
   const inner = action.type === "record" ? action.action : action;
   let closed = state.closed;
-  const without = (callId: string) => closed.filter((c) => c !== callId);
+  const has = (callId: string) => closed.some((c) => c.callId === callId);
+  const without = (callId: string) => closed.filter((c) => c.callId !== callId);
   if (inner.type === "draft") {
     // Chunks come fast, so without this a closed writing tab would come back at once.
     const { callId, replaces, artifactId } = inner.draft;
-    if (closed.includes(callId)) {
-      // The user opened the artifact again, so its tab shows the running call's draft.
-      if (!state.tabs.some((t) => t.key === (artifactId ?? draftKey(callId)))) return state;
-      closed = without(callId);
-    }
-    if (replaces && closed.includes(replaces)) return { ...state, closed: [...without(replaces), callId] };
-  } else if (inner.type === "open" && inner.callId && closed.includes(inner.callId)) {
-    // The saved artifact is news, so the finished call still opens its tab once.
-    closed = without(inner.callId);
-  } else if (inner.type === "draft_end" && closed.includes(inner.callId)) {
+    if (has(callId)) return state;
+    if (replaces && has(replaces))
+      return { ...state, closed: [...without(replaces), { callId, key: artifactId ?? draftKey(callId) }] };
+  } else if (inner.type === "open") {
+    // The saved artifact is news, so the finished call still opens its tab once. An open
+    // of the artifact again shows the draft of the call whose tab the user closed.
+    const kept = closed.filter((c) => c.callId !== inner.callId && c.key !== inner.id);
+    if (kept.length !== closed.length) closed = kept;
+  } else if (inner.type === "draft_end" && has(inner.callId)) {
     return { ...state, closed: without(inner.callId) };
   } else if (inner.type === "close") {
     const tab = state.tabs.find((t) => t.key === inner.key);
-    if (tab?.writing && tab.callId) closed = [...closed, tab.callId];
+    if (tab?.writing && tab.callId) closed = [...closed, { callId: tab.callId, key: tab.key }];
   }
   const next = reduceTabs(state, action);
   return next === state && closed === state.closed ? state : { tabs: next.tabs, selected: next.selected, closed };
@@ -140,7 +148,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       const drafted = replaced ? state.tabs.find((t) => t.key === replaced) : undefined;
       const base: PaneTab = existing ?? {
         key: action.id,
-        slot: drafted?.slot ?? action.id,
+        slot: drafted?.slot ?? freeSlot(state.tabs, action.id),
         id: action.id,
         title: drafted?.title ?? "",
         kind: drafted?.kind ?? null,
@@ -217,7 +225,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       }
       const tab: PaneTab = {
         key,
-        slot: key,
+        slot: freeSlot(state.tabs, key),
         id: draft.artifactId,
         title: draft.title,
         kind: draft.kind,

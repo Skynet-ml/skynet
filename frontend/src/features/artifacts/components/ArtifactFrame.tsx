@@ -5,7 +5,7 @@ import * as React from "react";
 import { msg } from "@/shared/lib/messages";
 import { CircleNotch } from "@/shared/ui/icons";
 
-import { frameDocument, isFrameLeft, parseFrameError } from "../lib/frame-document";
+import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
 
 function newToken(): string {
@@ -13,6 +13,8 @@ function newToken(): string {
     ? crypto.randomUUID()
     : String(Math.random()).slice(2);
 }
+
+const READY_WAIT_MS = 2000;
 
 /**
  * The preview frame. It has no `allow-same-origin`, so the artifact's code
@@ -35,6 +37,10 @@ export function ArtifactFrame({
   const token = React.useMemo(newToken, [kind, content]);
   const frame = React.useMemo(() => frameDocument(kind, content, token), [kind, content, token]);
   const [loadedDoc, setLoadedDoc] = React.useState<string | null>(null);
+  // A frame that runs scripts shows only after its own document says it loaded. A move
+  // before the first load sends no leave message and only one load, so that load alone
+  // must not show the other page.
+  const [readyDoc, setReadyDoc] = React.useState<string | null>(null);
   // The sandbox lets a frame move itself to another page, and the policy covers
   // only the first document. The document's leave message or a second load of
   // the same document is that move, so the frame goes. A reload would run the
@@ -49,6 +55,7 @@ export function ArtifactFrame({
     const listen = (event: MessageEvent) => {
       // Any frame can post here; only this frame's window with its token counts.
       if (event.source !== ref.current?.contentWindow) return;
+      if (frame && isFrameReady(event.data, token)) return setReadyDoc(frame.doc);
       if (frame && isFrameLeft(event.data, token)) {
         setMovedDoc(frame.doc);
         return onErrorRef.current(msg("artifacts.frame_navigated"));
@@ -60,7 +67,20 @@ export function ArtifactFrame({
     return () => window.removeEventListener("message", listen);
   }, [token, frame]);
 
+  const doc = frame?.doc;
+  const waits = !!frame?.scripts && loadedDoc === doc && readyDoc !== doc;
+  React.useEffect(() => {
+    if (!waits || !doc) return;
+    // The ready message comes right after the load, so a load with none is another page.
+    const timer = setTimeout(() => {
+      setMovedDoc(doc);
+      onErrorRef.current(msg("artifacts.frame_navigated"));
+    }, READY_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [waits, doc]);
+
   if (!frame) return null;
+  const shown = frame.scripts ? readyDoc === frame.doc : loadedDoc === frame.doc;
   const onLoad = () => {
     if (loadedDoc !== frame.doc) return setLoadedDoc(frame.doc);
     setMovedDoc(frame.doc);
@@ -78,7 +98,7 @@ export function ArtifactFrame({
         className="absolute inset-0 size-full border-0"
         onLoad={onLoad}
       />
-      {loadedDoc !== frame.doc && <FrameLoading label={msg("artifacts.loading")} />}
+      {!shown && <FrameLoading label={msg("artifacts.loading")} />}
     </div>
   );
 }

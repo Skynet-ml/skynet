@@ -64,7 +64,7 @@ const CHANGES_TEXT = "changes-pane";
 const TAB = '[role="group"] button:not([aria-label])';
 const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
 const { ArtifactFrame } = await import("./ArtifactFrame");
-const { FRAME_ERROR, FRAME_LEFT } = await import("../lib/frame-document");
+const { FRAME_ERROR, FRAME_LEFT, FRAME_READY } = await import("../lib/frame-document");
 const { ArtifactPreview } = await import("./renderers");
 
 void it("an open adds a tab and selects it; a second open of it keeps one tab", () => {
@@ -686,6 +686,42 @@ void it("a writing tab the user closed and opened again shows the running call's
   assert.deepEqual(state.closed, []);
 });
 
+void it("a started call that takes over a closed placeholder stays closed when it drafts again", () => {
+  const draft = {
+    type: "draft",
+    draft: { callId: "c1", artifactId: "x", title: "", kind: null, content: "new", replaces: "pending:0" },
+  } as const;
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "x", title: "X" });
+  state = paneReducer(state, {
+    type: "draft",
+    draft: { callId: "pending:0", artifactId: null, title: "", kind: null, content: null },
+  });
+  state = paneReducer(state, { type: "close", key: "draft:pending:0" });
+  state = paneReducer(state, { type: "select", key: CHANGES_TAB });
+  state = paneReducer(state, draft);
+  // Under StrictMode, or on any second publish, the same draft comes again.
+  state = paneReducer(state, draft);
+  assert.equal(state.selected, CHANGES_TAB);
+  assert.equal(state.tabs[0]?.writing, false);
+});
+
+void it("a placeholder id that a later turn uses again gets its own view", () => {
+  const placeholder = {
+    type: "draft",
+    draft: { callId: "pending:0", artifactId: null, title: "", kind: null, content: null },
+  } as const;
+  let state = paneReducer(EMPTY_PANE, placeholder);
+  state = paneReducer(state, {
+    type: "draft",
+    draft: { callId: "c1", artifactId: null, title: "A", kind: "html", content: "", replaces: "pending:0" },
+  });
+  state = paneReducer(state, { type: "open", id: "a1", callId: "c1", title: "A" });
+  state = paneReducer(state, placeholder);
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1", "draft:pending:0"]);
+  const [a, b] = state.tabs;
+  assert.notEqual(a?.slot, b?.slot);
+});
+
 void it("on a phone a placeholder's takeover and save keep the same dialog open", async () => {
   const view = (c: never) => (
     <>
@@ -813,9 +849,17 @@ void it("a preview that moves its frame to another page loses the frame and repo
     <ArtifactFrame kind="html" content={content} title="T" onError={(m) => errors.push(m)} />
   );
   const view = await mount(frame("<script>location.replace('https://outside.test/')</script>"));
-  // jsdom loads the srcdoc document itself; that first load ends the loading cover.
+  // jsdom loads the srcdoc document itself but runs none of its scripts, so the test posts the ready message.
   await flush();
-  assert.ok(view.host.querySelector("iframe"), "the first load keeps the frame");
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe, "the first load keeps the frame");
+  assert.ok(view.host.querySelector('[role="status"]'), "the cover stays until the document says it loaded");
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  await act(async () => {
+    window.dispatchEvent(
+      new dom.window.MessageEvent("message", { data: { type: FRAME_READY, token }, source: iframe.contentWindow }),
+    );
+  });
   assert.equal(view.host.querySelector('[role="status"]'), null);
   assert.deepEqual(errors, []);
   // A second load of the same document is another page in the frame.
@@ -834,7 +878,7 @@ void it("a frame whose document leaves loses the frame, also with no second load
   const view = await mount(<ArtifactFrame kind="html" content="<p>x" title="T" onError={(m) => errors.push(m)} />);
   const iframe = view.host.querySelector("iframe");
   assert.ok(iframe);
-  const token = /token:"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
   assert.ok(token);
   assert.ok(iframe.getAttribute("srcdoc")?.includes(`"${FRAME_LEFT}"`), "the document posts when it leaves");
   const post = (data: unknown, source: unknown) =>
@@ -851,12 +895,33 @@ void it("a frame whose document leaves loses the frame, also with no second load
   await view.unmount();
 });
 
+void it("a frame that loads another page before its own document loads never shows it", async () => {
+  // A script can move the frame while a slow script still holds the document's load, so the
+  // only load is the other page's and the document sends no leave message.
+  const errors: string[] = [];
+  const view = await mount(<ArtifactFrame kind="html" content="<p>x" title="T" onError={(m) => errors.push(m)} />);
+  await flush();
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  // A ready message with another token is not this document's.
+  await act(async () => {
+    window.dispatchEvent(
+      new dom.window.MessageEvent("message", { data: { type: FRAME_READY, token: "x" }, source: iframe.contentWindow }),
+    );
+  });
+  assert.ok(view.host.querySelector('[role="status"]'), "the other page stays covered");
+  await act(() => new Promise((r) => setTimeout(r, 2100)));
+  assert.equal(view.host.querySelector("iframe"), null, "the frame goes");
+  assert.deepEqual(errors, [msg("artifacts.frame_navigated")]);
+  await view.unmount();
+});
+
 void it("a frame error with no text shows the translated fallback", async () => {
   const errors: string[] = [];
   const view = await mount(<ArtifactFrame kind="html" content="<p>x" title="T" onError={(m) => errors.push(m)} />);
   const iframe = view.host.querySelector("iframe");
   assert.ok(iframe);
-  const token = /token:"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
   await act(async () => {
     window.dispatchEvent(
       new dom.window.MessageEvent("message", {
@@ -877,7 +942,7 @@ void it("a new document gets a new token, so a late error from the old one is ig
   const view = await mount(frame("<p>old"));
   const iframe = view.host.querySelector("iframe");
   assert.ok(iframe);
-  const tokenOf = () => /token:"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const tokenOf = () => /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
   const oldToken = tokenOf();
   assert.ok(oldToken);
   await view.render(frame("<p>new"));
