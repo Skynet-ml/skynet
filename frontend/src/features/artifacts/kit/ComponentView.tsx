@@ -541,7 +541,14 @@ function LiveView({
       <KitMessage
         action={
           artifactId && (
-            <Button variant="outline" size="xs" onClick={() => void askForDataset(artifactId, data.reload)}>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                void askForDataset(artifactId, data.reload);
+                kit.focusView();
+              }}
+            >
               {msg("artifacts.kit.pick_dataset")}
             </Button>
           )
@@ -554,7 +561,14 @@ function LiveView({
     body = (
       <KitMessage
         action={
-          <Button variant="outline" size="xs" onClick={data.reload}>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => {
+              data.reload();
+              kit.focusView();
+            }}
+          >
             {msg("artifacts.retry")}
           </Button>
         }
@@ -590,16 +604,8 @@ function LiveView({
       // The filter may hide the row, so it shows every row again first.
       setFilter({ query: "", unlabeled: false });
       setCurrentId(rowId);
+      kit.focusView();
     };
-    const notice = (text: string, rowId: number, id: string) => (
-      <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-        <Warning className="size-3.5 shrink-0" aria-hidden />
-        <span id={id}>{text}</span>
-        <Button type="button" variant="outline" size="xs" aria-describedby={id} onClick={() => open(rowId)}>
-          {msg("artifacts.kit.open_row")}
-        </Button>
-      </p>
-    );
     body = (
       <>
         {failed.length > 0 && (
@@ -611,13 +617,22 @@ function LiveView({
               variant="outline"
               size="xs"
               aria-describedby={`${noticeId}-failed`}
-              onClick={() => failed.forEach(([id]) => data.retry(Number(id)))}
+              onClick={() => {
+                failed.forEach(([id]) => data.retry(Number(id)));
+                kit.focusView();
+              }}
             >
               {msg("artifacts.retry")}
             </Button>
           </p>
         )}
-        {conflicts.length > 0 && notice(formatMsg("artifacts.kit.save.conflict_rows", { n: conflicts.length }), conflicts[0]!, `${noticeId}-conflicts`)}
+        {conflicts.length > 0 && (
+          <RowNotice
+            text={formatMsg("artifacts.kit.save.conflict_rows", { n: conflicts.length })}
+            id={`${noticeId}-conflicts`}
+            onOpen={() => open(conflicts[0]!)}
+          />
+        )}
         {gone.length > 0 && (
           <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
             <Warning className="size-3.5 shrink-0" aria-hidden />
@@ -627,13 +642,22 @@ function LiveView({
               variant="outline"
               size="xs"
               aria-describedby={`${noticeId}-gone`}
-              onClick={() => gone.forEach((id) => data.discard(id))}
+              onClick={() => {
+                gone.forEach((id) => data.discard(id));
+                kit.focusView();
+              }}
             >
               {msg("shared.dismiss")}
             </Button>
           </p>
         )}
-        {typed.length > 0 && notice(formatMsg("artifacts.kit.draft_rows", { n: typed.length }), typed[0]!, `${noticeId}-drafts`)}
+        {typed.length > 0 && (
+          <RowNotice
+            text={formatMsg("artifacts.kit.draft_rows", { n: typed.length })}
+            id={`${noticeId}-drafts`}
+            onOpen={() => open(typed[0]!)}
+          />
+        )}
         {data.total > data.rows.length && (
           <p className="text-xs text-muted-foreground">
             {formatMsg("artifacts.kit.first_rows", { shown: data.rows.length, total: data.total })}
@@ -656,6 +680,19 @@ function LiveView({
     >
       {body}
     </div>
+  );
+}
+
+/** Show a notice about other rows, with a button that opens the first of them. */
+function RowNotice({ text, id, onOpen }: { text: string; id: string; onOpen: () => void }) {
+  return (
+    <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+      <Warning className="size-3.5 shrink-0" aria-hidden />
+      <span id={id}>{text}</span>
+      <Button type="button" variant="outline" size="xs" aria-describedby={id} onClick={onOpen}>
+        {msg("artifacts.kit.open_row")}
+      </Button>
+    </p>
   );
 }
 

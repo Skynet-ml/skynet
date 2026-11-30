@@ -4792,7 +4792,7 @@
   "artifacts.kit.next": "التالي",
   "artifacts.kit.confirm": "تأكيد",
   "artifacts.kit.save.saving": "جارٍ الحفظ…",
-  "artifacts.kit.save.failed": "لم يتم حفظ التصنيف. قيمتك محفوظة في الحقل.",
+  "artifacts.kit.save.failed": "لم يتم حفظ التصنيف. قيمتك باقية.",
   "artifacts.kit.save.conflict": "تغيّر الصف في مكان آخر. يظهر الآن الإصدار الآخر.",
   "artifacts.kit.save.busy": "عمليات حفظ كثيرة في وقت واحد. حاول مرة أخرى بعد لحظة.",
   "artifacts.kit.save.gone": "هذا الصف لم يعد موجودًا. لم يتم حفظ القيمة.",

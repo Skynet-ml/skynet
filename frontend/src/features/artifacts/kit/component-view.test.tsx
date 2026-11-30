@@ -1539,3 +1539,52 @@ void it("AI help's Dismiss is the same word as the kit's other Dismiss", async (
   assert.ok([...section.querySelectorAll("button")].some((b) => b.textContent === msg("shared.dismiss")));
   view.unmount();
 });
+
+void it("a notice or load button that goes away after its click gives the focus back to the view", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const region = view.host.querySelector('[role="region"]')!;
+  const clickFocused = async (label: string) => {
+    const el = button(view.host, label);
+    el.focus();
+    await click(el);
+    assert.ok(region.contains(document.activeElement), `${label}: the focus stays in the view`);
+  };
+  api.writeError = { status: 500, code: "x" };
+  await click(button(view.host, "spam"));
+  await press(view.host, "j");
+  await clickFocused(msg("artifacts.retry"));
+  await press(view.host, "k");
+  api.rows[0]!.rev = "r9";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "ham"));
+  await press(view.host, "j");
+  await clickFocused(msg("artifacts.kit.open_row"));
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1 } };
+  await click(button(view.host, "spam"));
+  await press(view.host, "j");
+  await clickFocused(msg("shared.dismiss"));
+  view.unmount();
+
+  const failing = fakeApi(ROWS);
+  failing.readError = { status: 500, code: "x" };
+  const again = await mount(failing);
+  failing.readError = null;
+  const retry = button(again.host, msg("artifacts.retry"));
+  retry.focus();
+  await click(retry);
+  assert.ok(again.host.querySelector('[role="region"]')!.contains(document.activeElement), "load Retry: the focus stays in the view");
+  again.unmount();
+});
+
+void it("the keep and failed-save strings do not use the word for save to mean keep", () => {
+  // The Hebrew verb "to save", spelled by code points: the lint keeps Hebrew literals out of code.
+  const SAVE_HE = String.fromCodePoint(0x05dc, 0x05e9, 0x05de, 0x05d5, 0x05e8);
+  const he = buildActiveCatalog("he") as Record<string, string>;
+  for (const key of ["artifacts.kit.save.keep_mine", "artifacts.kit.save.keep_theirs"]) assert.ok(!he[key]!.includes(SAVE_HE), key);
+  const failed = (locale: "ru" | "ar" | "uk") => (buildActiveCatalog(locale) as Record<string, string>)["artifacts.kit.save.failed"]!;
+  assert.equal(failed("ru").match(/сохран/gi)?.length, 1, "ru");
+  assert.equal(failed("ar").match(/حفظ|محفوظ/g)?.length, 1, "ar");
+  // A choice has no field, so the text does not say the value stays in one.
+  for (const [locale, field] of [["ru", "пол"], ["ar", "الحقل"], ["uk", "пол"]] as const) assert.ok(!failed(locale).includes(field), locale);
+});

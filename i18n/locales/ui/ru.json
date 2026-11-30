@@ -4792,7 +4792,7 @@
   "artifacts.kit.next": "Далее",
   "artifacts.kit.confirm": "Подтвердить",
   "artifacts.kit.save.saving": "Сохранение…",
-  "artifacts.kit.save.failed": "Метка не сохранилась. Ваше значение сохранено в поле.",
+  "artifacts.kit.save.failed": "Метка не сохранилась. Ваше значение осталось.",
   "artifacts.kit.save.conflict": "Строка изменилась в другом месте. Теперь показано другое значение.",
   "artifacts.kit.save.busy": "Слишком много сохранений одновременно. Повторите чуть позже.",
   "artifacts.kit.save.gone": "Этой строки больше нет. Значение не сохранилось.",

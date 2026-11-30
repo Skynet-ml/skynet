@@ -4792,7 +4792,7 @@
   "artifacts.kit.next": "Далі",
   "artifacts.kit.confirm": "Підтвердити",
   "artifacts.kit.save.saving": "Збереження…",
-  "artifacts.kit.save.failed": "Мітку не збережено. Ваше значення залишилося в полі.",
+  "artifacts.kit.save.failed": "Мітку не збережено. Ваше значення залишилося.",
   "artifacts.kit.save.conflict": "Рядок змінився в іншому місці. Тепер показано інше значення.",
   "artifacts.kit.save.busy": "Забагато збережень одночасно. Повторіть трохи пізніше.",
   "artifacts.kit.save.gone": "Цього рядка більше немає. Значення не збережено.",
