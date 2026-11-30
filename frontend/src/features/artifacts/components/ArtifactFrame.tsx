@@ -5,7 +5,7 @@ import * as React from "react";
 import { msg } from "@/shared/lib/messages";
 import { CircleNotch } from "@/shared/ui/icons";
 
-import { frameDocument, parseFrameError } from "../lib/frame-document";
+import { frameDocument, isFrameLeft, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
 
 function newToken(): string {
@@ -36,8 +36,9 @@ export function ArtifactFrame({
   const frame = React.useMemo(() => frameDocument(kind, content, token), [kind, content, token]);
   const [loadedDoc, setLoadedDoc] = React.useState<string | null>(null);
   // The sandbox lets a frame move itself to another page, and the policy covers
-  // only the first document. A second load of the same document is that move,
-  // so the frame goes. A reload would run the move again, in a loop.
+  // only the first document. The document's leave message or a second load of
+  // the same document is that move, so the frame goes. A reload would run the
+  // move again, in a loop.
   const [movedDoc, setMovedDoc] = React.useState<string | null>(null);
   const onErrorRef = React.useRef(onError);
   React.useEffect(() => {
@@ -48,12 +49,16 @@ export function ArtifactFrame({
     const listen = (event: MessageEvent) => {
       // Any frame can post here; only this frame's window with its token counts.
       if (event.source !== ref.current?.contentWindow) return;
+      if (frame && isFrameLeft(event.data, token)) {
+        setMovedDoc(frame.doc);
+        return onErrorRef.current(msg("artifacts.frame_navigated"));
+      }
       const error = parseFrameError(event.data, token);
       if (error) onErrorRef.current(error);
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
-  }, [token]);
+  }, [token, frame]);
 
   if (!frame) return null;
   const onLoad = () => {

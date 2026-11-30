@@ -64,7 +64,7 @@ const CHANGES_TEXT = "changes-pane";
 const TAB = '[role="group"] button:not([aria-label])';
 const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
 const { ArtifactFrame } = await import("./ArtifactFrame");
-const { FRAME_ERROR } = await import("../lib/frame-document");
+const { FRAME_ERROR, FRAME_LEFT } = await import("../lib/frame-document");
 
 void it("an open adds a tab and selects it; a second open of it keeps one tab", () => {
   let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "Plan", kind: "markdown" });
@@ -688,6 +688,29 @@ void it("a preview that moves its frame to another page loses the frame and repo
   // New content gets a new frame.
   await view.render(frame("<p>fixed"));
   assert.ok(view.host.querySelector("iframe"));
+  await view.unmount();
+});
+
+void it("a frame whose document leaves loses the frame, also with no second load", async () => {
+  // A script can move the frame before its first load ends, or to a page that never loads.
+  const errors: string[] = [];
+  const view = await mount(<ArtifactFrame kind="html" content="<p>x" title="T" onError={(m) => errors.push(m)} />);
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  const token = /token:"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  assert.ok(token);
+  assert.ok(iframe.getAttribute("srcdoc")?.includes(`"${FRAME_LEFT}"`), "the document posts when it leaves");
+  const post = (data: unknown, source: unknown) =>
+    act(async () => {
+      window.dispatchEvent(new dom.window.MessageEvent("message", { data, source: source as Window }));
+    });
+  await post({ type: FRAME_LEFT, token: "other" }, iframe.contentWindow);
+  await post({ type: FRAME_LEFT, token }, window);
+  assert.ok(view.host.querySelector("iframe"), "a wrong token or a wrong source keeps the frame");
+  assert.deepEqual(errors, []);
+  await post({ type: FRAME_LEFT, token }, iframe.contentWindow);
+  assert.equal(view.host.querySelector("iframe"), null, "the frame goes");
+  assert.deepEqual(errors, [msg("artifacts.frame_navigated")]);
   await view.unmount();
 });
 

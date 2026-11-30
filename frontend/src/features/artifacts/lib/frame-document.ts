@@ -10,6 +10,8 @@ import type { ArtifactKind } from "./types";
 
 /** The `type` of the message a frame posts for an uncaught error. */
 export const FRAME_ERROR = "skynet-artifact-error";
+/** The `type` of the message a frame posts when its document leaves. */
+export const FRAME_LEFT = "skynet-artifact-left";
 
 // The diagram and React previews load their pinned runtimes from this CDN.
 // Each script carries its file's SHA-384 hash, so a changed file does not run.
@@ -39,8 +41,10 @@ function script(src: string, integrity: string): string {
 // cannot fetch, post or load an image from outside. form-action and base-uri
 // stop a form post and a base URL that points links elsewhere. The policy
 // cannot stop the frame's script from moving the frame itself to another
-// page, so a preview can still send one GET with data in its URL.
-// ArtifactFrame removes a frame that moves, so the other page does not stay.
+// page, so a preview can still send one GET with data in its URL. The error
+// hook posts when the document leaves, and ArtifactFrame then removes the
+// frame, so the other page does not stay on screen. A second load of the
+// frame removes it too, for a move that comes before the hook runs.
 const CSP = [
   "default-src 'none'",
   `script-src 'unsafe-inline' 'unsafe-eval' ${CDN}`,
@@ -67,11 +71,14 @@ export function scriptJson(value: unknown): string {
 function errorHook(token: string): string {
   const t = scriptJson(token);
   const type = scriptJson(FRAME_ERROR);
+  const left = scriptJson(FRAME_LEFT);
+  // The hook keeps `parent` before the artifact's code runs, which can replace the global.
   return (
-    `<script>(function(){function send(m){parent.postMessage({type:${type},token:${t},message:String(m).slice(0,2000)},"*")}` +
+    `<script>(function(){var P=parent;function send(m){parent.postMessage({type:${type},token:${t},message:String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
-    `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});})()</script>`
+    `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
+    `addEventListener("pagehide",function(){P.postMessage({type:${left},token:${t}},"*")});})()</script>`
   );
 }
 
@@ -167,6 +174,22 @@ export function parseFrameError(data: unknown, token: string): string | null {
   const d = data as { type?: unknown; token?: unknown; message?: unknown };
   if (d.type !== FRAME_ERROR || d.token !== token || typeof d.message !== "string") return null;
   return d.message || "Error";
+}
+
+/**
+ * Tell whether a message says that a preview frame's document left.
+ *
+ * Args:
+ *   data: The message event's data.
+ *   token: The token the frame's document was built with.
+ *
+ * Returns:
+ *   True when the message is this frame's leave message.
+ */
+export function isFrameLeft(data: unknown, token: string): boolean {
+  if (!data || typeof data !== "object") return false;
+  const d = data as { type?: unknown; token?: unknown };
+  return d.type === FRAME_LEFT && d.token === token;
 }
 
 const EXTENSIONS: Record<ArtifactKind, string> = {
