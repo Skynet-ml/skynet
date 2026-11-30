@@ -180,7 +180,8 @@ def better_model(
     if current.get("token_source") == "byok":
         vault = ProviderKeyVault(engine=job_store.engine)
         # Submission clears a model's own base_url, so the saved connection is the only record of a custom endpoint.
-        custom = {view.provider for view in vault.list_keys(username).keys if view.api_base}
+        # Only the key the run uses counts; a disabled or later key's endpoint does not (SKY-958).
+        custom = {view.provider for view in vault.run_keys(username) if view.api_base}
         prefix = provider_slug_for_model(str(current.get("name") or ""))
         # Submission reads an unnamed provider from the model prefix, so this check does too.
         provider = current.get("byok_provider") or (byok_provider_for_litellm(prefix) if prefix else None)

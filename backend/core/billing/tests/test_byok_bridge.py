@@ -44,7 +44,7 @@ def test_submit_and_worker_agree_on_saved_base(provider, base, monkeypatch: pyte
     resolved = SimpleNamespace(api_base=base, params={}, secret="fixture")
     vault = SimpleNamespace(
         has_verified_connection=lambda *_: True,
-        list_keys=lambda *_: SimpleNamespace(keys=[view]),
+        run_keys=lambda *_, **__: [view],
         resolve_connection=lambda *_: resolved,
     )
     monkeypatch.setattr(submissions, "ProviderKeyVault", lambda **kwargs: vault)
@@ -66,7 +66,7 @@ def test_openrouter_native_namespaces_are_routable(
     resolved = SimpleNamespace(api_base=base, params={}, secret="fixture")
     vault = SimpleNamespace(
         has_verified_connection=lambda *_: True,
-        list_keys=lambda *_: SimpleNamespace(keys=[view]),
+        run_keys=lambda *_, **__: [view],
         resolve_connection=lambda *_: resolved,
     )
     monkeypatch.setattr(submissions, "ProviderKeyVault", lambda **kwargs: vault)
@@ -89,7 +89,7 @@ def test_together_slash_model_at_submit_and_worker(name: str, monkeypatch: pytes
     resolved = SimpleNamespace(api_base=None, params={}, secret="fixture")
     vault = SimpleNamespace(
         has_verified_connection=lambda *_: True,
-        list_keys=lambda *_: SimpleNamespace(keys=[view]),
+        run_keys=lambda *_, **__: [view],
         resolve_connection=lambda *_: resolved,
     )
     monkeypatch.setattr(submissions, "ProviderKeyVault", lambda **kwargs: vault)
@@ -117,7 +117,7 @@ def test_foreign_namespace_is_native_at_submit_and_worker(
     resolved = SimpleNamespace(api_base=None, params={}, secret="fixture")
     vault = SimpleNamespace(
         has_verified_connection=lambda *_: True,
-        list_keys=lambda *_: SimpleNamespace(keys=[view]),
+        run_keys=lambda *_, **__: [view],
         resolve_connection=lambda *_: resolved,
     )
     monkeypatch.setattr(submissions, "ProviderKeyVault", lambda **kwargs: vault)
