@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "此模型没有价格，因此产物无法调用它。",
     "artifacts.bridge.model_failed": "模型调用失败。请重试。",
     "artifacts.bridge.model_pending": "之前一次模型调用的费用尚未结算。请稍后重试。",
-    "artifacts.bridge.model_refused": "模型提供方拒绝了此调用。"
+    "artifacts.bridge.model_refused": "模型提供方拒绝了此调用。",
+    "artifacts.bridge.connector_grant_needed": "请在对话中允许此成品使用 {connector_name}，然后再次使用此成品。",
+    "artifacts.bridge.connector_bad_args": "参数不适用于 {tool} 工具。"
   }
 }

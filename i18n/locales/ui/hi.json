@@ -4757,5 +4757,9 @@
   "artifacts.budget.set": "{amount} की सीमा तय करें",
   "artifacts.budget.reached.title": "यह आर्टिफ़ैक्ट अपनी बजट सीमा तक पहुँच गया",
   "artifacts.budget.reached.text": "इस आर्टिफ़ैक्ट ने अपनी {cap} की सीमा में से {spent} खर्च किए। सीमा बढ़ाएँ, फिर आर्टिफ़ैक्ट को दोबारा इस्तेमाल करें।",
-  "artifacts.budget.raise": "सीमा बढ़ाकर {amount} करें"
+  "artifacts.budget.raise": "सीमा बढ़ाकर {amount} करें",
+  "artifacts.question.connector.title": "क्या इस आर्टिफ़ैक्ट को {connector} इस्तेमाल करने दें?",
+  "artifacts.question.connector.text": "यह आर्टिफ़ैक्ट आपके {connector} कनेक्शन का \"{tool}\" टूल चलाना चाहता है। उसे केवल नतीजा मिलता है, आपकी क्रेडेंशियल कभी नहीं।",
+  "artifacts.question.connector.allow": "इस आर्टिफ़ैक्ट के लिए अनुमति दें",
+  "artifacts.question.connector.deny": "अस्वीकार करें"
 }

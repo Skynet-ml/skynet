@@ -8,6 +8,11 @@
  * A paid model call (SKY-1050) that needs a first cap, or that does not fit
  * in the cap, fails to the frame with a typed code and asks the chat for the
  * cap. The frame has no method that sets or raises a cap; only the user does.
+ *
+ * A connector call (SKY-1052) that needs a grant waits while the chat asks
+ * the user. The chat keeps an allow, and the host runs the call again; a deny fails
+ * to the frame with `connector_denied` and keeps nothing, so the next call
+ * asks again. The frame has no method that grants a connector.
  */
 
 import {
@@ -36,6 +41,17 @@ export interface BridgeApi {
   storageSet(artifactId: string, key: string, value: unknown): Promise<unknown>;
   modelCall(artifactId: string, params: BridgeParams["model.call"]): Promise<unknown>;
   modelEstimate(artifactId: string, params: BridgeParams["model.estimate"]): Promise<unknown>;
+  connectorCall(artifactId: string, params: BridgeParams["connectors.call"]): Promise<unknown>;
+}
+
+/** A connector call that needs the user's allow before it runs (SKY-1052). */
+export interface ConnectorGrantRequest {
+  artifactId: string;
+  /** The connector's slug, as the route takes it. */
+  connector: string;
+  /** The connector's display name. */
+  connectorName: string;
+  tool: string;
 }
 
 export interface BridgeHostOptions {
@@ -55,6 +71,11 @@ export interface BridgeHostOptions {
    * earlier budget question of this host is open. The default asks the chat.
    */
   onBudget?: (request: ArtifactBudgetRequest) => void;
+  /**
+   * Ask the user to allow a connector for the artifact. Resolves to true once
+   * the allow is kept. Without it, the host denies every grant.
+   */
+  onGrant?: (request: ConnectorGrantRequest) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -88,6 +109,8 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "artifacts.bridge.budget_needed": "budget_needed",
   "artifacts.bridge.cap_reached": "cap_reached",
   "billing.insufficient_funds": "no_credit",
+  "artifacts.bridge.connector_grant_needed": "connector_grant_needed",
+  "connectors.not_connected": "not_connected",
 };
 
 function paramsOf(error: unknown): Record<string, unknown> {
@@ -129,6 +152,9 @@ export function bridgeError(error: unknown): BridgeError {
       rev: typeof params.rev === "string" ? params.rev : null,
     };
   }
+  if (mapped === "not_connected") {
+    return { code: "not_connected", connector: typeof params.provider === "string" ? params.provider : undefined };
+  }
   if (mapped) return { code: mapped };
   if (e.status === 403) return { code: "forbidden" };
   if (e.status === 404) return { code: "not_found" };
@@ -150,6 +176,8 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
       return api.modelCall(artifactId, request.params);
     case "model.estimate":
       return api.modelEstimate(artifactId, request.params);
+    case "connectors.call":
+      return api.connectorCall(artifactId, { ...request.params, args: request.params.args ?? {} });
   }
 }
 
@@ -164,7 +192,7 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
  *   that is not from this frame, and answers the others on the frame's window.
  */
 export function createBridgeHost(options: BridgeHostOptions): (event: { source: unknown; data: unknown }) => Promise<void> {
-  const { token, artifactId, frame, api, onNoDataset } = options;
+  const { token, artifactId, frame, api, onNoDataset, onGrant } = options;
   const onBudget = options.onBudget ?? askChatForBudget;
   const now = options.now ?? Date.now;
   const leaves = options.leaves ?? (() => 0);
@@ -199,6 +227,27 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
     }
   };
 
+  // One open question for each connector; the calls that wait share its answer.
+  const grants = new Map<string, Promise<boolean>>();
+  const askGrant = (id: string, error: unknown): Promise<boolean> => {
+    const params = paramsOf(error);
+    const connector = typeof params.connector === "string" ? params.connector : "";
+    if (!onGrant || !connector) return Promise.resolve(false);
+    let open = grants.get(connector);
+    if (!open) {
+      open = onGrant({
+        artifactId: id,
+        connector,
+        connectorName: typeof params.connector_name === "string" ? params.connector_name : connector,
+        tool: typeof params.tool === "string" ? params.tool : "",
+      })
+        .catch(() => false)
+        .finally(() => grants.delete(connector));
+      grants.set(connector, open);
+    }
+    return open;
+  };
+
   return async (event) => {
     const source = frame();
     if (!source || event.source !== source) return;
@@ -224,7 +273,16 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
       const result = await run(api, artifactId, parsed.request);
       reply({ type: BRIDGE_RESPONSE, id, ok: true, result });
     } catch (error) {
-      const mapped = bridgeError(error);
+      let mapped = bridgeError(error);
+      if (mapped.code === "connector_grant_needed") {
+        if (!(await askGrant(artifactId, error))) return fail({ code: "connector_denied" });
+        try {
+          const result = await run(api, artifactId, parsed.request);
+          return reply({ type: BRIDGE_RESPONSE, id, ok: true, result });
+        } catch (again) {
+          mapped = bridgeError(again);
+        }
+      }
       if (mapped.code === "no_dataset" && !asked) {
         asked = true;
         onNoDataset?.(artifactId);

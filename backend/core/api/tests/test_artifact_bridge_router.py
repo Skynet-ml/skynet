@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -27,6 +28,9 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.tests.test_protected_dispatch import CATALOG
 from ...config import settings
+from ...connectors import registry
+from ...connectors.base import Entry
+from ...connectors.vault import ConnectorVault
 from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
 from ...registry.core import ServiceRegistry
@@ -34,6 +38,7 @@ from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES
 from ...storage.dataset_library import DatasetBusyError, DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
 from ...storage.models import (
     AgentConversationModel,
+    ArtifactConnectorGrantModel,
     ArtifactModel,
     Base,
     BillingCustomerModel,
@@ -183,6 +188,8 @@ def test_bridge_routes_are_404_when_the_switch_is_off(monkeypatch: pytest.Monkey
         ("POST", f"/artifacts/{aid}/bridge/model/call"),
         ("POST", f"/artifacts/{aid}/bridge/model/estimate"),
         ("PUT", f"/artifacts/{aid}/bridge/budget"),
+        ("POST", f"/artifacts/{aid}/bridge/connectors/call"),
+        ("PUT", f"/artifacts/{aid}/bridge/connectors/grant"),
     ]
     assert [client.request(method, path, json={}).status_code for method, path in requests] == [404] * len(requests)
 
@@ -749,6 +756,208 @@ def test_a_call_with_a_catalog_that_is_not_json_is_a_provider_failure(harness: _
     response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
     assert (response.status_code, response.json()["code"]) == (502, "artifacts.bridge.model_failed")
     assert model.posts == []
+
+
+class _Connector:
+    """A fake connector that records the credential each tool gets."""
+
+    PROVIDER = "kaggle"
+    PRUNE_EMPTY_FOLDERS = False
+
+    def __init__(self) -> None:
+        """Start with no calls."""
+        self.calls: list[tuple[str, str, str]] = []
+
+    def browse(self, secret, location: str, search: str) -> list[Entry]:
+        """List one file.
+
+        Args:
+            secret: The caller's credential.
+            location: The folder ref.
+            search: The name filter.
+
+        Returns:
+            One entry.
+        """
+        self.calls.append(("browse", secret.access_token, location))
+        return [Entry(ref="data.csv", name="data.csv", kind="file", size=3)]
+
+    def preview(self, secret, ref: str) -> dict:
+        """Show the first rows of a file.
+
+        Args:
+            secret: The caller's credential.
+            ref: The file ref.
+
+        Returns:
+            The rows.
+        """
+        self.calls.append(("preview", secret.access_token, ref))
+        return {"rows": [{"a": 1}]}
+
+
+@pytest.fixture
+def connector(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Connector:
+    """Put a fake Kaggle connector in the registry and connect it for Alice and Bob.
+
+    Args:
+        harness: The harness.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The fake connector.
+    """
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    fake = _Connector()
+    monkeypatch.setitem(registry.PROVIDERS, "kaggle", fake)
+    vault = ConnectorVault(harness.store.engine)
+    vault.save("alice", "kaggle", access_token="alice-key", auth_method="token", account_label=None)
+    vault.save("bob", "kaggle", access_token="bob-key", auth_method="token", account_label=None)
+    return fake
+
+
+_BROWSE = {"connector": "kaggle", "tool": "browse", "args": {"location": ""}}
+
+
+def _call(harness: _Harness, artifact_id: str, body: dict = _BROWSE) -> httpx.Response:
+    """Post one connector call for an artifact.
+
+    Args:
+        harness: The harness.
+        artifact_id: The artifact.
+        body: The call.
+
+    Returns:
+        The response.
+    """
+    return harness.client.post(f"/artifacts/{artifact_id}/bridge/connectors/call", json=body)
+
+
+def _grant(harness: _Harness, artifact_id: str, connector: str = "kaggle") -> httpx.Response:
+    """Allow a connector for an artifact, as the chat card does.
+
+    Args:
+        harness: The harness.
+        artifact_id: The artifact.
+        connector: The connector slug.
+
+    Returns:
+        The response.
+    """
+    return harness.client.put(f"/artifacts/{artifact_id}/bridge/connectors/grant", json={"connector": connector})
+
+
+def test_the_first_connector_call_asks_for_a_grant_and_runs_nothing(harness: _Harness, connector: _Connector) -> None:
+    """With no grant, the call answers a typed grant question with the name and the tool (SKY-1052)."""
+    response = _call(harness, harness.artifact())
+    assert response.status_code == 409
+    body = response.json()
+    assert body["code"] == "artifacts.bridge.connector_grant_needed"
+    assert body["params"] == {"connector": "kaggle", "connector_name": "Kaggle", "tool": "browse"}
+    assert connector.calls == []
+
+
+def test_after_the_allow_the_call_runs_and_the_next_call_asks_nothing(harness: _Harness, connector: _Connector) -> None:
+    """The allow keeps a grant; this and later calls run with the caller's credential (SKY-1052)."""
+    artifact_id = harness.artifact()
+    assert _call(harness, artifact_id).status_code == 409
+    assert _grant(harness, artifact_id).json() == {"connector": "kaggle"}
+    first = _call(harness, artifact_id)
+    assert first.status_code == 200, first.text
+    assert first.json() == {
+        "result": {"entries": [{"ref": "data.csv", "name": "data.csv", "kind": "file", "size": 3, "modified": None}]}
+    }
+    second = _call(harness, artifact_id, {"connector": "kaggle", "tool": "preview", "args": {"ref": "data.csv"}})
+    assert second.json() == {"result": {"rows": [{"a": 1}]}}
+    assert connector.calls == [("browse", "alice-key", ""), ("preview", "alice-key", "data.csv")]
+    assert "alice-key" not in first.text + second.text
+
+
+def test_a_deny_keeps_nothing_so_the_next_call_asks_again(harness: _Harness, connector: _Connector) -> None:
+    """A deny stores no grant, so every later call asks again (SKY-1052)."""
+    artifact_id = harness.artifact()
+    assert _call(harness, artifact_id).json()["code"] == "artifacts.bridge.connector_grant_needed"
+    assert _call(harness, artifact_id).json()["code"] == "artifacts.bridge.connector_grant_needed"
+    with Session(harness.store.engine) as session:
+        assert session.query(ArtifactConnectorGrantModel).count() == 0
+
+
+def test_a_grant_covers_one_connector_on_one_artifact(harness: _Harness, connector: _Connector) -> None:
+    """A grant on one artifact does not allow another artifact of the same user (SKY-1052)."""
+    first, second = harness.artifact(), harness.artifact()
+    _grant(harness, first)
+    assert _call(harness, first).status_code == 200
+    assert _call(harness, second).json()["code"] == "artifacts.bridge.connector_grant_needed"
+
+
+def test_a_new_version_keeps_the_grant(harness: _Harness, connector: _Connector) -> None:
+    """A rewrite of the artifact keeps its grant (SKY-1052)."""
+    artifact_id = harness.artifact()
+    _grant(harness, artifact_id)
+    response = harness.client.post(f"/artifacts/{artifact_id}/rewrite", json={"content": "<p>2</p>"})
+    assert response.status_code == 200, response.text
+    assert response.json()["latest_version"] == 2
+    assert _call(harness, artifact_id).status_code == 200
+
+
+def test_another_user_gets_no_grant_and_cannot_grant(harness: _Harness, connector: _Connector) -> None:
+    """Bob cannot call or grant on Alice's artifact, even with his own connection (SKY-1052)."""
+    artifact_id = harness.artifact()
+    _grant(harness, artifact_id)
+    harness.user = _BOB
+    responses = [_call(harness, artifact_id), _grant(harness, artifact_id)]
+    assert [(r.status_code, r.json()["code"]) for r in responses] == [(404, "artifacts.not_found")] * 2
+    assert connector.calls == []
+
+
+def test_a_connector_the_user_did_not_connect_is_not_connected(
+    harness: _Harness, connector: _Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unconnected connector answers not_connected with its name, before any grant question (SKY-1052)."""
+    artifact_id = harness.artifact()
+    ConnectorVault(harness.store.engine).remove("alice", "kaggle")
+    response = _call(harness, artifact_id)
+    assert response.status_code == 409
+    assert (response.json()["code"], response.json()["params"]) == ("connectors.not_connected", {"provider": "Kaggle"})
+    _grant(harness, artifact_id)
+    assert _call(harness, artifact_id).json()["code"] == "connectors.not_connected"
+    assert connector.calls == []
+
+
+def test_an_unknown_connector_is_404(harness: _Harness, connector: _Connector) -> None:
+    """A slug outside the registry is refused on both routes (SKY-1052)."""
+    artifact_id = harness.artifact()
+    responses = [_call(harness, artifact_id, {**_BROWSE, "connector": "nope"}), _grant(harness, artifact_id, "nope")]
+    assert [(r.status_code, r.json()["code"]) for r in responses] == [(404, "connectors.unknown_provider")] * 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"connector": "kaggle", "tool": "import", "args": {}},
+        {"connector": "kaggle", "tool": "browse", "args": {"location": "", "extra": 1}},
+        {"connector": "kaggle", "tool": "preview", "args": {}},
+        {"connector": "kaggle", "tool": "preview", "args": {"ref": ""}},
+        {"connector": "", "tool": "browse"},
+        {"connector": "kaggle", "tool": "browse", "secret": "x"},
+    ],
+)
+def test_a_bad_connector_call_is_refused(harness: _Harness, connector: _Connector, body: dict) -> None:
+    """A tool outside the allow-list or bad arguments run nothing (SKY-1052)."""
+    artifact_id = harness.artifact()
+    _grant(harness, artifact_id)
+    response = _call(harness, artifact_id, body)
+    assert response.status_code == 422
+    assert connector.calls == []
+
+
+def test_an_artifact_delete_removes_its_grants(harness: _Harness, connector: _Connector) -> None:
+    """Deleting the artifact deletes its connector grants (SKY-1052)."""
+    artifact_id = harness.artifact()
+    _grant(harness, artifact_id)
+    assert harness.client.delete(f"/artifacts/{artifact_id}").status_code == 204
+    with Session(harness.store.engine) as session:
+        assert session.query(ArtifactConnectorGrantModel).count() == 0
 
 
 def test_every_artifact_error_code_has_english_text() -> None:

@@ -4757,5 +4757,9 @@
   "artifacts.budget.set": "تعیین سقف {amount}",
   "artifacts.budget.reached.title": "این خروجی به سقف بودجه‌اش رسید",
   "artifacts.budget.reached.text": "این خروجی {spent} از سقف {cap} خود را خرج کرد. سقف را بالا ببرید، سپس دوباره از خروجی استفاده کنید.",
-  "artifacts.budget.raise": "افزایش سقف به {amount}"
+  "artifacts.budget.raise": "افزایش سقف به {amount}",
+  "artifacts.question.connector.title": "اجازه می‌دهید این مصنوع از {connector} استفاده کند؟",
+  "artifacts.question.connector.text": "این مصنوع می‌خواهد ابزار «{tool}» اتصال {connector} شما را اجرا کند. فقط نتیجه را می‌گیرد، هرگز اطلاعات ورود شما را نمی‌گیرد.",
+  "artifacts.question.connector.allow": "اجازه برای این مصنوع",
+  "artifacts.question.connector.deny": "رد"
 }

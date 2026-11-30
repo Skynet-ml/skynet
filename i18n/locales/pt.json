@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "Este modelo não tem preço, então o artefato não pode chamá-lo.",
     "artifacts.bridge.model_failed": "A chamada ao modelo falhou. Tente de novo.",
     "artifacts.bridge.model_pending": "O custo de uma chamada anterior ao modelo ainda não foi liquidado. Tente de novo em instantes.",
-    "artifacts.bridge.model_refused": "O provedor do modelo recusou a chamada."
+    "artifacts.bridge.model_refused": "O provedor do modelo recusou a chamada.",
+    "artifacts.bridge.connector_grant_needed": "Permita no chat que este artefato use {connector_name} e depois use o artefato de novo.",
+    "artifacts.bridge.connector_bad_args": "Os argumentos não servem para a ferramenta {tool}."
   }
 }

@@ -4757,5 +4757,9 @@
   "artifacts.budget.set": "حدّد حدًا أقصى قدره {amount}",
   "artifacts.budget.reached.title": "بلغ هذا العنصر الحد الأقصى لميزانيته",
   "artifacts.budget.reached.text": "أنفق هذا العنصر {spent} من حده الأقصى البالغ {cap}. ارفع الحد الأقصى، ثم استخدم العنصر مرة أخرى.",
-  "artifacts.budget.raise": "ارفع الحد الأقصى إلى {amount}"
+  "artifacts.budget.raise": "ارفع الحد الأقصى إلى {amount}",
+  "artifacts.question.connector.title": "هل تسمح لهذا العنصر باستخدام {connector}؟",
+  "artifacts.question.connector.text": "يطلب هذا العنصر تشغيل الأداة \"{tool}\" من اتصالك بـ {connector}. يحصل على النتيجة، ولا يحصل أبدًا على بيانات اعتمادك.",
+  "artifacts.question.connector.allow": "السماح لهذا العنصر",
+  "artifacts.question.connector.deny": "رفض"
 }

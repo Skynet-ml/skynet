@@ -748,6 +748,54 @@ class ArtifactStore:
             session.commit()
             return int(used)
 
+    def connector_granted(self, username: str, artifact_id: str, connector: str) -> bool:
+        """Say whether the user allowed the artifact to use one of their connectors (SKY-1052).
+
+        Args:
+            username: The owner, who is also the user the grant belongs to.
+            artifact_id: The artifact.
+            connector: The connector's provider slug.
+
+        Returns:
+            True only for an allowed grant of this user; a grant of another user never counts.
+
+        Raises:
+            ArtifactNotFoundError: When the artifact does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            self._owned(session, username, artifact_id)
+            row = session.get(ArtifactConnectorGrantModel, (artifact_id, connector))
+            return row is not None and row.username == username and row.allowed
+
+    def grant_connector(self, username: str, artifact_id: str, connector: str) -> None:
+        """Keep the user's allow for the artifact to use one of their connectors.
+
+        Args:
+            username: The owner, who is also the user the grant belongs to.
+            artifact_id: The artifact.
+            connector: The connector's provider slug.
+
+        Raises:
+            ArtifactNotFoundError: When the artifact does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            self._owned(session, username, artifact_id, lock=True)
+            row = session.get(ArtifactConnectorGrantModel, (artifact_id, connector))
+            if row is None:
+                session.add(
+                    ArtifactConnectorGrantModel(
+                        artifact_id=artifact_id,
+                        connector=connector,
+                        username=username,
+                        allowed=True,
+                        created_at=datetime.now(UTC),
+                    )
+                )
+            else:
+                row.username = username
+                row.allowed = True
+            session.commit()
+
     def delete(self, username: str, artifact_id: str) -> None:
         """Delete an artifact and every row that hangs off it.
 

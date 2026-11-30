@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createBridgeHost, type BridgeApi } from "./bridge-host.ts";
+import { createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "./bridge-host.ts";
 import {
   BRIDGE_REQUEST,
   BRIDGE_RESPONSE,
@@ -57,6 +57,10 @@ function api(overrides: Partial<BridgeApi> = {}): BridgeApi & { calls: string[] 
       calls.push(`estimate:${id}:${params.rows}`);
       return { low_cents: 0, high_cents: 3, byok: false };
     },
+    connectorCall: async (id, params) => {
+      calls.push(`connector:${id}:${params.connector}:${params.tool}:${JSON.stringify(params.args)}`);
+      return { entries: [] };
+    },
     ...overrides,
   };
 }
@@ -107,6 +111,16 @@ describe("parseBridgeMessage", () => {
       ["model.call", { model: "m", prompt: "p", cap_cents: 500 }],
       ["model.estimate", { model: "m", prompt: "p", rows: 0 }],
       ["model.estimate", { model: "m", prompt: "p", rows: 100_001 }],
+      ["connectors.call", { tool: "browse" }],
+      ["connectors.call", { connector: "", tool: "browse" }],
+      ["connectors.call", { connector: "k".repeat(65), tool: "browse" }],
+      ["connectors.call", { connector: "github", tool: "import" }],
+      ["connectors.call", { connector: "github", tool: "browse", secret: "x" }],
+      ["connectors.call", { connector: "github", tool: "browse", args: { location: "", extra: 1 } }],
+      ["connectors.call", { connector: "github", tool: "browse", args: { search: "s".repeat(201) } }],
+      ["connectors.call", { connector: "github", tool: "preview", args: {} }],
+      ["connectors.call", { connector: "github", tool: "preview", args: { ref: "" } }],
+      ["connectors.call", { connector: "github", tool: "preview", args: { ref: 1 } }],
     ];
     for (const [method, params] of bad) {
       assert.deepEqual(parseBridgeMessage(request("1", method, params), TOKEN), {
@@ -441,5 +455,146 @@ describe("createBridgeHost", () => {
     const reply = frame.posted[0]?.data;
     assert.equal(reply && !reply.ok && reply.error.code, "no_credit");
     assert.equal(asked.length, 0);
+  });
+
+  it("runs a connector call with its tool and arguments on the frame's artifact", async () => {
+    const frame = fakeFrame();
+    const calls = api();
+    const { handle } = host(frame, { api: calls });
+    await handle({ source: frame, data: request("1", "connectors.call", { connector: "github", tool: "browse" }) });
+    await handle({
+      source: frame,
+      data: request("2", "connectors.call", { connector: "github", tool: "preview", args: { ref: "r" } }),
+    });
+    assert.deepEqual(calls.calls, ['connector:a1:github:browse:{}', 'connector:a1:github:preview:{"ref":"r"}']);
+    assert.deepEqual(frame.posted[0]?.data, { type: BRIDGE_RESPONSE, id: "1", ok: true, result: { entries: [] } });
+  });
+
+  const grantNeeded = () =>
+    Object.assign(new Error("x"), {
+      status: 409,
+      code: "artifacts.bridge.connector_grant_needed",
+      params: { connector: "github", connector_name: "GitHub", tool: "browse" },
+    });
+
+  it("asks the chat on the first connector call, and runs the call again after the allow", async () => {
+    const frame = fakeFrame();
+    const asked: ConnectorGrantRequest[] = [];
+    let granted = false;
+    const calls = api({
+      connectorCall: async () => {
+        if (!granted) throw grantNeeded();
+        return { entries: ["x"] };
+      },
+    });
+    const { handle } = host(frame, {
+      api: calls,
+      onGrant: async (grant) => {
+        asked.push(grant);
+        granted = true;
+        return true;
+      },
+    });
+    await handle({ source: frame, data: request("1", "connectors.call", { connector: "github", tool: "browse" }) });
+    assert.deepEqual(asked, [{ artifactId: "a1", connector: "github", connectorName: "GitHub", tool: "browse" }]);
+    assert.deepEqual(frame.posted[0]?.data, { type: BRIDGE_RESPONSE, id: "1", ok: true, result: { entries: ["x"] } });
+    await handle({ source: frame, data: request("2", "connectors.call", { connector: "github", tool: "browse" }) });
+    assert.equal(asked.length, 1);
+    assert.equal(frame.posted[1]?.data.ok, true);
+  });
+
+  it("fails a denied call with connector_denied, and the next call asks again", async () => {
+    const frame = fakeFrame();
+    let asked = 0;
+    const { handle } = host(frame, {
+      api: api({ connectorCall: async () => Promise.reject(grantNeeded()) }),
+      onGrant: async () => {
+        asked += 1;
+        return false;
+      },
+    });
+    const call = { connector: "github", tool: "browse" };
+    await handle({ source: frame, data: request("1", "connectors.call", call) });
+    await handle({ source: frame, data: request("2", "connectors.call", call) });
+    assert.equal(asked, 2);
+    for (const posted of frame.posted) {
+      assert.deepEqual(posted.data, { type: BRIDGE_RESPONSE, id: posted.data.id, ok: false, error: { code: "connector_denied" } });
+    }
+  });
+
+  it("denies every grant when it has no way to ask, and when the question fails", async () => {
+    const frame = fakeFrame();
+    const { handle } = host(frame, { api: api({ connectorCall: async () => Promise.reject(grantNeeded()) }) });
+    await handle({ source: frame, data: request("1", "connectors.call", { connector: "github", tool: "browse" }) });
+    const failing = fakeFrame();
+    const second = host(failing, {
+      api: api({ connectorCall: async () => Promise.reject(grantNeeded()) }),
+      onGrant: async () => Promise.reject(new Error("closed")),
+    });
+    await second.handle({ source: failing, data: request("1", "connectors.call", { connector: "github", tool: "browse" }) });
+    for (const posted of [...frame.posted, ...failing.posted]) {
+      assert.equal(!posted.data.ok && posted.data.error.code, "connector_denied");
+    }
+  });
+
+  it("shares one open question between the calls that wait for the same connector", async () => {
+    const frame = fakeFrame();
+    let asked = 0;
+    let allow: (allowed: boolean) => void = () => {};
+    let granted = false;
+    const { handle } = host(frame, {
+      api: api({
+        connectorCall: async () => {
+          if (!granted) throw grantNeeded();
+          return { entries: [] };
+        },
+      }),
+      onGrant: () => {
+        asked += 1;
+        return new Promise<boolean>((done) => {
+          allow = (allowed) => {
+            granted = allowed;
+            done(allowed);
+          };
+        });
+      },
+    });
+    const call = { connector: "github", tool: "browse" };
+    const first = handle({ source: frame, data: request("1", "connectors.call", call) });
+    const second = handle({ source: frame, data: request("2", "connectors.call", call) });
+    await new Promise((done) => setTimeout(done, 0));
+    assert.equal(asked, 1);
+    assert.equal(frame.posted.length, 0);
+    allow(true);
+    await Promise.all([first, second]);
+    assert.deepEqual(
+      frame.posted.map((posted) => [posted.data.id, posted.data.ok]),
+      [
+        ["1", true],
+        ["2", true],
+      ],
+    );
+  });
+
+  it("maps a connector the user did not connect to not_connected with its name, and asks nothing", async () => {
+    const frame = fakeFrame();
+    let asked = 0;
+    const missing = Object.assign(new Error("x"), {
+      status: 409,
+      code: "connectors.not_connected",
+      params: { provider: "GitHub" },
+    });
+    const { handle } = host(frame, {
+      api: api({ connectorCall: async () => Promise.reject(missing) }),
+      onGrant: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    await handle({ source: frame, data: request("1", "connectors.call", { connector: "github", tool: "browse" }) });
+    const reply = frame.posted[0]?.data;
+    assert.ok(reply && !reply.ok);
+    assert.deepEqual(reply.error, { code: "not_connected", connector: "GitHub" });
+    assert.equal(asked, 0);
   });
 });
