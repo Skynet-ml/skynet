@@ -4,24 +4,21 @@ An artifact is a page the agent builds next to one chat. Every write stores a
 new immutable version with the full content. The routes carry the ``agent``
 tag, so the generalist calls them as tools.
 
-Every route answers 404 while ``artifacts_enabled`` is off, and 404 for an
-artifact of another account, so a caller cannot tell the two cases apart.
+The app includes this router only while ``artifacts_enabled`` is on. Every
+route answers 404 for an artifact of another account.
 
 Hidden from the public Scalar reference.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Coroutine
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request, Response
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ...config import settings
 from ...storage.artifacts import (
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
@@ -85,40 +82,6 @@ class ArtifactVersionResponse(BaseModel):
     content: str
     message_id: str | None
     created_at: datetime
-
-
-# A route dependency runs only after FastAPI decodes the JSON body, so a
-# malformed body would answer 422 and show that the routes exist. The check
-# runs in the route handler, before the body is read.
-class _SwitchedRoute(APIRoute):
-    """An artifact route that answers 404 while the rollout switch is off."""
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        """Wrap the route handler with the switch check.
-
-        Returns:
-            The handler, which raises 404 ``artifacts.not_found`` while
-            ``artifacts_enabled`` is off.
-        """
-        handler = super().get_route_handler()
-
-        async def switched(request: Request) -> Response:
-            """Refuse the request while the switch is off, else run the route.
-
-            Args:
-                request: The incoming request.
-
-            Returns:
-                The route's response.
-
-            Raises:
-                DomainError: 404 ``artifacts.not_found`` when ``artifacts_enabled`` is off.
-            """
-            if not settings.artifacts_enabled:
-                raise DomainError("artifacts.not_found", status=404)
-            return await handler(request)
-
-        return switched
 
 
 def _artifact(record: ArtifactRecord) -> ArtifactResponse:
@@ -198,7 +161,7 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
     Returns:
         The router.
     """
-    router = APIRouter(route_class=_SwitchedRoute)
+    router = APIRouter()
     store = ArtifactStore(job_store.engine)
 
     def _require_own_dataset(dataset_id: str, user: AuthenticatedUser) -> None:

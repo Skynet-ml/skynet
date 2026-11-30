@@ -9,17 +9,20 @@ the exact-match update, chat deletion, the ``agent`` tag and the
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from fastmcp import Client, FastMCP
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...config import Settings, settings
+from ...registry.core import ServiceRegistry
 from ...storage.artifacts import MAX_CONTENT_BYTES
 from ...storage.models import (
     AgentConversationModel,
@@ -30,6 +33,8 @@ from ...storage.models import (
     DatasetShareGrantModel,
 )
 from ...storage.remote import RemoteDBJobStore
+from .. import mcp_mount
+from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers.agent_history import create_agent_history_router
@@ -152,43 +157,91 @@ class _Harness:
 
 
 @pytest.fixture
-def harness(monkeypatch: pytest.MonkeyPatch) -> _Harness:
-    """Build a harness with the artifact switch on.
+def harness() -> _Harness:
+    """Build a harness with the artifact router mounted.
+
+    Returns:
+        The harness.
+    """
+    return _Harness()
+
+
+@pytest.fixture
+def app_without_artifacts(monkeypatch: pytest.MonkeyPatch) -> tuple[FastAPI, list[FastMCP]]:
+    """Build the full app with the artifact switch off.
 
     Args:
         monkeypatch: Pytest monkeypatch.
 
     Returns:
-        The harness.
+        The app, and the FastMCP server that ``/mcp`` projects from it.
     """
-    monkeypatch.setattr(settings, "artifacts_enabled", True)
-    return _Harness()
-
-
-def test_every_route_is_404_when_the_switch_is_off(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the switch off, every artifact route answers 404, also for an existing artifact."""
-    created = harness.create()
     monkeypatch.setattr(settings, "artifacts_enabled", False)
-    aid = created["id"]
-    responses = [
-        harness.client.post(
-            "/artifacts", json={"conversation_id": "chat-a", "kind": "code", "title": "t", "content": "x"}
-        ),
-        harness.client.post(f"/artifacts/{aid}/rewrite", json={"content": "x"}),
-        harness.client.post(f"/artifacts/{aid}/update", json={"old_string": "one", "new_string": "two"}),
-        harness.client.get("/artifacts", params={"conversation_id": "chat-a"}),
-        harness.client.get(f"/artifacts/{aid}"),
-        harness.client.get(f"/artifacts/{aid}/versions"),
-        harness.client.get(f"/artifacts/{aid}/versions/1"),
-        harness.client.delete(f"/artifacts/{aid}"),
+    servers: list[FastMCP] = []
+    real_from_fastapi = mcp_mount.FastMCP.from_fastapi
+
+    def _spy(*args: object, **kwargs: object) -> FastMCP:
+        """Keep the FastMCP server that the mount builds.
+
+        Args:
+            args: Positional arguments of ``from_fastapi``.
+            kwargs: Keyword arguments of ``from_fastapi``.
+
+        Returns:
+            The server.
+        """
+        server = real_from_fastapi(*args, **kwargs)
+        servers.append(server)
+        return server
+
+    monkeypatch.setattr(mcp_mount.FastMCP, "from_fastapi", _spy)
+    with patch("core.api.app.get_job_store"), patch("core.api.app.get_worker"):
+        app = create_app(registry=ServiceRegistry())
+    return app, servers
+
+
+async def test_mcp_lists_no_artifact_tool_when_the_switch_is_off(
+    app_without_artifacts: tuple[FastAPI, list[FastMCP]],
+) -> None:
+    """With the switch off, ``/mcp`` does not list the artifact tools."""
+    _app, servers = app_without_artifacts
+    async with Client(servers[0]) as client:
+        names = {tool.name for tool in await client.list_tools()}
+    assert names
+    assert names.isdisjoint(_ROUTES.values())
+
+
+def test_openapi_has_no_artifact_path_when_the_switch_is_off(
+    app_without_artifacts: tuple[FastAPI, list[FastMCP]],
+) -> None:
+    """With the switch off, the OpenAPI schema has no artifact route."""
+    app, _servers = app_without_artifacts
+    assert [path for path in app.openapi()["paths"] if path.startswith("/artifacts")] == []
+
+
+def test_every_method_is_404_when_the_switch_is_off(app_without_artifacts: tuple[FastAPI, list[FastMCP]]) -> None:
+    """With the switch off, every method on an artifact path answers 404, never 405 or 422."""
+    app, _servers = app_without_artifacts
+    client = TestClient(app)
+    aid = "a" * 36
+    requests = [
+        ("POST", "/artifacts"),
+        ("PATCH", "/artifacts"),
+        ("GET", "/artifacts"),
+        ("PUT", f"/artifacts/{aid}"),
+        ("GET", f"/artifacts/{aid}"),
+        ("DELETE", f"/artifacts/{aid}"),
+        ("GET", f"/artifacts/{aid}/rewrite"),
+        ("POST", f"/artifacts/{aid}/rewrite"),
+        ("POST", f"/artifacts/{aid}/update"),
+        ("GET", f"/artifacts/{aid}/versions"),
+        ("GET", f"/artifacts/{aid}/versions/1"),
     ]
-    malformed = [
-        harness.client.post(path, content="{not json", headers={"content-type": "application/json"})
-        for path in ("/artifacts", f"/artifacts/{aid}/rewrite", f"/artifacts/{aid}/update")
+    statuses = [
+        client.request(method, path, content="{not json", headers={"content-type": "application/json"}).status_code
+        for method, path in requests
     ]
-    responses += malformed
-    assert [r.status_code for r in responses] == [404] * 11
-    assert {r.json()["code"] for r in responses} == {"artifacts.not_found"}
+    assert statuses == [404] * len(requests)
 
 
 def test_create_get_and_list(harness: _Harness) -> None:
