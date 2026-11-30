@@ -4757,5 +4757,11 @@
   "artifacts.budget.set": "{amount} üst sınır belirle",
   "artifacts.budget.reached.title": "Bu yapıt bütçe üst sınırına ulaştı",
   "artifacts.budget.reached.text": "Bu yapıt {cap} üst sınırının {spent} kadarını harcadı. Üst sınırı yükseltin, ardından yapıtı yeniden kullanın.",
-  "artifacts.budget.raise": "Üst sınırı {amount} yap"
+  "artifacts.budget.raise": "Üst sınırı {amount} yap",
+  "artifacts.question.connector.title": "Bu yapıtın {connector} kullanmasına izin verilsin mi?",
+  "artifacts.question.connector.text": "Bu yapıt, {connector} bağlantınızın \"{tool}\" aracını çalıştırmak istiyor. Yalnızca sonucu alır, kimlik bilgilerinizi asla almaz.",
+  "artifacts.question.connector.allow": "Bu yapıt için izin ver",
+  "artifacts.question.connector.deny": "Reddet",
+  "artifacts.question.connector.tool.browse": "dosyaları listele",
+  "artifacts.question.connector.tool.preview": "satır önizlemesi"
 }

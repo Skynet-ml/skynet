@@ -4757,5 +4757,11 @@
   "artifacts.budget.set": "{amount} の上限を設定",
   "artifacts.budget.reached.title": "このアーティファクトは予算の上限に達しました",
   "artifacts.budget.reached.text": "このアーティファクトは上限 {cap} のうち {spent} を使いました。上限を上げてから、もう一度アーティファクトを使ってください。",
-  "artifacts.budget.raise": "上限を {amount} に上げる"
+  "artifacts.budget.raise": "上限を {amount} に上げる",
+  "artifacts.question.connector.title": "このアーティファクトに {connector} の使用を許可しますか？",
+  "artifacts.question.connector.text": "このアーティファクトは、{connector} 接続のツール「{tool}」の実行を求めています。受け取るのは結果だけで、認証情報は渡りません。",
+  "artifacts.question.connector.allow": "このアーティファクトに許可",
+  "artifacts.question.connector.deny": "拒否",
+  "artifacts.question.connector.tool.browse": "ファイル一覧",
+  "artifacts.question.connector.tool.preview": "行のプレビュー"
 }

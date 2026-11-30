@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "इस मॉडल की कोई कीमत नहीं है, इसलिए आर्टिफ़ैक्ट इसे कॉल नहीं कर सकता।",
     "artifacts.bridge.model_failed": "मॉडल कॉल विफल रही। फिर से कोशिश करें।",
     "artifacts.bridge.model_pending": "पिछली मॉडल कॉल की लागत अभी तय नहीं हुई है। थोड़ी देर में फिर से कोशिश करें।",
-    "artifacts.bridge.model_refused": "मॉडल प्रदाता ने कॉल अस्वीकार कर दी।"
+    "artifacts.bridge.model_refused": "मॉडल प्रदाता ने कॉल अस्वीकार कर दी।",
+    "artifacts.bridge.connector_grant_needed": "चैट में इस आर्टिफ़ैक्ट को {connector_name} इस्तेमाल करने की अनुमति दें, फिर आर्टिफ़ैक्ट दोबारा इस्तेमाल करें।",
+    "artifacts.bridge.connector_bad_args": "तर्क {tool} टूल के अनुरूप नहीं हैं।"
   }
 }

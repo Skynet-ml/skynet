@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "このモデルには価格がないため、アーティファクトから呼び出せません。",
     "artifacts.bridge.model_failed": "モデル呼び出しに失敗しました。もう一度お試しください。",
     "artifacts.bridge.model_pending": "以前のモデル呼び出しの費用がまだ確定していません。少し待ってからもう一度お試しください。",
-    "artifacts.bridge.model_refused": "モデルのプロバイダーが呼び出しを拒否しました。"
+    "artifacts.bridge.model_refused": "モデルのプロバイダーが呼び出しを拒否しました。",
+    "artifacts.bridge.connector_grant_needed": "チャットでこのアーティファクトに {connector_name} の使用を許可してから、もう一度アーティファクトを使ってください。",
+    "artifacts.bridge.connector_bad_args": "引数がツール {tool} に合いません。"
   }
 }

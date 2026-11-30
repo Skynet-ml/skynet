@@ -4757,5 +4757,11 @@
   "artifacts.budget.set": "Set a {amount} cap",
   "artifacts.budget.reached.title": "This artifact reached its budget cap",
   "artifacts.budget.reached.text": "This artifact spent {spent} of its {cap} cap. Raise the cap, then use the artifact again.",
-  "artifacts.budget.raise": "Raise the cap to {amount}"
+  "artifacts.budget.raise": "Raise the cap to {amount}",
+  "artifacts.question.connector.title": "Allow this artifact to use {connector}?",
+  "artifacts.question.connector.text": "This artifact asks to run the \"{tool}\" tool of your {connector} connection. It gets the result, never your credential.",
+  "artifacts.question.connector.allow": "Allow for this artifact",
+  "artifacts.question.connector.deny": "Deny",
+  "artifacts.question.connector.tool.browse": "list files",
+  "artifacts.question.connector.tool.preview": "preview rows"
 }
