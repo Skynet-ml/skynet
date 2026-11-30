@@ -35,6 +35,9 @@ from core.service_gateway.agents.code import AgentStoppedError, _agent_error_pay
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
+    _ASK_FOR_BUDGET,
+    _ASK_FOR_PLAN_SHARE,
+    _BRIEF_MEASURE_SAVED,
     _SCREEN_ORDER,
     _WIZARD_NO_CHANGE,
     AUTOMATIC_TURN_PREFIX,
@@ -54,6 +57,7 @@ from core.service_gateway.agents.generalist import (
     _history_from_chat,
     _needs_approval,
     _never_ask,
+    _screen_complete,
     _screen_problems,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
@@ -726,6 +730,136 @@ def test_cloned_setup_signature_waits_for_the_user() -> None:
     """A cloned run's prompt says the setup arrived filled in, so the agent does not refill it."""
     assert CLONE_FOCUS in screen_signature("brief", cloned=True).instructions
     assert CLONE_FOCUS not in screen_signature("brief").instructions
+
+
+_LATER_RULE = "Ask nothing that a later screen settles"
+_SCORING_LATER = "how the run scores each version: the Metric screen settles it"
+
+
+def _flat(text: str) -> str:
+    """Collapse the whitespace in ``text``, so a match ignores line breaks.
+
+    Args:
+        text: The prompt text.
+
+    Returns:
+        The text with each run of whitespace as one space.
+    """
+    return " ".join(text.split())
+
+
+def test_complete_screen_signature_asks_nothing_for_a_later_screen() -> None:
+    """A complete brief's prompt forbids the Metric screen's scoring question, also through ``ask_user`` (SKY-1062)."""
+    complete = _flat(screen_signature("brief", complete=True).instructions)
+    assert _LATER_RULE in complete
+    assert _SCORING_LATER in complete
+    assert "in text or with ``ask_user``" in complete
+    assert "the Continue button is the user's next step" in complete
+    assert _LATER_RULE not in _flat(screen_signature("brief").instructions)
+
+
+def test_complete_brief_takes_the_saved_goal_as_the_measure() -> None:
+    """A complete brief's prompt cancels the brief's own ask for a measure, so the two rules agree."""
+    complete = _flat(screen_signature("brief", complete=True).instructions)
+    assert _BRIEF_MEASURE_SAVED in complete
+    assert _BRIEF_MEASURE_SAVED not in _flat(screen_signature("brief").instructions)
+    assert _BRIEF_MEASURE_SAVED not in _flat(screen_signature("source", complete=True).instructions)
+
+
+def test_complete_screen_rule_keeps_the_opening_turn_continue() -> None:
+    """The rule ends on a statement only when the agent does not move the wizard, so an opening turn still continues."""
+    prompt = _flat(screen_signature("optimizer", complete=True).instructions)
+    assert "When they need nothing more and you do not call ``continue_to_next_screen``, end on a statement" in prompt
+
+
+def test_complete_metric_screen_rule_names_no_scoring_question() -> None:
+    """On the Metric screen scoring is its own question, so the rule leaves out that example."""
+    prompt = _flat(screen_signature("metric", complete=True).instructions)
+    assert _LATER_RULE in prompt
+    assert _SCORING_LATER not in prompt
+
+
+@pytest.mark.parametrize("plan_run", [False, True])
+def test_complete_budget_screen_still_asks_for_the_amount(plan_run: bool) -> None:
+    """A budget screen passes its checks with a filled-in limit, so the rule keeps the screen's own ask.
+
+    Args:
+        plan_run: The run uses the user's CLI plans, so the budget is a share.
+    """
+    prompt = _flat(screen_signature("budget", plan_run=plan_run, complete=True).instructions)
+    assert "Ask only what this screen's own rules above still need from the user" in prompt
+    assert _flat(_ASK_FOR_PLAN_SHARE if plan_run else _ASK_FOR_BUDGET) in prompt
+
+
+@pytest.mark.parametrize(
+    ("state", "complete"),
+    [
+        ({**_READY, "wizard_screen": "brief"}, True),
+        ({"wizard_screen": "brief"}, False),
+        ({**_READY, "wizard_screen": "brief", "screen_issue": "The goal is too vague."}, False),
+        ({**_READY, "wizard_screen": "overview"}, False),
+        ({**_READY, "wizard_screen": "check"}, False),
+        (_READY, False),
+    ],
+)
+def test_screen_complete_matches_the_turn_guard(state: dict[str, Any], complete: bool) -> None:
+    """Only a screen with no problem and no issue counts as complete; Check and Overview never do.
+
+    Args:
+        state: The turn-start wizard snapshot.
+        complete: Whether the screen counts as complete.
+    """
+    assert _screen_complete(cast(WizardState, state)) is complete
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "has_rule"), [({**_READY, "wizard_screen": "brief"}, True), ({"wizard_screen": "brief"}, False)]
+)
+async def test_screen_turn_prompt_carries_the_complete_rule(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], has_rule: bool
+) -> None:
+    """A turn on a complete screen sends the no-question rule; a turn on an open screen does not (SKY-1062).
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        state: The turn-start wizard snapshot.
+        has_rule: Whether the system prompt must carry the rule.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
+        """Yield a fake session with no MCP tools.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+
+        Yields:
+            A fake session with no tools.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    # A question passes the turn check on the open screen too, so one scripted reply ends both turns.
+    lm = _ScriptedLM([("submit", {"assistant_message": "What should the run improve?"})])
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=cast(WizardState, state),
+        chat_history=[],
+        user_message="What does the goal mean?",
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda event: None,
+        lm=lm,
+        reply_language="English",
+    )
+
+    system = _flat(lm.requests[0]["messages"][0]["content"])
+    assert (_LATER_RULE in system) is has_rule
+    assert (_SCORING_LATER in system) is has_rule
 
 
 def test_screen_signature_explains_automatic_check_messages() -> None:
