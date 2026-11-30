@@ -24,7 +24,7 @@ from core.billing.artifact_budget import (
     estimate,
     set_cap,
 )
-from core.billing.budgets import AccountFundsError, BudgetService
+from core.billing.budgets import AccountFundsError, BudgetConflictError, BudgetService
 from core.billing.operation_pricing import ChargePolicy
 from core.billing.tests.test_protected_dispatch import CATALOG
 from core.config import settings
@@ -344,3 +344,38 @@ def test_the_low_end_skips_an_endpoint_with_a_bad_price() -> None:
     with httpx.Client(transport=httpx.MockTransport(serve), trust_env=False) as client:
         result = estimate(route=MANAGED, model=MODEL, prompt="label this", max_tokens=100, rows=1, client=client)
     assert 0 <= result.low_cents <= result.high_cents
+
+
+def test_has_funds_reads_an_unseeded_grant_as_the_wallet_lock_does(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wallet row with no seeded grant has the grant, as creating a budget finds."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_grant_cents", 500)
+    with Session(engine) as session:
+        wallet = session.get(BillingCustomerModel, "alice")
+        wallet.balance_cents, wallet.grant_remaining = 0, None
+        session.commit()
+    assert artifact_budget.has_funds(engine, "alice") is True
+    set_cap(BudgetService(engine=engine), ArtifactStore(engine), "alice", _artifact(engine), 500)
+
+
+def test_a_budget_under_the_key_that_does_not_cap_every_call_is_refused(engine: Engine) -> None:
+    """An uncapped budget that the owner made under the artifact's key cannot serve the artifact."""
+    artifact_id = _artifact(engine)
+    service = BudgetService(engine=engine)
+    service.create("alice", 1, idempotency_key=f"artifact:{artifact_id}", uncapped=True, setup_in_total=True)
+    with pytest.raises(BudgetConflictError):
+        set_cap(service, ArtifactStore(engine), "alice", artifact_id, 1)
+    assert ArtifactStore(engine).get("alice", artifact_id).budget_id is None
+
+
+def test_a_stale_lower_cap_changes_nothing(engine: Engine) -> None:
+    """A raise from an older card that asks for less than the current cap keeps the current cap."""
+    artifact_id = _artifact(engine)
+    service, store = BudgetService(engine=engine), ArtifactStore(engine)
+    set_cap(service, store, "alice", artifact_id, 1500)
+    state = set_cap(service, store, "alice", artifact_id, 1000)
+    assert state.cap_cents == 1500
+    assert service.get(store.get("alice", artifact_id).budget_id, "alice").total_cents == 1500
+    assert store.get("alice", artifact_id).budget_cap_cents == 1500

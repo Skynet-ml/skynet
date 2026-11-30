@@ -16,6 +16,7 @@ Hidden from the public Scalar reference.
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any
 
 import httpx
@@ -521,8 +522,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         try:
             with _client(CATALOG_TIMEOUT_SECONDS) as client:
                 result = estimate(route=route, model=model, prompt=prompt, max_tokens=max_tokens, rows=1, client=client)
-        # UnpricedOperationError is a ValueError; a catalog body that is not JSON also raises one.
-        except (ValueError, AttributeError, httpx.HTTPError):
+        except (UnpricedOperationError, json.JSONDecodeError, httpx.HTTPError):
             return None
         return {"low_cents": result.low_cents, "high_cents": result.high_cents, "byok": result.byok}
 
@@ -588,7 +588,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             raise budget_http_error(error) from error
         except UnpricedOperationError:
             raise DomainError("artifacts.bridge.model_unpriced", status=422) from None
-        except httpx.HTTPError:
+        except (httpx.HTTPError, json.JSONDecodeError):
+            # The dispatch reads the price catalog before it reserves; a body that is not JSON fails there.
             raise DomainError("artifacts.bridge.model_failed", status=502) from None
         except UsagePendingError:
             raise DomainError("artifacts.bridge.model_pending", status=424) from None
@@ -637,8 +638,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 )
         except UnpricedOperationError:
             raise DomainError("artifacts.bridge.model_unpriced", status=422) from None
-        except (httpx.HTTPError, ValueError, AttributeError):
-            # A catalog body that is not JSON, or not an object, is a catalog failure.
+        except (httpx.HTTPError, json.JSONDecodeError):
+            # A catalog body that is not JSON is a catalog failure.
             raise DomainError("artifacts.bridge.model_failed", status=502) from None
         return BridgeModelEstimateResponse(low_cents=result.low_cents, high_cents=result.high_cents, byok=result.byok)
 

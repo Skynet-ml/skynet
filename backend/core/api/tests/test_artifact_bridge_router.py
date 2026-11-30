@@ -593,3 +593,13 @@ def test_a_catalog_that_is_not_json_is_a_catalog_failure(harness: _Harness, mode
     asked = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
     assert (asked.status_code, asked.json()["code"]) == (409, "artifacts.bridge.budget_needed")
     assert asked.json()["params"]["estimate"] is None
+
+
+def test_a_call_with_a_catalog_that_is_not_json_is_a_provider_failure(harness: _Harness, model: _Provider) -> None:
+    """With a budget set, a catalog body that is not JSON gives 502 and sends nothing paid."""
+    artifact_id = harness.artifact()
+    harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500})
+    model.catalog = httpx.Response(200, text="<html>")
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (response.status_code, response.json()["code"]) == (502, "artifacts.bridge.model_failed")
+    assert model.posts == []

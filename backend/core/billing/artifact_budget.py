@@ -150,15 +150,19 @@ def has_funds(engine: Engine, username: str) -> bool:
     """
     with Session(engine) as session:
         wallet = session.get(BillingCustomerModel, username)
-        # An account with no wallet row yet gets the grant when its first budget creates the row.
-        available = grant_cents() if wallet is None else wallet.balance_cents + int(wallet.grant_remaining or 0)
-        return available > account_committed_cents(session, username)
+        # A missing row or an unseeded grant reads the full grant, as the wallet lock seeds it.
+        grant = grant_cents() if wallet is None or wallet.grant_remaining is None else int(wallet.grant_remaining)
+        balance = 0 if wallet is None else int(wallet.balance_cents)
+        return balance + grant > account_committed_cents(session, username)
 
 
 def set_cap(
     service: BudgetService, artifacts: ArtifactStore, username: str, artifact_id: str, cap_cents: int
 ) -> BudgetState:
-    """Create the artifact's budget with a cap, or change the cap of its budget.
+    """Create the artifact's budget with a cap, or raise the cap of its budget.
+
+    The cap never falls: a stale raise from another tab that asks for less
+    than the current cap changes nothing.
 
     Args:
         service: The budget ledger.
@@ -172,6 +176,8 @@ def set_cap(
 
     Raises:
         AccountFundsError: When the account has no funds for a new or a larger cap.
+        BudgetConflictError: When the budget under the artifact's key is not an
+            open, capped budget with no job that counts all its spend.
     """
     record = artifacts.get(username, artifact_id)
     key = creation_key(artifact_id)
@@ -188,9 +194,12 @@ def set_cap(
             snapshot = service.find_by_creation_key(username, key)
             if snapshot is None:
                 raise
-    if snapshot.total_cents != cap_cents:
+    # The owner can create a budget under the same key through the budget API;
+    # only a budget that counts every call against its cap may serve the artifact.
+    if snapshot.uncapped or not snapshot.setup_in_total or snapshot.job_id is not None or snapshot.state != "open":
+        raise BudgetConflictError("The artifact's budget cannot cap its model calls.")
+    if cap_cents > snapshot.total_cents:
         snapshot = service.update_total(snapshot.id, username, cap_cents, expected_revision=snapshot.revision)
-    # The ledger's total wins over the request: a concurrent change may have set another cap.
     artifacts.set_budget(username, artifact_id, snapshot.id, snapshot.total_cents)
     return budget_state(snapshot)
 

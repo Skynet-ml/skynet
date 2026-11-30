@@ -54,8 +54,21 @@ export interface BridgeHostOptions {
   now?: () => number;
 }
 
+// The open budget request of each artifact. A new question with the same id
+// replaces the old card in the chat, so the old request is answered here;
+// otherwise its host never asks again.
+const openBudgets = new Map<string, () => void>();
+
 function askChatForBudget(request: ArtifactBudgetRequest): void {
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(ARTIFACT_BUDGET_EVENT, { detail: request }));
+  if (typeof window === "undefined") return;
+  const id = request.artifactId;
+  const done = () => {
+    if (openBudgets.get(id) === done) openBudgets.delete(id);
+    request.done();
+  };
+  openBudgets.get(id)?.();
+  openBudgets.set(id, done);
+  window.dispatchEvent(new CustomEvent(ARTIFACT_BUDGET_EVENT, { detail: { ...request, done } }));
 }
 
 // The route error codes that have their own bridge code. Other errors map by status.

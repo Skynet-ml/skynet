@@ -613,7 +613,8 @@ class ArtifactStore:
             username: The owner.
             artifact_id: The artifact.
             budget_id: The owner's execution budget for the artifact's model calls.
-            cap_cents: The cap, the total of that budget.
+            cap_cents: The cap, the total of that budget. The kept cap never
+                falls, so a slower concurrent request cannot write an older cap.
 
         Returns:
             The artifact after the change.
@@ -624,7 +625,7 @@ class ArtifactStore:
         with Session(self._engine) as session:
             row = self._owned(session, username, artifact_id, lock=True)
             row.budget_id = budget_id
-            row.budget_cap_cents = cap_cents
+            row.budget_cap_cents = max(cap_cents, row.budget_cap_cents or 0)
             row.updated_at = datetime.now(UTC)
             session.commit()
             session.refresh(row)

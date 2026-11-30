@@ -303,6 +303,36 @@ describe("createBridgeHost", () => {
     assert.deepEqual([first.spentCents, first.capCents], [498, 500]);
   });
 
+  it("answers the open request of an artifact when a second host asks the chat for the same artifact", async () => {
+    const target = new EventTarget();
+    const shown: ArtifactBudgetRequest[] = [];
+    target.addEventListener("skynet:artifact-budget", (event) =>
+      shown.push((event as CustomEvent<ArtifactBudgetRequest>).detail),
+    );
+    const previous = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = target;
+    try {
+      const needed = Object.assign(new Error("x"), {
+        status: 409,
+        code: "artifacts.bridge.budget_needed",
+        params: { default_cap_cents: 500 },
+      });
+      const frames = [fakeFrame(), fakeFrame()];
+      const [first, second] = frames.map(
+        (frame) => host(frame, { api: api({ modelCall: async () => Promise.reject(needed) }) }).handle,
+      );
+      const call = { model: "m", prompt: "p" };
+      await first!({ source: frames[0], data: request("1", "model.call", call) });
+      await second!({ source: frames[1], data: request("1", "model.call", call) });
+      assert.equal(shown.length, 2);
+      // The second card replaced the first, so the first host can ask again.
+      await first!({ source: frames[0], data: request("2", "model.call", call) });
+      assert.equal(shown.length, 3);
+    } finally {
+      (globalThis as { window?: unknown }).window = previous;
+    }
+  });
+
   it("maps an empty wallet to no_credit and asks nothing", async () => {
     const frame = fakeFrame();
     const asked: ArtifactBudgetRequest[] = [];
