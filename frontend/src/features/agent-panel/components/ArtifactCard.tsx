@@ -11,6 +11,7 @@ import {
   openArtifact,
   publishArtifactDraft,
   useArtifactsEnabled,
+  useChatCard,
   type ArtifactKind,
 } from "@/features/artifacts";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -124,6 +125,9 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const saved = !running && call.status !== "error" && !unfinished ? id : null;
   // A call that fails, is stopped or saves nothing ends its draft, so no tab stays "Writing…".
   const ended = !running && !saved;
+  const cardRef = React.useRef<HTMLButtonElement>(null);
+  // The same condition as the button's `data-artifact-card` below.
+  useChatCard(enabled && saved && version !== null ? cardKey(saved, version) : null, cardRef);
   React.useEffect(() => {
     if (ended) endArtifactDraft({ callId: call.id, artifactId: id, failed: true });
   }, [ended, call.id, id]);
@@ -206,6 +210,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   return (
     <>
       <button
+        ref={cardRef}
         type="button"
         data-artifact-card={version !== null ? cardKey(saved, version) : undefined}
         aria-label={formatMsg("artifacts.card_label", { title: name, meta })}

@@ -640,24 +640,97 @@ void it("code colours follow the language, not only the text", async () => {
   await view.unmount();
 });
 
+const finished = (over: Record<string, unknown> = {}) =>
+  call({
+    status: "done",
+    endedAt: Date.now(),
+    payload: { result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 } },
+    ...over,
+  });
+
+// The agent's tools save versions with no message id, so the chat card alone decides "Show in chat".
+const NO_MESSAGE = (url: string) =>
+  url.includes("/account/experience")
+    ? RESPOND(url)
+    : Promise.resolve(
+        url.endsWith("/versions")
+          ? Response.json([{ artifact_id: "a1", number: 1, content: "# v1", message_id: null, created_at: "" }])
+          : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: "# v1", latest_version: 1 }),
+      );
+
+void it("Show in chat shows while the version's chat card is on the page, and goes with the card", async () => {
+  respond = NO_MESSAGE;
+  const page = (card: boolean) => (
+    <>
+      {card ? <ArtifactCard call={finished({ id: "c-show", endedAt: 0 })} /> : null}
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+    </>
+  );
+  const view = await mount(page(true));
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  const button = () => view.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
+  assert.ok(button(), "the card is on the page");
+  await view.render(page(false));
+  await flush();
+  assert.equal(button(), null, "no card, no button");
+  await view.unmount();
+  respond = RESPOND;
+});
+
+void it("Show in chat counts only a card in the pane's own wizard step", async () => {
+  respond = NO_MESSAGE;
+  const button = () => view.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
+  const view = await mount(
+    <>
+      <div hidden>
+        <ArtifactCard call={finished({ id: "c-other-step", endedAt: 0 })} />
+      </div>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+    </>,
+  );
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  assert.ok(view.host.querySelector('[data-artifact-card="a1:1"]'), "the other step holds the card");
+  assert.equal(button(), null, "a card in a step off screen is no target");
+  await view.unmount();
+
+  const step = (hidden: boolean) => (
+    <div hidden={hidden}>
+      <ArtifactCard call={finished({ id: "c-same-step", endedAt: 0 })} />
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+    </div>
+  );
+  const same = await mount(step(false));
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  await same.render(step(true));
+  await flush();
+  await same.render(step(false));
+  await flush();
+  assert.ok(
+    same.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`),
+    "the step's own card comes back with the step",
+  );
+  await same.unmount();
+  respond = RESPOND;
+});
+
 void it("on a phone Show in chat closes the dialog, shows the chat and focuses the card", async () => {
-  respond = (url) =>
-    url.includes("/account/experience")
-      ? RESPOND(url)
-      : Promise.resolve(
-          url.endsWith("/versions")
-            ? Response.json([{ artifact_id: "a1", number: 1, content: "# v1", message_id: "m1", created_at: "" }])
-            : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: "# v1", latest_version: 1 }),
-        );
+  respond = NO_MESSAGE;
   const g = globalThis as { CSS?: unknown };
   const hadCss = "CSS" in g;
   if (!hadCss) g.CSS = { escape: (v: string) => v };
-  const card = document.createElement("button");
-  card.setAttribute("data-artifact-card", "a1:1");
-  card.scrollIntoView = () => {};
-  document.body.append(card);
+  const proto = dom.window.HTMLElement.prototype as { scrollIntoView?: () => void };
+  const hadScroll = "scrollIntoView" in proto;
+  if (!hadScroll) proto.scrollIntoView = () => {};
   let shown = 0;
-  const view = await mount(<PaneHost phone changes={<p>{CHANGES_TEXT}</p>} onShowChat={() => void shown++} />);
+  const view = await mount(
+    <>
+      <ArtifactCard call={finished({ id: "c-phone-show", endedAt: 0 })} />
+      <PaneHost phone changes={<p>{CHANGES_TEXT}</p>} onShowChat={() => void shown++} />
+    </>,
+  );
   await act(async () => void openArtifact({ id: "a1" }));
   await flush();
   const button = document.querySelector<HTMLElement>(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
@@ -667,10 +740,137 @@ void it("on a phone Show in chat closes the dialog, shows the chat and focuses t
   await flush();
   assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.equal(shown, 1);
-  assert.equal(document.activeElement, card);
+  assert.equal(document.activeElement, view.host.querySelector('[data-artifact-card="a1:1"]'));
   await view.unmount();
-  card.remove();
+  if (!hadScroll) delete proto.scrollIntoView;
   if (!hadCss) delete g.CSS;
+  respond = RESPOND;
+});
+
+void it("Show in chat waits for a chat that the host shows in a later render", async () => {
+  respond = NO_MESSAGE;
+  const g = globalThis as { CSS?: unknown };
+  const hadCss = "CSS" in g;
+  if (!hadCss) g.CSS = { escape: (v: string) => v };
+  const proto = dom.window.HTMLElement.prototype as { scrollIntoView?: (this: HTMLElement) => void };
+  const oldScroll = proto.scrollIntoView;
+  const hiddenAtScroll: boolean[] = [];
+  proto.scrollIntoView = function () {
+    hiddenAtScroll.push(Boolean(this.closest(".hidden")));
+  };
+  const view = await mount(
+    <>
+      <div className="hidden" data-chat="">
+        <ArtifactCard call={finished({ id: "c-late-chat", endedAt: 0 })} />
+      </div>
+      <PaneHost
+        changes={<p>{CHANGES_TEXT}</p>}
+        onShowChat={() => {
+          setTimeout(() => view.host.querySelector("[data-chat]")?.classList.remove("hidden"), 5);
+        }}
+      />
+    </>,
+  );
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  const button = document.querySelector<HTMLElement>(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
+  assert.ok(button);
+  await act(async () => button.click());
+  await act(async () => new Promise<void>((r) => setTimeout(r, 30)));
+  assert.deepEqual(hiddenAtScroll, [false], "the scroll waits until the chat shows");
+  assert.equal(document.activeElement, view.host.querySelector('[data-artifact-card="a1:1"]'));
+  await view.unmount();
+  proto.scrollIntoView = oldScroll;
+  if (!oldScroll) delete proto.scrollIntoView;
+  if (!hadCss) delete g.CSS;
+  respond = RESPOND;
+});
+
+void it("Show in chat picks a version's card on screen over one that stays hidden", async () => {
+  respond = NO_MESSAGE;
+  const g = globalThis as { CSS?: unknown };
+  const hadCss = "CSS" in g;
+  if (!hadCss) g.CSS = { escape: (v: string) => v };
+  const proto = dom.window.HTMLElement.prototype as { scrollIntoView?: () => void };
+  const oldScroll = proto.scrollIntoView;
+  proto.scrollIntoView = () => {};
+  const view = await mount(
+    <>
+      <div hidden>
+        <ArtifactCard call={finished({ id: "c-step-copy", endedAt: 0 })} />
+      </div>
+      <div className="hidden">
+        <ArtifactCard call={finished({ id: "c-hidden-copy", endedAt: 0 })} />
+      </div>
+      <div data-shown="">
+        <ArtifactCard call={finished({ id: "c-shown-copy", endedAt: 0 })} />
+      </div>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+    </>,
+  );
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  const button = document.querySelector<HTMLElement>(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
+  assert.ok(button);
+  await act(async () => button.click());
+  await act(async () => new Promise<void>((r) => setTimeout(r, 30)));
+  assert.equal(document.activeElement, view.host.querySelector('[data-shown] [data-artifact-card="a1:1"]'));
+  await view.unmount();
+  proto.scrollIntoView = oldScroll;
+  if (!oldScroll) delete proto.scrollIntoView;
+  if (!hadCss) delete g.CSS;
+  respond = RESPOND;
+});
+
+void it("Send to agent sends the error and shows the chat; on a phone it closes the dialog first", async () => {
+  respond = (url) =>
+    Promise.resolve(
+      url.endsWith("/versions")
+        ? Response.json([])
+        : Response.json({ id: "a1", title: "Page", kind: "html", content: "<p>x", latest_version: 1 }),
+    );
+  for (const phone of [false, true]) {
+    const sent: string[] = [];
+    let shown = 0;
+    const view = await mount(
+      <PaneHost
+        phone={phone}
+        changes={<p>{CHANGES_TEXT}</p>}
+        onSendError={(prompt) => void sent.push(prompt)}
+        onShowChat={() => void shown++}
+      />,
+    );
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    await act(async () => void openArtifact({ id: "a1" }));
+    await flush();
+    const iframe = document.querySelector("iframe");
+    assert.ok(iframe);
+    const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+    await act(async () => {
+      window.dispatchEvent(
+        new dom.window.MessageEvent("message", {
+          data: { type: FRAME_ERROR, token, message: "boom" },
+          source: iframe.contentWindow,
+        }),
+      );
+    });
+    const send = [...document.querySelectorAll("button")].find((b) => b.textContent === msg("artifacts.send_error"));
+    assert.ok(send, `phone=${phone}: the notice has a send button`);
+    await act(async () => send.click());
+    await flush();
+    await flush();
+    assert.equal(sent.length, 1, `phone=${phone}: the error goes to the agent`);
+    assert.equal(shown, 1, `phone=${phone}: the chat comes on screen`);
+    if (phone) {
+      assert.equal(document.querySelector('[role="dialog"]'), null, "phone: no dialog covers the chat");
+      // A send has no card to focus, so the closed dialog gives the focus back to its opener.
+      assert.equal(document.activeElement, opener, "phone: the focus goes back to the opener");
+    }
+    opener.remove();
+    await view.unmount();
+  }
   respond = RESPOND;
 });
 
@@ -703,14 +903,6 @@ void it("with no pane on screen a card click opens the artifact full screen", as
   assert.equal(document.activeElement, card, "focus goes back to the card");
   await view.unmount();
 });
-
-const finished = (over: Record<string, unknown> = {}) =>
-  call({
-    status: "done",
-    endedAt: Date.now(),
-    payload: { result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 } },
-    ...over,
-  });
 
 void it("with the switch on, a finished card is a button that names the artifact", async () => {
   const view = await mount(<ArtifactCard call={finished({ id: "c-button", endedAt: 0 })} />);
