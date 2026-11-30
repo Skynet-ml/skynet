@@ -23,6 +23,7 @@ from ...billing.budgets import BudgetInsufficientError
 from ...billing.signals import BudgetReached
 from ...billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ...config import HOSTED_TARGET_URLS, Settings
+from ...exceptions import ServiceError
 from ...service_gateway.optimization.blackbox.sandbox_contract import CommandResult
 from ...storage.artifacts import JOB_HEARTBEAT_TIMEOUT_SECONDS, ArtifactJobRecord, ArtifactJobStore, ArtifactStore
 from ...storage.models import AgentConversationModel, Base
@@ -340,6 +341,67 @@ def test_an_agent_uses_its_tools_reads_messages_and_finishes(engine: Engine) -> 
     assert results["d"] == "The tool read_file is not available."
 
 
+def test_a_refused_tool_call_goes_back_to_the_agent_and_the_job_goes_on(engine: Engine) -> None:
+    """The broker refuses a bad path; the agent gets the error as the tool result, not a failed job."""
+    jobs, job_id = _job(engine, _AGENT)
+    bodies: list[dict[str, Any]] = []
+    replies = iter(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "a", "function": {"name": "write_file", "arguments": '{"path": "/tmp/x", "content": "1"}'}}
+                ],
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "b", "function": {"name": "finish", "arguments": '{"summary": "done"}'}}],
+            },
+        ]
+    )
+
+    def chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Keep the request and play the next reply."""
+        bodies.append(json.loads(json.dumps(body)))
+        return next(replies)
+
+    class RefusingSession(FakeSession):
+        """A sandbox whose broker refuses absolute paths."""
+
+        def write_files(self, files: dict[str, str]) -> None:
+            """Refuse the write like the broker.
+
+            Args:
+                files: Path to text.
+
+            Raises:
+                ServiceError: Always.
+            """
+            raise ServiceError("Sandbox paths must be relative.")
+
+    _run(engine, make_box(RefusingSession(), chat))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.summary) == ("completed", "done")
+    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    assert results["a"] == "The tool failed: Sandbox paths must be relative."
+
+
+def test_a_short_box_limits_the_run_so_the_job_ends_with_time_limit(engine: Engine) -> None:
+    """When the broker gives a box shorter than the job's limit, the run stops before the box dies."""
+    _job(engine, _SCRIPT)
+    timeouts: list[float] = []
+
+    def run(*_args: Any, **kwargs: Any) -> CommandResult:
+        """Keep the timeout and time out."""
+        timeouts.append(kwargs["timeout_seconds"])
+        return CommandResult(exit_code=124, timed_out=True)
+
+    session = FakeSession(run)
+    box = JobBox(session=session, spent_cents=lambda: 0, close=session.close, max_seconds=30.0)  # type: ignore[arg-type]
+    _run(engine, box)
+    assert timeouts == [30.0]
+
+
 def test_an_agent_with_no_tool_call_completes_with_its_answer(engine: Engine) -> None:
     """An answer with no tool call ends the job with that answer."""
     jobs, job_id = _job(engine, _AGENT)
@@ -420,6 +482,7 @@ class _FakeGateway:
         self.runtime = runtime
         self.hosts: tuple[str, ...] = ()
         self.closed = False
+        self.lifetime_seconds = 99999
 
     def allow_guest_hosts(self, hosts: tuple[str, ...]) -> None:
         """Keep the guest hosts.
@@ -436,7 +499,11 @@ class _FakeGateway:
             The payload with the descriptor.
         """
         return {
-            "_budget_gateway_descriptor": {"url": "http://127.0.0.1:1", "control_token": "c", "lifetime_seconds": 99999}
+            "_budget_gateway_descriptor": {
+                "url": "http://127.0.0.1:1",
+                "control_token": "c",
+                "lifetime_seconds": self.lifetime_seconds,
+            }
         }
 
     def close(self) -> None:
@@ -494,6 +561,7 @@ def test_open_job_box_opens_a_guest_box_with_the_token_and_only_the_api_host(
     assert specs[0].env == {"SKYNET_API_URL": api, "SKYNET_JOB_TOKEN": token, "SKYNET_ARTIFACT_ID": artifact_id}
     assert tuple(specs[0].allowed_hosts) == gateways[0].hosts == ("api-staging.skynetml.com",)
     assert specs[0].lifetime_seconds == 60 + artifact_job.BOX_SLACK_SECONDS
+    assert box.max_seconds == 60
     assert box.chat is None
     assert box.spent_cents() == 3
     box.close()
@@ -530,8 +598,9 @@ def test_open_job_box_gives_an_agent_job_its_model_call(engine: Engine, monkeypa
             return FakeSession()
 
     def gateway(runtime: Any) -> _FakeGateway:
-        """Make and keep a fake gateway."""
+        """Make and keep a fake gateway whose broker gives a box shorter than the job asks."""
         gateways.append(_FakeGateway(runtime))
+        gateways[-1].lifetime_seconds = 150
         return gateways[-1]
 
     def dispatcher(_runtime: Any, **kwargs: Any) -> Any:
@@ -551,6 +620,7 @@ def test_open_job_box_gives_an_agent_job_its_model_call(engine: Engine, monkeypa
     assert dispatchers[0]["model"] == "m"
     assert dispatchers[0]["api_key"] == "own-key"
     assert dispatchers[0]["policy"].kind == "byok_model"
+    assert box.max_seconds == 150 - artifact_job.BOX_SLACK_SECONDS
     box.close()
     assert gateways[0].closed
 

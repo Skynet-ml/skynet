@@ -82,6 +82,7 @@ from ..errors import DomainError
 from ..sharing_access import ShareRole, _normalize_username
 from ._helpers import enforce_storage_quota
 from .artifact_jobs import (
+    MAX_ARTIFACT_ID_CHARS,
     ArtifactJobResponse,
     ArtifactJobSpec,
     ArtifactJobStartRequest,
@@ -916,6 +917,10 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         Returns:
             The queued job.
         """
+        # A path id longer than the request field allows would fail validation as a 500;
+        # no artifact has such an id.
+        if len(artifact_id) > MAX_ARTIFACT_ID_CHARS:
+            raise _not_found()
         request = ArtifactJobStartRequest(artifact_id=artifact_id, **body.model_dump())
         return ArtifactJobResponse(**job_view(start_job(job_store.engine, user, request)))
 

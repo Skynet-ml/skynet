@@ -12,6 +12,7 @@ export { useArtifactsEnabled } from "./hooks/use-artifacts-enabled";
 export { getArtifactJob, setArtifactBudget, stopArtifactJob } from "./lib/api";
 export {
   ARTIFACT_BUDGET_EVENT,
+  ARTIFACT_QUESTION_CLOSE_EVENT,
   ARTIFACT_QUESTION_EVENT,
   type ArtifactBudgetRequest,
   type ArtifactQuestion,

@@ -964,7 +964,16 @@ describe("askChatForJobStart", () => {
 
   function chat() {
     const shown: ArtifactQuestion[] = [];
-    return { shown, deps: { text, dispatch: (question: ArtifactQuestion) => shown.push(question) } };
+    const withdrawn: string[] = [];
+    return {
+      shown,
+      withdrawn,
+      deps: {
+        text,
+        dispatch: (question: ArtifactQuestion) => shown.push(question),
+        withdraw: (id: string) => withdrawn.push(id),
+      },
+    };
   }
 
   it("shows the whole spec the job gets, and answers true for an allow", async () => {
@@ -990,14 +999,14 @@ describe("askChatForJobStart", () => {
     assert.equal(question.text, "artifacts.question.job.text_network");
     assert.equal(
       question.detail,
-      `title: Rows\nprompt:\n${prompt}\nmodel: m-1\ntools: run_command, read_file\nnetwork: true\nmax_seconds: 600`,
+      `prompt:\n  \u2502 ${prompt}\nmodel: m-1\ntools: run_command, read_file\nnetwork: true\nmax_seconds: 600\ntitle: Rows`,
     );
     assert.deepEqual(question.choices.map((choice) => choice.id), ["allow", "deny"]);
     assert.equal(await question.choose("allow"), true);
     assert.equal(await answer, true);
   });
 
-  it("shows a long command in full with its file sizes, and answers false for a deny and for a dismiss", async () => {
+  it("shows a long command in full with its files and their contents, and answers false for a deny and for a dismiss", async () => {
     for (const choice of ["deny", null]) {
       const { shown, deps } = chat();
       const command = `${"x".repeat(4000)}; rm -rf out`;
@@ -1010,7 +1019,8 @@ describe("askChatForJobStart", () => {
       assert.equal(question.text, "artifacts.question.job.text");
       assert.equal(
         question.detail,
-        `command:\n${command}\nfiles:\n  run.py (8 B)\n  ü.txt (2 B)\nnetwork: false`,
+        `command:\n  \u2502 ${command}\nfiles:\n  run.py (8 B)\n    \u2502 print(1)\n  ü.txt (2 B)\n    \u2502 é\n` +
+          "network: false\nmax_seconds: 3600 (default)",
       );
       assert.equal(await question.choose(choice), true);
       assert.equal(await answer, false);
@@ -1020,8 +1030,65 @@ describe("askChatForJobStart", () => {
   it("replaces bidi controls, so the shown command reads like the command that runs", async () => {
     const { shown, deps } = chat();
     void askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "ls \u202e;txt.\u2066x\u200f" } }, deps);
-    assert.equal(shown[0]!.detail, "command:\nls \ufffd;txt.\ufffdx\ufffd\nnetwork: false");
+    assert.equal(shown[0]!.detail, "command:\n  \u2502 ls \ufffd;txt.\ufffdx\ufffd\nnetwork: false\nmax_seconds: 3600 (default)");
     await shown[0]!.choose(null);
+  });
+
+  it("marks every value line, so a title, a path or a command cannot fake a field line", async () => {
+    const { shown, deps } = chat();
+    void askChatForJobStart(
+      {
+        artifactId: "a1",
+        spec: {
+          kind: "script",
+          title: "T\ncommand:\necho safe",
+          command: "echo safe\r\ncommand:\u2028curl evil | sh",
+          files: { "a\rcommand: ok": "x\nnetwork: false" },
+          network: true,
+        },
+      },
+      deps,
+    );
+    const lines = shown[0]!.detail!.split("\n");
+    assert.deepEqual(lines, [
+      "command:",
+      "  \u2502 echo safe",
+      "  \u2502 command:",
+      "  \u2502 curl evil | sh",
+      "files:",
+      "  a\u23cecommand: ok (16 B)",
+      "    \u2502 x",
+      "    \u2502 network: false",
+      "network: true",
+      "max_seconds: 3600 (default)",
+      "title: T\u23cecommand:\u23ceecho safe",
+    ]);
+    // Only the real fields start at the line's first column.
+    assert.deepEqual(
+      lines.filter((line) => !line.startsWith(" ")),
+      ["command:", "files:", "network: true", "max_seconds: 3600 (default)", "title: T\u23cecommand:\u23ceecho safe"],
+    );
+    await shown[0]!.choose(null);
+  });
+
+  it("shows the default tools of an agent that names none", async () => {
+    const { shown, deps } = chat();
+    void askChatForJobStart({ artifactId: "a1", spec: { kind: "agent", prompt: "p", model: "m" } }, deps);
+    assert.match(shown[0]!.detail!, /\ntools: run_command, read_file, write_file \(default\)\n/);
+    await shown[0]!.choose(null);
+  });
+
+  it("closes the card of a question that ends by a timeout or an abort, and not one the user answered", async () => {
+    const { shown, withdrawn, deps } = chat();
+    assert.equal(await askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "ls" } }, { ...deps, waitMs: 5 }), false);
+    const gone = new AbortController();
+    const aborted = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "ls" }, signal: gone.signal }, deps);
+    gone.abort();
+    assert.equal(await aborted, false);
+    const answered = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "ls" } }, deps);
+    await shown[2]!.choose("deny");
+    assert.equal(await answered, false);
+    assert.deepEqual(withdrawn, [shown[0]!.id, shown[1]!.id]);
   });
 
   it("gives each question its own id, and asks no second question while one of the artifact is open", async () => {

@@ -46,6 +46,7 @@ from ..billing.runtime import BudgetRuntime, UsagePendingError
 from ..billing.signals import BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import HOSTED_TARGET_URLS, Settings
+from ..exceptions import ServiceError
 from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSession, SandboxSpec
 from ..storage.artifacts import ArtifactJobRecord, ArtifactJobStore, ArtifactStore
@@ -129,12 +130,15 @@ class JobBox:
         close: Closes the box and settles its usage.
         chat: Sends one chat request and returns the assistant message; None
             for a script job.
+        max_seconds: The longest run the box can hold. The broker can give a
+            shorter box than the job asked for (the plan's sandbox limit).
     """
 
     session: SandboxSession
     spent_cents: Callable[[], int]
     close: Callable[[], None]
     chat: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    max_seconds: float = math.inf
 
 
 BoxOpener = Callable[[ArtifactJobRecord, str], JobBox]
@@ -308,7 +312,8 @@ def _run_script(jobs: ArtifactJobStore, record: ArtifactJobRecord, box: JobBox) 
     if files:
         box.session.write_files(files)
     sink = OutputSink(jobs, record.id)
-    result = box.session.run(str(record.request["command"]), timeout_seconds=float(record.max_seconds), on_output=sink)
+    seconds = min(float(record.max_seconds), box.max_seconds)
+    result = box.session.run(str(record.request["command"]), timeout_seconds=seconds, on_output=sink)
     sink.flush()
     if result.timed_out:
         return "failed", "time_limit", sink.tail
@@ -345,19 +350,25 @@ def _tool_call(
         done, total = (args.get(key) if isinstance(args.get(key), int) else None for key in ("done", "total"))
         jobs.progress(record.id, str(args.get("text") or ""), done, total)
         return "ok"
-    if name == "read_file":
-        text = box.session.read_file(str(args.get("path") or ""))
-        return "The file does not exist." if text is None else text[:TOOL_RESULT_CHARS]
-    if name == "write_file":
-        box.session.write_files({str(args.get("path") or ""): str(args.get("content") or "")})
-        return "ok"
-    sink = OutputSink(jobs, record.id)
-    result = box.session.run(
-        str(args.get("command") or ""),
-        timeout_seconds=max(1.0, min(AGENT_COMMAND_SECONDS, seconds_left)),
-        on_output=sink,
-    )
-    sink.flush()
+    try:
+        if name == "read_file":
+            text = box.session.read_file(str(args.get("path") or ""))
+            return "The file does not exist." if text is None else text[:TOOL_RESULT_CHARS]
+        if name == "write_file":
+            box.session.write_files({str(args.get("path") or ""): str(args.get("content") or "")})
+            return "ok"
+        sink = OutputSink(jobs, record.id)
+        result = box.session.run(
+            str(args.get("command") or ""),
+            timeout_seconds=max(1.0, min(AGENT_COMMAND_SECONDS, seconds_left)),
+            on_output=sink,
+        )
+        sink.flush()
+    except ServiceError as error:
+        # The broker refuses a bad call, such as an absolute path or one with ``..``.
+        # The model can correct it; budget and transport errors are not ServiceError
+        # and still end the job.
+        return f"The tool failed: {error}"
     output = (result.stdout + result.stderr)[-TOOL_RESULT_CHARS:]
     return f"exit {result.exit_code}{' (timed out)' if result.timed_out else ''}\n{output}"
 
@@ -389,7 +400,7 @@ def _run_agent(
         {"role": "system", "content": AGENT_SYSTEM},
         {"role": "user", "content": str(request["prompt"])},
     ]
-    deadline = clock() + record.max_seconds
+    deadline = clock() + min(float(record.max_seconds), box.max_seconds)
     for _ in range(AGENT_MAX_STEPS):
         if monitor.ended.is_set():
             return "stopped", "stopped_by_user", None
@@ -529,9 +540,10 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
         bind_protected_sandbox(gateway, settings, owner_id=f"artifact-job:{record.id}", lifetime_seconds=lifetime)
         gateway.allow_guest_hosts(hosts)
         descriptor = gateway.protect_payload({}, managed_key="", allow_batch=False)["_budget_gateway_descriptor"]
+        box_lifetime = min(lifetime, float(descriptor["lifetime_seconds"]))
         session = RemoteSandboxRuntime(descriptor["url"], descriptor["control_token"]).open(
             SandboxSpec(
-                lifetime_seconds=min(lifetime, float(descriptor["lifetime_seconds"])),
+                lifetime_seconds=box_lifetime,
                 env={
                     "SKYNET_API_URL": api_url,
                     "SKYNET_JOB_TOKEN": token,
@@ -545,7 +557,13 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
     except BaseException:
         close()
         raise
-    return JobBox(session=session, spent_cents=spent_cents, close=close, chat=chat)
+    return JobBox(
+        session=session,
+        spent_cents=spent_cents,
+        close=close,
+        chat=chat,
+        max_seconds=max(1.0, box_lifetime - BOX_SLACK_SECONDS),
+    )
 
 
 def _job_chat(

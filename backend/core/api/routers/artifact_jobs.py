@@ -15,7 +15,7 @@ Hidden from the public Scalar reference.
 
 from __future__ import annotations
 
-import posixpath
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -71,9 +71,15 @@ class ArtifactJobSpec(BaseModel):
     max_seconds: int = Field(default=3600, ge=10, description="The most run time, at most 6 hours (21600 s).")
 
 
+# An artifact id is a UUID.
+MAX_ARTIFACT_ID_CHARS = 36
+
+
 # The body of ``POST /artifact-jobs``: the job and the artifact whose budget it uses.
 class ArtifactJobStartRequest(ArtifactJobSpec):
-    artifact_id: str = Field(min_length=1, max_length=36, description="The artifact whose budget the job uses.")
+    artifact_id: str = Field(
+        min_length=1, max_length=MAX_ARTIFACT_ID_CHARS, description="The artifact whose budget the job uses."
+    )
 
 
 # The body of ``POST /artifact-jobs/{id}/messages``.
@@ -187,8 +193,9 @@ def _check_files(files: dict[str, str]) -> None:
     """
     total = 0
     for path, text in files.items():
-        normal = posixpath.normpath(path)
-        if path.startswith("/") or normal.startswith("..") or "\\" in path or len(text) > MAX_JOB_FILE_CHARS:
+        # The broker refuses any ``..`` part, also one that normalizes away, so refuse it here with a 422.
+        parts = PurePosixPath(path).parts
+        if path.startswith("/") or ".." in parts or "\\" in path or len(text) > MAX_JOB_FILE_CHARS:
             raise DomainError("artifacts.jobs.bad_files", status=422)
         total += len(text)
     if len(files) > MAX_JOB_FILES or total > MAX_JOB_FILES_CHARS:
@@ -233,7 +240,8 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
         if not (body.prompt or "").strip() or not body.model:
             raise DomainError("artifacts.jobs.bad_request", status=422)
         slug, _route = model_route(engine, user.username, body.model)
-        request |= {"prompt": body.prompt, "model": slug, "tools": list(body.tools or JOB_TOOLS)}
+        tools = JOB_TOOLS if body.tools is None else body.tools
+        request |= {"prompt": body.prompt, "model": slug, "tools": list(dict.fromkeys(tools))}
     try:
         record = ArtifactStore(engine).get(user.username, body.artifact_id)
     except ArtifactNotFoundError:

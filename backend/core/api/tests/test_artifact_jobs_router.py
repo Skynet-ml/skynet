@@ -218,6 +218,7 @@ def test_a_run_time_above_six_hours_is_refused(harness: _Harness) -> None:
         {"command": " "},
         {"files": {"../x": "y"}},
         {"files": {"/etc/x": "y"}},
+        {"files": {"a/../b": "y"}},
         {"kind": "agent", "prompt": "do it"},
     ],
 )
@@ -237,6 +238,19 @@ def test_an_agent_job_keeps_its_prompt_model_and_tools(harness: _Harness, monkey
     job = ArtifactJobStore(harness.store.engine).get("alice", response.json()["id"])
     assert job.request["model"] == "m"
     assert job.request["tools"] == ["run_command", "read_file", "write_file"]
+
+
+def test_an_empty_tool_list_stays_empty_and_duplicates_collapse(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent with ``tools: []`` gets no tool, and a repeated tool is kept once."""
+    route = ModelRoute(api_key="k", policy=ChargePolicy("byok_model"), data_policy=None)
+    monkeypatch.setattr(artifact_jobs, "model_route", lambda _engine, _user, model: (model, route))
+    store = ArtifactJobStore(harness.store.engine)
+    for tools, kept in (([], []), (["read_file", "read_file", "run_command"], ["read_file", "run_command"])):
+        response = harness.start(harness.artifact(), kind="agent", prompt="p", model="m", tools=tools)
+        assert response.status_code == 202, response.text
+        assert store.get("alice", response.json()["id"]).request["tools"] == kept
 
 
 def test_output_reads_from_an_offset(harness: _Harness) -> None:

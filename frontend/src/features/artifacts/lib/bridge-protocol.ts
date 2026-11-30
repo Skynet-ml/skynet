@@ -12,6 +12,8 @@ export const BRIDGE_REQUEST = "skynet-bridge-request";
 export const BRIDGE_RESPONSE = "skynet-bridge-response";
 /** The window event that asks the chat a question for an artifact. */
 export const ARTIFACT_QUESTION_EVENT = "skynet:artifact-question";
+/** The window event that closes an open question; its detail is the question's id. */
+export const ARTIFACT_QUESTION_CLOSE_EVENT = "skynet:artifact-question-close";
 /** The window event that asks the chat for an artifact's budget cap (SKY-1050). */
 export const ARTIFACT_BUDGET_EVENT = "skynet:artifact-budget";
 

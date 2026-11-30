@@ -23,8 +23,10 @@
 
 import {
   ARTIFACT_BUDGET_EVENT,
+  ARTIFACT_QUESTION_CLOSE_EVENT,
   ARTIFACT_QUESTION_EVENT,
   BRIDGE_RESPONSE,
+  JOB_TOOLS,
   MAX_PARAMS_CHARS,
   bridgeRequestId,
   createRateLimiter,
@@ -223,6 +225,8 @@ export interface JobQuestionDeps {
   text: (key: MessageKey, params?: Record<string, string>) => string;
   /** Show the question in the chat. The default sends the chat's question event. */
   dispatch?: (question: ArtifactQuestion) => void;
+  /** Close a question that nobody may answer any more. The default sends the close event. */
+  withdraw?: (id: string) => void;
   waitMs?: number;
 }
 
@@ -233,30 +237,73 @@ let jobQuestions = 0;
 
 // Bidi controls could make the shown text read unlike the text that runs.
 const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+// Every break the card's <pre> can show as a new line.
+const LINE_BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+// The worker's defaults, shown when the frame leaves a field out.
+const DEFAULT_JOB_SECONDS = 3600;
 
 /**
- * Write the full job spec for the start question, without file contents.
+ * Write a one-line field, so its value cannot start a line of its own.
+ *
+ * Args:
+ *   value: The field's value.
+ *
+ * Returns:
+ *   The value with each line break shown as a return sign.
+ */
+function oneLine(value: string): string {
+  return value.split(LINE_BREAKS).join("\u23ce");
+}
+
+/**
+ * Write a multi-line value under a mark, so no line of it looks like a field.
+ *
+ * Args:
+ *   value: The value.
+ *   indent: The spaces before the mark.
+ *
+ * Returns:
+ *   Each line of the value after the indent and the mark.
+ */
+function marked(value: string, indent: string): string {
+  return value
+    .split(LINE_BREAKS)
+    .map((line) => `${indent}\u2502 ${line}`)
+    .join("\n");
+}
+
+/**
+ * Write the full job spec for the start question.
+ *
+ * The code and the task come first, so they are never below the fold. Every
+ * line of a value starts with a mark, so a value cannot fake a field line.
  *
  * Args:
  *   spec: The job the frame asks to start.
  *
  * Returns:
- *   The task text and every other field the job gets, one per line.
+ *   The task, the files with their contents, and every other field the job gets.
  */
 function jobSpecText(spec: BridgeParams["jobs.start"]): string {
   const lines: string[] = [];
-  if (spec.title) lines.push(`title: ${spec.title}`);
-  if (spec.command !== undefined) lines.push(`command:\n${spec.command}`);
-  if (spec.prompt !== undefined) lines.push(`prompt:\n${spec.prompt}`);
-  if (spec.model !== undefined) lines.push(`model: ${spec.model}`);
-  if (spec.tools !== undefined) lines.push(`tools: ${spec.tools.join(", ") || "-"}`);
+  if (spec.command !== undefined) lines.push(`command:\n${marked(spec.command, "  ")}`);
+  if (spec.prompt !== undefined) lines.push(`prompt:\n${marked(spec.prompt, "  ")}`);
   const files = Object.entries(spec.files ?? {});
   if (files.length > 0) {
     const encoder = new TextEncoder();
-    lines.push(`files:\n${files.map(([path, body]) => `  ${path} (${encoder.encode(body).length} B)`).join("\n")}`);
+    lines.push("files:");
+    for (const [path, body] of files) {
+      lines.push(`  ${oneLine(path)} (${encoder.encode(body).length} B)`);
+      if (body) lines.push(marked(body, "    "));
+    }
+  }
+  if (spec.kind === "agent") {
+    if (spec.model !== undefined) lines.push(`model: ${oneLine(spec.model)}`);
+    lines.push(`tools: ${spec.tools === undefined ? `${JOB_TOOLS.join(", ")} (default)` : spec.tools.join(", ") || "-"}`);
   }
   lines.push(`network: ${spec.network === true}`);
-  if (spec.max_seconds !== undefined) lines.push(`max_seconds: ${spec.max_seconds}`);
+  lines.push(`max_seconds: ${spec.max_seconds ?? `${DEFAULT_JOB_SECONDS} (default)`}`);
+  if (spec.title) lines.push(`title: ${oneLine(spec.title)}`);
   return lines.join("\n").replace(BIDI_CONTROLS, "\ufffd");
 }
 
@@ -283,6 +330,9 @@ export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDe
   const dispatch =
     deps.dispatch ??
     ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
+  const withdraw =
+    deps.withdraw ?? ((id: string) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_CLOSE_EVENT, { detail: id })));
+  const id = `job:${artifactId}:${++jobQuestions}`;
   openJobQuestions.add(artifactId);
   return new Promise<boolean>((resolve) => {
     let answered = false;
@@ -294,11 +344,16 @@ export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDe
       openJobQuestions.delete(artifactId);
       resolve(allowed);
     };
-    const abort = () => finish(false);
+    // A card that outlives its request would look like a start the user can still allow.
+    const abort = () => {
+      if (answered) return;
+      finish(false);
+      withdraw(id);
+    };
     const timer = setTimeout(abort, deps.waitMs ?? GRANT_WAIT_MS);
     signal?.addEventListener("abort", abort);
     dispatch({
-      id: `job:${artifactId}:${++jobQuestions}`,
+      id,
       artifactId,
       title: text(spec.kind === "agent" ? "artifacts.question.job.title_agent" : "artifacts.question.job.title_script"),
       text: text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text"),

@@ -54,25 +54,31 @@ function StatusIcon({ status }: { status: ArtifactJobStatus }) {
  *   initial: The job as the tool call returned it.
  *
  * Returns:
- *   The latest job and a setter for the answer of a stop.
+ *   The latest job, true when the job is gone for good, and a setter for the answer of a stop.
  */
-function useLiveJob(initial: ArtifactJobView): [ArtifactJobView, (job: ArtifactJobView) => void] {
+function useLiveJob(initial: ArtifactJobView): [ArtifactJobView, boolean, (job: ArtifactJobView) => void] {
   const [job, setJob] = React.useState(initial);
-  const active = isActiveJob(job.status);
+  const [lost, setLost] = React.useState(false);
+  // A read sent before a stop can answer after it; its older state must not show "running" again.
+  const writes = React.useRef(0);
+  const active = isActiveJob(job.status) && !lost;
   React.useEffect(() => {
     if (!active) return;
     let gone = false;
     const read = () => {
       // A hidden tab reads nothing; the next visible tick catches up.
       if (document.hidden) return;
+      const sent = writes.current;
       getArtifactJob(initial.id).then(
         (fresh) => {
           const next = artifactJob(fresh);
-          if (!gone && next) setJob(next);
+          if (!gone && next && sent === writes.current) setJob(next);
         },
         (error: unknown) => {
           // A deleted job or a lost access never comes back; stop asking. Other errors try again.
-          if (isLostJob(error)) window.clearInterval(timer);
+          if (!isLostJob(error)) return;
+          window.clearInterval(timer);
+          if (!gone) setLost(true);
         },
       );
     };
@@ -83,14 +89,19 @@ function useLiveJob(initial: ArtifactJobView): [ArtifactJobView, (job: ArtifactJ
       window.clearInterval(timer);
     };
   }, [active, initial.id]);
-  return [job, setJob];
+  const write = React.useCallback((next: ArtifactJobView) => {
+    writes.current += 1;
+    setJob(next);
+  }, []);
+  return [job, lost, write];
 }
 
 function JobBody({ initial }: { initial: ArtifactJobView }) {
-  const [job, setJob] = useLiveJob(initial);
+  const [job, lost, setJob] = useLiveJob(initial);
   const [stopping, setStopping] = React.useState(false);
   const [stopFailed, setStopFailed] = React.useState(false);
-  const active = isActiveJob(job.status);
+  // A lost job has no state to show and nothing to stop.
+  const active = isActiveJob(job.status) && !lost;
   const title =
     job.title || msg(job.kind === "agent" ? "artifacts.job.kind.agent" : "artifacts.job.kind.script");
   const reason = job.reason ? REASONS[job.reason]?.() : undefined;
@@ -119,7 +130,7 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
   return (
     <div className="w-full space-y-2 rounded-xl border border-border bg-card px-3 py-2 text-start">
       <div className="flex items-center gap-2">
-        <StatusIcon status={job.status} />
+        {!lost && <StatusIcon status={job.status} />}
         <span dir="auto" className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
           {title}
         </span>
@@ -129,9 +140,11 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
             {msg("artifacts.job.network")}
           </Badge>
         )}
-        <Badge variant="secondary" size="sm" role="status">
-          {STATUS_LABELS[job.status]()}
-        </Badge>
+        {!lost && (
+          <Badge variant="secondary" size="sm" role="status">
+            {STATUS_LABELS[job.status]()}
+          </Badge>
+        )}
       </div>
       {active && progress && (
         <p className="flex min-w-0 gap-2 text-xs text-muted-foreground">

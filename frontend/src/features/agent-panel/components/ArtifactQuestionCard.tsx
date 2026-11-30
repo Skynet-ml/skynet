@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "@/features/artifacts";
+import { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ChatCenteredDots, CircleNotch } from "@/shared/ui/icons";
@@ -50,6 +50,10 @@ if (typeof window !== "undefined") {
     if (!isQuestion(question)) return;
     questions = [...questions.filter((q) => q.id !== question.id), question];
     changed();
+  });
+  window.addEventListener(ARTIFACT_QUESTION_CLOSE_EVENT, (event) => {
+    const id = (event as CustomEvent<unknown>).detail;
+    if (typeof id === "string") removeQuestion(id);
   });
 }
 

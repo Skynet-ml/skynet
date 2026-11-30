@@ -1093,3 +1093,9 @@ def test_the_page_starts_lists_and_stops_only_its_own_jobs(harness: _Harness) ->
         harness.client.post(f"/artifacts/{first}/bridge/jobs", json={"kind": "script", "command": "x"}).status_code
         == 404
     )
+
+
+def test_a_job_start_on_an_overlong_artifact_id_is_404(harness: _Harness) -> None:
+    """An artifact id longer than a UUID cannot exist, so the bridge job start answers 404, not 500."""
+    response = harness.client.post(f"/artifacts/{'a' * 37}/bridge/jobs", json={"kind": "script", "command": "echo"})
+    assert response.status_code == 404, response.text
