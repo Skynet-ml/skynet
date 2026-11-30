@@ -10,20 +10,26 @@ network call is made.
 
 from __future__ import annotations
 
+import importlib.util
 import socket
 from collections.abc import Iterator
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
+from core.billing import byok_vault
 from core.billing.byok_upstreams import UPSTREAMS, resolve_upstream
 from core.billing.byok_vault import (
     _PROVIDER_PROBES,
@@ -33,7 +39,7 @@ from core.billing.byok_vault import (
     ProviderKeyVault,
 )
 from core.billing.mcp_broker import _pinned_address
-from core.config import settings
+from core.config import app_env, settings
 from core.storage.models import Base, BillingProviderKeyModel
 
 
@@ -813,3 +819,152 @@ def test_reorder_changes_updated_at_only_for_moved_keys(engine: object, vault_ke
     assert after[first] == before[first]
     assert after[second] != before[second]
     assert after[third] != before[third]
+
+
+def test_reorder_locks_the_account_rows(engine: object, vault_key: str) -> None:
+    """A reorder reads the rows with a lock, so two reorders at once cannot mix their orders."""
+    vault = ProviderKeyVault(engine=engine)
+    first, second = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222")
+    with patch("core.billing.byok_vault._active_rows", wraps=byok_vault._active_rows) as spy:
+        vault.reorder_keys("u@x.com", [second, first])
+    assert spy.call_args.kwargs.get("lock") is True
+
+
+def test_locked_read_takes_account_lock_on_postgres() -> None:
+    """On Postgres a locked read first takes a per-account lock, so two adds at once see each other."""
+    session = SimpleNamespace(
+        bind=SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+        execute=lambda *args, **kwargs: calls.append(args),
+        query=lambda *args: SimpleNamespace(
+            filter=lambda *a: SimpleNamespace(
+                with_for_update=lambda: SimpleNamespace(order_by=lambda *o: SimpleNamespace(all=list))
+            )
+        ),
+    )
+    calls: list[tuple] = []
+    assert byok_vault._active_rows(session, "u@x.com", lock=True) == []
+    assert len(calls) == 1
+    assert "pg_advisory_xact_lock" in str(calls[0][0])
+    assert calls[0][1] == {"key": "byok_keys:u@x.com"}
+
+
+def test_update_locks_the_key_row_before_it_writes(engine: object, vault_key: str) -> None:
+    """The write reads the key with a lock, so a delete at the same time cannot get its secret back."""
+    vault = ProviderKeyVault(engine=engine)
+    (key_id,) = _add_keys(vault, "sk-test-aaaa1111")
+    with patch.object(ProviderKeyVault, "_owned_row", wraps=ProviderKeyVault._owned_row) as spy:
+        vault.update_key("u@x.com", key_id, disabled=True)
+    assert spy.call_args_list[-1].kwargs.get("lock") is True
+
+
+def test_old_save_locks_the_provider_rows(engine: object, vault_key: str) -> None:
+    """The old save reads with a lock, so a delete or a second save at the same time is seen first."""
+    vault = ProviderKeyVault(engine=engine)
+    _add_keys(vault, "sk-test-aaaa1111")
+    with (
+        patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)),
+        patch("core.billing.byok_vault._active_rows", wraps=byok_vault._active_rows) as spy,
+    ):
+        vault.save_key("u@x.com", "openai", "sk-test-bbbb2222")
+    assert spy.call_args_list[0].kwargs.get("lock") is True
+
+
+def test_verify_does_not_stamp_its_verdict_on_a_secret_replaced_during_the_probe(
+    engine: object, vault_key: str
+) -> None:
+    """A secret replaced while a re-verify probes keeps its own verdict, not the old secret's."""
+    vault = ProviderKeyVault(engine=engine)
+    (key_id,) = _add_keys(vault, "sk-test-aaaa1111")
+    calls: list[int] = []
+
+    def probe(*args: object, **kwargs: object) -> object:
+        """Replace the secret with a rejected one during the first re-verify probe."""
+        calls.append(1)
+        if len(calls) == 1:
+            vault.update_key("u@x.com", key_id, secret="sk-test-bad02222")
+            return _probe_response(200)
+        return _probe_response(401)
+
+    with patch("core.billing.byok_vault.httpx.get", side_effect=probe):
+        view = vault.verify_key("u@x.com", key_id)
+    assert (view.last4, view.status) == ("2222", STATUS_INVALID)
+    assert vault.list_keys("u@x.com").keys[0].status == STATUS_INVALID
+
+
+def test_deleted_key_is_marked_invalid_for_older_code(engine: object, vault_key: str) -> None:
+    """A deleted row loses its verified mark, so code from before the change never picks it."""
+    vault = ProviderKeyVault(engine=engine)
+    (key_id,) = _add_keys(vault, "sk-test-aaaa1111")
+    vault.remove_key("u@x.com", key_id)
+    with Session(engine) as session:
+        row = session.get(BillingProviderKeyModel, key_id)
+        assert (row.status, row.secret_ciphertext) == (STATUS_INVALID, b"")
+        assert row.deleted_at is not None
+
+
+_MIGRATION_TEST_DB_URL = app_env("APP_BUDGET_TEST_DB_URL")
+_MIGRATION = Path(__file__).resolve().parents[3] / "alembic" / "versions" / "a9e5c3d1b7f2_byok_multi_key.py"
+
+
+@pytest.mark.skipif(
+    not _MIGRATION_TEST_DB_URL or not _MIGRATION_TEST_DB_URL.startswith("postgresql"),
+    reason="Set APP_BUDGET_TEST_DB_URL to an explicitly disposable PostgreSQL database.",
+)
+def test_migration_backfill_keeps_the_key_that_runs_today_first() -> None:
+    """The backfill puts each provider's old run-path key first, and the downgrade drops hidden rows.
+
+    The old run path picked a verified key first, then the most recently
+    updated one. Runs in a fresh schema of a disposable Postgres database.
+    """
+    spec = importlib.util.spec_from_file_location("sky958_byok_multi_key", _MIGRATION)
+    assert spec
+    assert spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    schema = f"sky958_test_{uuid4().hex}"
+    admin = create_engine(_MIGRATION_TEST_DB_URL)
+    with admin.begin() as setup:
+        setup.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = create_engine(_MIGRATION_TEST_DB_URL, connect_args={"options": f"-csearch_path={schema},public"})
+    try:
+        BillingProviderKeyModel.__table__.create(engine)
+        with engine.begin() as connection:
+            for column in ("disabled", "sort_order", "deleted_at"):
+                connection.execute(text(f"ALTER TABLE billing_provider_keys DROP COLUMN {column}"))
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO billing_provider_keys
+                        (id, username, provider, secret_ciphertext, last4, status, created_at, updated_at, params)
+                    VALUES
+                        ('old-verified', 'u', 'openai', 'x', '0001', 'verified', '2026-01-01', '2026-01-01', '{}'),
+                        ('new-unverified', 'u', 'openai', 'x', '0002', 'unverified', '2026-02-01', '2026-03-01', '{}'),
+                        ('new-verified', 'u', 'openai', 'x', '0003', 'verified', '2026-01-10', '2026-04-01', '{}'),
+                        ('only', 'u', 'anthropic', 'x', '0004', 'verified', '2026-01-05', '2026-01-05', '{}'),
+                        ('other', 'v', 'openai', 'x', '0005', 'unverified', '2026-01-01', '2026-01-01', '{}')
+                    """
+                )
+            )
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+            rows = connection.execute(
+                text("SELECT username, id, sort_order FROM billing_provider_keys ORDER BY username, sort_order")
+            ).all()
+            assert [tuple(row) for row in rows] == [
+                ("u", "only", 0),
+                ("u", "new-verified", 1),
+                ("u", "old-verified", 2),
+                ("u", "new-unverified", 3),
+                ("v", "other", 0),
+            ]
+            connection.execute(text("UPDATE billing_provider_keys SET disabled = true WHERE id = 'old-verified'"))
+            connection.execute(text("UPDATE billing_provider_keys SET deleted_at = now() WHERE id = 'only'"))
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.downgrade()
+            ids = connection.execute(text("SELECT id FROM billing_provider_keys ORDER BY id")).scalars().all()
+            assert ids == ["new-unverified", "new-verified", "other"]
+    finally:
+        engine.dispose()
+        with admin.begin() as teardown:
+            teardown.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()

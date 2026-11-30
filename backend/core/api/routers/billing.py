@@ -543,10 +543,11 @@ class AddProviderKeyRequest(SaveProviderKeyRequest):
 
 
 # Request to change one key by id. Omitted fields stay as they are. A new
-# secret is encrypted and verified again; ``api_base`` goes with the secret.
+# secret is encrypted and verified again; ``api_base`` goes with the secret,
+# and a new secret without ``api_base`` keeps the stored endpoint.
 class UpdateProviderKeyRequest(BaseModel):
     label: str | None = Field(
-        default=None, max_length=120, description="New user-facing name; an empty string removes it."
+        default=None, max_length=120, description="New user-facing name; an empty string or null removes it."
     )
     disabled: bool | None = Field(default=None, description="Turn the key off (true) or on (false).")
     secret: str | None = Field(default=None, description="New plaintext key; stored encrypted, never echoed back.")
@@ -1058,14 +1059,20 @@ def create_billing_router(*, job_store) -> APIRouter:
         Returns:
             The masked view of the changed key.
         """
+        sent = body.model_fields_set
+        # An explicit null endpoint means "use the default endpoint", which
+        # only goes with a new secret, like any other endpoint.
+        if "api_base" in sent and body.secret is None:
+            raise DomainError("billing.byok_endpoint_needs_secret", status=400, provider=key_id)
         view = vault.update_key(
             user.username,
             key_id,
             label=body.label or None,
-            clear_label=body.label == "",
+            clear_label="label" in sent and not body.label,
             disabled=body.disabled,
             secret=body.secret,
             api_base=body.api_base,
+            keep_api_base="api_base" not in sent,
         )
         _invalidate_byok_user_catalog(user.username)
         return ProviderKeyResponse.from_view(view)

@@ -271,3 +271,34 @@ def test_adding_past_the_key_limit_is_refused(client: TestClient, monkeypatch: p
     assert response.json()["code"] == "billing.byok_too_many_keys"
     client.delete(f"/billing/byok/keys/{first['id']}")
     _add(client, "sk-test-cccc3333")
+
+
+def test_patch_secret_alone_keeps_the_custom_endpoint(client: TestClient) -> None:
+    """A new secret with no ``api_base`` keeps the key's custom endpoint; an explicit null clears it."""
+    key = _add(client, "sk-test-aaaa1111", provider="custom", api_base="https://host.example/v1")
+    rotated = client.patch(f"/billing/byok/keys/{key['id']}", json={"secret": "sk-test-bbbb2222"})
+    assert rotated.status_code == 200, rotated.text
+    assert rotated.json()["api_base"] == "https://host.example/v1"
+    openai_key = _add(client, "sk-test-cccc3333", api_base="https://llm.example.com/v1")
+    cleared = client.patch(
+        f"/billing/byok/keys/{openai_key['id']}", json={"secret": "sk-test-dddd4444", "api_base": None}
+    )
+    assert cleared.json()["api_base"] is None
+
+
+def test_patch_without_secret_on_custom_endpoint_key(client: TestClient) -> None:
+    """A rename or toggle of a key with a custom endpoint keeps the endpoint and needs no secret."""
+    key = _add(client, "sk-test-aaaa1111", provider="custom", api_base="https://host.example/v1")
+    response = client.patch(f"/billing/byok/keys/{key['id']}", json={"label": "main", "disabled": True})
+    assert response.status_code == 200, response.text
+    assert (response.json()["label"], response.json()["api_base"]) == ("main", "https://host.example/v1")
+
+
+def test_patch_explicit_nulls(client: TestClient) -> None:
+    """A null label removes the label, and a null endpoint without a secret is refused."""
+    key = _add(client, "sk-test-aaaa1111", label="main")
+    cleared = client.patch(f"/billing/byok/keys/{key['id']}", json={"label": None})
+    assert cleared.json()["label"] is None
+    response = client.patch(f"/billing/byok/keys/{key['id']}", json={"api_base": None})
+    assert response.status_code == 400
+    assert response.json()["code"] == "billing.byok_endpoint_needs_secret"

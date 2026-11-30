@@ -6,9 +6,10 @@ Create Date: 2026-11-30 12:00:00.000000
 
 Adds ``disabled``, ``sort_order`` and ``deleted_at`` to ``billing_provider_keys``.
 The run path uses the first enabled key of a provider by ``sort_order``. The
-backfill numbers each account's keys in the old list order (provider, then
-creation time), so every existing single key stays the first key of its
-provider and keeps working with no user action.
+backfill numbers each account's keys by provider, and inside a provider in the
+old run-path order (verified first, then most recently updated). So every
+existing key that runs today stays the first key of its provider and keeps
+working with no user action.
 """
 
 from __future__ import annotations
@@ -34,7 +35,8 @@ def upgrade() -> None:
         SET sort_order = ranked.position
         FROM (
             SELECT id,
-                   row_number() OVER (PARTITION BY username ORDER BY provider, created_at, id) - 1 AS position
+                   row_number() OVER (PARTITION BY username
+                       ORDER BY provider, status <> 'verified', updated_at DESC, id) - 1 AS position
             FROM billing_provider_keys
         ) AS ranked
         WHERE k.id = ranked.id

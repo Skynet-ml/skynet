@@ -31,6 +31,7 @@ from typing import Any
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
@@ -326,11 +327,16 @@ def _active_rows(
         session: Open ORM session bound to the vault engine.
         username: Account whose keys are read.
         provider: Optional provider slug to match.
-        lock: Lock the rows until the session commits (``SELECT ... FOR UPDATE``).
+        lock: Lock the account's keys until the session commits.
 
     Returns:
         The rows ordered by ``sort_order``, then creation time.
     """
+    if lock and session.bind.dialect.name == "postgresql":
+        # FOR UPDATE does not lock rows that do not exist yet, so two adds at
+        # once would both miss the other's new row. The per-account lock makes
+        # them wait in turn; the read below then sees the committed row.
+        session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"byok_keys:{username}"})
     query = session.query(BillingProviderKeyModel).filter(
         BillingProviderKeyModel.username == username,
         BillingProviderKeyModel.deleted_at.is_(None),
@@ -377,7 +383,9 @@ class ProviderKeyVault:
         """
         self._engine = engine
 
-    def _provider_row(self, session: Session, username: str, provider: str) -> BillingProviderKeyModel | None:
+    def _provider_row(
+        self, session: Session, username: str, provider: str, *, lock: bool = False
+    ) -> BillingProviderKeyModel | None:
         """Return the account's first active key for a provider, or ``None``.
 
         The provider-addressed helpers (the old rotate, verify and delete
@@ -389,12 +397,13 @@ class ProviderKeyVault:
             session: Open ORM session bound to the vault engine.
             username: Account whose connection is sought.
             provider: Provider slug to match.
+            lock: Lock the account's keys until the session commits.
 
         Returns:
             The matching row, or ``None`` when the account has no connection for
             the provider.
         """
-        rows = _active_rows(session, username, provider)
+        rows = _active_rows(session, username, provider, lock=lock)
         return next((row for row in rows if not row.disabled), rows[0] if rows else None)
 
     def _key_row(self, session: Session, username: str, key_ref: str) -> BillingProviderKeyModel | None:
@@ -421,13 +430,14 @@ class ProviderKeyVault:
         return row if row is not None else self._provider_row(session, username, key_ref)
 
     @staticmethod
-    def _owned_row(session: Session, username: str, key_id: str) -> BillingProviderKeyModel:
+    def _owned_row(session: Session, username: str, key_id: str, *, lock: bool = False) -> BillingProviderKeyModel:
         """Return the account's key with this id that is not deleted.
 
         Args:
             session: Open ORM session bound to the vault engine.
             username: Account that owns the key.
             key_id: Id of the key.
+            lock: Lock the row until the session commits (``SELECT ... FOR UPDATE``).
 
         Returns:
             The matching row.
@@ -435,15 +445,14 @@ class ProviderKeyVault:
         Raises:
             DomainError: 404 when the account has no such key.
         """
-        row = (
-            session.query(BillingProviderKeyModel)
-            .filter(
-                BillingProviderKeyModel.id == key_id,
-                BillingProviderKeyModel.username == username,
-                BillingProviderKeyModel.deleted_at.is_(None),
-            )
-            .first()
+        query = session.query(BillingProviderKeyModel).filter(
+            BillingProviderKeyModel.id == key_id,
+            BillingProviderKeyModel.username == username,
+            BillingProviderKeyModel.deleted_at.is_(None),
         )
+        if lock:
+            query = query.with_for_update()
+        row = query.first()
         if row is None:
             raise DomainError("billing.byok_key_not_found", status=404, provider=key_id)
         return row
@@ -462,7 +471,7 @@ class ProviderKeyVault:
         Raises:
             DomainError: 400 when the account already holds the most keys allowed.
         """
-        # Locks the account's rows, so two adds at once cannot both pass the limit
+        # Locks the account's keys, so two adds at once cannot both pass the limit
         # or take the same place (Postgres; SQLite ignores the lock).
         rows = _active_rows(session, username, lock=True)
         if len(rows) >= MAX_KEYS_PER_ACCOUNT:
@@ -571,7 +580,9 @@ class ProviderKeyVault:
         safe_params = safe_connection_params(params)
         now = datetime.now(UTC)
         with Session(self._engine) as session:
-            row = self._provider_row(session, username, provider)
+            # The lock makes a delete or a second save that commits first visible
+            # here, so this save neither revives a deleted key nor adds a twin.
+            row = self._provider_row(session, username, provider, lock=True)
             if row is None:
                 row = BillingProviderKeyModel(
                     username=username,
@@ -667,11 +678,13 @@ class ProviderKeyVault:
         disabled: bool | None = None,
         secret: str | None = None,
         api_base: str | None = None,
+        keep_api_base: bool = False,
     ) -> ProviderKeyView:
         """Change one key's label, enabled state or secret.
 
         A new secret is validated, encrypted and verified like a new key, and
-        replaces the key's endpoint with ``api_base``. The probe runs with no
+        replaces the key's endpoint with ``api_base``, or keeps the stored
+        endpoint when ``keep_api_base`` is set. The probe runs with no
         open session, and the write reloads the key, so a key deleted during the
         probe is not written back.
 
@@ -683,6 +696,8 @@ class ProviderKeyVault:
             disabled: Turn the key off (True) or on (False), when given.
             secret: New plaintext key, when given; never persisted in the clear.
             api_base: The endpoint that goes with the new secret.
+            keep_api_base: Use the stored endpoint with the new secret, because
+                the caller did not send one.
 
         Returns:
             The masked view of the changed key.
@@ -696,11 +711,15 @@ class ProviderKeyVault:
         with Session(self._engine) as session:
             row = self._owned_row(session, username, key_id)
             provider = row.provider
+            if keep_api_base and secret is not None:
+                api_base = row.api_base
         if secret is None and api_base is not None:
             raise DomainError("billing.byok_endpoint_needs_secret", status=400, provider=provider)
         prepared = self._prepare_secret(provider, secret, api_base) if secret is not None else None
         with Session(self._engine) as session:
-            row = self._owned_row(session, username, key_id)
+            # The lock makes a delete that commits first hide the row (404), so
+            # this write cannot put a secret back into a deleted key.
+            row = self._owned_row(session, username, key_id, lock=True)
             if clear_label:
                 row.label = None
             elif label is not None:
@@ -738,7 +757,10 @@ class ProviderKeyVault:
             DomainError: 404 when an id does not name one of the account's keys.
         """
         with Session(self._engine) as session:
-            rows = _active_rows(session, username)
+            # Lock the rows so a second reorder at the same time waits and reads
+            # this order; without it, each writes only the rows it moved and the
+            # two orders mix (Postgres; SQLite ignores the lock).
+            rows = _active_rows(session, username, lock=True)
             by_id = {row.id: row for row in rows}
             wanted = list(dict.fromkeys(key_ids))
             unknown = next((key_id for key_id in wanted if key_id not in by_id), None)
@@ -818,8 +840,8 @@ class ProviderKeyVault:
             The masked view carrying the fresh verification status.
 
         Raises:
-            DomainError: 404 when no such key is stored; 503 when the vault key
-                is unconfigured.
+            DomainError: 404 when no such key is stored, also when it is deleted
+                during the probe; 503 when the vault key is unconfigured.
         """
         cipher = self._cipher()
         with Session(self._engine) as session:
@@ -837,7 +859,15 @@ class ProviderKeyVault:
                 row.updated_at = datetime.now(UTC)
                 session.commit()
                 raise DomainError("billing.byok_key_undecryptable", status=409, provider=provider) from exc
-            probe_status = self._probe(provider, secret, row.api_base)
+            key_id, ciphertext, api_base = row.id, row.secret_ciphertext, row.api_base
+        probe_status = self._probe(provider, secret, api_base)
+        with Session(self._engine) as session:
+            # The probe runs with no open session. The lock and the ciphertext
+            # check stop this verdict from landing on a key that was deleted or
+            # got a new secret during the probe.
+            row = self._owned_row(session, username, key_id, lock=True)
+            if row.secret_ciphertext != ciphertext:
+                return _row_view(row)
             # A manual re-test must never demote a working key for a mere outage:
             # only a definitive rejection (401/403 -> invalid) unseats a verified
             # key; an inconclusive probe leaves the prior verdict intact.
@@ -869,6 +899,9 @@ class ProviderKeyVault:
             now = datetime.now(UTC)
             row.deleted_at = now
             row.secret_ciphertext = b""
+            # Code from before SKY-958 has no deleted_at and prefers a verified
+            # key. During a deploy it still runs, so it must not pick this row.
+            row.status = STATUS_INVALID
             # The preflight fingerprint reads updated_at, so a deleted key makes
             # a saved preflight stale.
             row.updated_at = now
