@@ -58,6 +58,7 @@ from ..models.blackbox import (
     BlackboxRepoSource,
     BlackboxRunRequest,
 )
+from ..models.common import PROVIDER_SORTS, ProviderRouting
 from ..service_gateway.agents.workspace_tools import (
     ASCENT_TOML_EXAMPLE,
     METRIC_GUIDE,
@@ -649,10 +650,54 @@ def _model_entries(models: dict[str, Any]) -> list[tuple[str, str, str | None]]:
     return entries
 
 
-def _model_config(entry: tuple[str, str, str | None]) -> dict[str, Any]:
-    """Build the request model config of one ``_model_entries`` entry."""
+def _model_config(entry: tuple[str, str, str | None], models: dict[str, Any]) -> dict[str, Any]:
+    """Build the request model config of one ``_model_entries`` entry.
+
+    Args:
+        entry: The model's name, token source and CLI.
+        models: The draft's models part, read for the model's provider routing.
+
+    Returns:
+        The model config of the run request.
+    """
     name, source, cli = entry
-    return {"name": name, "token_source": source, **({"cli_provider": cli} if cli else {})}
+    routing = (models.get("provider_routing") or {}).get(name)
+    return {
+        "name": name,
+        "token_source": source,
+        **({"cli_provider": cli} if cli else {}),
+        **({"provider_routing": routing} if routing is not None else {}),
+    }
+
+
+def parse_provider_routing(raw: dict[str, dict[str, Any]], names: list[str]) -> dict[str, dict[str, Any]]:
+    """Validate the provider routing of each named model of the models step (SKY-961).
+
+    Args:
+        raw: Routing objects keyed by model name.
+        names: The model names the step sets.
+
+    Returns:
+        Each model's routing with only the fields that differ from the defaults.
+
+    Raises:
+        ToolError: When a key names no model of the step, or a routing object
+            is not valid. The message lists the valid ``sort`` values.
+    """
+    parsed: dict[str, dict[str, Any]] = {}
+    for name, value in raw.items():
+        key = name.strip()
+        if key not in names:
+            raise ToolError(f"provider_routing names '{key}', which is not a model of this step.")
+        try:
+            routing = ProviderRouting.model_validate(value)
+        except ValidationError as error:
+            raise ToolError(
+                f"provider_routing for '{key}' is not valid: {'; '.join(_validation_issues(error))}."
+                f" Fields: order, only, ignore, allow_fallbacks, sort. sort is one of: {', '.join(PROVIDER_SORTS)}."
+            ) from error
+        parsed[key] = routing.model_dump(exclude_defaults=True)
+    return parsed
 
 
 def model_issues(models: dict[str, Any], http_client: Callable[[], httpx.Client]) -> tuple[list[str], list[str]]:
@@ -750,7 +795,7 @@ def build_request(spec: dict[str, Any]) -> BlackboxRunRequest:
             # No code means a command [metric] entry; staging refuses a Python entry without code (SKY-738).
             "command_metric": not (scorer.get("metric_code") or "").strip(),
             "timeout_seconds": scorer["timeout_seconds"],
-            **({"model": _model_config(entries[-1])} if models.get("scorer_model") else {}),
+            **({"model": _model_config(entries[-1], models)} if models.get("scorer_model") else {}),
         },
         "cases": data.get("cases"),
         "staged_dataset_id": data.get("staged_dataset_id"),
@@ -778,8 +823,8 @@ def build_request(spec: dict[str, Any]) -> BlackboxRunRequest:
             },
         },
         "task_model_config": None,
-        "reflection_model_config": _model_config(entries[0]),
-        "extra_reflection_model_configs": [_model_config(entry) for entry in entries[1 : 1 + extra_count]],
+        "reflection_model_config": _model_config(entries[0], models),
+        "extra_reflection_model_configs": [_model_config(entry, models) for entry in entries[1 : 1 + extra_count]],
         "token_source": models["token_source"],
     }
     return BlackboxRunRequest.model_validate(body)
@@ -1628,6 +1673,17 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
         scorer_model: Annotated[
             str | None, Field(max_length=200, description="Model the scorer's llm() helper calls, if it uses one.")
         ] = None,
+        provider_routing: Annotated[
+            dict[str, dict[str, Any]],
+            Field(
+                max_length=BLACKBOX_MAX_EXTRA_REFLECTION_MODELS + 2,
+                description=(
+                    "Optional OpenRouter provider routing, keyed by a model name of this step. Each value has"
+                    " order, only and ignore (lists of provider slugs), allow_fallbacks (default true) and"
+                    f" sort ({', '.join(PROVIDER_SORTS)}). Only for managed models or an OpenRouter key."
+                ),
+            ),
+        ] = {},  # noqa: B006 - FastMCP copies tool defaults per call.
     ) -> dict[str, Any]:
         """Set the models the run uses and who pays for their calls."""
         part = {
@@ -1636,6 +1692,14 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
             "extra_models": [name.strip() for name in extra_models if name.strip()],
             "scorer_model": (scorer_model or "").strip() or None,
         }
+        names = [
+            part["reflection_model"],
+            *part["extra_models"],
+            *([part["scorer_model"]] if part["scorer_model"] else []),
+        ]
+        routing = parse_provider_routing(provider_routing, names)
+        if routing:
+            part["provider_routing"] = routing
 
         def check(spec: dict[str, Any], _username: str) -> tuple[list[str], list[str], dict[str, Any]]:
             """Check that each platform-paid model has a price."""

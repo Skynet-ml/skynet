@@ -27,7 +27,7 @@ from ...connectors.saved_secrets import SavedSecretStore
 from ...models import BlackboxRunRequest
 from ...models.optimizations import JobCancelResponse
 from ...storage.models import Base, McpGrantModel, McpTokenModel, UserModel
-from .. import remote_mcp
+from .. import remote_mcp, remote_mcp_repo
 from ..auth import hash_api_token
 from ..errors import DomainError
 from ..model_billing import enforce_local_mode_sources, normalize_model_token_sources, request_model_configs
@@ -774,3 +774,35 @@ def test_request_secret_refuses_a_bad_name(harness: Any, name: str) -> None:
     client, _store, _calls = harness
     result = _call(client, "request_secret", {"name": name}, token=READ_TOKEN)
     assert result.get("isError") is True
+
+
+def test_mcp_provider_routing_is_validated_and_lists_the_sorts() -> None:
+    """Refuse a bad routing object with the valid sort values, and a key that names no model (SKY-961)."""
+    names = ["openai/gpt-4o-mini", "anthropic/claude-x"]
+    parsed = remote_mcp_repo.parse_provider_routing(
+        {"openai/gpt-4o-mini": {"only": ["azure"], "allow_fallbacks": True, "sort": "price"}}, names
+    )
+    assert parsed == {"openai/gpt-4o-mini": {"only": ["azure"], "sort": "price"}}
+    with pytest.raises(remote_mcp_repo.ToolError, match="sort is one of: price, throughput, latency"):
+        remote_mcp_repo.parse_provider_routing({"openai/gpt-4o-mini": {"sort": "cheapest"}}, names)
+    with pytest.raises(remote_mcp_repo.ToolError, match="not valid"):
+        remote_mcp_repo.parse_provider_routing({"openai/gpt-4o-mini": {"zdr": True}}, names)
+    with pytest.raises(remote_mcp_repo.ToolError, match="not a model of this step"):
+        remote_mcp_repo.parse_provider_routing({"other/model": {"only": ["x"]}}, names)
+
+
+def test_mcp_provider_routing_reaches_the_request() -> None:
+    """Carry a draft model's routing into its run config, where it becomes OpenRouter's provider field."""
+    models = {"provider_routing": {"openai/gpt-4o-mini": {"only": ["azure"]}}}
+    config = remote_mcp_repo._model_config(("openai/gpt-4o-mini", "managed", None), models)
+    assert config == {"name": "openai/gpt-4o-mini", "token_source": "managed", "provider_routing": {"only": ["azure"]}}
+    assert "provider_routing" not in remote_mcp_repo._model_config(("anthropic/claude-x", "managed", None), models)
+    spec = _spec(
+        {
+            "objective": "optimize",
+            "reflection_model_config": config,
+            "scorer": {"kind": "python", "metric_code": "def score(output, expected):\n    return 1.0\n"},
+        }
+    )
+    normalize_model_token_sources(spec)
+    assert spec.reflection_model_settings.extra["extra_body"]["provider"] == {"only": ["azure"]}

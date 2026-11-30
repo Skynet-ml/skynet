@@ -9,14 +9,16 @@ constants live in :mod:`core.models.constants`.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .constants import REMOVED_CLI_PROVIDER, REMOVED_CLI_PROVIDER_MESSAGE
 
 OptimizationType = Literal["blackbox"]
 Composition = Literal["single"]
+ProviderSort = Literal["price", "throughput", "latency"]
+PROVIDER_SORTS: tuple[str, ...] = get_args(ProviderSort)
 
 
 def refuse_removed_cli(value: Any) -> Any:
@@ -71,6 +73,18 @@ class ColumnMapping(BaseModel):
         return self
 
 
+# OpenRouter's per-request provider routing for one model (SKY-961). No class
+# docstring: it would become this schema's OpenAPI description.
+class ProviderRouting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order: list[str] = Field(default_factory=list)
+    only: list[str] = Field(default_factory=list)
+    ignore: list[str] = Field(default_factory=list)
+    allow_fallbacks: bool = True
+    sort: ProviderSort | None = None
+
+
 class ModelConfig(BaseModel):
     """Configuration block for language-model/backbone selection."""
 
@@ -82,6 +96,7 @@ class ModelConfig(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
     extra: dict[str, Any] = Field(default_factory=dict)
+    provider_routing: ProviderRouting | None = None
 
     _refuse_removed_cli = field_validator("cli_provider", mode="before")(refuse_removed_cli)
 
