@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -3917,16 +3918,47 @@ def test_artifact_rule_says_what_the_issue_asks() -> None:
     for kind in ("markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"):
         assert f"{kind} for" in text
     assert "only through the bridge API" in text
-    for block in ("bound dataset", "storage", "call models", "use connectors", "start jobs"):
+    for block in ("bound dataset", "storage"):
         assert block in text
     assert "Never call the network from artifact code" in text
-    assert "an app calls only its own server and the bridge API" in text
-    assert "use the component kit first" in text
+    assert "an app calls only its own server." in text
+    assert "For labeling and data views, write an html or react page." in text
     assert "Only a dataset with the owner role binds" in text
     assert "Hebrew and right-to-left" in text
     assert "Never put a secret" in text
     # Blocks, not a fixed flow: the section never walks the user through labeling steps.
     assert "tagger" not in text
+
+
+_BRIDGE_LIB = Path(__file__).parents[4] / "frontend/src/features/artifacts/lib"
+# In the client script a group is ``data:Object.freeze({`` and a call in it is
+# ``read:function(o){...}``, so each call belongs to the group before it.
+_BRIDGE_KEY = re.compile(r"(\w+):(Object\.freeze|function)\(")
+
+
+def test_artifact_rule_names_every_bridge_call() -> None:
+    """The artifact section names each call the bridge client puts on ``window.skynet`` (SKY-1064).
+
+    The names come from the client script itself, so a call added there
+    without a line in the prompt fails this test.
+    """
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    client = (_BRIDGE_LIB / "bridge-client.ts").read_text()
+    calls: set[str] = set()
+    group = ""
+    for name, kind in _BRIDGE_KEY.findall(client):
+        if kind == "function":
+            calls.add(f"window.skynet.{group}.{name}")
+        else:
+            group = name
+    protocol = (_BRIDGE_LIB / "bridge-protocol.ts").read_text()
+    methods = re.findall(r'"(\w+\.\w+)"', protocol.split("BRIDGE_METHODS = [")[1].split("]")[0])
+
+    # A call in a form the pattern misses would leave the prompt unchecked, so the
+    # count must match the protocol's method list.
+    assert len(calls) == len(methods) > 0
+    # The other way too: the prompt names no call the client lacks.
+    assert set(re.findall(r"``(window\.skynet\.\w+\.\w+)\(", section)) == calls
 
 
 def test_old_tagging_tools_and_prompt_stay() -> None:
