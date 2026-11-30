@@ -631,6 +631,13 @@ def _serialize_tool_result(v: Any) -> Any:
         return s
 
 
+# The Metric agent writes the metric from real values, so it reads a few rows of
+# the staged or saved library dataset; the upload stays on the Data screen (SKY-752).
+DATASET_ROWS_TOOL = "read_dataset_rows_for_agent"
+_NO_DATASET_ROWS = (
+    "No dataset rows can be read: no dataset is set, or the staged file expired. The user adds a file "
+    "on the Data screen: call go_back_to_screen with screen_id source."
+)
 # These tools report a failure as ``{"error": ...}`` data, not as an exception.
 # API tools stay out: a field named "error" in their result is not a failure.
 _ERROR_RESULT_TOOLS = frozenset({LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL})
@@ -774,6 +781,14 @@ class _ApprovalGatedTool:
         # scorer reads the checkout, not columns, so any mapping fits it.
         if self._tool_name == VALIDATE_CODE_TOOL:
             kwargs["column_mapping"] = REPO_COLUMN_MAPPING
+        if self._tool_name == DATASET_ROWS_TOOL:
+            # The chat's own dataset, never an id the model typed. Both ids go;
+            # the route reads the library dataset only when no staged id is set.
+            ids = {
+                "staged_dataset_id": self._staged_dataset_id,
+                "source_dataset_id": self._wizard_state.get("source_dataset_id"),
+            }
+            kwargs = {key: value for key, value in ids.items() if value}
         self._emit(
             {
                 "event": "tool_start",
@@ -786,6 +801,8 @@ class _ApprovalGatedTool:
             }
         )
         try:
+            if self._tool_name == DATASET_ROWS_TOOL and not kwargs:
+                raise ValueError(_NO_DATASET_ROWS)
             if self._tool_name == "update_wizard_state":
                 order_error = validate_wizard_screen(
                     self._tool_name, kwargs, self._wizard_state, moved_to=self._authoring_flag.moved_to
@@ -911,6 +928,11 @@ class _ApprovalGatedTool:
             )
             try:
                 result = await self._original(*args, **sent) if sent or shares is None else {"wizard_state": {}}
+            except Exception as exc:
+                # A 404 carries only a message key; the agent needs the steer to the Data screen.
+                if self._tool_name == DATASET_ROWS_TOOL and "HTTP error 404" in str(exc):
+                    raise ValueError(_NO_DATASET_ROWS) from exc
+                raise
             finally:
                 tool_stream.reset(token)
                 stream.close()
@@ -1332,6 +1354,10 @@ def tools_for(state: WizardState) -> set[str]:
     # A repository run often has no dataset, and the static code check reads
     # no rows, so its Metric screen keeps the check without one.
     allowed.add(VALIDATE_CODE_TOOL)
+    # Only the Metric screen reads rows, and only it has the go-back tool the
+    # no-dataset error names. Not gated on a dataset, so that error steers.
+    if state.get("wizard_screen") == "metric":
+        allowed.add(DATASET_ROWS_TOOL)
     return allowed
 
 
@@ -1676,7 +1702,7 @@ _SCREEN_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
     ),
     "models": frozenset({"update_wizard_state", "list_models_for_agent", "discover_models_models_discover_post"}),
     "budget": frozenset({"update_wizard_state", "get_wallet_for_agent"}),
-    "metric": frozenset({"update_wizard_state", "validate_code_validate_code_post"}),
+    "metric": frozenset({"update_wizard_state", "validate_code_validate_code_post", DATASET_ROWS_TOOL}),
     "check": frozenset({"update_wizard_state", "validate_code_validate_code_post"}),
     "overview": frozenset({"get_wallet_for_agent"}),
 }
@@ -2316,9 +2342,10 @@ def screen_nav_tools(state: WizardState, turn: _TurnAuthoringFlag) -> list[dspy.
             "message": _moved_message(known, jump=bool(target)),
         }
 
+    earlier = _SCREEN_ORDER[: _SCREEN_ORDER.index(screen)] if screen in _SCREEN_ORDER else ()
+
     async def go_back_to_screen(screen_id: str, request: str) -> Any:
         """Send the user back to an earlier screen with what to change there."""
-        earlier = _SCREEN_ORDER[: _SCREEN_ORDER.index(screen)] if screen in _SCREEN_ORDER else ()
         if screen_id not in earlier:
             return f"Not an earlier screen: {screen_id!r}. Earlier screens are {', '.join(earlier) or 'none'}."
         if not request.strip():
@@ -2389,7 +2416,9 @@ def screen_nav_tools(state: WizardState, turn: _TurnAuthoringFlag) -> list[dspy.
             name=GO_BACK_TOOL,
             desc=(
                 "Take the user back to an earlier screen when what they ask for belongs there; that "
-                "screen's assistant picks up the request. Call it as your last tool this turn."
+                "screen's assistant picks up the request. "
+                + ("A new or different file is a request for source, the Data screen. " if "source" in earlier else "")
+                + "Call it as your last tool this turn."
             ),
             arg_desc={
                 "screen_id": f"An earlier screen: one of {', '.join(_SCREEN_ORDER)}.",
@@ -3119,7 +3148,8 @@ SCREEN_FOCUS: dict[str, str] = {
     ),
     "budget": ("Budget: " + _ASK_FOR_BUDGET + " " + _BUDGET_REFUSED),
     "metric": (
-        "Metric: you write the run's code yourself. Read the repository, then write ``metric.py`` and, when "
+        "Metric: you write the run's code yourself. Read the repository and, when the run has a staged or library dataset, its "
+        "real rows with ``read_dataset_rows_for_agent``, then write ``metric.py`` and, when "
         "the run needs one, the repository's ``ascent.toml`` with ``write_workspace_file`` or "
         "``edit_workspace_file`` (a repository run has no ``run_code``). The same tools change any other "
         "repository file; ``changed_repository_files`` lists the ones the draft already changes. When you "
