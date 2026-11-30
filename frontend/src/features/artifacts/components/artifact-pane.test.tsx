@@ -1756,7 +1756,9 @@ void it("a narrow pane puts the header controls on a second row, so the title ke
   await view.unmount();
 });
 
-// SKY-1070: the title box fills the title area, so a Hebrew title in the English UI sits on the right.
+// SKY-1070: the title and its kind label take the title's direction as one group, so a Hebrew title in the English
+// UI starts on the right with its label next to it. The title has no dir of its own: that would hide its text from
+// the group's dir="auto" check. The label keeps its own dir="auto", so its words stay in UI order.
 void it("the title takes its direction from its own text, so an English title in the Hebrew UI keeps its start (SKY-1066)", async () => {
   const view = await mount(
     <ArtifactHeader
@@ -1771,7 +1773,14 @@ void it("the title takes its direction from its own text, so an English title in
   );
   const h2 = view.host.querySelector("h2");
   assert.ok(h2);
-  assert.equal(h2.getAttribute("dir"), "auto");
-  for (const name of ["flex-1", "truncate", "text-start"]) assert.ok(h2.classList.contains(name), name);
+  const group = h2.parentElement as HTMLElement;
+  assert.equal(group.getAttribute("dir"), "auto");
+  for (const name of ["flex", "min-w-0", "flex-1"]) assert.ok(group.classList.contains(name), name);
+  assert.equal(h2.getAttribute("dir"), null);
+  assert.ok(h2.classList.contains("truncate"), "the title ends with an ellipsis");
+  assert.ok(!h2.classList.contains("flex-1"), "the title stays as wide as its text, so the label stays next to it");
+  const label = h2.nextElementSibling as HTMLElement;
+  assert.equal(label.textContent, msg("artifacts.kind.html"));
+  assert.equal(label.getAttribute("dir"), "auto");
   await view.unmount();
 });

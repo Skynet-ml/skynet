@@ -89,12 +89,14 @@ export function ArtifactHeader({
             <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
           </Button>
         )}
-        <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <h2 dir="auto" className="flex-1 truncate text-start text-sm font-medium text-foreground">
+        {/* The group takes its direction from the title, its first strong text, so an RTL title and its label start on the right in the LTR UI (SKY-1070).
+            A dir on the title would hide its text from that check; the label's own dir keeps its words in UI order. */}
+        <div dir="auto" className="flex min-w-0 flex-1 items-baseline gap-2">
+          <h2 className="truncate text-sm font-medium text-foreground">
             {title || msg("artifacts.untitled")}
           </h2>
           {/* The title gives up its width first, and the label's cap keeps 3rem of it; a min-width would pad a short title. */}
-          <span className="min-w-0 max-w-[calc(100%-3.5rem)] shrink-[0.01] truncate text-xs text-muted-foreground">
+          <span dir="auto" className="min-w-0 max-w-[calc(100%-3.5rem)] shrink-[0.01] truncate text-xs text-muted-foreground">
             {kindLabel(kind)}
           </span>
         </div>
