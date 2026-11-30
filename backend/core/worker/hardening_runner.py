@@ -687,8 +687,11 @@ class RepoHardeningRunner(HardeningRunner):
             The raw reply (None when refused, cut off or failed), and the dollars spent.
 
         Raises:
-            HardeningClaimLostError: When another pod took the job.
+            HardeningClaimLostError: When another pod took the job. The runner does not
+                hide it as a failed call; the core then records a view with no content,
+                and the store drops the result of the lost pass.
             HardeningBudgetExceededError: When the call's maximum would pass the hold.
+                The meter refuses it before dispatch, so it costs nothing.
         """
         prompt = (
             f"{VIEW_GUIDELINES}\n\nThe judge's reason:\n{exploit.reason}\n\n"

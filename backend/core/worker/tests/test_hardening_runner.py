@@ -2392,8 +2392,8 @@ def test_a_view_call_that_raises_after_the_charge_still_reports_its_cost(
         runner.close()
 
 
-def test_a_view_call_still_stops_when_another_pod_took_the_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lost claim is not a failed view: it must stop the pass (SKY-1056)."""
+def test_a_view_call_does_not_swallow_a_lost_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runner does not hide a lost claim as a failed call; the store drops the lost pass's result (SKY-1056)."""
 
     def dispatch(*args: Any) -> SimpleNamespace:
         """Fail like a meter whose pod lost the job.
