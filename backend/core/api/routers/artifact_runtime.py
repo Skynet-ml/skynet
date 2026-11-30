@@ -401,9 +401,18 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
             )
         except ArtifactNotFoundError:
             raise DomainError("artifacts.not_found", status=404) from None
-        body = await request.body()
-        if len(body) > MAX_REQUEST_BYTES:
+        # Check the size before and during the read, so an oversized or chunked body never sits whole in memory.
+        length = request.headers.get("content-length", "")
+        if length and (
+            not (length.isascii() and length.isdigit()) or len(length) > 20 or int(length) > MAX_REQUEST_BYTES
+        ):
             raise DomainError("artifacts.runtime.too_large", status=413)
+        received = bytearray()
+        async for chunk in request.stream():
+            received += chunk
+            if len(received) > MAX_REQUEST_BYTES:
+                raise DomainError("artifacts.runtime.too_large", status=413)
+        body = bytes(received)
         # ``request.url`` rebuilds the URL from the decoded path, so an escaped "?" would move into the query.
         query = request.scope.get("query_string", b"").decode("latin-1")
         base = f"/artifacts/{artifact_id}/runtime/frame/{ticket}/"

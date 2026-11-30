@@ -13,7 +13,7 @@ import inspect
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 
 import anyio
 import httpx
@@ -371,3 +371,82 @@ def test_the_frame_reads_the_owner_off_the_event_loop(harness: _Harness, monkeyp
     harness.user = None
     harness.client.get(f"/artifacts/{harness.app_artifact(BUNDLE)}/runtime/frame/garbage/")
     assert on_loop == [False]
+
+
+@pytest.mark.parametrize("length", [str(artifact_runtime.MAX_REQUEST_BYTES + 1), "\u00b2", "9" * 5000])
+def test_a_large_content_length_is_413_before_the_body_is_read(harness: _Harness, length: str) -> None:
+    """A declared length above the limit, or not ASCII digits, fails before the route reads the body."""
+    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
+    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
+    reads: list[bool] = []
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        """Record a body read."""
+        reads.append(True)
+        return {"type": "http.request", "body": b"x", "more_body": len(reads) < 3}
+
+    async def send(message: dict) -> None:
+        """Keep the answer."""
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "server": ("test", 80),
+        "path": frame_path,
+        "raw_path": frame_path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"test"), (b"content-length", length.encode("latin-1"))],
+    }
+    anyio.run(harness.app, scope, receive, send)
+    assert sent[0]["status"] == 413
+    assert b"artifacts.runtime.too_large" in sent[1]["body"]
+    assert reads == []
+
+
+def test_a_chunked_body_over_the_limit_stops_at_the_limit(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A body with no length gets 413 once the count passes the limit, and the rest stays unread."""
+    monkeypatch.setattr(artifact_runtime, "MAX_REQUEST_BYTES", 10)
+    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
+    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
+    yielded: list[int] = []
+
+    async def chunks() -> AsyncIterator[bytes]:
+        """Yield many small chunks and count them."""
+        for _ in range(100):
+            yielded.append(1)
+            yield b"12345"
+
+    async def post() -> httpx.Response:
+        """Send the chunked body."""
+        transport = httpx.ASGITransport(app=harness.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(frame_path, content=chunks())
+
+    response = anyio.run(post)
+    assert (response.status_code, response.json()["code"]) == (413, "artifacts.runtime.too_large")
+    assert len(yielded) < 100
+
+
+def test_a_body_at_the_limit_reaches_the_app_intact(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A body of exactly the limit passes whole; one more byte is 413."""
+    monkeypatch.setattr(artifact_runtime, "MAX_REQUEST_BYTES", 10)
+    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
+    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
+    bodies: list[bytes] = []
+
+    def record_serve(*values: object) -> FrameResponse:
+        """Keep the body the route sends on."""
+        bodies.append(values[6])  # type: ignore[arg-type]
+        return FrameResponse(200, b"ok", {})
+
+    harness.runtime.serve = record_serve  # type: ignore[method-assign]
+    assert harness.client.post(frame_path, content=b"0123456789").status_code == 200
+    assert bodies == [b"0123456789"]
+    assert harness.client.post(frame_path, content=b"01234567890").status_code == 413
+    assert bodies == [b"0123456789"]
