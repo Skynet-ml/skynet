@@ -1,0 +1,729 @@
+/*
+ * node --test cannot load .tsx, so this runs through jiti (schema.test.ts spawns
+ * it inside `npm run test:unit`). To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { after, it } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { act } from "react";
+
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+// The classic JSX transform the test loader applies reads a global React.
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  CustomEvent: dom.window.CustomEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  Node: dom.window.Node,
+  Element: dom.window.Element,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  // No test here should reach the network.
+  fetch: () => new Promise<Response>(() => {}),
+});
+after(() => dom.window.close());
+// The real Hebrew catalog, so the error text carries its path and name.
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = buildActiveCatalog("he");
+
+const { createRoot } = await import("react-dom/client");
+const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { setClientLocale } = await import("@/shared/lib/runtime-locale");
+const { ARTIFACT_BUDGET_EVENT } = await import("../lib/bridge-protocol");
+const { ComponentView } = await import("./ComponentView");
+const { defaultLabelingView } = await import("./default-labeling-view");
+const { ARTIFACT_DATA_EVENT } = await import("./use-dataset-rows");
+const { ArtifactPreview } = await import("../components/renderers");
+
+// A right-to-left row value, built from code points because the lint rule keeps Hebrew literals out of code.
+const HEBREW_ROW = String.fromCodePoint(0x05e9, 0x05d5, 0x05e8, 0x05d4, 0x20, 0x05d2);
+
+type Row = { id: number; rev: string; values: Record<string, unknown> };
+
+/** A fake bridge over an in-memory dataset; each test changes what it needs. */
+function fakeApi(initial: Row[]) {
+  const rows = initial.map((r) => ({ ...r, values: { ...r.values } }));
+  const api = {
+    rows,
+    reads: 0,
+    writes: [] as Array<Array<{ id: number; rev: string; values: Record<string, unknown> }>>,
+    calls: [] as Array<{ model: string; prompt: string }>,
+    readError: null as unknown,
+    writeError: null as unknown,
+    modelAnswer: (_prompt: string): Promise<unknown> => Promise.resolve({ text: "{}", spent_cents: 1, cap_cents: 100 }),
+    dataRead: async (_id: string, params: { limit: number; offset: number }) => {
+      api.reads += 1;
+      if (api.readError) throw api.readError;
+      return {
+        dataset_id: "d1",
+        columns: ["text", "label", "label_reason"],
+        rows: rows.slice(params.offset, params.offset + params.limit).map((r) => ({ ...r, values: { ...r.values } })),
+        total: rows.length,
+        offset: params.offset,
+        limit: params.limit,
+      };
+    },
+    writeColumns: async (_id: string, writes: Array<{ id: number; rev: string; values: Record<string, unknown> }>) => {
+      api.writes.push(writes);
+      if (api.writeError) {
+        const error = api.writeError;
+        api.writeError = null;
+        throw error;
+      }
+      const revs: Record<string, string> = {};
+      for (const w of writes) {
+        const row = rows.find((r) => r.id === w.id)!;
+        assert.equal(w.rev, row.rev, "a write sends the row's latest revision");
+        Object.assign(row.values, w.values);
+        row.rev = `${row.rev}+`;
+        revs[String(w.id)] = row.rev;
+      }
+      return { written: writes.length, columns: [], created_columns: [], revs };
+    },
+    modelCall: async (_id: string, params: { model: string; prompt: string }) => {
+      api.calls.push(params);
+      return api.modelAnswer(params.prompt);
+    },
+  };
+  return api;
+}
+
+const ROWS: Row[] = [
+  { id: 1, rev: "r1", values: { text: "first row", label: null } },
+  { id: 2, rev: "r2", values: { text: "second row", label: null } },
+  { id: 3, rev: "r3", values: { text: HEBREW_ROW, label: null } },
+];
+
+const VIEW = JSON.stringify(
+  defaultLabelingView({ labels: ["spam", "ham"], reasonColumn: "label_reason", model: "m1" }),
+);
+
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+async function mount(api: ReturnType<typeof fakeApi>, content = VIEW, onError: (m: string) => void = () => {}) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(<ComponentView content={content} title="Labels" artifactId="a1" onError={onError} api={api} />);
+  });
+  await settle();
+  return {
+    host,
+    unmount: () => {
+      act(() => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+const text = (host: HTMLElement) => host.textContent ?? "";
+const button = (host: HTMLElement, label: string) => {
+  const found = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(label));
+  assert.ok(found, `button "${label}"`);
+  return found;
+};
+async function click(el: HTMLElement) {
+  await act(async () => {
+    el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+  });
+  await settle();
+}
+async function press(host: HTMLElement, key: string, target?: Element) {
+  const el = target ?? host.querySelector('[role="region"]')!;
+  await act(async () => {
+    el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  await settle();
+}
+async function type(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+}
+const shownRow = (host: HTMLElement) => host.querySelector("section dl dd")?.textContent ?? "";
+
+void it("a bad view sends its error, with the path and the name, to the pane's notice", async () => {
+  const errors: string[] = [];
+  const api = fakeApi(ROWS);
+  const view = await mount(api, JSON.stringify({ children: [{ type: "chart" }] }), (m) => errors.push(m));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0]!, /chart/);
+  assert.match(errors[0]!, /\$\.children\[0\]\.type/);
+  assert.ok(text(view.host).includes(msg("artifacts.kit.view_error")));
+  assert.equal(api.reads, 0, "a bad view reads no rows");
+  view.unmount();
+});
+
+void it("the preview draws a component view with the kit, not a frame", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(<ArtifactPreview kind="component_view" content="{" title="T" onError={() => {}} />);
+  });
+  assert.equal(host.querySelector("iframe"), null);
+  assert.ok(text(host).includes(msg("artifacts.kit.view_error")));
+  act(() => root.unmount());
+});
+
+void it("a choice saves at once with the row's revision and the progress counts it", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  assert.equal(shownRow(view.host), "first row");
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.progress.count", { done: 0, total: 3 })));
+  await click(button(view.host, "ham"));
+  assert.deepEqual(api.writes, [[{ id: 1, rev: "r1", values: { label: "ham" } }]]);
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.progress.count", { done: 1, total: 3 })));
+  assert.equal(button(view.host, "ham").getAttribute("aria-pressed"), "true");
+  // The next save of the row uses the new revision.
+  await click(button(view.host, "spam"));
+  assert.deepEqual(api.writes[1], [{ id: 1, rev: "r1+", values: { label: "spam" } }]);
+  view.unmount();
+});
+
+void it("a failed save shows its error on the row and keeps the value for a retry", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = { status: 500, code: "x" };
+  await click(button(view.host, "spam"));
+  const alert = view.host.querySelector('[role="alert"]');
+  assert.ok(alert?.textContent?.includes(msg("artifacts.kit.save.failed")));
+  assert.equal(button(view.host, "spam").getAttribute("aria-pressed"), "true", "the value stays on screen");
+  await click(button(view.host, msg("artifacts.retry")));
+  assert.equal(api.writes.length, 2);
+  assert.equal(api.rows[0]!.values.label, "spam");
+  assert.equal(view.host.querySelector('[role="alert"]'), null);
+  view.unmount();
+});
+
+void it("a conflict takes the new revision, so the retry writes over it", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "ham";
+  api.writeError = {
+    status: 409,
+    code: "artifacts.bridge.conflict",
+    params: { row_id: 1, rev: "r9", current: { text: "first row", label: "ham" } },
+  };
+  await click(button(view.host, "spam"));
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.conflict")));
+  assert.equal(button(view.host, "spam").getAttribute("aria-pressed"), "true");
+  await click(button(view.host, msg("artifacts.retry")));
+  assert.deepEqual(api.writes[1], [{ id: 1, rev: "r9", values: { label: "spam" } }]);
+  view.unmount();
+});
+
+void it("the view writes more than one column: typed text saves on Enter, which moves on", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const input = view.host.querySelector<HTMLInputElement>('input[type="text"]')!;
+  assert.ok(input.closest("label")?.textContent?.includes("label_reason"), "the field has an accessible name");
+  await type(input, "looks like spam");
+  assert.equal(api.writes.length, 0, "typing alone does not save");
+  await press(view.host, "Enter", input);
+  assert.deepEqual(api.writes, [[{ id: 1, rev: "r1", values: { label_reason: "looks like spam" } }]]);
+  assert.equal(shownRow(view.host), "second row");
+  view.unmount();
+});
+
+void it("number keys pick a label; in Hebrew the left arrow and J go to the next row", async () => {
+  setClientLocale("he");
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  await press(view.host, "2");
+  assert.deepEqual(api.writes[0], [{ id: 1, rev: "r1", values: { label: "ham" } }]);
+  await press(view.host, "ArrowLeft");
+  assert.equal(shownRow(view.host), "second row");
+  await press(view.host, "j");
+  assert.equal(shownRow(view.host), HEBREW_ROW);
+  await press(view.host, "ArrowRight");
+  assert.equal(shownRow(view.host), "second row");
+  await press(view.host, "k");
+  assert.equal(shownRow(view.host), "first row");
+  // Keys typed in a field stay in the field.
+  await press(view.host, "1", view.host.querySelector('input[type="search"]')!);
+  assert.equal(api.writes.length, 1);
+  view.unmount();
+});
+
+void it("in English the right arrow goes to the next row", async () => {
+  setClientLocale("en");
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  await press(view.host, "ArrowRight");
+  assert.equal(shownRow(view.host), "second row");
+  await press(view.host, "ArrowLeft");
+  assert.equal(shownRow(view.host), "first row");
+  view.unmount();
+  setClientLocale("he");
+});
+
+void it("the not-labeled filter keeps the current row until the user moves on", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const filter = [...view.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')][0]!;
+  await click(filter);
+  await press(view.host, "1");
+  assert.equal(shownRow(view.host), "first row", "the labeled row stays while it is current");
+  await press(view.host, "j");
+  assert.equal(shownRow(view.host), "second row");
+  await press(view.host, "k");
+  assert.equal(shownRow(view.host), "second row", "the labeled row left the filtered list");
+  view.unmount();
+});
+
+void it("the rows read again on focus and on a data notification", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const before = api.reads;
+  api.rows[1]!.values.label = "spam";
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  assert.equal(api.reads, before + 1);
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.progress.count", { done: 1, total: 3 })));
+  await act(async () => {
+    window.dispatchEvent(new dom.window.CustomEvent(ARTIFACT_DATA_EVENT, { detail: { artifactId: "other" } }));
+  });
+  await settle();
+  assert.equal(api.reads, before + 1, "another artifact's notification is ignored");
+  await act(async () => {
+    window.dispatchEvent(new dom.window.CustomEvent(ARTIFACT_DATA_EVENT, { detail: { artifactId: "a1" } }));
+  });
+  await settle();
+  assert.equal(api.reads, before + 2);
+  view.unmount();
+});
+
+void it("shows the states: no dataset, empty dataset, load error and all labeled", async () => {
+  const none = fakeApi(ROWS);
+  none.readError = { status: 409, code: "artifacts.bridge.no_dataset" };
+  let view = await mount(none);
+  assert.ok(text(view.host).includes(msg("artifacts.kit.no_dataset")));
+  assert.ok(button(view.host, msg("artifacts.kit.pick_dataset")));
+  view.unmount();
+
+  view = await mount(fakeApi([]));
+  assert.ok(text(view.host).includes(msg("artifacts.kit.empty")));
+  view.unmount();
+
+  const broken = fakeApi(ROWS);
+  broken.readError = { status: 500 };
+  view = await mount(broken);
+  assert.ok(text(view.host).includes(msg("artifacts.kit.load_failed")));
+  view.unmount();
+
+  view = await mount(fakeApi(ROWS.map((r) => ({ ...r, values: { ...r.values, label: "spam" } }))));
+  assert.ok(text(view.host).includes(msg("artifacts.kit.progress.all_done")));
+  view.unmount();
+});
+
+void it("AI help suggests a label through model.call and saves only on accept", async () => {
+  const api = fakeApi(ROWS);
+  api.modelAnswer = () => Promise.resolve({ text: 'Answer: {"label": "spam", "label_reason": "ads"}', spent_cents: 1, cap_cents: 50 });
+  const view = await mount(api);
+  await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+  assert.equal(api.calls[0]?.model, "m1");
+  assert.match(api.calls[0]!.prompt, /first row/);
+  assert.equal(api.writes.length, 0, "a suggestion does not save by itself");
+  await click(button(view.host, msg("artifacts.kit.ai.accept")));
+  assert.deepEqual(api.writes, [[{ id: 1, rev: "r1", values: { label: "spam", label_reason: "ads" } }]]);
+  view.unmount();
+});
+
+void it("a model call that needs a budget asks the chat once and says so in the panel", async () => {
+  const api = fakeApi(ROWS);
+  api.modelAnswer = () =>
+    Promise.reject({
+      status: 402,
+      code: "artifacts.bridge.budget_needed",
+      params: { default_cap_cents: 500, estimate: { low_cents: 1, high_cents: 2, byok: false } },
+    });
+  const asked: unknown[] = [];
+  const listen = (event: Event) => asked.push((event as CustomEvent).detail);
+  window.addEventListener(ARTIFACT_BUDGET_EVENT, listen);
+  const view = await mount(api);
+  await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+  await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+  window.removeEventListener(ARTIFACT_BUDGET_EVENT, listen);
+  assert.equal(asked.length, 1, "one open question at a time");
+  const detail = asked[0] as { kind: string; defaultCapCents: number; artifactId: string };
+  assert.equal(detail.kind, "budget_needed");
+  assert.equal(detail.defaultCapCents, 500);
+  assert.equal(detail.artifactId, "a1");
+  assert.ok(text(view.host).includes(msg("artifacts.kit.model.budget_needed")));
+  view.unmount();
+});
+
+void it("the judge tests its prompt on labeled rows and shows the agreement rate", async () => {
+  const api = fakeApi([
+    { id: 1, rev: "r1", values: { text: "a", label: "spam" } },
+    { id: 2, rev: "r2", values: { text: "b", label: "ham" } },
+    { id: 3, rev: "r3", values: { text: "c", label: null } },
+  ]);
+  api.modelAnswer = () => Promise.resolve({ text: '{"label": "spam"}', spent_cents: 1, cap_cents: 50 });
+  const view = await mount(api);
+  const judge = view.host.querySelector(`section[aria-label="${msg("artifacts.kit.judge.title")}"]`)!;
+  assert.equal(judge.querySelectorAll("button").length, 1, "only the test button: no run on all rows before background jobs");
+  await click(button(view.host, formatMsg("artifacts.kit.judge.test", { n: 2 })));
+  assert.equal(api.calls.length, 2);
+  assert.ok(
+    text(view.host).includes(formatMsg("artifacts.kit.judge.agreement", { percent: 50, agreed: 1, total: 2 })),
+  );
+  view.unmount();
+});
+
+const { suggestionPrompt } = await import("./AiHelpPanel");
+
+const NUMBER_VIEW = JSON.stringify(
+  defaultLabelingView({ labels: ["spam", "ham"], reasonColumn: "label_reason", confidenceColumn: "score" }),
+);
+const numberInput = (host: HTMLElement) => host.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!;
+async function blur(input: HTMLInputElement) {
+  await act(async () => {
+    input.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true }));
+  });
+  await settle();
+}
+
+void it("a failed save on a row the user left shows a banner, and its retry saves it", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = { status: 500, code: "x" };
+  await click(button(view.host, "spam"));
+  await press(view.host, "j");
+  assert.equal(shownRow(view.host), "second row");
+  const banner = view.host.querySelector('[role="alert"]');
+  assert.ok(banner?.textContent?.includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })));
+  await click(button(banner as HTMLElement, msg("artifacts.retry")));
+  assert.equal(api.rows[0]!.values.label, "spam");
+  assert.equal(view.host.querySelector('[role="alert"]'), null);
+  view.unmount();
+});
+
+void it("a number that is not valid keeps the user on the row and saves nothing", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  await type(numberInput(view.host), "5");
+  await press(view.host, "j");
+  assert.equal(shownRow(view.host), "first row");
+  assert.equal(api.writes.length, 0);
+  assert.equal(numberInput(view.host).value, "5", "the typed text stays");
+  assert.equal(numberInput(view.host).getAttribute("aria-invalid"), "true");
+  view.unmount();
+});
+
+void it("partial number input such as '-' does not clear the saved value", async () => {
+  const api = fakeApi(ROWS.map((r) => ({ ...r, values: { ...r.values, score: 0.5 } })));
+  const view = await mount(api, NUMBER_VIEW);
+  await type(numberInput(view.host), "-");
+  assert.equal(numberInput(view.host).value, "-");
+  await blur(numberInput(view.host));
+  assert.equal(api.writes.length, 0, "the partial text does not save as an empty cell");
+  assert.equal(api.rows[0]!.values.score, 0.5);
+  view.unmount();
+});
+
+void it("confirm saves the typed text once and moves on; on the last row it saves once and stays", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  await type(view.host.querySelector<HTMLInputElement>('input[type="text"]')!, "why");
+  await click(button(view.host, msg("artifacts.kit.confirm")));
+  assert.equal(api.writes.length, 1);
+  assert.equal(shownRow(view.host), "second row");
+  await press(view.host, "j");
+  await type(view.host.querySelector<HTMLInputElement>('input[type="text"]')!, "last");
+  await click(button(view.host, msg("artifacts.kit.confirm")));
+  assert.equal(api.writes.length, 2);
+  assert.equal(shownRow(view.host), HEBREW_ROW);
+  view.unmount();
+});
+
+void it("the view keys still work while a choice or a move button has focus", async () => {
+  setClientLocale("en");
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  await press(view.host, "2", button(view.host, "spam"));
+  assert.deepEqual(api.writes[0], [{ id: 1, rev: "r1", values: { label: "ham" } }]);
+  await press(view.host, "j", button(view.host, msg("artifacts.kit.next")));
+  assert.equal(shownRow(view.host), "second row");
+  await press(view.host, "ArrowLeft", button(view.host, msg("artifacts.kit.previous")));
+  assert.equal(shownRow(view.host), "first row");
+  // Enter on a button is the button's own click, not a confirm.
+  await press(view.host, "Enter", button(view.host, msg("artifacts.kit.previous")));
+  assert.equal(shownRow(view.host), "first row");
+  view.unmount();
+  setClientLocale("he");
+});
+
+void it("a read that began before a save does not undo the save, and the next save uses the new revision", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const read = api.dataRead;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  api.dataRead = async (id, params) => {
+    // The read takes its rows now, before the save, and answers after it.
+    const page = await read(id, params);
+    await gate;
+    return page;
+  };
+  const before = api.reads;
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await click(button(view.host, "spam"));
+  assert.equal(api.rows[0]!.values.label, "spam");
+  release();
+  await settle();
+  assert.equal(api.reads, before + 1, "one read, no loop");
+  assert.equal(button(view.host, "spam").getAttribute("aria-pressed"), "true", "the stale read keeps the saved value");
+  api.dataRead = read;
+  await click(button(view.host, "ham"));
+  assert.deepEqual(api.writes.at(-1), [{ id: 1, rev: "r1+", values: { label: "ham" } }]);
+  view.unmount();
+});
+
+void it("a conflict with no revision says the row is gone and offers no retry", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1, rev: null, current: null } };
+  await click(button(view.host, "spam"));
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.gone")));
+  assert.equal(
+    [...view.host.querySelectorAll("button")].some((b) => b.textContent === msg("artifacts.retry")),
+    false,
+  );
+  view.unmount();
+});
+
+void it("a late AI answer for an older question does not replace the latest one", async () => {
+  const api = fakeApi(ROWS);
+  const answers: Array<(value: unknown) => void> = [];
+  api.modelAnswer = () => new Promise((resolve) => answers.push(resolve));
+  const view = await mount(api);
+  await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+  await press(view.host, "j");
+  await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+  await act(async () => answers[1]!({ text: '{"label": "ham"}', spent_cents: 1, cap_cents: 50 }));
+  await settle();
+  await act(async () => answers[0]!({ text: '{"label": "spam"}', spent_cents: 1, cap_cents: 50 }));
+  await settle();
+  await click(button(view.host, msg("artifacts.kit.ai.accept")));
+  assert.deepEqual(api.writes, [[{ id: 2, rev: "r2", values: { label: "ham" } }]]);
+  view.unmount();
+});
+
+void it("a search that leaves out the current row moves to the first row it keeps", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  await type(view.host.querySelector<HTMLInputElement>('input[type="search"]')!, "second");
+  await settle();
+  assert.equal(shownRow(view.host), "second row");
+  view.unmount();
+});
+
+void it("the judge prompt leaves out the columns of the other controls", async () => {
+  const api = fakeApi([
+    { id: 1, rev: "r1", values: { text: "a", label: "spam", label_reason: "hidden-reason" } },
+    { id: 2, rev: "r2", values: { text: "b", label: "ham", label_reason: "hidden-reason" } },
+  ]);
+  api.modelAnswer = () => Promise.resolve({ text: '{"label": "spam"}', spent_cents: 1, cap_cents: 50 });
+  const view = await mount(api);
+  await click(button(view.host, formatMsg("artifacts.kit.judge.test", { n: 2 })));
+  assert.equal(api.calls.length, 2);
+  for (const call of api.calls) assert.doesNotMatch(call.prompt, /hidden-reason/);
+  view.unmount();
+});
+
+void it("the AI prompt stays under the bridge's prompt limit for a very large row", () => {
+  const values = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`c${i}`, "\"".repeat(5_000)]));
+  const prompt = suggestionPrompt({ id: 1, rev: "r", values }, [{ column: "label", control: "single", options: ["a"] }], "g".repeat(20_000));
+  assert.ok(prompt.length < 100_000, `prompt length ${prompt.length}`);
+});
+
+void it("Enter on a focused choice is the choice's own click: the view does not move or cancel it", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const choice = button(view.host, "spam");
+  const event = new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  await act(async () => {
+    choice.dispatchEvent(event);
+  });
+  await settle();
+  assert.equal(event.defaultPrevented, false, "the browser still clicks the button");
+  assert.equal(shownRow(view.host), "first row");
+  view.unmount();
+});
+
+void it("typed text stays with its row when a search moves to another row", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  await type(numberInput(view.host), "5");
+  const search = view.host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await type(search, "second");
+  await settle();
+  assert.equal(shownRow(view.host), "second row");
+  assert.equal(numberInput(view.host).value, "", "row A's text does not show on row B");
+  await type(search, "");
+  await press(view.host, "k");
+  assert.equal(shownRow(view.host), "first row");
+  assert.equal(numberInput(view.host).value, "5", "row A keeps its typed text");
+  assert.equal(api.writes.length, 0);
+  view.unmount();
+});
+
+void it("the judge test stops when the view closes", async () => {
+  const api = fakeApi([
+    { id: 1, rev: "r1", values: { text: "a", label: "spam" } },
+    { id: 2, rev: "r2", values: { text: "b", label: "ham" } },
+  ]);
+  const answers: Array<(value: unknown) => void> = [];
+  api.modelAnswer = () => new Promise((resolve) => answers.push(resolve));
+  const view = await mount(api);
+  await click(button(view.host, formatMsg("artifacts.kit.judge.test", { n: 2 })));
+  assert.equal(api.calls.length, 1);
+  view.unmount();
+  answers[0]!({ text: '{"label": "spam"}', spent_cents: 1, cap_cents: 50 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(api.calls.length, 1, "no paid call after the view closes");
+});
+
+void it("a control on a column named like an object member works", async () => {
+  const api = fakeApi(ROWS.map((r) => ({ ...r, values: { ...r.values, toString: null } })));
+  const content = JSON.stringify({
+    label_column: "toString",
+    children: [{ type: "row_viewer" }, { type: "label_controls", controls: [{ column: "toString", control: "single", options: ["a", "b"] }] }],
+  });
+  const view = await mount(api, content);
+  await press(view.host, "j");
+  assert.equal(shownRow(view.host), "second row");
+  await press(view.host, "1");
+  assert.deepEqual(api.writes[0], [{ id: 2, rev: "r2", values: { toString: "a" } }]);
+  view.unmount();
+});
+
+void it("a save queued behind a conflict waits for the user's retry", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const write = api.writeColumns;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let first = true;
+  api.writeColumns = async (id, writes) => {
+    if (!first) return write(id, writes);
+    first = false;
+    api.writes.push(writes);
+    await gate;
+    api.rows[0]!.rev = "r9";
+    api.rows[0]!.values.label = "agent";
+    throw { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1, rev: "r9", current: { text: "first row", label: "agent" } } };
+  };
+  await click(button(view.host, "spam"));
+  await click(button(view.host, "ham"));
+  release();
+  await settle();
+  assert.equal(api.writes.length, 1, "the queued save does not write over the other change");
+  assert.equal(api.rows[0]!.values.label, "agent");
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.conflict")));
+  await click(button(view.host, msg("artifacts.retry")));
+  assert.deepEqual(api.writes.at(-1), [{ id: 1, rev: "r9", values: { label: "ham" } }]);
+  view.unmount();
+});
+
+void it("loads a row image only after a click, and only from https", async () => {
+  const view = JSON.parse(VIEW) as { children: Array<{ type: string }> };
+  view.children = view.children.map((node) =>
+    node.type === "row_viewer"
+      ? { type: "row_viewer", fields: [{ column: "text" }, { column: "pic", format: "image_url" }] }
+      : node,
+  );
+  const api = fakeApi([
+    { id: 1, rev: "r1", values: { text: "a", pic: "https://img.example/cat.png", label: null } },
+    { id: 2, rev: "r2", values: { text: "b", pic: "http://img.example/dog.png", label: null } },
+  ]);
+  const shown = await mount(api, JSON.stringify(view));
+  assert.ok(!shown.host.querySelector("img"), "no image request");
+  const load = formatMsg("artifacts.kit.row.load_image", { host: "img.example" });
+  await click(button(shown.host, load));
+  assert.equal(shown.host.querySelector("img")?.getAttribute("src"), "https://img.example/cat.png");
+  await press(shown.host, "j");
+  assert.ok(!shown.host.querySelector("img"), "no image request");
+  assert.ok(text(shown.host).includes(msg("artifacts.kit.row.bad_image")));
+  assert.ok(!text(shown.host).includes(load));
+  shown.unmount();
+});
+
+void it("closing the view saves typed text and still sends a queued save", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const write = api.writeColumns;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let first = true;
+  api.writeColumns = async (id, writes) => {
+    if (first) {
+      first = false;
+      await gate;
+    }
+    return write(id, writes);
+  };
+  await click(button(view.host, "spam"));
+  await click(button(view.host, "ham"));
+  await type(view.host.querySelector<HTMLInputElement>('input[type="text"]')!, "typed");
+  view.unmount();
+  release();
+  await settle();
+  assert.deepEqual(api.writes, [
+    [{ id: 1, rev: "r1", values: { label: "spam" } }],
+    [{ id: 1, rev: "r1+", values: { label: "ham", label_reason: "typed" } }],
+  ]);
+});
+
+void it("the table page follows the current row after a page turn by hand", async () => {
+  const many: Row[] = Array.from({ length: 4 }, (_, i) => ({ id: i + 1, rev: `r${i + 1}`, values: { text: `row ${i + 1}`, label: null } }));
+  const table = JSON.stringify({
+    version: 1,
+    children: [{ type: "data_table", page_size: 2 }, { type: "row_viewer" }, { type: "label_controls", controls: [{ column: "label", control: "single", options: ["spam", "ham"] }] }],
+  });
+  const view = await mount(fakeApi(many), table);
+  const page = (n: number) => formatMsg("artifacts.kit.table.page", { n, total: 2 });
+  assert.ok(text(view.host).includes(page(1)));
+  await click(view.host.querySelector<HTMLElement>(`button[aria-label="${msg("artifacts.kit.table.next_page")}"]`)!);
+  assert.ok(text(view.host).includes(page(2)));
+  await press(view.host, "j");
+  assert.equal(shownRow(view.host), "row 2");
+  assert.ok(text(view.host).includes(page(1)), "the table turns back to the current row");
+  view.unmount();
+});
+
+void it("a filter bar with no controls shows no label filter", async () => {
+  const view = await mount(fakeApi(ROWS), JSON.stringify({ version: 1, children: [{ type: "filter_bar" }, { type: "row_viewer" }] }));
+  assert.ok(view.host.querySelector('input[type="search"]'));
+  assert.ok(!view.host.querySelector('input[type="checkbox"]'), "no label filter");
+  view.unmount();
+});
+
+void it("the progress bar shows 100% only when every row has a label", async () => {
+  const rows: Row[] = Array.from({ length: 200 }, (_, i) => ({ id: i + 1, rev: `r${i + 1}`, values: { text: `t${i}`, label: i ? "spam" : null } }));
+  const view = await mount(fakeApi(rows));
+  const fill = view.host.querySelector<HTMLElement>('[role="progressbar"] > div')!;
+  assert.equal(fill.style.width, "99%");
+  view.unmount();
+});
