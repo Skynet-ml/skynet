@@ -727,6 +727,9 @@ void it("Send to agent sends the error and shows the chat; on a phone it closes 
         onShowChat={() => void shown++}
       />,
     );
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
     await act(async () => void openArtifact({ id: "a1" }));
     await flush();
     const iframe = document.querySelector("iframe");
@@ -748,6 +751,9 @@ void it("Send to agent sends the error and shows the chat; on a phone it closes 
     assert.equal(sent.length, 1, `phone=${phone}: the error goes to the agent`);
     assert.equal(shown, 1, `phone=${phone}: the chat comes on screen`);
     assert.equal(document.querySelector('[role="dialog"]'), null, `phone=${phone}: no dialog covers the chat`);
+    // A send has no card to focus, so the closed dialog gives the focus back to its opener.
+    if (phone) assert.equal(document.activeElement, opener, "phone: the focus goes back to the opener");
+    opener.remove();
     await act(async () => void openArtifact({ id: "a1" }));
     await view.unmount();
   }

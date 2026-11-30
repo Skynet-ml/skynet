@@ -478,9 +478,15 @@ export function AgenticIde({
     if (tabs) setTab("changes");
     else setPaneOpen(true);
   }, [phone, tabs, setTab]);
+  const chatTab = React.useRef<HTMLButtonElement>(null);
   const showChat = React.useCallback(() => {
-    if (tabs) setTab("chat");
-  }, [tabs, setTab]);
+    // A minimized floating chat hides its messages, so the card or the sent message shows only when it opens.
+    setChatExpanded(true);
+    if (!tabs || tab === "chat") return;
+    setTab("chat");
+    // The switch hides the pane that held the focus. A scroll to a card then moves the focus on.
+    requestAnimationFrame(() => chatTab.current?.focus());
+  }, [tabs, tab, setTab]);
 
   const review = (
     <ReviewPane
@@ -633,6 +639,7 @@ export function AgenticIde({
           role="tablist"
         >
           <button
+            ref={chatTab}
             type="button"
             role="tab"
             aria-selected={tab === "chat"}

@@ -31,8 +31,8 @@ export function ArtifactDialog({
   /** Bring the chat on screen before "Show in chat" scrolls to the card. */
   onShowChat?: () => void;
 }) {
-  // "Show in chat" closes the dialog first; the scroll waits for its focus to go back.
-  const showAfterClose = React.useRef<(() => void) | null>(null);
+  // "Show in chat" and "Send to agent" close the dialog first; the scroll waits for its focus to go back.
+  const showAfterClose = React.useRef<{ show?: () => void } | null>(null);
   // The dialog has no trigger, so Radix would put the focus on the body when it closes.
   const [opener] = React.useState(() =>
     typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null),
@@ -45,16 +45,18 @@ export function ArtifactDialog({
         className="inset-0 flex h-dvh max-h-none w-full max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 shadow-none sm:max-w-none"
         style={{ zIndex: 50 }}
         onCloseAutoFocus={(event) => {
-          const show = showAfterClose.current;
-          if (!show) {
-            if (!opener?.isConnected) return;
-            event.preventDefault();
-            return opener.focus();
-          }
+          const after = showAfterClose.current;
           showAfterClose.current = null;
+          if (after) onShowChat?.();
+          if (after?.show) {
+            event.preventDefault();
+            requestAnimationFrame(after.show);
+            return;
+          }
+          // A send has no card to focus, so the focus goes back as on a plain close.
+          if (!opener?.isConnected) return;
           event.preventDefault();
-          onShowChat?.();
-          requestAnimationFrame(show);
+          opener.focus();
         }}
       >
         <DialogTitle className="sr-only">{tab.title || msg("artifacts.untitled")}</DialogTitle>
@@ -66,7 +68,7 @@ export function ArtifactDialog({
           onSendError={onSendError}
           onBack={onClose}
           onShowChat={(show) => {
-            showAfterClose.current = show;
+            showAfterClose.current = { show };
             onClose();
           }}
         />
@@ -206,7 +208,7 @@ export function PaneHost({
             onSendError={onSendError}
             onShowChat={(show) => {
               onShowChat?.();
-              requestAnimationFrame(show);
+              if (show) requestAnimationFrame(show);
             }}
           />
         </div>
