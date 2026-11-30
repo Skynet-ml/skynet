@@ -15,7 +15,8 @@ import anyio
 import httpx
 import pytest
 
-from core.service_gateway.agents import pi_bridge
+from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
+from core.service_gateway.agents import generalist, pi_bridge
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
     TOOL_BRIDGE_EXTENSION,
@@ -463,6 +464,14 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     fake = _Clock(1.0)
     monkeypatch.setattr(pi_bridge, "monotonic", fake)
     return fake
+
+
+def test_streamed_tools_are_the_artifact_tools_that_write_full_content() -> None:
+    """The streamed names match the agent's artifact tools, so a rename cannot stop the stream silently."""
+    assert pi_bridge._STREAMED_CONTENT_TOOLS < generalist._ARTIFACT_TOOLS
+    for body in (ArtifactCreateRequest, ArtifactRewriteRequest):
+        assert pi_bridge._STREAMED_ARG in body.model_fields
+    assert pi_bridge._STREAMED_ARG not in ArtifactUpdateRequest.model_fields
 
 
 def test_translator_streams_artifact_content_in_order_with_escapes_decoded(clock: _Clock) -> None:
