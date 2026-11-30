@@ -213,6 +213,10 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         "stage_sample_dataset_datasets_samples",
         # Replaces a tagging session's rubric and task; the next labels follow it.
         "save_tagging_guide_for_agent",
+        # Each write adds a version of a page in the chat, and the older versions stay (SKY-1047).
+        "create_artifact",
+        "rewrite_artifact",
+        "update_artifact",
     }
 )
 
@@ -1484,6 +1488,19 @@ _POST_SUBMIT_TOOLS = frozenset(
         "bulk_delete_jobs_optimizations_bulk_delete_post",
     }
 )
+# The artifact routes of SKY-1046. Only the chat with no wizard screen gets
+# them, and only while ``artifacts_enabled`` is on (SKY-1047).
+_ARTIFACT_TOOLS = frozenset(
+    {"create_artifact", "rewrite_artifact", "update_artifact", "get_artifact", "list_artifacts"}
+)
+# The artifact tools whose route names the chat; the turn fills it in.
+_CHAT_ARTIFACT_TOOLS = frozenset({"create_artifact", "list_artifacts"})
+# The agent knows neither the chat id nor the id of the message it writes.
+_RUNTIME_ARTIFACT_ARGS = frozenset({"conversation_id", "message_id"})
+# ``_strip_schema_noise`` in ``mcp_mount`` drops every schema key named
+# ``title``, so the create tool loses its required title argument on the way
+# to the agent. The turn puts it back, as ``ArtifactCreateRequest`` states it.
+_ARTIFACT_TITLE_ARG = {"type": "string", "minLength": 1, "maxLength": 200, "description": "The title."}
 
 
 def _name_set(state: WizardState) -> bool:
@@ -1542,6 +1559,8 @@ def tools_for(state: WizardState) -> set[str]:
         The set of MCP tool names allowed for this wizard state.
     """
     allowed = set(_ALWAYS_TOOLS) | set(_POST_SUBMIT_TOOLS)
+    if settings.artifacts_enabled:
+        allowed |= _ARTIFACT_TOOLS
     if _dataset_ready(state):
         allowed |= _DATASET_READY_TOOLS
     # A repository run often has no dataset, and the static code check reads
@@ -2776,6 +2795,60 @@ def note_sample_language(tool: dspy.Tool, reply_language: str) -> dspy.Tool:
     return tool
 
 
+def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.Tool:
+    """Bind an artifact tool to the turn's chat.
+
+    The agent cannot know the chat id or the id of the message it writes, so
+    both leave the arguments. The create and list calls get this chat's id,
+    and the tool refuses an id the model sends anyway. The create tool also gets
+    back the ``title`` argument that the MCP schema trim removes.
+
+    Args:
+        tool: An MCP tool about to be offered to the agent.
+        conversation_id: The stored chat of the turn; ``None`` leaves the
+            tool as it is, because the turn then offers no artifact tool.
+
+    Returns:
+        ``tool``, with its arguments narrowed and its call bound in place
+        when it is an artifact tool.
+    """
+    if tool.name not in _ARTIFACT_TOOLS or conversation_id is None:
+        return tool
+    tool.args = {key: value for key, value in tool.args.items() if key not in _RUNTIME_ARTIFACT_ARGS}
+    tool.arg_types = {key: value for key, value in (tool.arg_types or {}).items() if key not in _RUNTIME_ARTIFACT_ARGS}
+    tool.arg_desc = {key: value for key, value in (tool.arg_desc or {}).items() if key not in _RUNTIME_ARTIFACT_ARGS}
+    if tool.name == "create_artifact" and "title" not in tool.args:
+        tool.args["title"] = dict(_ARTIFACT_TITLE_ARG)
+        tool.arg_types["title"] = str
+        tool.arg_desc["title"] = _ARTIFACT_TITLE_ARG["description"]
+    # dspy then refuses a chat or message id from the model before the
+    # approval card and the auto-review show it as the call's arguments.
+    tool.has_kwargs = False
+    original = tool.func
+    chat_bound = tool.name in _CHAT_ARTIFACT_TOOLS
+
+    async def bound(*args: Any, **kwargs: Any) -> Any:
+        """Call the route with this chat's id in place of any id the model sent.
+
+        Args:
+            *args: Positional arguments, passed on unchanged.
+            **kwargs: The call's arguments.
+
+        Returns:
+            The route's result.
+        """
+        kwargs = {key: value for key, value in kwargs.items() if key not in _RUNTIME_ARTIFACT_ARGS}
+        if chat_bound:
+            kwargs["conversation_id"] = conversation_id
+        result = original(*args, **kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+    tool.func = bound
+    return tool
+
+
 # The agent's instructions: the turn protocol (tools, then one ``submit``) as
 # well as the product rules. :class:`GeneralistSig` carries them as its
 # docstring; the constant exists so tests can assert on the text directly.
@@ -3111,6 +3184,42 @@ Capabilities worth knowing about:
 * Run privacy: runs are private by default (excluded from public
   Explore). Set ``is_private`` to false via update_wizard_state ONLY
   when the user explicitly asks to make the run public.
+* Artifacts: an artifact is a page next to this chat, made with
+  ``create_artifact``. Make one for content the user reads or uses
+  again and that is longer than about 15 lines: a report, a document,
+  code, a chart, a data view, a small tool. Do not make one for a short
+  answer, a question, a status line or content the user reads only
+  once; write that in the reply. Make at most one artifact for each
+  message, unless the user asks for more.
+  ``list_artifacts`` returns this chat's artifacts with their newest
+  content, so call ``get_artifact`` only for an artifact you did not
+  just list. Read the newest content before you change it. For a small
+  change, call ``update_artifact`` with one exact string that occurs
+  once in that content and its replacement. For a
+  large change, call ``rewrite_artifact`` with the full new content.
+  Each write makes a new version; never create a second artifact to
+  change the first.
+  Choose the kind that fits the content: markdown for text and
+  reports; code for a source file the user reads or copies; html for a
+  page with layout and interaction; svg for a static graphic; diagram
+  for a flow, a sequence or a structure as diagram text; react for an
+  interactive view with state; component_view for a view built only
+  from the Skynet component kit; app for a full application with its
+  own server.
+  A page gets Skynet data only through the bridge API: its blocks read
+  and write the bound dataset, keep storage for the artifact, call
+  models, use connectors and start jobs. Never call the network from
+  artifact code (no fetch, no request to an outside URL); an app calls
+  only its own server and the bridge API. To bind a
+  dataset, send its id from ``list_datasets_for_agent`` as dataset_id
+  when you create the artifact. Only a dataset with the owner role
+  binds; a dataset shared with the user does not. For labeling and data
+  views, use the component kit first, and write your own code only for
+  what the kit does not have. Labels are dataset columns that a run can read.
+  Every page supports Hebrew and right-to-left text: set the text
+  direction from the language, use start and end in place of left and
+  right, and keep code left-to-right. Never put a secret, a token, a
+  password or a key in artifact code.
 * Never inline dataset rows into tool arguments. The wizard stages the
   parsed rows on the backend after upload and surfaces a
   ``staged_dataset_id`` in the wizard_state snapshot. If it is absent
@@ -3348,7 +3457,15 @@ _GITHUB_READ_RULE = (
 # A rule that tells the agent to call one of these tools leaves the prompt on a turn without that tool:
 # a screen agent told about a tool it could not call said the action was done (SKY-745).
 _TURN_TOOL_RULES = frozenset(
-    {"open_page", "update_wizard_state", "list_models_for_agent", WRITE_FILE_TOOL, EDIT_FILE_TOOL, *GITHUB_READ_TOOLS}
+    {
+        "open_page",
+        "update_wizard_state",
+        "list_models_for_agent",
+        WRITE_FILE_TOOL,
+        EDIT_FILE_TOOL,
+        *GITHUB_READ_TOOLS,
+        *_ARTIFACT_TOOLS,
+    }
 )
 _BACKTICKED_NAME = re.compile(r"``(\w+)``")
 SCREEN_FOCUS: dict[str, str] = {
@@ -4434,6 +4551,9 @@ async def _drive_generalist_agent(
     async with _mcp_session(mcp_url, auth_header=auth_header) as session, AsyncExitStack() as stack:
         listing = await session.list_tools()
         allowed_names = screen_tools(tools_for(wizard_state), wizard_state)
+        if feedback_target is None:
+            # An artifact belongs to a stored chat, so a chat that is not stored gets no artifact tool.
+            allowed_names -= _ARTIFACT_TOOLS
         github_tools = await _github_repo_tools(stack, wizard_state, allowed_names, github_token)
         staged_id = wizard_state.get("staged_dataset_id") or None
         # The MCP session is bound to THIS loop. The Pi relay runs tool
@@ -4448,7 +4568,10 @@ async def _drive_generalist_agent(
         screen = wizard_state.get("wizard_screen") if "wizard_screen" in wizard_state else None
         dspy_tools = [
             _wrap_tool_with_approval(
-                note_sample_language(scope_wizard_tool(tool_from_mcp(session, spec), wizard_state), reply_language),
+                scope_artifact_tool(
+                    note_sample_language(scope_wizard_tool(tool_from_mcp(session, spec), wizard_state), reply_language),
+                    feedback_target.conversation_id if feedback_target else None,
+                ),
                 trust_mode=trust_mode,
                 registry=registry,
                 emit=emit,
