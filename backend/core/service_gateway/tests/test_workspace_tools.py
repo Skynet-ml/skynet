@@ -370,12 +370,235 @@ def test_the_coding_agent_hand_off_is_gone() -> None:
 
 
 def test_workspace_tools_are_offered_on_the_metric_and_check_screens_only() -> None:
-    """The four tools exist on the Metric screen and on the Check screen, which fixes metric.py, and nowhere else."""
+    """The four tools exist on the Metric screen and on the Check screen, which fixes metric.py, and nowhere else.
+
+    The Repository screen gets only the two read tools, so it describes the code it read (SKY-756).
+    """
     turn = _TurnAuthoringFlag()
     tools = [LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL]
     assert list(_tools(_REPO_METRIC, turn)) == tools
     assert list(_tools({**_REPO_METRIC, "wizard_screen": "check"}, turn)) == tools
+    assert list(_tools({**_REPO_METRIC, "wizard_screen": "artifact"}, turn)) == [LIST_REPO_TOOL, READ_REPO_TOOL]
     assert _tools({**_REPO_METRIC, "wizard_screen": "budget"}, turn) == {}
+
+
+async def test_repo_screen_read_tools_without_a_repository_return_the_cannot_open_error() -> None:
+    """With no repository set, the Repository screen's reads return the reason, not a crash (SKY-756)."""
+    tools = _tools({"wizard_screen": "artifact"}, _TurnAuthoringFlag())
+
+    assert await tools[LIST_REPO_TOOL].acall() == {"error": "No repository is chosen yet."}
+    assert await tools[READ_REPO_TOOL].acall(path="README.md") == {"error": "No repository is chosen yet."}
+
+
+def _two_repos(monkeypatch: pytest.MonkeyPatch, refs: dict[str, list[str]]) -> None:
+    """Stand in for GitHub with two repositories that each list their own README.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        refs: Collects each repository's tree refs, by full name.
+    """
+
+    def tree_entries(token: str | None, full_name: str, branch: str) -> dict[str, Any]:
+        """List the README of ``full_name`` and record the ref."""
+        refs.setdefault(full_name, []).append(branch)
+        return {"entries": [{"path": "README.md", "type": "file", "size": 10}], "truncated": False}
+
+    def read_text_file(token: str | None, full_name: str, branch: str, path: str, max_bytes: int) -> tuple[str, bool]:
+        """Return the repository's name as the README text."""
+        return f"readme of {full_name}", False
+
+    monkeypatch.setattr(workspace_tools.github, "tree_entries", tree_entries)
+    monkeypatch.setattr(repo_browser.github, "read_text_file", read_text_file)
+
+
+# The Repository screen once the Basics step is done, so a repository write is in order.
+_REPO_SCREEN: dict[str, Any] = {
+    "wizard_screen": "artifact",
+    "github_connected": True,
+    "job_name": "Faster tests",
+    "task_objective": "Make the test suite pass faster",
+}
+
+
+def _repository_write(state: dict[str, Any], turn: _TurnAuthoringFlag) -> Any:
+    """Gate a stand-in ``update_wizard_state`` the way a screen turn does.
+
+    Args:
+        state: The turn-start wizard state.
+        turn: The turn's shared flag, which the write updates.
+
+    Returns:
+        The gated tool; call ``func._async_body(repository=...)`` to write.
+    """
+
+    async def update_wizard_state(repository: str = "") -> dict[str, Any]:
+        """Echo the write as the wizard route does."""
+        return {"wizard_state": {"repository": repository}}
+
+    return _wrap_tool_with_approval(
+        dspy.Tool(update_wizard_state, name="update_wizard_state"),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(**state),
+        authoring_flag=turn,
+    )
+
+
+@pytest.mark.asyncio
+async def test_repo_screen_reads_the_repository_set_during_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read, then a repository set in the turn, then a read: the second read opens the new one (SKY-756)."""
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    assert await tools[LIST_REPO_TOOL].acall() == {"error": "No repository is chosen yet."}
+    await write.func._async_body(repository="me/first")
+    assert "readme of me/first" in await tools[LIST_REPO_TOOL].acall()
+    await write.func._async_body(repository="me/second")
+    assert "readme of me/second" in await tools[READ_REPO_TOOL].acall(path="README.md")
+    assert list(refs) == ["me/first", "me/second"]
+
+
+_OLD_WITH_DRAFTS: dict[str, Any] = {
+    **_REPO_SCREEN,
+    "repository": "me/old",
+    "repo_branch": "dev",
+    "workspace_files": {"metric.py": "x = 1\n"},
+    "workspace_base": "b" * 40,
+}
+
+
+@pytest.mark.asyncio
+async def test_a_new_repository_is_not_read_at_the_old_drafts_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The old repository's drafts and base commit stay with it; the new one is read at its own branch (SKY-756)."""
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    state = {**_OLD_WITH_DRAFTS, "workspace_deleted": ["README.md"]}
+    tools = _tools(state, turn, lambda: "gh-token")
+    await _repository_write(state, turn).func._async_body(repository="me/new")
+
+    assert "readme of me/new" in await tools[READ_REPO_TOOL].acall(path="README.md")
+    assert refs == {"me/new": [_HEAD]}
+
+
+@pytest.mark.asyncio
+async def test_a_new_repository_is_read_at_its_default_branch_not_the_old_branch(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """The old repository's branch stays with it, so the new one opens at its default branch (SKY-756).
+
+    The form clears the branch on a repository change; the agent's reads do the same.
+    """
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+    await _repository_write(state, turn).func._async_body(repository="me/new")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == ["dev", None]
+
+
+@pytest.mark.asyncio
+async def test_a_repository_picked_again_is_not_read_at_its_old_branch(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A, then B, then A in one turn: A opens at its default branch, as the form cleared the branch (SKY-756)."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    await write.func._async_body(repository="me/new")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+    await write.func._async_body(repository="me/old")
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_repository_picked_again_is_not_read_at_its_old_drafts_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A, then B, then A in one turn: the form cleared A's drafts, so A is read at its head, not the old base (SKY-756)."""
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    tools = _tools(_OLD_WITH_DRAFTS, turn, lambda: "gh-token")
+    write = _repository_write(_OLD_WITH_DRAFTS, turn)
+
+    await write.func._async_body(repository="me/new")
+    assert "readme of me/new" in await tools[READ_REPO_TOOL].acall(path="README.md")
+    await write.func._async_body(repository="me/old")
+    assert "readme of me/old" in await tools[READ_REPO_TOOL].acall(path="README.md")
+
+    assert refs == {"me/new": [_HEAD], "me/old": [_HEAD]}
+
+
+@pytest.mark.asyncio
+async def test_a_repository_picked_again_with_no_read_between_drops_its_branch_and_drafts(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A, then B, then A with no read between: the first read opens A at its default ref (SKY-756).
+
+    The write records the change, so a read that never saw B still drops
+    A's old branch and drafts base, as the form cleared them.
+    """
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    tools = _tools(_OLD_WITH_DRAFTS, turn, lambda: "gh-token")
+    write = _repository_write(_OLD_WITH_DRAFTS, turn)
+
+    await write.func._async_body(repository="me/new")
+    await write.func._async_body(repository="me/old")
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == [None]
+    assert refs == {"me/old": [_HEAD]}
+
+
+@pytest.mark.asyncio
+async def test_writing_the_same_repository_again_keeps_its_branch(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A write of the repository the turn started with is no source change, so its branch stays (SKY-756)."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+
+    await _repository_write(state, turn).func._async_body(repository="me/old")
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == ["dev"]
+
+
+@pytest.mark.asyncio
+async def test_switching_repositories_keeps_one_read_limit_for_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reopen on another repository keeps the turn's read count, so A, B, A cannot read three limits (SKY-756)."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    served = 0
+    for repository in ("me/first", "me/second", "me/first"):
+        await write.func._async_body(repository=repository)
+        for _ in range(repo_browser.READS_PER_TURN):
+            result = await tools[READ_REPO_TOOL].acall(path="README.md")
+            served += "readme of" in str(result)
+
+    assert served == repo_browser.READS_PER_TURN
 
 
 def test_open_repo_reads_the_run_ref_not_the_default_branch(
@@ -1636,12 +1859,12 @@ async def test_a_draft_written_after_a_read_records_the_commit_it_read(monkeypat
 
 
 @pytest.mark.parametrize(("trust_mode", "asks"), [("ask", True), ("auto_safe", False), ("yolo", False)])
-def test_the_file_tools_ask_only_in_ask_mode_and_wizard_writes_never_do(trust_mode: str, asks: bool) -> None:
-    """Ask mode gates the file tools; the screen's wizard writes stay ungated in every mode."""
+def test_the_file_tools_and_wizard_writes_ask_only_in_ask_mode(trust_mode: str, asks: bool) -> None:
+    """Ask mode gates the file tools and the screen's wizard writes (SKY-755); protected settings always ask."""
     assert generalist_module._needs_approval(WRITE_FILE_TOOL, trust_mode) is asks
     assert generalist_module._needs_approval(EDIT_FILE_TOOL, trust_mode) is asks
-    assert generalist_module._screen_needs_approval("update_wizard_state", trust_mode) is False
-    assert generalist_module._screen_needs_approval("change_protected_setting", trust_mode) is True
+    assert generalist_module._needs_approval("update_wizard_state", trust_mode) is asks
+    assert generalist_module._needs_approval("change_protected_setting", trust_mode) is True
 
 
 @pytest.mark.asyncio

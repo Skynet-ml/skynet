@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 from collections.abc import AsyncIterator, Iterable
@@ -24,7 +25,7 @@ from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Us
 
 from core.config import settings
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents import pi_react
+from core.service_gateway.agents import pi_react, web_tools
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError
 from core.service_gateway.agents.generalist import (
@@ -321,7 +322,9 @@ async def test_tool_results_errors_and_unknown_tools() -> None:
     assert failed.is_error
     assert failed.text.startswith("Execution error in _explode:")
     assert "no such thing" in failed.text
-    assert unknown == ToolOutcome("Unknown tool: nope", is_error=True)
+    assert unknown == ToolOutcome(
+        "Unknown tool: nope. You can call: _lookup, _explode, _as_dict, submit.", is_error=True
+    )
 
 
 async def test_refused_submit_is_taken_back_and_the_turn_goes_on() -> None:
@@ -1182,3 +1185,151 @@ async def test_native_model_does_not_take_the_text_path() -> None:
     assert _merge(chunks)["tool_calls"][0]["function"]["name"] == "_lookup"
     assert lm.requests[0]["tools"]
     assert "[[ ## tool_calls ## ]]" not in json.dumps(lm.requests[0]["messages"][-1])
+
+
+# Backticked words in the setup prompts that name a field, a screen, an engine or a value, not a tool.
+_NOT_TOOLS = frozenset(
+    {
+        "artifact",
+        "ascent_toml",
+        "assistant_message",
+        "auto",
+        "autoresearch",
+        "autosaddler",
+        "autotag_running",
+        "best_of_n",
+        "bitbucket",
+        "brief",
+        "budget",
+        "cases",
+        "changed_repository_files",
+        "check",
+        "column_mapping",
+        "command",
+        "compose",
+        "continue_blocked_by",
+        "data_mode",
+        "dataset_columns",
+        "dataset_spec",
+        "dataset_warning",
+        "direction",
+        "dockerfile",
+        "editable",
+        "entry",
+        "expected",
+        "expected_field",
+        "exploits",
+        "feedback",
+        "files",
+        "fractions",
+        "full_name",
+        "gepa",
+        "github",
+        "github_connected",
+        "gitlab",
+        "headers",
+        "href",
+        "illegal",
+        "image",
+        "input",
+        "input_fields",
+        "is_private",
+        "job_description",
+        "job_name",
+        "locale",
+        "manual",
+        "mcp",
+        "meta_harness",
+        "metric",
+        "metric_code",
+        "mode",
+        "model_config",
+        "model_name",
+        "models",
+        "name",
+        "needs_dataset_spec",
+        "network",
+        "notes_from_earlier_screens",
+        "objective",
+        "optimizer_choice",
+        "output",
+        "overview",
+        "page_only",
+        "pairs",
+        "patch",
+        "path",
+        "plan",
+        "plan_remainders",
+        "plan_shares",
+        "preview",
+        "prompt",
+        "protected",
+        "provider",
+        "query",
+        "reference",
+        "reflection_model_config",
+        "reply_language",
+        "repo_provider",
+        "repository",
+        "require",
+        "row_count",
+        "run_code",
+        "saved",
+        "score",
+        "scores",
+        "screen_nav",
+        "services",
+        "setup",
+        "shinka_evolve",
+        "single",
+        "skipped",
+        "source",
+        "spending_floor_cents",
+        "spending_limit_usd",
+        "split",
+        "split_fractions",
+        "staged_dataset_id",
+        "tab",
+        "tagger_assist",
+        "target",
+        "task",
+        "task_background",
+        "task_objective",
+        "timeout",
+        "to",
+        "tools",
+        "url",
+        "user_message",
+        "vcpus",
+        "wizard_code_assist",
+        "wizard_screen",
+        "wizard_split_mode",
+        "wizard_state",
+    }
+)
+
+
+@pytest.mark.parametrize("screen", [*generalist_module._SCREEN_ORDER, None])
+async def test_setup_prompt_names_only_tools_of_the_turn(monkeypatch: pytest.MonkeyPatch, screen: str | None) -> None:
+    """Every backticked tool name in a setup prompt is a tool the turn offers (SKY-745).
+
+    A short name such as ``clone_job`` counts when a tool of the turn starts with it.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        screen: The wizard screen, or ``None`` for the chat with no screen.
+    """
+    monkeypatch.setattr(web_tools, "web_tools_enabled", lambda: True)
+    state = _READY if screen is None else {**_READY, "wizard_screen": screen}
+    _, _, lm = await _setup_turn(monkeypatch, state, "share_plan", {"plan": "Look."})
+    prompt = lm.requests[0]["messages"][0]["content"]
+    tools = {spec["function"]["name"] for spec in lm.requests[0]["tools"]}
+
+    unknown = {
+        name
+        for name in re.findall(r"``([a-z_][a-z0-9_]*)``", prompt)
+        if name not in tools and name not in _NOT_TOOLS and not any(tool.startswith(f"{name}_") for tool in tools)
+    }
+
+    assert not unknown
+    assert _NOT_TOOLS.isdisjoint(generalist_module._TURN_TOOL_RULES | tools)
