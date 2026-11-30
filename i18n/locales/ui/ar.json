@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "تم حذف هذا العنصر.",
   "artifacts.frame_navigated": "حاولت المعاينة فتح صفحة أخرى.",
   "artifacts.preview_error": "توقفت المعاينة بسبب خطأ:",
+  "artifacts.preview_error_unknown": "خطأ غير معروف.",
   "artifacts.send_error": "إرسال إلى الوكيل",
   "artifacts.fix_prompt": "توقفت معاينة \"{title}\" بهذا الخطأ:\n\n{error}\n\nأصلح العنصر.",
   "artifacts.back": "رجوع",

@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "このアーティファクトは削除されました。",
   "artifacts.frame_navigated": "プレビューが別のページを開こうとしました。",
   "artifacts.preview_error": "プレビューがエラーで停止しました:",
+  "artifacts.preview_error_unknown": "不明なエラーです。",
   "artifacts.send_error": "エージェントに送信",
   "artifacts.fix_prompt": "「{title}」のプレビューが次のエラーで停止しました:\n\n{error}\n\nアーティファクトを修正してください。",
   "artifacts.back": "戻る",

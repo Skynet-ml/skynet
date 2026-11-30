@@ -106,6 +106,18 @@ test("the error hook posts through the parent it kept, also when the artifact re
   assert.deepEqual(stolen, []);
 });
 
+test("an error with no text posts an empty message, not \"undefined\"", () => {
+  const { on, posts } = runHook("t1");
+  on.error?.({ message: "" });
+  on.unhandledrejection?.({ reason: undefined });
+  assert.deepEqual(posts, [
+    { type: FRAME_ERROR, token: "t1", message: "" },
+    { type: FRAME_ERROR, token: "t1", message: "" },
+  ]);
+  // The host shows its own translated text for an empty message.
+  assert.equal(parseFrameError({ type: FRAME_ERROR, token: "a", message: "" }, "a"), "");
+});
+
 test("a download name is safe and has an extension", () => {
   assert.equal(downloadName("Report", "markdown"), "Report.md");
   assert.equal(downloadName("main.py", "code"), "main.py");

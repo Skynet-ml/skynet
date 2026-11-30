@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "Dieses Artefakt wurde gelöscht.",
   "artifacts.frame_navigated": "Die Vorschau versuchte, eine andere Seite zu öffnen.",
   "artifacts.preview_error": "Die Vorschau stoppte mit einem Fehler:",
+  "artifacts.preview_error_unknown": "Unbekannter Fehler.",
   "artifacts.send_error": "An den Agenten senden",
   "artifacts.fix_prompt": "Die Vorschau von „{title}“ stoppte mit diesem Fehler:\n\n{error}\n\nKorrigiere das Artefakt.",
   "artifacts.back": "Zurück",

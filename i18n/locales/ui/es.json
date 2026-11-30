@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "Este artefacto se eliminó.",
   "artifacts.frame_navigated": "La vista previa intentó abrir otra página.",
   "artifacts.preview_error": "La vista previa se detuvo con un error:",
+  "artifacts.preview_error_unknown": "Error desconocido.",
   "artifacts.send_error": "Enviar al agente",
   "artifacts.fix_prompt": "La vista previa de \"{title}\" se detuvo con este error:\n\n{error}\n\nCorrige el artefacto.",
   "artifacts.back": "Volver",

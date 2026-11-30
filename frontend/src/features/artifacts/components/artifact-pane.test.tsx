@@ -714,6 +714,24 @@ void it("a frame whose document leaves loses the frame, also with no second load
   await view.unmount();
 });
 
+void it("a frame error with no text shows the translated fallback", async () => {
+  const errors: string[] = [];
+  const view = await mount(<ArtifactFrame kind="html" content="<p>x" title="T" onError={(m) => errors.push(m)} />);
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  const token = /token:"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  await act(async () => {
+    window.dispatchEvent(
+      new dom.window.MessageEvent("message", {
+        data: { type: FRAME_ERROR, token, message: "" },
+        source: iframe.contentWindow,
+      }),
+    );
+  });
+  assert.deepEqual(errors, [msg("artifacts.preview_error_unknown")]);
+  await view.unmount();
+});
+
 void it("a new document gets a new token, so a late error from the old one is ignored", async () => {
   const errors: string[] = [];
   const frame = (content: string) => (

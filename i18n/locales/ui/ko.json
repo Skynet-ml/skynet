@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "이 아티팩트는 삭제되었습니다.",
   "artifacts.frame_navigated": "미리 보기가 다른 페이지를 열려고 했습니다.",
   "artifacts.preview_error": "미리 보기가 오류로 중지되었습니다:",
+  "artifacts.preview_error_unknown": "알 수 없는 오류입니다.",
   "artifacts.send_error": "에이전트에게 보내기",
   "artifacts.fix_prompt": "\"{title}\" 미리 보기가 다음 오류로 중지되었습니다:\n\n{error}\n\n아티팩트를 수정하세요.",
   "artifacts.back": "뒤로",

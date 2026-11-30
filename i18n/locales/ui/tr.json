@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "Bu yapıt silindi.",
   "artifacts.frame_navigated": "Önizleme başka bir sayfa açmaya çalıştı.",
   "artifacts.preview_error": "Önizleme bir hatayla durdu:",
+  "artifacts.preview_error_unknown": "Bilinmeyen hata.",
   "artifacts.send_error": "Ajana gönder",
   "artifacts.fix_prompt": "\"{title}\" önizlemesi şu hatayla durdu:\n\n{error}\n\nYapıtı düzelt.",
   "artifacts.back": "Geri",

@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "Цей артефакт видалено.",
   "artifacts.frame_navigated": "Попередній перегляд спробував відкрити іншу сторінку.",
   "artifacts.preview_error": "Попередній перегляд зупинився з помилкою:",
+  "artifacts.preview_error_unknown": "Невідома помилка.",
   "artifacts.send_error": "Надіслати агенту",
   "artifacts.fix_prompt": "Попередній перегляд «{title}» зупинився з цією помилкою:\n\n{error}\n\nВиправ артефакт.",
   "artifacts.back": "Назад",

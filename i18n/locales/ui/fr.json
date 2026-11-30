@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "Cet artefact a été supprimé.",
   "artifacts.frame_navigated": "L’aperçu a tenté d’ouvrir une autre page.",
   "artifacts.preview_error": "L’aperçu s’est arrêté sur une erreur :",
+  "artifacts.preview_error_unknown": "Erreur inconnue.",
   "artifacts.send_error": "Envoyer à l’agent",
   "artifacts.fix_prompt": "L’aperçu de « {title} » s’est arrêté sur cette erreur :\n\n{error}\n\nCorrige l’artefact.",
   "artifacts.back": "Retour",

@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "Questo artefatto è stato eliminato.",
   "artifacts.frame_navigated": "L’anteprima ha provato ad aprire un’altra pagina.",
   "artifacts.preview_error": "L’anteprima si è fermata con un errore:",
+  "artifacts.preview_error_unknown": "Errore sconosciuto.",
   "artifacts.send_error": "Invia all’agente",
   "artifacts.fix_prompt": "L’anteprima di \"{title}\" si è fermata con questo errore:\n\n{error}\n\nCorreggi l’artefatto.",
   "artifacts.back": "Indietro",

@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "این خروجی حذف شد.",
   "artifacts.frame_navigated": "پیش‌نمایش تلاش کرد صفحهٔ دیگری را باز کند.",
   "artifacts.preview_error": "پیش‌نمایش با خطا متوقف شد:",
+  "artifacts.preview_error_unknown": "خطای ناشناخته.",
   "artifacts.send_error": "ارسال به عامل",
   "artifacts.fix_prompt": "پیش‌نمایش «{title}» با این خطا متوقف شد:\n\n{error}\n\nخروجی را اصلاح کن.",
   "artifacts.back": "بازگشت",

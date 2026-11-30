@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "此产物已删除。",
   "artifacts.frame_navigated": "预览尝试打开另一个页面。",
   "artifacts.preview_error": "预览因错误而停止：",
+  "artifacts.preview_error_unknown": "未知错误。",
   "artifacts.send_error": "发送给代理",
   "artifacts.fix_prompt": "“{title}”的预览因以下错误而停止：\n\n{error}\n\n请修复该产物。",
   "artifacts.back": "返回",

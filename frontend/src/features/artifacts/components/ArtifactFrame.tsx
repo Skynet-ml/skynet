@@ -54,7 +54,7 @@ export function ArtifactFrame({
         return onErrorRef.current(msg("artifacts.frame_navigated"));
       }
       const error = parseFrameError(event.data, token);
-      if (error) onErrorRef.current(error);
+      if (error !== null) onErrorRef.current(error || msg("artifacts.preview_error_unknown"));
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);

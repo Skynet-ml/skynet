@@ -4730,6 +4730,7 @@
   "artifacts.deleted": "呢個成品已經刪咗。",
   "artifacts.frame_navigated": "預覽想開另一個網頁。",
   "artifacts.preview_error": "預覽出錯停咗：",
+  "artifacts.preview_error_unknown": "未知錯誤。",
   "artifacts.send_error": "交俾代理",
   "artifacts.fix_prompt": "「{title}」嘅預覽因為呢個錯誤停咗：\n\n{error}\n\n修好個成品。",
   "artifacts.back": "返回",
