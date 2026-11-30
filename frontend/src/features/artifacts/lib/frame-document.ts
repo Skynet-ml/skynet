@@ -51,11 +51,11 @@ function script(src: string, integrity: string): string {
 // with data in the URL. The sandbox keeps the app's cookies, storage and DOM
 // away. What can leave is the artifact's own content, what the user types into
 // the preview, and the app page's URL: a srcdoc document takes the parent's URL
-// as its base, so document.baseURI shows the page's path and query. When the
-// frame moves, the error hook posts as the document leaves and ArtifactFrame
-// removes the frame, so the other page does not stay on screen. A second load
-// of the frame removes it too. A frame that runs scripts shows only after its
-// own document says it loaded, so a move before the first load never shows.
+// as its base, so document.baseURI shows the page's path and query. A frame
+// that runs scripts shows only while its own document says it loaded. When the
+// document leaves, ArtifactFrame hides the frame, and removes it unless the
+// document says it loaded again in time, as a reload does. So a move, also one
+// before the first load, does not show the other page.
 // The hook is a guard against mistakes, not against a hostile artifact: the
 // artifact's code runs in the same document and can remove the hook's
 // listeners, for example with document.open(). It then can move the frame to
@@ -99,8 +99,10 @@ function errorHook(token: string): string {
     `function send(m){P.postMessage({type:${type},token:T,message:m==null?"":String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
     // The URL parser trims C0 control characters and spaces, an inline SVG link may use
-    // xlink:href, and the path finds a link inside an open shadow root.
-    `function frag(e){var p=e.composedPath(),a=null;for(var i=0;!a&&i<p.length;i++)if(p[i].localName==="a"||p[i].localName==="area")a=p[i];` +
+    // xlink:href, and the path finds a link inside an open shadow root. A click on a
+    // control inside the link is the control's, so the link does not follow it.
+    `function frag(e){var p=e.composedPath(),a=null;for(var i=0;!a&&i<p.length;i++){var n=p[i].localName;` +
+    `if(n==="input"||n==="button"||n==="label"||n==="summary")return null;if(n==="a"||n==="area")a=p[i]}` +
     `var h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").replace(/^[\\0- ]+|[\\0- ]+$/g,"");return h&&h.charAt(0)==="#"?h:null}` +
     // The capture listener adds the jump as the last listener of this click: on the window,
     // or on the link for a click that does not bubble. So every handler of the artifact
@@ -109,7 +111,9 @@ function errorHook(token: string): string {
     // blocks the other page at once and jumps after the handlers finish, unless one of
     // them cancels the click. Limits: after a stop, later handlers on the same element see
     // the click as cancelled; an inline handler that stops the click and returns false
-    // still jumps; and Event methods taken from a child frame get past the hook.
+    // still jumps; Event methods taken from a child frame get past the hook; and a click
+    // that a script makes inside a shadow root with no composed flag is not seen, so
+    // its link moves the frame and the frame goes.
     `var EP=Event.prototype,PD=EP.preventDefault,live=new WeakMap(),pend=[];` +
     `function stop(e){var s=live.get(e);if(!s||s.stopped)return;s.stopped=true;if(e.defaultPrevented)return;PD.call(e);s.after=true;` +
     `setTimeout(function(){if(!s.own)location.hash=s.h},0)}` +
@@ -127,9 +131,8 @@ function errorHook(token: string): string {
     `pend.push({e:e,t:t,fn:fn});t.addEventListener("click",fn)},true);` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
-    // Capture listeners on the window also see each image's and script's load. The hook's
-    // listeners come first, so the artifact cannot stop them. A load event the artifact
-    // makes is not trusted, and the artifact cannot change isTrusted.
+    // The hook's listeners come first, so the artifact cannot stop them. A load event the
+    // artifact makes is not trusted, and the artifact cannot change isTrusted.
     `addEventListener("load",function(e){if(e.isTrusted&&e.target===document)P.postMessage({type:${ready},token:T},"*")},true);` +
     `addEventListener("pagehide",function(){P.postMessage({type:${left},token:T},"*")},true);})()</script>`
   );

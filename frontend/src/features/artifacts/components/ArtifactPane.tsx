@@ -164,7 +164,11 @@ export function ArtifactPane({
         kind={kind}
         content={content}
         view={view}
-        onView={setView}
+        onView={(next) => {
+          // A preview that mounts again reports its own errors again.
+          if (next !== view) setError(null);
+          setView(next);
+        }}
         onBack={onBack}
         versions={
           artifact && versions.length > 0 && !tab.writing ? (

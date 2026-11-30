@@ -116,6 +116,7 @@ function freeSlot(tabs: readonly PaneTab[], key: string): string {
 export function paneReducer(state: PaneState, action: PaneAction): PaneState {
   const inner = action.type === "record" ? action.action : action;
   let closed = state.closed;
+  let lifted: { callId: string; key: string } | undefined;
   const has = (callId: string) => closed.some((c) => c.callId === callId);
   const without = (callId: string) => closed.filter((c) => c.callId !== callId);
   if (inner.type === "draft") {
@@ -126,7 +127,9 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
       return { ...state, closed: [...without(replaces), { callId, key: artifactId ?? draftKey(callId) }] };
   } else if (inner.type === "open") {
     // The saved artifact is news, so the finished call still opens its tab once. An open
-    // of the artifact again shows the draft of the call whose tab the user closed.
+    // of the artifact again shows the draft of the call whose tab the user closed, so the
+    // tab writes again for that call and its next chunk does not select it.
+    if (!inner.callId) lifted = closed.find((c) => c.key === inner.id);
     const kept = closed.filter((c) => c.callId !== inner.callId && c.key !== inner.id);
     if (kept.length !== closed.length) closed = kept;
   } else if (inner.type === "draft_end" && has(inner.callId)) {
@@ -136,7 +139,10 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
     if (tab?.writing && tab.callId) closed = [...closed, { callId: tab.callId, key: tab.key }];
   }
   const next = reduceTabs(state, action);
-  return next === state && closed === state.closed ? state : { tabs: next.tabs, selected: next.selected, closed };
+  const tabs = lifted
+    ? next.tabs.map((t) => (t.key === lifted.key ? { ...t, writing: true, callId: lifted.callId } : t))
+    : next.tabs;
+  return next === state && closed === state.closed ? state : { tabs, selected: next.selected, closed };
 }
 
 /** Apply one change to the tabs and the selection; `paneReducer` keeps the closed calls. */
@@ -159,6 +165,8 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
         failed: false,
         reload: 0,
       };
+      // A card click while a call writes only selects the tab, so the draft stays on screen.
+      if (existing?.writing && !action.callId) return { tabs: state.tabs, selected: action.id };
       // An older call's save reloads the artifact but keeps a newer call's draft on screen.
       if (existing?.writing && action.callId && existing.callId !== action.callId)
         return {

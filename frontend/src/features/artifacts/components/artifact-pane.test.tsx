@@ -680,10 +680,29 @@ void it("a writing tab the user closed and opened again shows the running call's
   state = paneReducer(state, { type: "close", key: "a1" });
   assert.deepEqual(paneReducer(state, draft("two")).tabs, []);
   state = paneReducer(state, { type: "open", id: "a1" });
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.callId, "c1");
+  // The next chunk does not take the user back from Changes.
+  state = paneReducer(state, { type: "select", key: CHANGES_TAB });
   state = paneReducer(state, draft("two"));
+  assert.equal(state.selected, CHANGES_TAB);
   assert.equal(state.tabs[0]?.writing, true);
   assert.equal(state.tabs[0]?.draft, "two");
   assert.deepEqual(state.closed, []);
+});
+
+void it("a card click while a call writes selects the tab and keeps the draft", () => {
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "A" });
+  state = paneReducer(state, {
+    type: "draft",
+    draft: { callId: "c2", artifactId: "a1", title: "", kind: null, content: "x" },
+  });
+  state = paneReducer(state, { type: "select", key: CHANGES_TAB });
+  state = paneReducer(state, { type: "open", id: "a1", version: 1 });
+  assert.equal(state.selected, "a1");
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.callId, "c2");
+  assert.equal(state.tabs[0]?.draft, "x");
 });
 
 void it("a started call that takes over a closed placeholder stays closed when it drafts again", () => {
@@ -907,8 +926,8 @@ void it("a preview that moves its frame to another page loses the frame and repo
   await view.unmount();
 });
 
-void it("a frame whose document leaves loses the frame, also with no second load", async () => {
-  // A script can move the frame before its first load ends, or to a page that never loads.
+void it("a frame whose document leaves is hidden at once and goes when no ready message comes", async () => {
+  // A script can move the frame to a page that never ends its load.
   const errors: string[] = [];
   const view = await mount(<ArtifactFrame kind="html" content="<p>x" title="T" onError={(m) => errors.push(m)} />);
   const iframe = view.host.querySelector("iframe");
@@ -925,9 +944,67 @@ void it("a frame whose document leaves loses the frame, also with no second load
   assert.ok(view.host.querySelector("iframe"), "a wrong token or a wrong source keeps the frame");
   assert.deepEqual(errors, []);
   await post({ type: FRAME_LEFT, token }, iframe.contentWindow);
+  assert.ok(view.host.querySelector('[role="status"]'), "the other page is covered at once");
+  assert.ok(view.host.querySelector("iframe")?.hasAttribute("inert"), "the other page gets no clicks or keys");
+  assert.deepEqual(errors, []);
+  await act(() => new Promise((r) => setTimeout(r, 5100)));
   assert.equal(view.host.querySelector("iframe"), null, "the frame goes");
   assert.deepEqual(errors, [msg("artifacts.frame_navigated")]);
   await view.unmount();
+});
+
+void it("a document that reloads itself shows again when it says it loaded", async () => {
+  // A game's "Play again" button often calls location.reload().
+  const errors: string[] = [];
+  const view = await mount(<ArtifactFrame kind="html" content="<p>x" title="T" onError={(m) => errors.push(m)} />);
+  await flush();
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const post = (type: string) =>
+    act(async () => {
+      window.dispatchEvent(new dom.window.MessageEvent("message", { data: { type, token }, source: iframe.contentWindow }));
+    });
+  await post(FRAME_READY);
+  await post(FRAME_LEFT);
+  await act(async () => void iframe.dispatchEvent(new dom.window.Event("load")));
+  await post(FRAME_READY);
+  await act(() => new Promise((r) => setTimeout(r, 2100)));
+  assert.equal(view.host.querySelector("iframe"), iframe, "the same frame stays");
+  assert.equal(view.host.querySelector('[role="status"]'), null, "the frame shows");
+  assert.deepEqual(errors, []);
+  await view.unmount();
+});
+
+void it("a preview error notice goes when the preview mounts again", async () => {
+  respond = (url) =>
+    Promise.resolve(
+      url.endsWith("/versions")
+        ? Response.json([])
+        : Response.json({ id: "a1", title: "Page", kind: "html", content: "<p>x", latest_version: 1 }),
+    );
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  await act(async () => {
+    window.dispatchEvent(
+      new dom.window.MessageEvent("message", {
+        data: { type: FRAME_ERROR, token, message: "boom" },
+        source: iframe.contentWindow,
+      }),
+    );
+  });
+  assert.ok(view.host.textContent?.includes("boom"));
+  const [preview, code] = view.host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
+  await act(async () => void code?.click());
+  await act(async () => void preview?.click());
+  assert.ok(view.host.querySelector("iframe"));
+  assert.ok(!view.host.textContent?.includes("boom"));
+  await view.unmount();
+  respond = RESPOND;
 });
 
 void it("a frame that loads another page before its own document loads never shows it", async () => {
@@ -975,9 +1052,8 @@ void it("a new document gets a new token, so a late error from the old one is ig
     <ArtifactFrame kind="html" content={content} title="T" onError={(m) => errors.push(m)} />
   );
   const view = await mount(frame("<p>old"));
-  const iframe = view.host.querySelector("iframe");
-  assert.ok(iframe);
-  const tokenOf = () => /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const iframe = () => view.host.querySelector("iframe");
+  const tokenOf = () => /,T="([^"]+)"/.exec(iframe()?.getAttribute("srcdoc") ?? "")?.[1];
   const oldToken = tokenOf();
   assert.ok(oldToken);
   await view.render(frame("<p>new"));
@@ -986,7 +1062,7 @@ void it("a new document gets a new token, so a late error from the old one is ig
       window.dispatchEvent(
         new dom.window.MessageEvent("message", {
           data: { type: FRAME_ERROR, token, message },
-          source: iframe.contentWindow,
+          source: iframe()?.contentWindow,
         }),
       );
     });
