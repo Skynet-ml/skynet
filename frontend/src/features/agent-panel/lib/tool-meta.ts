@@ -375,6 +375,21 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: PencilSimple,
   },
+  // The setup screen moves ask only in Ask mode (SKY-755); they move the wizard, never start a run.
+  continue_to_next_screen: {
+    title: () => msg("agent.tool.continue_to_next_screen.title"),
+    description: () => msg("agent.tool.continue_to_next_screen.description"),
+    confirmLabel: () => msg("agent.tool.screen_move.confirm"),
+    severity: "info",
+    icon: FlowArrow,
+  },
+  go_back_to_screen: {
+    title: () => msg("agent.tool.go_back_to_screen.title"),
+    description: () => msg("agent.tool.go_back_to_screen.description"),
+    confirmLabel: () => msg("agent.tool.screen_move.confirm"),
+    severity: "info",
+    icon: ClockCounterClockwise,
+  },
 };
 
 // Read-only / lookup tools (no TOOL_META entry, no approval card) fall through
@@ -391,9 +406,8 @@ const DEFAULT_META: ToolMetaDef = {
   icon: Check,
 };
 
-// Hebrew display labels for tools that aren't in TOOL_META — read-only
-// discovery / lookup tools that never trigger an approval card, so they
-// don't need icon/severity/description. Keeps tool rows from falling back
+// Tool row titles. Most are read-only lookup tools with no approval card, so
+// they need no icon/severity/description. Keeps tool rows from falling back
 // to an English-looking prettified snake_case (e.g. "list models for agent").
 const TOOL_TITLES: Record<string, LocaleString> = {
   list_models_for_agent: () =>
@@ -485,9 +499,7 @@ export const TOOL_ICONS: Record<string, Icon> = {
   get_setting: GearSix,
   open_page: ArrowSquareOut,
   remember_for_later: Feather,
-  continue_to_next_screen: FlowArrow,
   check_setup: SealCheck,
-  go_back_to_screen: ClockCounterClockwise,
   ask_user: ChatCenteredDots,
   turn_check: Check,
   search_repositories: GithubLogo,
@@ -533,6 +545,8 @@ export function getToolMeta(tool: string): ToolMeta {
   return { ...resolveMeta(DEFAULT_META), icon: TOOL_ICONS[tool] ?? DEFAULT_META.icon };
 }
 
+// A row title in TOOL_TITLES wins over the approval title, so a screen move's
+// row keeps its receipt wording ("Moved to the next screen").
 export function getToolTitle(tool: string): string {
-  return TOOL_META[tool]?.title() ?? TOOL_TITLES[tool]?.() ?? prettifyToolName(tool);
+  return TOOL_TITLES[tool]?.() ?? TOOL_META[tool]?.title() ?? prettifyToolName(tool);
 }
