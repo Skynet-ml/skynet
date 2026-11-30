@@ -10,6 +10,7 @@ import {
   kindLabel,
   openArtifact,
   publishArtifactDraft,
+  titleDir,
   useArtifactsEnabled,
   useChatCard,
   type ArtifactKind,
@@ -24,9 +25,6 @@ import { queueAgentPrompt } from "../lib/prompt-queue";
 // A call that ended this long ago is from a saved chat: its card does not open the pane.
 const FRESH_MS = 15_000;
 const stale = (endedAt: number | null) => Date.now() - (endedAt ?? 0) > FRESH_MS;
-// Chromium gives dir="auto" "ltr" when the text has no letter (for example "2026"),
-// so such a title gets no dir and keeps the UI direction (SKY-1070).
-const titleDir = (text: string) => (/\p{L}/u.test(text) ? "auto" : undefined);
 // Each call opens its artifact once, even when its card mounts again.
 const autoOpened = new Set<string>();
 // Rows that went while running. A started call of the same tool takes a

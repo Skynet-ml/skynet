@@ -12,9 +12,13 @@ import type { ArtifactKind } from "../lib/types";
 
 export type ArtifactView = "preview" | "code";
 
-// Chromium gives dir="auto" "ltr" when the text has no letter (for example "2026"),
-// so such a title gets no dir and keeps the UI direction (SKY-1070).
-const titleDir = (text: string) => (/\p{L}/u.test(text) ? "auto" : undefined);
+/**
+ * The dir for an artifact title. Chromium gives dir="auto" "ltr" when the text has no letter
+ * (for example "2026"), so such a title gets no dir and keeps the UI direction (SKY-1070).
+ * A letter is close to, not the same as, a bidi strong character: rare cases such as
+ * modifier letters (U+02B9) or Roman numerals can resolve differently.
+ */
+export const titleDir = (text: string) => (/\p{L}/u.test(text) ? "auto" : undefined);
 
 /** The kind's name for the header and the chat card. */
 export function kindLabel(kind: ArtifactKind | null): string {

@@ -1804,6 +1804,7 @@ void it("a header title with no letter leaves the title group in the UI directio
   );
   const h2 = view.host.querySelector("h2");
   assert.equal(h2?.textContent, "2026");
+  assert.equal(h2?.getAttribute("dir"), null);
   assert.equal(h2?.parentElement?.getAttribute("dir"), null);
   await view.unmount();
 });
