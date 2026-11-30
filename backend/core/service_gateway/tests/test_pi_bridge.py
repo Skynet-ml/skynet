@@ -446,7 +446,7 @@ class _Clock:
         self.step = step
 
     def __call__(self) -> float:
-        """Return the time, then move it by one step."""
+        """Move the time by one step, then return it."""
         self.now += self.step
         return self.now
 
