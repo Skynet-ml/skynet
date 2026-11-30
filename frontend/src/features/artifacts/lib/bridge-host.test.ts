@@ -125,6 +125,15 @@ describe("parseBridgeMessage", () => {
     assert.equal(parseBridgeMessage(request("1", "storage.set", { key: "k", value: keys }), TOKEN).kind, "reject");
   });
 
+  it("counts the empty slots of a sparse array", () => {
+    const start = Date.now();
+    for (const value of [new Array(1e8), Array(60).fill(new Array(1e7))]) {
+      const data = structuredClone(request("1", "storage.set", { key: "k", value }));
+      assert.deepEqual(parseBridgeMessage(data, TOKEN), { kind: "reject", id: "1", code: "invalid_message" });
+    }
+    assert.ok(Date.now() - start < 1000, `took ${Date.now() - start} ms`);
+  });
+
   it("counts one budget across all the rows of a write", () => {
     const big = Array.from({ length: 1000 }, () => 0);
     const rows = Array.from({ length: 500 }, (_, id) => ({ id, rev: "r", values: { label: big } }));

@@ -146,7 +146,12 @@ export function isJsonValue(value: unknown, depth = 0, budget: Budget = newBudge
   if (typeof value === "string") return (budget.chars -= value.length) >= 0;
   if (value === null || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every((item) => isJsonValue(item, depth + 1, budget));
+  if (Array.isArray(value)) {
+    // every() skips the empty slots of a sparse array, which postMessage copies for free and
+    // JSON writes as nulls, so the whole length counts against the budget first.
+    if ((budget.nodes -= value.length) < 0) return false;
+    return value.every((item) => isJsonValue(item, depth + 1, budget));
+  }
   if (!isObj(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
   return Object.entries(value).every(
     ([key, item]) => (budget.chars -= key.length) >= 0 && isJsonValue(item, depth + 1, budget),
