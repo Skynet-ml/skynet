@@ -209,11 +209,20 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
               onClick={() => {
                 kit.setValues(now.values);
                 setHelp({ state: "idle" });
+                kit.focusView();
               }}
             >
               {msg("artifacts.kit.ai.accept")}
             </Button>
-            <Button type="button" variant="ghost" size="xs" onClick={() => setHelp({ state: "idle" })}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                setHelp({ state: "idle" });
+                kit.focusView();
+              }}
+            >
               {msg("artifacts.kit.ai.dismiss")}
             </Button>
           </div>

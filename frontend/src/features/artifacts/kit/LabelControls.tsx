@@ -270,7 +270,10 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
                 variant="outline"
                 size="xs"
                 aria-describedby={`${errorId} ${errorId}-mine`}
-                onClick={() => kit.data.retry(row.id)}
+                onClick={() => {
+                  kit.data.retry(row.id);
+                  kit.focusView();
+                }}
               >
                 {msg("artifacts.kit.save.keep_mine")}
               </Button>
@@ -279,7 +282,10 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
                 variant="ghost"
                 size="xs"
                 aria-describedby={`${errorId} ${errorId}-mine`}
-                onClick={() => kit.data.discard(row.id)}
+                onClick={() => {
+                  kit.data.discard(row.id);
+                  kit.focusView();
+                }}
               >
                 {msg("artifacts.kit.save.keep_theirs")}
               </Button>
@@ -296,7 +302,10 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
                   variant="outline"
                   size="xs"
                   aria-describedby={errorId}
-                  onClick={() => kit.data.discard(row.id)}
+                  onClick={() => {
+                    kit.data.discard(row.id);
+                    kit.focusView();
+                  }}
                 >
                   {msg("shared.dismiss")}
                 </Button>
@@ -306,7 +315,10 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
                   variant="outline"
                   size="xs"
                   aria-describedby={errorId}
-                  onClick={() => kit.data.retry(row.id)}
+                  onClick={() => {
+                    kit.data.retry(row.id);
+                    kit.focusView();
+                  }}
                 >
                   {msg("artifacts.retry")}
                 </Button>

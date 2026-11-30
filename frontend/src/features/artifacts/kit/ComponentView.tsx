@@ -83,6 +83,8 @@ export interface KitState {
   /** Save the typed text, then go to the next row. */
   confirm: () => void;
   callModel: (model: string, prompt: string, maxTokens: number) => Promise<ModelAnswer>;
+  /** Focus the view, for a button that goes away after its click; else the focus drops to the page. */
+  focusView: () => void;
 }
 
 const ERROR_KEYS: Record<ViewError["code"], MessageKey> = {
@@ -475,6 +477,7 @@ function LiveView({
     [api, artifactId],
   );
 
+  const regionRef = React.useRef<HTMLDivElement>(null);
   const kit: KitState = {
     view,
     data,
@@ -502,6 +505,7 @@ function LiveView({
       else commitDrafts();
     },
     callModel,
+    focusView: () => regionRef.current?.focus(),
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -643,6 +647,7 @@ function LiveView({
   return (
     <div
       // The view takes keys only while focus is inside it, so the chat's typing is safe.
+      ref={regionRef}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       aria-label={view.title ?? title}

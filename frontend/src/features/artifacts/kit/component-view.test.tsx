@@ -1478,3 +1478,42 @@ void it("after Keep the other value, the next save on a row with typed text writ
   assert.equal(api.rows[0]!.values.label, "ham");
   view.unmount();
 });
+
+void it("a row button that goes away after its click gives the focus back to the view", async () => {
+  const api = fakeApi(ROWS);
+  api.modelAnswer = () => Promise.resolve({ text: 'Answer: {"label": "spam"}', spent_cents: 1, cap_cents: 50 });
+  const view = await mount(api);
+  const region = view.host.querySelector('[role="region"]')!;
+  const clickFocused = async (label: string) => {
+    const el = button(view.host, label);
+    el.focus();
+    await click(el);
+    assert.ok(region.contains(document.activeElement), `${label}: the focus stays in the view`);
+  };
+  for (const label of [msg("artifacts.kit.ai.accept"), msg("artifacts.kit.ai.dismiss")]) {
+    await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+    await clickFocused(label);
+  }
+  api.rows[0]!.rev = "r9";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "ham"));
+  await clickFocused(msg("artifacts.kit.save.keep_theirs"));
+  api.writeError = CONFLICT("spam");
+  api.rows[0]!.rev = "r8";
+  await click(button(view.host, "spam"));
+  api.writeError = { status: 500, code: "x" };
+  await clickFocused(msg("artifacts.kit.save.keep_mine"));
+  await clickFocused(msg("artifacts.retry"));
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1 } };
+  await click(button(view.host, "ham"));
+  await clickFocused(msg("shared.dismiss"));
+  view.unmount();
+});
+
+void it("the Cantonese kit strings use one word for a row", () => {
+  const catalog = buildActiveCatalog("yue") as Record<string, string>;
+  const kit = Object.entries(catalog).filter(([key]) => key.startsWith("artifacts.kit."));
+  assert.ok(kit.length > 0);
+  for (const [key, value] of kit) assert.ok(!value.includes("行"), key);
+  assert.equal(catalog["artifacts.kit.judge.test"]?.split("列").length, 2, "judge.test says 列 once");
+});
