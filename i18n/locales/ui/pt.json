@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "O artefato não carregou.",
   "artifacts.retry": "Tentar novamente",
   "artifacts.deleted": "Este artefato foi excluído.",
+  "artifacts.frame_navigated": "A pré-visualização tentou abrir outra página.",
   "artifacts.preview_error": "A pré-visualização parou com um erro:",
   "artifacts.send_error": "Enviar ao agente",
   "artifacts.fix_prompt": "A pré-visualização de \"{title}\" parou com este erro:\n\n{error}\n\nCorrija o artefato.",

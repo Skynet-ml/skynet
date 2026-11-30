@@ -17,12 +17,16 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { CircleNotch, FileText, Warning } from "@/shared/ui/icons";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
+import { isPendingToolCall } from "../lib/pending-tool-calls";
 import { queueAgentPrompt } from "../lib/prompt-queue";
 
 // A call that ended this long ago is from a saved chat: its card does not open the pane.
 const FRESH_MS = 15_000;
 // Each call opens its artifact once, even when its card mounts again.
 const autoOpened = new Set<string>();
+// Placeholder rows that went while running. A started call of the same tool
+// takes one over in the same effects pass; the rest end their draft after it.
+const handoffs: Array<{ callId: string; tool: string }> = [];
 
 interface ArtifactCallInfo {
   id: string | null;
@@ -91,9 +95,18 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   // The version the card shows full screen, when no pane is on screen to take it.
   const [alone, setAlone] = React.useState<{ version: number | null } | null>(null);
 
+  // The placeholder this call took over, so its draft keeps the placeholder's tab.
+  const takeover = React.useRef<{ callId: string; replaces?: string } | null>(null);
+  const placeholder = isPendingToolCall(call);
   React.useEffect(() => {
-    if (running) publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content });
-  }, [running, call.id, id, title, kind, content]);
+    if (!running) return;
+    if (takeover.current?.callId !== call.id) {
+      const at = placeholder ? -1 : handoffs.findIndex((h) => h.tool === call.tool);
+      takeover.current = { callId: call.id, replaces: at < 0 ? undefined : handoffs.splice(at, 1)[0]?.callId };
+    }
+    const { replaces } = takeover.current;
+    publishArtifactDraft({ callId: call.id, artifactId: id, title, kind, content, replaces });
+  }, [running, call.id, call.tool, placeholder, id, title, kind, content]);
 
   // The id of a finished, saved artifact; null while the call runs or when it saved nothing.
   const saved = !running && call.status !== "error" && !unfinished ? id : null;
@@ -113,10 +126,20 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     const callId = call.id;
     const row = live;
     return () => {
-      if (row.current.running)
-        endArtifactDraft({ callId, artifactId: row.current.id, failed: false });
+      if (!row.current.running) return;
+      const end = { callId, artifactId: row.current.id, failed: false };
+      if (!placeholder) return endArtifactDraft(end);
+      // At `tool_start` the started call's card mounts after this cleanup runs.
+      const handoff = { callId, tool: call.tool };
+      handoffs.push(handoff);
+      queueMicrotask(() => {
+        const at = handoffs.indexOf(handoff);
+        if (at < 0) return;
+        handoffs.splice(at, 1);
+        endArtifactDraft(end);
+      });
     };
-  }, [call.id]);
+  }, [call.id, call.tool, placeholder]);
 
   React.useEffect(() => {
     if (!enabled || running || ended || !id || autoOpened.has(call.id)) return;

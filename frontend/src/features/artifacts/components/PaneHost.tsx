@@ -19,12 +19,14 @@ export function ArtifactDialog({
   tab,
   onClose,
   onVersion,
+  onTitle,
   onSendError,
   onShowChat,
 }: {
   tab: PaneTab;
   onClose: () => void;
   onVersion: (version: number | null) => void;
+  onTitle?: (title: string) => void;
   onSendError?: (prompt: string) => void;
   /** Bring the chat on screen before "Show in chat" scrolls to the card. */
   onShowChat?: () => void;
@@ -51,6 +53,7 @@ export function ArtifactDialog({
         <ArtifactPane
           tab={tab}
           onVersion={onVersion}
+          onTitle={onTitle}
           onSendError={onSendError}
           onBack={onClose}
           onShowChat={(show) => {
@@ -105,6 +108,7 @@ export function PaneHost({
   });
   const onVersion = (version: number | null) =>
     selected && dispatch({ type: "version", key: selected.key, version });
+  const onTitle = (title: string) => selected && dispatch({ type: "title", key: selected.key, title });
 
   const tabClass = (active: boolean) =>
     cn(
@@ -172,6 +176,7 @@ export function PaneHost({
             key={selected.key}
             tab={selected}
             onVersion={onVersion}
+            onTitle={onTitle}
             onSendError={onSendError}
             onShowChat={(show) => {
               onShowChat?.();
@@ -186,6 +191,7 @@ export function PaneHost({
           tab={selected}
           onClose={() => select(CHANGES_TAB)}
           onVersion={onVersion}
+          onTitle={onTitle}
           onSendError={onSendError}
           onShowChat={onShowChat}
         />

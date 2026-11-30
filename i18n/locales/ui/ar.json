@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "تعذّر تحميل العنصر.",
   "artifacts.retry": "إعادة المحاولة",
   "artifacts.deleted": "تم حذف هذا العنصر.",
+  "artifacts.frame_navigated": "حاولت المعاينة فتح صفحة أخرى.",
   "artifacts.preview_error": "توقفت المعاينة بسبب خطأ:",
   "artifacts.send_error": "إرسال إلى الوكيل",
   "artifacts.fix_prompt": "توقفت معاينة \"{title}\" بهذا الخطأ:\n\n{error}\n\nأصلح العنصر.",

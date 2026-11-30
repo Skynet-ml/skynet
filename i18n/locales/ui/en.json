@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "The artifact did not load.",
   "artifacts.retry": "Try again",
   "artifacts.deleted": "This artifact was deleted.",
+  "artifacts.frame_navigated": "The preview tried to open another page.",
   "artifacts.preview_error": "The preview stopped with an error:",
   "artifacts.send_error": "Send to agent",
   "artifacts.fix_prompt": "The preview of \"{title}\" stopped with this error:\n\n{error}\n\nFix the artifact.",

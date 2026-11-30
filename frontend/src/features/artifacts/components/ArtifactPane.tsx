@@ -76,12 +76,15 @@ function Notice({ children, action }: { children: React.ReactNode; action?: Reac
 export function ArtifactPane({
   tab,
   onVersion,
+  onTitle,
   onSendError,
   onBack,
   onShowChat,
 }: {
   tab: PaneTab;
   onVersion: (version: number | null) => void;
+  /** The loaded artifact's title, so the tab and the dialog name it. */
+  onTitle?: (title: string) => void;
   /** Send a preview error to the agent; absent when the host has no chat. */
   onSendError?: (prompt: string) => void;
   onBack?: () => void;
@@ -104,6 +107,14 @@ export function ArtifactPane({
   const content = tab.writing ? (tab.draft ?? saved) : saved;
   const kind = artifact?.kind ?? tab.kind;
   const title = artifact?.title || tab.title;
+  const onTitleRef = React.useRef(onTitle);
+  React.useEffect(() => {
+    onTitleRef.current = onTitle;
+  }, [onTitle]);
+  const loadedTitle = artifact?.title;
+  React.useEffect(() => {
+    if (loadedTitle) onTitleRef.current?.(loadedTitle);
+  }, [loadedTitle]);
   const shownError = error && error.content === content ? error.message : null;
   const reportError = React.useCallback(
     (message: string) => {

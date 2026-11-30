@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "产物未能加载。",
   "artifacts.retry": "重试",
   "artifacts.deleted": "此产物已删除。",
+  "artifacts.frame_navigated": "预览尝试打开另一个页面。",
   "artifacts.preview_error": "预览因错误而停止：",
   "artifacts.send_error": "发送给代理",
   "artifacts.fix_prompt": "“{title}”的预览因以下错误而停止：\n\n{error}\n\n请修复该产物。",

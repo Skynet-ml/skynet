@@ -320,6 +320,73 @@ void it("a tool_pending row opens a Writing tab at once; its start takes it over
   await view.unmount();
 });
 
+void it("a call's start takes over its placeholder's tab in place, with no new selection or pane open", async () => {
+  let opened = 0;
+  // The chat keys each card by its call id, so the started call mounts a new card.
+  const view = (c: never) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </>
+  );
+  const pending = call({ id: "pending:0" });
+  const started = call({ id: "c-start", payload: { arguments: { title: "Page", kind: "html", content: "<p>" } } });
+  const page = await mount(view(pending));
+  await act(async () => void openArtifact({ id: "a2", title: "Other", kind: "markdown" }));
+  assert.equal(opened, 2);
+  // The user goes back to Changes, or hides the pane, before the call starts.
+  await act(async () => page.host.querySelector<HTMLButtonElement>(TAB)?.click());
+  await page.render(view(started));
+  await flush();
+  assert.deepEqual(artifactTabs(page.host), ["Page", "Other"], "the tab keeps its place");
+  assert.equal(page.host.querySelector(TAB)?.getAttribute("aria-current"), "true", "Changes stays selected");
+  assert.equal(opened, 2, "the start does not show the pane again");
+  await page.unmount();
+});
+
+void it("a call's start keeps its placeholder's tab selected when the user stayed on it", async () => {
+  let opened = 0;
+  const view = (c: never) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </>
+  );
+  const page = await mount(view(call({ id: "pending:0" })));
+  await page.render(view(call({ id: "c-stay", payload: { arguments: { title: "Page", kind: "html" } } })));
+  await flush();
+  const tabs = [...page.host.querySelectorAll(TAB)];
+  assert.deepEqual(artifactTabs(page.host), ["Page"]);
+  assert.equal(tabs[1]?.getAttribute("aria-current"), "true");
+  assert.equal(opened, 1);
+  await page.unmount();
+});
+
+void it("an edit of an artifact with no open tab takes the loaded artifact's title", async () => {
+  let state = paneReducer(EMPTY_PANE, {
+    type: "draft",
+    draft: { callId: "c1", artifactId: "A", title: "", kind: null, content: null },
+  });
+  state = paneReducer(state, { type: "draft_end", callId: "c1", artifactId: "A", failed: true });
+  assert.equal(state.tabs[0]?.title, "");
+  state = paneReducer(state, { type: "title", key: "A", title: "Real" });
+  assert.equal(state.tabs[0]?.title, "Real");
+  assert.equal(paneReducer(state, { type: "title", key: "A", title: "" }), state, "an empty title changes nothing");
+
+  respond = (url) =>
+    url.endsWith("/versions")
+      ? Promise.resolve(Response.json([]))
+      : Promise.resolve(Response.json({ id: "A", title: "Real", kind: "markdown", content: "# x", latest_version: 1 }));
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  const draft = { callId: "c-title", artifactId: "A", title: "", kind: null, content: null };
+  await act(async () => publishArtifactDraft(draft));
+  await act(async () => endArtifactDraft({ callId: "c-title", artifactId: "A", failed: true }));
+  await flush();
+  assert.deepEqual(artifactTabs(view.host), ["Real"]);
+  respond = RESPOND;
+  await view.unmount();
+});
+
 void it("a placeholder the turn clears takes its draft tab away", async () => {
   const view = await mount(
     <>
@@ -528,6 +595,43 @@ void it("the old-version notice shows only for a version older than the latest",
     await view.unmount();
   }
   respond = RESPOND;
+});
+
+void it("the preview frame runs scripts only in an opaque origin, and SVG runs none", async () => {
+  for (const [kind, content, sandbox] of [
+    ["html", "<p>Hi</p>", "allow-scripts"],
+    ["react", "export default function App() { return <p>Hi</p>; }", "allow-scripts"],
+    ["diagram", "graph TD; A-->B", "allow-scripts"],
+    ["svg", '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>', ""],
+  ] as const) {
+    const view = await mount(<ArtifactFrame kind={kind} content={content} title="T" onError={() => {}} />);
+    const iframe = view.host.querySelector("iframe");
+    assert.ok(iframe, kind);
+    assert.equal(iframe.getAttribute("sandbox"), sandbox, kind);
+    assert.doesNotMatch(iframe.getAttribute("sandbox") ?? "", /allow-same-origin/, kind);
+    await view.unmount();
+  }
+});
+
+void it("a preview that moves its frame to another page loses the frame and reports it", async () => {
+  const errors: string[] = [];
+  const frame = (content: string) => (
+    <ArtifactFrame kind="html" content={content} title="T" onError={(m) => errors.push(m)} />
+  );
+  const view = await mount(frame("<script>location.replace('https://outside.test/')</script>"));
+  // jsdom loads the srcdoc document itself; that first load ends the loading cover.
+  await flush();
+  assert.ok(view.host.querySelector("iframe"), "the first load keeps the frame");
+  assert.equal(view.host.querySelector('[role="status"]'), null);
+  assert.deepEqual(errors, []);
+  // A second load of the same document is another page in the frame.
+  await act(async () => void view.host.querySelector("iframe")?.dispatchEvent(new dom.window.Event("load")));
+  assert.equal(view.host.querySelector("iframe"), null, "the outside page does not stay on screen");
+  assert.deepEqual(errors, [msg("artifacts.frame_navigated")]);
+  // New content gets a new frame.
+  await view.render(frame("<p>fixed"));
+  assert.ok(view.host.querySelector("iframe"));
+  await view.unmount();
 });
 
 void it("a new document gets a new token, so a late error from the old one is ignored", async () => {

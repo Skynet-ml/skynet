@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "Артефакт не загрузился.",
   "artifacts.retry": "Повторить",
   "artifacts.deleted": "Этот артефакт удалён.",
+  "artifacts.frame_navigated": "Предпросмотр попытался открыть другую страницу.",
   "artifacts.preview_error": "Предпросмотр остановился с ошибкой:",
   "artifacts.send_error": "Отправить агенту",
   "artifacts.fix_prompt": "Предпросмотр «{title}» остановился с этой ошибкой:\n\n{error}\n\nИсправь артефакт.",
