@@ -975,3 +975,35 @@ void it("S3: typed text that is not valid survives closing the view, and text on
   assert.equal(numberInput(view.host).getAttribute("aria-invalid"), "true");
   view.unmount();
 });
+
+void it("K2: the progress line gives the current row the same number as the row viewer, also under a filter", async () => {
+  setClientLocale("en");
+  const view = await mount(fakeApi(ROWS));
+  await type(view.host.querySelector<HTMLInputElement>('input[type="search"]')!, "second");
+  await settle();
+  const viewer = [...view.host.querySelectorAll("section")].find((s) => s.querySelector("dl"))!;
+  // The fake rows' ids start at 1; the number is the id plus one, as for the bridge's ids from 0.
+  assert.equal(viewer.getAttribute("aria-label"), formatMsg("artifacts.kit.row.title", { n: 3 }));
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.progress.position", { n: 3, total: 3 })));
+  view.unmount();
+  setClientLocale("he");
+});
+
+void it("S1: a conflict on more than one column names each column of the user's value", async () => {
+  setClientLocale("en");
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  api.writeError = { status: 500, code: "x" };
+  await click(button(view.host, "spam"));
+  api.rows[0]!.rev = "r9";
+  api.writeError = CONFLICT("ham");
+  await type(numberInput(view.host), "0.5");
+  await blur(numberInput(view.host));
+  assert.deepEqual(api.writes.at(-1), [{ id: 1, rev: "r1", values: { label: "spam", score: 0.5 } }]);
+  assert.ok(
+    text(view.host).includes(formatMsg("artifacts.kit.save.conflict_mine", { value: "label: spam; score: 0.5" })),
+    text(view.host),
+  );
+  view.unmount();
+  setClientLocale("he");
+});

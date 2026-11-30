@@ -59,6 +59,27 @@ export function showValue(value: unknown): string {
 }
 
 /**
+ * Show a row's unsaved values, with each column's name when there is more than one.
+ *
+ * Args:
+ *   values: The unsaved values, by column.
+ *   kit: The view's state, for the controls' names.
+ *
+ * Returns:
+ *   The text for the row's notice.
+ */
+function unsavedText(values: Readonly<Record<string, unknown>>, kit: KitState): string {
+  const entries = Object.entries(values);
+  if (entries.length === 1) return showValue(entries[0]![1]);
+  return entries
+    .map(([column, value]) => {
+      const c = kit.view.controls.find((control) => control.column === column);
+      return `${c?.label ?? column}: ${showValue(value)}`;
+    })
+    .join("; ");
+}
+
+/**
  * Say why a save failed.
  *
  * Args:
@@ -232,9 +253,7 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
               <Warning className="size-3.5 text-destructive" aria-hidden />
               <span className="text-destructive">{saveErrorText(save.code)}</span>
               <span dir="auto" className="text-muted-foreground">
-                {formatMsg("artifacts.kit.save.conflict_mine", {
-                  value: Object.values(save.values).map(showValue).join(", "),
-                })}
+                {formatMsg("artifacts.kit.save.conflict_mine", { value: unsavedText(save.values, kit) })}
               </span>
               <Button type="button" variant="outline" size="xs" onClick={() => kit.data.retry(row.id)}>
                 {msg("artifacts.kit.save.keep_mine")}

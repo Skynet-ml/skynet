@@ -24,7 +24,8 @@ export function ProgressBar({ kit }: { kit: KitState }) {
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>{label}</span>
         {kit.current && (
-          <span>{formatMsg("artifacts.kit.progress.position", { n: kit.position + 1, total: kit.visible.length })}</span>
+          // The row's own number, as in the row viewer and the table, so a filter never changes it.
+          <span>{formatMsg("artifacts.kit.progress.position", { n: kit.current.id + 1, total: kit.data.total })}</span>
         )}
       </div>
       <div
