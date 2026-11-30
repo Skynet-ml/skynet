@@ -533,6 +533,22 @@ void it("a failed versions read shows the error with a retry, not a load that ne
   await view.unmount();
 });
 
+void it("a version that is not in the versions list shows the latest, not a load that never ends", async () => {
+  respond = (url) =>
+    Promise.resolve(
+      url.endsWith("/versions")
+        ? Response.json([{ artifact_id: "a1", number: 2, content: "# x", message_id: null, created_at: "" }])
+        : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: "# x", latest_version: 2 }),
+    );
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", version: 1 }));
+  await flush();
+  assert.ok(!view.host.textContent?.includes(msg("artifacts.loading")), "the pane does not stay loading");
+  assert.ok(!view.host.textContent?.includes(msg("artifacts.show_latest")), "no old-version notice");
+  respond = RESPOND;
+  await view.unmount();
+});
+
 void it("the switch turning on keeps the same Changes pane mounted", async () => {
   const view = await mount(<PaneHost enabled={false} changes={<p id="changes">{CHANGES_TEXT}</p>} />);
   const before = view.host.querySelector("#changes");
@@ -1045,6 +1061,35 @@ void it("a focused writing tab keeps the focus through its takeover and save", a
   await flush();
   assert.equal(tab(), button);
   assert.equal(document.activeElement, button);
+  await page.unmount();
+});
+
+void it("a call that comes in long after its end still ends the placeholder's writing tab", async () => {
+  const view = (c: never) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </>
+  );
+  const page = await mount(view(call({ id: "pending:0" })));
+  await flush();
+  assert.ok(page.host.textContent?.includes(msg("artifacts.writing")));
+  await page.render(
+    view(
+      call({
+        id: "c-stale",
+        status: "done",
+        endedAt: 1,
+        payload: {
+          arguments: { title: "Page", kind: "html", content: "<p>" },
+          result: { id: "a-stale", title: "Page", kind: "html", latest_version: 1 },
+        },
+      }),
+    ),
+  );
+  await flush();
+  assert.deepEqual(artifactTabs(page.host), ["Page"]);
+  assert.ok(!page.host.textContent?.includes(msg("artifacts.writing")), "the tab no longer writes");
   await page.unmount();
 });
 
