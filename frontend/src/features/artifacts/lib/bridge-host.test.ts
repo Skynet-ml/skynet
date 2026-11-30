@@ -195,6 +195,8 @@ describe("createBridgeHost", () => {
     const cases: Array<[{ status: number; code?: string }, string]> = [
       [{ status: 413, code: "artifacts.bridge.storage_key_too_large" }, "storage_key_too_large"],
       [{ status: 413, code: "artifacts.bridge.storage_full" }, "storage_full"],
+      [{ status: 413, code: "dataset.library.too_large" }, "storage_full"],
+      [{ status: 409, code: "user.storage.quota_exceeded" }, "storage_full"],
       [{ status: 403, code: "dataset.library.forbidden" }, "forbidden"],
       [{ status: 404, code: "artifacts.not_found" }, "not_found"],
       [{ status: 0 }, "failed"],
@@ -218,5 +220,23 @@ describe("createBridgeHost", () => {
     const reply = frame.posted[0]?.data;
     assert.equal(reply && !reply.ok && reply.error.code, "unavailable");
     assert.equal(calls.calls.length, 0);
+  });
+
+  it("drops a reply when the frame's document left during the request", async () => {
+    const frame = fakeFrame();
+    let lefts = 0;
+    const { handle } = host(frame, {
+      leaves: () => lefts,
+      api: api({
+        dataRead: async () => {
+          lefts += 1;
+          return { columns: ["text"], rows: [{ text: "secret" }] };
+        },
+      }),
+    });
+    await handle({ source: frame, data: request("1", "data.read") });
+    assert.equal(frame.posted.length, 0);
+    await handle({ source: frame, data: request("2", "storage.get", { key: "k" }) });
+    assert.equal(frame.posted.length, 1);
   });
 });

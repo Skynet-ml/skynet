@@ -363,6 +363,14 @@ def test_storage_refuses_a_write_above_the_artifact_limit(engine: Engine) -> Non
     assert store.storage_get(_OWNER, record.id, "one-more") == (False, None)
 
 
+def test_storage_counts_the_key_bytes_in_the_artifact_total(engine: Engine) -> None:
+    """The 5 MB total counts each key's UTF-8 bytes, so long keys with small values fill it too (SKY-1049)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    # The value 0 is one byte; the key is three characters of three bytes each.
+    assert store.storage_set(_OWNER, record.id, "日本語", 0) == 10
+
+
 def test_storage_refuses_text_that_postgres_cannot_hold(engine: Engine) -> None:
     """A NUL in a key or in a nested value is refused before the write (SKY-1049)."""
     store = ArtifactStore(engine)

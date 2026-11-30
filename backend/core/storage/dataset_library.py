@@ -17,6 +17,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -490,7 +491,12 @@ class DatasetLibraryStore:
         )
         return result
 
-    def write_columns(self, dataset_id: str, writes: list[RowWrite]) -> tuple[DatasetRecord, list[str]] | None:
+    def write_columns(
+        self,
+        dataset_id: str,
+        writes: list[RowWrite],
+        gate: Callable[[DatasetRecord, int, int], None] | None = None,
+    ) -> tuple[DatasetRecord, list[str], dict[int, str]] | None:
         """Set some columns of some rows, all or nothing (SKY-1049).
 
         A column that does not exist yet is added to every row as null and to
@@ -500,10 +506,14 @@ class DatasetLibraryStore:
         Args:
             dataset_id: Dataset to write.
             writes: The rows to change, each with the revision the writer read.
+            gate: Called with the current record, the new raw size and the new
+                stored size before any byte is written; it raises to refuse
+                a write that grows the dataset too much.
 
         Returns:
-            The updated record and the names of the new columns, or ``None``
-            when the dataset or its rows are unknown.
+            The updated record, the names of the new columns and the new
+            revision of each written row, or ``None`` when the dataset or its
+            rows are unknown.
 
         Raises:
             DatasetRowConflictError: When a row changed after the read or does
@@ -542,6 +552,8 @@ class DatasetLibraryStore:
                     schema["column_order"] = [*order, *created]
             raw = serialize_rows(rows)
             compressed = gzip.compress(raw)
+            if gate is not None:
+                gate(_to_record(row), len(raw), len(compressed))
             self._blobs.put(
                 dataset_id,
                 DatasetBlob(content_type=_CONTENT_TYPE_JSON, compression=_COMPRESSION_GZIP, data=compressed),
@@ -555,7 +567,10 @@ class DatasetLibraryStore:
             row.updated_at = datetime.now(UTC)
             session.commit()
             session.refresh(row)
-            return _to_record(row), created
+            # The revisions come from the rows this write saved, not from a later read
+            # that another writer could change.
+            revs = {write.row_id: row_revision(rows[write.row_id]) for write in writes}
+            return _to_record(row), created, revs
 
     def rename_dataset(self, dataset_id: str, name: str) -> DatasetRecord | None:
         """Rename a dataset's library entry.

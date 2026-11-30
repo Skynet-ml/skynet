@@ -145,6 +145,7 @@ function LiveFrame({
       frame: () => ref.current?.contentWindow,
       api: bridgeApi,
       onNoDataset: (id) => void askForDataset(id),
+      leaves: () => counts.current.lefts,
     });
     const listen = (event: MessageEvent) => {
       // Any frame can post here; only this frame's window with its token counts.

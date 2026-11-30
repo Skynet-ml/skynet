@@ -161,7 +161,7 @@ def _check_storable(*values: str | None) -> None:
         raise ArtifactTextUnstorableError
 
 
-def _json_storable(value: Any) -> bool:
+def is_json_storable(value: Any) -> bool:
     """Tell whether every string in a JSON value is storable, keys included.
 
     Args:
@@ -173,9 +173,9 @@ def _json_storable(value: Any) -> bool:
     if isinstance(value, str):
         return is_storable(value)
     if isinstance(value, dict):
-        return all(is_storable(str(key)) and _json_storable(item) for key, item in value.items())
+        return all(is_storable(str(key)) and is_json_storable(item) for key, item in value.items())
     if isinstance(value, list):
-        return all(_json_storable(item) for item in value)
+        return all(is_json_storable(item) for item in value)
     return True
 
 
@@ -658,11 +658,14 @@ class ArtifactStore:
             ArtifactTextUnstorableError: When the key or a string in the value holds a NUL or a lone surrogate.
             ArtifactStorageLimitError: When the value or the artifact's total goes above its limit.
         """
-        if not (is_storable(key) and _json_storable(value)):
+        if not (is_storable(key) and is_json_storable(value)):
             raise ArtifactTextUnstorableError
         size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         if value is not None and size > MAX_STORAGE_VALUE_BYTES:
             raise ArtifactStorageLimitError("key")
+        # The artifact's total counts the key too, so many small values with long keys
+        # cannot pass the 5 MB limit.
+        size += len(key.encode("utf-8"))
         stored_key = _storage_key(username, key)
         with Session(self._engine) as session:
             # The artifact row lock serializes writers, so two keys cannot pass

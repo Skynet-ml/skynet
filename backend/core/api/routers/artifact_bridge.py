@@ -29,10 +29,12 @@ from ...storage.artifacts import (
     ArtifactStorageLimitError,
     ArtifactStore,
     ArtifactTextUnstorableError,
+    is_json_storable,
     is_storable,
 )
 from ...storage.dataset_library import (
     DatasetLibraryStore,
+    DatasetRecord,
     DatasetRowConflictError,
     PostgresDatasetBlobStore,
     RowWrite,
@@ -43,9 +45,13 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import dataset_owner, require_role
 from ..errors import DomainError
 from ..sharing_access import ShareRole, _normalize_username
+from ._helpers import enforce_storage_quota
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_PAGE_ROWS = 500
+# Each new column adds a null to every row, so one small call could grow a large
+# dataset by many times; the file cap and the storage quota still apply after this.
+MAX_NEW_COLUMNS = 20
 
 ColumnName = Annotated[str, Field(min_length=1, max_length=255)]
 
@@ -272,16 +278,50 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 when it changed after the read; 422 for unstorable text.
         """
         dataset_id = _bound_dataset(user, artifact_id, ShareRole.owner)
+        # Postgres JSON cannot hold a NUL or a lone surrogate, and the rows are saved
+        # before the metadata, so such text must fail before the write.
+        if not all(is_json_storable(row.values) for row in body.rows):
+            raise _unstorable()
+        names = {name for row in body.rows for name in row.values}
+        if len(names) > MAX_NEW_COLUMNS:
+            record = datasets.get_dataset(dataset_id)
+            rows = datasets.get_rows(dataset_id)
+            if record is None or rows is None:
+                raise _dataset_not_found()
+            if len(names - set(dataset_columns(rows, record.column_schema))) > MAX_NEW_COLUMNS:
+                raise DomainError("artifacts.bridge.too_many_columns", status=422, max=MAX_NEW_COLUMNS)
         writes = [RowWrite(row_id=row.id, rev=row.rev, values=row.values) for row in body.rows]
+
+        def gate(record: DatasetRecord, byte_size: int, stored_bytes: int) -> None:
+            """Refuse a write that takes the dataset over the file cap or its owner over the quota.
+
+            Args:
+                record: The dataset before the write.
+                byte_size: The raw size after the write.
+                stored_bytes: The stored size after the write.
+
+            Raises:
+                DomainError: 413 over the per-file cap; 409 over the storage budget.
+            """
+            if stored_bytes > settings.dataset_max_file_bytes:
+                raise DomainError(
+                    "dataset.library.too_large",
+                    status=413,
+                    max_mb=round(settings.dataset_max_file_bytes / (1024 * 1024), 1),
+                )
+            growth = byte_size - record.byte_size
+            if growth > 0:
+                enforce_storage_quota(job_store, record.owner_username, incoming_bytes=growth)
+
         try:
-            result = datasets.write_columns(dataset_id, writes)
+            result = datasets.write_columns(dataset_id, writes, gate)
         except DatasetRowConflictError as exc:
             raise DomainError(
                 "artifacts.bridge.conflict", status=409, row_id=exc.row_id, current=exc.current, rev=exc.rev
             ) from None
         if result is None:
             raise _dataset_not_found()
-        record, created = result
+        record, created, revs = result
         try:
             artifacts.mark_label_write(user.username, artifact_id)
         except ArtifactNotFoundError:
@@ -291,7 +331,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             written=len(writes),
             columns=dataset_columns(rows, record.column_schema),
             created_columns=created,
-            revs={str(write.row_id): row_revision(rows[write.row_id]) for write in writes},
+            revs={str(row_id): rev for row_id, rev in revs.items()},
         )
 
     @router.get(

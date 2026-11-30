@@ -52,7 +52,8 @@ function script(src: string, integrity: string): string {
 // request any path on the CDN, and the frame can move itself to another page
 // with data in the URL. The sandbox keeps the app's cookies, storage and DOM
 // away. What can leave is the artifact's own content, what the user types into
-// the preview, and the app page's URL: a srcdoc document takes the parent's URL
+// the preview, what the bridge gives it (the rows of its bound dataset and its
+// stored values, SKY-1049), and the app page's URL: a srcdoc document takes the parent's URL
 // as its base, so document.baseURI shows the page's path and query. A frame
 // that runs scripts shows only while its own document says it loaded. When the
 // document leaves, ArtifactFrame hides the frame, and removes it unless the

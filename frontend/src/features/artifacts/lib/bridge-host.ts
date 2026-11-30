@@ -37,6 +37,8 @@ export interface BridgeHostOptions {
   api: BridgeApi;
   /** Called once when a request finds no dataset, so the chat can ask for one. */
   onNoDataset?: (artifactId: string) => void;
+  /** How many times the frame's document left; a reply after a leave would reach another page. */
+  leaves?: () => number;
   now?: () => number;
 }
 
@@ -46,6 +48,8 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "artifacts.bridge.conflict": "conflict",
   "artifacts.bridge.storage_key_too_large": "storage_key_too_large",
   "artifacts.bridge.storage_full": "storage_full",
+  "dataset.library.too_large": "storage_full",
+  "user.storage.quota_exceeded": "storage_full",
 };
 
 /**
@@ -102,6 +106,7 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
 export function createBridgeHost(options: BridgeHostOptions): (event: { source: unknown; data: unknown }) => Promise<void> {
   const { token, artifactId, frame, api, onNoDataset } = options;
   const now = options.now ?? Date.now;
+  const leaves = options.leaves ?? (() => 0);
   const allow = createRateLimiter();
   let asked = false;
 
@@ -110,9 +115,13 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
     if (!source || event.source !== source) return;
     const parsed = parseBridgeMessage(event.data, token);
     if (parsed.kind === "ignore") return;
-    // The frame's origin is opaque, so "*" is the only target that reaches it;
-    // the reply goes to this frame's window and no other.
-    const reply = (response: BridgeResponse) => source.postMessage(response, "*");
+    // The frame's origin is opaque, so "*" is the only target that reaches it. The
+    // window stays the same when the frame moves to another page, so a reply after
+    // the document left is dropped: dataset rows must not reach that page.
+    const left = leaves();
+    const reply = (response: BridgeResponse) => {
+      if (leaves() === left) source.postMessage(response, "*");
+    };
     const id = parsed.kind === "reject" ? parsed.id : parsed.request.id;
     const fail = (error: BridgeError) => reply({ type: BRIDGE_RESPONSE, id, ok: false, error });
 

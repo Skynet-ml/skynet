@@ -8,6 +8,7 @@ storage limits and the dataset bind.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -246,6 +247,57 @@ def test_write_columns_conflict_returns_the_current_value(harness: _Harness) -> 
     assert body["params"]["current"] == {"text": "row 0", "label": "a"}
     assert body["params"]["rev"] == row_revision({"text": "row 0", "label": "a"})
     assert harness.datasets.get_rows(harness.ds_alice)[0]["label"] == "a"
+
+
+@pytest.mark.parametrize("values", [{"a\x00b": 1}, {"label": "\ud800"}, {"label": {"x": ["bad\x00"]}}])
+def test_write_columns_refuses_unstorable_text_and_writes_nothing(harness: _Harness, values: dict) -> None:
+    """A NUL or a lone surrogate in a column name or a value gets the typed 422 before any write."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    # The client's own encoder cannot write a lone surrogate, so the body is ASCII JSON, as a browser sends it.
+    response = harness.client.post(
+        f"/artifacts/{artifact_id}/bridge/data/write_columns",
+        content=json.dumps({"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": values}]}),
+        headers={"content-type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.text_unstorable")
+    assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
+
+
+def test_write_columns_refuses_too_many_new_columns(harness: _Harness) -> None:
+    """One call adds at most 20 new columns; existing columns do not count."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    path = f"/artifacts/{artifact_id}/bridge/data/write_columns"
+    many = {f"c{index}": 1 for index in range(21)}
+    response = harness.client.post(path, json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": many}]})
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.bridge.too_many_columns")
+    assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
+    fits = {"text": "t", "label": "l", **{f"c{index}": 1 for index in range(20)}}
+    response = harness.client.post(path, json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": fits}]})
+    assert response.status_code == 200, response.text
+
+
+def test_write_columns_refuses_a_dataset_above_the_file_cap(harness: _Harness) -> None:
+    """A write that takes the stored dataset over the per-file cap gets 413 and writes nothing."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    with patch.object(settings, "dataset_max_file_bytes", 10):
+        response = harness.client.post(
+            f"/artifacts/{artifact_id}/bridge/data/write_columns",
+            json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": {"label": "x" * 1000}}]},
+        )
+    assert (response.status_code, response.json()["code"]) == (413, "dataset.library.too_large")
+    assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
+
+
+def test_write_columns_that_grows_the_dataset_checks_the_owner_quota(harness: _Harness) -> None:
+    """A write that adds bytes goes through the storage quota; over it, nothing is written."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    with patch.object(harness.store, "get_effective_user_storage_quota", return_value=0):
+        response = harness.client.post(
+            f"/artifacts/{artifact_id}/bridge/data/write_columns",
+            json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": {"label": "spam"}}]},
+        )
+    assert (response.status_code, response.json()["code"]) == (409, "user.storage.quota_exceeded")
+    assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
 
 
 def test_write_by_a_non_owner_of_the_dataset_is_403(harness: _Harness) -> None:
