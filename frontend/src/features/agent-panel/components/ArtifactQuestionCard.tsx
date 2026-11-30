@@ -93,6 +93,10 @@ export function ArtifactQuestionSlot({ call }: { call: AgentToolCall }) {
   return <ArtifactQuestionCard key={question.id} question={question} onDone={() => removeQuestion(question.id)} />;
 }
 
+// RTL letters reorder the digits and signs around them; code and paths must show in
+// the order that runs. The overflow clip keeps each row's ink inside its own row.
+const LOGICAL_ORDER: React.CSSProperties = { unicodeBidi: "bidi-override", direction: "ltr" };
+
 /**
  * The exact data of a question. Each line of a value sits in a bordered block,
  * so its wrapped lines cannot look like a field. The user must scroll to the
@@ -116,13 +120,18 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
         row.value ? (
           <div
             key={index}
-            className="whitespace-pre-wrap break-all border-s-2 border-foreground/30 ps-1.5"
-            style={{ marginInlineStart: `${row.indent}ch` }}
+            className="overflow-hidden whitespace-pre-wrap break-all border-s-2 border-foreground/30 ps-1.5"
+            style={{ marginInlineStart: `${row.indent}ch`, ...(row.prose ? {} : LOGICAL_ORDER) }}
           >
             {row.text || "\u00a0"}
           </div>
         ) : (
-          <div key={index} className="whitespace-pre-wrap break-all ps-[2ch] -indent-[2ch]">
+          // The wrapped part starts right of a file line's "- ", so it cannot pass for one.
+          <div
+            key={index}
+            className="overflow-hidden whitespace-pre-wrap break-all ps-[6ch] -indent-[6ch]"
+            style={LOGICAL_ORDER}
+          >
             {row.text}
           </div>
         ),

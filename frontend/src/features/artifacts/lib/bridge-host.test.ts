@@ -154,6 +154,11 @@ describe("parseBridgeMessage", () => {
       ["jobs.start", { kind: "script", max_seconds: 9 }],
       ["jobs.start", { kind: "script", max_seconds: 21_601 }],
       ["jobs.start", { kind: "script", artifact_id: "other" }],
+      ["jobs.start", { kind: "script", command: "ls", prompt: "only summarize" }],
+      ["jobs.start", { kind: "script", command: "ls", model: "m" }],
+      ["jobs.start", { kind: "script", command: "ls", tools: [] }],
+      ["jobs.start", { kind: "agent", prompt: "p", command: "echo hi" }],
+      ["jobs.start", { kind: "agent", prompt: "p", files: {} }],
       ["jobs.stop", {}],
       ["jobs.stop", { job_id: "" }],
       ["jobs.stop", { job_id: "j1", artifact_id: "other" }],
@@ -1060,6 +1065,32 @@ describe("askChatForJobStart", () => {
       deps,
     );
     assert.equal(shown[0]!.detail!.split("\n")[1], "  \u2502 a\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\tb  c");
+    await shown[0]!.choose(null);
+  });
+
+  it("keeps at most two marks on a letter, so stacked marks cannot draw over other lines", async () => {
+    const { shown, deps } = chat();
+    void askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: `e\u0301\u0302 a${"\u0316".repeat(5)}` } }, deps);
+    assert.equal(shown[0]!.detail!.split("\n")[1], "  \u2502 e\u0301\u0302 a\u0316\u0316\ufffd\ufffd\ufffd");
+    await shown[0]!.choose(null);
+  });
+
+  it("marks only the prompt's lines as prose; the card shows every other line in logical order", async () => {
+    const { shown, deps } = chat();
+    void askChatForJobStart({ artifactId: "a1", spec: { kind: "agent", prompt: "\u05d0 1\n2", model: "m", title: "t" } }, deps);
+    assert.deepEqual(
+      detailRows(shown[0]!.detail!).map((row) => [row.text, row.prose]),
+      [
+        ["prompt:", false],
+        ["\u05d0 1", true],
+        ["2", true],
+        ["model: m", false],
+        ["tools: run_command, read_file, write_file (default)", false],
+        ["network: false", false],
+        ["max_seconds: 3600 (default)", false],
+        ["title: t", false],
+      ],
+    );
     await shown[0]!.choose(null);
   });
 

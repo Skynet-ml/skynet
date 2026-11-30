@@ -695,8 +695,8 @@ def test_notices_reach_the_agent_once(engine: Engine) -> None:
     assert jobs.take_notices(_OTHER, "chat-owner") == []
 
 
-def test_deleting_the_artifact_stops_its_jobs_first(engine: Engine) -> None:
-    """A deleted artifact stops its jobs, so the worker's heartbeat sees no job."""
+def test_deleting_the_artifact_deletes_its_jobs(engine: Engine) -> None:
+    """A deleted artifact takes its job rows, so the worker's heartbeat sees no job."""
     jobs = ArtifactJobStore(engine)
     artifact_id = _artifact(engine)
     job = jobs.create(_OWNER, artifact_id, _SCRIPT)

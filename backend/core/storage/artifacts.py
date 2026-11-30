@@ -810,17 +810,8 @@ class ArtifactStore:
         """
         with Session(self._engine) as session:
             self._owned(session, username, artifact_id)
-            # A deleted artifact stops its jobs first (SKY-1053): the worker sees the
-            # stop, or the missing row, and closes the box.
-            for job in session.scalars(
-                select(ArtifactJobModel)
-                .where(ArtifactJobModel.artifact_id == artifact_id, ArtifactJobModel.status.in_(ACTIVE_JOB_STATES))
-                .with_for_update()
-            ):
-                job.status = "stopped"
-                job.error_code = "artifact_deleted"
-                job.updated_at = datetime.now(UTC)
-            session.flush()
+            # The job rows go too (SKY-1053): a running job's heartbeat finds its row
+            # gone, and the worker closes the box.
             delete_artifact_rows(session, [artifact_id])
             session.commit()
 
@@ -1480,7 +1471,8 @@ class ArtifactJobStore:
                     ArtifactJobModel.status.in_(TERMINAL_JOB_STATES),
                 )
                 .order_by(ArtifactJobModel.updated_at)
-                .with_for_update()
+                # Lock only the job rows; the chat's artifacts stay free for other writers.
+                .with_for_update(of=ArtifactJobModel)
             ).all()
             taken: list[ArtifactJobRecord] = []
             for row in rows:

@@ -209,6 +209,11 @@ export interface DetailRow {
   value: boolean;
   /** The spaces before the value's mark. */
   indent: number;
+  /**
+   * True for a line of the prompt: natural text, which the card shows with its own
+   * direction. Every other line shows in logical order, so RTL letters cannot reorder it.
+   */
+  prose: boolean;
   text: string;
 }
 
@@ -222,11 +227,14 @@ export interface DetailRow {
  *   One row for each line.
  */
 export function detailRows(detail: string): DetailRow[] {
+  let field = "";
   return detail.split("\n").map((line) => {
     const marked = /^( *)\u2502 (.*)$/s.exec(line);
-    return marked
-      ? { value: true, indent: marked[1]!.length, text: marked[2]! }
-      : { value: false, indent: 0, text: line };
+    if (!marked) {
+      if (!line.startsWith(" ")) field = line;
+      return { value: false, indent: 0, prose: false, text: line };
+    }
+    return { value: true, indent: marked[1]!.length, prose: field === "prompt:", text: marked[2]! };
   });
 }
 
@@ -339,7 +347,9 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
     (p.args === undefined || isConnectorArgs(p.tool as ConnectorTool, p.args)),
   "jobs.start": (p, budget) =>
     hasOnly(p, ["kind", "title", "command", "files", "prompt", "tools", "model", "network", "max_seconds"]) &&
-    (p.kind === "script" || p.kind === "agent") &&
+    // A field of the other kind never runs, so the question must not show it next to the real task.
+    ((p.kind === "script" && hasOnly(p, ["kind", "title", "command", "files", "network", "max_seconds"])) ||
+      (p.kind === "agent" && hasOnly(p, ["kind", "title", "prompt", "tools", "model", "network", "max_seconds"]))) &&
     (p.title === undefined || isText(p.title, 0, MAX_JOB_TITLE_CHARS)) &&
     (p.command === undefined || isText(p.command, 0, MAX_JOB_COMMAND_CHARS)) &&
     (p.files === undefined || isJobFiles(p.files, budget)) &&

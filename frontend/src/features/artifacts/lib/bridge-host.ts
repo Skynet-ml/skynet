@@ -240,6 +240,8 @@ let jobQuestions = 0;
 // Bidi controls could make the shown text read unlike the text that runs, and
 // blank-looking characters could push the real text out of view (SKY-1053).
 const HIDDEN_CHARS = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}\u115f\u1160\u2800\u3164\uffa0]/gu;
+// A letter with many marks draws its ink over the lines around it; real text needs two at most.
+const STACKED_MARKS = /\p{M}{3,}/gu;
 // Every break the card's <pre> can show as a new line.
 const LINE_BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 // The worker's defaults, shown when the frame leaves a field out.
@@ -279,7 +281,8 @@ function marked(value: string, indent: string): string {
  * Write the full job spec for the start question.
  *
  * The code and the task come first. Every line of a value starts with a mark,
- * so a value cannot fake a field line, and hidden characters show as U+FFFD.
+ * so a value cannot fake a field line. Hidden characters, and marks after the
+ * second on one letter, show as U+FFFD.
  *
  * Args:
  *   spec: The job the frame asks to start.
@@ -307,7 +310,13 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
   lines.push(`network: ${spec.network === true}`);
   lines.push(`max_seconds: ${spec.max_seconds ?? `${DEFAULT_JOB_SECONDS} (default)`}`);
   if (spec.title) lines.push(`title: ${oneLine(spec.title)}`);
-  return lines.join("\n").replace(HIDDEN_CHARS, "\ufffd");
+  return lines
+    .join("\n")
+    .replace(HIDDEN_CHARS, "\ufffd")
+    .replace(STACKED_MARKS, (run) => {
+      const marks = Array.from(run);
+      return marks.slice(0, 2).join("") + "\ufffd".repeat(marks.length - 2);
+    });
 }
 
 /**
