@@ -95,6 +95,7 @@ void it("the verdict bar sends a verdict or a skip, and stays at the bottom with
   await view.render(bar(true));
   assert.equal(button(view.host, "Real problem").disabled, true);
   assert.equal(button(view.host, "Not a problem").disabled, true);
+  assert.equal(button(view.host, "Skip").disabled, true);
   await view.unmount();
 });
 
