@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { MAX_PARAMS_CHARS, createBridgeHost, type BridgeApi } from "./bridge-host.ts";
+import { createBridgeHost, type BridgeApi } from "./bridge-host.ts";
 import {
   BRIDGE_REQUEST,
   BRIDGE_RESPONSE,
+  MAX_PARAMS_CHARS,
   RATE_LIMIT,
   parseBridgeMessage,
   type BridgeResponse,
@@ -113,6 +114,17 @@ describe("parseBridgeMessage", () => {
     assert.ok(Date.now() - start < 1000, `took ${Date.now() - start} ms`);
   });
 
+  it("counts the characters of a shared string each time it appears", () => {
+    // One 1 MB string, shared 400 times, is small on the wire but 400 MB as JSON.
+    const value = Array.from({ length: 400 }, () => null).fill({ s: "x".repeat(1_000_000) } as never);
+    const start = Date.now();
+    const data = structuredClone(request("1", "storage.set", { key: "k", value }));
+    assert.deepEqual(parseBridgeMessage(data, TOKEN), { kind: "reject", id: "1", code: "invalid_message" });
+    assert.ok(Date.now() - start < 1000, `took ${Date.now() - start} ms`);
+    const keys = { ["k".repeat(MAX_PARAMS_CHARS + 1)]: 1 };
+    assert.equal(parseBridgeMessage(request("1", "storage.set", { key: "k", value: keys }), TOKEN).kind, "reject");
+  });
+
   it("counts one budget across all the rows of a write", () => {
     const big = Array.from({ length: 1000 }, () => 0);
     const rows = Array.from({ length: 500 }, (_, id) => ({ id, rev: "r", values: { label: big } }));
@@ -164,6 +176,26 @@ describe("createBridgeHost", () => {
     assert.deepEqual(calls.calls, ["set:a1:k"]);
     const reply = frame.posted[0]?.data;
     assert.equal(reply && !reply.ok && reply.error.code, "invalid_message");
+  });
+
+  it("checks no params of a message over the rate limit", async () => {
+    const frame = fakeFrame();
+    const { handle } = host(frame);
+    for (let i = 0; i < RATE_LIMIT.count; i += 1) {
+      await handle({ source: frame, data: request(String(i), "storage.get", { key: "k" }) });
+    }
+    let checked = 0;
+    const params = {
+      key: "k",
+      get value() {
+        checked += 1;
+        return 1;
+      },
+    };
+    await handle({ source: frame, data: request("late", "storage.set", params) });
+    assert.equal(checked, 0);
+    const reply = frame.posted.at(-1)?.data;
+    assert.equal(reply && !reply.ok && reply.error.code, "rate_limited");
   });
 
   it("answers an unknown method with a typed error", async () => {

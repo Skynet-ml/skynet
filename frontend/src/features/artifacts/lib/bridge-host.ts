@@ -8,6 +8,8 @@
 
 import {
   BRIDGE_RESPONSE,
+  MAX_PARAMS_CHARS,
+  bridgeRequestId,
   createRateLimiter,
   parseBridgeMessage,
   type BridgeError,
@@ -53,10 +55,6 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "dataset.library.too_large": "storage_full",
   "user.storage.quota_exceeded": "storage_full",
 };
-
-// The backend has no body limit, so the host does not send a request body larger than
-// an artifact's whole storage allowance.
-export const MAX_PARAMS_CHARS = 5 * 1024 * 1024;
 
 /**
  * Turn a failed route call into a bridge error.
@@ -119,8 +117,8 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
   return async (event) => {
     const source = frame();
     if (!source || event.source !== source) return;
-    const parsed = parseBridgeMessage(event.data, token);
-    if (parsed.kind === "ignore") return;
+    const id = bridgeRequestId(event.data, token);
+    if (id === null) return;
     // The frame's origin is opaque, so "*" is the only target that reaches it. The
     // window stays the same when the frame moves to another page, so a reply after
     // the document left is dropped: dataset rows must not reach that page.
@@ -128,10 +126,12 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
     const reply = (response: BridgeResponse) => {
       if (leaves() === left) source.postMessage(response, "*");
     };
-    const id = parsed.kind === "reject" ? parsed.id : parsed.request.id;
     const fail = (error: BridgeError) => reply({ type: BRIDGE_RESPONSE, id, ok: false, error });
 
+    // The limit comes before the full check, so a flood does not cost a full check each.
     if (!allow(now())) return fail({ code: "rate_limited" });
+    const parsed = parseBridgeMessage(event.data, token);
+    if (parsed.kind === "ignore") return;
     if (parsed.kind === "reject") return fail({ code: parsed.code });
     if (!artifactId) return fail({ code: "unavailable" });
     if (JSON.stringify(parsed.request.params).length > MAX_PARAMS_CHARS) return fail({ code: "invalid_message" });

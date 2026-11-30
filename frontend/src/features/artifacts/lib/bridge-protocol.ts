@@ -25,8 +25,21 @@ const MAX_REV_CHARS = 64;
 const MAX_ID_CHARS = 64;
 const MAX_JSON_DEPTH = 64;
 // postMessage keeps shared references and cycles, so a small message can unfold into a
-// huge tree. Every check of one message shares this budget of visited values.
+// huge tree. Every check of one message shares one budget of visited values and of
+// string characters, keys included.
 const MAX_JSON_NODES = 200_000;
+// The backend has no body limit, so no request body is larger than an artifact's whole
+// storage allowance.
+export const MAX_PARAMS_CHARS = 5 * 1024 * 1024;
+
+interface Budget {
+  nodes: number;
+  chars: number;
+}
+
+function newBudget(): Budget {
+  return { nodes: MAX_JSON_NODES, chars: MAX_PARAMS_CHARS };
+}
 
 export const BRIDGE_METHODS = ["data.read", "data.write_columns", "storage.get", "storage.set"] as const;
 export type BridgeMethod = (typeof BRIDGE_METHODS)[number];
@@ -121,22 +134,26 @@ function isText(value: unknown, min: number, max: number): value is string {
  * Args:
  *   value: The value to check.
  *   depth: How deep the check is in the value.
- *   budget: The values the check may still visit, shared by every check of one message.
+ *   budget: The values and string characters the check may still visit, shared by
+ *     every check of one message.
  *
  * Returns:
  *   True for null, booleans, finite numbers, strings, arrays and plain objects of these,
  *   within the depth and the budget.
  */
-export function isJsonValue(value: unknown, depth = 0, budget = { left: MAX_JSON_NODES }): boolean {
-  if (depth > MAX_JSON_DEPTH || --budget.left < 0) return false;
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+export function isJsonValue(value: unknown, depth = 0, budget: Budget = newBudget()): boolean {
+  if (depth > MAX_JSON_DEPTH || --budget.nodes < 0) return false;
+  if (typeof value === "string") return (budget.chars -= value.length) >= 0;
+  if (value === null || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value)) return value.every((item) => isJsonValue(item, depth + 1, budget));
   if (!isObj(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
-  return Object.values(value).every((item) => isJsonValue(item, depth + 1, budget));
+  return Object.entries(value).every(
+    ([key, item]) => (budget.chars -= key.length) >= 0 && isJsonValue(item, depth + 1, budget),
+  );
 }
 
-function isRowWrite(value: unknown, budget: { left: number }): value is BridgeRowWrite {
+function isRowWrite(value: unknown, budget: Budget): value is BridgeRowWrite {
   if (!isObj(value) || !hasOnly(value, ["id", "rev", "values"])) return false;
   if (!isInt(value.id, 0) || !isText(value.rev, 1, MAX_REV_CHARS) || !isObj(value.values)) return false;
   const columns = Object.keys(value.values);
@@ -147,7 +164,7 @@ function isRowWrite(value: unknown, budget: { left: number }): value is BridgeRo
   );
 }
 
-const PARAMS: Record<BridgeMethod, (params: Obj, budget: { left: number }) => boolean> = {
+const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
   "data.read": (p) =>
     hasOnly(p, ["limit", "offset"]) &&
     (p.limit === undefined || isInt(p.limit, 1, MAX_READ_ROWS)) &&
@@ -168,6 +185,21 @@ function isMethod(value: unknown): value is BridgeMethod {
 }
 
 /**
+ * Find the id of a bridge request of this frame, without checking its params.
+ *
+ * Args:
+ *   data: The message event's data.
+ *   token: The token the frame's document was built with.
+ *
+ * Returns:
+ *   The request's id, or null for a message the bridge ignores.
+ */
+export function bridgeRequestId(data: unknown, token: string): string | null {
+  if (!isObj(data) || data.type !== BRIDGE_REQUEST || data.token !== token) return null;
+  return isText(data.id, 1, MAX_ID_CHARS) ? data.id : null;
+}
+
+/**
  * Read a message that a frame posted, against the bridge's schemas.
  *
  * Args:
@@ -180,12 +212,11 @@ function isMethod(value: unknown): value is BridgeMethod {
  *   bad params; else the checked request.
  */
 export function parseBridgeMessage(data: unknown, token: string): ParsedBridgeMessage {
-  if (!isObj(data) || data.type !== BRIDGE_REQUEST || data.token !== token) return { kind: "ignore" };
-  if (!isText(data.id, 1, MAX_ID_CHARS)) return { kind: "ignore" };
-  const id = data.id;
+  const id = bridgeRequestId(data, token);
+  if (id === null || !isObj(data)) return { kind: "ignore" };
   if (!isMethod(data.method)) return { kind: "reject", id, code: "unknown_method" };
   const params = data.params === undefined ? {} : data.params;
-  if (!isObj(params) || !PARAMS[data.method](params, { left: MAX_JSON_NODES })) return { kind: "reject", id, code: "invalid_message" };
+  if (!isObj(params) || !PARAMS[data.method](params, newBudget())) return { kind: "reject", id, code: "invalid_message" };
   return { kind: "request", request: { id, method: data.method, params } as BridgeRequest };
 }
 
