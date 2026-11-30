@@ -968,7 +968,7 @@ void it("every card state's title takes its direction from its own text and fill
     const column = span?.parentElement?.classList;
     assert.ok(column?.contains("flex") && column.contains("flex-col") && column.contains("min-w-0"));
     assert.ok(column?.contains("flex-1"), "the column fills the card");
-    for (const name of ["w-full", "truncate", "text-start"]) assert.ok(span?.classList.contains(name), name);
+    for (const name of ["w-full", "truncate"]) assert.ok(span?.classList.contains(name), name);
     return span;
   };
   const markup = (c: never) => {
@@ -990,6 +990,18 @@ void it("every card state's title takes its direction from its own text and fill
   assert.ok(view.host.querySelector("button"));
   assert.equal(titleSpan(view.host)?.getAttribute("dir"), "auto", "button");
   await view.unmount();
+});
+
+// SKY-1070: Chromium gives dir="auto" "ltr" to text with no letter, so a title like "2026" gets no dir and keeps the UI direction.
+void it("a card title with no letter has no dir of its own", () => {
+  for (const title of ["2026", "📊 1.0"]) {
+    const box = document.createElement("div");
+    const result = { id: "a1", title, kind: "markdown", latest_version: 1 };
+    box.innerHTML = renderToStaticMarkup(<ArtifactCard call={call({ status: "done", endedAt: 0, payload: { result } }) as never} />);
+    const span = [...box.querySelectorAll("span")].find((s) => s.textContent === title);
+    assert.ok(span, title);
+    assert.equal(span.getAttribute("dir"), null, title);
+  }
 });
 
 void it("no old-version notice shows while the artifact loads", async () => {
@@ -1782,5 +1794,16 @@ void it("the title takes its direction from its own text, so an English title in
   const label = h2.nextElementSibling as HTMLElement;
   assert.equal(label.textContent, msg("artifacts.kind.html"));
   assert.equal(label.getAttribute("dir"), "auto");
+  await view.unmount();
+});
+
+// SKY-1070: a header title with no letter gives its group no dir, so the title and its label keep the UI direction.
+void it("a header title with no letter leaves the title group in the UI direction", async () => {
+  const view = await mount(
+    <ArtifactHeader title="2026" kind="html" content="<p>" view="preview" onView={() => {}} versions={null} />,
+  );
+  const h2 = view.host.querySelector("h2");
+  assert.equal(h2?.textContent, "2026");
+  assert.equal(h2?.parentElement?.getAttribute("dir"), null);
   await view.unmount();
 });

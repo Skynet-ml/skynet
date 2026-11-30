@@ -24,6 +24,9 @@ import { queueAgentPrompt } from "../lib/prompt-queue";
 // A call that ended this long ago is from a saved chat: its card does not open the pane.
 const FRESH_MS = 15_000;
 const stale = (endedAt: number | null) => Date.now() - (endedAt ?? 0) > FRESH_MS;
+// Chromium gives dir="auto" "ltr" when the text has no letter (for example "2026"),
+// so such a title gets no dir and keeps the UI direction (SKY-1070).
+const titleDir = (text: string) => (/\p{L}/u.test(text) ? "auto" : undefined);
 // Each call opens its artifact once, even when its card mounts again.
 const autoOpened = new Set<string>();
 // Rows that went while running. A started call of the same tool takes a
@@ -181,7 +184,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
       <div className={box}>
         <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="flex min-w-0 flex-1 flex-col items-start">
-          <span dir="auto" className="block w-full truncate text-start text-sm font-medium text-foreground">{name}</span>
+          <span dir={titleDir(name)} className="block w-full truncate text-sm font-medium text-foreground">{name}</span>
           <span className="block text-xs text-muted-foreground">{meta}</span>
         </span>
       </div>
@@ -198,7 +201,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
           <Warning className="size-4 shrink-0 text-destructive" aria-hidden />
         )}
         <span className="flex min-w-0 flex-1 flex-col items-start">
-          <span dir="auto" className="block w-full truncate text-start text-sm font-medium text-foreground">{name}</span>
+          <span dir={titleDir(name)} className="block w-full truncate text-sm font-medium text-foreground">{name}</span>
           <span className="block text-xs text-muted-foreground">
             {failed ? msg("artifacts.card_failed") : msg("artifacts.writing")}
           </span>
@@ -221,7 +224,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
       >
         <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="flex min-w-0 flex-1 flex-col items-start">
-          <span dir="auto" className="block w-full truncate text-start text-sm font-medium text-foreground">{name}</span>
+          <span dir={titleDir(name)} className="block w-full truncate text-sm font-medium text-foreground">{name}</span>
           <span className="block text-xs text-muted-foreground">{meta}</span>
         </span>
       </button>
