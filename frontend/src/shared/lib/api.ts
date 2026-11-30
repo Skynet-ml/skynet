@@ -1716,6 +1716,10 @@ export interface ProviderKeyResponse {
   api_base?: string | null;
   status: "verified" | "unverified" | "invalid";
   added_at: string;
+  /** True when the key is turned off; runs never use it. Absent from older backends. */
+  disabled?: boolean;
+  /** Place in the account's key order; runs use the first enabled key of a provider. */
+  sort_order?: number;
 }
 
 /** Optional connection metadata sent alongside a saved key. */
@@ -1812,9 +1816,60 @@ export function saveProviderKey(provider: string, secret: string, opts?: SavePro
   });
 }
 
-/** Re-run the verify probe against a stored BYOK key and return the fresh verdict. */
-export function verifyProviderKey(provider: string) {
-  return request<ProviderKeyResponse>(`/billing/byok/keys/${provider}/verify`, { method: "POST" });
+/**
+ * Add one more BYOK key. Unlike {@link saveProviderKey} it never replaces a
+ * saved key, so an account can keep many keys for one provider.
+ */
+export function addProviderKey(provider: string, secret: string, opts?: SaveProviderKeyOptions) {
+  return request<ProviderKeyResponse>("/billing/byok/keys", {
+    method: "POST",
+    body: JSON.stringify({
+      provider,
+      secret,
+      label: opts?.label ?? null,
+      api_base: opts?.apiBase ?? null,
+      params: opts?.params ?? {},
+    }),
+  });
+}
+
+/** Fields of one stored key to change; omitted fields stay as they are. */
+export interface UpdateProviderKeyChanges {
+  /** New name; an empty string removes it. */
+  label?: string;
+  disabled?: boolean;
+  /** New plaintext secret; it is verified again. */
+  secret?: string;
+  /** Endpoint for the new secret; only sent with `secret`. */
+  apiBase?: string | null;
+}
+
+/** Change one stored BYOK key by id: its label, on or off, or a new secret. */
+export function updateProviderKey(id: string, changes: UpdateProviderKeyChanges) {
+  const body: Record<string, unknown> = {};
+  if (changes.label !== undefined) body.label = changes.label;
+  if (changes.disabled !== undefined) body.disabled = changes.disabled;
+  if (changes.secret !== undefined) {
+    body.secret = changes.secret;
+    body.api_base = changes.apiBase ?? null;
+  }
+  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Put the caller's BYOK keys in a new order; returns the keys in that order. */
+export function reorderProviderKeys(ids: string[]) {
+  return request<ProviderKeysResponse>("/billing/byok/keys/reorder", {
+    method: "POST",
+    body: JSON.stringify({ ids }),
+  });
+}
+
+/** Re-run the verify probe against one stored BYOK key (by id) and return the fresh verdict. */
+export function verifyProviderKey(id: string) {
+  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}/verify`, { method: "POST" });
 }
 
 /**
@@ -1828,9 +1883,9 @@ export function startOpenRouterOAuth() {
   });
 }
 
-/** Forget a stored BYOK provider key; returns the remaining masked keys. */
-export function removeProviderKey(provider: string) {
-  return request<ProviderKeysResponse>(`/billing/byok/keys/${provider}`, { method: "DELETE" });
+/** Forget one stored BYOK key (by id); returns the remaining masked keys. */
+export function removeProviderKey(id: string) {
+  return request<ProviderKeysResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 /** One outside-service account link (a "connector") for the caller, never carrying the secret. */

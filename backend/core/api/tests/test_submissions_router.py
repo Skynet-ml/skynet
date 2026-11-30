@@ -53,7 +53,7 @@ def test_byok_submission_rejects_unknown_provider(name: str, monkeypatch: pytest
 def test_byok_submission_accepts_bare_model_with_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accept a bare model when its explicit provider has a verified key."""
     view = SimpleNamespace(provider="openai", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(_sub_mod, "ProviderKeyVault", lambda **kwargs: vault)
     config = ModelConfig(name="gpt-4o", token_source="byok", byok_provider="openai")
     assert _sub_mod._enforce_byok_connections(SimpleNamespace(engine=object()), "user", [config]) == {"openai": None}
@@ -73,7 +73,7 @@ def test_byok_submission_checks_saved_endpoint(
 ) -> None:
     """Validate saved endpoints against the actual provider route."""
     view = SimpleNamespace(provider=provider, api_base=base, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(_sub_mod, "ProviderKeyVault", lambda **kwargs: vault)
     store = SimpleNamespace(engine=object())
     config = ModelConfig(name=name, token_source="byok", byok_provider=provider)
@@ -88,7 +88,7 @@ def test_byok_submission_checks_saved_endpoint(
 def test_byok_submission_ignores_caller_endpoint_override(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use the verified connection rather than caller-supplied endpoint overrides."""
     view = SimpleNamespace(provider="anthropic", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(_sub_mod, "ProviderKeyVault", lambda **kwargs: vault)
     config = ModelConfig(
         name="anthropic/claude-sonnet-4",

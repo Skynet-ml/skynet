@@ -800,7 +800,7 @@ def test_a_byok_run_with_a_balance_below_one_lease_is_refused(
     """
     monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
     view = SimpleNamespace(provider="openai", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submissions, "ProviderKeyVault", lambda **kwargs: vault)
     with Session(harness.store.engine) as session:
         session.get(BillingCustomerModel, "alice").balance_cents = budgets.CHUNK_CENTS - 1
@@ -874,7 +874,7 @@ def test_the_wizard_check_refuses_a_byok_run_whose_balance_is_below_one_lease(
     """
     monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
     view = SimpleNamespace(provider="openai", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submissions, "ProviderKeyVault", lambda **kwargs: vault)
     checks: list[Any] = []
     monkeypatch.setattr(wizard_preflight, "run_preflight", lambda *args, **kwargs: checks.append(args))
@@ -1157,7 +1157,7 @@ def _stub_byok_key(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: Replaces the key vault.
     """
     view = SimpleNamespace(provider="openai", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submissions, "ProviderKeyVault", lambda **kwargs: vault)
 
 
@@ -1574,7 +1574,7 @@ def test_unusable_model_credentials_fail_the_check_instead_of_leaving_it_running
         monkeypatch: Simulate a connection disappearing after admission.
     """
     view = SimpleNamespace(provider="openai", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submissions, "ProviderKeyVault", lambda **kwargs: vault)
     reflection = {"name": "gpt-4o", "token_source": "byok", "byok_provider": "openai"}
 

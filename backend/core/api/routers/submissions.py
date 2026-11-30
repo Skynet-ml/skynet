@@ -675,7 +675,9 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
     missing = sorted(provider for provider in providers if not vault.has_verified_connection(username, provider))
     if missing:
         raise DomainError("billing.byok_missing_connection", status=400, provider=", ".join(missing))
-    api_bases = {view.provider: view.api_base for view in vault.list_keys(username).keys if view.status == "verified"}
+    # Upstream resolution must see the endpoint of the key the run uses, not of
+    # another (later or disabled) key of the same provider (SKY-958).
+    api_bases = {view.provider: view.api_base for view in vault.run_keys(username, verified_only=True)}
     for config, name, prefix, provider in routes:
         try:
             upstream = resolve_upstream(

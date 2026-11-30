@@ -111,3 +111,38 @@ export function joinInFlight(
   inFlight.current = pending;
   return pending;
 }
+
+/** The key fields that decide which key a run uses (SKY-958). */
+interface OrderedKey {
+  id: string;
+  provider: string;
+  disabled: boolean;
+}
+
+/**
+ * The key a run uses for each provider: the first enabled key in key order.
+ * `keys` must already be in key order.
+ */
+export function runKeysByProvider<K extends OrderedKey>(keys: K[]): K[] {
+  const runKeys = new Map<string, K>();
+  for (const k of keys) if (!k.disabled && !runKeys.has(k.provider)) runKeys.set(k.provider, k);
+  return [...runKeys.values()];
+}
+
+/**
+ * The account-wide id list after one key swaps places with its neighbour of
+ * the same provider, or null when it has no neighbour in that direction. The
+ * order is account-wide, so the reorder request sends the whole list.
+ */
+export function swapWithNeighbour(keys: OrderedKey[], id: string, step: -1 | 1): string[] | null {
+  const key = keys.find((k) => k.id === id);
+  if (!key) return null;
+  const own = keys.filter((k) => k.provider === key.provider);
+  const neighbour = own[own.findIndex((k) => k.id === id) + step];
+  if (!neighbour) return null;
+  return keys.map((k) => {
+    if (k.id === id) return neighbour.id;
+    if (k.id === neighbour.id) return id;
+    return k.id;
+  });
+}
