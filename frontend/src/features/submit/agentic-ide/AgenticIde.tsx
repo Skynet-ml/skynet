@@ -2,7 +2,13 @@
 
 import * as React from "react";
 
-import { turnState, useWizardStateOptional, type DraftFiles } from "@/features/agent-panel";
+import {
+  queueAgentPrompt,
+  turnState,
+  useWizardStateOptional,
+  type DraftFiles,
+} from "@/features/agent-panel";
+import { PaneHost, useArtifactsEnabled } from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
@@ -22,6 +28,8 @@ const ASCENT_TOML = "ascent.toml";
 const DRAFT_ONLY = new Set([RUN_FILE, METRIC_FILE]);
 // Below this width the chat and the Changes pane become two tabs.
 const TABS_BELOW_PX = 1024;
+// Below this width an artifact opens full screen, over the chat.
+const PHONE_BELOW_PX = 640;
 
 type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" };
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
@@ -182,6 +190,8 @@ export function AgenticIde({
   const [setRoot, width] = useWidth();
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const tabs = width > 0 && width < TABS_BELOW_PX;
+  const phone = width > 0 && width < PHONE_BELOW_PX;
+  const artifactsEnabled = useArtifactsEnabled();
   const [tab, setTab] = React.useState<"chat" | "changes">("chat");
   const [paneOpen, setPaneOpen] = React.useState(false);
   const [chatShare, setChatShare] = React.useState(0.45);
@@ -462,7 +472,23 @@ export function AgenticIde({
     else setPaneOpen(false);
   }, [tabs, setTab]);
 
-  const pane = (
+  // An artifact the agent opens shows the pane; at phone width it opens over the chat.
+  const revealArtifact = React.useCallback(() => {
+    if (phone) return;
+    if (tabs) setTab("changes");
+    else setPaneOpen(true);
+  }, [phone, tabs, setTab]);
+  const chatTab = React.useRef<HTMLButtonElement>(null);
+  const showChat = React.useCallback(() => {
+    // A minimized floating chat hides its messages, so the card or the sent message shows only when it opens.
+    setChatExpanded(true);
+    if (!tabs || tab === "chat") return;
+    setTab("chat");
+    // The switch hides the pane that held the focus. A scroll to a card then moves the focus on.
+    requestAnimationFrame(() => chatTab.current?.focus());
+  }, [tabs, tab, setTab]);
+
+  const review = (
     <ReviewPane
       files={paneFiles}
       request={focus}
@@ -480,6 +506,18 @@ export function AgenticIde({
       full={full}
       onFull={tabs ? undefined : () => setFull((f) => !f)}
       turn={turn}
+    />
+  );
+  // The host renders with the switch off too, so the Changes pane does not
+  // mount again when the deployment's artifacts setting loads.
+  const pane = (
+    <PaneHost
+      changes={review}
+      enabled={artifactsEnabled}
+      phone={phone}
+      onOpen={revealArtifact}
+      onSendError={queueAgentPrompt}
+      onShowChat={showChat}
     />
   );
 
@@ -601,6 +639,7 @@ export function AgenticIde({
           role="tablist"
         >
           <button
+            ref={chatTab}
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
