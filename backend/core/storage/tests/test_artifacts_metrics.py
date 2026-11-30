@@ -1,7 +1,7 @@
 """Tests for the label-to-run rate query (SKY-1051).
 
-The query runs on in-memory SQLite with the full schema, as the artifact store
-tests do. No test touches a shared database.
+The query runs on in-memory SQLite with the full schema and foreign keys on,
+as on PostgreSQL. No test touches a shared database.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -26,6 +26,16 @@ _SINCE = datetime(2026, 12, 1, tzinfo=UTC)
 _WRITE = datetime(2026, 12, 2, 12, tzinfo=UTC)
 
 
+def _foreign_keys_on(dbapi_connection: object, _record: object) -> None:
+    """Turn on SQLite foreign keys, so a row without its parent fails as in PostgreSQL.
+
+    Args:
+        dbapi_connection: The new DB-API connection.
+        _record: The pool record (unused).
+    """
+    dbapi_connection.execute("PRAGMA foreign_keys=ON")  # type: ignore[attr-defined]
+
+
 @pytest.fixture
 def engine() -> Iterator[Engine]:
     """Yield an in-memory SQLite engine with the full schema and one owner.
@@ -34,6 +44,7 @@ def engine() -> Iterator[Engine]:
         The engine.
     """
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    event.listen(engine, "connect", _foreign_keys_on)
     Base.metadata.create_all(engine)
     _add_user(engine, _OWNER)
     yield engine
@@ -62,6 +73,18 @@ def _add_user(engine: Engine, email: str, *, is_internal: bool = False) -> None:
     """
     with Session(engine) as session:
         session.add(UserModel(email=email, name="n", password_hash="", is_internal=is_internal))
+        session.commit()
+    _add_chat(engine, email)
+
+
+def _add_chat(engine: Engine, email: str) -> None:
+    """Add the one chat an account owns.
+
+    Args:
+        engine: The test engine.
+        email: The owner's email.
+    """
+    with Session(engine) as session:
         session.add(AgentConversationModel(id=_chat_id(email), username=email, title="t"))
         session.commit()
 
@@ -192,7 +215,9 @@ def test_check_internal_and_deleted_accounts_do_not_count(engine: Engine) -> Non
     _add_user(engine, "admin@example.test", is_internal=True)
     _add_artifact(engine, "ds-check", _WRITE, username=check)
     _add_artifact(engine, "ds-internal", _WRITE, username="admin@example.test")
-    # No users row: the account deletion removes it.
+    # The chat stays, so the artifact row is valid, but the users row is gone:
+    # the account deletion removes it.
+    _add_chat(engine, "gone@example.test")
     _add_artifact(engine, "ds-deleted", _WRITE, username="gone@example.test")
 
     assert _rate(engine).labeled_datasets == 0
