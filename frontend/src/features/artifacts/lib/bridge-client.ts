@@ -25,16 +25,22 @@ const TIMEOUT_MS = 30_000;
 export function bridgeClient(tokenJson: string): string {
   const req = JSON.stringify(BRIDGE_REQUEST);
   const res = JSON.stringify(BRIDGE_RESPONSE);
+  // Like the error hook, the client keeps `parent` before the artifact's code runs, and its
+  // script removes itself, so the token lives only in the closure: the artifact cannot read
+  // it from the page or catch it with a parent of its own (SKY-1048). The token is a
+  // variable, not a literal in a function, and the client keeps the globals it calls, so
+  // an artifact that replaces Promise or setTimeout gets no source with the token in it.
   return (
-    `<script>(function(){var n=0,wait={};` +
+    `<script>(function(){"use strict";var P=parent,T=${tokenJson},R=Promise,ST=setTimeout,CT=clearTimeout,` +
+    `S=document.currentScript,n=0,wait={};if(S)S.remove();` +
     `addEventListener("message",function(e){var d=e.data;` +
-    `if(e.source!==parent||!d||d.type!==${res}||!wait[d.id])return;` +
-    `var w=wait[d.id];delete wait[d.id];clearTimeout(w.t);` +
+    `if(e.source!==P||!d||d.type!==${res}||!wait[d.id])return;` +
+    `var w=wait[d.id];delete wait[d.id];CT(w.t);` +
     `if(d.ok){w.ok(d.result)}else{var x=new Error(d.error&&d.error.code||"failed");` +
     `x.code=x.message;x.detail=d.error;w.no(x)}});` +
-    `function call(m,p){return new Promise(function(ok,no){var id="c"+(++n);` +
-    `var t=setTimeout(function(){delete wait[id];var x=new Error("timeout");x.code="timeout";no(x)},${TIMEOUT_MS});` +
-    `wait[id]={ok:ok,no:no,t:t};parent.postMessage({type:${req},token:${tokenJson},id:id,method:m,params:p||{}},"*")})}` +
+    `function call(m,p){return new R(function(ok,no){var id="c"+(++n);` +
+    `var t=ST(function(){delete wait[id];var x=new Error("timeout");x.code="timeout";no(x)},${TIMEOUT_MS});` +
+    `wait[id]={ok:ok,no:no,t:t};P.postMessage({type:${req},token:T,id:id,method:m,params:p||{}},"*")})}` +
     `window.skynet=Object.freeze({` +
     `data:Object.freeze({read:function(o){return call("data.read",o)},writeColumns:function(rows){return call("data.write_columns",{rows:rows})}}),` +
     `storage:Object.freeze({get:function(k){return call("storage.get",{key:k})},set:function(k,v){return call("storage.set",{key:k,value:v})}}),` +

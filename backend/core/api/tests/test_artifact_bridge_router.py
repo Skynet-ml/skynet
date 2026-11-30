@@ -9,6 +9,7 @@ the real budget ledger and dispatch; only the provider is a mock transport.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import httpx
@@ -26,7 +27,7 @@ from ...billing.tests.test_protected_dispatch import CATALOG
 from ...config import settings
 from ...registry.core import ServiceRegistry
 from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES
-from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
+from ...storage.dataset_library import DatasetBusyError, DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
 from ...storage.models import (
     AgentConversationModel,
     ArtifactModel,
@@ -225,6 +226,14 @@ def test_data_calls_without_a_bound_dataset_get_no_dataset(harness: _Harness) ->
     assert (write.status_code, write.json()["code"]) == (409, "artifacts.bridge.no_dataset")
 
 
+def test_data_calls_on_a_deleted_dataset_get_no_dataset(harness: _Harness) -> None:
+    """A bound dataset that was deleted reads as no dataset, so the chat can ask for another."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    assert harness.datasets.delete_dataset(harness.ds_alice)
+    read = harness.client.post(f"/artifacts/{artifact_id}/bridge/data/read", json={})
+    assert (read.status_code, read.json()["code"]) == (409, "artifacts.bridge.no_dataset")
+
+
 def test_write_columns_creates_a_column_and_marks_the_first_label(harness: _Harness) -> None:
     """A write sets values, creates a missing column and sets ``first_label_write_at``."""
     artifact_id = harness.artifact(harness.ds_alice)
@@ -260,6 +269,81 @@ def test_write_columns_conflict_returns_the_current_value(harness: _Harness) -> 
     assert body["params"]["current"] == {"text": "row 0", "label": "a"}
     assert body["params"]["rev"] == row_revision({"text": "row 0", "label": "a"})
     assert harness.datasets.get_rows(harness.ds_alice)[0]["label"] == "a"
+
+
+@pytest.mark.parametrize(
+    "values", [{"a\x00b": 1}, {"label": "\ud800"}, {"label": {"x": ["bad\x00"]}}, {"label": float("nan")}]
+)
+def test_write_columns_refuses_unstorable_text_and_writes_nothing(harness: _Harness, values: dict) -> None:
+    """A NUL, a lone surrogate or a NaN in a column name or a value gets the typed 422 before any write."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    # The client's own encoder cannot write a lone surrogate, so the body is ASCII JSON, as a browser sends it.
+    response = harness.client.post(
+        f"/artifacts/{artifact_id}/bridge/data/write_columns",
+        content=json.dumps({"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": values}]}),
+        headers={"content-type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.text_unstorable")
+    assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
+
+
+def test_write_columns_while_another_write_holds_the_dataset_is_busy(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that finds the dataset locked gets a typed 409, so the frame can try again."""
+    artifact_id = harness.artifact(harness.ds_alice)
+
+    def busy(*_args: object, **_kwargs: object) -> None:
+        """Act as a store whose dataset another write holds.
+
+        Raises:
+            DatasetBusyError: Always.
+        """
+        raise DatasetBusyError
+
+    monkeypatch.setattr(DatasetLibraryStore, "write_columns", busy)
+    response = harness.client.post(
+        f"/artifacts/{artifact_id}/bridge/data/write_columns",
+        json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": {"label": "x"}}]},
+    )
+    assert (response.status_code, response.json()["code"]) == (409, "artifacts.bridge.busy")
+
+
+def test_write_columns_refuses_too_many_new_columns(harness: _Harness) -> None:
+    """One call adds at most 20 new columns; existing columns do not count."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    path = f"/artifacts/{artifact_id}/bridge/data/write_columns"
+    many = {f"c{index}": 1 for index in range(21)}
+    response = harness.client.post(path, json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": many}]})
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.bridge.too_many_columns")
+    assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
+    fits = {"text": "t", "label": "l", **{f"c{index}": 1 for index in range(20)}}
+    response = harness.client.post(path, json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": fits}]})
+    assert response.status_code == 200, response.text
+
+
+def test_write_columns_refuses_a_dataset_above_the_file_cap(harness: _Harness) -> None:
+    """A write that takes the stored dataset over the per-file cap gets 413 and writes nothing."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    with patch.object(settings, "dataset_max_file_bytes", 10):
+        response = harness.client.post(
+            f"/artifacts/{artifact_id}/bridge/data/write_columns",
+            json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": {"label": "x" * 1000}}]},
+        )
+    assert (response.status_code, response.json()["code"]) == (413, "dataset.library.too_large")
+    assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
+
+
+def test_write_columns_that_grows_the_dataset_checks_the_owner_quota(harness: _Harness) -> None:
+    """A write that adds bytes goes through the storage quota; over it, nothing is written."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    with patch.object(harness.store, "get_effective_user_storage_quota", return_value=0):
+        response = harness.client.post(
+            f"/artifacts/{artifact_id}/bridge/data/write_columns",
+            json={"rows": [{"id": 0, "rev": row_revision(_ROWS[0]), "values": {"label": "spam"}}]},
+        )
+    assert (response.status_code, response.json()["code"]) == (409, "user.storage.quota_exceeded")
+    assert harness.datasets.get_rows(harness.ds_alice) == _ROWS
 
 
 def test_write_by_a_non_owner_of_the_dataset_is_403(harness: _Harness) -> None:
@@ -343,6 +427,40 @@ def test_storage_set_above_the_artifact_limit_is_413(harness: _Harness) -> None:
         assert harness.client.put(base, json={"key": f"k{index}", "value": value}).status_code == 200
     response = harness.client.put(base, json={"key": "one-more", "value": value})
     assert (response.status_code, response.json()["code"]) == (413, "artifacts.bridge.storage_full")
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_storage_refuses_a_number_postgres_json_cannot_hold(harness: _Harness, value: float) -> None:
+    """NaN and Infinity parse as JSON here but not in Postgres, so they get the typed 422."""
+    artifact_id = harness.artifact()
+    response = harness.client.put(
+        f"/artifacts/{artifact_id}/bridge/storage",
+        content=json.dumps({"key": "k", "value": value}),
+        headers={"content-type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.text_unstorable")
+
+
+@pytest.mark.parametrize("depth", [66, 300, 900])
+def test_storage_refuses_a_value_deeper_than_the_bridge_allows(harness: _Harness, depth: int) -> None:
+    """A deep value gets the typed 422, not a crash on the save or on every later read.
+
+    The outer array is level 0, so 65 nested arrays reach level 64, the limit the frame also checks.
+    """
+    artifact_id = harness.artifact()
+    response = harness.client.put(
+        f"/artifacts/{artifact_id}/bridge/storage",
+        content='{"key": "k", "value": ' + "[" * depth + "]" * depth + "}",
+        headers={"content-type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.text_unstorable")
+    deepest = harness.client.put(
+        f"/artifacts/{artifact_id}/bridge/storage",
+        content='{"key": "k", "value": ' + "[" * 65 + "]" * 65 + "}",
+        headers={"content-type": "application/json"},
+    )
+    assert deepest.status_code == 200, deepest.text
+    assert harness.client.get(f"/artifacts/{artifact_id}/bridge/storage", params={"key": "k"}).status_code == 200
 
 
 @pytest.mark.parametrize("key", ["", "k" * 201])

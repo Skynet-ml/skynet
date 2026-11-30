@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -35,6 +36,9 @@ MAX_CONTENT_BYTES = 1024 * 1024
 MAX_STORAGE_KEY_CHARS = 200
 MAX_STORAGE_VALUE_BYTES = 256 * 1024
 MAX_STORAGE_ARTIFACT_BYTES = 5 * 1024 * 1024
+# The bridge's own limit. The response serializer fails far deeper, so a deeper value
+# would save and then break every read of it.
+MAX_JSON_DEPTH = 64
 
 # The tables that hang off one artifact. Postgres cascades them from the
 # artifact row; they are deleted explicitly too, because SQLite runs with
@@ -162,21 +166,35 @@ def _check_storable(*values: str | None) -> None:
         raise ArtifactTextUnstorableError
 
 
-def _json_storable(value: Any) -> bool:
-    """Tell whether every string in a JSON value is storable, keys included.
+def is_json_storable(value: Any) -> bool:
+    """Tell whether a JSON value is storable: its strings, keys included, and its numbers.
 
     Args:
         value: A decoded JSON value.
 
     Returns:
-        False when any string holds a NUL or a lone surrogate.
+        False when any string holds a NUL or a lone surrogate, any number is
+        NaN or infinite, which Postgres JSON cannot hold, or the value nests
+        deeper than :data:`MAX_JSON_DEPTH`.
     """
-    if isinstance(value, str):
-        return is_storable(value)
-    if isinstance(value, dict):
-        return all(is_storable(str(key)) and _json_storable(item) for key, item in value.items())
-    if isinstance(value, list):
-        return all(_json_storable(item) for item in value)
+    # A loop, not recursion: a deeply nested value must give False, not a RecursionError.
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            return False
+        if isinstance(item, str):
+            if not is_storable(item):
+                return False
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                return False
+        elif isinstance(item, dict):
+            if not all(is_storable(str(key)) for key in item):
+                return False
+            stack.extend((child, depth + 1) for child in item.values())
+        elif isinstance(item, list):
+            stack.extend((child, depth + 1) for child in item)
     return True
 
 
@@ -685,11 +703,14 @@ class ArtifactStore:
             ArtifactTextUnstorableError: When the key or a string in the value holds a NUL or a lone surrogate.
             ArtifactStorageLimitError: When the value or the artifact's total goes above its limit.
         """
-        if not (is_storable(key) and _json_storable(value)):
+        if not (is_storable(key) and is_json_storable(value)):
             raise ArtifactTextUnstorableError
         size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         if value is not None and size > MAX_STORAGE_VALUE_BYTES:
             raise ArtifactStorageLimitError("key")
+        # The artifact's total counts the key too, so many small values with long keys
+        # cannot pass the 5 MB limit.
+        size += len(key.encode("utf-8"))
         stored_key = _storage_key(username, key)
         with Session(self._engine) as session:
             # The artifact row lock serializes writers, so two keys cannot pass

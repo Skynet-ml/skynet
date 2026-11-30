@@ -275,6 +275,39 @@ test("the artifact cannot read the frame's token", () => {
   window.close();
 });
 
+test("the bridge client posts through the parent it kept, so the artifact cannot catch the token", () => {
+  const dom = new JSDOM(frameDocument("html", "<p>x</p>", "secret-token")?.doc ?? "", { runScripts: "dangerously" });
+  const window = dom.window as unknown as {
+    parent: unknown;
+    skynet: { storage: { get: (key: string) => Promise<unknown> } };
+    close: () => void;
+  };
+  const stolen: unknown[] = [];
+  window.parent = { postMessage: (message: unknown) => stolen.push(message) };
+  void window.skynet.storage.get("k").catch(() => undefined);
+  assert.deepEqual(stolen, []);
+  window.close();
+});
+
+test("an artifact that replaces Promise or setTimeout gets no source with the bridge token", () => {
+  const dom = new JSDOM(frameDocument("html", "<p>x</p>", "secret-token")?.doc ?? "", { runScripts: "dangerously" });
+  const window = dom.window as unknown as {
+    eval: (code: string) => string;
+    close: () => void;
+  };
+  const seen = window.eval(`
+    var seen = [], RealPromise = Promise, realSetTimeout = setTimeout;
+    Promise = function (f) { seen.push(String(f)); return new RealPromise(function () {}); };
+    setTimeout = function (f, ms) { seen.push(String(f)); return realSetTimeout(f, ms); };
+    skynet.storage.get("k").catch(function () {});
+    Promise = RealPromise;
+    setTimeout = realSetTimeout;
+    seen.join("|") + document.documentElement.outerHTML;
+  `);
+  assert.doesNotMatch(seen, /secret-token/);
+  window.close();
+});
+
 test("the svg frame, which runs no scripts, carries no hook script", () => {
   assert.doesNotMatch(frameDocument("svg", "<svg></svg>", "t1")?.doc ?? "", /<script/);
 });

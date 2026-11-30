@@ -13,6 +13,8 @@
 import {
   ARTIFACT_BUDGET_EVENT,
   BRIDGE_RESPONSE,
+  MAX_PARAMS_CHARS,
+  bridgeRequestId,
   createRateLimiter,
   parseBridgeMessage,
   type ArtifactBudgetRequest,
@@ -46,6 +48,8 @@ export interface BridgeHostOptions {
   api: BridgeApi;
   /** Called once when a request finds no dataset, so the chat can ask for one. */
   onNoDataset?: (artifactId: string) => void;
+  /** How many times the frame's document left; a reply after a leave would reach another page. */
+  leaves?: () => number;
   /**
    * Called when a model call needs a cap or does not fit in it, while no
    * earlier budget question of this host is open. The default asks the chat.
@@ -75,8 +79,12 @@ function askChatForBudget(request: ArtifactBudgetRequest): void {
 const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "artifacts.bridge.no_dataset": "no_dataset",
   "artifacts.bridge.conflict": "conflict",
+  // Another write holds the dataset; the frame may try again, as after a rate limit.
+  "artifacts.bridge.busy": "rate_limited",
   "artifacts.bridge.storage_key_too_large": "storage_key_too_large",
   "artifacts.bridge.storage_full": "storage_full",
+  "dataset.library.too_large": "storage_full",
+  "user.storage.quota_exceeded": "storage_full",
   "artifacts.bridge.budget_needed": "budget_needed",
   "artifacts.bridge.cap_reached": "cap_reached",
   "billing.insufficient_funds": "no_credit",
@@ -159,6 +167,7 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
   const { token, artifactId, frame, api, onNoDataset } = options;
   const onBudget = options.onBudget ?? askChatForBudget;
   const now = options.now ?? Date.now;
+  const leaves = options.leaves ?? (() => 0);
   const allow = createRateLimiter();
   let asked = false;
   // One budget question at a time; a raise can later hit the cap again, so it asks again.
@@ -193,17 +202,24 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
   return async (event) => {
     const source = frame();
     if (!source || event.source !== source) return;
-    const parsed = parseBridgeMessage(event.data, token);
-    if (parsed.kind === "ignore") return;
-    // The frame's origin is opaque, so "*" is the only target that reaches it;
-    // the reply goes to this frame's window and no other.
-    const reply = (response: BridgeResponse) => source.postMessage(response, "*");
-    const id = parsed.kind === "reject" ? parsed.id : parsed.request.id;
+    const id = bridgeRequestId(event.data, token);
+    if (id === null) return;
+    // The frame's origin is opaque, so "*" is the only target that reaches it. The
+    // window stays the same when the frame moves to another page, so a reply after
+    // the document left is dropped: dataset rows must not reach that page.
+    const left = leaves();
+    const reply = (response: BridgeResponse) => {
+      if (leaves() === left) source.postMessage(response, "*");
+    };
     const fail = (error: BridgeError) => reply({ type: BRIDGE_RESPONSE, id, ok: false, error });
 
+    // The limit comes before the full check, so a flood does not cost a full check each.
     if (!allow(now())) return fail({ code: "rate_limited" });
+    const parsed = parseBridgeMessage(event.data, token);
+    if (parsed.kind === "ignore") return;
     if (parsed.kind === "reject") return fail({ code: parsed.code });
     if (!artifactId) return fail({ code: "unavailable" });
+    if (JSON.stringify(parsed.request.params).length > MAX_PARAMS_CHARS) return fail({ code: "invalid_message" });
     try {
       const result = await run(api, artifactId, parsed.request);
       reply({ type: BRIDGE_RESPONSE, id, ok: true, result });
