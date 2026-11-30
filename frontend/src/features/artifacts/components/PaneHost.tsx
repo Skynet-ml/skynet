@@ -59,6 +59,7 @@ export function ArtifactDialog({
       >
         <DialogTitle className="sr-only">{tab.title || msg("artifacts.untitled")}</DialogTitle>
         <ArtifactPane
+          key={tab.slot}
           tab={tab}
           onVersion={onVersion}
           onTitle={onTitle}
@@ -204,9 +205,9 @@ export function PaneHost({
           />
         </div>
       )}
+      {/* The dialog stays open from one tab to the next, so it keeps the element to give focus back to. */}
       {selected && phone && (
         <ArtifactDialog
-          key={selected.slot}
           tab={selected}
           onClose={() => select(CHANGES_TAB)}
           onVersion={onVersion}

@@ -97,6 +97,9 @@ function errorHook(token: string): string {
   return (
     `<script>(function(){"use strict";var P=parent,T=${t},S=document.currentScript;if(S)S.remove();` +
     `function send(m){P.postMessage({type:${type},token:T,message:m==null?"":String(m).slice(0,2000)},"*")}` +
+    // The mermaid document reports its render error through this global. The artifact can
+    // call it too, but it can only post its own text: the app shows the text as a notice
+    // and sends it to the agent only when the user clicks.
     `window.__skynetError=send;` +
     // The URL parser trims C0 control characters and spaces, an inline SVG link may use
     // xlink:href, and the path finds a link inside an open shadow root. A click on a

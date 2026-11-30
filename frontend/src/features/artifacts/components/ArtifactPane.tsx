@@ -102,10 +102,13 @@ export function ArtifactPane({
   const versions = load.status === "ready" ? load.versions : [];
   const latest = artifact?.latest_version ?? 0;
   // Only a loaded artifact knows its latest version, so no notice shows while it loads or fails.
-  const old =
-    !tab.writing && artifact && tab.version !== null && tab.version < latest ? tab.version : null;
-  const oldContent = old === null ? null : (versions.find((v) => v.number === old)?.content ?? null);
-  const saved = old !== null ? oldContent : (artifact?.content ?? null);
+  // A version that the list does not have shows the latest.
+  const picked =
+    !tab.writing && artifact && tab.version !== null && tab.version < latest
+      ? versions.find((v) => v.number === tab.version)
+      : undefined;
+  const old = picked ? picked.number : null;
+  const saved = picked ? picked.content : (artifact?.content ?? null);
   // An edit by replacement sends no full text, so its draft keeps the saved text.
   const content = tab.writing ? (tab.draft ?? saved) : saved;
   const kind = artifact?.kind ?? tab.kind;

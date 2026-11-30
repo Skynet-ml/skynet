@@ -382,7 +382,14 @@ export function useArtifactPane(
   enabled = true,
   root?: React.RefObject<HTMLElement | null>,
 ): [PaneState, React.Dispatch<PaneAction>] {
-  const [state, dispatch] = React.useReducer(paneReducer, EMPTY_PANE);
+  const [state, apply] = React.useReducer(paneReducer, EMPTY_PANE);
+  // The listeners must know what an action did before React renders it, so a copy of the
+  // state goes through the same pure reducer.
+  const latest = React.useRef(EMPTY_PANE);
+  const dispatch = React.useCallback((action: PaneAction) => {
+    latest.current = paneReducer(latest.current, action);
+    apply(action);
+  }, []);
   const onOpenRef = React.useRef(onOpen);
   React.useEffect(() => {
     onOpenRef.current = onOpen;
@@ -416,7 +423,9 @@ export function useArtifactPane(
       // A start off screen counts too, so the step's return does not show the pane.
       if (started.has(detail.callId)) return;
       started.add(detail.callId);
-      if (visible) onOpenRef.current?.();
+      // A draft the pane keeps closed shows nothing, so it does not show the pane.
+      const hidden = latest.current.closed.some((c) => c.callId === detail.callId);
+      if (visible && !hidden) onOpenRef.current?.();
     };
     const end = (e: Event) => {
       const detail = (e as CustomEvent<ArtifactDraftEnd>).detail;
@@ -432,6 +441,6 @@ export function useArtifactPane(
       window.removeEventListener(ARTIFACT_DRAFT_EVENT, draft);
       window.removeEventListener(ARTIFACT_DRAFT_END_EVENT, end);
     };
-  }, [enabled, root]);
+  }, [enabled, root, dispatch]);
   return [state, dispatch];
 }

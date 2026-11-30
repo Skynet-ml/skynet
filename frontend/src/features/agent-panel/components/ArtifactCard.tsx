@@ -153,8 +153,10 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   React.useEffect(() => {
     if (!enabled || running || ended || !id || autoOpened.has(call.id)) return;
     autoOpened.add(call.id);
-    // Here the call is "done" and not unfinished, so it has an end time.
-    if (Date.now() - (call.endedAt ?? 0) > FRESH_MS) return;
+    // Here the call is "done" and not unfinished, so it has an end time. An old save opens
+    // nothing, but a tab that the call took over still stops writing.
+    if (Date.now() - (call.endedAt ?? 0) > FRESH_MS)
+      return endArtifactDraft({ callId: call.id, artifactId: id, failed: false });
     openArtifact({ id, callId: call.id, title, kind });
   }, [enabled, running, ended, id, call.id, call.endedAt, title, kind]);
 
