@@ -14,6 +14,7 @@ from core.service_gateway.agents.generalist import (
     _DESTRUCTIVE_TOOLS,
     _POST_SUBMIT_TOOLS,
     _SAFE_MUTATIONS,
+    DATASET_ROWS_TOOL,
 )
 
 # Agent-tagged routes the generalist deliberately does not see. Each one has a
@@ -43,6 +44,9 @@ _HIDDEN_FROM_GENERALIST = {
     "diff_trees_optimizations",
 }
 
+# Tools that ``tools_for`` adds only on one wizard screen, so no phase list holds them.
+_SCREEN_ONLY_TOOLS = {DATASET_ROWS_TOOL}
+
 
 @pytest.fixture(scope="module")
 def agent_tool_names() -> set[str]:
@@ -68,7 +72,7 @@ def agent_tool_names() -> set[str]:
 
 def test_every_generalist_tool_name_matches_an_agent_route(agent_tool_names: set[str]) -> None:
     """A tool name with no agent route would silently drop out of the agent's tool list."""
-    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS
+    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS | _SCREEN_ONLY_TOOLS
     assert sorted(listed - agent_tool_names) == []
 
 
@@ -79,6 +83,6 @@ def test_every_gated_tool_name_matches_an_agent_route(agent_tool_names: set[str]
 
 def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: set[str]) -> None:
     """A new agent route must be given to the generalist or listed with a reason it is hidden."""
-    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS
+    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS | _SCREEN_ONLY_TOOLS
     assert sorted(agent_tool_names - listed - _HIDDEN_FROM_GENERALIST) == []
     assert sorted(_HIDDEN_FROM_GENERALIST - agent_tool_names) == []
