@@ -427,7 +427,7 @@ export function listOf(value: unknown): unknown[] {
  * Turn a model's answer into values for the view's controls.
  *
  * Args:
- *   text: The model's answer; the first JSON object in it counts.
+ *   text: The model's answer; the text from its first "{" to its last "}" must be one JSON object.
  *   controls: The controls the values are for.
  *
  * Returns:

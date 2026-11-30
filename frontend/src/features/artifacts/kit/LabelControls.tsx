@@ -33,7 +33,9 @@ import { coerce, listOf, type LabelControl, type LabelControlsNode } from "./sch
  */
 export function parseDraft(text: string, c: LabelControl): unknown {
   if (!text.trim()) return null;
-  return c.control === "text" ? text : coerce(text, c);
+  if (c.control === "text") return text;
+  // A phone's decimal keypad types a comma in many languages, so "0,8" is 0.8.
+  return coerce(text.trim().replace(/^([-+]?\d*),(\d+)$/, "$1.$2"), c);
 }
 
 function shown(value: unknown): string {

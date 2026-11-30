@@ -1588,3 +1588,19 @@ void it("the keep and failed-save strings do not use the word for save to mean k
   // A choice has no field, so the text does not say the value stays in one.
   for (const [locale, field] of [["ru", "пол"], ["ar", "الحقل"], ["uk", "пол"]] as const) assert.ok(!failed(locale).includes(field), locale);
 });
+
+void it("a number field takes a decimal comma, as a phone keypad in many languages types it", async () => {
+  const { parseDraft } = await import("./LabelControls");
+  const c = { column: "score", control: "number", min: 0, max: 1 } as const;
+  assert.equal(parseDraft("0,8", c), 0.8);
+  assert.equal(parseDraft(" -0,5 ", { column: "score", control: "number" }), -0.5);
+  assert.equal(parseDraft("1,2,3", c), undefined);
+});
+
+void it("the model prompt names a number control's single limit", () => {
+  const row = { id: 1, rev: "r", values: { text: "t" } };
+  const atLeast = suggestionPrompt(row, [{ column: "score", control: "number", min: 0 }])!;
+  const atMost = suggestionPrompt(row, [{ column: "score", control: "number", max: 5 }])!;
+  assert.match(atLeast, /a number of at least 0/);
+  assert.match(atMost, /a number of at most 5/);
+});

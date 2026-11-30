@@ -38,7 +38,10 @@ function describe(c: LabelControl): string {
     case "yes_no":
       return "true or false";
     case "number":
-      return c.min !== undefined && c.max !== undefined ? `a number from ${c.min} to ${c.max}` : "a number";
+      if (c.min !== undefined && c.max !== undefined) return `a number from ${c.min} to ${c.max}`;
+      if (c.min !== undefined) return `a number of at least ${c.min}`;
+      if (c.max !== undefined) return `a number of at most ${c.max}`;
+      return "a number";
     case "text":
       return "a short text";
   }
