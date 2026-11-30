@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -162,20 +163,31 @@ def _check_storable(*values: str | None) -> None:
 
 
 def is_json_storable(value: Any) -> bool:
-    """Tell whether every string in a JSON value is storable, keys included.
+    """Tell whether a JSON value is storable: its strings, keys included, and its numbers.
 
     Args:
         value: A decoded JSON value.
 
     Returns:
-        False when any string holds a NUL or a lone surrogate.
+        False when any string holds a NUL or a lone surrogate, or any number
+        is NaN or infinite, which Postgres JSON cannot hold.
     """
-    if isinstance(value, str):
-        return is_storable(value)
-    if isinstance(value, dict):
-        return all(is_storable(str(key)) and is_json_storable(item) for key, item in value.items())
-    if isinstance(value, list):
-        return all(is_json_storable(item) for item in value)
+    # A loop, not recursion: a deeply nested value must give False or True, not a RecursionError.
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if not is_storable(item):
+                return False
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                return False
+        elif isinstance(item, dict):
+            if not all(is_storable(str(key)) for key in item):
+                return False
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
     return True
 
 

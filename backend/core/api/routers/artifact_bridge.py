@@ -282,27 +282,23 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         # before the metadata, so such text must fail before the write.
         if not all(is_json_storable(row.values) for row in body.rows):
             raise _unstorable()
-        names = {name for row in body.rows for name in row.values}
-        if len(names) > MAX_NEW_COLUMNS:
-            record = datasets.get_dataset(dataset_id)
-            rows = datasets.get_rows(dataset_id)
-            if record is None or rows is None:
-                raise _dataset_not_found()
-            if len(names - set(dataset_columns(rows, record.column_schema))) > MAX_NEW_COLUMNS:
-                raise DomainError("artifacts.bridge.too_many_columns", status=422, max=MAX_NEW_COLUMNS)
         writes = [RowWrite(row_id=row.id, rev=row.rev, values=row.values) for row in body.rows]
 
-        def gate(record: DatasetRecord, byte_size: int, stored_bytes: int) -> None:
-            """Refuse a write that takes the dataset over the file cap or its owner over the quota.
+        def gate(record: DatasetRecord, created: list[str], byte_size: int, stored_bytes: int) -> None:
+            """Refuse a write with too many new columns, over the file cap or over the owner's quota.
 
             Args:
                 record: The dataset before the write.
+                created: The columns the write adds.
                 byte_size: The raw size after the write.
                 stored_bytes: The stored size after the write.
 
             Raises:
-                DomainError: 413 over the per-file cap; 409 over the storage budget.
+                DomainError: 422 for too many new columns; 413 over the per-file
+                    cap; 409 over the storage budget.
             """
+            if len(created) > MAX_NEW_COLUMNS:
+                raise DomainError("artifacts.bridge.too_many_columns", status=422, max=MAX_NEW_COLUMNS)
             if stored_bytes > settings.dataset_max_file_bytes:
                 raise DomainError(
                     "dataset.library.too_large",
@@ -321,15 +317,14 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             ) from None
         if result is None:
             raise _dataset_not_found()
-        record, created, revs = result
+        _, columns, created, revs = result
         try:
             artifacts.mark_label_write(user.username, artifact_id)
         except ArtifactNotFoundError:
             raise _not_found() from None
-        rows = datasets.get_rows(dataset_id) or []
         return BridgeWriteColumnsResponse(
             written=len(writes),
-            columns=dataset_columns(rows, record.column_schema),
+            columns=columns,
             created_columns=created,
             revs={str(row_id): rev for row_id, rev in revs.items()},
         )

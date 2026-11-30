@@ -249,9 +249,11 @@ def test_write_columns_conflict_returns_the_current_value(harness: _Harness) -> 
     assert harness.datasets.get_rows(harness.ds_alice)[0]["label"] == "a"
 
 
-@pytest.mark.parametrize("values", [{"a\x00b": 1}, {"label": "\ud800"}, {"label": {"x": ["bad\x00"]}}])
+@pytest.mark.parametrize(
+    "values", [{"a\x00b": 1}, {"label": "\ud800"}, {"label": {"x": ["bad\x00"]}}, {"label": float("nan")}]
+)
 def test_write_columns_refuses_unstorable_text_and_writes_nothing(harness: _Harness, values: dict) -> None:
-    """A NUL or a lone surrogate in a column name or a value gets the typed 422 before any write."""
+    """A NUL, a lone surrogate or a NaN in a column name or a value gets the typed 422 before any write."""
     artifact_id = harness.artifact(harness.ds_alice)
     # The client's own encoder cannot write a lone surrogate, so the body is ASCII JSON, as a browser sends it.
     response = harness.client.post(
@@ -381,6 +383,29 @@ def test_storage_set_above_the_artifact_limit_is_413(harness: _Harness) -> None:
         assert harness.client.put(base, json={"key": f"k{index}", "value": value}).status_code == 200
     response = harness.client.put(base, json={"key": "one-more", "value": value})
     assert (response.status_code, response.json()["code"]) == (413, "artifacts.bridge.storage_full")
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_storage_refuses_a_number_postgres_json_cannot_hold(harness: _Harness, value: float) -> None:
+    """NaN and Infinity parse as JSON here but not in Postgres, so they get the typed 422."""
+    artifact_id = harness.artifact()
+    response = harness.client.put(
+        f"/artifacts/{artifact_id}/bridge/storage",
+        content=json.dumps({"key": "k", "value": value}),
+        headers={"content-type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.text_unstorable")
+
+
+def test_storage_takes_a_deeply_nested_value_without_a_server_error(harness: _Harness) -> None:
+    """A value nested far deeper than Python's recursion limit allows in a recursive walk does not crash."""
+    artifact_id = harness.artifact()
+    response = harness.client.put(
+        f"/artifacts/{artifact_id}/bridge/storage",
+        content='{"key": "k", "value": ' + "[" * 900 + "]" * 900 + "}",
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code < 500, response.text
 
 
 @pytest.mark.parametrize("key", ["", "k" * 201])

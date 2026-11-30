@@ -65,7 +65,8 @@ def test_write_columns_sets_values_and_creates_a_missing_column(store: DatasetLi
     rows = store.get_rows(dataset_id)
     result = store.write_columns(dataset_id, [RowWrite(row_id=1, rev=row_revision(rows[1]), values={"label": "spam"})])
     assert result is not None
-    record, created, revs = result
+    record, columns, created, revs = result
+    assert columns == ["text", "label"]
     assert created == ["label"]
     assert revs == {1: row_revision({"text": "b", "label": "spam"})}
     assert record.column_schema["column_order"] == ["text", "label"]

@@ -1429,7 +1429,7 @@ void it("the pane's frame gets the artifact's id, so a bridge call reaches that 
   await flush();
   const iframe = view.host.querySelector("iframe");
   assert.ok(iframe, "the html artifact draws in a frame");
-  const token = /token:"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
   assert.ok(token);
   await act(async () => {
     window.dispatchEvent(
