@@ -220,6 +220,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
         <ArtifactDialog
           tab={{
             key: saved,
+            slot: saved,
             id: saved,
             title,
             kind,

@@ -52,6 +52,8 @@ export interface ArtifactOpen {
 export interface PaneTab {
   /** The artifact's id, or `draft:<call id>` for a new artifact still being written. */
   key: string;
+  /** The tab's first key; a takeover changes the key but not this, so the view stays mounted. */
+  slot: string;
   id: string | null;
   title: string;
   kind: ArtifactKind | null;
@@ -109,8 +111,12 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
   const without = (callId: string) => closed.filter((c) => c !== callId);
   if (inner.type === "draft") {
     // Chunks come fast, so without this a closed writing tab would come back at once.
-    const { callId, replaces } = inner.draft;
-    if (closed.includes(callId)) return state;
+    const { callId, replaces, artifactId } = inner.draft;
+    if (closed.includes(callId)) {
+      // The user opened the artifact again, so its tab shows the running call's draft.
+      if (!state.tabs.some((t) => t.key === (artifactId ?? draftKey(callId)))) return state;
+      closed = without(callId);
+    }
     if (replaces && closed.includes(replaces)) return { ...state, closed: [...without(replaces), callId] };
   } else if (inner.type === "open" && inner.callId && closed.includes(inner.callId)) {
     // The saved artifact is news, so the finished call still opens its tab once.
@@ -134,6 +140,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       const drafted = replaced ? state.tabs.find((t) => t.key === replaced) : undefined;
       const base: PaneTab = existing ?? {
         key: action.id,
+        slot: drafted?.slot ?? action.id,
         id: action.id,
         title: drafted?.title ?? "",
         kind: drafted?.kind ?? null,
@@ -210,6 +217,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       }
       const tab: PaneTab = {
         key,
+        slot: key,
         id: draft.artifactId,
         title: draft.title,
         kind: draft.kind,

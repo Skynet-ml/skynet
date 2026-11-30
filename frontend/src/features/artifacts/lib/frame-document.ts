@@ -94,15 +94,22 @@ function errorHook(token: string): string {
     // The capture listener adds the jump as the last bubble listener of this click, so
     // every handler of the artifact runs first, also one on the window, and a click they
     // cancel stays theirs. A handler that stops the click keeps it from the window, so
-    // the stop calls block the other page at once and jump after the handlers finish,
-    // unless one of them cancels the click. An inline handler that stops the click and
-    // returns false cancels it without a call the hook sees, so that click still jumps.
-    `addEventListener("click",function(e){var h=frag(e);if(h===null)return;var pd=e.preventDefault,stopped=false;` +
-    `function wrap(f){return function(){f.call(e);if(stopped)return;stopped=true;if(e.defaultPrevented)return;pd.call(e);var own=false;` +
+    // the stop calls, and cancelBubble, block the other page at once and jump after the
+    // handlers finish, unless one of them cancels the click. After a stop, later handlers
+    // on the same element see the click as cancelled. An inline handler that stops the
+    // click and returns false cancels it without a call the hook sees, so it still jumps.
+    `var pend=[];addEventListener("click",function(e){` +
+    // A stopped click never reaches its jump listener, so the next click removes it. A
+    // click that a handler starts inside this one must not remove this click's listener.
+    `pend=pend.filter(function(x){if(x.e.eventPhase!==0)return true;removeEventListener("click",x.fn)});` +
+    `var h=frag(e);if(h===null)return;var pd=e.preventDefault,stopped=false,own=false;` +
+    `function wrap(f){return function(){f.call(e);if(stopped)return;stopped=true;if(e.defaultPrevented)return;pd.call(e);` +
     `e.preventDefault=function(){own=true};setTimeout(function(){if(!own)location.hash=h},0)}}` +
-    `e.stopPropagation=wrap(e.stopPropagation);e.stopImmediatePropagation=wrap(e.stopImmediatePropagation);` +
-    // A stopped click never reaches this listener, so the next click removes it.
-    `addEventListener("click",function(ev){if(ev!==e||stopped||e.defaultPrevented)return;e.preventDefault();location.hash=h},{once:true})},true);` +
+    `var sp=wrap(e.stopPropagation);e.stopPropagation=sp;e.stopImmediatePropagation=wrap(e.stopImmediatePropagation);` +
+    `Object.defineProperty(e,"cancelBubble",{configurable:true,get:function(){return stopped},set:function(v){if(v)sp()}});` +
+    `Object.defineProperty(e,"returnValue",{configurable:true,get:function(){return!e.defaultPrevented},set:function(v){if(!v)e.preventDefault()}});` +
+    `function fn(ev){if(ev!==e)return;removeEventListener("click",fn);if(stopped||e.defaultPrevented)return;e.preventDefault();location.hash=h}` +
+    `pend.push({e:e,fn:fn});addEventListener("click",fn)},true);` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
     `addEventListener("pagehide",function(){P.postMessage({type:${left},token:${t}},"*")});})()</script>`

@@ -173,7 +173,7 @@ export function PaneHost({
       {selected && !phone && (
         <div className="min-h-0 flex-1">
           <ArtifactPane
-            key={selected.key}
+            key={selected.slot}
             tab={selected}
             onVersion={onVersion}
             onTitle={onTitle}
@@ -187,7 +187,7 @@ export function PaneHost({
       )}
       {selected && phone && (
         <ArtifactDialog
-          key={selected.key}
+          key={selected.slot}
           tab={selected}
           onClose={() => select(CHANGES_TAB)}
           onVersion={onVersion}

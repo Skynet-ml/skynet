@@ -672,6 +672,52 @@ void it("a placeholder the turn clears while it is selected gives the view back 
   assert.equal(state.selected, CHANGES_TAB);
 });
 
+void it("a writing tab the user closed and opened again shows the running call's draft", () => {
+  const draft = (content: string) =>
+    ({ type: "draft", draft: { callId: "c1", artifactId: "a1", title: "", kind: null, content } }) as const;
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "A" });
+  state = paneReducer(state, draft("one"));
+  state = paneReducer(state, { type: "close", key: "a1" });
+  assert.deepEqual(paneReducer(state, draft("two")).tabs, []);
+  state = paneReducer(state, { type: "open", id: "a1" });
+  state = paneReducer(state, draft("two"));
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.draft, "two");
+  assert.deepEqual(state.closed, []);
+});
+
+void it("on a phone a placeholder's takeover and save keep the same dialog open", async () => {
+  const view = (c: never) => (
+    <>
+      <PaneHost phone changes={<p>{CHANGES_TEXT}</p>} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </>
+  );
+  const page = await mount(view(call({ id: "pending:0" })));
+  await flush();
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.ok(dialog);
+  await page.render(view(call({ id: "c-phone", payload: { arguments: { title: "Page", kind: "html" } } })));
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), dialog);
+  await page.render(
+    view(
+      call({
+        id: "c-phone",
+        status: "done",
+        endedAt: Date.now(),
+        payload: {
+          arguments: { title: "Page", kind: "html", content: "<p>" },
+          result: { id: "a-phone", title: "Page", kind: "html", latest_version: 1 },
+        },
+      }),
+    ),
+  );
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), dialog);
+  await page.unmount();
+});
+
 void it("a hidden pane still records the tab that a finished call opens", async () => {
   let opened = 0;
   const view = await mount(

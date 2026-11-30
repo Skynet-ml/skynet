@@ -128,10 +128,12 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
       '<a id="out" href="https://example.test/#intro">o</a><a id="none">n</a>' +
       '<svg><a id="svg" xlink:href="#step"><text>s</text></a></svg><map><area id="area" href="#intro"></map>' +
       '<a id="own" href="#own">m</a><a id="stop" href="#stop">p</a><a id="stopcancel" href="#sc">q</a><a id="win" href="#win">w</a>' +
+      '<a id="nest" href="#nest">i</a><button id="btn">b</button><a id="cb" href="#cb">c</a><a id="rv" href="#rv">r</a>' +
       '<div id="host"></div>',
     { url: "about:srcdoc", runScripts: "outside-only" },
   );
   const { window } = dom;
+  const byId = (id: string) => window.document.getElementById(id);
   window.eval(hook);
   // The artifact's own handlers: one cancels its link, one stops the click before the window.
   window.document.getElementById("own")?.addEventListener("click", (e) => e.preventDefault());
@@ -139,6 +141,15 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
   window.document.getElementById("stopcancel")?.addEventListener("click", (e) => {
     e.stopPropagation();
     e.preventDefault();
+  });
+  // A handler that clicks another element starts a second click inside the first one.
+  window.document.getElementById("nest")?.addEventListener("click", () => byId("btn")?.click());
+  window.document.getElementById("cb")?.addEventListener("click", (e) => {
+    e.cancelBubble = true;
+  });
+  window.document.getElementById("rv")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    e.returnValue = false;
   });
   // A window listener the artifact adds after the hook still runs before the jump.
   window.addEventListener("click", (e) => {
@@ -155,7 +166,6 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
     await new Promise((r) => setTimeout(r, 5));
     return [event.defaultPrevented, window.location.hash];
   };
-  const byId = (id: string) => window.document.getElementById(id);
   // The frame sets its own hash, so the browser finds the target, sets :target and fires hashchange.
   assert.deepEqual(await click(byId("spaced")?.firstElementChild), [true, "#intro"]);
   assert.deepEqual(await click(byId("coded")), [true, "#a%20b"]);
@@ -167,8 +177,11 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
   assert.deepEqual(await click(byId("own")), [true, ""]);
   assert.deepEqual(await click(byId("stopcancel")), [true, ""]);
   assert.deepEqual(await click(byId("win")), [true, ""]);
+  assert.deepEqual(await click(byId("rv")), [true, ""]);
+  assert.deepEqual(await click(byId("nest")), [true, "#nest"]);
   // A click the artifact only stops still jumps, as it does in a normal page.
   assert.deepEqual(await click(byId("stop")), [true, "#stop"]);
+  assert.deepEqual(await click(byId("cb")), [true, "#cb"]);
   // A link to another page keeps its default, so the frame's leave check still sees it.
   assert.deepEqual(await click(byId("out")), [false, ""]);
   assert.deepEqual(await click(byId("none")), [false, ""]);
