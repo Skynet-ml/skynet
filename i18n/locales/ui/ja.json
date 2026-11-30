@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "はい",
   "artifacts.kit.no": "いいえ",
   "artifacts.kit.number_range": "{min} から {max} までの数値を入力してください。",
+  "artifacts.kit.number_min": "{min} 以上の数値を入力してください。",
+  "artifacts.kit.number_max": "{max} 以下の数値を入力してください。",
   "artifacts.kit.number_invalid": "数値を入力してください。",
   "artifacts.kit.previous": "前へ",
   "artifacts.kit.next": "次へ",

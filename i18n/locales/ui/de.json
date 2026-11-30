@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "Ja",
   "artifacts.kit.no": "Nein",
   "artifacts.kit.number_range": "Geben Sie eine Zahl von {min} bis {max} ein.",
+  "artifacts.kit.number_min": "Geben Sie eine Zahl ab {min} ein.",
+  "artifacts.kit.number_max": "Geben Sie eine Zahl bis {max} ein.",
   "artifacts.kit.number_invalid": "Geben Sie eine Zahl ein.",
   "artifacts.kit.previous": "Zurück",
   "artifacts.kit.next": "Weiter",

@@ -106,6 +106,8 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
       setTest({ state: "running", done: i, total: rows.length });
       const row = rows[i]!;
       const text = suggestionPrompt(row, [control], prompt, kit.view.controls);
+      // The row's part has its own cap, so only the prompt and the controls make it too
+      // large: the first row finds that before any paid call.
       if (text === null) return setTest({ state: "too_large" });
       const answer = await kit.callModel(node.model, text, MAX_TOKENS);
       if (!live.current) return;
@@ -117,6 +119,7 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
   };
 
   const running = test.state === "running";
+  const blocked = running || !control || labeled.length === 0 || !prompt.trim();
   return (
     <section aria-label={msg("artifacts.kit.judge.title")} className="flex flex-col gap-2 rounded-lg border p-3">
       <h3 className="text-sm font-medium">{msg("artifacts.kit.judge.title")}</h3>
@@ -129,7 +132,8 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
         rows={4}
         value={prompt}
         maxLength={20_000}
-        disabled={running}
+        // Read-only, not disabled: a disabled field drops the focus out of the view.
+        readOnly={running}
         onChange={(event) => setPrompt(event.target.value)}
       />
       <div className="flex flex-wrap items-center gap-2">
@@ -137,8 +141,9 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
           type="button"
           variant="outline"
           size="xs"
-          disabled={running || !control || labeled.length === 0 || !prompt.trim()}
-          onClick={() => void run()}
+          aria-disabled={blocked || undefined}
+          className="aria-disabled:opacity-50"
+          onClick={() => !blocked && void run()}
         >
           {running && <CircleNotch className="animate-spin" aria-hidden />}
           {formatMsg("artifacts.kit.judge.test", { n: Math.min(node.sample_size, labeled.length) })}

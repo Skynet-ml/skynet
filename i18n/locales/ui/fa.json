@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "بله",
   "artifacts.kit.no": "خیر",
   "artifacts.kit.number_range": "عددی از {min} تا {max} وارد کنید.",
+  "artifacts.kit.number_min": "عددی برابر {min} یا بیشتر وارد کنید.",
+  "artifacts.kit.number_max": "عددی برابر {max} یا کمتر وارد کنید.",
   "artifacts.kit.number_invalid": "یک عدد وارد کنید.",
   "artifacts.kit.previous": "قبلی",
   "artifacts.kit.next": "بعدی",

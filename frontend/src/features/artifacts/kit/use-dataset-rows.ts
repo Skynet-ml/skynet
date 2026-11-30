@@ -66,6 +66,8 @@ export interface DatasetRows {
   drafts: RowDrafts;
   /** Keep typed text for the view that opens next. */
   keepDrafts: (drafts: RowDrafts) => void;
+  /** Note that the user starts to type on a row, so its save sends the revision the user saw. */
+  startDraft: (rowId: number) => void;
 }
 
 type DataApi = Pick<BridgeApi, "dataRead" | "writeColumns">;
@@ -87,6 +89,11 @@ interface Store {
   // The user's conflict values that wait for a choice while a new edit on the row saves.
   held: Map<number, Record<string, unknown>>;
   chains: Map<number, Promise<void>>;
+  // Row ids are positions, so a read can put another record under the row the user types on.
+  // The typed text saves with the revision the user saw; a changed row then gives a conflict.
+  bases: Map<number, string>;
+  // The revision for the row's next write, when it is not the row's latest one.
+  writeRevs: Map<number, string>;
   drafts: RowDrafts;
   /** The saves queued or on the way. */
   busy: number;
@@ -126,6 +133,8 @@ function storeFor(api: DataApi, artifactId: string): Store {
       codes: new Map(),
       held: new Map(),
       chains: new Map(),
+      bases: new Map(),
+      writeRevs: new Map(),
       drafts: {},
       busy: 0,
       reads: 0,
@@ -217,14 +226,19 @@ async function flush(api: DataApi, store: Store, rowId: number): Promise<void> {
   // A save queued before the last one failed waits: after a conflict, only the
   // user's choice may write over the other change.
   if (store.codes.has(rowId)) return;
-  if (!row) {
+  const rev = store.writeRevs.get(rowId) ?? row?.rev;
+  store.writeRevs.delete(rowId);
+  if (!row || rev === undefined) {
     store.codes.set(rowId, "not_found");
     return showSave(store, rowId);
   }
   try {
-    const result = (await api.writeColumns(store.key, [{ id: rowId, rev: row.rev, values: sent }])) as BridgeWriteResult;
+    const result = (await api.writeColumns(store.key, [{ id: rowId, rev, values: sent }])) as BridgeWriteResult;
     store.writes += 1;
     store.written.set(rowId, store.writes);
+    const next = result.revs[String(rowId)];
+    // Text typed during the save saw this row, so the row's own write moves its base on.
+    if (next && store.bases.get(rowId) === rev) store.bases.set(rowId, next);
     setRows(store, (rows) =>
       rows.map((r) =>
         r.id === rowId ? { ...r, rev: result.revs[String(rowId)] ?? r.rev, values: { ...r.values, ...sent } } : r,
@@ -305,13 +319,13 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
     return id === store.reads ? { error } : "stale";
   }
   if (id !== store.reads) return "stale";
-  // A row saved during the read, or with values still to save, keeps its
-  // local copy, so a conflict keeps the revision the user saw.
+  // A row saved during the read, or with values still to save, keeps its local
+  // copy. A conflict row takes the read: the user's choice writes over the latest change.
   const local = new Map(store.snapshot.rows.map((row) => [row.id, row]));
   const rows = result.rows.map((row) => {
     const kept = local.get(row.id);
-    const fresh =
-      (store.written.get(row.id) ?? 0) > writesBefore || store.pending.has(row.id) || store.held.has(row.id);
+    const unsaved = store.codes.get(row.id) !== "conflict" && (store.pending.has(row.id) || store.held.has(row.id));
+    const fresh = (store.written.get(row.id) ?? 0) > writesBefore || unsaved;
     return kept && fresh ? kept : row;
   });
   // A row that is gone from the dataset drops its failed save or conflict: nothing can save it.
@@ -323,6 +337,11 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
     store.pending.delete(rowId);
     store.held.delete(rowId);
     delete saves[rowId];
+  }
+  for (const rowId of [...store.bases.keys(), ...store.writeRevs.keys()]) {
+    if (ids.has(rowId)) continue;
+    store.bases.delete(rowId);
+    store.writeRevs.delete(rowId);
   }
   store.loaded = true;
   emit(store, { ...result, rows, saves });
@@ -341,6 +360,10 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
 function saveRow(api: DataApi, store: Store, rowId: number, values: Record<string, unknown>): void {
   const others = (record: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(record).filter(([column]) => !Object.hasOwn(values, column)));
+  const base = store.bases.get(rowId);
+  store.bases.delete(rowId);
+  // With values already queued, the queue writes in order with each save's new revision.
+  if (base !== undefined && !store.pending.has(rowId)) store.writeRevs.set(rowId, base);
   if (store.codes.get(rowId) === "conflict") {
     // A new edit on a conflict row sends only its own columns. The user's other conflict
     // values wait for the user's choice, and an edit of the same column is that choice.
@@ -366,6 +389,7 @@ function retryRow(api: DataApi, store: Store, rowId: number): void {
 
 function discardRow(store: Store, rowId: number): void {
   const gone = store.codes.get(rowId) === "not_found";
+  store.writeRevs.delete(rowId);
   store.pending.delete(rowId);
   store.codes.delete(rowId);
   if (gone) store.held.delete(rowId);
@@ -383,6 +407,19 @@ function discardRow(store: Store, rowId: number): void {
 function setDrafts(store: Store, drafts: RowDrafts): void {
   store.drafts = drafts;
   keepOrDrop(store);
+}
+
+/**
+ * Keep the revision of a row when the user starts to type on it.
+ *
+ * Args:
+ *   store: The artifact's store.
+ *   rowId: The row.
+ */
+function startRowDraft(store: Store, rowId: number): void {
+  if (store.bases.has(rowId)) return;
+  const row = store.snapshot.rows.find((r) => r.id === rowId);
+  if (row) store.bases.set(rowId, row.rev);
 }
 
 const NO_DRAFTS: RowDrafts = {};
@@ -485,6 +522,13 @@ export function useDatasetRows(artifactId: string | null, api: DataApi = bridgeA
     [store],
   );
 
+  const startDraft = React.useCallback(
+    (rowId: number) => {
+      if (store) startRowDraft(store, rowId);
+    },
+    [store],
+  );
+
   return {
     load,
     rows: snapshot.rows,
@@ -497,5 +541,6 @@ export function useDatasetRows(artifactId: string | null, api: DataApi = bridgeA
     reload,
     drafts,
     keepDrafts,
+    startDraft,
   };
 }

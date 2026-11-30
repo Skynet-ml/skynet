@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "כן",
   "artifacts.kit.no": "לא",
   "artifacts.kit.number_range": "יש להזין מספר בין {min} ל-{max}.",
+  "artifacts.kit.number_min": "יש להזין מספר של {min} ומעלה.",
+  "artifacts.kit.number_max": "יש להזין מספר של {max} ומטה.",
   "artifacts.kit.number_invalid": "יש להזין מספר.",
   "artifacts.kit.previous": "הקודמת",
   "artifacts.kit.next": "הבאה",

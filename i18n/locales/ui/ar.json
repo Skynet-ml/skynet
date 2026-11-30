@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "نعم",
   "artifacts.kit.no": "لا",
   "artifacts.kit.number_range": "أدخل رقمًا من {min} إلى {max}.",
+  "artifacts.kit.number_min": "أدخل رقمًا يساوي {min} أو أكبر.",
+  "artifacts.kit.number_max": "أدخل رقمًا يساوي {max} أو أقل.",
   "artifacts.kit.number_invalid": "أدخل رقمًا.",
   "artifacts.kit.previous": "السابق",
   "artifacts.kit.next": "التالي",

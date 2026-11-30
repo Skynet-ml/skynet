@@ -1246,3 +1246,109 @@ void it("closing the view does not save typed text on a row that left the datase
   assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.save.gone_rows", { n: 1 })));
   view.unmount();
 });
+
+void it("typed text saves with the revision the user saw, so a shifted row gives a conflict", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  await type(numberInput(view.host), "0.5");
+  // Another row moves into this position while the user types.
+  api.rows[0]!.values.text = "other row";
+  api.rows[0]!.rev = "rX";
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1, rev: "rX", current: { text: "other row", label: null } } };
+  await blur(numberInput(view.host));
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r1");
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.conflict")));
+  view.unmount();
+});
+
+void it("the Suggest button stays in the focus order while it asks, and asks once", async () => {
+  const api = fakeApi(ROWS);
+  api.modelAnswer = () => new Promise(() => {});
+  const view = await mount(api);
+  const suggest = button(view.host, msg("artifacts.kit.ai.suggest"));
+  await click(suggest);
+  assert.equal(suggest.hasAttribute("disabled"), false);
+  assert.equal(suggest.getAttribute("aria-disabled"), "true");
+  await click(suggest);
+  assert.equal(api.calls.length, 1);
+  view.unmount();
+});
+
+void it("the judge test button and prompt keep the focus while the test runs", async () => {
+  const api = fakeApi([
+    { id: 1, rev: "r1", values: { text: "a", label: "spam" } },
+    { id: 2, rev: "r2", values: { text: "b", label: "ham" } },
+  ]);
+  api.modelAnswer = () => new Promise(() => {});
+  const view = await mount(api);
+  const test = button(view.host, formatMsg("artifacts.kit.judge.test", { n: 2 }));
+  await click(test);
+  const area = view.host.querySelector("textarea")!;
+  assert.equal(test.hasAttribute("disabled"), false);
+  assert.equal(test.getAttribute("aria-disabled"), "true");
+  assert.equal(area.hasAttribute("disabled"), false);
+  assert.equal(area.readOnly, true);
+  await click(test);
+  assert.equal(api.calls.length, 1);
+  view.unmount();
+});
+
+void it("a number with only a lower or an upper limit names that limit", async () => {
+  const content = (limit: Record<string, number>) =>
+    JSON.stringify({
+      version: 1,
+      label_column: "score",
+      children: [{ type: "row_viewer" }, { type: "label_controls", controls: [{ column: "score", control: "number", ...limit }] }],
+    });
+  let view = await mount(fakeApi(ROWS), content({ min: 0 }));
+  await type(numberInput(view.host), "-1");
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.number_min", { min: 0 })));
+  view.unmount();
+  view = await mount(fakeApi(ROWS), content({ max: 1 }));
+  await type(numberInput(view.host), "2");
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.number_max", { max: 1 })));
+  view.unmount();
+});
+
+void it("the row's save buttons name the save error", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.rows[0]!.rev = "r9";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "spam"));
+  for (const label of [msg("artifacts.kit.save.keep_mine"), msg("artifacts.kit.save.keep_theirs")]) {
+    const ids = button(view.host, label).getAttribute("aria-describedby")?.split(" ") ?? [];
+    const named = ids.map((id) => view.host.querySelector(`[id="${id}"]`)?.textContent ?? "").join(" ");
+    assert.ok(named.includes(msg("artifacts.kit.save.conflict")), label);
+    assert.ok(named.includes(formatMsg("artifacts.kit.save.conflict_mine", { value: "spam" })), label);
+  }
+  api.writeError = { status: 500, code: "x" };
+  await click(button(view.host, msg("artifacts.kit.save.keep_mine")));
+  const id = button(view.host, msg("artifacts.retry")).getAttribute("aria-describedby");
+  assert.ok(id && view.host.querySelector(`[id="${id}"]`)?.textContent?.includes(msg("artifacts.kit.save.failed")));
+  view.unmount();
+});
+
+void it("a conflict row takes a newer change from a read, and Keep mine writes over that one", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "ham";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "spam"));
+  api.rows[0]!.rev = "r10";
+  api.rows[0]!.values.text = "edited again";
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  assert.equal(shownRow(view.host), "edited again");
+  await click(button(view.host, msg("artifacts.kit.save.keep_mine")));
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r10");
+  assert.equal(api.rows[0]!.values.label, "spam");
+  view.unmount();
+});

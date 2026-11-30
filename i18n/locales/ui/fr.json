@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "Oui",
   "artifacts.kit.no": "Non",
   "artifacts.kit.number_range": "Saisissez un nombre de {min} à {max}.",
+  "artifacts.kit.number_min": "Saisissez un nombre supérieur ou égal à {min}.",
+  "artifacts.kit.number_max": "Saisissez un nombre inférieur ou égal à {max}.",
   "artifacts.kit.number_invalid": "Saisissez un nombre.",
   "artifacts.kit.previous": "Précédent",
   "artifacts.kit.next": "Suivant",

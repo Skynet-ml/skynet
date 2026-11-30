@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "예",
   "artifacts.kit.no": "아니요",
   "artifacts.kit.number_range": "{min}에서 {max} 사이의 숫자를 입력하세요.",
+  "artifacts.kit.number_min": "{min} 이상의 숫자를 입력하세요.",
+  "artifacts.kit.number_max": "{max} 이하의 숫자를 입력하세요.",
   "artifacts.kit.number_invalid": "숫자를 입력하세요.",
   "artifacts.kit.previous": "이전",
   "artifacts.kit.next": "다음",

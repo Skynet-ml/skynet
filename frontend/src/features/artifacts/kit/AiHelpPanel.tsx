@@ -160,7 +160,15 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
     <section aria-label={msg("artifacts.kit.ai.title")} className="flex flex-col gap-2 rounded-lg border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-medium">{msg("artifacts.kit.ai.title")}</h3>
-        <Button type="button" variant="outline" size="xs" disabled={now.state === "asking"} onClick={() => void ask()}>
+        {/* aria-disabled, not disabled: a disabled button drops the focus out of the view, and its keys stop. */}
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          aria-disabled={now.state === "asking" || undefined}
+          className="aria-disabled:opacity-50"
+          onClick={() => now.state !== "asking" && void ask()}
+        >
           {now.state === "asking" ? (
             <CircleNotch className="animate-spin" aria-hidden />
           ) : (

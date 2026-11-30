@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "是",
   "artifacts.kit.no": "否",
   "artifacts.kit.number_range": "请输入 {min} 到 {max} 之间的数字。",
+  "artifacts.kit.number_min": "请输入不小于 {min} 的数字。",
+  "artifacts.kit.number_max": "请输入不大于 {max} 的数字。",
   "artifacts.kit.number_invalid": "请输入数字。",
   "artifacts.kit.previous": "上一个",
   "artifacts.kit.next": "下一个",

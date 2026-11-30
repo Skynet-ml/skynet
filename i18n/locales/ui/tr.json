@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "Evet",
   "artifacts.kit.no": "Hayır",
   "artifacts.kit.number_range": "{min} ile {max} arasında bir sayı girin.",
+  "artifacts.kit.number_min": "{min} veya daha büyük bir sayı girin.",
+  "artifacts.kit.number_max": "{max} veya daha küçük bir sayı girin.",
   "artifacts.kit.number_invalid": "Bir sayı girin.",
   "artifacts.kit.previous": "Önceki",
   "artifacts.kit.next": "Sonraki",

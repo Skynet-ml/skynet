@@ -487,7 +487,9 @@ function LiveView({
     setValues,
     drafts,
     setDraft: (column, text) => {
-      if (current) editDrafts(current.id, (d) => ({ ...d, [column]: text }));
+      if (!current) return;
+      data.startDraft(current.id);
+      editDrafts(current.id, (d) => ({ ...d, [column]: text }));
     },
     commitDraft: (column) => commitDrafts(column),
     confirm: () => {

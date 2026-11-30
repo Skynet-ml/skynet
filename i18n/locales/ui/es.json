@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "Sí",
   "artifacts.kit.no": "No",
   "artifacts.kit.number_range": "Introduce un número de {min} a {max}.",
+  "artifacts.kit.number_min": "Introduce un número de {min} o más.",
+  "artifacts.kit.number_max": "Introduce un número de {max} o menos.",
   "artifacts.kit.number_invalid": "Introduce un número.",
   "artifacts.kit.previous": "Anterior",
   "artifacts.kit.next": "Siguiente",

@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "Sim",
   "artifacts.kit.no": "Não",
   "artifacts.kit.number_range": "Digite um número de {min} a {max}.",
+  "artifacts.kit.number_min": "Digite um número de {min} ou mais.",
+  "artifacts.kit.number_max": "Digite um número de {max} ou menos.",
   "artifacts.kit.number_invalid": "Digite um número.",
   "artifacts.kit.previous": "Anterior",
   "artifacts.kit.next": "Próxima",

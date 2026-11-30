@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "係",
   "artifacts.kit.no": "唔係",
   "artifacts.kit.number_range": "請輸入 {min} 至 {max} 之間嘅數字。",
+  "artifacts.kit.number_min": "請輸入唔細過 {min} 嘅數字。",
+  "artifacts.kit.number_max": "請輸入唔大過 {max} 嘅數字。",
   "artifacts.kit.number_invalid": "請輸入數字。",
   "artifacts.kit.previous": "上一個",
   "artifacts.kit.next": "下一個",

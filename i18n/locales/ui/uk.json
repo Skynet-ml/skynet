@@ -4775,6 +4775,8 @@
   "artifacts.kit.yes": "Так",
   "artifacts.kit.no": "Ні",
   "artifacts.kit.number_range": "Введіть число від {min} до {max}.",
+  "artifacts.kit.number_min": "Введіть число не менше {min}.",
+  "artifacts.kit.number_max": "Введіть число не більше {max}.",
   "artifacts.kit.number_invalid": "Введіть число.",
   "artifacts.kit.previous": "Назад",
   "artifacts.kit.next": "Далі",

@@ -211,7 +211,11 @@ function ControlField({ c, kit, keyed }: { c: LabelControl; kit: KitState; keyed
         <span id={errorId} className="text-xs text-destructive">
           {c.min !== undefined && c.max !== undefined
             ? formatMsg("artifacts.kit.number_range", { min: c.min, max: c.max })
-            : msg("artifacts.kit.number_invalid")}
+            : c.min !== undefined
+              ? formatMsg("artifacts.kit.number_min", { min: c.min })
+              : c.max !== undefined
+                ? formatMsg("artifacts.kit.number_max", { max: c.max })
+                : msg("artifacts.kit.number_invalid")}
         </span>
       )}
     </label>
@@ -226,6 +230,7 @@ function ControlField({ c, kit, keyed }: { c: LabelControl; kit: KitState; keyed
  *   kit: The view's state.
  */
 export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: KitState }) {
+  const errorId = React.useId();
   const row = kit.current;
   if (!row) return null;
   const save = kit.data.saves[row.id];
@@ -254,27 +259,55 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
           ) : save.code === "conflict" ? (
             <>
               <Warning className="size-3.5 text-destructive" aria-hidden />
-              <span className="text-destructive">{saveErrorText(save.code)}</span>
-              <span dir="auto" className="text-muted-foreground">
+              <span id={errorId} className="text-destructive">
+                {saveErrorText(save.code)}
+              </span>
+              <span id={`${errorId}-mine`} dir="auto" className="text-muted-foreground">
                 {formatMsg("artifacts.kit.save.conflict_mine", { value: unsavedText(save.values, kit) })}
               </span>
-              <Button type="button" variant="outline" size="xs" onClick={() => kit.data.retry(row.id)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-describedby={`${errorId} ${errorId}-mine`}
+                onClick={() => kit.data.retry(row.id)}
+              >
                 {msg("artifacts.kit.save.keep_mine")}
               </Button>
-              <Button type="button" variant="ghost" size="xs" onClick={() => kit.data.discard(row.id)}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-describedby={`${errorId} ${errorId}-mine`}
+                onClick={() => kit.data.discard(row.id)}
+              >
                 {msg("artifacts.kit.save.keep_theirs")}
               </Button>
             </>
           ) : (
             <>
               <Warning className="size-3.5 text-destructive" aria-hidden />
-              <span className="text-destructive">{saveErrorText(save.code)}</span>
+              <span id={errorId} className="text-destructive">
+                {saveErrorText(save.code)}
+              </span>
               {save.code === "not_found" ? (
-                <Button type="button" variant="outline" size="xs" onClick={() => kit.data.discard(row.id)}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  aria-describedby={errorId}
+                  onClick={() => kit.data.discard(row.id)}
+                >
                   {msg("shared.dismiss")}
                 </Button>
               ) : (
-                <Button type="button" variant="outline" size="xs" onClick={() => kit.data.retry(row.id)}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  aria-describedby={errorId}
+                  onClick={() => kit.data.retry(row.id)}
+                >
                   {msg("artifacts.retry")}
                 </Button>
               )}
