@@ -314,11 +314,11 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
       (store.written.get(row.id) ?? 0) > writesBefore || store.pending.has(row.id) || store.held.has(row.id);
     return kept && fresh ? kept : row;
   });
-  // A row that is gone from the dataset drops its failed save: nothing can save it.
+  // A row that is gone from the dataset drops its failed save or conflict: nothing can save it.
   const ids = new Set(rows.map((row) => row.id));
   const saves = { ...store.snapshot.saves };
-  for (const [rowId, code] of store.codes) {
-    if (code !== "not_found" || ids.has(rowId)) continue;
+  for (const rowId of store.codes.keys()) {
+    if (ids.has(rowId)) continue;
     store.codes.delete(rowId);
     store.pending.delete(rowId);
     store.held.delete(rowId);
@@ -365,9 +365,11 @@ function retryRow(api: DataApi, store: Store, rowId: number): void {
 }
 
 function discardRow(store: Store, rowId: number): void {
+  const gone = store.codes.get(rowId) === "not_found";
   store.pending.delete(rowId);
   store.codes.delete(rowId);
-  restoreHeld(store, rowId);
+  if (gone) store.held.delete(rowId);
+  else restoreHeld(store, rowId);
   showSave(store, rowId);
 }
 

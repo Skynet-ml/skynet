@@ -1150,3 +1150,65 @@ void it("the counts read right for one row in English", () => {
   assert.ok(!formatMsg("artifacts.kit.judge.running", { done: 1, total: 1 }).includes("rows"));
   setClientLocale("he");
 });
+
+void it("a conflict on a row that leaves the dataset goes away on the next read", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "ham";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "spam"));
+  await press(view.host, "j");
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.save.conflict_rows", { n: 1 })));
+  api.rows.splice(0, 1);
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.save.conflict_rows", { n: 1 })));
+  view.unmount();
+});
+
+void it("Dismiss on a gone save drops the waiting conflict values too", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "ham";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "spam"));
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1 } };
+  await type(numberInput(view.host), "0.5");
+  await blur(numberInput(view.host));
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.gone")));
+  await click(button(view.host, msg("shared.dismiss")));
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.save.conflict")));
+  view.unmount();
+});
+
+void it("Keep the other value on a second conflict brings back the waiting conflict", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "ham";
+  api.writeError = CONFLICT("ham");
+  await click(button(view.host, "spam"));
+  api.writeError = CONFLICT("ham");
+  await type(numberInput(view.host), "0.5");
+  await blur(numberInput(view.host));
+  await click(button(view.host, msg("artifacts.kit.save.keep_theirs")));
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.conflict")));
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.save.conflict_mine", { value: "spam" })));
+  view.unmount();
+});
+
+void it("the Retry and Dismiss buttons in the notices name their notice", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = { status: 500, code: "x" };
+  await click(button(view.host, "spam"));
+  await press(view.host, "j");
+  const retry = button(view.host, msg("artifacts.retry"));
+  const id = retry.getAttribute("aria-describedby");
+  assert.ok(id && view.host.querySelector(`[id="${id}"]`)?.textContent?.includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })));
+  view.unmount();
+});

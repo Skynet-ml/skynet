@@ -313,7 +313,7 @@ function LiveView({
   const [filter, setFilter] = React.useState<RowFilter>({ query: "", unlabeled: false });
   const [currentId, setCurrentId] = React.useState<number | null>(null);
   // Typed text belongs to its row, so a filter that changes the row never moves it to another row.
-  // Text that was not valid when the view last closed comes back (S3).
+  // Text that was not valid when the view last closed comes back.
   const [allDrafts, setAllDrafts] = React.useState<RowDrafts>(() => data.drafts);
   const budgetOpen = React.useRef(false);
   const noticeId = React.useId();
@@ -391,7 +391,7 @@ function LiveView({
   );
 
   // Typed text on every row goes out when the view closes, as on a move. Text that
-  // is not valid stays in the row store, so the next view shows it again (S3).
+  // is not valid stays in the row store, so the next view shows it again.
   const closeWith = React.useRef({ allDrafts, data, controls: view.controls });
   React.useEffect(() => {
     closeWith.current = { allDrafts, data, controls: view.controls };
@@ -553,7 +553,7 @@ function LiveView({
     body = <KitMessage>{msg("artifacts.kit.empty")}</KitMessage>;
   } else {
     // A failed save on a row the user left must still show, or its label is lost. A conflict
-    // never retries in bulk: the user chooses a value for each conflict in its row (S1).
+    // never retries in bulk: the user chooses a value for each conflict in its row.
     const elsewhere = (id: string) => Number(id) !== current?.id;
     const failed = Object.entries(data.saves).filter(
       ([id, save]) =>
@@ -592,11 +592,12 @@ function LiveView({
         {failed.length > 0 && (
           <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
             <Warning className="size-3.5 shrink-0" aria-hidden />
-            {formatMsg("artifacts.kit.save.failed_rows", { n: failed.length })}
+            <span id={`${noticeId}-failed`}>{formatMsg("artifacts.kit.save.failed_rows", { n: failed.length })}</span>
             <Button
               type="button"
               variant="outline"
               size="xs"
+              aria-describedby={`${noticeId}-failed`}
               onClick={() => failed.forEach(([id]) => data.retry(Number(id)))}
             >
               {msg("artifacts.retry")}
@@ -607,8 +608,14 @@ function LiveView({
         {gone.length > 0 && (
           <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
             <Warning className="size-3.5 shrink-0" aria-hidden />
-            {formatMsg("artifacts.kit.save.gone_rows", { n: gone.length })}
-            <Button type="button" variant="outline" size="xs" onClick={() => gone.forEach((id) => data.discard(id))}>
+            <span id={`${noticeId}-gone`}>{formatMsg("artifacts.kit.save.gone_rows", { n: gone.length })}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              aria-describedby={`${noticeId}-gone`}
+              onClick={() => gone.forEach((id) => data.discard(id))}
+            >
               {msg("shared.dismiss")}
             </Button>
           </p>

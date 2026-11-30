@@ -64,7 +64,7 @@ function sample(rows: readonly DatasetRow[], size: number): DatasetRow[] {
 type Test =
   | { state: "idle" }
   | { state: "running"; done: number; total: number }
-  | { state: "error"; code: BridgeErrorCode; agreed: number; done: number }
+  | { state: "error"; code: BridgeErrorCode }
   | { state: "too_large" }
   | { state: "done"; agreed: number; total: number };
 
@@ -78,7 +78,7 @@ type Test =
 export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
   const saved = node.prompt ?? msg("artifacts.kit.judge.default_prompt");
   // The agent can save a new prompt while the panel is open. The panel takes it
-  // unless the user edited the prompt; the user's text is never lost (M2).
+  // unless the user edited the prompt; the user's text is never lost.
   const [base, setBase] = React.useState(saved);
   const [prompt, setPrompt] = React.useState(saved);
   if (base !== saved) {
@@ -109,7 +109,7 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
       if (text === null) return setTest({ state: "too_large" });
       const answer = await kit.callModel(node.model, text, MAX_TOKENS);
       if (!live.current) return;
-      if (!answer.ok) return setTest({ state: "error", code: answer.code, agreed, done: i });
+      if (!answer.ok) return setTest({ state: "error", code: answer.code });
       const judged = readSuggestion(answer.text, [control])[control.column];
       if (sameLabel(judged, kit.valueOf(row, control.column), control)) agreed += 1;
     }
