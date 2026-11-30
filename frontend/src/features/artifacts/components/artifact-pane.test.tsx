@@ -39,7 +39,7 @@ Object.assign(globalThis, {
   // By default the pane's artifact read never answers, so the tab stays in its loading state.
   fetch: (url: string) => respond(String(url)),
 });
-// The account's artifacts switch reads as on; any other read never answers.
+// The deployment's artifacts setting reads as on; any other read never answers.
 const RESPOND = (url: string) =>
   url.includes("/account/experience")
     ? Promise.resolve(Response.json({ artifacts_enabled: true }))
@@ -204,7 +204,7 @@ void it("a fresh card waits for the switch, then opens its artifact once the swi
   host.remove();
 });
 
-void it("until the account's switch reads as on, a finished card is a plain label", () => {
+void it("until the artifacts setting reads as on, a finished card is a plain label", () => {
   const html = renderToStaticMarkup(
     <ArtifactCard
       call={{

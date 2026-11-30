@@ -82,24 +82,22 @@ function errorHook(token: string): string {
   const left = scriptJson(FRAME_LEFT);
   // The hook keeps `parent` before the artifact's code runs, which can replace the global.
   // A srcdoc document resolves `#id` against the app's URL, so a same-page link would
-  // load another page into the frame. The click hook scrolls in place instead.
+  // load another page into the frame. The hook sets the frame's own hash instead, so the
+  // browser finds the target, sets :target and fires hashchange.
   return (
     `<script>(function(){var P=parent;function send(m){P.postMessage({type:${type},token:${t},message:m==null?"":String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
-    // The URL parser trims spaces, and an inline SVG link may use xlink:href.
-    `function frag(e){var a=e.target&&e.target.closest&&e.target.closest("a,area"),` +
-    `h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").trim();return h&&h.charAt(0)==="#"?h.slice(1):null}` +
-    `function go(id){try{id=decodeURIComponent(id)}catch(x){}var el=id&&document.getElementById(id),n=id?document.getElementsByName(id):[];` +
-    `for(var i=0;!el&&i<n.length;i++)if(n[i].localName==="a")el=n[i];if(el)el.scrollIntoView();else if(!id||id.toLowerCase()==="top")scrollTo(0,0)}` +
+    // The URL parser trims spaces, an inline SVG link may use xlink:href, and the path
+    // finds a link inside an open shadow root.
+    `function frag(e){var p=e.composedPath(),a=null;for(var i=0;!a&&i<p.length;i++)if(p[i].localName==="a"||p[i].localName==="area")a=p[i];` +
+    `var h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").trim();return h&&h.charAt(0)==="#"?h:null}` +
     // The window's bubble listener runs after the artifact's own handlers, so a click they
     // cancel stays theirs. A handler that stops the click keeps it from the window, so the
-    // capture listener wraps the stop calls: they block the other page at once and scroll
-    // after the handlers finish, unless one of them cancels the click.
-    `addEventListener("click",function(e){var id=frag(e);if(id===null)return;var pd=e.preventDefault;` +
-    `function wrap(f){return function(){f.call(e);if(e.defaultPrevented)return;pd.call(e);var own=false;` +
-    `e.preventDefault=function(){own=true};setTimeout(function(){if(!own)go(id)},0)}}` +
+    // capture listener wraps the stop calls to block the other page; the artifact owns
+    // that click, so the frame does not jump.
+    `addEventListener("click",function(e){if(frag(e)===null)return;function wrap(f){return function(){f.call(e);e.preventDefault()}}` +
     `e.stopPropagation=wrap(e.stopPropagation);e.stopImmediatePropagation=wrap(e.stopImmediatePropagation)},true);` +
-    `addEventListener("click",function(e){var id=frag(e);if(id===null||e.defaultPrevented)return;e.preventDefault();go(id)});` +
+    `addEventListener("click",function(e){var h=frag(e);if(h===null||e.defaultPrevented)return;e.preventDefault();location.hash=h});` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
     `addEventListener("pagehide",function(){P.postMessage({type:${left},token:${t}},"*")});})()</script>`

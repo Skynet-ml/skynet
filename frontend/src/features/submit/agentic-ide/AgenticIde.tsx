@@ -503,7 +503,7 @@ export function AgenticIde({
     />
   );
   // The host renders with the switch off too, so the Changes pane does not
-  // mount again when the account's switch loads.
+  // mount again when the deployment's artifacts setting loads.
   const pane = (
     <PaneHost
       changes={review}

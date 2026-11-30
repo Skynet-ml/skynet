@@ -29,7 +29,7 @@ export interface ArtifactVersion {
   number: number;
   content: string;
   /** The chat message that made this version, or null. */
-  message_id: string | number | null;
+  message_id: string | null;
   created_at: string;
 }
 

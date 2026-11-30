@@ -89,7 +89,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const info = artifactCallInfo(call);
   const { id, title, kind, version, content } = info;
   const running = call.status === "running";
-  // With the account's switch off there is no pane and no artifact route, so the card opens nothing.
+  // With the deployment's artifacts setting off there is no pane and no artifact route, so the card opens nothing.
   const enabled = useArtifactsEnabled();
   // A saved chat stores a write it never finished as "done" with no end time.
   const unfinished = call.status === "done" && call.endedAt === null;

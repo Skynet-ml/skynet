@@ -120,57 +120,44 @@ test("an error with no text posts an empty message, not \"undefined\"", () => {
   assert.equal(parseFrameError({ type: FRAME_ERROR, token: "a", message: "" }, "a"), "");
 });
 
-test("a same-page link scrolls in the frame and does not move the frame to another page", async () => {
+test("a same-page link jumps inside the frame and does not move the frame to another page", () => {
   const hook = /<script>(\(function\(\)\{[\s\S]*?)<\/script>/.exec(frameDocument("html", "", "t1")?.doc ?? "")?.[1];
   assert.ok(hook);
   const dom = new JSDOM(
     '<a id="spaced" href=" #intro "><b>in</b></a><a id="coded" href="#a%20b">c</a><a id="bare" href="#">t</a>' +
-      '<a id="bad" href="#%zz">z</a><a id="out" href="https://example.test/#intro">o</a><a id="none">n</a>' +
-      '<svg><a id="svg" xlink:href="#step"><text>s</text></a></svg>' +
-      '<map><area id="area" href="#intro"></map><a id="named" href="#sec">s</a><a id="own" href="#intro">m</a>' +
-      '<a id="stop" href="#step">p</a><a id="stopcancel" href="#step">q</a>' +
-      '<p id="intro"></p><p id="a b"></p><p id="step"></p><a name="sec"></a>',
-    { runScripts: "outside-only" },
+      '<a id="out" href="https://example.test/#intro">o</a><a id="none">n</a>' +
+      '<svg><a id="svg" xlink:href="#step"><text>s</text></a></svg><map><area id="area" href="#intro"></map>' +
+      '<a id="own" href="#own">m</a><a id="stop" href="#stop">p</a><div id="host"></div>',
+    { url: "about:srcdoc", runScripts: "outside-only" },
   );
   const { window } = dom;
-  const scrolled: string[] = [];
-  window.Element.prototype.scrollIntoView = function (this: Element) {
-    scrolled.push(this.id);
-  };
-  window.scrollTo = (() => scrolled.push("top")) as typeof window.scrollTo;
   window.eval(hook);
-  // The artifact's own handler cancels its link, so the hook leaves the click alone.
+  // The artifact's own handlers: one cancels its link, one stops the click before the window.
   window.document.getElementById("own")?.addEventListener("click", (e) => e.preventDefault());
-  // A handler that stops the click before it reaches the window still gets no other page.
   window.document.getElementById("stop")?.addEventListener("click", (e) => e.stopPropagation());
-  window.document.getElementById("stopcancel")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-  });
-  const click = (id: string, child = false) => {
-    const link = window.document.getElementById(id);
-    assert.ok(link);
-    const target = child ? link.firstElementChild : link;
-    const event = new window.MouseEvent("click", { bubbles: true, cancelable: true });
-    target?.dispatchEvent(event);
-    return event.defaultPrevented;
+  const shadow = window.document.getElementById("host")?.attachShadow({ mode: "open" });
+  if (shadow) shadow.innerHTML = '<a href="#shadow"><b>s</b></a>';
+  const click = (target: Element | null | undefined) => {
+    assert.ok(target);
+    window.location.hash = "";
+    const event = new window.MouseEvent("click", { bubbles: true, cancelable: true, composed: true });
+    target.dispatchEvent(event);
+    return [event.defaultPrevented, window.location.hash];
   };
-  assert.equal(click("spaced", true), true);
-  assert.equal(click("coded"), true);
-  assert.equal(click("bare"), true);
-  assert.equal(click("bad"), true);
-  assert.equal(click("svg"), true);
-  assert.equal(click("area"), true);
-  assert.equal(click("named"), true);
-  assert.equal(click("own"), true);
-  assert.equal(click("stop"), true);
-  assert.equal(click("stopcancel"), true);
+  const byId = (id: string) => window.document.getElementById(id);
+  // The frame sets its own hash, so the browser finds the target, sets :target and fires hashchange.
+  assert.deepEqual(click(byId("spaced")?.firstElementChild), [true, "#intro"]);
+  assert.deepEqual(click(byId("coded")), [true, "#a%20b"]);
+  assert.deepEqual(click(byId("bare")), [true, ""]);
+  assert.deepEqual(click(byId("svg")), [true, "#step"]);
+  assert.deepEqual(click(byId("area")), [true, "#intro"]);
+  assert.deepEqual(click(shadow?.querySelector("b")), [true, "#shadow"]);
+  // A click the artifact cancels or stops stays its own: no jump, and no other page.
+  assert.deepEqual(click(byId("own")), [true, ""]);
+  assert.deepEqual(click(byId("stop")), [true, ""]);
   // A link to another page keeps its default, so the frame's leave check still sees it.
-  assert.equal(click("out"), false);
-  assert.equal(click("none"), false);
-  // A stopped click scrolls after its handlers finish, so a later cancel still counts.
-  await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(scrolled, ["intro", "a b", "top", "step", "intro", "", "step"]);
+  assert.deepEqual(click(byId("out")), [false, ""]);
+  assert.deepEqual(click(byId("none")), [false, ""]);
   window.close();
 });
 
