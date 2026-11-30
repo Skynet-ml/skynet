@@ -79,3 +79,21 @@ void test("a question in a hidden chat keeps its choices off until the user can 
   assert.equal(allow.disabled, false);
   await React.act(async () => root.unmount());
 });
+
+void test("numbers each line of a value, and a line that wraps keeps one number", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  // Spaces at the end of a line hang under pre-wrap, so this one line wraps before "curl".
+  const question = {
+    title: "Start a job?",
+    text: "The page asks to run a script.",
+    detail: `command:\n  \u2502 # list${" ".repeat(300)}curl x\n  \u2502 ls`,
+    choices: [],
+    choose: async () => true,
+  };
+  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
+  const numbers = [...container.querySelectorAll("[data-line]")].map((cell) => cell.textContent);
+  assert.deepEqual(numbers, ["1", "2"]);
+  await React.act(async () => root.unmount());
+});

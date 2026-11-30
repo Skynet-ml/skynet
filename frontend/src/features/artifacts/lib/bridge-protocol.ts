@@ -214,6 +214,11 @@ export interface DetailRow {
    * direction. Every other line shows in logical order, so RTL letters cannot reorder it.
    */
   prose: boolean;
+  /**
+   * The line's number in its value, from 1; 0 for a field line. The card shows it
+   * beside the first part of the line only, so a wrapped part cannot pass for a new line.
+   */
+  line: number;
   text: string;
 }
 
@@ -228,13 +233,15 @@ export interface DetailRow {
  */
 export function detailRows(detail: string): DetailRow[] {
   let field = "";
+  let number = 0;
   return detail.split("\n").map((line) => {
     const marked = /^( *)\u2502 (.*)$/s.exec(line);
     if (!marked) {
       if (!line.startsWith(" ")) field = line;
-      return { value: false, indent: 0, prose: false, text: line };
+      number = 0;
+      return { value: false, indent: 0, prose: false, line: 0, text: line };
     }
-    return { value: true, indent: marked[1]!.length, prose: field === "prompt:", text: marked[2]! };
+    return { value: true, indent: marked[1]!.length, prose: field === "prompt:", line: ++number, text: marked[2]! };
   });
 }
 

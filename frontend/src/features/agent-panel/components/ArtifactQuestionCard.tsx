@@ -98,8 +98,8 @@ export function ArtifactQuestionSlot({ call }: { call: AgentToolCall }) {
 const LOGICAL_ORDER: React.CSSProperties = { unicodeBidi: "bidi-override", direction: "ltr" };
 
 /**
- * The exact data of a question. Each line of a value sits in a bordered block,
- * so its wrapped lines cannot look like a field. The user must scroll to the
+ * The exact data of a question. Each line of a value sits in a bordered block
+ * with its number, so its wrapped lines cannot look like a field or a new line. The user must scroll to the
  * end before the choices work.
  */
 function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void }) {
@@ -127,14 +127,20 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
     >
       {detailRows(detail).map((row, index) =>
         row.value ? (
-          <div
-            key={index}
-            className="overflow-hidden whitespace-pre-wrap break-all border-s-2 border-foreground/30 ps-1.5"
-            style={{ marginInlineStart: `${row.indent}ch`, ...(row.prose ? {} : LOGICAL_ORDER) }}
-          >
-            {/* A prompt is the user's own words, maybe RTL; its inner block takes their direction
-                while the border and the indent stay in place. */}
-            {row.prose ? <div dir="auto">{row.text || "\u00a0"}</div> : row.text || "\u00a0"}
+          // Spaces at the end of a line hang and push the rest to a new visual line; only
+          // the number beside each real line tells it from a wrapped part.
+          <div key={index} className="flex" style={{ marginInlineStart: `${row.indent}ch` }}>
+            <span data-line className="min-w-[3ch] shrink-0 select-none pe-1 text-end text-muted-foreground">
+              {row.line}
+            </span>
+            <div
+              className="min-w-0 flex-1 overflow-hidden whitespace-pre-wrap break-all border-s-2 border-foreground/30 ps-1.5"
+              style={row.prose ? undefined : LOGICAL_ORDER}
+            >
+              {/* A prompt is the user's own words, maybe RTL; its inner block takes their direction
+                  while the border and the indent stay in place. */}
+              {row.prose ? <div dir="auto">{row.text || "\u00a0"}</div> : row.text || "\u00a0"}
+            </div>
           </div>
         ) : (
           // The wrapped part starts right of a file line's "- ", so it cannot pass for one.

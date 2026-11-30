@@ -1121,6 +1121,13 @@ describe("askChatForJobStart", () => {
     await shown[0]!.choose(null);
   });
 
+  it("numbers the lines of each value, so a wrapped line cannot pass for a new one", () => {
+    assert.deepEqual(
+      detailRows("command:\n  \u2502 a\n  \u2502 b\nfiles:\n  - x (1 B)\n    \u2502 c").map((row) => row.line),
+      [0, 1, 2, 0, 0, 1],
+    );
+  });
+
   it("marks only the prompt's lines as prose; the card shows every other line in logical order", async () => {
     const { shown, deps } = chat();
     void askChatForJobStart({ artifactId: "a1", spec: { kind: "agent", prompt: "\u05d0 1\n2", model: "m", title: "t" } }, deps);
