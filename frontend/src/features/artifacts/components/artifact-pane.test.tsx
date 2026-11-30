@@ -959,15 +959,16 @@ void it("with the switch on, a finished card is a button that names the artifact
 });
 
 // SKY-1068: an English title in the Hebrew UI must truncate at its own end, so each card state's title takes its direction from its text.
-// jsdom does no layout, so the check reads the classes that keep both lines on the icon side: a
-// short title of the other direction would otherwise align to its own start, away from the icon.
-void it("every card state's title takes its direction from its own text and stays on the icon side", async () => {
+// SKY-1070: the title box fills the card's width, so a title of the other direction sits at its own start side.
+// jsdom does no layout, so the check reads the classes that stretch the title box.
+void it("every card state's title takes its direction from its own text and fills the card's width", async () => {
   const TITLE = "A long dashboard for the sales team";
   const titleSpan = (root: ParentNode) => {
     const span = [...root.querySelectorAll("span")].find((s) => s.textContent === TITLE);
     const column = span?.parentElement?.classList;
-    assert.ok(column?.contains("flex") && column.contains("flex-col") && column.contains("items-start"));
-    assert.ok(span?.classList.contains("max-w-full") && span.classList.contains("truncate"));
+    assert.ok(column?.contains("flex") && column.contains("flex-col") && column.contains("min-w-0"));
+    assert.ok(column?.contains("flex-1"), "the column fills the card");
+    for (const name of ["w-full", "truncate", "text-start"]) assert.ok(span?.classList.contains(name), name);
     return span;
   };
   const markup = (c: never) => {
@@ -1755,6 +1756,7 @@ void it("a narrow pane puts the header controls on a second row, so the title ke
   await view.unmount();
 });
 
+// SKY-1070: the title box fills the title area, so a Hebrew title in the English UI sits on the right.
 void it("the title takes its direction from its own text, so an English title in the Hebrew UI keeps its start (SKY-1066)", async () => {
   const view = await mount(
     <ArtifactHeader
@@ -1770,5 +1772,6 @@ void it("the title takes its direction from its own text, so an English title in
   const h2 = view.host.querySelector("h2");
   assert.ok(h2);
   assert.equal(h2.getAttribute("dir"), "auto");
+  for (const name of ["flex-1", "truncate", "text-start"]) assert.ok(h2.classList.contains(name), name);
   await view.unmount();
 });
