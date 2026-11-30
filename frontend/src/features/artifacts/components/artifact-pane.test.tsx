@@ -958,6 +958,39 @@ void it("with the switch on, a finished card is a button that names the artifact
   await view.unmount();
 });
 
+// SKY-1068: an English title in the Hebrew UI must truncate at its own end, so each card state's title takes its direction from its text.
+// jsdom does no layout, so the check reads the classes that keep both lines on the icon side: a
+// short title of the other direction would otherwise align to its own start, away from the icon.
+void it("every card state's title takes its direction from its own text and stays on the icon side", async () => {
+  const TITLE = "A long dashboard for the sales team";
+  const titleSpan = (root: ParentNode) => {
+    const span = [...root.querySelectorAll("span")].find((s) => s.textContent === TITLE);
+    const column = span?.parentElement?.classList;
+    assert.ok(column?.contains("flex") && column.contains("flex-col") && column.contains("items-start"));
+    assert.ok(span?.classList.contains("max-w-full") && span.classList.contains("truncate"));
+    return span;
+  };
+  const markup = (c: never) => {
+    const box = document.createElement("div");
+    box.innerHTML = renderToStaticMarkup(<ArtifactCard call={c} />);
+    return box;
+  };
+  const result = { id: "a1", title: TITLE, kind: "markdown", latest_version: 1 };
+  const states = {
+    label: markup(call({ status: "done", endedAt: 0, payload: { result } })),
+    writing: markup(call({ id: "c-dir-run", payload: { arguments: { title: TITLE } } })),
+    failed: markup(call({ status: "error", endedAt: 0, payload: { arguments: { title: TITLE } } })),
+  };
+  for (const [state, box] of Object.entries(states))
+    assert.equal(titleSpan(box)?.getAttribute("dir"), "auto", state);
+
+  const view = await mount(<ArtifactCard call={finished({ id: "c-dir-button", endedAt: 0, payload: { result } })} />);
+  await flush();
+  assert.ok(view.host.querySelector("button"));
+  assert.equal(titleSpan(view.host)?.getAttribute("dir"), "auto", "button");
+  await view.unmount();
+});
+
 void it("no old-version notice shows while the artifact loads", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1", version: 1 }));

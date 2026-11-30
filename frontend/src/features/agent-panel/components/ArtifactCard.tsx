@@ -180,8 +180,8 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     return (
       <div className={box}>
         <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-medium text-foreground">{name}</span>
+        <span className="flex min-w-0 flex-col items-start">
+          <span dir="auto" className="block max-w-full truncate text-sm font-medium text-foreground">{name}</span>
           <span className="block text-xs text-muted-foreground">{meta}</span>
         </span>
       </div>
@@ -197,8 +197,8 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
         ) : (
           <Warning className="size-4 shrink-0 text-destructive" aria-hidden />
         )}
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-medium text-foreground">{name}</span>
+        <span className="flex min-w-0 flex-col items-start">
+          <span dir="auto" className="block max-w-full truncate text-sm font-medium text-foreground">{name}</span>
           <span className="block text-xs text-muted-foreground">
             {failed ? msg("artifacts.card_failed") : msg("artifacts.writing")}
           </span>
@@ -220,8 +220,8 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
         }}
       >
         <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-medium text-foreground">{name}</span>
+        <span className="flex min-w-0 flex-col items-start">
+          <span dir="auto" className="block max-w-full truncate text-sm font-medium text-foreground">{name}</span>
           <span className="block text-xs text-muted-foreground">{meta}</span>
         </span>
       </button>
