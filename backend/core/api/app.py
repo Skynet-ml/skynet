@@ -108,6 +108,11 @@ from .routers.agent_ide_completion import create_agent_ide_completion_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
+from .routers.artifact_bridge import create_artifact_bridge_router
+from .routers.artifact_jobs import create_artifact_jobs_router
+from .routers.artifact_library import create_artifact_library_router
+from .routers.artifact_runtime import create_artifact_runtime_router
+from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
 from .routers.chat_media import create_chat_media_router
 from .routers.code_agent import create_code_agent_router
@@ -1368,6 +1373,14 @@ def create_app(
     app.include_router(create_code_agent_router(job_store=job_store), tags=["Code Validation"])
     app.include_router(create_generalist_agent_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
+    # Off means no route at all (SKY-1046): no OpenAPI entry, no MCP tool, and
+    # 404 for every method.
+    if settings.artifacts_enabled:
+        app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_jobs_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_library_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_runtime_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_ide_completion_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_api_tokens_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_desktop_link_router(job_store=job_store), tags=["Desktop link"])

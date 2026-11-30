@@ -37,8 +37,13 @@ function cacheKey(inputs: Pick<InputsSlice, "datasetLabel" | "rowCount" | "colum
   return JSON.stringify([inputs.datasetLabel, inputs.rowCount, inputs.columns]);
 }
 
-/** The full table rows for these inputs, as far as the wizard still has them. */
+/**
+ * The full table rows for these inputs, as far as the wizard still has them.
+ * A library pick has none: the server loads its rows, and cases built here
+ * would go in place of the pick.
+ */
 export function tableRows(inputs: InputsSlice): Row[] {
+  if (inputs.sourceDatasetId) return [];
   return rowsCache && rowsCache.key === cacheKey(inputs) ? rowsCache.rows : casesToRows(inputs.cases);
 }
 
@@ -87,6 +92,7 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
       const slice: Partial<InputsSlice> = {
         datasetLabel: data.label,
         stagedDatasetId: null,
+        sourceDatasetId: null,
         columns,
         sampleRows: data.rows.slice(0, SAMPLE_ROWS),
         rowCount: data.rows.length,
@@ -149,9 +155,11 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
 
   const setColumnRole = React.useCallback(
     (column: string, role: ColumnRole) => {
-      patchInputs(inputsFromRoles(inputs.columns, withColumnRole(roles, column, role), rows));
+      // The rows can still hold an earlier table after a library pick.
+      const table = inputs.sourceDatasetId ? [] : rows;
+      patchInputs(inputsFromRoles(inputs.columns, withColumnRole(roles, column, role), table));
     },
-    [inputs.columns, roles, rows, patchInputs],
+    [inputs.columns, inputs.sourceDatasetId, roles, rows, patchInputs],
   );
 
   const clear = React.useCallback(() => {
@@ -161,6 +169,7 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
       mode: null,
       cases: [],
       stagedDatasetId: null,
+      sourceDatasetId: null,
       datasetLabel: null,
       columns: [],
       sampleRows: [],

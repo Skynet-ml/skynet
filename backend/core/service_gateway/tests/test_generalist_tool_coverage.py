@@ -7,13 +7,16 @@ from unittest.mock import patch
 import pytest
 
 from core.api.app import create_app
+from core.config import settings
 from core.registry.core import ServiceRegistry
 from core.service_gateway.agents.generalist import (
     _ALWAYS_TOOLS,
+    _ARTIFACT_TOOLS,
     _DATASET_READY_TOOLS,
     _DESTRUCTIVE_TOOLS,
     _POST_SUBMIT_TOOLS,
     _SAFE_MUTATIONS,
+    DATASET_ROWS_TOOL,
 )
 
 # Agent-tagged routes the generalist deliberately does not see. Each one has a
@@ -41,7 +44,15 @@ _HIDDEN_FROM_GENERALIST = {
     "list_steps_optimizations",
     # The tree diff is the same owner-only debug data, read by the candidate replay (SKY-1022).
     "diff_trees_optimizations",
+    # The chat agent writes and reads the newest artifact (SKY-1047); the version history and
+    # delete stay with the user's artifact pane.
+    "list_artifact_versions",
+    "get_artifact_version",
+    "delete_artifact",
 }
+
+# Tools that ``tools_for`` adds only on one wizard screen, so no phase list holds them.
+_SCREEN_ONLY_TOOLS = {DATASET_ROWS_TOOL}
 
 
 @pytest.fixture(scope="module")
@@ -53,9 +64,11 @@ def agent_tool_names() -> set[str]:
     Returns:
         The set of tool names the generalist's MCP session can list.
     """
+    # The artifact routes exist only with the switch on (SKY-1046).
     with (
         patch("core.api.app.get_job_store"),
         patch("core.api.app.get_worker"),
+        patch.object(settings, "artifacts_enabled", True),
     ):
         app = create_app(registry=ServiceRegistry())
     names: set[str] = set()
@@ -68,7 +81,7 @@ def agent_tool_names() -> set[str]:
 
 def test_every_generalist_tool_name_matches_an_agent_route(agent_tool_names: set[str]) -> None:
     """A tool name with no agent route would silently drop out of the agent's tool list."""
-    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS
+    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS | _SCREEN_ONLY_TOOLS | _ARTIFACT_TOOLS
     assert sorted(listed - agent_tool_names) == []
 
 
@@ -79,6 +92,6 @@ def test_every_gated_tool_name_matches_an_agent_route(agent_tool_names: set[str]
 
 def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: set[str]) -> None:
     """A new agent route must be given to the generalist or listed with a reason it is hidden."""
-    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS
+    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS | _SCREEN_ONLY_TOOLS | _ARTIFACT_TOOLS
     assert sorted(agent_tool_names - listed - _HIDDEN_FROM_GENERALIST) == []
     assert sorted(_HIDDEN_FROM_GENERALIST - agent_tool_names) == []
