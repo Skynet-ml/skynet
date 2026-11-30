@@ -31,7 +31,14 @@ from ...storage.artifacts import JOB_HEARTBEAT_TIMEOUT_SECONDS, ArtifactJobRecor
 from ...storage.models import AgentConversationModel, Base
 from .. import artifact_job
 from .. import engine as engine_module
-from ..artifact_job import JobBox, job_api_url, job_hosts, parse_progress, run_next_artifact_job
+from ..artifact_job import (
+    JobBox,
+    job_api_url,
+    job_hosts,
+    parse_progress,
+    run_next_artifact_job,
+    sweep_lost_artifact_jobs,
+)
 
 _OWNER = "owner@example.test"
 _SCRIPT = {"kind": "script", "title": "t", "network": False, "max_seconds": 60, "command": "run.sh", "files": {}}
@@ -348,8 +355,8 @@ def test_a_box_error_fails_the_job_with_internal_error(engine: Engine) -> None:
     assert (job.status, job.reason) == ("failed", "internal_error")
 
 
-def test_the_sweep_fails_a_lost_job_before_the_next_claim(engine: Engine) -> None:
-    """The next pass fails a job with no heartbeat as worker_lost, and never runs it again."""
+def test_the_sweep_fails_a_lost_job_and_nothing_runs_it_again(engine: Engine) -> None:
+    """The sweep fails a job with no heartbeat as worker_lost, and the next pass does not run it."""
     jobs, job_id = _job(engine, _SCRIPT)
     jobs.claim()
     late = datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)
@@ -361,9 +368,60 @@ def test_the_sweep_fails_a_lost_job_before_the_next_claim(engine: Engine) -> Non
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ArtifactJobStore, "sweep_stale", sweep)
-        assert _run(engine, make_box(FakeSession())) is False
+        assert sweep_lost_artifact_jobs(engine) == [job_id]
+    assert _run(engine, make_box(FakeSession())) is False
     job = jobs.get(_OWNER, job_id)
     assert (job.status, job.reason) == ("failed", "worker_lost")
+
+
+def test_the_worker_sweeps_lost_jobs_on_its_own_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sweep runs on a thread of its own, so it runs while every job slot is busy."""
+    stop = threading.Event()
+    passes: list[int] = []
+
+    def sweep(_engine: Any) -> list[str]:
+        """Fail once, sweep once, then stop the loop."""
+        passes.append(1)
+        if len(passes) == 1:
+            raise RuntimeError("db down")
+        stop.set()
+        return ["j1"]
+
+    monkeypatch.setattr(engine_module, "sweep_lost_artifact_jobs", sweep)
+    fake = type("FakeWorker", (), {"_job_store": type("Store", (), {"engine": object()})(), "_poll_interval": 0.01})()
+    engine_module.BackgroundWorker._artifact_job_sweep_loop(fake, stop)  # type: ignore[arg-type]
+    assert len(passes) == 2
+
+
+def test_a_stop_right_after_the_claim_opens_no_box(engine: Engine) -> None:
+    """A job stopped before its box opens ends stopped, and no box opens or bills."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    real_claim = ArtifactJobStore.claim
+
+    def claim(self: ArtifactJobStore) -> tuple[ArtifactJobRecord, str] | None:
+        """Claim, then get the user's stop at once."""
+        claimed = real_claim(self)
+        jobs.stop(_OWNER, job_id)
+        return claimed
+
+    seen: list[tuple[ArtifactJobRecord, str]] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ArtifactJobStore, "claim", claim)
+        assert _run(engine, make_box(FakeSession()), seen) is True
+    assert seen == []
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ("stopped", "stopped_by_user")
+
+
+def test_output_with_no_line_end_reaches_the_job_while_the_command_runs(engine: Engine) -> None:
+    """A progress bar that redraws with a carriage return shows output before the command ends."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    jobs.claim()
+    sink = artifact_job.OutputSink(jobs, job_id)
+    for percent in range(100):
+        sink("stderr", f"{percent:3d}% |{'#' * 60}|\r")
+    assert jobs.output(_OWNER, job_id, 0, 100_000)[0]
+    assert sink.tail
 
 
 def test_an_agent_uses_its_tools_reads_messages_and_finishes(engine: Engine) -> None:

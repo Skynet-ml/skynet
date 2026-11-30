@@ -93,7 +93,7 @@ from ..storage import JobStore
 from ..storage.models import JobModel
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import completed_properties, failed_properties
-from .artifact_job import run_next_artifact_job
+from .artifact_job import run_next_artifact_job, sweep_lost_artifact_jobs
 from .budget_probe import (
     STOP_REASON_BUDGET_REACHED,
     budget_pace,
@@ -1793,6 +1793,10 @@ class BackgroundWorker:
                 threading.Thread(
                     target=self._artifact_job_loop, args=(self._sweep_stop,), name=f"artifact-job-{i}", daemon=True
                 ).start()
+            # Its own thread: the job slots can all run long jobs while another worker's jobs go stale.
+            threading.Thread(
+                target=self._artifact_job_sweep_loop, args=(self._sweep_stop,), name="artifact-job-sweeper", daemon=True
+            ).start()
 
         logger.info("Started %d background workers", self._num_workers)
 
@@ -2275,6 +2279,20 @@ class BackgroundWorker:
                 ran = False
             if not ran:
                 stop_event.wait(self._poll_interval)
+
+    def _artifact_job_sweep_loop(self, stop_event: threading.Event) -> None:
+        """Fail the artifact jobs whose worker died, every poll interval, until the worker stops (SKY-1053).
+
+        Args:
+            stop_event: Set by ``stop`` to end this loop.
+        """
+        engine = self._job_store.engine
+        while not stop_event.is_set():
+            try:
+                sweep_lost_artifact_jobs(engine)
+            except Exception:  # isolation boundary: a failed sweep must not end the sweeper
+                logger.warning("Artifact job sweep failed", exc_info=True)
+            stop_event.wait(self._poll_interval)
 
     def _sandbox_sweep_loop(self, stop_event: threading.Event) -> None:
         """Sweep the boxes of terminal jobs every interval until the worker stops.

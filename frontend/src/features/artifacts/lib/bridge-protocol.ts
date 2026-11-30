@@ -374,7 +374,8 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
     (p.model === undefined || isText(p.model, 1, MAX_MODEL_CHARS)) &&
     (p.network === undefined || typeof p.network === "boolean") &&
     (p.max_seconds === undefined || isInt(p.max_seconds, MIN_JOB_SECONDS, MAX_JOB_SECONDS)),
-  "jobs.stop": (p) => hasOnly(p, ["job_id"]) && isText(p.job_id, 1, MAX_ID_CHARS),
+  // The id goes into a URL path, where "." and ".." would move the call to another route.
+  "jobs.stop": (p) => hasOnly(p, ["job_id"]) && isText(p.job_id, 1, MAX_ID_CHARS) && /^[\w-]+$/.test(p.job_id),
   "jobs.list": (p) => hasOnly(p, []),
 };
 

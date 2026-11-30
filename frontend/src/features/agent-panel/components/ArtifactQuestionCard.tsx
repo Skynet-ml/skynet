@@ -169,9 +169,9 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
               className="min-w-0 flex-1 overflow-hidden whitespace-pre-wrap break-all border-s-2 border-foreground/30 ps-1.5"
               style={row.prose ? undefined : LOGICAL_ORDER}
             >
-              {/* A prompt is the user's own words, maybe RTL; its inner block takes their direction
+              {/* A prompt is prose, maybe RTL; its inner block takes its direction
                   while the border and the indent stay in place. */}
-              {row.prose ? <div dir="auto">{row.text || "\u00a0"}</div> : markNonAscii(row.text) || "\u00a0"}
+              {row.prose ? <div dir="auto">{markNonAscii(row.text) || "\u00a0"}</div> : markNonAscii(row.text) || "\u00a0"}
             </div>
           </div>
         ) : (

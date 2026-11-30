@@ -99,7 +99,7 @@ void test("numbers each line of a value, and a line that wraps keeps one number"
   await React.act(async () => root.unmount());
 });
 
-void test("marks the non-ASCII characters of the code, but not of the prompt or the title", async () => {
+void test("marks the non-ASCII characters of the code and the prompt, but not of the title", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -115,7 +115,7 @@ void test("marks the non-ASCII characters of the code, but not of the prompt or 
   };
   await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
   const marked = [...container.querySelectorAll("[data-non-ascii]")].map((mark) => mark.textContent);
-  assert.deepEqual(marked, ["\u0456", "\u0440"]);
+  assert.deepEqual(marked, ["\u0456", "\u03b1\u03b2\u03b3", "\u0440"]);
   await React.act(async () => root.unmount());
 });
 

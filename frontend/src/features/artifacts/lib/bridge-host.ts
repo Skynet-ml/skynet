@@ -336,10 +336,10 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
 }
 
 /**
- * Write the start question's text, with a warning when the code has non-ASCII characters.
+ * Write the start question's text, with a warning when the request has non-ASCII characters.
  *
- * The prompt and the title are the user's own words, maybe in another script, so
- * they get no warning; the card marks the non-ASCII characters of the other rows.
+ * The page writes the prompt too, so it gets the warning like the code. The title
+ * only names the job, so it gets no warning; the card marks the other rows.
  *
  * Args:
  *   spec: The job the frame asks to start.
@@ -350,7 +350,7 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
  */
 function jobQuestionText(spec: BridgeParams["jobs.start"], text: JobQuestionDeps["text"]): string {
   const base = text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text");
-  const code = [spec.command ?? "", spec.model ?? "", ...Object.entries(spec.files ?? {}).flat()];
+  const code = [spec.command ?? "", spec.prompt ?? "", spec.model ?? "", ...Object.entries(spec.files ?? {}).flat()];
   // The base text ends with a colon before the request, so the warning goes first.
   return code.some((part) => NON_ASCII.test(part)) ? `${text("artifacts.question.job.non_ascii")} ${base}` : base;
 }

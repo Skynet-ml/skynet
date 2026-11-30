@@ -64,6 +64,8 @@ AGENT_MAX_TOKENS = 4000
 AGENT_COMMAND_SECONDS = 600.0
 TOOL_RESULT_CHARS = 8000
 SUMMARY_TAIL_CHARS = 1000
+# A progress bar redraws with "\r" and no "\n"; past this size the open line is written as output.
+OPEN_LINE_CHARS = 4096
 MODEL_TIMEOUT_SECONDS = 300.0
 # A refused reservation is the cap: the box's lifetime or the next model call
 # does not fit in the rest of the artifact's budget.
@@ -226,6 +228,9 @@ class OutputSink:
         with self._lock:
             text = self._partial + data
             *lines, self._partial = text.split("\n")
+            if len(self._partial) > OPEN_LINE_CHARS:
+                lines.append(self._partial)
+                self._partial = ""
             self._write(lines)
 
     def flush(self) -> None:
@@ -491,12 +496,14 @@ def run_claimed_job(
         # The heartbeat starts before the box opens, so a slow open does not look like a lost job.
         monitor = Monitor(jobs, record.id, heartbeat_seconds)
         monitor.start()
-        box = open_box(record, token)
-        monitor.attach(box)
-        if record.kind == "script":
-            status, reason, summary = _run_script(jobs, record, box)
-        else:
-            status, reason, summary = _run_agent(jobs, record, box, monitor, clock)
+        # A stop right after the claim must not open, and bill, a box; ``finish`` keeps the stop.
+        if jobs.heartbeat(record.id) == "running":
+            box = open_box(record, token)
+            monitor.attach(box)
+            if record.kind == "script":
+                status, reason, summary = _run_script(jobs, record, box)
+            else:
+                status, reason, summary = _run_agent(jobs, record, box, monitor, clock)
     except AccountFundsError:
         # A subclass of the cap error: the wallet is empty, not the artifact's cap.
         status, reason = "stopped", "no_funds"
@@ -658,6 +665,21 @@ def _job_chat(
     return chat
 
 
+def sweep_lost_artifact_jobs(engine: Engine) -> list[str]:
+    """Fail the running jobs whose worker died.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The ids of the failed jobs.
+    """
+    lost = ArtifactJobStore(engine).sweep_stale()
+    for job_id in lost:
+        logger.warning("Artifact job %s lost its worker", job_id)
+    return lost
+
+
 def run_next_artifact_job(
     engine: Engine,
     settings: Settings,
@@ -665,7 +687,7 @@ def run_next_artifact_job(
     open_box: BoxOpener | None = None,
     heartbeat_seconds: float = HEARTBEAT_SECONDS,
 ) -> bool:
-    """Fail the jobs whose worker died, then claim and run one queued job.
+    """Claim and run one queued job.
 
     Args:
         engine: The database.
@@ -677,8 +699,6 @@ def run_next_artifact_job(
         Whether a job was claimed.
     """
     jobs = ArtifactJobStore(engine)
-    for job_id in jobs.sweep_stale():
-        logger.warning("Artifact job %s lost its worker", job_id)
     claimed = jobs.claim()
     if claimed is None:
         return False
