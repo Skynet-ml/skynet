@@ -1721,3 +1721,21 @@ void it("a narrow pane puts the header controls on a second row, so the title ke
   ]);
   await view.unmount();
 });
+
+void it("the title takes its direction from its own text, so an English title in the Hebrew UI keeps its start (SKY-1066)", async () => {
+  const view = await mount(
+    <ArtifactHeader
+      title="A long dashboard for the sales team"
+      kind="html"
+      content="<p>"
+      view="preview"
+      onView={() => {}}
+      versions={null}
+      onBack={() => {}}
+    />,
+  );
+  const h2 = view.host.querySelector("h2");
+  assert.ok(h2);
+  assert.equal(h2.getAttribute("dir"), "auto");
+  await view.unmount();
+});
