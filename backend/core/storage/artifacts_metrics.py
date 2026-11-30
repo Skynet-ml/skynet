@@ -149,7 +149,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Print the label-to-run rate. The command only reads.",
     )
     parser.add_argument("--since", required=True, type=_day, help="First day, YYYY-MM-DD (UTC), inclusive.")
-    parser.add_argument("--until", type=_day, help="Last day, YYYY-MM-DD (UTC), exclusive.")
+    parser.add_argument(
+        "--until", type=_day, help="End day, YYYY-MM-DD (UTC), exclusive: the first day after the range."
+    )
     args = parser.parse_args(argv)
     engine = _engine()
     # The Postgres drivers open the transaction READ ONLY, so the database
