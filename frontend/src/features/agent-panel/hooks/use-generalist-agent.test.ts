@@ -529,3 +529,41 @@ test("a step start forgets the pending rows, so a later patch for the same index
     await unmount();
   }
 });
+
+test("an override's undefined key drops an older sticky value, then lets the wizard's value through (SKY-1060)", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const calls: Call[] = [];
+  Object.assign(globalThis, { agentTestCalls: calls });
+  const agent: { current: Agent | null } = { current: null };
+  function Probe({ wizardState }: { wizardState: Record<string, unknown> }) {
+    agent.current = useGeneralistAgent({ wizardState: wizardState as never, trustMode: "ask" as never });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const show = (wizardState: Record<string, unknown>) =>
+    React.act(async () => root.render(React.createElement(Probe, { wizardState })));
+  const act = (fn: () => void) => React.act(async () => fn());
+  const sent = (i: number) => calls[i]!.req.wizard_state as Record<string, unknown>;
+  try {
+    await show({});
+    await act(() => agent.current!.send("upload", { staged_dataset_id: "up-1" }));
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() =>
+      agent.current!.send("pick", { source_dataset_id: "lib-1", staged_dataset_id: undefined }),
+    );
+    await act(() => calls[1]!.handlers.onDone!(done));
+    assert.equal(sent(1).staged_dataset_id, undefined, "the pick drops the upload's id");
+    assert.equal(sent(1).source_dataset_id, "lib-1");
+    // The agent then stages a sample, which the wizard snapshot carries.
+    await show({ staged_dataset_id: "sample-1" });
+    await act(() => agent.current!.send("next"));
+    assert.equal(sent(2).staged_dataset_id, "sample-1");
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});

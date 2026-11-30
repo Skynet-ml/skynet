@@ -53,6 +53,7 @@ from ...constants import (
     PAYLOAD_OVERVIEW_OPTIMIZER_NAME,
     PAYLOAD_OVERVIEW_REFLECTION_MODEL,
     PAYLOAD_OVERVIEW_SEED,
+    PAYLOAD_OVERVIEW_SOURCE_DATASET_ID,
     PAYLOAD_OVERVIEW_TOKEN_SOURCE,
     PAYLOAD_OVERVIEW_TOKEN_SOURCES_BY_MODEL,
     PAYLOAD_OVERVIEW_USERNAME,
@@ -90,16 +91,19 @@ from ...sandbox.bridge import default_provider
 from ...service_gateway.agents.folder_workspace import close_workspace
 from ...service_gateway.optimization.blackbox.registry import ENGINES
 from ...service_gateway.optimization.blackbox.service import engine_catalog, validate_blackbox_payload
+from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import AgentConversationModel, JobModel
 from ...storage.preflights import PreflightStore, setup_seed
 from ...storage.usage import json_byte_size
 from ...worker.engine import get_worker
 from ..agent_engine import fill_proposer_host_cli
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..dataset_access import require_role
 from ..errors import DomainError
 from ..model_billing import enforce_local_mode_sources, normalize_model_token_sources
 from ..preflight_execution import BALANCE_FIELD, BUDGET_CHECK_KEY, WizardPreflightRequest, run_preflight
 from ..rate_limit import enforce_submission_rate
+from ..sharing_access import ShareRole
 from ..submission_idempotency import resolve_submission_replay_keys
 from ._helpers import (
     enforce_job_quota,
@@ -741,33 +745,84 @@ def rows_to_cases(rows: list[dict], *, input_fields: list[str], expected_field: 
     return cases
 
 
-def _materialize_repo_cases(payload: BlackboxRunRequest, *, job_store, username: str) -> None:
-    """Inline a repository run's staged dataset into ``payload.cases``.
+def _materialize_repo_cases(payload: BlackboxRunRequest, *, job_store, user: AuthenticatedUser) -> str | None:
+    """Inline a repository run's staged or library dataset into ``payload.cases``.
 
     Rows map to cases through ``input_fields`` and ``expected_field``.
-    Inline cases win over a staged id, and the id is always cleared so the
-    stored payload never holds it.
+    Inline cases win over a staged id; the request model refuses a library id
+    sent with either. Both ids are always cleared so the stored payload never
+    holds them.
 
     Args:
         payload: The repository run request, mutated in place.
-        job_store: Backend exposing ``get_staged_dataset``.
-        username: Authenticated submitter; staging rows are scoped to one owner.
+        job_store: Backend exposing ``get_staged_dataset`` and ``engine``.
+        user: Authenticated submitter; staging rows are scoped to one owner,
+            and a library dataset needs at least viewer access.
+
+    Returns:
+        The library dataset id the cases came from, or ``None``.
 
     Raises:
-        DomainError: 400 ``submission.staged_dataset_not_found`` when the id
-            is unknown or owned by another user.
+        DomainError: 400 ``submission.staged_dataset_not_found`` when the
+            staged id is unknown or owned by another user; 404
+            ``dataset.library.not_found`` when the user cannot read the
+            library dataset; 422 ``dataset.profile.empty`` when it has no rows.
     """
     staged_id = payload.staged_dataset_id
+    source_id = payload.source_dataset_id
     payload.staged_dataset_id = None
-    if not staged_id or payload.cases:
-        return
-    payload.cases = staged_repo_cases(
-        staged_id,
+    payload.source_dataset_id = None
+    if payload.cases:
+        return None
+    if staged_id:
+        payload.cases = staged_repo_cases(
+            staged_id,
+            input_fields=payload.input_fields,
+            expected_field=payload.expected_field,
+            job_store=job_store,
+            username=user.username,
+        )
+        return None
+    if not source_id:
+        return None
+    payload.cases = library_repo_cases(
+        source_id,
         input_fields=payload.input_fields,
         expected_field=payload.expected_field,
         job_store=job_store,
-        username=username,
+        user=user,
     )
+    return source_id
+
+
+def library_repo_cases(
+    source_id: str, *, input_fields: list[str], expected_field: str | None, job_store, user: AuthenticatedUser
+) -> list[dict]:
+    """Read a library dataset the user can view as repository run cases.
+
+    Args:
+        source_id: The library dataset id the caller sent.
+        input_fields: Columns that form each case's input; empty means every column.
+        expected_field: Column holding the expected answer, if any.
+        job_store: Backend exposing ``engine`` for the dataset tables.
+        user: Authenticated submitter; needs at least viewer access.
+
+    Returns:
+        The dataset's rows mapped onto cases.
+
+    Raises:
+        DomainError: 404 ``dataset.library.not_found`` when the user cannot
+            read the dataset or its rows are missing; 422
+            ``dataset.profile.empty`` when the dataset has no rows.
+    """
+    with Session(job_store.engine) as session:
+        require_role(session, source_id, user, ShareRole.viewer)
+    rows = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine)).get_rows(source_id)
+    if rows is None:
+        raise DomainError(I18nKey.DATASET_LIBRARY_NOT_FOUND, status=404)
+    if not rows:
+        raise DomainError(I18nKey.DATASET_PROFILE_EMPTY, status=422)
+    return rows_to_cases(rows, input_fields=input_fields, expected_field=expected_field)
 
 
 def staged_repo_cases(
@@ -891,7 +946,8 @@ def submit_repo_payload(
     Raises:
         DomainError: 400 (not a repository target, a local folder the user
             did not pick in the app, or the scorer does not load), 402 (no
-            balance), 409 (quota or a failed setup check).
+            balance), 404 (a library dataset the user cannot read), 409
+            (quota or a failed setup check).
     """
     if payload.target.kind != BLACKBOX_TARGET_REPO or payload.target.repo is None:
         raise DomainError("submission.validation_failed", status=400)
@@ -903,7 +959,7 @@ def submit_repo_payload(
     # The job column holds the chat only after the ownership check, so the
     # stored payload and the replay keys never carry an unchecked id.
     conversation_id, payload.conversation_id = payload.conversation_id, None
-    _materialize_repo_cases(payload, job_store=job_store, username=payload.username)
+    source_dataset_id = _materialize_repo_cases(payload, job_store=job_store, user=current_user)
 
     replay_keys = resolve_submission_replay_keys(
         payload,
@@ -1017,6 +1073,7 @@ def submit_repo_payload(
             PAYLOAD_OVERVIEW_ESTIMATED_LOW: payload.estimated_cents_low,
             PAYLOAD_OVERVIEW_ESTIMATED_HIGH: payload.estimated_cents_high,
             PAYLOAD_OVERVIEW_IS_PRIVATE: payload.is_private,
+            **({PAYLOAD_OVERVIEW_SOURCE_DATASET_ID: source_dataset_id} if source_dataset_id else {}),
         },
     )
 

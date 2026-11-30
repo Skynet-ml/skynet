@@ -36,6 +36,7 @@ from ...models import (
 )
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
+from ...storage.artifacts import delete_conversation_artifacts
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -404,6 +405,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if row.username != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
+            delete_conversation_artifacts(session, [conversation_id])
             session.delete(row)
             session.commit()
         stop_chat_runner(conversation_id)
@@ -543,6 +545,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     AgentConversationModel.username == user.username,
                 )
             }
+            delete_conversation_artifacts(session, list(owned))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
                 if row is None:

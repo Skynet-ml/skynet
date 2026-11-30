@@ -1,4 +1,4 @@
-"""The Metric screen's workspace tools: the setup agent reads the repository and writes the run's files.
+"""The setup screens' workspace tools: the setup agent reads the repository and writes the run's files.
 
 On the Metric screen the setup agent does the code work itself. It reads a
 repository run's checkout with two read-only tools, and it writes ``metric.py``
@@ -8,7 +8,9 @@ reaches the editor as a ``wizard_state`` patch: ``metric_code``,
 run request carries the repository files as draft files, which the trusted
 parent writes over the checkout; the user's repository stays unchanged.
 :data:`METRIC_GUIDE` is the part of the screen's prompt that says how to write
-those files.
+those files. The Check screen gets the same tools to fix ``metric.py``. The
+Repository screen gets only the two read tools, so the agent describes code
+it read (SKY-756).
 
 In the Mac app, a local-folder run's agent also gets ``exec_command``,
 ``write_stdin`` and ``apply_patch`` (SKY-997). They work on a private copy of
@@ -244,6 +246,10 @@ How to write the run's files:
 * Never invent the user's task or data. When only the user can settle something (a threshold, which command
   counts as success), write the best code you can and ask the user.
 """
+
+
+# The draft fields tied to the repository the turn started with.
+_DRAFT_FIELDS = frozenset({DRAFT_FILES_FIELD, DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, "ascent_toml"})
 
 
 def has_drafts(state: dict[str, Any]) -> bool:
@@ -687,10 +693,13 @@ def workspace_tools(
     attachments: AttachmentLoader | None = None,
     shell: list[FolderWorkspace | str] | None = None,
 ) -> list[dspy.Tool]:
-    """Build the Metric screen's tools that read the repository and write the run's files.
+    """Build the tools that read the repository and write the run's files.
 
-    The repository opens on the first read, once per turn. The read limit and
-    the path checks of :class:`.repo_browser.RepoBrowser` apply to every read.
+    The Metric and Check screens get all of them. The Repository screen gets
+    only the two read tools, so it describes code it read. The repository
+    opens on the first read, and again when this turn picked another one.
+    The read limit is the turn's, and the path checks of
+    :class:`.repo_browser.RepoBrowser` apply to every read.
 
     Args:
         state: The turn-start wizard snapshot.
@@ -711,20 +720,41 @@ def workspace_tools(
     Returns:
         The four tools, unwrapped, on the Metric and Check screens, plus
         :data:`FOLDER_SHELL_TOOLS` for a local-folder run in the Mac app;
-        empty on any other screen.
+        only the two read tools on the Repository screen; empty on any
+        other screen.
     """
     # The Check screen fixes metric.py after a failed check, and only these tools write it.
-    if state.get("wizard_screen") not in ("metric", "check"):
+    # The Repository screen reads the code it describes, and writes nothing (SKY-756).
+    if state.get("wizard_screen") not in ("metric", "check", "artifact"):
         return []
     opened: list[tuple[RepoBrowser | None, str]] = []
+    # The source ``opened`` holds, so a source set during the turn opens anew.
+    opened_for: list[tuple[Any, ...]] = []
+    # Reads spent in this turn by browsers that a source change closed.
+    reads_spent = [0]
     # Pi may run tool calls at the same time; one lock keeps one repository open and the read count exact.
     lock = asyncio.Lock()
     noun = source_noun(state.get("repo_provider"))
     # The repository's ascent.toml, read once a turn for the rules-file guard.
     repo_toml: list[str] = []
 
+    def read_state() -> dict[str, Any]:
+        """Return the state the read tools read: the snapshot with this turn's writes merged in.
+
+        Returns:
+            The merged state. Once the turn picked another repository, it has
+            no draft fields and no ``repo_branch``.
+        """
+        current = cast(dict[str, Any], {**state, **turn.wizard_patch})
+        if turn.source_changed:
+            # The Repository agent can pick another repository mid-turn (SKY-756). The drafts and
+            # their base commit belong to the old one, and the new one has no such commit. The old
+            # branch goes too, as the form's withRepository() clears it: the new one opens at its default.
+            return {key: value for key, value in current.items() if key not in _DRAFT_FIELDS | {"repo_branch"}}
+        return current
+
     async def browse(read: Callable[[RepoBrowser], RepoRead]) -> RepoRead:
-        """Open the repository once, then run one read off the event loop.
+        """Open the repository once per source, then run one read off the event loop.
 
         Args:
             read: Called with the opened browser.
@@ -733,14 +763,22 @@ def workspace_tools(
             The read's result, or ``{"error": reason}`` when the repository cannot open.
         """
         async with lock:
-            if not opened:
-                current = cast(dict[str, Any], {**state, **turn.wizard_patch})
-                opened.append(await asyncio.to_thread(open_repo, current, github_token))
+            current = read_state()
+            source = (current.get("repository"), current.get("repo_branch"))
+            if opened_for != [source]:
+                if opened and opened[0][0] is not None:
+                    reads_spent[0] = opened[0][0]._reads
+                opened[:] = [await asyncio.to_thread(open_repo, current, github_token)]
+                opened_for[:] = [source]
+                if opened[0][0] is not None:
+                    # The read limit is the turn's, not the repository's, so a reopen keeps the
+                    # count; repo_browser.py has no setter and is outside this change.
+                    opened[0][0]._reads = reads_spent[0]
             browser, reason = opened[0]
             if browser is None:
                 return {"error": reason}
             # A command may delete files during the turn, so each read hides the deletes so far.
-            deleted = {**state, **turn.wizard_patch}.get(DRAFT_DELETED_FIELD)
+            deleted = current.get(DRAFT_DELETED_FIELD)
             browser.hide([str(path) for path in deleted] if isinstance(deleted, list) else [])
             return await asyncio.to_thread(read, browser)
 
@@ -813,7 +851,7 @@ def workspace_tools(
         Returns:
             ``{"error": ...}`` when ``workspace_deleted`` holds ``path``, else ``None``.
         """
-        current = {**state, **turn.wizard_patch}.get(DRAFT_DELETED_FIELD)
+        current = read_state().get(DRAFT_DELETED_FIELD)
         if isinstance(current, list) and path in current:
             return {
                 "error": f"The draft deletes {path}, so the run starts without it. Write the whole file to add it back."
@@ -1310,7 +1348,7 @@ def workspace_tools(
     ]
 
     file_arg = f"metric.py, or the path of any file of the {noun}, relative to its root, for example ascent.toml."
-    return [
+    reads = [
         dspy.Tool(
             list_repo_folder,
             name=LIST_REPO_TOOL,
@@ -1329,6 +1367,12 @@ def workspace_tools(
             ),
             arg_desc={"path": f"File path inside the {noun}, exactly as the tree shows it."},
         ),
+    ]
+    # The Repository agent described a repository it never read, so it reads; it writes nothing (SKY-756).
+    if state.get("wizard_screen") == "artifact":
+        return reads
+    return [
+        *reads,
         dspy.Tool(
             write_workspace_file,
             name=WRITE_FILE_TOOL,

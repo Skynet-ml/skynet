@@ -517,6 +517,8 @@ export interface BlackboxRunRequest {
   scorer: BlackboxScorer;
   cases?: Array<Record<string, unknown>> | null;
   staged_dataset_id?: string | null;
+  /** A library dataset the server reads by reference; never sent with cases or a staged id. */
+  source_dataset_id?: string | null;
   input_fields?: string[];
   expected_field?: string | null;
   seed?: number | null;

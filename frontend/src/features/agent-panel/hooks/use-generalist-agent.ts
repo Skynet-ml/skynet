@@ -1309,10 +1309,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const key = activeKeyRef.current;
       if (wizardStateOverride) {
         const rt = getRuntime(key);
-        rt.persistentExtras = {
-          ...rt.persistentExtras,
-          ...wizardStateOverride,
-        };
+        const extras: Partial<WizardState> = { ...rt.persistentExtras, ...wizardStateOverride };
+        // An undefined key drops an older sticky value for this turn only; kept,
+        // it would hide every later value the wizard snapshot holds for it.
+        for (const [field, value] of Object.entries(wizardStateOverride)) {
+          if (value === undefined) delete extras[field as keyof WizardState];
+        }
+        rt.persistentExtras = extras;
       }
       // A message sent during a manual /compact waits in the chat's queue and
       // runs as the next turn when the compaction ends (Gilad, 2026-11-12).
