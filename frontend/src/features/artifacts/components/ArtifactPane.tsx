@@ -91,8 +91,8 @@ export function ArtifactPane({
   /** Send a preview error to the agent; absent when the host has no chat. */
   onSendError?: (prompt: string) => void;
   onBack?: () => void;
-  /** Bring the chat on screen, then call `show` to scroll to the version's card. */
-  onShowChat?: (show: () => void) => void;
+  /** Bring the chat on screen, then call `show`, when given, to scroll to the version's card. */
+  onShowChat?: (show?: () => void) => void;
 }) {
   const [load, retry] = useArtifact(tab.id, tab.reload, tab.saved);
   const [view, setView] = React.useState<ArtifactView>("preview");
@@ -211,11 +211,11 @@ export function ArtifactPane({
               <Button
                 variant="outline"
                 size="xs"
-                onClick={() =>
-                  onSendError(
-                    formatMsg("artifacts.fix_prompt", { title, error: shownError }),
-                  )
-                }
+                onClick={() => {
+                  onSendError(formatMsg("artifacts.fix_prompt", { title, error: shownError }));
+                  // The sent message shows in the chat, so the send brings the chat on screen as "Show in chat" does.
+                  onShowChat?.();
+                }}
               >
                 {msg("artifacts.send_error")}
               </Button>
