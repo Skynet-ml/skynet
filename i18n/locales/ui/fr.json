@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "Autoriser cet artefact à utiliser {connector} ?",
   "artifacts.question.connector.text": "Cet artefact demande à lancer l’outil « {tool} » de votre connexion {connector}. Il reçoit le résultat, jamais vos identifiants.",
   "artifacts.question.connector.allow": "Autoriser pour cet artefact",
-  "artifacts.question.connector.deny": "Refuser"
+  "artifacts.question.connector.deny": "Refuser",
+  "artifacts.question.connector.tool.browse": "lister les fichiers",
+  "artifacts.question.connector.tool.preview": "aperçu des lignes"
 }

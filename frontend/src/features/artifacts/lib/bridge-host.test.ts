@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "./bridge-host.ts";
+import { askChatForGrant, createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "./bridge-host.ts";
 import {
   BRIDGE_REQUEST,
   BRIDGE_RESPONSE,
@@ -9,6 +9,7 @@ import {
   RATE_LIMIT,
   parseBridgeMessage,
   type ArtifactBudgetRequest,
+  type ArtifactQuestion,
   type BridgeResponse,
 } from "./bridge-protocol.ts";
 
@@ -596,5 +597,177 @@ describe("createBridgeHost", () => {
     assert.ok(reply && !reply.ok);
     assert.deepEqual(reply.error, { code: "not_connected", connector: "GitHub" });
     assert.equal(asked, 0);
+  });
+
+  it("maps an expired connection to reconnect_required with its name, and a bad ref to invalid_message", async () => {
+    const errors = [
+      { status: 409, code: "connectors.expired", params: { provider: "GitHub" } },
+      { status: 409, code: "connectors.reconnect_required", params: { provider: "github" } },
+      { status: 400, code: "connectors.invalid_ref", params: {} },
+    ];
+    const replies = [];
+    for (const error of errors) {
+      const frame = fakeFrame();
+      const { handle } = host(frame, { api: api({ connectorCall: async () => Promise.reject(error) }) });
+      await handle({ source: frame, data: request("1", "connectors.call", { connector: "github", tool: "browse" }) });
+      const reply = frame.posted[0]?.data;
+      assert.ok(reply && !reply.ok);
+      replies.push(reply.error);
+    }
+    assert.deepEqual(replies, [
+      { code: "reconnect_required", connector: "GitHub" },
+      { code: "reconnect_required", connector: "github" },
+      { code: "invalid_message" },
+    ]);
+  });
+
+  it("lets only a few calls wait for one grant question, so an allow does not start a burst", async () => {
+    const frame = fakeFrame();
+    let allow: (allowed: boolean) => void = () => {};
+    let granted = false;
+    let runs = 0;
+    const { handle } = host(frame, {
+      api: api({
+        connectorCall: async () => {
+          runs += 1;
+          if (!granted) throw grantNeeded();
+          return { entries: [] };
+        },
+      }),
+      onGrant: () =>
+        new Promise<boolean>((done) => {
+          allow = (allowed) => {
+            granted = allowed;
+            done(allowed);
+          };
+        }),
+    });
+    const call = { connector: "github", tool: "browse" };
+    const waits = Array.from({ length: 8 }, (_, i) => handle({ source: frame, data: request(String(i), "connectors.call", call) }));
+    await new Promise((done) => setTimeout(done, 0));
+    const early = frame.posted.map((posted) => !posted.data.ok && posted.data.error.code);
+    assert.deepEqual(early, ["rate_limited", "rate_limited", "rate_limited"]);
+    runs = 0;
+    allow(true);
+    await Promise.all(waits);
+    assert.equal(runs, 5);
+  });
+
+  it("does not run the call again after the frame's document left", async () => {
+    const frame = fakeFrame();
+    let left = 0;
+    let runs = 0;
+    const { handle } = host(frame, {
+      leaves: () => left,
+      api: api({
+        connectorCall: async () => {
+          runs += 1;
+          throw grantNeeded();
+        },
+      }),
+      onGrant: async () => {
+        left += 1;
+        return true;
+      },
+    });
+    await handle({ source: frame, data: request("1", "connectors.call", { connector: "github", tool: "browse" }) });
+    assert.equal(runs, 1);
+    assert.equal(frame.posted.length, 0);
+  });
+});
+
+describe("askChatForGrant", () => {
+  const TEXT: Record<string, string> = {
+    "artifacts.question.connector.tool.browse": "list files",
+    "artifacts.question.connector.tool.preview": "preview rows",
+  };
+  const text = (key: string, params?: Record<string, string>) =>
+    `${TEXT[key] ?? key}${params ? JSON.stringify(params) : ""}`;
+
+  function chat(grant: (artifactId: string, connector: string) => Promise<unknown> = async () => undefined) {
+    const shown: ArtifactQuestion[] = [];
+    const granted: string[] = [];
+    const deps = {
+      text,
+      dispatch: (question: ArtifactQuestion) => shown.push(question),
+      grant: async (artifactId: string, connector: string) => {
+        granted.push(`${artifactId}:${connector}`);
+        return grant(artifactId, connector);
+      },
+    };
+    return { shown, granted, deps };
+  }
+
+  let n = 0;
+  const grantRequest = (tool = "browse"): ConnectorGrantRequest => ({
+    artifactId: `g${++n}`,
+    connector: "github",
+    connectorName: "GitHub",
+    tool,
+  });
+
+  it("asks with the connector name and the tool's own words, and keeps the allow", async () => {
+    const { shown, granted, deps } = chat();
+    const req = grantRequest("preview");
+    const answer = askChatForGrant(req, deps);
+    assert.equal(shown.length, 1);
+    const question = shown[0]!;
+    assert.equal(question.id, `connector:${req.artifactId}:github`);
+    assert.deepEqual(question.choices.map((choice) => choice.id), ["allow", "deny"]);
+    assert.equal(question.text, 'artifacts.question.connector.text{"connector":"GitHub","tool":"preview rows"}');
+    assert.equal(await question.choose("allow"), true);
+    assert.equal(await answer, true);
+    assert.deepEqual(granted, [`${req.artifactId}:github`]);
+  });
+
+  it("answers false for a deny and for a dismiss, and keeps nothing", async () => {
+    for (const choice of ["deny", null]) {
+      const { shown, granted, deps } = chat();
+      const answer = askChatForGrant(grantRequest(), deps);
+      assert.equal(await shown[0]!.choose(choice), true);
+      assert.equal(await answer, false);
+      assert.deepEqual(granted, []);
+    }
+  });
+
+  it("keeps the card and the wait when the grant fails, so the user can try again", async () => {
+    let fail = true;
+    const { shown, deps } = chat(async () => {
+      if (fail) throw new Error("down");
+    });
+    const answer = askChatForGrant(grantRequest(), deps);
+    let settled = false;
+    void answer.then(() => (settled = true));
+    assert.equal(await shown[0]!.choose("allow"), false);
+    await new Promise((done) => setTimeout(done, 0));
+    assert.equal(settled, false);
+    fail = false;
+    assert.equal(await shown[0]!.choose("allow"), true);
+    assert.equal(await answer, true);
+  });
+
+  it("shares one question between the hosts that ask while it is open, and shows it again", async () => {
+    const { shown, deps } = chat();
+    const req = grantRequest();
+    const first = askChatForGrant(req, deps);
+    const second = askChatForGrant({ ...req }, deps);
+    assert.equal(first, second);
+    assert.equal(shown.length, 2);
+    assert.equal(shown[0], shown[1]);
+    await shown[0]!.choose("deny");
+    assert.equal(await first, false);
+    void askChatForGrant(req, { ...deps, waitMs: 5 });
+    assert.notEqual(shown[2], shown[0]);
+  });
+
+  it("answers false when nobody answers in time, so the host does not wait forever", async () => {
+    const { shown, granted, deps } = chat();
+    const req = grantRequest();
+    const answer = askChatForGrant(req, { ...deps, waitMs: 5 });
+    assert.equal(await answer, false);
+    void askChatForGrant(req, { ...deps, waitMs: 5 });
+    assert.notEqual(shown[1], shown[0]);
+    assert.equal(await shown[0]!.choose("allow"), true);
+    assert.deepEqual(granted, [`${req.artifactId}:github`]);
   });
 });

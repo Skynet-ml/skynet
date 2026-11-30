@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "هل تسمح لهذا العنصر باستخدام {connector}؟",
   "artifacts.question.connector.text": "يطلب هذا العنصر تشغيل الأداة \"{tool}\" من اتصالك بـ {connector}. يحصل على النتيجة، ولا يحصل أبدًا على بيانات اعتمادك.",
   "artifacts.question.connector.allow": "السماح لهذا العنصر",
-  "artifacts.question.connector.deny": "رفض"
+  "artifacts.question.connector.deny": "رفض",
+  "artifacts.question.connector.tool.browse": "عرض الملفات",
+  "artifacts.question.connector.tool.preview": "معاينة الصفوف"
 }

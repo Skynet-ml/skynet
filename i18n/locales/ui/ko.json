@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "이 아티팩트가 {connector}을(를) 사용하도록 허용할까요?",
   "artifacts.question.connector.text": "이 아티팩트가 {connector} 연결의 \"{tool}\" 도구 실행을 요청합니다. 결과만 받으며 자격 증명은 절대 받지 않습니다.",
   "artifacts.question.connector.allow": "이 아티팩트에 허용",
-  "artifacts.question.connector.deny": "거부"
+  "artifacts.question.connector.deny": "거부",
+  "artifacts.question.connector.tool.browse": "파일 목록",
+  "artifacts.question.connector.tool.preview": "행 미리 보기"
 }

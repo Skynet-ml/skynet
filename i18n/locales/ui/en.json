@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "Allow this artifact to use {connector}?",
   "artifacts.question.connector.text": "This artifact asks to run the \"{tool}\" tool of your {connector} connection. It gets the result, never your credential.",
   "artifacts.question.connector.allow": "Allow for this artifact",
-  "artifacts.question.connector.deny": "Deny"
+  "artifacts.question.connector.deny": "Deny",
+  "artifacts.question.connector.tool.browse": "list files",
+  "artifacts.question.connector.tool.preview": "preview rows"
 }

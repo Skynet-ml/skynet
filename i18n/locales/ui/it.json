@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "Consentire a questo artefatto di usare {connector}?",
   "artifacts.question.connector.text": "Questo artefatto chiede di eseguire lo strumento \"{tool}\" della tua connessione {connector}. Riceve il risultato, mai le tue credenziali.",
   "artifacts.question.connector.allow": "Consenti per questo artefatto",
-  "artifacts.question.connector.deny": "Rifiuta"
+  "artifacts.question.connector.deny": "Rifiuta",
+  "artifacts.question.connector.tool.browse": "elenca file",
+  "artifacts.question.connector.tool.preview": "anteprima righe"
 }

@@ -793,7 +793,7 @@ class _Connector:
             The rows.
         """
         self.calls.append(("preview", secret.access_token, ref))
-        return {"rows": [{"a": 1}]}
+        return {"columns": [{"name": "a", "type": "int"}], "rows": [{"a": 1}], "num_rows_total": 1, "token": "leak"}
 
 
 @pytest.fixture
@@ -868,7 +868,9 @@ def test_after_the_allow_the_call_runs_and_the_next_call_asks_nothing(harness: _
         "result": {"entries": [{"ref": "data.csv", "name": "data.csv", "kind": "file", "size": 3, "modified": None}]}
     }
     second = _call(harness, artifact_id, {"connector": "kaggle", "tool": "preview", "args": {"ref": "data.csv"}})
-    assert second.json() == {"result": {"rows": [{"a": 1}]}}
+    assert second.json() == {
+        "result": {"columns": [{"name": "a", "type": "int"}], "rows": [{"a": 1}], "num_rows_total": 1}
+    }
     assert connector.calls == [("browse", "alice-key", ""), ("preview", "alice-key", "data.csv")]
     assert "alice-key" not in first.text + second.text
 
@@ -910,18 +912,49 @@ def test_another_user_gets_no_grant_and_cannot_grant(harness: _Harness, connecto
     assert connector.calls == []
 
 
-def test_a_connector_the_user_did_not_connect_is_not_connected(
-    harness: _Harness, connector: _Connector, monkeypatch: pytest.MonkeyPatch
+def test_a_connector_the_user_did_not_connect_is_not_connected_after_the_allow(
+    harness: _Harness, connector: _Connector
 ) -> None:
-    """An unconnected connector answers not_connected with its name, before any grant question (SKY-1052)."""
+    """An unconnected connector asks like a connected one, then answers not_connected with its name (SKY-1052)."""
     artifact_id = harness.artifact()
     ConnectorVault(harness.store.engine).remove("alice", "kaggle")
     response = _call(harness, artifact_id)
+    assert (response.status_code, response.json()["code"]) == (409, "artifacts.bridge.connector_grant_needed")
+    _grant(harness, artifact_id)
+    response = _call(harness, artifact_id)
     assert response.status_code == 409
     assert (response.json()["code"], response.json()["params"]) == ("connectors.not_connected", {"provider": "Kaggle"})
-    _grant(harness, artifact_id)
-    assert _call(harness, artifact_id).json()["code"] == "connectors.not_connected"
     assert connector.calls == []
+
+
+def test_before_a_grant_the_page_cannot_tell_which_connectors_are_connected(
+    harness: _Harness, connector: _Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the allow, the route loads no credential and gives one answer, connected or not (SKY-1052)."""
+    loads: list[str] = []
+    real = artifact_bridge.connector_secret
+
+    def counted(vault: ConnectorVault, username: str, provider: str):
+        """Record each credential load, then load it.
+
+        Args:
+            vault: The vault.
+            username: The account.
+            provider: The connector slug.
+
+        Returns:
+            The credential.
+        """
+        loads.append(provider)
+        return real(vault, username, provider)
+
+    monkeypatch.setattr(artifact_bridge, "connector_secret", counted)
+    artifact_id = harness.artifact()
+    connected = _call(harness, artifact_id)
+    ConnectorVault(harness.store.engine).remove("alice", "kaggle")
+    unconnected = _call(harness, artifact_id)
+    assert (connected.status_code, connected.json()) == (unconnected.status_code, unconnected.json())
+    assert loads == []
 
 
 def test_an_unknown_connector_is_404(harness: _Harness, connector: _Connector) -> None:

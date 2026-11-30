@@ -17,12 +17,14 @@
 
 import {
   ARTIFACT_BUDGET_EVENT,
+  ARTIFACT_QUESTION_EVENT,
   BRIDGE_RESPONSE,
   MAX_PARAMS_CHARS,
   bridgeRequestId,
   createRateLimiter,
   parseBridgeMessage,
   type ArtifactBudgetRequest,
+  type ArtifactQuestion,
   type BridgeError,
   type BridgeErrorCode,
   type BridgeParams,
@@ -53,6 +55,9 @@ export interface ConnectorGrantRequest {
   connectorName: string;
   tool: string;
 }
+
+// The calls of one frame that may wait for the same grant question.
+const MAX_GRANT_WAITERS = 5;
 
 export interface BridgeHostOptions {
   /** The token of the frame's current document. */
@@ -96,6 +101,92 @@ function askChatForBudget(request: ArtifactBudgetRequest): void {
   window.dispatchEvent(new CustomEvent(ARTIFACT_BUDGET_EVENT, { detail: { ...request, done } }));
 }
 
+// A grant question that gets no answer in this time answers "deny", so the host's wait ends
+// before the frame's own wait for a connector call (600 s) runs out.
+const GRANT_WAIT_MS = 540_000;
+
+// The open grant question of each artifact and connector. A new question with the same
+// id replaces the old card in the chat, so the hosts that ask again share one answer;
+// otherwise the replaced card's answer would never come.
+const openGrants = new Map<string, { question: ArtifactQuestion; answer: Promise<boolean> }>();
+
+/** What `askChatForGrant` needs from the app. */
+export interface GrantQuestionDeps {
+  /** Keep the user's allow for the artifact and the connector. */
+  grant: (artifactId: string, connector: string) => Promise<unknown>;
+  /** The translated text of a UI message. */
+  text: (key: string, params?: Record<string, string>) => string;
+  /** Show the question in the chat. The default sends the chat's question event. */
+  dispatch?: (question: ArtifactQuestion) => void;
+  waitMs?: number;
+}
+
+/**
+ * Ask in the chat whether the artifact may use one of the user's connectors (SKY-1052).
+ *
+ * Args:
+ *   request: The artifact, the connector and the tool the call runs.
+ *   deps: The grant route, the translations and the chat.
+ *
+ * Returns:
+ *   True once the allow is kept; false for a deny, a dismiss, or no answer in time.
+ */
+export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuestionDeps): Promise<boolean> {
+  const { artifactId, connector, connectorName, tool } = request;
+  const { grant, text } = deps;
+  const dispatch =
+    deps.dispatch ??
+    ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
+  const id = `connector:${artifactId}:${connector}`;
+  let open = openGrants.get(id);
+  if (!open) {
+    let resolve: (allowed: boolean) => void = () => {};
+    const answer = new Promise<boolean>((done) => {
+      resolve = done;
+    });
+    const finish = (allowed: boolean) => {
+      clearTimeout(timer);
+      if (openGrants.get(id) === entry) openGrants.delete(id);
+      resolve(allowed);
+    };
+    const timer = setTimeout(() => finish(false), deps.waitMs ?? GRANT_WAIT_MS);
+    const question: ArtifactQuestion = {
+      id,
+      artifactId,
+      title: text("artifacts.question.connector.title", { connector: connectorName }),
+      text: text("artifacts.question.connector.text", {
+        connector: connectorName,
+        tool: text(
+          tool === "preview" ? "artifacts.question.connector.tool.preview" : "artifacts.question.connector.tool.browse",
+        ),
+      }),
+      choices: [
+        { id: "allow", label: text("artifacts.question.connector.allow") },
+        { id: "deny", label: text("artifacts.question.connector.deny") },
+      ],
+      choose: async (choiceId) => {
+        if (choiceId !== "allow") {
+          finish(false);
+          return true;
+        }
+        // A failed grant keeps the card, so the user can try again.
+        return grant(artifactId, connector).then(
+          () => {
+            finish(true);
+            return true;
+          },
+          () => false,
+        );
+      },
+    };
+    const entry = { question, answer };
+    open = entry;
+    openGrants.set(id, entry);
+  }
+  dispatch(open.question);
+  return open.answer;
+}
+
 // The route error codes that have their own bridge code. Other errors map by status.
 const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "artifacts.bridge.no_dataset": "no_dataset",
@@ -111,6 +202,9 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "billing.insufficient_funds": "no_credit",
   "artifacts.bridge.connector_grant_needed": "connector_grant_needed",
   "connectors.not_connected": "not_connected",
+  "connectors.expired": "reconnect_required",
+  "connectors.reconnect_required": "reconnect_required",
+  "connectors.invalid_ref": "invalid_message",
 };
 
 function paramsOf(error: unknown): Record<string, unknown> {
@@ -152,8 +246,8 @@ export function bridgeError(error: unknown): BridgeError {
       rev: typeof params.rev === "string" ? params.rev : null,
     };
   }
-  if (mapped === "not_connected") {
-    return { code: "not_connected", connector: typeof params.provider === "string" ? params.provider : undefined };
+  if (mapped === "not_connected" || mapped === "reconnect_required") {
+    return { code: mapped, connector: typeof params.provider === "string" ? params.provider : undefined };
   }
   if (mapped) return { code: mapped };
   if (e.status === 403) return { code: "forbidden" };
@@ -227,15 +321,17 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
     }
   };
 
-  // One open question for each connector; the calls that wait share its answer.
-  const grants = new Map<string, Promise<boolean>>();
-  const askGrant = (id: string, error: unknown): Promise<boolean> => {
+  // One open question for each connector; the calls that wait share its answer. Only a
+  // few calls may wait, so an allow does not run a burst of held calls at once.
+  const grants = new Map<string, { answer: Promise<boolean>; waiting: number }>();
+  const askGrant = (id: string, error: unknown): Promise<boolean> | null => {
     const params = paramsOf(error);
     const connector = typeof params.connector === "string" ? params.connector : "";
     if (!onGrant || !connector) return Promise.resolve(false);
     let open = grants.get(connector);
+    if (open && open.waiting >= MAX_GRANT_WAITERS) return null;
     if (!open) {
-      open = onGrant({
+      const answer = onGrant({
         artifactId: id,
         connector,
         connectorName: typeof params.connector_name === "string" ? params.connector_name : connector,
@@ -243,9 +339,11 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
       })
         .catch(() => false)
         .finally(() => grants.delete(connector));
+      open = { answer, waiting: 0 };
       grants.set(connector, open);
     }
-    return open;
+    open.waiting += 1;
+    return open.answer;
   };
 
   return async (event) => {
@@ -275,7 +373,11 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
     } catch (error) {
       let mapped = bridgeError(error);
       if (mapped.code === "connector_grant_needed") {
-        if (!(await askGrant(artifactId, error))) return fail({ code: "connector_denied" });
+        const answer = askGrant(artifactId, error);
+        if (!answer) return fail({ code: "rate_limited" });
+        if (!(await answer)) return fail({ code: "connector_denied" });
+        // The page that made the call left, so nobody would get the result.
+        if (leaves() !== left) return;
         try {
           const result = await run(api, artifactId, parsed.request);
           return reply({ type: BRIDGE_RESPONSE, id, ok: true, result });

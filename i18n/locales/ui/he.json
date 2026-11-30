@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "לאשר לתוצר להשתמש ב-{connector}?",
   "artifacts.question.connector.text": "התוצר מבקש להריץ את הכלי \"{tool}\" של החיבור שלכם ל-{connector}. הוא מקבל את התוצאה, אף פעם לא את פרטי הגישה שלכם.",
   "artifacts.question.connector.allow": "אישור לתוצר הזה",
-  "artifacts.question.connector.deny": "דחייה"
+  "artifacts.question.connector.deny": "דחייה",
+  "artifacts.question.connector.tool.browse": "רשימת קבצים",
+  "artifacts.question.connector.tool.preview": "תצוגה מקדימה של שורות"
 }

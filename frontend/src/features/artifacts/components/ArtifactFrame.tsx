@@ -3,11 +3,11 @@
 import * as React from "react";
 
 import { listDatasets } from "@/shared/lib/api";
-import { msg } from "@/shared/lib/messages";
+import { msg, type MessageKey } from "@/shared/lib/messages";
 import { CircleNotch } from "@/shared/ui/icons";
 
 import { bindArtifactDataset, bridgeApi, grantArtifactConnector } from "../lib/api";
-import { createBridgeHost, type ConnectorGrantRequest } from "../lib/bridge-host";
+import { askChatForGrant, createBridgeHost, type ConnectorGrantRequest } from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
 import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
@@ -50,11 +50,6 @@ async function askForDataset(artifactId: string): Promise<void> {
   window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question }));
 }
 
-// The open grant question of each artifact and connector. A new question with the same
-// id replaces the old card in the chat, so the hosts that ask again share one answer;
-// otherwise the replaced card's answer would never come.
-const openGrants = new Map<string, { question: ArtifactQuestion; answer: Promise<boolean> }>();
-
 /**
  * Ask in the chat whether the artifact may use one of the user's connectors (SKY-1052).
  *
@@ -62,50 +57,13 @@ const openGrants = new Map<string, { question: ArtifactQuestion; answer: Promise
  *   request: The artifact, the connector and the tool the call runs.
  *
  * Returns:
- *   True once the allow is kept; false for a deny or a dismiss.
+ *   True once the allow is kept; false for a deny, a dismiss, or no answer in time.
  */
 function askForConnector(request: ConnectorGrantRequest): Promise<boolean> {
-  const { artifactId, connector, connectorName, tool } = request;
-  const id = `connector:${artifactId}:${connector}`;
-  let open = openGrants.get(id);
-  if (!open) {
-    let resolve: (allowed: boolean) => void = () => {};
-    const answer = new Promise<boolean>((done) => {
-      resolve = done;
-    });
-    const finish = (allowed: boolean) => {
-      openGrants.delete(id);
-      resolve(allowed);
-    };
-    const question: ArtifactQuestion = {
-      id,
-      artifactId,
-      title: msg("artifacts.question.connector.title", { connector: connectorName }),
-      text: msg("artifacts.question.connector.text", { connector: connectorName, tool }),
-      choices: [
-        { id: "allow", label: msg("artifacts.question.connector.allow") },
-        { id: "deny", label: msg("artifacts.question.connector.deny") },
-      ],
-      choose: async (choiceId) => {
-        if (choiceId !== "allow") {
-          finish(false);
-          return true;
-        }
-        // A failed grant keeps the card, so the user can try again.
-        return grantArtifactConnector(artifactId, connector).then(
-          () => {
-            finish(true);
-            return true;
-          },
-          () => false,
-        );
-      },
-    };
-    open = { question, answer };
-    openGrants.set(id, open);
-  }
-  window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: open.question }));
-  return open.answer;
+  return askChatForGrant(request, {
+    grant: grantArtifactConnector,
+    text: (key, params) => msg(key as MessageKey, params),
+  });
 }
 
 /**

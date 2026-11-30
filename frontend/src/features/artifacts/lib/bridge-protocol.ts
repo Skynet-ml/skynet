@@ -82,6 +82,7 @@ export type BridgeErrorCode =
   | "connector_grant_needed"
   | "connector_denied"
   | "not_connected"
+  | "reconnect_required"
   | "failed";
 
 export interface BridgeRowWrite {
@@ -114,7 +115,7 @@ export interface BridgeError {
   /** For a reached cap: the spend and the cap, in cents. */
   spent_cents?: number;
   cap_cents?: number;
-  /** For a connector the user did not connect: the connector's name. */
+  /** For a connector the user did not connect, or must connect again: its name or slug. */
   connector?: string;
 }
 

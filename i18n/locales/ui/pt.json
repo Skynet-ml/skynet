@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "Permitir que este artefato use {connector}?",
   "artifacts.question.connector.text": "Este artefato pede para executar a ferramenta \"{tool}\" da sua conexão com {connector}. Ele recebe o resultado, nunca a sua credencial.",
   "artifacts.question.connector.allow": "Permitir para este artefato",
-  "artifacts.question.connector.deny": "Negar"
+  "artifacts.question.connector.deny": "Negar",
+  "artifacts.question.connector.tool.browse": "listar arquivos",
+  "artifacts.question.connector.tool.preview": "pré-visualizar linhas"
 }

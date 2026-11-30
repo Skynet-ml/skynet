@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "Разрешить этому артефакту использовать {connector}?",
   "artifacts.question.connector.text": "Этот артефакт просит запустить инструмент «{tool}» вашего подключения {connector}. Он получает результат, но никогда не получает ваши учётные данные.",
   "artifacts.question.connector.allow": "Разрешить для этого артефакта",
-  "artifacts.question.connector.deny": "Отклонить"
+  "artifacts.question.connector.deny": "Отклонить",
+  "artifacts.question.connector.tool.browse": "список файлов",
+  "artifacts.question.connector.tool.preview": "предпросмотр строк"
 }

@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "Diesem Artefakt erlauben, {connector} zu nutzen?",
   "artifacts.question.connector.text": "Dieses Artefakt möchte das Werkzeug „{tool}“ deiner {connector}-Verbindung ausführen. Es erhält das Ergebnis, nie deine Zugangsdaten.",
   "artifacts.question.connector.allow": "Für dieses Artefakt erlauben",
-  "artifacts.question.connector.deny": "Ablehnen"
+  "artifacts.question.connector.deny": "Ablehnen",
+  "artifacts.question.connector.tool.browse": "Dateien auflisten",
+  "artifacts.question.connector.tool.preview": "Zeilen-Vorschau"
 }

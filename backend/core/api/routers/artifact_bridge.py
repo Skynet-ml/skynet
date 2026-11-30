@@ -76,7 +76,7 @@ from ..model_catalog import require_known_model
 from ..openrouter_byok import own_openrouter_key
 from ..sharing_access import ShareRole, _normalize_username
 from ._helpers import enforce_storage_quota
-from .connectors import connector_secret
+from .connectors import HubPreviewResponse, connector_secret
 from .execution_budgets import budget_http_error
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -801,11 +801,12 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         Raises:
             DomainError: 404 for a foreign artifact or an unknown connector;
                 422 ``artifacts.bridge.connector_bad_args`` for bad arguments;
-                409 ``connectors.not_connected`` with the connector name when
-                the caller has not connected it; 409
-                ``artifacts.bridge.connector_grant_needed`` with the connector
-                name and the tool until the caller allows the connector for
-                this artifact. A provider failure keeps its connector code.
+                409 ``artifacts.bridge.connector_grant_needed`` with the
+                connector name and the tool until the caller allows the
+                connector for this artifact, connected or not; then 409
+                ``connectors.not_connected`` with the connector name when the
+                caller has not connected it. A provider failure keeps its
+                connector code.
         """
         _artifact(user, artifact_id)
         module = registry.get_provider(body.connector)
@@ -813,9 +814,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             args = (BridgeBrowseArgs if body.tool == "browse" else BridgePreviewArgs).model_validate(body.args)
         except ValidationError:
             raise DomainError("artifacts.bridge.connector_bad_args", status=422, tool=body.tool) from None
-        # The connection comes before the grant, so the chat never asks to allow a connector
-        # the user cannot use; the artifact only learns that it is not connected.
-        secret = connector_secret(vault, user.username, body.connector)
+        # The grant comes before the credential: a page with no grant must not learn which
+        # connectors the user connected, and must not make the vault refresh a token.
         try:
             granted = artifacts.connector_granted(user.username, artifact_id, body.connector)
         except ArtifactNotFoundError:
@@ -828,10 +828,13 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 connector_name=label(body.connector),
                 tool=body.tool,
             )
+        secret = connector_secret(vault, user.username, body.connector)
         if isinstance(args, BridgeBrowseArgs):
             entries = browse_importable(module, secret, args.location, args.search)
             return BridgeConnectorCallResponse(result={"entries": [vars(entry) for entry in entries]})
-        return BridgeConnectorCallResponse(result=module.preview(secret, args.ref))
+        # Only the preview contract's fields reach the page, as on the connectors hub.
+        preview = HubPreviewResponse.model_validate(module.preview(secret, args.ref))
+        return BridgeConnectorCallResponse(result=preview.model_dump())
 
     @router.put(
         "/artifacts/{artifact_id}/bridge/connectors/grant",

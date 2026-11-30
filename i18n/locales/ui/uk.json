@@ -4761,5 +4761,7 @@
   "artifacts.question.connector.title": "Дозволити цьому артефакту використовувати {connector}?",
   "artifacts.question.connector.text": "Цей артефакт просить запустити інструмент «{tool}» вашого підключення {connector}. Він отримує результат, але ніколи не отримує ваші облікові дані.",
   "artifacts.question.connector.allow": "Дозволити для цього артефакту",
-  "artifacts.question.connector.deny": "Відхилити"
+  "artifacts.question.connector.deny": "Відхилити",
+  "artifacts.question.connector.tool.browse": "список файлів",
+  "artifacts.question.connector.tool.preview": "попередній перегляд рядків"
 }
