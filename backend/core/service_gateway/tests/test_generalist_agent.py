@@ -3133,6 +3133,15 @@ async def test_list_repo_folder_without_a_path_lists_the_root() -> None:
     assert await tools["list_repo_folder"].acall() == {"error": "No repository is chosen yet."}
 
 
+def test_repo_screen_prompt_reads_the_root_before_it_describes_the_repository() -> None:
+    """The Repository agent reads the README and manifest first and describes only what it read (SKY-756)."""
+    prompt = " ".join(screen_signature("artifact").instructions.split())
+    assert "``list_repo_folder``" in prompt
+    assert "``read_repo_file``" in prompt
+    assert "README and the manifest" in prompt
+    assert "describe only what you read" in prompt
+
+
 def test_metric_focus_tells_the_setup_agent_to_show_the_ascent_toml() -> None:
     """The setup agent shows the ascent.toml it wrote in full, so the user sees the file (SKY-184)."""
     assert "When you write ascent.toml, show the user the file in full." in SCREEN_FOCUS["metric"]
