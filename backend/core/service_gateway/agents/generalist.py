@@ -2099,11 +2099,13 @@ def screen_turn_guard(
 ) -> Callable[[dict[str, Any]], str | None] | None:
     """Build the check that stops a screen turn from ending with nothing to do.
 
-    A screen turn must end by moving the wizard or by asking the user
-    something. A reply that only reports what the agent did leaves the user
-    at a dead end, so the first such reply is refused with what to do
-    instead. The streamed text is taken back, a ``turn_check`` step in the
-    chat shows the held-back reply and why, and the agent tries again.
+    While the screen still needs something, a turn must end by moving the
+    wizard or by asking the user something. A reply that only reports what
+    the agent did leaves the user at a dead end, so the first such reply is
+    refused with what the screen needs. The streamed text is taken back, a
+    ``turn_check`` step in the chat shows the held-back reply and why, and
+    the agent tries again. On a complete screen a statement may end the
+    turn, because the Continue button is the next step.
 
     Args:
         state: The turn-start wizard snapshot.
@@ -2137,19 +2139,24 @@ def screen_turn_guard(
         reply = str(outputs.get("assistant_message") or "")
         if turn.end_refused or turn.screen_moved or turn.asked or any(mark in reply for mark in _QUESTION_MARKS):
             return None
-        turn.end_refused = True
-        problems = _screen_problems(screen, cast(WizardState, {**state, **turn.wizard_patch}))
+        current = cast(WizardState, {**state, **turn.wizard_patch})
+        problems = _screen_problems(screen, current)
         issue = str(state.get("screen_issue") or "").strip()
-        if issue and not turn.wizard_patch:
+        # The issue predates this turn's writes, and a write to this screen can
+        # fix it (a lower limit fixes "limit above balance"); drop it then. A
+        # write to another field, such as job_description, cannot fix it.
+        if issue and not turn.wizard_patch.keys() & screen_fields(screen, current):
             problems.append(issue)
-        if problems:
-            todo = "This screen still needs: " + "; ".join(problems) + ". Ask the user for it in one short question."
-        else:
-            todo = (
-                "This screen is complete. If the user wants to move on, call continue_to_next_screen; "
-                "otherwise end your reply with one short question."
-            )
-        refusal = "Not delivered: the reply leaves the user with nothing to do. " + todo + " Then call submit again."
+        # On a complete screen the Continue button is the next step, so a forced
+        # question would only be filler (SKY-754).
+        if not problems:
+            return None
+        turn.end_refused = True
+        refusal = (
+            "Not delivered: the reply leaves the user with nothing to do. This screen still needs: "
+            + "; ".join(problems)
+            + ". Ask the user for it in one short question. Then call submit again."
+        )
         call_id = uuid.uuid4().hex[:12]
         emit({"event": "message_reset", "data": {}})
         emit(
@@ -2968,11 +2975,12 @@ This screen:
   you asked to finish this screen counts as wanting to move on; do not
   ask again whether to continue. If it is refused, tell the user what is
   missing.
-* End every turn in one of two ways: ``continue_to_next_screen`` (or
-  ``go_back_to_screen``), or one question the user must answer. When
-  something blocks this screen, name it in that question. A reply that only
-  states what you did leaves the user with nothing to do, and the runtime
-  refuses it once.
+* While this screen still needs something, end every turn in one of two
+  ways: ``continue_to_next_screen`` (or ``go_back_to_screen``), or one
+  question the user must answer. Name what blocks this screen in that
+  question. A reply that only states what you did leaves the user with
+  nothing to do, and the runtime refuses it once. On a complete screen you
+  may end on a statement; do not add a filler question.
 * When the question has a few likely answers (pick one of a few
   measures, approve a default or change it, choose between two readings
   of what the user said), call ``ask_user`` with 2-4 options right before
