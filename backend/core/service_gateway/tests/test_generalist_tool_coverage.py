@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from core.api.app import create_app
+from core.config import settings
 from core.registry.core import ServiceRegistry
 from core.service_gateway.agents.generalist import (
     _ALWAYS_TOOLS,
@@ -42,6 +43,15 @@ _HIDDEN_FROM_GENERALIST = {
     "list_steps_optimizations",
     # The tree diff is the same owner-only debug data, read by the candidate replay (SKY-1022).
     "diff_trees_optimizations",
+    # Artifacts are behind a rollout switch (SKY-1046); a later artifact change gives them to the generalist.
+    "create_artifact",
+    "rewrite_artifact",
+    "update_artifact",
+    "get_artifact",
+    "list_artifacts",
+    "list_artifact_versions",
+    "get_artifact_version",
+    "delete_artifact",
 }
 
 # Tools that ``tools_for`` adds only on one wizard screen, so no phase list holds them.
@@ -57,9 +67,11 @@ def agent_tool_names() -> set[str]:
     Returns:
         The set of tool names the generalist's MCP session can list.
     """
+    # The artifact routes exist only with the switch on (SKY-1046).
     with (
         patch("core.api.app.get_job_store"),
         patch("core.api.app.get_worker"),
+        patch.object(settings, "artifacts_enabled", True),
     ):
         app = create_app(registry=ServiceRegistry())
     names: set[str] = set()
