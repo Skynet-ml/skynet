@@ -80,12 +80,12 @@ _STOP_GRACE_SECONDS = 3.0
 _TURN_STOP: ContextVar[tuple[threading.Event, ...]] = ContextVar("pi_turn_stop", default=())
 # The artifact write tools whose ``content`` argument streams into the pane's
 # draft tab (SKY-1059). ``update_artifact`` finds and replaces, so it has no text to show.
-_STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
+STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
 _STREAMED_ARG = "content"
 TOOL_ARGS_PATCH_EVENT = "tool_args_patch"
 # The extractor parses its whole buffer on each feed, so feeding every delta of a
 # large artifact costs O(n^2) on the event loop. One feed per interval bounds it.
-_ARGS_PATCH_INTERVAL = 0.1
+ARGS_PATCH_INTERVAL = 0.1
 
 
 @dataclass
@@ -559,7 +559,7 @@ class PiEventTranslator:
                 self._reply_index = content_index
             elif tool and tool not in self._skip:
                 self._emit({"event": TOOL_PENDING_EVENT, "data": {"index": index, "tool": tool}})
-                if tool in _STREAMED_CONTENT_TOOLS:
+                if tool in STREAMED_CONTENT_TOOLS:
                     self._content[content_index] = _StreamedCall(index, tool, _NativeSubmitArgExtractor(_STREAMED_ARG))
         elif kind == "toolcall_delta":
             content_index = update.get("contentIndex")
@@ -580,7 +580,7 @@ class PiEventTranslator:
         """
         call.held += delta
         now = monotonic()
-        if not call.held or (not flush and now - call.fed_at < _ARGS_PATCH_INTERVAL):
+        if not call.held or (not flush and now - call.fed_at < ARGS_PATCH_INTERVAL):
             return
         call.fed_at = now
         chunk = call.extractor.feed(call.held)
