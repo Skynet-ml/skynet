@@ -4778,5 +4778,7 @@
   "artifacts.runtime.starting": "جارٍ تشغيل التطبيق…",
   "artifacts.runtime.building": "جارٍ بناء التطبيق…",
   "artifacts.runtime.network_on": "الشبكة مفعّلة",
-  "artifacts.runtime.network_on_hint": "يمكن لهذا التطبيق الوصول إلى الإنترنت."
+  "artifacts.runtime.network_on_hint": "يمكن لهذا التطبيق الوصول إلى الإنترنت.",
+  "artifacts.runtime.idle_stopped": "توقّف التطبيق بعد 10 دقائق دون استخدام.",
+  "artifacts.runtime.open_again": "فتح مرة أخرى"
 }

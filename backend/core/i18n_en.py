@@ -352,7 +352,7 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "artifacts.bridge.connector_bad_args": "The arguments do not fit the {tool} tool.",
     "artifacts.runtime.not_app": "This artifact is not an app.",
     "artifacts.runtime.invalid_manifest": "The app manifest is not valid: {reason}",
-    "artifacts.runtime.budget_needed": "This app has no budget. Set a cap in the chat, then open the app again.",
+    "artifacts.runtime.budget_needed": "This app has no budget. Set a cap, then open the app again.",
     "artifacts.runtime.cap_reached": (
         "This app spent {spent_cents} cents of its {cap_cents}-cent cap. Raise the cap in the chat, then open the app again."
     ),

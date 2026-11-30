@@ -4778,5 +4778,7 @@
   "artifacts.runtime.starting": "در حال راه‌اندازی برنامک…",
   "artifacts.runtime.building": "در حال ساخت برنامک…",
   "artifacts.runtime.network_on": "شبکه روشن",
-  "artifacts.runtime.network_on_hint": "این برنامک به اینترنت دسترسی دارد."
+  "artifacts.runtime.network_on_hint": "این برنامک به اینترنت دسترسی دارد.",
+  "artifacts.runtime.idle_stopped": "برنامک پس از ۱۰ دقیقه بدون استفاده متوقف شد.",
+  "artifacts.runtime.open_again": "باز کردن دوباره"
 }

@@ -1108,3 +1108,27 @@ def test_a_malformed_proxy_answer_is_502(world: World, stdout: str) -> None:
     world.open(record)
     world.opener.boxes[0].answer = lambda _box, command: CommandResult(0, stdout if " fetch " in command else "")
     assert world.runtime.serve(record, 1, record.content, "GET", "", {}, b"", "/f/").status == 502
+
+
+@pytest.mark.parametrize(
+    ("location", "kept"),
+    [
+        ("/next", "/frame/t/next"),
+        ("/a/b?c=1#d", "/frame/t/a/b?c=1#d"),
+        ("next", "next"),
+        ("../up?x=1", "../up?x=1"),
+        ("?page=2", "?page=2"),
+        ("//evil.com", None),
+        ("/\\evil.com", None),
+        ("https://evil.com", None),
+        ("https:\\\\evil.com", None),
+        ("http:evil.com", None),
+        ("javascript:alert(1)", None),
+        ("\\\\evil.com", None),
+        (" //evil.com", None),
+        ("/\t/evil.com", None),
+    ],
+)
+def test_a_redirect_stays_inside_the_frame(location: str, kept: str | None) -> None:
+    """A Location header keeps a path in the frame and drops every value that can reach another host."""
+    assert runtime._app_location(location, "/frame/t/") == kept

@@ -4778,5 +4778,7 @@
   "artifacts.runtime.starting": "Запуск приложения…",
   "artifacts.runtime.building": "Сборка приложения…",
   "artifacts.runtime.network_on": "Сеть включена",
-  "artifacts.runtime.network_on_hint": "У этого приложения есть доступ к интернету."
+  "artifacts.runtime.network_on_hint": "У этого приложения есть доступ к интернету.",
+  "artifacts.runtime.idle_stopped": "Приложение остановилось после 10 минут без использования.",
+  "artifacts.runtime.open_again": "Открыть снова"
 }

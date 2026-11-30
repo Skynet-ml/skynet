@@ -4778,5 +4778,7 @@
   "artifacts.runtime.starting": "ऐप शुरू हो रहा है…",
   "artifacts.runtime.building": "ऐप बन रहा है…",
   "artifacts.runtime.network_on": "नेटवर्क चालू",
-  "artifacts.runtime.network_on_hint": "यह ऐप इंटरनेट तक पहुँच सकता है।"
+  "artifacts.runtime.network_on_hint": "यह ऐप इंटरनेट तक पहुँच सकता है।",
+  "artifacts.runtime.idle_stopped": "ऐप 10 मिनट तक उपयोग न होने के बाद रुक गया।",
+  "artifacts.runtime.open_again": "फिर से खोलें"
 }

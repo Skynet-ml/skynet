@@ -4778,5 +4778,7 @@
   "artifacts.runtime.starting": "アプリを起動中…",
   "artifacts.runtime.building": "アプリをビルド中…",
   "artifacts.runtime.network_on": "ネットワーク有効",
-  "artifacts.runtime.network_on_hint": "このアプリはインターネットにアクセスできます。"
+  "artifacts.runtime.network_on_hint": "このアプリはインターネットにアクセスできます。",
+  "artifacts.runtime.idle_stopped": "アプリは 10 分間使われなかったため停止しました。",
+  "artifacts.runtime.open_again": "もう一度開く"
 }

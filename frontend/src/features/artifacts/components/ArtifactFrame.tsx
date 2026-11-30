@@ -339,9 +339,13 @@ export function AppFrame({
         });
       }
       if (code === "artifacts.runtime.cap_reached") {
-        const cents = (Number(params.cap_cents) || 0) + RAISE_CENTS;
+        const cap = Number(params.cap_cents) || 0;
+        const cents = cap + RAISE_CENTS;
         const run = again(() => setArtifactBudget(artifactId, cents));
-        const text = tI18n(code, params);
+        const text = msg("artifacts.budget.reached.text", {
+          spent: usd(Number(params.spent_cents) || 0),
+          cap: usd(cap),
+        });
         return setView({
           kind: "error",
           text,
@@ -361,14 +365,7 @@ export function AppFrame({
         setView((old) => (old.kind === "frame" ? old : { kind: "frame", src }));
         // An empty message clears an earlier failure notice of this version.
         onErrorRef.current("");
-        if (state.mode === "server") {
-          // A failed check keeps the working frame and checks again later.
-          const check = () =>
-            void artifactRuntimeStatus(artifactId, sha).then(show(sha, true), () => {
-              if (live) timer = setTimeout(check, LIVE_POLL_MS);
-            });
-          timer = setTimeout(check, LIVE_POLL_MS);
-        }
+        if (state.mode === "server") watch(sha);
         return;
       }
       if (state.state === "starting" || state.state === "building") {
@@ -411,6 +408,29 @@ export function AppFrame({
       ) {
         onErrorRef.current(state.log_tail ? `${text}\n\n${state.log_tail}` : text);
       }
+    };
+    // The check of a shown server has its own handler: an idle stop must not open a new paid box by itself.
+    const watch = (sha: string) => {
+      const check = () =>
+        void artifactRuntimeStatus(artifactId, sha).then(
+          (state) => {
+            if (!live) return;
+            if (state.frame_path) return watch(sha);
+            if (state.state === "stopped" && !state.error_code) {
+              return setView({
+                kind: "error",
+                text: msg("artifacts.runtime.idle_stopped"),
+                action: { label: msg("artifacts.runtime.open_again"), run: again(async () => {}) },
+              });
+            }
+            show(sha, true)(state);
+          },
+          // A failed check keeps the working frame and checks again later.
+          () => {
+            if (live) watch(sha);
+          },
+        );
+      timer = setTimeout(check, LIVE_POLL_MS);
     };
     void sha256Hex(content)
       .then((sha) => openArtifactRuntime(artifactId, sha).then(show(sha, false)))

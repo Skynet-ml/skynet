@@ -64,7 +64,7 @@ const CHANGES_TEXT = "changes-pane";
 const TAB = '[role="group"] button:not([aria-label])';
 const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
 const { useArtifactsEnabled } = await import("../hooks/use-artifacts-enabled");
-const { ArtifactFrame } = await import("./ArtifactFrame");
+const { AppFrame, ArtifactFrame } = await import("./ArtifactFrame");
 const { FRAME_ERROR, FRAME_LEFT, FRAME_READY } = await import("../lib/frame-document");
 const { ArtifactCode, ArtifactPreview } = await import("./renderers");
 const { ArtifactHeader } = await import("./ArtifactHeader");
@@ -1807,4 +1807,55 @@ void it("a header title with no letter leaves the title group in the UI directio
   assert.equal(h2?.getAttribute("dir"), null);
   assert.equal(h2?.parentElement?.getAttribute("dir"), null);
   await view.unmount();
+});
+
+// SKY-1055: an idle stop of a shown server must not open a new paid box by itself.
+void it("a shown server that stops idle offers Open again and opens only on a click", async () => {
+  const realTimeout = globalThis.setTimeout;
+  // The live check waits 30 seconds; the test runs it at once.
+  globalThis.setTimeout = ((f: () => void, ms?: number) =>
+    realTimeout(f, (ms ?? 0) >= 2000 ? 1 : ms)) as typeof setTimeout;
+  const calls: string[] = [];
+  let stopped = true;
+  const live = {
+    state: "live",
+    version: 1,
+    mode: "server",
+    network: false,
+    error_code: null,
+    log_tail: null,
+    frame_path: "/artifacts/a1/frame/t/",
+  };
+  respond = (url: string) => {
+    if (url.includes("/runtime/open")) {
+      calls.push("open");
+      return Promise.resolve(Response.json(live));
+    }
+    if (url.includes("/runtime/status")) {
+      calls.push("status");
+      // After the reopen the server stays live, so the next check keeps the frame.
+      return Promise.resolve(Response.json(stopped ? { ...live, state: "stopped", frame_path: null } : live));
+    }
+    return RESPOND(url);
+  };
+  try {
+    const view = await mount(<AppFrame artifactId="a1" content="{}" title="App" onError={() => {}} />);
+    for (let i = 0; i < 50 && !view.host.querySelector('[role="alert"]'); i++) await flush();
+    const alert = view.host.querySelector('[role="alert"]');
+    assert.ok(alert, "the pane shows the idle stop");
+    assert.match(alert.textContent ?? "", new RegExp(msg("artifacts.runtime.idle_stopped")));
+    for (let i = 0; i < 5; i++) await flush();
+    assert.deepEqual(calls, ["open", "status"], "no open and no more checks after the idle stop");
+    const button = alert.querySelector("button");
+    assert.equal(button?.textContent, msg("artifacts.runtime.open_again"));
+    stopped = false;
+    await act(async () => void button?.click());
+    for (let i = 0; i < 50 && !view.host.querySelector("iframe"); i++) await flush();
+    assert.ok(view.host.querySelector("iframe"), "the click opens the app again");
+    assert.equal(calls.filter((c) => c === "open").length, 2);
+    await view.unmount();
+  } finally {
+    globalThis.setTimeout = realTimeout;
+    respond = RESPOND;
+  }
 });

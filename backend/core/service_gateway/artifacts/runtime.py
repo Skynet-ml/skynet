@@ -31,6 +31,7 @@ import json
 import logging
 import mimetypes
 import posixpath
+import re
 import shlex
 import tempfile
 import threading
@@ -113,6 +114,8 @@ _MANIFEST_KEYS = frozenset({"mode", "build", "output_dir", "start", "port", "ima
 # a partial answer needs Content-Range, and the body cut at MAX_RESPONSE_BYTES would break it.
 _FORWARD_HEADERS = ("accept", "accept-language", "content-type", "if-none-match", "if-modified-since")
 _RETURN_HEADERS = frozenset({"content-type", "content-language", "etag", "last-modified", "location"})
+# A URL scheme, as RFC 3986 defines it; a relative redirect has none.
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 Mode = Literal["bundle", "server"]
 
@@ -529,6 +532,28 @@ def _tail(*texts: str) -> str:
         The last lines, at most a few thousand characters.
     """
     return log_tail("\n".join(text for text in texts if text))[-_LOG_TAIL_CHARS:]
+
+
+def _app_location(value: str, base: str) -> str | None:
+    """Keep a redirect from the app only when it stays inside the frame.
+
+    Browsers drop spaces and control characters from a URL and read a
+    backslash as a slash, so either one can turn a path into another host.
+
+    Args:
+        value: The app's ``Location`` header.
+        base: The frame's path prefix.
+
+    Returns:
+        The path under the frame's prefix, the relative value as it is, or
+        None when the value can lead out of the frame.
+    """
+    if "\\" in value or any(ord(char) <= 0x20 or ord(char) == 0x7F for char in value):
+        return None
+    if value.startswith("/"):
+        # An absolute path in the app is relative to the frame's prefix, not the API root.
+        return None if value.startswith("//") else base.rstrip("/") + value
+    return None if _SCHEME.match(value) else value
 
 
 def _content_type(path: str) -> str:
@@ -1483,11 +1508,10 @@ class ArtifactRuntime:
             if key not in _RETURN_HEADERS or "\r" in value or "\n" in value:
                 continue
             if key == "location":
-                # An absolute path in the app is relative to the frame's prefix, not the API root.
-                if value.startswith("/") and not value.startswith("//"):
-                    value = base.rstrip("/") + value
-                elif "://" in value or value.startswith("//"):
+                location = _app_location(value, base)
+                if location is None:
                     continue
+                value = location
             kept[key] = value
         return FrameResponse(status, data, kept)
 

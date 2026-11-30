@@ -4778,5 +4778,7 @@
   "artifacts.runtime.starting": "Iniciando o aplicativo…",
   "artifacts.runtime.building": "Criando o build do aplicativo…",
   "artifacts.runtime.network_on": "Rede ativada",
-  "artifacts.runtime.network_on_hint": "Este aplicativo pode acessar a internet."
+  "artifacts.runtime.network_on_hint": "Este aplicativo pode acessar a internet.",
+  "artifacts.runtime.idle_stopped": "O aplicativo parou após 10 minutos sem uso.",
+  "artifacts.runtime.open_again": "Abrir de novo"
 }
