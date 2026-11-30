@@ -27,6 +27,7 @@ from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
     _SCREEN_ORDER,
+    _WIZARD_NO_CHANGE,
     AUTOMATIC_TURN_PREFIX,
     CLONE_FOCUS,
     DATASET_ROWS_TOOL,
@@ -268,6 +269,312 @@ async def test_wrap_reports_previous_values_of_a_wizard_write() -> None:
         "job_description": None,
     }
     assert end["data"]["result"]["wizard_state"] == {"run_code": "new"}
+
+
+def _wizard_write(
+    state: dict[str, Any], flag: _TurnAuthoringFlag | None = None, trust_mode: str = "yolo"
+) -> tuple[dspy.Tool, list[dict], list[dict]]:
+    """Wrap an ``update_wizard_state`` that records each call and echoes it as the wizard patch.
+
+    Args:
+        state: The turn-start wizard snapshot.
+        flag: The turn's shared flag, when another tool of the same turn shares it.
+        trust_mode: The chat's trust mode.
+
+    Returns:
+        The wrapped tool, the kwargs of each call it received, and the emitted events.
+    """
+    calls: list[dict] = []
+    events: list[dict] = []
+
+    async def update_wizard_state(**kwargs: Any) -> dict[str, Any]:
+        """Record the call and echo it.
+
+        Args:
+            **kwargs: The fields sent.
+
+        Returns:
+            The fields as the wizard patch.
+        """
+        calls.append(kwargs)
+        return {"wizard_state": kwargs}
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(update_wizard_state, name="update_wizard_state"),
+        trust_mode=trust_mode,
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, state),
+        authoring_flag=flag,
+    )
+    return tool, calls, events
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_drops_unchanged_fields_before_the_row() -> None:
+    """A field that holds its value already leaves the call, the row and ``previous`` (SKY-758)."""
+    state = {**_READY, "is_private": False}
+    tool, calls, events = _wizard_write(state)
+    await tool.func._async_body(job_name=_READY["job_name"], is_private=False, task_objective="Sort mail")
+    assert calls == [{"task_objective": "Sort mail"}]
+    start = next(e for e in events if e["event"] == "tool_start")
+    assert start["data"]["arguments"] == {"task_objective": "Sort mail"}
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["result"]["previous"] == {"task_objective": _READY["task_objective"]}
+    assert end["data"]["result"]["wizard_state"] == {"task_objective": "Sort mail"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "stale", "value"),
+    [
+        ("model_config", {"model": "openai/model-a"}, {"model": "openai/model-a"}),
+        ("spending_limit_usd", None, 10),
+        # A chat upload keeps the id in the snapshot after the form clears it.
+        ("staged_dataset_id", "stage-A", "stage-A"),
+    ],
+)
+async def test_wizard_write_keeps_a_value_the_form_may_have_changed(field: str, stale: Any, value: Any) -> None:
+    """A field the form does not copy back is compared only with this turn's writes (SKY-758).
+
+    The snapshot keeps the agent's old value after the user changed the
+    form, so a match there is no proof the form holds the value.
+    """
+    state = {**_READY, "max_cost_cents": 1000} if field == "spending_limit_usd" else {**_READY, field: stale}
+    tool, calls, _events = _wizard_write(state)
+    await tool.func._async_body(**{field: value})
+    assert calls == [{field: value}]
+    result = await tool.func._async_body(**{field: value})
+    assert calls == [{field: value}]
+    assert result == _WIZARD_NO_CHANGE
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_with_only_unchanged_fields_writes_nothing() -> None:
+    """A call that changes nothing, also against this turn's earlier write, is a no-op with no row."""
+    tool, calls, events = _wizard_write({**_READY, "is_private": False})
+    await tool.func._async_body(task_objective="Sort mail")
+    events.clear()
+    result = await tool.func._async_body(job_name=_READY["job_name"], is_private=False, task_objective="Sort mail")
+    assert calls == [{"task_objective": "Sort mail"}]
+    assert isinstance(result, str)
+    assert "nothing was saved" in result
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "placeholder"),
+    [
+        ("job_name", "null"),
+        ("job_name", "None"),
+        ("job_name", "undefined"),
+        ("job_name", ""),
+        ("job_name", "   "),
+        ("job_description", "null"),
+        ("job_description", "None"),
+        ("task_background", "undefined"),
+    ],
+)
+async def test_wizard_write_refuses_a_placeholder_string(field: str, placeholder: str) -> None:
+    """A placeholder or empty string is refused with a line that says to leave the field out (SKY-758).
+
+    For a field that an empty string clears, the line also says how to clear it.
+    """
+    tool, calls, events = _wizard_write(dict(_READY))
+    result = await tool.func._async_body(**{field: placeholder}, task_objective="Sort mail")
+    assert calls == []
+    assert isinstance(result, str)
+    assert "\n" not in result
+    assert field in result
+    assert "leave it out" in result
+    assert (f"To clear {field}, send an empty string." in result) == (field != "job_name")
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["job_description", "task_background"])
+@pytest.mark.parametrize("blank", ["", "   "])
+async def test_wizard_write_clears_an_optional_text_field(field: str, blank: str) -> None:
+    """An empty string clears ``job_description`` or ``task_background`` (Gilad's decision, SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, field: "Old text"})
+    result = await tool.func._async_body(**{field: blank})
+    assert calls == [{field: blank}]
+    assert result == {"wizard_state": {field: blank}}
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["status"] != "error"
+    assert end["data"]["result"]["previous"] == {field: "Old text"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["job_description", "task_background"])
+@pytest.mark.parametrize("stored", [None, ""])
+async def test_wizard_write_drops_a_clear_of_an_empty_field(field: str, stored: str | None) -> None:
+    """Clearing a field that is already empty is a no-op with no row (SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, field: stored})
+    result = await tool.func._async_body(**{field: ""})
+    assert calls == []
+    assert result == _WIZARD_NO_CHANGE
+    assert events == []
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_order_check_sees_a_field_this_turn_wrote() -> None:
+    """A resent field that this turn wrote still counts for the step order (SKY-758)."""
+    state = {key: value for key, value in _READY.items() if key != "job_name"}
+    tool, calls, _events = _wizard_write(state)
+    await tool.func._async_body(job_name="Mail sorter")
+    result = await tool.func._async_body(job_name="Mail sorter", task_objective="Sort mail")
+    assert calls == [{"job_name": "Mail sorter"}, {"task_objective": "Sort mail"}]
+    assert result == {"wizard_state": {"task_objective": "Sort mail"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dataset_tool", "field", "changed"),
+    [
+        ("stage_sample_dataset_datasets_samples", "data_mode", "single"),
+        ("set_column_roles_datasets_column_roles_post", "job_name", "Other run"),
+    ],
+)
+async def test_wizard_write_compares_against_a_dataset_tool_patch(dataset_tool: str, field: str, changed: str) -> None:
+    """A field that a dataset tool changed this turn can be set back to its turn-start value (SKY-758).
+
+    The field is one the form copies back, so without the dataset tool's
+    patch the turn-start value would make the write look unchanged.
+    """
+    flag = _TurnAuthoringFlag()
+    dataset = _wrap_tool_with_approval(
+        _make_fake_tool(dataset_tool, return_value={"wizard_state": {field: changed}}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, dict(_READY)),
+        authoring_flag=flag,
+    )
+    await dataset.func._async_body()
+    tool, calls, _events = _wizard_write(dict(_READY), flag)
+    result = await tool.func._async_body(**{field: _READY[field]})
+    assert calls == [{field: _READY[field]}]
+    assert result != _WIZARD_NO_CHANGE
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_ignores_a_staged_sample_metric_code() -> None:
+    """A staged sample's metric_code, which the page skips, does not count as stored (SKY-758)."""
+    flag = _TurnAuthoringFlag()
+    dataset = _wrap_tool_with_approval(
+        _make_fake_tool(
+            "stage_sample_dataset_datasets_samples",
+            return_value={"wizard_state": {"staged_dataset_id": "stage-B", "metric_code": "dspy metric"}},
+        ),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, dict(_READY)),
+        authoring_flag=flag,
+    )
+    await dataset.func._async_body()
+    assert "metric_code" not in flag.wizard_patch
+    tool, calls, events = _wizard_write(dict(_READY), flag)
+    await tool.func._async_body(metric_code="dspy metric")
+    assert calls == [{"metric_code": "dspy metric"}]
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["result"]["previous"] == {"metric_code": _READY["metric_code"]}
+
+
+@pytest.mark.asyncio
+async def test_ask_mode_shows_no_card_for_an_unchanged_wizard_write() -> None:
+    """In Ask mode a write of only stored values returns "No change" with no approval card (SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, "wizard_screen": "brief"}, trust_mode="ask")
+    result = await tool.func._async_body(job_name=_READY["job_name"], task_objective=_READY["task_objective"])
+    assert result == _WIZARD_NO_CHANGE
+    assert calls == []
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dataset_tool", ["stage_sample_dataset_datasets_samples", "set_column_roles_datasets_column_roles_post"]
+)
+async def test_wizard_write_sends_data_mode_after_a_dataset_patch(dataset_tool: str) -> None:
+    """A dataset patch lets the page derive the mode, so the next mode write is sent (SKY-758).
+
+    Once this turn writes the mode itself, a resend of it is dropped again.
+    """
+    flag = _TurnAuthoringFlag()
+    dataset = _wrap_tool_with_approval(
+        _make_fake_tool(dataset_tool, return_value={"wizard_state": {"dataset_columns": ["q", "a"]}}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, dict(_READY)),
+        authoring_flag=flag,
+    )
+    await dataset.func._async_body()
+    tool, calls, _events = _wizard_write(dict(_READY), flag)
+    await tool.func._async_body(data_mode=_READY["data_mode"])
+    assert calls == [{"data_mode": _READY["data_mode"]}]
+    result = await tool.func._async_body(data_mode=_READY["data_mode"])
+    assert result == _WIZARD_NO_CHANGE
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "stored", "sent"),
+    [
+        ("job_name", "My run", "  My run "),
+        ("task_objective", "Sort mail", "Sort mail\n"),
+        ("job_description", "Sorts mail", " Sorts mail"),
+        ("task_background", "Old text", "Old text  "),
+    ],
+)
+async def test_wizard_write_drops_a_resend_that_differs_only_in_outer_spaces(
+    field: str, stored: str, sent: str
+) -> None:
+    """The route strips these text fields, so outer spaces alone are no change (SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, field: stored})
+    result = await tool.func._async_body(**{field: sent})
+    assert calls == []
+    assert result == _WIZARD_NO_CHANGE
+    assert events == []
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_refuses_a_stored_placeholder_sent_again() -> None:
+    """A placeholder already stored is refused, not answered with "No change" (SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, "job_description": "null"})
+    result = await tool.func._async_body(job_description="null")
+    assert calls == []
+    assert isinstance(result, str)
+    assert result.startswith("Refused")
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_keeps_a_real_change() -> None:
+    """A new value still writes and shows in the row."""
+    tool, calls, events = _wizard_write(dict(_READY))
+    await tool.func._async_body(job_name="Mail sorter")
+    assert calls == [{"job_name": "Mail sorter"}]
+    start = next(e for e in events if e["event"] == "tool_start")
+    assert start["data"]["arguments"] == {"job_name": "Mail sorter"}
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["result"]["previous"] == {"job_name": _READY["job_name"]}
+
+
+def test_screen_prompt_says_the_wizard_write_drops_unchanged_values_and_refuses_placeholders() -> None:
+    """The prompt states the guard in one line, so the model knows why a field left its call."""
+    prompt = " ".join(screen_signature("brief").instructions.split())
+    assert "drops a value that is already stored and refuses" in prompt
+    assert "an empty string clears that field" in prompt
 
 
 @pytest.mark.asyncio
@@ -1588,7 +1895,7 @@ def test_screen_agent_never_asks() -> None:
         assert _screen_needs_approval("stage_sample_dataset_datasets_samples", mode) is False
 
 
-def _make_fake_tool(name: str, return_value: str = "ok") -> dspy.Tool:
+def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:
     """Build a ``dspy.Tool`` whose async ``func`` returns the given value."""
 
     async def func(**kwargs):
