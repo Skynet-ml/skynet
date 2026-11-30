@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "アーティファクトを読み込めませんでした。",
   "artifacts.retry": "再試行",
   "artifacts.deleted": "このアーティファクトは削除されました。",
+  "artifacts.frame_navigated": "プレビューが別のページを開こうとしました。",
   "artifacts.preview_error": "プレビューがエラーで停止しました:",
   "artifacts.send_error": "エージェントに送信",
   "artifacts.fix_prompt": "「{title}」のプレビューが次のエラーで停止しました:\n\n{error}\n\nアーティファクトを修正してください。",

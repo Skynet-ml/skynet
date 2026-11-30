@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "התוצר לא נטען.",
   "artifacts.retry": "ניסיון חוזר",
   "artifacts.deleted": "התוצר נמחק.",
+  "artifacts.frame_navigated": "התצוגה המקדימה ניסתה לפתוח דף אחר.",
   "artifacts.preview_error": "התצוגה המקדימה נעצרה עם שגיאה:",
   "artifacts.send_error": "שליחה לסוכן",
   "artifacts.fix_prompt": "התצוגה המקדימה של \"{title}\" נעצרה עם השגיאה הזו:\n\n{error}\n\nתקנו את התוצר.",

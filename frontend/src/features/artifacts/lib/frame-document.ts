@@ -36,9 +36,11 @@ function script(src: string, integrity: string): string {
 }
 
 // No connect-src, and images only from data and blob URLs, so a preview
-// cannot send data out through a request. form-action and base-uri stop a
-// form post and a base URL that points links elsewhere. The policy cannot
-// stop the frame's script from moving the frame itself to another page.
+// cannot fetch, post or load an image from outside. form-action and base-uri
+// stop a form post and a base URL that points links elsewhere. The policy
+// cannot stop the frame's script from moving the frame itself to another
+// page, so a preview can still send one GET with data in its URL.
+// ArtifactFrame removes a frame that moves, so the other page does not stay.
 const CSP = [
   "default-src 'none'",
   `script-src 'unsafe-inline' 'unsafe-eval' ${CDN}`,

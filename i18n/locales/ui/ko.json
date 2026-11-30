@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "아티팩트를 불러오지 못했습니다.",
   "artifacts.retry": "다시 시도",
   "artifacts.deleted": "이 아티팩트는 삭제되었습니다.",
+  "artifacts.frame_navigated": "미리 보기가 다른 페이지를 열려고 했습니다.",
   "artifacts.preview_error": "미리 보기가 오류로 중지되었습니다:",
   "artifacts.send_error": "에이전트에게 보내기",
   "artifacts.fix_prompt": "\"{title}\" 미리 보기가 다음 오류로 중지되었습니다:\n\n{error}\n\n아티팩트를 수정하세요.",

@@ -35,6 +35,10 @@ export function ArtifactFrame({
   const token = React.useMemo(newToken, [kind, content]);
   const frame = React.useMemo(() => frameDocument(kind, content, token), [kind, content, token]);
   const [loadedDoc, setLoadedDoc] = React.useState<string | null>(null);
+  // The sandbox lets a frame move itself to another page, and the policy covers
+  // only the first document. A second load of the same document is that move,
+  // so the frame goes. A reload would run the move again, in a loop.
+  const [movedDoc, setMovedDoc] = React.useState<string | null>(null);
   const onErrorRef = React.useRef(onError);
   React.useEffect(() => {
     onErrorRef.current = onError;
@@ -52,6 +56,12 @@ export function ArtifactFrame({
   }, [token]);
 
   if (!frame) return null;
+  const onLoad = () => {
+    if (loadedDoc !== frame.doc) return setLoadedDoc(frame.doc);
+    setMovedDoc(frame.doc);
+    onErrorRef.current(msg("artifacts.frame_navigated"));
+  };
+  if (movedDoc === frame.doc) return <div className="h-full min-h-0 w-full bg-white" />;
   return (
     <div className="relative h-full min-h-0 w-full bg-white">
       <iframe
@@ -61,7 +71,7 @@ export function ArtifactFrame({
         sandbox={frame.scripts ? "allow-scripts" : ""}
         referrerPolicy="no-referrer"
         className="absolute inset-0 size-full border-0"
-        onLoad={() => setLoadedDoc(frame.doc)}
+        onLoad={onLoad}
       />
       {loadedDoc !== frame.doc && <FrameLoading label={msg("artifacts.loading")} />}
     </div>

@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "Yapıt yüklenemedi.",
   "artifacts.retry": "Yeniden dene",
   "artifacts.deleted": "Bu yapıt silindi.",
+  "artifacts.frame_navigated": "Önizleme başka bir sayfa açmaya çalıştı.",
   "artifacts.preview_error": "Önizleme bir hatayla durdu:",
   "artifacts.send_error": "Ajana gönder",
   "artifacts.fix_prompt": "\"{title}\" önizlemesi şu hatayla durdu:\n\n{error}\n\nYapıtı düzelt.",

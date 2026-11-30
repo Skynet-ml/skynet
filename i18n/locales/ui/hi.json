@@ -4728,6 +4728,7 @@
   "artifacts.load_failed": "आर्टिफ़ैक्ट लोड नहीं हुआ।",
   "artifacts.retry": "फिर से कोशिश करें",
   "artifacts.deleted": "यह आर्टिफ़ैक्ट हटा दिया गया।",
+  "artifacts.frame_navigated": "पूर्वावलोकन ने दूसरा पेज खोलने की कोशिश की।",
   "artifacts.preview_error": "पूर्वावलोकन एक त्रुटि के साथ रुक गया:",
   "artifacts.send_error": "एजेंट को भेजें",
   "artifacts.fix_prompt": "\"{title}\" का पूर्वावलोकन इस त्रुटि के साथ रुक गया:\n\n{error}\n\nआर्टिफ़ैक्ट ठीक करें।",

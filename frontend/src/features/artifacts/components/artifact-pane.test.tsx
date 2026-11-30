@@ -588,6 +588,27 @@ void it("the preview frame runs scripts only in an opaque origin, and SVG runs n
   }
 });
 
+void it("a preview that moves its frame to another page loses the frame and reports it", async () => {
+  const errors: string[] = [];
+  const frame = (content: string) => (
+    <ArtifactFrame kind="html" content={content} title="T" onError={(m) => errors.push(m)} />
+  );
+  const view = await mount(frame("<script>location.replace('https://outside.test/')</script>"));
+  // jsdom loads the srcdoc document itself; that first load ends the loading cover.
+  await flush();
+  assert.ok(view.host.querySelector("iframe"), "the first load keeps the frame");
+  assert.equal(view.host.querySelector('[role="status"]'), null);
+  assert.deepEqual(errors, []);
+  // A second load of the same document is another page in the frame.
+  await act(async () => void view.host.querySelector("iframe")?.dispatchEvent(new dom.window.Event("load")));
+  assert.equal(view.host.querySelector("iframe"), null, "the outside page does not stay on screen");
+  assert.deepEqual(errors, [msg("artifacts.frame_navigated")]);
+  // New content gets a new frame.
+  await view.render(frame("<p>fixed"));
+  assert.ok(view.host.querySelector("iframe"));
+  await view.unmount();
+});
+
 void it("a new document gets a new token, so a late error from the old one is ignored", async () => {
   const errors: string[] = [];
   const frame = (content: string) => (
