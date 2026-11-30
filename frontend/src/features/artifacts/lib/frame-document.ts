@@ -9,6 +9,8 @@
  * targets, so nothing in it can move the frame.
  */
 
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { bridgeClient } from "./bridge-client.ts";
 import type { ArtifactKind } from "./types";
 
 /** The `type` of the message a frame posts for an uncaught error. */
@@ -50,7 +52,8 @@ function script(src: string, integrity: string): string {
 // request any path on the CDN, and the frame can move itself to another page
 // with data in the URL. The sandbox keeps the app's cookies, storage and DOM
 // away. What can leave is the artifact's own content, what the user types into
-// the preview, and the app page's URL: a srcdoc document takes the parent's URL
+// the preview, what the bridge gives it (the rows of its bound dataset and its
+// stored values, SKY-1049), and the app page's URL: a srcdoc document takes the parent's URL
 // as its base, so document.baseURI shows the page's path and query. A frame
 // that runs scripts shows only while its own document says it loaded. When the
 // document leaves, ArtifactFrame hides the frame, and removes it unless the
@@ -147,11 +150,12 @@ function errorHook(token: string): string {
 }
 
 function head(token: string | null, style = ""): string {
+  // SVG passes no token: it runs no scripts, so it gets no error hook and no bridge client.
   return (
     `<!doctype html><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `${token === null ? "" : errorHook(token)}${style ? `<style>${style}</style>` : ""}`
+    `${token === null ? "" : errorHook(token) + bridgeClient(scriptJson(token))}${style ? `<style>${style}</style>` : ""}`
   );
 }
 

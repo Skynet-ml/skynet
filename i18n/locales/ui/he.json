@@ -4744,5 +4744,10 @@
   "artifacts.card_failed": "התוצר לא נשמר.",
   "artifacts.tool.create": "יצירת תוצר",
   "artifacts.tool.rewrite": "כתיבה מחדש של תוצר",
-  "artifacts.tool.update": "עריכת תוצר"
+  "artifacts.tool.update": "עריכת תוצר",
+  "artifacts.question.dataset.title": "בחירת מאגר נתונים לתוצר",
+  "artifacts.question.dataset.text": "התוצר קורא וכותב מאגר נתונים. כדאי לבחור אחד מהמאגרים שלכם, ואז להשתמש בתוצר שוב.",
+  "artifacts.question.dataset.empty": "התוצר קורא וכותב מאגר נתונים, אבל אין לכם מאגרים משלכם. כדאי להעלות מאגר, ואז להשתמש בתוצר שוב.",
+  "artifacts.question.dismiss": "לא עכשיו",
+  "artifacts.question.failed": "הבחירה לא נשמרה. כדאי לנסות שוב."
 }

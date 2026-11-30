@@ -11,6 +11,7 @@ import { hostOf } from "../lib/tool-results";
 
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
 import { ArtifactCard } from "./ArtifactCard";
+import { ArtifactQuestionSlot } from "./ArtifactQuestionCard";
 import { GithubReposCard } from "./GithubReposCard";
 import { JobSummaryCard } from "./JobSummaryCard";
 import { SearchResultsCard } from "./SearchResultsCard";
@@ -68,8 +69,14 @@ export interface ToolRenderer {
 }
 
 // One renderer for every artifact tool, matched by name in `getToolRenderer`.
+// The artifact's open question (SKY-1049) shows under its card.
 const ARTIFACT_RENDERER: ToolRenderer = {
-  card: (call) => <ArtifactCard call={call} />,
+  card: (call) => (
+    <>
+      <ArtifactCard call={call} />
+      <ArtifactQuestionSlot call={call} />
+    </>
+  ),
   live: true,
 };
 

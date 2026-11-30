@@ -4744,5 +4744,10 @@
   "artifacts.card_failed": "The artifact was not saved.",
   "artifacts.tool.create": "Create artifact",
   "artifacts.tool.rewrite": "Rewrite artifact",
-  "artifacts.tool.update": "Edit artifact"
+  "artifacts.tool.update": "Edit artifact",
+  "artifacts.question.dataset.title": "Pick a dataset for this artifact",
+  "artifacts.question.dataset.text": "The artifact reads and writes a dataset. Pick one of your datasets, then use the artifact again.",
+  "artifacts.question.dataset.empty": "The artifact reads and writes a dataset, but you have no datasets of your own. Upload one, then use the artifact again.",
+  "artifacts.question.dismiss": "Not now",
+  "artifacts.question.failed": "The choice was not saved. Try again."
 }

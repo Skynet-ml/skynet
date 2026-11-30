@@ -4744,5 +4744,10 @@
   "artifacts.card_failed": "आर्टिफ़ैक्ट सहेजा नहीं गया।",
   "artifacts.tool.create": "आर्टिफ़ैक्ट बनाएँ",
   "artifacts.tool.rewrite": "आर्टिफ़ैक्ट फिर से लिखें",
-  "artifacts.tool.update": "आर्टिफ़ैक्ट संपादित करें"
+  "artifacts.tool.update": "आर्टिफ़ैक्ट संपादित करें",
+  "artifacts.question.dataset.title": "इस आर्टिफ़ैक्ट के लिए डेटासेट चुनें",
+  "artifacts.question.dataset.text": "यह आर्टिफ़ैक्ट एक डेटासेट पढ़ता और लिखता है। अपना कोई डेटासेट चुनें, फिर आर्टिफ़ैक्ट को दोबारा इस्तेमाल करें।",
+  "artifacts.question.dataset.empty": "यह आर्टिफ़ैक्ट एक डेटासेट पढ़ता और लिखता है, लेकिन आपका अपना कोई डेटासेट नहीं है। एक अपलोड करें, फिर आर्टिफ़ैक्ट को दोबारा इस्तेमाल करें।",
+  "artifacts.question.dismiss": "अभी नहीं",
+  "artifacts.question.failed": "चुनाव सहेजा नहीं गया। फिर से कोशिश करें।"
 }

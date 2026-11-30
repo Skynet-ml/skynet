@@ -2,9 +2,13 @@
 
 import * as React from "react";
 
+import { listDatasets } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { CircleNotch } from "@/shared/ui/icons";
 
+import { bindArtifactDataset, bridgeApi } from "../lib/api";
+import { createBridgeHost } from "../lib/bridge-host";
+import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
 import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
 
@@ -20,20 +24,51 @@ const READY_WAIT_MS = 2000;
 const LEAVE_WAIT_MS = 5000;
 
 /**
+ * Ask in the chat which of the user's own datasets the artifact uses.
+ *
+ * Args:
+ *   artifactId: The artifact that has no dataset.
+ */
+async function askForDataset(artifactId: string): Promise<void> {
+  const library = await listDatasets().catch(() => null);
+  // Only the dataset's owner may write to it, so only owned datasets are choices.
+  const own = (library?.datasets ?? []).filter((dataset) => dataset.role === "owner");
+  const question: ArtifactQuestion = {
+    id: `dataset:${artifactId}`,
+    artifactId,
+    title: msg("artifacts.question.dataset.title"),
+    text: msg(own.length ? "artifacts.question.dataset.text" : "artifacts.question.dataset.empty"),
+    choices: own.map((dataset) => ({ id: dataset.id, label: dataset.name })),
+    choose: async (choiceId) => {
+      if (!choiceId) return true;
+      return bindArtifactDataset(artifactId, choiceId).then(
+        () => true,
+        () => false,
+      );
+    },
+  };
+  window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question }));
+}
+
+/**
  * The preview frame. It has no `allow-same-origin`, so the artifact's code
  * runs in an opaque origin, away from the app's cookies, storage and DOM.
- * SVG gets no scripts at all.
+ * SVG gets no scripts at all. The frame's `window.skynet` calls reach the
+ * bridge routes through this host, and only for a saved artifact.
  */
 export function ArtifactFrame({
   kind,
   content,
   title,
   onError,
+  artifactId = null,
 }: {
   kind: ArtifactKind;
   content: string;
   title: string;
   onError: (message: string) => void;
+  /** The saved artifact; without it, every bridge call answers "unavailable". */
+  artifactId?: string | null;
 }) {
   // A new document gets a new token, so a late error from the old one does not attach to it.
   const token = React.useMemo(newToken, [kind, content]);
@@ -48,6 +83,7 @@ export function ArtifactFrame({
       token={token}
       title={title}
       onError={onError}
+      artifactId={artifactId}
     />
   );
 }
@@ -59,12 +95,14 @@ function LiveFrame({
   token,
   title,
   onError,
+  artifactId,
 }: {
   doc: string;
   scripts: boolean;
   token: string;
   title: string;
   onError: (message: string) => void;
+  artifactId: string | null;
 }) {
   const ref = React.useRef<HTMLIFrameElement | null>(null);
   // The sandbox lets a frame move itself to another page, and the policy covers only
@@ -100,6 +138,15 @@ function LiveFrame({
   // A layout effect listens before the browser runs the frame's document, so its ready
   // message cannot come first.
   React.useLayoutEffect(() => {
+    // A new document gets a new host, so its rate limit starts again.
+    const bridge = createBridgeHost({
+      token,
+      artifactId,
+      frame: () => ref.current?.contentWindow,
+      api: bridgeApi,
+      onNoDataset: (id) => void askForDataset(id),
+      leaves: () => counts.current.lefts,
+    });
     const listen = (event: MessageEvent) => {
       // Any frame can post here; only this frame's window with its token counts.
       if (event.source !== ref.current?.contentWindow) return;
@@ -110,10 +157,11 @@ function LiveFrame({
       }
       const error = parseFrameError(event.data, token);
       if (error !== null) onErrorRef.current(error || msg("artifacts.preview_error_unknown"));
+      else void bridge(event);
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
-  }, [token]);
+  }, [token, artifactId]);
 
   const waits = scripts && !ready && (loads > lefts || lefts > 0);
   const wait = loads > lefts ? READY_WAIT_MS : LEAVE_WAIT_MS;
