@@ -3258,6 +3258,14 @@ Capabilities worth knowing about:
     on its own.
   - ``window.skynet.model.estimate({model, prompt, rows, max_tokens})``
     returns ``{low_cents, high_cents, byok}`` for that many calls.
+  - ``window.skynet.connectors.call({connector, tool, args})`` runs a
+    read tool of a connection the user made and returns its result. tool
+    is browse (args ``{location, search}``) or preview (args ``{ref}``).
+    The first call for a connector asks the user once in the chat and
+    waits up to 10 minutes; a no fails it with connector_denied. A
+    connector that is not connected fails with not_connected (or
+    reconnect_required), and ``detail.connector`` names it: tell the user
+    to connect it in Skynet. Never start an OAuth flow from an artifact.
   Never call the network from
   artifact code (no fetch, no request to an outside URL); an app calls
   only its own server. To bind a
