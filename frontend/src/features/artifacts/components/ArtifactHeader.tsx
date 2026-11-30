@@ -12,6 +12,14 @@ import type { ArtifactKind } from "../lib/types";
 
 export type ArtifactView = "preview" | "code";
 
+/**
+ * The dir for an artifact title. Chromium gives dir="auto" "ltr" when the text has no letter
+ * (for example "2026"), so such a title gets no dir and keeps the UI direction (SKY-1070).
+ * A letter is close to, not the same as, a bidi strong character: rare cases such as
+ * modifier letters (U+02B9) or Roman numerals can resolve differently.
+ */
+export const titleDir = (text: string) => (/\p{L}/u.test(text) ? "auto" : undefined);
+
 /** The kind's name for the header and the chat card. */
 export function kindLabel(kind: ArtifactKind | null): string {
   switch (kind) {
@@ -74,6 +82,7 @@ export function ArtifactHeader({
     // Some browsers start the download after the click returns.
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   };
+  const name = title || msg("artifacts.untitled");
   const viewClass = (active: boolean) =>
     cn(
       "h-7 rounded-md px-2.5 text-xs font-medium transition-colors",
@@ -89,12 +98,14 @@ export function ArtifactHeader({
             <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
           </Button>
         )}
-        <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <h2 dir="auto" className="truncate text-sm font-medium text-foreground">
-            {title || msg("artifacts.untitled")}
+        {/* The group takes its direction from the title, its first strong text, so an RTL title and its label start on the right in the LTR UI (SKY-1070).
+            A dir on the title would hide its text from that check; the label's own dir keeps its words in UI order. */}
+        <div dir={titleDir(name)} className="flex min-w-0 flex-1 items-baseline gap-2">
+          <h2 className="truncate text-sm font-medium text-foreground">
+            {name}
           </h2>
           {/* The title gives up its width first, and the label's cap keeps 3rem of it; a min-width would pad a short title. */}
-          <span className="min-w-0 max-w-[calc(100%-3.5rem)] shrink-[0.01] truncate text-xs text-muted-foreground">
+          <span dir="auto" className="min-w-0 max-w-[calc(100%-3.5rem)] shrink-[0.01] truncate text-xs text-muted-foreground">
             {kindLabel(kind)}
           </span>
         </div>
