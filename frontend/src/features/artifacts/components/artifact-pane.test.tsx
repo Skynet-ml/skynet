@@ -67,6 +67,7 @@ const { useArtifactsEnabled } = await import("../hooks/use-artifacts-enabled");
 const { ArtifactFrame } = await import("./ArtifactFrame");
 const { FRAME_ERROR, FRAME_LEFT, FRAME_READY } = await import("../lib/frame-document");
 const { ArtifactCode, ArtifactPreview } = await import("./renderers");
+const { ArtifactHeader } = await import("./ArtifactHeader");
 
 void it("an open adds a tab and selects it; a second open of it keeps one tab", () => {
   let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "Plan", kind: "markdown" });
@@ -1680,5 +1681,43 @@ void it("the pane's frame gets the artifact's id, so a bridge call reaches that 
     `the bridge called the artifact's route: ${urls.join(", ")}`,
   );
   respond = RESPOND;
+  await view.unmount();
+});
+
+void it("a narrow pane puts the header controls on a second row, so the title keeps room (SKY-1065)", async () => {
+  const view = await mount(
+    <ArtifactHeader
+      title="A long artifact title"
+      kind="html"
+      content="<p>"
+      view="preview"
+      onView={() => {}}
+      versions={<button type="button" aria-label="v" />}
+      onBack={() => {}}
+    />,
+  );
+  const container = view.host.firstElementChild as HTMLElement;
+  assert.ok(container.classList.contains("@container"), "the header's width drives its layout");
+  const row = container.firstElementChild as HTMLElement;
+  for (const name of ["flex-wrap", "@lg:flex-nowrap"]) assert.ok(row.classList.contains(name), name);
+  const h2 = row.querySelector("h2");
+  assert.ok(h2);
+  assert.ok(h2.classList.contains("truncate"), "the title ends with an ellipsis");
+  const label = h2.nextElementSibling as HTMLElement;
+  assert.equal(label.textContent, msg("artifacts.kind.html"));
+  assert.ok(label.classList.contains("truncate"), "the kind label cannot push out of the title block");
+  assert.ok(label.classList.contains("shrink-[0.01]"), "the title shrinks before the kind label");
+  assert.ok(label.classList.contains("max-w-[calc(100%-3.5rem)]"), "the kind label leaves the title 3rem");
+  const controls = row.lastElementChild as HTMLElement;
+  for (const name of ["@max-lg:basis-full", "flex-wrap"])
+    assert.ok(controls.classList.contains(name), `the controls take their own row: ${name}`);
+  const labels = [...controls.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  assert.deepEqual(labels, [
+    "v",
+    msg("artifacts.preview"),
+    msg("artifacts.code"),
+    msg("artifacts.copy"),
+    msg("artifacts.download"),
+  ]);
   await view.unmount();
 });
