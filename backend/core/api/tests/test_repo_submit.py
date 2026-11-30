@@ -8,15 +8,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.orm import Session
 
 from ...config import settings
-from ...constants import OPTIMIZATION_TYPE_BLACKBOX
+from ...constants import OPTIMIZATION_TYPE_BLACKBOX, PAYLOAD_OVERVIEW_SOURCE_DATASET_ID
 from ...i18n import t_locale
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BLACKBOX_MODULE_NAME
 from ...service_gateway.agents import folder_workspace
+from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
+from ...storage.models import DatasetShareGrantModel
+from ..auth import AuthenticatedUser
 from ..routers import submissions as _sub_mod
 from ..routers import wizard_preflight as _preflight
+from .conftest import bypass_auth
 from .test_submissions_router import _FakeJobStore, make_client
 
 
@@ -406,4 +411,280 @@ def test_unknown_staged_dataset_is_a_400(client_and_store: tuple[Any, _FakeJobSt
 
     assert resp.status_code == 400
     assert resp.json()["code"] == "submission.staged_dataset_not_found"
+    assert store._jobs == {}
+
+
+_ALICE_MEMBER = AuthenticatedUser(username="alice", role="user", groups=())
+
+
+def _library_dataset(store: _FakeJobStore, owner: str, rows: list[dict]) -> str:
+    """Save rows as a library dataset that ``owner`` owns.
+
+    Args:
+        store: Fake job store whose engine holds the dataset tables.
+        owner: Owner of the new dataset.
+        rows: The dataset rows.
+
+    Returns:
+        The new dataset id.
+    """
+    library = DatasetLibraryStore(store.engine, PostgresDatasetBlobStore(store.engine))
+    staged = library.stage(rows, {})
+    return library.commit_staged(owner_username=owner, name="pages", source="upload", staged=staged).id
+
+
+def test_library_dataset_becomes_repo_cases_and_is_recorded(client_and_store: tuple[Any, _FakeJobStore]) -> None:
+    """An owned library dataset reaches the run as cases, and the overview records its id (SKY-1060)."""
+    client, store = client_and_store
+    # A member, not the admin test user, so ownership alone grants the read.
+    bypass_auth(client.app, user=_ALICE_MEMBER)
+    dataset_id = _library_dataset(store, "alice", [{"url": "/", "note": "home"}, {"url": "/a", "note": "a"}])
+
+    resp = client.post(
+        "/blackbox/run",
+        json=repo_payload(source_dataset_id=dataset_id, input_fields=["url"], expected_field="note"),
+    )
+
+    assert resp.status_code == 201, resp.json()
+    row = store._jobs[resp.json()["optimization_id"]]
+    assert row["payload"]["cases"] == [
+        {"input": {"url": "/"}, "expected": {"note": "home"}},
+        {"input": {"url": "/a"}, "expected": {"note": "a"}},
+    ]
+    assert row["payload"]["source_dataset_id"] is None
+    assert row["overview"][PAYLOAD_OVERVIEW_SOURCE_DATASET_ID] == dataset_id
+    assert row["overview"]["dataset_rows"] == 2
+
+
+def test_run_without_a_library_dataset_records_no_source(client_and_store: tuple[Any, _FakeJobStore]) -> None:
+    """A run with no library dataset keeps the overview free of a source id."""
+    client, store = client_and_store
+
+    resp = client.post("/blackbox/run", json=repo_payload())
+
+    assert resp.status_code == 201, resp.json()
+    assert PAYLOAD_OVERVIEW_SOURCE_DATASET_ID not in store._jobs[resp.json()["optimization_id"]]["overview"]
+
+
+def test_shared_library_dataset_is_readable_by_a_viewer(client_and_store: tuple[Any, _FakeJobStore]) -> None:
+    """A viewer grant is enough to run on another account's dataset."""
+    client, store = client_and_store
+    bypass_auth(client.app, user=_ALICE_MEMBER)
+    dataset_id = _library_dataset(store, "bob", [{"url": "/"}])
+    with Session(store.engine) as session:
+        session.add(
+            DatasetShareGrantModel(dataset_id=dataset_id, grantee_username="alice", role="viewer", created_by="bob")
+        )
+        session.commit()
+
+    resp = client.post("/blackbox/run", json=repo_payload(source_dataset_id=dataset_id))
+
+    assert resp.status_code == 201, resp.json()
+    row = store._jobs[resp.json()["optimization_id"]]
+    assert row["payload"]["cases"] == [{"input": {"url": "/"}, "expected": None}]
+    assert row["overview"][PAYLOAD_OVERVIEW_SOURCE_DATASET_ID] == dataset_id
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["another-account", "unknown-id"])
+def test_unreadable_library_dataset_is_a_404(client_and_store: tuple[Any, _FakeJobStore], missing: bool) -> None:
+    """A library dataset the caller cannot read never queues a job, and its existence does not leak.
+
+    Args:
+        client_and_store: Funded client and its fake job store.
+        missing: Send an id that names no dataset, instead of another account's dataset.
+    """
+    client, store = client_and_store
+    bypass_auth(client.app, user=_ALICE_MEMBER)
+    dataset_id = "0" * 32 if missing else _library_dataset(store, "bob", [{"url": "/"}])
+
+    resp = client.post("/blackbox/run", json=repo_payload(source_dataset_id=dataset_id))
+
+    assert resp.status_code == 404
+    assert resp.json()["code"] == "dataset.library.not_found"
+    assert store._jobs == {}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"cases": [{"input": {"url": "/"}, "expected": None}]}, {"staged_dataset_id": "staged-1"}],
+    ids=["cases", "staged"],
+)
+def test_library_dataset_with_another_dataset_is_a_422(
+    client_and_store: tuple[Any, _FakeJobStore], other: dict
+) -> None:
+    """A run sends one dataset, so a library id with inline cases or a staged id is refused.
+
+    Args:
+        client_and_store: Funded client and its fake job store.
+        other: The second dataset the request also sends.
+    """
+    client, store = client_and_store
+
+    resp = client.post("/blackbox/run", json=repo_payload(source_dataset_id="ds-1", **other))
+
+    assert resp.status_code == 422
+    assert store._jobs == {}
+
+
+def _capture_preflight(client: Any, store: _FakeJobStore, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Mount the setup check so it records the payload it would run.
+
+    Args:
+        client: Test client to mount the check router on.
+        store: Fake job store the router reads.
+        monkeypatch: Replaces the rate limit, budget gate and the check itself.
+
+    Returns:
+        The dict the check fills with its payload.
+    """
+    seen: dict[str, Any] = {}
+
+    def capture(request: Any, *_args: Any) -> Any:
+        """Record the payload the check would run.
+
+        Args:
+            request: The preflight request after the router prepared it.
+            *_args: The user and the store.
+
+        Raises:
+            _CapturedError: Always, to end the request.
+        """
+        seen.update(request.payload)
+        raise _CapturedError
+
+    monkeypatch.setattr(_preflight, "enforce_submission_rate", lambda *_: None)
+    monkeypatch.setattr(_preflight, "run_preflight", capture)
+    monkeypatch.setattr(_preflight, "_require_budget_lease", lambda *args: None)
+    client.app.include_router(_preflight.create_wizard_preflight_router(job_store=store))
+    return seen
+
+
+def _preflight_body(scope: str, payload: dict) -> dict:
+    """Build a setup check request body.
+
+    Args:
+        scope: ``execution`` or ``evaluation``.
+        payload: The run request the check reads.
+
+    Returns:
+        The request body.
+    """
+    return {
+        "workflow": "anything",
+        "scope": scope,
+        "payload": payload,
+        "execution_budget_id": "draft",
+        "execution_budget_revision": 1,
+    }
+
+
+def test_evaluation_check_reads_the_library_dataset(
+    client_and_store: tuple[Any, _FakeJobStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The evaluation setup check dry-runs the scorer on the library rows, as submit inlines them.
+
+    Args:
+        client_and_store: Funded client and its fake job store.
+        monkeypatch: Captures the setup check's payload.
+    """
+    client, store = client_and_store
+    seen = _capture_preflight(client, store, monkeypatch)
+    # A member, not the admin test user, so ownership alone grants the read.
+    bypass_auth(client.app, user=_ALICE_MEMBER)
+    dataset_id = _library_dataset(store, "alice", [{"url": "/", "note": "home"}])
+    payload = repo_payload(source_dataset_id=dataset_id, input_fields=["url"], expected_field=None)
+    client.post("/wizard/preflight", json=_preflight_body("evaluation", payload))
+    assert seen["cases"] == [{"input": {"url": "/"}, "expected": None}]
+    assert "source_dataset_id" not in seen
+
+
+def test_execution_check_and_submit_inline_the_same_library_rows(
+    client_and_store: tuple[Any, _FakeJobStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The execution check fingerprints the same cases that submit stores, so its evidence stays current.
+
+    Args:
+        client_and_store: Funded client and its fake job store.
+        monkeypatch: Captures the setup check's payload.
+    """
+    client, store = client_and_store
+    seen = _capture_preflight(client, store, monkeypatch)
+    # A member, not the admin test user, so ownership alone grants the read.
+    bypass_auth(client.app, user=_ALICE_MEMBER)
+    dataset_id = _library_dataset(store, "alice", [{"url": "/", "note": "home"}])
+    payload = repo_payload(source_dataset_id=dataset_id, input_fields=["url"], expected_field="note")
+
+    client.post("/wizard/preflight", json=_preflight_body("execution", payload))
+    resp = client.post("/blackbox/run", json=payload)
+
+    assert resp.status_code == 201, resp.json()
+    stored = store._jobs[resp.json()["optimization_id"]]["payload"]
+    assert seen["cases"] == stored["cases"] == [{"input": {"url": "/"}, "expected": {"note": "home"}}]
+    assert seen["source_dataset_id"] is None
+    assert seen["staged_dataset_id"] is None
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"source_dataset_id": "ds-1", "cases": [{"input": {"url": "/"}, "expected": None}]},
+        {"source_dataset_id": "ds-1", "staged_dataset_id": "staged-1"},
+        {"source_dataset_id": 7},
+        {"source_dataset_id": ""},
+        {"source_dataset_id": "x" * 65},
+        {"staged_dataset_id": ""},
+        {"source_dataset_id": "ds-1", "input_fields": "url"},
+        {"staged_dataset_id": "staged-1", "input_fields": "url"},
+        {"source_dataset_id": "ds-1", "expected_field": 7},
+    ],
+    ids=[
+        "cases",
+        "staged",
+        "not-a-string",
+        "empty",
+        "too-long",
+        "empty-staged",
+        "fields-string",
+        "staged-fields-string",
+        "expected-not-a-string",
+    ],
+)
+def test_evaluation_check_refuses_a_bad_dataset_reference(
+    client_and_store: tuple[Any, _FakeJobStore], monkeypatch: pytest.MonkeyPatch, other: dict
+) -> None:
+    """The evaluation check refuses what submit refuses, so it never passes a run that submit rejects.
+
+    Args:
+        client_and_store: Funded client and its fake job store.
+        monkeypatch: Captures the setup check's payload.
+        other: The dataset reference and anything sent with it.
+    """
+    client, store = client_and_store
+    seen = _capture_preflight(client, store, monkeypatch)
+
+    resp = client.post("/wizard/preflight", json=_preflight_body("evaluation", repo_payload(**other)))
+
+    assert resp.status_code == 422
+    assert seen == {}
+
+
+def test_empty_library_dataset_is_a_422(
+    client_and_store: tuple[Any, _FakeJobStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A readable dataset with no rows is refused as empty, not reported as missing.
+
+    Args:
+        client_and_store: Funded client and its fake job store.
+        monkeypatch: Makes the saved dataset read back with no rows.
+    """
+    client, store = client_and_store
+    # A member, not the admin test user, so ownership alone grants the read.
+    bypass_auth(client.app, user=_ALICE_MEMBER)
+    dataset_id = _library_dataset(store, "alice", [{"url": "/"}])
+    monkeypatch.setattr(DatasetLibraryStore, "get_rows", lambda self, dataset_id: [])
+
+    resp = client.post("/blackbox/run", json=repo_payload(source_dataset_id=dataset_id))
+
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "dataset.profile.empty"
     assert store._jobs == {}

@@ -57,6 +57,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     26: {"blackbox": "96c0d042e2dc71a7"},
     # plan_shares: a This Mac run's shares of the CLI plans' weekly limits (SKY-1035).
     27: {"blackbox": "bc38818aef30a20c"},
+    # source_dataset_id: a library dataset a repository run takes by reference (SKY-1060).
+    28: {"blackbox": "39b885afaf30ff37"},
 }
 
 

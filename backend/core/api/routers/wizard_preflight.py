@@ -14,7 +14,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from ...billing import StripeBillingService
 from ...billing.budget_amounts import CENT_SCALE
@@ -24,7 +24,7 @@ from ...billing.byok_vault import safe_connection_params
 from ...config import settings
 from ...i18n import request_locale, t_locale
 from ...models import BlackboxRunRequest, BlackboxScorer
-from ...models.blackbox import BLACKBOX_TARGET_REPO, TARGET_RETIRED
+from ...models.blackbox import BLACKBOX_TARGET_REPO, ONE_DATASET, TARGET_RETIRED
 from ...models.common import ModelConfig
 from ...service_gateway.optimization.blackbox.preflight import SCORER_NOT_CHECKED
 from ...storage.preflights import setup_seed
@@ -45,12 +45,20 @@ from .execution_budgets import budget_http_error, require_funded_lease, require_
 from .submissions import (
     _admit_byok_models,
     _materialize_repo_cases,
+    library_repo_cases,
     staged_repo_cases,
 )
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 AcceptLanguageDep = Annotated[str | None, Header(include_in_schema=False)]
 logger = logging.getLogger(__name__)
+# The evaluation check skips the full run request, so its dataset fields take
+# the request's own field rules here and the two checks refuse the same values.
+DATASET_FIELDS = {
+    name: TypeAdapter(Annotated[field.annotation, field])
+    for name, field in BlackboxRunRequest.model_fields.items()
+    if name in ("staged_dataset_id", "source_dataset_id", "input_fields", "expected_field")
+}
 # Fixed English texts that setup checks, sandbox images and budget errors emit
 # without a catalog code. Stored evidence keeps them as written, so they are
 # coded and worded here, at response time, for every caller's locale.
@@ -238,7 +246,7 @@ def checked_preflight(
         requested_source = typed.token_source
         configs, _ = normalize_model_token_sources(typed)
         enforce_local_mode_sources(typed, requested_source, configs)
-        _materialize_repo_cases(typed, job_store=job_store, username=user.username)
+        _materialize_repo_cases(typed, job_store=job_store, user=user)
         reflection = typed.reflection_model_settings
         novelty = bool(typed.shinka and typed.shinka.novelty)
         _admit_byok_models(job_store, user.username, configs, reflection, novelty)
@@ -254,16 +262,40 @@ def checked_preflight(
             ) from error
         enforce_raw_local_mode_sources(payload)
         payload["scorer"] = scorer.model_dump(mode="json", by_alias=True)
-        # The scorer dry run reads the first case, so a staged dataset is
-        # inlined here exactly as the execution check inlines it.
-        staged_id = payload.pop("staged_dataset_id", None)
+        # The scorer dry run reads the first case, so a staged or library
+        # dataset is inlined here exactly as the execution check inlines it.
+        fields = {}
+        for name, adapter in DATASET_FIELDS.items():
+            if name not in payload:
+                continue
+            try:
+                fields[name] = adapter.validate_python(payload[name])
+            except ValidationError as error:
+                raise RequestValidationError(
+                    [{**detail, "loc": ("body", "payload", name, *detail["loc"])} for detail in error.errors()]
+                ) from error
+        staged_id, source_id = fields.get("staged_dataset_id"), fields.get("source_dataset_id")
+        payload.pop("staged_dataset_id", None)
+        payload.pop("source_dataset_id", None)
+        if source_id and (staged_id or payload.get("cases")):
+            raise RequestValidationError(
+                [{"type": "value_error", "loc": ("body", "payload"), "msg": ONE_DATASET, "input": source_id}]
+            )
         if staged_id and not payload.get("cases"):
             payload["cases"] = staged_repo_cases(
                 staged_id,
-                input_fields=payload.get("input_fields") or [],
-                expected_field=payload.get("expected_field"),
+                input_fields=fields.get("input_fields") or [],
+                expected_field=fields.get("expected_field"),
                 job_store=job_store,
                 username=user.username,
+            )
+        elif source_id:
+            payload["cases"] = library_repo_cases(
+                source_id,
+                input_fields=fields.get("input_fields") or [],
+                expected_field=fields.get("expected_field"),
+                job_store=job_store,
+                user=user,
             )
         configs = []
         reflection = None

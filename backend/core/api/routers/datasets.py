@@ -557,10 +557,14 @@ def create_datasets_router(*, job_store) -> APIRouter:
 
         Stateless twin of :func:`request_user_dataset` for the by-reference
         path: the agent calls this named tool so the frontend renders a picker
-        over the caller's dataset library. The chosen dataset's rows, column
-        roles, and ``source_dataset_id`` are hydrated into the wizard
-        client-side; the run then submits against the library dataset by
-        reference (durable) rather than a staged upload (evicted after the run).
+        over the caller's dataset library. The pick writes the dataset's
+        ``source_dataset_id`` and columns into the wizard, but no rows. When
+        the saved roles name an input and an output, it also writes
+        ``input_fields`` and ``expected_field``; otherwise the agent sets the
+        roles. The run submits the id by reference (durable) rather than a
+        staged upload (evicted after the run). Submit checks that the caller
+        can read the dataset, then loads its rows on the server and records
+        the id on the run.
 
         Args:
             req: Optional prompt describing why the dataset is needed.

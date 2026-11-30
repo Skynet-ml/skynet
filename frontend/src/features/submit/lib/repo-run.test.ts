@@ -361,6 +361,52 @@ test("a repository run sends a staged dataset by reference", () => {
   assert.equal(repoRunRequest(state, options)?.staged_dataset_id, undefined);
 });
 
+test("a repository run sends a library dataset by reference", () => {
+  const state = repoState();
+  state.inputs.inputFields = ["url"];
+  state.inputs.expectedField = "note";
+  assert.equal(repoRunRequest(state, options)?.source_dataset_id, undefined);
+  state.inputs.sourceDatasetId = "lib-1";
+  state.task.needsData = true;
+  const request = repoRunRequest(state, options);
+  assert.equal(request?.source_dataset_id, "lib-1");
+  assert.deepEqual(request?.input_fields, ["url"]);
+  assert.equal(request?.expected_field, "note");
+  assert.equal(request?.cases, undefined);
+  assert.equal(request?.staged_dataset_id, undefined);
+  // Without the Inputs step the user cannot see or clear the pick, so it stays.
+  state.task.needsData = false;
+  assert.equal(repoRunRequest(state, options)?.source_dataset_id, undefined);
+});
+
+test("a repository run never sends two datasets, so the server never refuses it", () => {
+  const state = repoState();
+  state.inputs.sourceDatasetId = "lib-1";
+  state.inputs.stagedDatasetId = "ds-1";
+  // The chat keeps one of the two (an upload clears a pick, a pick clears an
+  // upload). This guards the request if both still reach it.
+  state.task.needsData = true;
+  const staged = repoRunRequest(state, options);
+  assert.equal(staged?.staged_dataset_id, "ds-1");
+  assert.equal(staged?.source_dataset_id, undefined);
+  state.inputs.cases = [{ input: { url: "/" } }];
+  const inline = repoRunRequest(state, options);
+  assert.deepEqual(inline?.cases, [{ input: { url: "/" } }]);
+  assert.equal(inline?.source_dataset_id, undefined);
+});
+
+test("a library pick counts as the data the Inputs step needs", () => {
+  const state = repoState();
+  state.task.needsData = true;
+  state.inputs.mode = "pairs";
+  state.inputs.inputFields = ["q"];
+  state.inputs.expectedField = "a";
+  state.inputs.rowCount = 12;
+  assert.notEqual(computeStepIssue(state, "inputs", null), null);
+  state.inputs.sourceDatasetId = "lib-1";
+  assert.equal(computeStepIssue(state, "inputs", null), null);
+});
+
 test("a repository run carries no hardening job of its own", () => {
   assert.equal("hardening_job_id" in (repoRunRequest(repoState(), options) ?? {}), false);
 });
