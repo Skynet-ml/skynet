@@ -10,15 +10,24 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import dspy
 import litellm
 import pytest
+from fastapi import FastAPI
+from fastmcp import Client, FastMCP
+from fastmcp.server.providers.openapi.routing import MCPType, RouteMap
+from mcp.types import CallToolResult, TextContent
 from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from core.api import mcp_mount
+from core.api.auth import get_authenticated_user
+from core.api.routers import artifacts as artifacts_router
+from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.config import settings
 from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
@@ -63,6 +72,7 @@ from core.service_gateway.agents.generalist import (
     validate_wizard_patch_order,
     validate_wizard_screen,
 )
+from core.service_gateway.agents.github_mcp import tool_from_mcp
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.storage.models import AgentConversationModel, AgentFeedbackReportModel, AgentMessageModel, Base
@@ -3717,3 +3727,439 @@ async def test_the_folder_shell_tools_never_ask_for_approval() -> None:
         )
         assert await tool.func._async_body() == "ran"
         assert [event["event"] for event in events] == ["tool_start", "tool_end"]
+
+
+_ARTIFACT_NAMES = {"create_artifact", "rewrite_artifact", "update_artifact", "get_artifact", "list_artifacts"}
+# The artifact routes the agent does not get in SKY-1047.
+_UNGIVEN_ARTIFACT_NAMES = {"list_artifact_versions", "get_artifact_version", "delete_artifact"}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_artifact_tools_follow_the_switch(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    """The chat gets the five artifact tools only while ``artifacts_enabled`` is on (SKY-1047)."""
+    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+    for state in (WizardState(), cast(WizardState, _READY)):
+        allowed = tools_for(state)
+        assert (allowed >= _ARTIFACT_NAMES) is enabled
+        if not enabled:
+            assert not allowed & _ARTIFACT_NAMES
+        assert not allowed & _UNGIVEN_ARTIFACT_NAMES
+
+
+@pytest.mark.parametrize("screen", _SCREEN_ORDER)
+def test_setup_screens_get_no_artifact_tool(monkeypatch: pytest.MonkeyPatch, screen: str) -> None:
+    """The setup agent on a wizard screen never gets an artifact tool, even with the switch on."""
+    monkeypatch.setattr(settings, "artifacts_enabled", True)
+    state = cast(WizardState, {**_READY, "wizard_screen": screen})
+    assert not screen_tools(tools_for(state), state) & _ARTIFACT_NAMES
+
+
+def test_artifact_rule_is_one_section_and_leaves_without_the_tools() -> None:
+    """The prompt has one artifact section, and it leaves on a turn with no artifact tool (SKY-745)."""
+    base = {"list_models_for_agent", "list_datasets_for_agent", "open_page", "update_wizard_state"}
+    with_tools = generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base | _ARTIFACT_NAMES)
+    without = generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base)
+
+    assert with_tools.count("* Artifacts:") == 1
+    assert "* Artifacts:" not in without
+    assert "``list_artifacts``" not in without
+    section = "* Artifacts:" + with_tools.split("* Artifacts:")[1].split("\n* ")[0] + "\n"
+    assert without == with_tools.replace(section, "")
+
+
+def test_artifact_rule_says_what_the_issue_asks() -> None:
+    """The artifact section names when to make one, how to change it, the kinds, the blocks, RTL and secrets."""
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+
+    assert "longer than about 15 lines" in text
+    assert "Do not make one for a short answer" in text
+    assert "Make at most one artifact for each message, unless the user asks for more." in text
+    assert "``list_artifacts`` returns this chat's artifacts with their newest content" in text
+    assert "call ``get_artifact`` only for an artifact you did not just list" in text
+    assert "Read the newest content before you change it." in text
+    assert "For a small change, call ``update_artifact``" in text
+    assert "For a large change, call ``rewrite_artifact``" in text
+    for kind in ("markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"):
+        assert f"{kind} for" in text
+    assert "only through the bridge API" in text
+    for block in ("bound dataset", "storage", "call models", "use connectors", "start jobs"):
+        assert block in text
+    assert "Never call the network from artifact code" in text
+    assert "an app calls only its own server and the bridge API" in text
+    assert "use the component kit first" in text
+    assert "Only a dataset with the owner role binds" in text
+    assert "Hebrew and right-to-left" in text
+    assert "Never put a secret" in text
+    # Blocks, not a fixed flow: the section never walks the user through labeling steps.
+    assert "tagger" not in text
+
+
+def test_old_tagging_tools_and_prompt_stay() -> None:
+    """The tagging tools and their prompt rules stay in this change (SKY-1047)."""
+    allowed = tools_for(WizardState())
+    assert {
+        "list_tagging_sessions_for_agent",
+        "get_tagging_guide_for_agent",
+        "save_tagging_guide_for_agent",
+    } <= allowed
+    assert "* Starting tagging: when the user asks to tag or label a dataset" in GENERALIST_SYSTEM_PROMPT
+    assert "* A tagging session's labeling guide:" in GENERALIST_SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("name", ["create_artifact", "rewrite_artifact", "update_artifact"])
+def test_artifact_writes_ask_only_in_ask_mode(name: str) -> None:
+    """An artifact write asks in Ask mode, like the other safe mutations, and runs in Auto-safe."""
+    assert _needs_approval(name, "ask")
+    assert not _needs_approval(name, "auto_safe")
+    assert not _needs_approval(name, "yolo")
+
+
+@pytest.mark.parametrize("name", ["get_artifact", "list_artifacts"])
+def test_artifact_reads_never_ask(name: str) -> None:
+    """An artifact read runs with no card in every trust mode."""
+    for mode in ("ask", "auto_safe", "yolo"):
+        assert not _needs_approval(name, mode)
+
+
+def _artifact_tool(name: str, args: set[str]) -> tuple[dspy.Tool, dict]:
+    """Build a recording artifact tool with the given argument names.
+
+    Args:
+        name: The tool name.
+        args: The argument names its schema lists.
+
+    Returns:
+        The tool and the dict its ``func`` fills with the arguments it gets.
+    """
+    seen: dict = {}
+
+    async def func(**kwargs: Any) -> dict[str, Any]:
+        """Record the arguments and answer like the route.
+
+        Args:
+            **kwargs: The arguments the route gets.
+
+        Returns:
+            A small artifact record.
+        """
+        seen.update(kwargs)
+        return {"id": "a1", "latest_version": 1}
+
+    tool = dspy.Tool(
+        func=func,
+        name=name,
+        desc="test tool",
+        args={arg: {"type": "string"} for arg in args},
+        arg_types=dict.fromkeys(args, str),
+        arg_desc={arg: arg for arg in args},
+    )
+    return tool, seen
+
+
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_binds_the_chat_and_hides_the_runtime_ids() -> None:
+    """The create call gets the turn's chat id, and the model cannot send a chat or message id."""
+    tool, seen = _artifact_tool("create_artifact", {"conversation_id", "kind", "title", "content", "message_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1")
+    await scoped.func(conversation_id="other", message_id="m9", kind="html", title="t", content="<p>x</p>")
+
+    assert set(scoped.args) == {"kind", "title", "content"}
+    assert set(scoped.arg_types) == set(scoped.arg_desc) == {"kind", "title", "content"}
+    assert seen == {"conversation_id": "c1", "kind": "html", "title": "t", "content": "<p>x</p>"}
+
+
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_sends_no_chat_id_to_a_route_by_artifact_id() -> None:
+    """A rewrite names the artifact, not the chat, so it gets no chat id."""
+    tool, seen = _artifact_tool("rewrite_artifact", {"artifact_id", "content", "message_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1")
+    await scoped.func(artifact_id="a1", content="new", message_id="m9")
+
+    assert set(scoped.args) == {"artifact_id", "content"}
+    assert seen == {"artifact_id": "a1", "content": "new"}
+
+
+def test_scope_artifact_tool_leaves_other_tools() -> None:
+    """A tool that is not an artifact tool keeps its arguments and its call."""
+    tool, _seen = _artifact_tool("list_models_for_agent", {"conversation_id"})
+    func = tool.func
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1")
+
+    assert scoped.func is func
+    assert set(scoped.args) == {"conversation_id"}
+
+
+async def _artifact_turn(
+    monkeypatch: pytest.MonkeyPatch, *, enabled: bool, stored: bool, script: list[tuple[str, dict[str, Any]]]
+) -> tuple[_ScriptedLM, dict, list[dict]]:
+    """Run one chat turn whose MCP session lists the artifact tools.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        enabled: The value of ``artifacts_enabled``.
+        stored: Whether the chat is stored, so the turn has a feedback target.
+        script: The scripted LM calls.
+
+    Returns:
+        The LM, the arguments the create tool got, and the emitted events.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    create, seen = _artifact_tool("create_artifact", {"conversation_id", "kind", "title", "content", "message_id"})
+    tools = {"create_artifact": create}
+    names = [*sorted(_ARTIFACT_NAMES | _UNGIVEN_ARTIFACT_NAMES), "list_models_for_agent"]
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
+        """Yield a fake session that lists the artifact tools.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(names)
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(
+        dspy.Tool,
+        "from_mcp_tool",
+        staticmethod(lambda session, spec: tools.get(spec.name) or _artifact_tool(spec.name, set())[0]),
+    )
+    lm = _ScriptedLM(script)
+    events: list[dict] = []
+    target = FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1) if stored else None
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="show my runs as a page",
+        trust_mode="auto_safe",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=lm,
+        reply_language="English",
+        feedback_target=target,
+    )
+    engine.dispose()
+    return lm, seen, events
+
+
+@pytest.mark.asyncio
+async def test_stored_chat_turn_with_the_switch_on_creates_an_artifact_in_its_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the switch on, the turn lists the artifact tools and the prompt section, and a create lands in this chat."""
+    script = [
+        ("create_artifact", {"kind": "html", "title": "Runs", "content": "<p>runs</p>"}),
+        ("submit", {"assistant_message": "Done."}),
+    ]
+    lm, seen, events = await _artifact_turn(monkeypatch, enabled=True, stored=True, script=script)
+
+    offered = {spec["function"]["name"] for spec in lm.requests[0]["tools"]}
+    assert offered >= _ARTIFACT_NAMES
+    assert not offered & _UNGIVEN_ARTIFACT_NAMES
+    assert "* Artifacts:" in lm.requests[0]["messages"][0]["content"]
+    assert seen == {"conversation_id": "c1", "kind": "html", "title": "Runs", "content": "<p>runs</p>"}
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"]) for e in ends] == [("create_artifact", "ok")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "stored"), [(False, True), (True, False)])
+async def test_turn_without_the_switch_or_a_stored_chat_has_no_artifact_tool(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, stored: bool
+) -> None:
+    """With the switch off, or in a chat that is not stored, the turn has no artifact tool and no artifact rule."""
+    lm, _seen, _events = await _artifact_turn(
+        monkeypatch, enabled=enabled, stored=stored, script=[("submit", {"assistant_message": "Hi."})]
+    )
+
+    offered = {spec["function"]["name"] for spec in lm.requests[0]["tools"]}
+    assert not offered & (_ARTIFACT_NAMES | _UNGIVEN_ARTIFACT_NAMES)
+    assert "list_models_for_agent" in offered
+    assert "* Artifacts:" not in lm.requests[0]["messages"][0]["content"]
+
+
+class _RecordingMCPSession:
+    """An MCP client session that records each tool call and answers with an empty object."""
+
+    def __init__(self) -> None:
+        """Start with no recorded call."""
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None, **_: Any) -> CallToolResult:
+        """Record the call and answer with an empty JSON object.
+
+        Args:
+            name: The tool name.
+            arguments: The arguments the tool sends to the route.
+            **_: Other call options, ignored.
+
+        Returns:
+            A text result that holds ``{}``.
+        """
+        self.calls.append((name, dict(arguments or {})))
+        return CallToolResult(content=[TextContent(type="text", text="{}")])
+
+
+async def _projected_artifact_specs() -> dict[str, Any]:
+    """List the artifact tools as ``/mcp`` projects them, schema trim included.
+
+    Returns:
+        The MCP tool specs by name.
+    """
+    app = FastAPI()
+    app.include_router(create_artifacts_router(job_store=MagicMock()))
+    mcp = FastMCP.from_fastapi(
+        app=app,
+        name="test",
+        route_maps=[RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL), RouteMap(mcp_type=MCPType.EXCLUDE)],
+        mcp_component_fn=mcp_mount._trim_tool_spec,
+    )
+    async with Client(mcp) as client:
+        return {spec.name: spec for spec in await client.list_tools()}
+
+
+@pytest.mark.asyncio
+async def test_projected_create_tool_asks_for_a_title_and_binds_the_chat() -> None:
+    """The real create tool offers the required title, and a model-sent chat or message id never reaches the route."""
+    specs = await _projected_artifact_specs()
+    session = _RecordingMCPSession()
+
+    tool = generalist_module.scope_artifact_tool(tool_from_mcp(session, specs["create_artifact"]), "c1")
+    for runtime_id in ("conversation_id", "message_id"):
+        with pytest.raises(ValueError, match=runtime_id):
+            await tool.acall(kind="html", title="Runs", content="<p>x</p>", **{runtime_id: "other"})
+    await tool.acall(kind="html", title="Runs", content="<p>x</p>")
+
+    assert set(tool.args) == {"kind", "title", "content", "dataset_id"}
+    assert set(tool.format_as_litellm_function_call()["function"]["parameters"]["required"]) == {
+        "kind",
+        "title",
+        "content",
+    }
+    assert session.calls == [
+        ("create_artifact", {"kind": "html", "title": "Runs", "content": "<p>x</p>", "conversation_id": "c1"})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_projected_artifact_tools_keep_their_own_arguments() -> None:
+    """The other artifact tools lose only the runtime ids, and only create and list get the chat id."""
+    specs = await _projected_artifact_specs()
+    session = _RecordingMCPSession()
+    tools = {
+        name: generalist_module.scope_artifact_tool(tool_from_mcp(session, specs[name]), "c1")
+        for name in ("rewrite_artifact", "update_artifact", "get_artifact", "list_artifacts")
+    }
+
+    await tools["rewrite_artifact"].acall(artifact_id="a1", content="new")
+    await tools["update_artifact"].acall(artifact_id="a1", old_string="x", new_string="y")
+    await tools["get_artifact"].acall(artifact_id="a1")
+    await tools["list_artifacts"].acall()
+
+    assert set(tools["rewrite_artifact"].args) == {"artifact_id", "content"}
+    assert set(tools["update_artifact"].args) == {"artifact_id", "old_string", "new_string"}
+    assert set(tools["get_artifact"].args) == {"artifact_id"}
+    assert set(tools["list_artifacts"].args) == set()
+    assert session.calls == [
+        ("rewrite_artifact", {"artifact_id": "a1", "content": "new"}),
+        ("update_artifact", {"artifact_id": "a1", "old_string": "x", "new_string": "y"}),
+        ("get_artifact", {"artifact_id": "a1"}),
+        ("list_artifacts", {"conversation_id": "c1"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_auto_mode_reviews_an_artifact_write_and_asks_without_a_verdict() -> None:
+    """Artifact code can reach data, models and jobs, so Auto-safe keeps the review for a write.
+
+    When the reviewer gives no verdict, for example because the content is
+    too long to show it, the user decides, as for a long ``write_file``.
+    """
+    flag = _TurnAuthoringFlag()
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool("create_artifact", return_value="done"),
+        trust_mode="auto_safe",
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(),
+        authoring_flag=flag,
+    )
+    call = asyncio.create_task(tool.func._async_body())
+    for _ in range(100):
+        if any(event["event"] == "pending_approval" for event in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [event["data"] for event in events if event["event"] == "pending_approval"]
+    assert reviewer.reviewed == ["create_artifact"]
+    assert registry.resolve(pending[0]["id"], False)
+    await asyncio.wait_for(call, timeout=5)
+
+
+def test_restored_title_matches_the_create_route() -> None:
+    """The title the turn puts back states the same limits as ``ArtifactCreateRequest``."""
+    route = ArtifactCreateRequest.model_json_schema()["properties"]["title"]
+    assert {
+        key: route[key] for key in ("type", "minLength", "maxLength", "description")
+    } == generalist_module._ARTIFACT_TITLE_ARG
+
+
+@pytest.mark.asyncio
+async def test_restored_title_reaches_the_create_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A create through the real ``/mcp`` projection sends the title and the bound chat to the route body."""
+    created: list[dict[str, Any]] = []
+
+    class _Store:
+        """An artifact store that records each create."""
+
+        def __init__(self, engine: Any) -> None:
+            """Ignore the engine.
+
+            Args:
+                engine: The job store's engine.
+            """
+
+        def create(self, username: str, **fields: Any) -> Any:
+            """Record the create and refuse it, so the route needs no record.
+
+            Args:
+                username: The caller.
+                **fields: The artifact's fields.
+
+            Raises:
+                ArtifactNotFoundError: Always.
+            """
+            created.append(fields)
+            raise artifacts_router.ArtifactNotFoundError()
+
+    monkeypatch.setattr(artifacts_router, "ArtifactStore", _Store)
+    app = FastAPI()
+    app.include_router(create_artifacts_router(job_store=MagicMock()))
+    app.dependency_overrides[get_authenticated_user] = lambda: MagicMock(username="bob")
+    mcp = FastMCP.from_fastapi(
+        app=app,
+        name="test",
+        route_maps=[RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL), RouteMap(mcp_type=MCPType.EXCLUDE)],
+        mcp_component_fn=mcp_mount._trim_tool_spec,
+    )
+    async with Client(mcp) as client:
+        spec = next(spec for spec in await client.list_tools() if spec.name == "create_artifact")
+        tool = generalist_module.scope_artifact_tool(tool_from_mcp(client.session, spec), "c1")
+        with pytest.raises(RuntimeError):
+            await tool.acall(kind="html", title="Runs", content="<p>x</p>")
+
+    assert len(created) == 1
+    assert created[0]["title"] == "Runs"
+    assert created[0]["conversation_id"] == "c1"
