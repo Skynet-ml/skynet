@@ -6,9 +6,11 @@ import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { TERMS } from "@/shared/lib/terms";
 
 import { UUID_RE } from "../lib/entry-format";
+import { isArtifactTool } from "../lib/tool-meta";
 import { hostOf } from "../lib/tool-results";
 
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
+import { ArtifactCard } from "./ArtifactCard";
 import { GithubReposCard } from "./GithubReposCard";
 import { JobSummaryCard } from "./JobSummaryCard";
 import { SearchResultsCard } from "./SearchResultsCard";
@@ -61,7 +63,15 @@ export interface ToolRenderer {
    */
   card?: (call: AgentToolCall) => React.ReactNode;
   summary?: (call: AgentToolCall) => string | null;
+  /** The card also renders while the call runs, for an artifact's live text. */
+  live?: boolean;
 }
+
+// One renderer for every artifact tool, matched by name in `getToolRenderer`.
+const ARTIFACT_RENDERER: ToolRenderer = {
+  card: (call) => <ArtifactCard call={call} />,
+  live: true,
+};
 
 // What each tool does, for the summary line over a burst of steps ("Edited
 // a file, ran a check, read results"). A tool not listed reads by its name:
@@ -662,7 +672,7 @@ const RENDERERS: Record<string, ToolRenderer> = {
 const GUARDED = new Map<string, ToolRenderer>();
 
 export function getToolRenderer(tool: string): ToolRenderer | undefined {
-  const renderer = RENDERERS[tool];
+  const renderer = RENDERERS[tool] ?? (isArtifactTool(tool) ? ARTIFACT_RENDERER : undefined);
   const card = renderer?.card;
   if (!renderer || !card) return renderer;
   // One wrapped renderer for each tool, so its card keeps the same identity.

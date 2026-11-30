@@ -1,0 +1,135 @@
+"use client";
+
+import * as React from "react";
+
+import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
+import { ArrowLeft, Check, Copy, DownloadSimple } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
+
+import { downloadName } from "../lib/frame-document";
+import type { ArtifactKind } from "../lib/types";
+
+export type ArtifactView = "preview" | "code";
+
+/** The kind's name for the header and the chat card. */
+export function kindLabel(kind: ArtifactKind | null): string {
+  switch (kind) {
+    case "markdown":
+      return msg("artifacts.kind.markdown");
+    case "code":
+      return msg("artifacts.kind.code");
+    case "html":
+      return msg("artifacts.kind.html");
+    case "svg":
+      return msg("artifacts.kind.svg");
+    case "diagram":
+      return msg("artifacts.kind.diagram");
+    case "react":
+      return msg("artifacts.kind.react");
+    default:
+      return msg("artifacts.kind.other");
+  }
+}
+
+/** The artifact's header: title, version menu, Preview and Code, copy and download. */
+export function ArtifactHeader({
+  title,
+  kind,
+  content,
+  view,
+  onView,
+  versions,
+  onBack,
+}: {
+  title: string;
+  kind: ArtifactKind | null;
+  /** The text that copy and download take; null while nothing loaded. */
+  content: string | null;
+  view: ArtifactView;
+  onView: (view: ArtifactView) => void;
+  /** The version menu, once the versions loaded. */
+  versions?: React.ReactNode;
+  /** The phone view's way back to the chat. */
+  onBack?: () => void;
+}) {
+  const [copied, setCopied] = React.useState(false);
+  React.useEffect(() => {
+    if (!copied) return;
+    const id = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(id);
+  }, [copied]);
+
+  const copy = () => {
+    if (content === null) return;
+    void navigator.clipboard?.writeText(content).then(() => setCopied(true), () => {});
+  };
+  const download = () => {
+    if (content === null) return;
+    const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = downloadName(title, kind ?? "code");
+    a.click();
+    // Some browsers start the download after the click returns.
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+  const viewClass = (active: boolean) =>
+    cn(
+      "h-7 rounded-md px-2.5 text-xs font-medium transition-colors",
+      active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
+    );
+
+  return (
+    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-2">
+      {onBack && (
+        <Button variant="ghost" size="icon-sm" aria-label={msg("artifacts.back")} onClick={onBack}>
+          <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
+        </Button>
+      )}
+      <div className="flex min-w-0 flex-1 items-baseline gap-2">
+        <h2 className="truncate text-sm font-medium text-foreground">
+          {title || msg("artifacts.untitled")}
+        </h2>
+        <span className="shrink-0 text-xs text-muted-foreground">{kindLabel(kind)}</span>
+      </div>
+      {versions}
+      <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted/40 p-0.5">
+        <button
+          type="button"
+          aria-pressed={view === "preview"}
+          className={viewClass(view === "preview")}
+          onClick={() => onView("preview")}
+        >
+          {msg("artifacts.preview")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={view === "code"}
+          className={viewClass(view === "code")}
+          onClick={() => onView("code")}
+        >
+          {msg("artifacts.code")}
+        </button>
+      </div>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={copied ? msg("artifacts.copied") : msg("artifacts.copy")}
+        disabled={content === null}
+        onClick={copy}
+      >
+        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={msg("artifacts.download")}
+        disabled={content === null}
+        onClick={download}
+      >
+        <DownloadSimple aria-hidden />
+      </Button>
+    </div>
+  );
+}
