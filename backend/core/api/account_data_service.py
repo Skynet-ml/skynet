@@ -446,6 +446,10 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             "last4": key.last4,
             "status": key.status,
             "created_at": _iso(key.created_at),
+            # A removed key keeps its label and tail (SKY-958), so the export
+            # lists it as held data and says it is removed.
+            "disabled": key.disabled,
+            "deleted_at": _iso(key.deleted_at),
         }
         for key in provider_keys
     ]

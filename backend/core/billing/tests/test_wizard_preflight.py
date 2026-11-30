@@ -496,7 +496,7 @@ def test_preflight_rejects_invalid_byok_before_execution(
     """Return localized BYOK admission errors before setup work starts."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="anthropic", api_base=base, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     payload = {
         **PAYLOAD,
@@ -527,7 +527,7 @@ def test_preflight_accepts_native_provider_namespace(
     """Pass native provider IDs with foreign namespaces through admission."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider=provider, api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     monkeypatch.setattr(wizard_preflight, "prepare_protected_credentials", lambda payload, **kwargs: payload)
     payload = {**PAYLOAD, "reflection_model_config": {"name": model, "token_source": "byok", "byok_provider": provider}}
@@ -542,7 +542,7 @@ def test_preflight_rejects_openrouter_prefix_with_native_provider(
     """Reject an OpenRouter prefix before starting setup with a native key."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="openai", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     payload = {
         **PAYLOAD,
@@ -578,7 +578,7 @@ def test_evaluation_preflight_checks_supplied_reflection_route(setup_client, mon
     """Reject unsupported novelty in a partial Anything evaluation payload."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="anthropic", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     payload = {
         **PAYLOAD,
@@ -595,7 +595,7 @@ def test_preflight_accepts_openai_custom_endpoint(setup_client, monkeypatch: pyt
     """Admit an OpenAI-compatible custom endpoint before setup."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="openai", api_base="https://custom.example/v1", status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     budget = _budget(client)
 
@@ -618,7 +618,7 @@ def test_preflight_accepts_together_bare_slash_model(setup_client, monkeypatch: 
     """Admit a namespaced Together model with an explicit provider."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="together", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     budget = _budget(client)
 

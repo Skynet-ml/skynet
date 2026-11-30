@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import socket
 from collections.abc import Iterator
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -605,3 +606,210 @@ def test_resolve_connection_missing_returns_none(engine: object, vault_key: str)
     """Resolving a provider with no stored connection returns None."""
     vault = ProviderKeyVault(engine=engine)
     assert vault.resolve_connection("u@x.com", "openrouter") is None
+
+
+def _add_keys(vault: ProviderKeyVault, *secrets: str, provider: str = "openai", status: int = 200) -> list[str]:
+    """Add one key for each secret and return their ids, in order.
+
+    Args:
+        vault: The vault under test.
+        *secrets: Fake plaintext keys to add.
+        provider: Provider slug for every key.
+        status: HTTP status the fake verify probe reports.
+
+    Returns:
+        The new key ids.
+    """
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(status)):
+        return [vault.add_key("u@x.com", provider, secret).id for secret in secrets]
+
+
+def test_add_key_keeps_many_keys_for_one_provider(engine: object, vault_key: str) -> None:
+    """Two keys for one provider are both saved and listed in the order they were added."""
+    vault = ProviderKeyVault(engine=engine)
+    first, second = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222")
+    keys = vault.list_keys("u@x.com").keys
+    assert [key.id for key in keys] == [first, second]
+    assert [key.sort_order for key in keys] == [0, 1]
+    assert [key.last4 for key in keys] == ["1111", "2222"]
+
+
+def test_resolve_connection_uses_first_enabled_key(engine: object, vault_key: str) -> None:
+    """The run path uses the first key by sort_order, and follows a reorder."""
+    vault = ProviderKeyVault(engine=engine)
+    first, second = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222")
+    assert vault.resolve_connection("u@x.com", "openai").secret == "sk-test-aaaa1111"
+    vault.reorder_keys("u@x.com", [second, first])
+    assert vault.resolve_connection("u@x.com", "openai").secret == "sk-test-bbbb2222"
+    assert [key.id for key in vault.list_keys("u@x.com").keys] == [second, first]
+
+
+def test_disabled_key_is_never_used(engine: object, vault_key: str) -> None:
+    """A disabled key stays listed, but the run path and the gate skip it."""
+    vault = ProviderKeyVault(engine=engine)
+    first, second = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222")
+    vault.update_key("u@x.com", first, disabled=True)
+    assert vault.resolve_connection("u@x.com", "openai", verified_only=True).secret == "sk-test-bbbb2222"
+    assert [key.id for key in vault.run_keys("u@x.com")] == [second]
+    vault.update_key("u@x.com", second, disabled=True)
+    assert vault.resolve_connection("u@x.com", "openai") is None
+    assert vault.has_verified_connection("u@x.com", "openai") is False
+    assert vault.run_keys("u@x.com") == []
+    assert [key.disabled for key in vault.list_keys("u@x.com").keys] == [True, True]
+
+
+def test_deleted_key_is_never_listed_or_used(engine: object, vault_key: str) -> None:
+    """Deleting a key by id hides it, wipes its secret, and leaves the other key."""
+    vault = ProviderKeyVault(engine=engine)
+    first, second = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222")
+    vault.remove_key("u@x.com", first)
+    assert [key.id for key in vault.list_keys("u@x.com").keys] == [second]
+    assert vault.resolve_connection("u@x.com", "openai").secret == "sk-test-bbbb2222"
+    with Session(engine) as session:
+        row = session.get(BillingProviderKeyModel, first)
+        assert row.deleted_at is not None
+        assert row.secret_ciphertext == b""
+    with pytest.raises(DomainError) as exc:
+        vault.update_key("u@x.com", first, label="back")
+    assert exc.value.status_code == 404
+    with pytest.raises(DomainError) as exc:
+        vault.reorder_keys("u@x.com", [first])
+    assert exc.value.status_code == 404
+
+
+def test_run_key_follows_key_order_even_when_unverified(engine: object, vault_key: str) -> None:
+    """Runs use the first enabled key; an unverified first key is not skipped for a verified one."""
+    vault = ProviderKeyVault(engine=engine)
+    _add_keys(vault, "sk-test-aaaa1111", status=500)
+    _add_keys(vault, "sk-test-bbbb2222")
+    assert vault.resolve_connection("u@x.com", "openai").secret == "sk-test-aaaa1111"
+    assert vault.resolve_connection("u@x.com", "openai", verified_only=True) is None
+    assert vault.has_verified_connection("u@x.com", "openai") is False
+    assert [key.last4 for key in vault.run_keys("u@x.com")] == ["1111"]
+    assert vault.run_keys("u@x.com", verified_only=True) == []
+
+
+def test_save_key_turns_the_rotated_key_back_on(engine: object, vault_key: str) -> None:
+    """An old-client save on a provider whose keys are all off rotates the first key and turns it on."""
+    vault = ProviderKeyVault(engine=engine)
+    (only,) = _add_keys(vault, "sk-test-aaaa1111")
+    vault.update_key("u@x.com", only, disabled=True)
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
+        saved = vault.save_key("u@x.com", "openai", "sk-test-bbbb2222")
+    assert (saved.id, saved.disabled) == (only, False)
+    assert vault.resolve_connection("u@x.com", "openai").secret == "sk-test-bbbb2222"
+
+
+def test_update_key_does_not_write_back_a_key_deleted_during_the_probe(engine: object, vault_key: str) -> None:
+    """A key removed while its new secret is probed stays deleted, with no secret."""
+    vault = ProviderKeyVault(engine=engine)
+    (key_id,) = _add_keys(vault, "sk-test-aaaa1111")
+
+    def probe_then_delete(*_args: object, **_kwargs: object) -> str:
+        """Remove the key mid-probe, as a concurrent delete request would.
+
+        Returns:
+            A verified probe verdict.
+        """
+        vault.remove_key("u@x.com", key_id)
+        return "verified"
+
+    with patch.object(vault, "_probe", side_effect=probe_then_delete), pytest.raises(DomainError) as excinfo:
+        vault.update_key("u@x.com", key_id, secret="sk-test-bbbb2222")
+    assert excinfo.value.code == "billing.byok_key_not_found"
+    with Session(engine) as session:
+        row = session.get(BillingProviderKeyModel, key_id)
+        assert row.deleted_at is not None
+        assert row.secret_ciphertext == b""
+
+
+def test_rename_keeps_updated_at_but_turning_off_bumps_it(engine: object, vault_key: str) -> None:
+    """A label alone keeps saved preflights fresh; turning the key off makes them stale."""
+    vault = ProviderKeyVault(engine=engine)
+    (key_id,) = _add_keys(vault, "sk-test-aaaa1111")
+
+    def updated_at() -> datetime:
+        """Return the key's stored ``updated_at``.
+
+        Returns:
+            The stored timestamp.
+        """
+        with Session(engine) as session:
+            return session.get(BillingProviderKeyModel, key_id).updated_at
+
+    before = updated_at()
+    vault.update_key("u@x.com", key_id, label="work")
+    assert updated_at() == before
+    vault.update_key("u@x.com", key_id, disabled=True)
+    assert updated_at() > before
+
+
+def test_provider_addressed_calls_act_on_first_active_key(engine: object, vault_key: str) -> None:
+    """The old provider-addressed save, verify and delete act on the first active key only."""
+    vault = ProviderKeyVault(engine=engine)
+    first, second = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222")
+    vault.update_key("u@x.com", first, disabled=True)
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
+        rotated = vault.save_key("u@x.com", "openai", "sk-test-cccc3333")
+        verified = vault.verify_key("u@x.com", "openai")
+    assert rotated.id == second
+    assert verified.id == second
+    vault.remove_key("u@x.com", "openai")
+    assert [key.id for key in vault.list_keys("u@x.com").keys] == [first]
+
+
+def test_save_key_creates_a_new_key_after_the_others(engine: object, vault_key: str) -> None:
+    """A provider-addressed save for a new provider puts its key last."""
+    vault = ProviderKeyVault(engine=engine)
+    _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222")
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
+        view = vault.save_key("u@x.com", "openrouter", "sk-test-cccc3333")
+    assert view.sort_order == 2
+
+
+def test_update_key_changes_label_and_secret(engine: object, vault_key: str) -> None:
+    """A patch renames a key, clears the name, and rotates its secret with a fresh verdict."""
+    vault = ProviderKeyVault(engine=engine)
+    (key_id,) = _add_keys(vault, "sk-test-aaaa1111")
+    assert vault.update_key("u@x.com", key_id, label="work").label == "work"
+    assert vault.update_key("u@x.com", key_id, clear_label=True).label is None
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(401)):
+        view = vault.update_key("u@x.com", key_id, secret="sk-test-dddd4444")
+    assert (view.last4, view.status) == ("4444", STATUS_INVALID)
+    with pytest.raises(DomainError) as exc:
+        vault.update_key("u@x.com", key_id, api_base="https://llm.example.com/v1")
+    assert exc.value.status_code == 400
+
+
+def test_update_key_rejects_another_accounts_key(engine: object, vault_key: str) -> None:
+    """An id that belongs to another account is not found."""
+    vault = ProviderKeyVault(engine=engine)
+    (key_id,) = _add_keys(vault, "sk-test-aaaa1111")
+    with pytest.raises(DomainError) as exc:
+        vault.update_key("other@x.com", key_id, disabled=True)
+    assert exc.value.status_code == 404
+    vault.remove_key("other@x.com", key_id)
+    assert len(vault.list_keys("u@x.com").keys) == 1
+
+
+def test_reorder_keeps_unlisted_keys_after_listed_ones(engine: object, vault_key: str) -> None:
+    """Unlisted keys follow the listed ones in their old order, and a repeated id counts once."""
+    vault = ProviderKeyVault(engine=engine)
+    first, second, third = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222", "sk-test-cccc3333")
+    snapshot = vault.reorder_keys("u@x.com", [third, third])
+    assert [key.id for key in snapshot.keys] == [third, first, second]
+    assert [key.sort_order for key in snapshot.keys] == [0, 1, 2]
+
+
+def test_reorder_changes_updated_at_only_for_moved_keys(engine: object, vault_key: str) -> None:
+    """A new order changes updated_at of moved keys, so a saved preflight goes stale."""
+    vault = ProviderKeyVault(engine=engine)
+    first, second, third = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222", "sk-test-cccc3333")
+    with Session(engine) as session:
+        before = {row.id: row.updated_at for row in session.query(BillingProviderKeyModel)}
+    vault.reorder_keys("u@x.com", [first, third, second])
+    with Session(engine) as session:
+        after = {row.id: row.updated_at for row in session.query(BillingProviderKeyModel)}
+    assert after[first] == before[first]
+    assert after[second] != before[second]
+    assert after[third] != before[third]

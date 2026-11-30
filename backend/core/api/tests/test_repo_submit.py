@@ -284,7 +284,7 @@ def test_novelty_byok_preflight_and_submit_agree(
     """Reject the same unsupported reflection route at both HTTP boundaries."""
     client, store = client_and_store
     view = SimpleNamespace(provider="anthropic", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(_sub_mod, "ProviderKeyVault", lambda **kwargs: vault)
     monkeypatch.setattr(_preflight, "enforce_submission_rate", lambda *_: None)
     client.app.include_router(_preflight.create_wizard_preflight_router(job_store=store))

@@ -186,7 +186,9 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     Returns:
         Account-scoped catalog; empty when the account has no verified key.
     """
-    verified = [view for view in vault.list_keys(username).keys if view.status == "verified"]
+    # One key per provider: the key the run path uses, so the catalog shows the
+    # models that key can run and never repeats a provider (SKY-958).
+    verified = vault.run_keys(username, verified_only=True)
     signature = tuple((view.id, view.provider, view.api_base, view.added_at) for view in verified)
     now = time.monotonic()
     with _byok_user_catalog_lock:
@@ -464,13 +466,40 @@ class ProviderKeyResponse(BaseModel):
     api_base: str | None = Field(default=None, description="Optional custom endpoint the connection targets.")
     status: str = Field(description="Verification state: 'unverified', 'verified', or 'invalid'.")
     added_at: str = Field(description="ISO-8601 instant the connection was saved.")
+    disabled: bool = Field(default=False, description="Whether the key is turned off; runs never use a disabled key.")
+    sort_order: int = Field(
+        default=0, description="Place of the key in the account's key order; runs use the first enabled key."
+    )
+
+    @classmethod
+    def from_view(cls, view: ProviderKeyView) -> ProviderKeyResponse:
+        """Build the response from the vault's masked view.
+
+        Args:
+            view: The vault's secret-free view of one key.
+
+        Returns:
+            The masked response.
+        """
+        return cls(
+            id=view.id,
+            provider=view.provider,
+            label=view.label,
+            last4=view.last4,
+            api_base=view.api_base,
+            status=view.status,
+            added_at=view.added_at,
+            disabled=view.disabled,
+            sort_order=view.sort_order,
+        )
 
 
 class ProviderKeysResponse(BaseModel):
     """The caller's stored BYOK provider keys, masked."""
 
     keys: list[ProviderKeyResponse] = Field(
-        default_factory=list, description="Stored keys, one per provider, ordered by provider."
+        default_factory=list,
+        description="Stored keys in key order; a provider can have many keys, and deleted keys are not listed.",
     )
     openrouter_oauth_available: bool = Field(
         default=False, description="Whether 'Continue with OpenRouter' can mint and store a key on this deployment."
@@ -495,15 +524,41 @@ class OpenRouterOAuthFinishRequest(BaseModel):
 # ``params`` let a connection target any OpenAI-compatible host; ``api_base`` is
 # required when the provider slug is not a known BYOK provider.
 class SaveProviderKeyRequest(BaseModel):
-    provider: str = Field(description="Provider slug to save the connection for (e.g. 'anthropic').")
+    # The limits match the column sizes, so a long value is a 422, not a database error (SKY-958).
+    provider: str = Field(max_length=32, description="Provider slug to save the connection for (e.g. 'anthropic').")
     secret: str = Field(description="The plaintext provider key; stored encrypted, never echoed back.")
-    label: str | None = Field(default=None, description="Optional user-facing name for the connection.")
+    label: str | None = Field(default=None, max_length=120, description="Optional user-facing name for the connection.")
     api_base: str | None = Field(
-        default=None, description="Optional custom endpoint; required for an unknown provider."
+        default=None, max_length=255, description="Optional custom endpoint; required for an unknown provider."
     )
     params: dict[str, Any] = Field(
         default_factory=dict, description="Optional extra LiteLLM kwargs for the connection."
     )
+
+
+# Request to add one more BYOK key (SKY-958). It never replaces a saved key, so
+# an account can keep many keys for one provider.
+class AddProviderKeyRequest(SaveProviderKeyRequest):
+    disabled: bool = Field(default=False, description="Save the key turned off, so runs skip it.")
+
+
+# Request to change one key by id. Omitted fields stay as they are. A new
+# secret is encrypted and verified again; ``api_base`` goes with the secret.
+class UpdateProviderKeyRequest(BaseModel):
+    label: str | None = Field(
+        default=None, max_length=120, description="New user-facing name; an empty string removes it."
+    )
+    disabled: bool | None = Field(default=None, description="Turn the key off (true) or on (false).")
+    secret: str | None = Field(default=None, description="New plaintext key; stored encrypted, never echoed back.")
+    api_base: str | None = Field(
+        default=None, max_length=255, description="Custom endpoint for the new secret; needs a secret."
+    )
+
+
+# Request to put the caller's keys in a new order. Keys that are not listed
+# follow the listed ones in their current order.
+class ReorderProviderKeysRequest(BaseModel):
+    ids: list[Annotated[str, Field(max_length=32)]] = Field(description="Key ids in the new order.", max_length=200)
 
 
 def _mac_agent_wallet(engine: Any, username: str) -> dict[str, Any]:
@@ -871,22 +926,21 @@ def create_billing_router(*, job_store) -> APIRouter:
             user: Authenticated caller whose keys are listed.
 
         Returns:
-            The masked keys, one per provider.
+            The masked keys in key order.
         """
-        snapshot = vault.list_keys(user.username)
+        return _keys_response(user.username)
+
+    def _keys_response(username: str) -> ProviderKeysResponse:
+        """Build the masked list of an account's keys.
+
+        Args:
+            username: Account whose keys are listed.
+
+        Returns:
+            The masked keys in key order.
+        """
         return ProviderKeysResponse(
-            keys=[
-                ProviderKeyResponse(
-                    id=k.id,
-                    provider=k.provider,
-                    label=k.label,
-                    last4=k.last4,
-                    api_base=k.api_base,
-                    status=k.status,
-                    added_at=k.added_at,
-                )
-                for k in snapshot.keys
-            ],
+            keys=[ProviderKeyResponse.from_view(view) for view in vault.list_keys(username).keys],
             openrouter_oauth_available=openrouter_oauth.oauth_available(),
         )
 
@@ -934,45 +988,111 @@ def create_billing_router(*, job_store) -> APIRouter:
             params=body.params,
         )
         _invalidate_byok_user_catalog(user.username)
-        return ProviderKeyResponse(
-            id=view.id,
-            provider=view.provider,
-            label=view.label,
-            last4=view.last4,
-            api_base=view.api_base,
-            status=view.status,
-            added_at=view.added_at,
-        )
+        return ProviderKeyResponse.from_view(view)
 
     @router.post(
-        "/billing/byok/keys/{provider}/verify",
+        "/billing/byok/keys",
+        response_model=ProviderKeyResponse,
+        status_code=201,
+        summary="Add one more BYOK key; encrypt at rest and verify on entry",
+    )
+    def add_provider_key(body: AddProviderKeyRequest, user: AuthenticatedUserDep) -> ProviderKeyResponse:
+        """Encrypt, verify and store a new key after the caller's other keys.
+
+        Unlike the PUT route, this never replaces a saved key, so the caller
+        can keep many keys for one provider.
+
+        Args:
+            body: The provider slug, its plaintext secret and options.
+            user: Authenticated owner of the key.
+
+        Returns:
+            The masked, verified view of the new key.
+        """
+        view = vault.add_key(
+            user.username,
+            body.provider,
+            body.secret,
+            label=body.label,
+            api_base=body.api_base,
+            params=body.params,
+            disabled=body.disabled,
+        )
+        _invalidate_byok_user_catalog(user.username)
+        return ProviderKeyResponse.from_view(view)
+
+    @router.post(
+        "/billing/byok/keys/reorder",
+        response_model=ProviderKeysResponse,
+        summary="Put the caller's BYOK keys in a new order",
+    )
+    def reorder_provider_keys(body: ReorderProviderKeysRequest, user: AuthenticatedUserDep) -> ProviderKeysResponse:
+        """Reorder the caller's keys; runs use the first enabled key of a provider.
+
+        Args:
+            body: Key ids in the new order.
+            user: Authenticated owner of the keys.
+
+        Returns:
+            The caller's masked keys in the new order.
+        """
+        vault.reorder_keys(user.username, body.ids)
+        _invalidate_byok_user_catalog(user.username)
+        return _keys_response(user.username)
+
+    @router.patch(
+        "/billing/byok/keys/{key_id}",
+        response_model=ProviderKeyResponse,
+        summary="Change one BYOK key: label, on or off, or a new secret",
+    )
+    def update_provider_key(
+        key_id: str, body: UpdateProviderKeyRequest, user: AuthenticatedUserDep
+    ) -> ProviderKeyResponse:
+        """Change one stored key by id.
+
+        Args:
+            key_id: Id of the key to change.
+            body: The fields to change.
+            user: Authenticated owner of the key.
+
+        Returns:
+            The masked view of the changed key.
+        """
+        view = vault.update_key(
+            user.username,
+            key_id,
+            label=body.label or None,
+            clear_label=body.label == "",
+            disabled=body.disabled,
+            secret=body.secret,
+            api_base=body.api_base,
+        )
+        _invalidate_byok_user_catalog(user.username)
+        return ProviderKeyResponse.from_view(view)
+
+    @router.post(
+        "/billing/byok/keys/{key_id}/verify",
         response_model=ProviderKeyResponse,
         summary="Re-run the verify probe against a stored BYOK key",
     )
-    def verify_provider_key(provider: str, user: AuthenticatedUserDep) -> ProviderKeyResponse:
+    def verify_provider_key(key_id: str, user: AuthenticatedUserDep) -> ProviderKeyResponse:
         """Re-verify a stored provider key and persist the fresh verdict.
 
         Used to re-check a key saved while the provider was unreachable (status
-        stuck at ``unverified``). Decrypts the secret only for the probe.
+        stuck at ``unverified``). Decrypts the secret only for the probe. The
+        path segment is a key id; a provider slug still works for old clients
+        and means that provider's first active key.
 
         Args:
-            provider: Provider slug whose stored key is re-verified.
+            key_id: Key id, or provider slug whose first active key is re-verified.
             user: Authenticated owner of the key.
 
         Returns:
             The masked view carrying the fresh verification status.
         """
-        view = vault.verify_key(user.username, provider)
+        view = vault.verify_key(user.username, key_id)
         _invalidate_byok_user_catalog(user.username)
-        return ProviderKeyResponse(
-            id=view.id,
-            provider=view.provider,
-            label=view.label,
-            last4=view.last4,
-            api_base=view.api_base,
-            status=view.status,
-            added_at=view.added_at,
-        )
+        return ProviderKeyResponse.from_view(view)
 
     def _openrouter_callback_url(request: Request) -> str:
         """Resolve the OpenRouter OAuth callback URL for this deployment.
@@ -1078,40 +1198,27 @@ def create_billing_router(*, job_store) -> APIRouter:
         return Response(status_code=204)
 
     @router.delete(
-        "/billing/byok/keys/{provider}",
+        "/billing/byok/keys/{key_id}",
         response_model=ProviderKeysResponse,
         summary="Forget a stored BYOK provider key",
     )
-    def remove_provider_key(provider: str, user: AuthenticatedUserDep) -> ProviderKeysResponse:
-        """Forget a stored provider key and return the remaining keys.
+    def remove_provider_key(key_id: str, user: AuthenticatedUserDep) -> ProviderKeysResponse:
+        """Forget one stored key and return the remaining keys.
 
-        Idempotent: removing a provider with no stored key is a no-op. Returns the
-        post-removal list so the client can re-render without a second round-trip.
+        The path segment is a key id; a provider slug still works for old
+        clients and means that provider's first active key. Idempotent:
+        removing a key that is not stored is a no-op. Returns the post-removal
+        list so the client can re-render without a second round-trip.
 
         Args:
-            provider: Provider slug whose key is removed.
+            key_id: Key id, or provider slug whose first active key is removed.
             user: Authenticated owner of the key.
 
         Returns:
             The caller's remaining masked keys.
         """
-        vault.remove_key(user.username, provider)
+        vault.remove_key(user.username, key_id)
         _invalidate_byok_user_catalog(user.username)
-        snapshot = vault.list_keys(user.username)
-        return ProviderKeysResponse(
-            keys=[
-                ProviderKeyResponse(
-                    id=k.id,
-                    provider=k.provider,
-                    label=k.label,
-                    last4=k.last4,
-                    api_base=k.api_base,
-                    status=k.status,
-                    added_at=k.added_at,
-                )
-                for k in snapshot.keys
-            ],
-            openrouter_oauth_available=openrouter_oauth.oauth_available(),
-        )
+        return _keys_response(user.username)
 
     return router

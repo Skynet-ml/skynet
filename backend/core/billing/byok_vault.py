@@ -120,6 +120,8 @@ _PROVIDER_PROBES: dict[str, dict[str, str]] = {
 # treated as "couldn't reach a verdict" (status stays ``unverified``), never as
 # an invalid key.
 _PROBE_TIMEOUT_SECONDS = 8.0
+# Keeps every account's full id list inside the reorder request's limit (200).
+MAX_KEYS_PER_ACCOUNT = 50
 _RESERVED_CONNECTION_PARAMS = frozenset({"apikey", "apibase", "baseurl", "model"})
 _CREDENTIAL_PARAM_SUFFIXES = (
     "apikey",
@@ -241,8 +243,9 @@ class ProviderKeyView:
     ``id`` is the connection's stable handle, ``label`` an optional user-facing
     name, ``last4`` the recognizable tail for masked display, ``api_base`` the
     optional custom endpoint, ``status`` the verification state, and ``added_at``
-    the ISO-8601 instant the connection was saved. The plaintext secret never
-    appears here.
+    the ISO-8601 instant the connection was saved. ``disabled`` marks a key the
+    run path never uses, and ``sort_order`` is its place in the account's key
+    order. The plaintext secret never appears here.
     """
 
     id: str
@@ -252,6 +255,8 @@ class ProviderKeyView:
     api_base: str | None
     status: str
     added_at: str
+    disabled: bool = False
+    sort_order: int = 0
 
 
 @dataclass(frozen=True)
@@ -307,7 +312,56 @@ def _row_view(row: BillingProviderKeyModel) -> ProviderKeyView:
         api_base=row.api_base,
         status=row.status,
         added_at=row.created_at.isoformat(),
+        disabled=bool(row.disabled),
+        sort_order=row.sort_order or 0,
     )
+
+
+def _active_rows(
+    session: Session, username: str, provider: str | None = None, *, lock: bool = False
+) -> list[BillingProviderKeyModel]:
+    """Return the account's keys that are not deleted, in key order.
+
+    Args:
+        session: Open ORM session bound to the vault engine.
+        username: Account whose keys are read.
+        provider: Optional provider slug to match.
+        lock: Lock the rows until the session commits (``SELECT ... FOR UPDATE``).
+
+    Returns:
+        The rows ordered by ``sort_order``, then creation time.
+    """
+    query = session.query(BillingProviderKeyModel).filter(
+        BillingProviderKeyModel.username == username,
+        BillingProviderKeyModel.deleted_at.is_(None),
+    )
+    if provider is not None:
+        query = query.filter(BillingProviderKeyModel.provider == provider)
+    if lock:
+        query = query.with_for_update()
+    return query.order_by(
+        BillingProviderKeyModel.sort_order, BillingProviderKeyModel.created_at, BillingProviderKeyModel.id
+    ).all()
+
+
+def _run_row(rows: list[BillingProviderKeyModel], *, verified_only: bool) -> BillingProviderKeyModel | None:
+    """Pick the key the run path uses from one provider's ordered rows.
+
+    The run path uses the first enabled key by ``sort_order``, so the key
+    order the user sets is the order runs follow. Falling back to a later key
+    is routing (a later SKY-958 child), not part of this pick.
+
+    Args:
+        rows: One provider's rows that are not deleted, in key order.
+        verified_only: Return the first enabled key only when it is verified.
+
+    Returns:
+        The chosen row, or ``None`` when no enabled key qualifies.
+    """
+    first = next((row for row in rows if not row.disabled), None)
+    if first is None or (verified_only and first.status != STATUS_VERIFIED):
+        return None
+    return first
 
 
 class ProviderKeyVault:
@@ -324,11 +378,12 @@ class ProviderKeyVault:
         self._engine = engine
 
     def _provider_row(self, session: Session, username: str, provider: str) -> BillingProviderKeyModel | None:
-        """Return the account's primary connection for a provider, or ``None``.
+        """Return the account's first active key for a provider, or ``None``.
 
-        When several connections exist for one provider the oldest wins, so the
-        provider-addressed helpers (rotate, verify, reveal) operate on a stable
-        choice. ``id``-addressed callers bypass this.
+        The provider-addressed helpers (the old rotate, verify and delete
+        endpoints) act on this key: the first enabled key by ``sort_order``, or
+        the first disabled key when every key is disabled. Deleted keys never
+        match. ``id``-addressed callers bypass this.
 
         Args:
             session: Open ORM session bound to the vault engine.
@@ -339,15 +394,80 @@ class ProviderKeyVault:
             The matching row, or ``None`` when the account has no connection for
             the provider.
         """
-        return (
+        rows = _active_rows(session, username, provider)
+        return next((row for row in rows if not row.disabled), rows[0] if rows else None)
+
+    def _key_row(self, session: Session, username: str, key_ref: str) -> BillingProviderKeyModel | None:
+        """Return the key a request addresses by id, or by provider for old clients.
+
+        Args:
+            session: Open ORM session bound to the vault engine.
+            username: Account that owns the key.
+            key_ref: A key id, or a provider slug (the old provider-addressed
+                endpoints), which means the provider's first active key.
+
+        Returns:
+            The matching row that is not deleted, or ``None``.
+        """
+        row = (
             session.query(BillingProviderKeyModel)
             .filter(
+                BillingProviderKeyModel.id == key_ref,
                 BillingProviderKeyModel.username == username,
-                BillingProviderKeyModel.provider == provider,
+                BillingProviderKeyModel.deleted_at.is_(None),
             )
-            .order_by(BillingProviderKeyModel.created_at)
             .first()
         )
+        return row if row is not None else self._provider_row(session, username, key_ref)
+
+    @staticmethod
+    def _owned_row(session: Session, username: str, key_id: str) -> BillingProviderKeyModel:
+        """Return the account's key with this id that is not deleted.
+
+        Args:
+            session: Open ORM session bound to the vault engine.
+            username: Account that owns the key.
+            key_id: Id of the key.
+
+        Returns:
+            The matching row.
+
+        Raises:
+            DomainError: 404 when the account has no such key.
+        """
+        row = (
+            session.query(BillingProviderKeyModel)
+            .filter(
+                BillingProviderKeyModel.id == key_id,
+                BillingProviderKeyModel.username == username,
+                BillingProviderKeyModel.deleted_at.is_(None),
+            )
+            .first()
+        )
+        if row is None:
+            raise DomainError("billing.byok_key_not_found", status=404, provider=key_id)
+        return row
+
+    @staticmethod
+    def _next_sort_order(session: Session, username: str) -> int:
+        """Return the ``sort_order`` that puts a new key after the account's other keys.
+
+        Args:
+            session: Open ORM session bound to the vault engine.
+            username: Account that gets the new key.
+
+        Returns:
+            One more than the largest ``sort_order`` of the account's active keys.
+
+        Raises:
+            DomainError: 400 when the account already holds the most keys allowed.
+        """
+        # Locks the account's rows, so two adds at once cannot both pass the limit
+        # or take the same place (Postgres; SQLite ignores the lock).
+        rows = _active_rows(session, username, lock=True)
+        if len(rows) >= MAX_KEYS_PER_ACCOUNT:
+            raise DomainError("billing.byok_too_many_keys", status=400, limit=MAX_KEYS_PER_ACCOUNT)
+        return max((row.sort_order for row in rows), default=-1) + 1
 
     def _cipher(self) -> Fernet:
         """Return a Fernet cipher built from the configured vault key.
@@ -367,7 +487,7 @@ class ProviderKeyVault:
 
         A pure DB read — no decryption, no provider call — so it serves even when
         the vault key is unconfigured (the ciphertext is never touched). Results
-        are ordered by provider for a stable settings list.
+        are in key order (``sort_order``); deleted keys are never listed.
 
         Args:
             username: Account whose keys are listed.
@@ -376,14 +496,25 @@ class ProviderKeyVault:
             A :class:`VaultSnapshot` of masked key views.
         """
         with Session(self._engine) as session:
-            rows = (
-                session.query(BillingProviderKeyModel)
-                .filter(BillingProviderKeyModel.username == username)
-                .order_by(BillingProviderKeyModel.provider, BillingProviderKeyModel.created_at)
-                .all()
-            )
-            keys = [_row_view(row) for row in rows]
+            keys = [_row_view(row) for row in _active_rows(session, username)]
         return VaultSnapshot(keys=keys)
+
+    def run_keys(self, username: str, *, verified_only: bool = False) -> list[ProviderKeyView]:
+        """Return, for each provider, the key the run path uses.
+
+        Args:
+            username: Account whose keys are read.
+            verified_only: Return only verified keys.
+
+        Returns:
+            One masked view per provider that has a usable key, in key order.
+        """
+        with Session(self._engine) as session:
+            by_provider: dict[str, list[BillingProviderKeyModel]] = {}
+            for row in _active_rows(session, username):
+                by_provider.setdefault(row.provider, []).append(row)
+            chosen = [_run_row(rows, verified_only=verified_only) for rows in by_provider.values()]
+            return [_row_view(row) for row in chosen if row is not None]
 
     def has_verified_connection(self, username: str, provider: str) -> bool:
         """Return whether the account has a verified connection for a provider.
@@ -393,19 +524,10 @@ class ProviderKeyVault:
             provider: Provider slug to look for.
 
         Returns:
-            True when at least one verified connection is stored.
+            True when the provider's first enabled key is verified.
         """
         with Session(self._engine) as session:
-            return (
-                session.query(BillingProviderKeyModel.id)
-                .filter(
-                    BillingProviderKeyModel.username == username,
-                    BillingProviderKeyModel.provider == provider,
-                    BillingProviderKeyModel.status == STATUS_VERIFIED,
-                )
-                .first()
-                is not None
-            )
+            return _run_row(_active_rows(session, username, provider), verified_only=True) is not None
 
     def save_key(
         self,
@@ -423,10 +545,11 @@ class ProviderKeyVault:
         plaintext is dropped immediately; only the ciphertext, the masked tail,
         the optional endpoint metadata, and a verification status are persisted.
         Saving rotates the account's existing connection for the same provider in
-        place (the simple one-per-provider path); the verify probe runs
-        synchronously — against ``api_base`` when supplied, so a custom endpoint
-        is checked too — so the returned view already carries the entry-time
-        verdict.
+        place (the old one-per-provider path): the provider's first active key,
+        which is turned on again, because an old client has no other way to
+        make it usable. The verify probe runs synchronously — against
+        ``api_base`` when supplied, so a custom endpoint is checked too — so the
+        returned view already carries the entry-time verdict.
 
         Args:
             username: Account the connection belongs to.
@@ -439,6 +562,213 @@ class ProviderKeyVault:
 
         Returns:
             The masked, verified view of the stored connection.
+
+        Raises:
+            DomainError: 400 when the provider or secret is invalid or the custom
+                endpoint is unsafe; 503 when the vault key is unconfigured.
+        """
+        secret, api_base, ciphertext, status = self._prepare_secret(provider, secret, api_base)
+        safe_params = safe_connection_params(params)
+        now = datetime.now(UTC)
+        with Session(self._engine) as session:
+            row = self._provider_row(session, username, provider)
+            if row is None:
+                row = BillingProviderKeyModel(
+                    username=username,
+                    provider=provider,
+                    label=label,
+                    api_base=api_base,
+                    params=safe_params,
+                    secret_ciphertext=ciphertext,
+                    last4=key_last4(secret),
+                    status=status,
+                    sort_order=self._next_sort_order(session, username),
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.secret_ciphertext = ciphertext
+                row.last4 = key_last4(secret)
+                row.status = status
+                row.label = label
+                row.api_base = api_base
+                row.params = safe_params
+                row.disabled = False
+                row.updated_at = now
+            session.flush()
+            view = _row_view(row)
+            session.commit()
+        return view
+
+    def add_key(
+        self,
+        username: str,
+        provider: str,
+        secret: str,
+        *,
+        label: str | None = None,
+        api_base: str | None = None,
+        params: dict[str, Any] | None = None,
+        disabled: bool = False,
+    ) -> ProviderKeyView:
+        """Encrypt, verify and store a new key, after the account's other keys.
+
+        Unlike :meth:`save_key`, this never rotates an existing key: an account
+        may keep many keys for one provider.
+
+        Args:
+            username: Account the key belongs to.
+            provider: Provider slug — a known BYOK provider, or any slug when a
+                custom ``api_base`` is supplied.
+            secret: The plaintext provider key; never persisted in the clear.
+            label: Optional user-facing name for the key.
+            api_base: Optional custom endpoint; required for an unknown provider.
+            params: Optional extra LiteLLM kwargs to carry with the key.
+            disabled: Store the key turned off, so the run path skips it.
+
+        Returns:
+            The masked, verified view of the new key.
+
+        Raises:
+            DomainError: 400 when the provider or secret is invalid or the custom
+                endpoint is unsafe; 503 when the vault key is unconfigured.
+        """
+        secret, api_base, ciphertext, status = self._prepare_secret(provider, secret, api_base)
+        now = datetime.now(UTC)
+        with Session(self._engine) as session:
+            row = BillingProviderKeyModel(
+                username=username,
+                provider=provider,
+                label=label,
+                api_base=api_base,
+                params=safe_connection_params(params),
+                secret_ciphertext=ciphertext,
+                last4=key_last4(secret),
+                status=status,
+                disabled=disabled,
+                sort_order=self._next_sort_order(session, username),
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+            session.flush()
+            view = _row_view(row)
+            session.commit()
+        return view
+
+    def update_key(
+        self,
+        username: str,
+        key_id: str,
+        *,
+        label: str | None = None,
+        clear_label: bool = False,
+        disabled: bool | None = None,
+        secret: str | None = None,
+        api_base: str | None = None,
+    ) -> ProviderKeyView:
+        """Change one key's label, enabled state or secret.
+
+        A new secret is validated, encrypted and verified like a new key, and
+        replaces the key's endpoint with ``api_base``. The probe runs with no
+        open session, and the write reloads the key, so a key deleted during the
+        probe is not written back.
+
+        Args:
+            username: Account that owns the key.
+            key_id: Id of the key to change.
+            label: New user-facing name, when given.
+            clear_label: Remove the label.
+            disabled: Turn the key off (True) or on (False), when given.
+            secret: New plaintext key, when given; never persisted in the clear.
+            api_base: The endpoint that goes with the new secret.
+
+        Returns:
+            The masked view of the changed key.
+
+        Raises:
+            DomainError: 404 when the account has no such key; 400 when
+                ``api_base`` comes without a secret, or the secret or endpoint
+                is invalid; 503 when a secret is given and the vault key is
+                unconfigured.
+        """
+        with Session(self._engine) as session:
+            row = self._owned_row(session, username, key_id)
+            provider = row.provider
+        if secret is None and api_base is not None:
+            raise DomainError("billing.byok_endpoint_needs_secret", status=400, provider=provider)
+        prepared = self._prepare_secret(provider, secret, api_base) if secret is not None else None
+        with Session(self._engine) as session:
+            row = self._owned_row(session, username, key_id)
+            if clear_label:
+                row.label = None
+            elif label is not None:
+                row.label = label
+            if disabled is not None:
+                row.disabled = disabled
+            if prepared is not None:
+                plain, new_base, ciphertext, status = prepared
+                row.secret_ciphertext = ciphertext
+                row.last4 = key_last4(plain)
+                row.status = status
+                row.api_base = new_base
+            # The preflight fingerprint reads updated_at; a label alone does not
+            # change what a run uses, so a rename keeps saved preflights fresh.
+            if disabled is not None or prepared is not None:
+                row.updated_at = datetime.now(UTC)
+            view = _row_view(row)
+            session.commit()
+        return view
+
+    def reorder_keys(self, username: str, key_ids: list[str]) -> VaultSnapshot:
+        """Put the account's keys in the given order.
+
+        Listed keys come first, in the given order; keys that are not listed
+        follow in their current order. A repeated id counts once.
+
+        Args:
+            username: Account that owns the keys.
+            key_ids: Key ids in the new order.
+
+        Returns:
+            The account's keys in the new order.
+
+        Raises:
+            DomainError: 404 when an id does not name one of the account's keys.
+        """
+        with Session(self._engine) as session:
+            rows = _active_rows(session, username)
+            by_id = {row.id: row for row in rows}
+            wanted = list(dict.fromkeys(key_ids))
+            unknown = next((key_id for key_id in wanted if key_id not in by_id), None)
+            if unknown is not None:
+                raise DomainError("billing.byok_key_not_found", status=404, provider=unknown)
+            listed = set(wanted)
+            ordered = [by_id[key_id] for key_id in wanted] + [row for row in rows if row.id not in listed]
+            now = datetime.now(UTC)
+            for position, row in enumerate(ordered):
+                if row.sort_order != position:
+                    row.sort_order = position
+                    # The preflight fingerprint reads updated_at, so a new order
+                    # makes a saved preflight stale.
+                    row.updated_at = now
+            keys = [_row_view(row) for row in ordered]
+            session.commit()
+        return VaultSnapshot(keys=keys)
+
+    def _prepare_secret(self, provider: str, secret: str, api_base: str | None) -> tuple[str, str | None, bytes, str]:
+        """Validate, encrypt and verify a secret before it is stored.
+
+        Args:
+            provider: Provider slug — a known BYOK provider, or any slug when a
+                custom ``api_base`` is supplied.
+            secret: The plaintext provider key.
+            api_base: Optional custom endpoint; required for an unknown provider.
+
+        Returns:
+            The stripped secret, the normalized endpoint, the ciphertext, and
+            the probe's verification status.
 
         Raises:
             DomainError: 400 when the provider or secret is invalid or the custom
@@ -467,38 +797,9 @@ class ProviderKeyVault:
         cipher = self._cipher()
         ciphertext = cipher.encrypt(secret.encode("utf-8"))
         status = STATUS_UNVERIFIED if resolution_failed else self._probe(provider, secret, api_base)
-        safe_params = safe_connection_params(params)
-        now = datetime.now(UTC)
-        with Session(self._engine) as session:
-            row = self._provider_row(session, username, provider)
-            if row is None:
-                row = BillingProviderKeyModel(
-                    username=username,
-                    provider=provider,
-                    label=label,
-                    api_base=api_base,
-                    params=safe_params,
-                    secret_ciphertext=ciphertext,
-                    last4=key_last4(secret),
-                    status=status,
-                    created_at=now,
-                    updated_at=now,
-                )
-                session.add(row)
-            else:
-                row.secret_ciphertext = ciphertext
-                row.last4 = key_last4(secret)
-                row.status = status
-                row.label = label
-                row.api_base = api_base
-                row.params = safe_params
-                row.updated_at = now
-            session.flush()
-            view = _row_view(row)
-            session.commit()
-        return view
+        return secret, api_base, ciphertext, status
 
-    def verify_key(self, username: str, provider: str) -> ProviderKeyView:
+    def verify_key(self, username: str, key_ref: str) -> ProviderKeyView:
         """Re-run the verify probe against a stored key and persist the verdict.
 
         Decrypts the stored secret in memory only for the duration of the probe,
@@ -511,20 +812,21 @@ class ProviderKeyVault:
 
         Args:
             username: Account the key belongs to.
-            provider: Provider slug whose stored key is re-verified.
+            key_ref: Id of the key, or a provider slug for its first active key.
 
         Returns:
             The masked view carrying the fresh verification status.
 
         Raises:
-            DomainError: 404 when no key is stored for the provider; 503 when the
-                vault key is unconfigured.
+            DomainError: 404 when no such key is stored; 503 when the vault key
+                is unconfigured.
         """
         cipher = self._cipher()
         with Session(self._engine) as session:
-            row = self._provider_row(session, username, provider)
+            row = self._key_row(session, username, key_ref)
             if row is None:
-                raise DomainError("billing.byok_key_not_found", status=404, provider=provider)
+                raise DomainError("billing.byok_key_not_found", status=404, provider=key_ref)
+            provider = row.provider
             try:
                 secret = cipher.decrypt(row.secret_ciphertext).decode("utf-8")
             except InvalidToken as exc:
@@ -547,40 +849,40 @@ class ProviderKeyVault:
             session.commit()
         return view
 
-    def remove_key(self, username: str, provider: str) -> None:
-        """Forget a stored provider key.
+    def remove_key(self, username: str, key_ref: str) -> None:
+        """Forget one stored key.
 
-        A no-op when no key is stored for the provider, so the call is idempotent.
-        Requires no vault key (it never decrypts), so a key can be removed even on
-        a deploy whose vault key was lost.
+        The row stays with ``deleted_at`` set and its ciphertext wiped, so the
+        secret is gone and the key is never listed or used again. A no-op when
+        no such key is stored, so the call is idempotent. Requires no vault key
+        (it never decrypts), so a key can be removed even on a deploy whose
+        vault key was lost.
 
         Args:
-            username: Account the connection belongs to.
-            provider: Provider slug whose connection(s) are removed.
+            username: Account the key belongs to.
+            key_ref: Id of the key, or a provider slug for its first active key.
         """
         with Session(self._engine) as session:
-            rows = (
-                session.query(BillingProviderKeyModel)
-                .filter(
-                    BillingProviderKeyModel.username == username,
-                    BillingProviderKeyModel.provider == provider,
-                )
-                .all()
-            )
-            for row in rows:
-                session.delete(row)
-            if rows:
-                session.commit()
+            row = self._key_row(session, username, key_ref)
+            if row is None:
+                return
+            now = datetime.now(UTC)
+            row.deleted_at = now
+            row.secret_ciphertext = b""
+            # The preflight fingerprint reads updated_at, so a deleted key makes
+            # a saved preflight stale.
+            row.updated_at = now
+            session.commit()
 
     def resolve_connection(
         self, username: str, provider: str, *, verified_only: bool = False
     ) -> ResolvedConnection | None:
         """Decrypt the account's best connection for a provider, for the run path.
 
-        Picks the connection most likely to work — a ``verified`` one first, then
-        the most recently updated — and decrypts it in memory only. Used by the
-        run pipeline (BYOK bridge) to authenticate a job against the user's own
-        key and endpoint; never exposed through the HTTP surface.
+        Picks the first enabled key by ``sort_order`` and decrypts it in memory
+        only. Disabled and deleted keys are never used. Used by the run pipeline
+        (BYOK bridge) to authenticate a job against the user's own key and
+        endpoint; never exposed through the HTTP surface.
 
         Args:
             username: Account the connection belongs to.
@@ -597,17 +899,9 @@ class ProviderKeyVault:
         """
         cipher = self._cipher()
         with Session(self._engine) as session:
-            query = session.query(BillingProviderKeyModel).filter(
-                BillingProviderKeyModel.username == username,
-                BillingProviderKeyModel.provider == provider,
-            )
-            if verified_only:
-                query = query.filter(BillingProviderKeyModel.status == STATUS_VERIFIED)
-            rows = query.all()
-            if not rows:
+            row = _run_row(_active_rows(session, username, provider), verified_only=verified_only)
+            if row is None:
                 return None
-            rows.sort(key=lambda r: (r.status != STATUS_VERIFIED, -r.updated_at.timestamp()))
-            row = rows[0]
             ciphertext = row.secret_ciphertext
             api_base = row.api_base
             params = safe_connection_params(dict(row.params or {}))
