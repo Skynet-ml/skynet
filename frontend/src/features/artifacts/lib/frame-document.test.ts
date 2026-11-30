@@ -275,6 +275,20 @@ test("the artifact cannot read the frame's token", () => {
   window.close();
 });
 
+test("the bridge client posts through the parent it kept, so the artifact cannot catch the token", () => {
+  const dom = new JSDOM(frameDocument("html", "<p>x</p>", "secret-token")?.doc ?? "", { runScripts: "dangerously" });
+  const window = dom.window as unknown as {
+    parent: unknown;
+    skynet: { storage: { get: (key: string) => Promise<unknown> } };
+    close: () => void;
+  };
+  const stolen: unknown[] = [];
+  window.parent = { postMessage: (message: unknown) => stolen.push(message) };
+  void window.skynet.storage.get("k").catch(() => undefined);
+  assert.deepEqual(stolen, []);
+  window.close();
+});
+
 test("the svg frame, which runs no scripts, carries no hook script", () => {
   assert.doesNotMatch(frameDocument("svg", "<svg></svg>", "t1")?.doc ?? "", /<script/);
 });
