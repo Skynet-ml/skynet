@@ -572,6 +572,10 @@ class _TurnAuthoringFlag:
         # Fields ``update_wizard_state`` wrote this turn, so a later
         # ``continue_to_next_screen`` judges the screen as it now stands.
         self.wizard_patch: dict[str, Any] = {}
+        # Set by a write that picks another repository. The form then clears the
+        # branch and the drafts, so the read tools drop them for the rest of the
+        # turn, also when a later write picks the first repository again (SKY-756).
+        self.source_changed = False
         # A Continue or Back move ends the turn well on its own (see
         # :func:`screen_turn_guard`), and the guard refuses one reply at most.
         self.screen_moved = False
@@ -941,12 +945,14 @@ class _ApprovalGatedTool:
                 shown = {**shown, "wizard_state": {**(shown.get("wizard_state") or {}), "plan_shares": shares}}
                 result = shown
             if self._tool_name == "update_wizard_state":
+                self._note_source_change(kwargs.get("repository"))
                 if isinstance(shown, dict):
                     shown = {**shown, "previous": self._previous_values(kwargs)}
                 self._authoring_flag.wizard_patch.update(kwargs)
                 if str(kwargs.get("job_name") or "").strip():
                     self._authoring_flag.job_named = True
             elif self._tool_name == GITHUB_CREATE_REPO_TOOL and isinstance(shown, dict) and shown.get("full_name"):
+                self._note_source_change(shown["full_name"])
                 created = {"repository": shown["full_name"], "repo_created_by_skynet": True}
                 shown = {**shown, "wizard_state": created}
                 self._authoring_flag.wizard_patch.update(created)
@@ -1021,6 +1027,21 @@ class _ApprovalGatedTool:
         if not named or not isinstance(patch, dict) or "job_name" not in patch:
             return serialized
         return {**serialized, "wizard_state": {k: v for k, v in patch.items() if k != "job_name"}}
+
+    def _note_source_change(self, repository: Any) -> None:
+        """Mark the turn's source as changed when a write picks another repository.
+
+        Call it before the write joins ``wizard_patch``: it compares with the
+        repository the wizard holds now. The same repository again is no change.
+
+        Args:
+            repository: The repository the write sets, or ``None`` when it sets none.
+        """
+        if repository is None:
+            return
+        current = {**self._wizard_state, **self._authoring_flag.wizard_patch}.get("repository")
+        if repository != current:
+            self._authoring_flag.source_changed = True
 
 
 def _never_ask(tool_name: str, trust_mode: TrustMode) -> bool:
@@ -3131,7 +3152,9 @@ SCREEN_FOCUS: dict[str, str] = {
         "offer to create one with ``create_github_repository`` (a ``name`` the user agrees to and the "
         "``objective`` from ``task_objective``); the user approves it, and the wizard selects the new "
         "repository. When ``github_connected`` is false, tell the user to link GitHub with the Connect "
-        "GitHub button on this screen; never ask for a token."
+        "GitHub button on this screen; never ask for a token.\n"
+        "* Before you describe the repository, read its root with ``list_repo_folder`` (it shows the README "
+        "and the manifest) and any other file with ``read_repo_file``; describe only what you read."
     ),
     "source": (
         "Data: set ``data_mode`` (``single`` for one input, ``pairs`` for input/output examples) and, for "
