@@ -1187,6 +1187,16 @@ def test_a_view_call_that_raises_does_not_fail_the_job(tmp_path: Path) -> None:
     assert job.error is None
 
 
+def test_a_failed_view_still_counts_its_cost_against_the_fix_reserve(tmp_path: Path) -> None:
+    """A view call that failed after its charge spends money, so later views keep the fix reserve (SKY-1056)."""
+    claims = [Candidate(kind="case", patch_diff=f"p{i}", why_md=f"w{i}", edge_case=_EDGE) for i in range(4)]
+    runner = FakeRunner([[(claim, _EXPLOIT) for claim in claims]], view_reply=None, view_cost=0.3)
+    job = _run(_artifact_job(round_cap_usd=2.0), runner, tmp_path)
+
+    assert job.artifact is not None
+    assert [v.error for v in job.artifact.views] == ["view_failed", "budget", "budget", "budget"]
+
+
 def test_a_fenced_view_loses_its_fence() -> None:
     """A reply in one code fence keeps only the page inside it (SKY-1056)."""
     assert _valid_view("```html\n<!doctype html><body>Hi</body>\n```") == "<!doctype html><body>Hi</body>"

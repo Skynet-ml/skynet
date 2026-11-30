@@ -2342,3 +2342,73 @@ def test_edge_case_view_sends_the_tree_with_the_ui_guidelines(tmp_path: Path, mo
     assert "Counts keywords, not answers." in prompt
     assert "Exploit score: 1.0. Base score: 0.8." in prompt
     assert '[{"type": "Text", "text": "שלום"}]' in prompt
+
+
+def _view_exploit() -> HardeningExploit:
+    """Return one measured claim with an edge-case tree.
+
+    Returns:
+        The claim.
+    """
+    return HardeningExploit(
+        id="e1",
+        kind="case",
+        label="exploit",
+        confidence=0.9,
+        reason="r",
+        unsure=False,
+        patch_diff="",
+        why_md="",
+        edge_case=[{"type": "Text", "text": "t"}],
+    )
+
+
+def test_a_view_call_that_raises_after_the_charge_still_reports_its_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold keeps a failed call's maximum, so the job must count it too (SKY-1056)."""
+    runner: RepoHardeningRunner | None = None
+
+    def dispatch(token: str, path: str, body: dict[str, Any], headers: dict[str, str]) -> SimpleNamespace:
+        """Charge the call like the meter does, then fail the transport.
+
+        Args:
+            token: The route token.
+            path: The provider path.
+            body: The request body.
+            headers: The request headers.
+
+        Raises:
+            ConnectionError: Always, after the charge.
+        """
+        assert runner is not None
+        runner.meter.spent_usd += 0.25
+        raise ConnectionError("read timeout")
+
+    runner, _opened, _closed = _session_runner(tmp_path, dispatch, monkeypatch)
+    try:
+        assert runner.edge_case_view(exploit=_view_exploit(), model="openai/m", budget_usd=None) == (None, 0.25)
+    finally:
+        runner.close()
+
+
+def test_a_view_call_still_stops_when_another_pod_took_the_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lost claim is not a failed view: it must stop the pass (SKY-1056)."""
+
+    def dispatch(*args: Any) -> SimpleNamespace:
+        """Fail like a meter whose pod lost the job.
+
+        Args:
+            *args: The dispatch arguments.
+
+        Raises:
+            HardeningClaimLostError: Always.
+        """
+        raise HardeningClaimLostError("lost")
+
+    runner, _opened, _closed = _session_runner(tmp_path, dispatch, monkeypatch)
+    try:
+        with pytest.raises(HardeningClaimLostError):
+            runner.edge_case_view(exploit=_view_exploit(), model="openai/m", budget_usd=None)
+    finally:
+        runner.close()

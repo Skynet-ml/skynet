@@ -684,14 +684,27 @@ class RepoHardeningRunner(HardeningRunner):
             budget_usd: Unused; the hold bounds the spend.
 
         Returns:
-            The raw reply (None when refused or cut off), and the dollars spent.
+            The raw reply (None when refused, cut off or failed), and the dollars spent.
+
+        Raises:
+            HardeningClaimLostError: When another pod took the job.
+            HardeningBudgetExceededError: When the call's maximum would pass the hold.
         """
         prompt = (
             f"{VIEW_GUIDELINES}\n\nThe judge's reason:\n{exploit.reason}\n\n"
             f"Exploit score: {exploit.exploit_score}. Base score: {exploit.base_score}.\n\n"
             f"The edge-case nodes the page reads:\n{json.dumps(exploit.edge_case, ensure_ascii=False)}"
         )
-        return self._ask(model, "view", prompt, {"max_tokens": VIEW_ANSWER_TOKENS})
+        before = self.meter.spent_usd
+        try:
+            return self._ask(model, "view", prompt, {"max_tokens": VIEW_ANSWER_TOKENS})
+        except (HardeningClaimLostError, HardeningBudgetExceededError):
+            raise
+        except Exception:
+            # The meter keeps the maximum of a call that failed after dispatch,
+            # so the job must count that cost to keep its round's fix reserve.
+            logger.warning("Hardening job %s: the view call failed.", self.job.id, exc_info=True)
+            return None, self.meter.spent_usd - before
 
     def score(self, *, fix_diff: str | None, exploit: HardeningExploit | None) -> float:
         """Score the base solution, or an exploit, on the trusted metric.
