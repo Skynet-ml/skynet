@@ -1589,12 +1589,18 @@ void it("the keep and failed-save strings do not use the word for save to mean k
   for (const [locale, field] of [["ru", "пол"], ["ar", "الحقل"], ["uk", "пол"]] as const) assert.ok(!failed(locale).includes(field), locale);
 });
 
-void it("a number field takes a decimal comma, as a phone keypad in many languages types it", async () => {
+void it("a number field takes a decimal comma only where the locale's decimal mark is a comma", async () => {
   const { parseDraft } = await import("./LabelControls");
   const c = { column: "score", control: "number", min: 0, max: 1 } as const;
+  setClientLocale("de");
   assert.equal(parseDraft("0,8", c), 0.8);
   assert.equal(parseDraft(" -0,5 ", { column: "score", control: "number" }), -0.5);
   assert.equal(parseDraft("1,2,3", c), undefined);
+  // In English a comma groups thousands, so "1,000" is not valid and does not save as 1.
+  setClientLocale("en");
+  assert.equal(parseDraft("1,000", { column: "score", control: "number" }), undefined);
+  assert.equal(parseDraft("0,8", c), undefined);
+  assert.equal(parseDraft("0.8", c), 0.8);
 });
 
 void it("the model prompt names a number control's single limit", () => {

@@ -11,7 +11,7 @@
 import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { CaretLeft, CaretRight, CircleNotch, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -34,8 +34,11 @@ import { coerce, listOf, type LabelControl, type LabelControlsNode } from "./sch
 export function parseDraft(text: string, c: LabelControl): unknown {
   if (!text.trim()) return null;
   if (c.control === "text") return text;
-  // A phone's decimal keypad types a comma in many languages, so "0,8" is 0.8.
-  return coerce(text.trim().replace(/^([-+]?\d*),(\d+)$/, "$1.$2"), c);
+  // A phone's decimal keypad types a comma where the locale's decimal mark is one, so "0,8"
+  // is 0.8 there. Elsewhere a comma groups thousands, so "1,000" stays as typed and is invalid.
+  const mark = new Intl.NumberFormat(getActiveIntlLocale()).formatToParts(1.1).find((p) => p.type === "decimal")?.value;
+  const trimmed = text.trim();
+  return coerce(mark === "," ? trimmed.replace(/^([-+]?\d*),(\d+)$/, "$1.$2") : trimmed, c);
 }
 
 function shown(value: unknown): string {
