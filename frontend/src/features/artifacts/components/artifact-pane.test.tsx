@@ -381,6 +381,49 @@ void it("a tool_pending row opens a Writing tab at once; its start takes it over
   await view.unmount();
 });
 
+void it("a placeholder's streamed text fills its Writing tab live, and its start's full text replaces it (SKY-1059)", async () => {
+  const view = (c: never) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </>
+  );
+  const pending = (content: string) => call({ id: "pending:0", payload: { arguments: { content } } });
+  const page = await mount(view(pending("<p>Hel")));
+  const code = [...page.host.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent === msg("artifacts.code"),
+  );
+  await act(async () => code?.click());
+  assert.ok(page.host.querySelector("pre")?.textContent?.includes("<p>Hel"), "the first chunk shows");
+  await page.render(view(pending("<p>Hello</p>")));
+  assert.ok(page.host.querySelector("pre")?.textContent?.includes("<p>Hello</p>"), "the next chunk shows");
+  // A lost chunk left the stream short; the started call's full text wins.
+  await page.render(
+    view(call({ id: "c-full", payload: { arguments: { title: "Page", kind: "html", content: "<p>Hello world</p>" } } })),
+  );
+  await flush();
+  assert.deepEqual(artifactTabs(page.host), ["Page"]);
+  assert.equal(page.host.querySelector("pre")?.textContent, "<p>Hello world</p>");
+  await page.unmount();
+});
+
+void it("a placeholder whose row goes takes its streamed text away, so no Writing tab stays (SKY-1059)", async () => {
+  const view = (c: never | null) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+      {c && <ArtifactCard key={(c as { id: string }).id} call={c} />}
+    </>
+  );
+  const page = await mount(view(call({ id: "pending:0", payload: { arguments: { content: "<p>half" } } })));
+  assert.equal(artifactTabs(page.host).length, 1);
+  // A `tool_pending_clear` or a stopped turn drops the row.
+  await page.render(view(null));
+  await flush();
+  assert.deepEqual(artifactTabs(page.host), []);
+  assert.ok(!page.host.textContent?.includes("<p>half"));
+  await page.unmount();
+});
+
 void it("a call's start takes over its placeholder's tab in place, with no new selection or pane open", async () => {
   let opened = 0;
   // The chat keys each card by its call id, so the started call mounts a new card.
