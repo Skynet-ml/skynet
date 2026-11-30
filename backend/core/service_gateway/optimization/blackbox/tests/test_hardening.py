@@ -1143,24 +1143,6 @@ def test_views_come_after_every_judge_so_their_cost_never_stops_a_judge(tmp_path
     assert asked == ["judge", "judge", "edge_case_view", "edge_case_view"]
 
 
-def test_a_rerun_round_drops_the_views_of_its_old_claims(tmp_path: Path) -> None:
-    """A round that runs again keeps no view of a claim it dropped, so the polled job does not grow (SKY-1056)."""
-    claim = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)
-    runner = FakeRunner([[(claim, _EXPLOIT)], [(claim, _EXPLOIT)]])
-    job = _run(_artifact_job(), runner, tmp_path)
-    assert job.artifact is not None
-    old_id = job.rounds_detail[0].exploits[0].id
-    assert [v.exploit_id for v in job.artifact.views] == [old_id]
-    # A judge error leaves this shape: the round still runs and has no verdict.
-    job.status = "running"
-    job.rounds_detail[0].status = "running"
-    job = _run(job, runner, tmp_path)
-
-    [new] = job.rounds_detail[0].exploits
-    assert new.id != old_id
-    assert [v.exploit_id for v in job.artifact.views] == [new.id]
-
-
 def test_a_job_without_an_artifact_never_asks_for_a_view(tmp_path: Path) -> None:
     """With ``artifacts_enabled`` off at create, the loop runs as before and pays for no view (SKY-1056)."""
     claim = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)

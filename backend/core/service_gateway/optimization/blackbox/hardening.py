@@ -550,11 +550,6 @@ def _step(
         # a fix for it would pay for an empty fix, so the round runs again.
         job.rounds_detail.pop()
         job.round = current.index - 1
-        if job.artifact is not None:
-            # A pod that stops inside the view loop leaves a running round with
-            # views; the rerun makes new claims, so the old views would only grow the polled job.
-            dropped = {e.id for e in current.exploits}
-            job.artifact.views = [v for v in job.artifact.views if v.exploit_id not in dropped]
     elif current is not None and current.status == "running":
         _draft_fix(job, current, runner, exploits_path, reference, minimize=minimize)
     elif job.round >= job.rounds:

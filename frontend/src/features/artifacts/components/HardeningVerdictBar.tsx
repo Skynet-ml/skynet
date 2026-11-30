@@ -69,7 +69,7 @@ export function HardeningVerdictBar(props: (VerdictProps | FixProps) & { busy: b
           {labels.reject}
         </Button>
         {props.onSkip && (
-          <Button size="sm" variant="ghost" className="ms-auto" onClick={props.onSkip}>
+          <Button size="sm" variant="ghost" className="ms-auto" disabled={busy} onClick={props.onSkip}>
             {labels.skip}
           </Button>
         )}
