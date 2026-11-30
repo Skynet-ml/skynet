@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "Bu modelin fiyatı yok, bu yüzden yapıt onu çağıramaz.",
     "artifacts.bridge.model_failed": "Model çağrısı başarısız oldu. Yeniden deneyin.",
     "artifacts.bridge.model_pending": "Önceki bir model çağrısının maliyeti henüz kesinleşmedi. Birazdan yeniden deneyin.",
-    "artifacts.bridge.model_refused": "Model sağlayıcısı çağrıyı reddetti."
+    "artifacts.bridge.model_refused": "Model sağlayıcısı çağrıyı reddetti.",
+    "artifacts.bridge.connector_grant_needed": "Sohbette bu yapıtın {connector_name} kullanmasına izin verin, ardından yapıtı yeniden kullanın.",
+    "artifacts.bridge.connector_bad_args": "Bağımsız değişkenler {tool} aracına uymuyor."
   }
 }
