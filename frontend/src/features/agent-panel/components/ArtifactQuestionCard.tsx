@@ -106,9 +106,18 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
   const ref = React.useRef<HTMLDivElement | null>(null);
   const check = React.useCallback(() => {
     const box = ref.current;
-    if (box && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) onSeen();
+    // A box in a hidden chat measures 0, which would count as read before the user saw it.
+    if (box && box.clientHeight > 0 && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) onSeen();
   }, [onSeen]);
-  React.useLayoutEffect(check, [check, detail]);
+  React.useLayoutEffect(() => {
+    check();
+    const box = ref.current;
+    if (!box) return;
+    // The box gets its size when the chat opens; a short request is then read in full.
+    const observer = new ResizeObserver(check);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [check, detail]);
   return (
     <div
       ref={ref}

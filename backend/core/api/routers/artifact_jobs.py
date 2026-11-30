@@ -348,7 +348,7 @@ def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
     )
     def job_list(
         user: AuthenticatedUserDep,
-        artifact_id: Annotated[str | None, Query(max_length=36)] = None,
+        artifact_id: Annotated[str | None, Query(max_length=MAX_ARTIFACT_ID_CHARS)] = None,
     ) -> list[ArtifactJobResponse]:
         """List the caller's jobs, newest first.
 
