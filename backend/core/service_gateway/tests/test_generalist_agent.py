@@ -29,6 +29,7 @@ from core.service_gateway.agents.generalist import (
     _SCREEN_ORDER,
     AUTOMATIC_TURN_PREFIX,
     CLONE_FOCUS,
+    DATASET_ROWS_TOOL,
     GENERALIST_SYSTEM_PROMPT,
     SCREEN_FOCUS,
     ApprovalRegistry,
@@ -876,6 +877,141 @@ def test_screen_tools_keep_only_the_screens_own_tools(screen: str, kept: set[str
         _SUBMIT,
     }
     assert screen_tools(allowed, WizardState(wizard_screen=screen)) == kept
+
+
+@pytest.mark.parametrize("screen", _SCREEN_ORDER)
+def test_only_the_metric_screen_gets_the_dataset_rows_tool(screen: str) -> None:
+    """The Metric agent reads real rows; no other screen gains a tool, and Metric gets no upload (SKY-752).
+
+    Args:
+        screen: The wizard screen on view.
+    """
+    staged = cast(WizardState, {"staged_dataset_id": "ds_1", "dataset_ready": True, "wizard_screen": screen})
+    with_data = screen_tools(tools_for(staged), staged)
+    without_data = screen_tools(tools_for(WizardState(wizard_screen=screen)), WizardState(wizard_screen=screen))
+    if screen == "metric":
+        expected = {"update_wizard_state", "validate_code_validate_code_post", DATASET_ROWS_TOOL}
+        assert with_data == without_data == expected
+    else:
+        assert DATASET_ROWS_TOOL not in with_data | without_data
+    assert "request_user_dataset_datasets_request_upload_post" not in with_data or screen == "source"
+
+
+def test_the_metric_prompt_reads_rows_of_a_library_dataset_too() -> None:
+    """The rows rule covers a saved library dataset, not only a staged one (SKY-752)."""
+    assert "staged or library dataset" in SCREEN_FOCUS["metric"]
+
+
+def test_the_chat_with_no_screen_does_not_get_the_dataset_rows_tool() -> None:
+    """The rows tool's error names go_back_to_screen, which only a screen chat has (SKY-752)."""
+    staged = cast(WizardState, {"staged_dataset_id": "ds_1", "dataset_ready": True})
+
+    assert DATASET_ROWS_TOOL not in screen_tools(tools_for(staged), staged)
+    assert DATASET_ROWS_TOOL not in tools_for(WizardState())
+
+
+def test_go_back_sends_a_new_file_to_the_data_screen() -> None:
+    """The go-back tool tells the agent a new or different file is a ``source`` request (SKY-752)."""
+    desc = _nav_tools({"wizard_screen": "metric"})["go_back_to_screen"].desc
+
+    assert "new or different file" in desc
+    assert "source" in desc
+
+
+@pytest.mark.parametrize("screen", _SCREEN_ORDER)
+def test_go_back_names_the_data_screen_only_after_it(screen: str) -> None:
+    """The file rule names ``source`` only where go_back_to_screen can reach it (SKY-752, SKY-745)."""
+    desc = _nav_tools({"wizard_screen": screen})["go_back_to_screen"].desc
+
+    after_source = _SCREEN_ORDER.index(screen) > _SCREEN_ORDER.index("source")
+    assert ("new or different file" in desc) is after_source
+
+
+@pytest.mark.asyncio
+async def test_dataset_rows_tool_reads_the_staged_dataset_by_id() -> None:
+    """The rows tool gets the chat's staged id; the agent never passes rows or the id (SKY-752)."""
+    tool, seen = _make_recording_tool(DATASET_ROWS_TOOL)
+    events: list[dict] = []
+    _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        # A copy at emit time: the stream sends the event then, so a later change does not show.
+        emit=lambda event: events.append(json.loads(json.dumps(event))),
+        outer_loop=asyncio.get_running_loop(),
+        staged_dataset_id="ds_123",
+        wizard_state=cast(WizardState, {"source_dataset_id": "lib_9"}),
+    )
+    await tool.func._async_body(staged_dataset_id="guessed")
+    # Both ids go, so the route falls back to the library when the staged rows expired.
+    assert seen == {"staged_dataset_id": "ds_123", "source_dataset_id": "lib_9"}
+    start = next(e for e in events if e["event"] == "tool_start")
+    assert start["data"]["arguments"] == seen
+    assert not _needs_approval(DATASET_ROWS_TOOL, "ask")
+
+
+@pytest.mark.asyncio
+async def test_dataset_rows_tool_reads_the_saved_library_dataset() -> None:
+    """A library dataset with nothing staged is read by its id, not sent back to the Data screen (SKY-752)."""
+    tool, seen = _make_recording_tool(DATASET_ROWS_TOOL)
+    events: list[dict] = []
+    _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda event: events.append(json.loads(json.dumps(event))),
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, {"source_dataset_id": "lib_9", "dataset_ready": True}),
+    )
+    result = await tool.func._async_body(source_dataset_id="guessed")
+    assert result == "ok"
+    assert seen == {"source_dataset_id": "lib_9"}
+    start = next(e for e in events if e["event"] == "tool_start")
+    assert start["data"]["arguments"] == {"source_dataset_id": "lib_9"}
+
+
+@pytest.mark.asyncio
+async def test_dataset_rows_tool_without_data_steers_to_the_data_screen() -> None:
+    """With no staged dataset the rows tool fails and names the Data screen, never an empty list (SKY-752)."""
+    tool, seen = _make_recording_tool(DATASET_ROWS_TOOL)
+    events: list[dict] = []
+    _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, {}),
+    )
+    with pytest.raises(ValueError, match="go_back_to_screen") as error:
+        await tool.func._async_body()
+    assert "source" in str(error.value)
+    assert seen == {}
+    assert next(e for e in events if e["event"] == "tool_end")["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_dataset_rows_tool_steers_to_the_data_screen_on_a_404() -> None:
+    """An expired staged id or a missing library dataset gives the same steer as no dataset (SKY-752)."""
+
+    async def _not_found(**_kwargs: Any) -> Any:
+        """Fail as the MCP tool does on a 404."""
+        raise RuntimeError("Failed to call a MCP tool: HTTP error 404: Not Found - Dataset not found in your library.")
+
+    tool = dspy.Tool(func=_not_found, name=DATASET_ROWS_TOOL)
+    events: list[dict] = []
+    _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        staged_dataset_id="ds_expired",
+        wizard_state=cast(WizardState, {}),
+    )
+    with pytest.raises(ValueError, match="go_back_to_screen with screen_id source"):
+        await tool.func._async_body()
+    assert next(e for e in events if e["event"] == "tool_end")["data"]["status"] == "error"
 
 
 def test_screen_tools_unchanged_without_a_screen() -> None:
