@@ -212,6 +212,14 @@ def test_data_calls_without_a_bound_dataset_get_no_dataset(harness: _Harness) ->
     assert (write.status_code, write.json()["code"]) == (409, "artifacts.bridge.no_dataset")
 
 
+def test_data_calls_on_a_deleted_dataset_get_no_dataset(harness: _Harness) -> None:
+    """A bound dataset that was deleted reads as no dataset, so the chat can ask for another."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    assert harness.datasets.delete_dataset(harness.ds_alice)
+    read = harness.client.post(f"/artifacts/{artifact_id}/bridge/data/read", json={})
+    assert (read.status_code, read.json()["code"]) == (409, "artifacts.bridge.no_dataset")
+
+
 def test_write_columns_creates_a_column_and_marks_the_first_label(harness: _Harness) -> None:
     """A write sets values, creates a missing column and sets ``first_label_write_at``."""
     artifact_id = harness.artifact(harness.ds_alice)
@@ -397,15 +405,26 @@ def test_storage_refuses_a_number_postgres_json_cannot_hold(harness: _Harness, v
     assert (response.status_code, response.json()["code"]) == (422, "artifacts.text_unstorable")
 
 
-def test_storage_takes_a_deeply_nested_value_without_a_server_error(harness: _Harness) -> None:
-    """A value nested far deeper than Python's recursion limit allows in a recursive walk does not crash."""
+@pytest.mark.parametrize("depth", [66, 300, 900])
+def test_storage_refuses_a_value_deeper_than_the_bridge_allows(harness: _Harness, depth: int) -> None:
+    """A deep value gets the typed 422, not a crash on the save or on every later read.
+
+    The outer array is level 0, so 65 nested arrays reach level 64, the limit the frame also checks.
+    """
     artifact_id = harness.artifact()
     response = harness.client.put(
         f"/artifacts/{artifact_id}/bridge/storage",
-        content='{"key": "k", "value": ' + "[" * 900 + "]" * 900 + "}",
+        content='{"key": "k", "value": ' + "[" * depth + "]" * depth + "}",
         headers={"content-type": "application/json"},
     )
-    assert response.status_code < 500, response.text
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.text_unstorable")
+    deepest = harness.client.put(
+        f"/artifacts/{artifact_id}/bridge/storage",
+        content='{"key": "k", "value": ' + "[" * 65 + "]" * 65 + "}",
+        headers={"content-type": "application/json"},
+    )
+    assert deepest.status_code == 200, deepest.text
+    assert harness.client.get(f"/artifacts/{artifact_id}/bridge/storage", params={"key": "k"}).status_code == 200
 
 
 @pytest.mark.parametrize("key", ["", "k" * 201])

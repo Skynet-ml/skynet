@@ -13,7 +13,9 @@ import pytest
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.pool import StaticPool
 
+from .. import dataset_library
 from ..dataset_library import (
+    DatasetColumnLimitError,
     DatasetLibraryStore,
     DatasetRowConflictError,
     PostgresDatasetBlobStore,
@@ -57,6 +59,7 @@ def test_row_revision_changes_when_a_value_changes() -> None:
     """The revision depends on the values, not on the key order."""
     assert row_revision({"a": 1, "b": "x"}) == row_revision({"b": "x", "a": 1})
     assert row_revision({"a": 1}) != row_revision({"a": 2})
+    assert row_revision({"a": 1, "b": None}) == row_revision({"a": 1})
 
 
 def test_write_columns_sets_values_and_creates_a_missing_column(store: DatasetLibraryStore) -> None:
@@ -110,6 +113,31 @@ def test_write_columns_treats_a_missing_row_as_a_conflict(store: DatasetLibraryS
         store.write_columns(dataset_id, [RowWrite(row_id=5, rev="0", values={"label": "x"})])
     assert exc.value.row_id == 5
     assert exc.value.current is None
+
+
+def test_a_new_column_keeps_the_other_rows_revisions(store: DatasetLibraryStore) -> None:
+    """A write that adds a column puts nulls in the other rows, but a write to them still passes."""
+    dataset_id = _save(store, [{"text": "a"}, {"text": "b"}])
+    rows = store.get_rows(dataset_id)
+    store.write_columns(dataset_id, [RowWrite(row_id=0, rev=row_revision(rows[0]), values={"label": "x"})])
+    result = store.write_columns(dataset_id, [RowWrite(row_id=1, rev=row_revision(rows[1]), values={"label": "y"})])
+    assert result is not None
+    assert store.get_rows(dataset_id) == [{"text": "a", "label": "x"}, {"text": "b", "label": "y"}]
+
+
+def test_write_columns_stops_at_the_new_column_limit_and_writes_nothing(
+    store: DatasetLibraryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More new columns than the limit fail before the rows are serialized; existing columns do not count."""
+    dataset_id = _save(store, [{"text": "a"}])
+    rev = row_revision(store.get_rows(dataset_id)[0])
+    with monkeypatch.context() as patch:
+        patch.setattr(dataset_library, "serialize_rows", lambda rows: pytest.fail("serialized before the limit"))
+        with pytest.raises(DatasetColumnLimitError):
+            store.write_columns(dataset_id, [RowWrite(row_id=0, rev=rev, values={"x": 1, "y": 2})], max_new_columns=1)
+    assert store.get_rows(dataset_id) == [{"text": "a"}]
+    write = RowWrite(row_id=0, rev=rev, values={"text": "b", "x": 1})
+    assert store.write_columns(dataset_id, [write], max_new_columns=1) is not None
 
 
 def test_write_columns_on_an_unknown_dataset_returns_none(store: DatasetLibraryStore) -> None:

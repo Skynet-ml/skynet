@@ -52,6 +52,10 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "user.storage.quota_exceeded": "storage_full",
 };
 
+// The backend has no body limit, so the host does not send a request body larger than
+// an artifact's whole storage allowance.
+export const MAX_PARAMS_CHARS = 5 * 1024 * 1024;
+
 /**
  * Turn a failed route call into a bridge error.
  *
@@ -128,6 +132,7 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
     if (!allow(now())) return fail({ code: "rate_limited" });
     if (parsed.kind === "reject") return fail({ code: parsed.code });
     if (!artifactId) return fail({ code: "unavailable" });
+    if (JSON.stringify(parsed.request.params).length > MAX_PARAMS_CHARS) return fail({ code: "invalid_message" });
     try {
       const result = await run(api, artifactId, parsed.request);
       reply({ type: BRIDGE_RESPONSE, id, ok: true, result });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createBridgeHost, type BridgeApi } from "./bridge-host.ts";
+import { MAX_PARAMS_CHARS, createBridgeHost, type BridgeApi } from "./bridge-host.ts";
 import {
   BRIDGE_REQUEST,
   BRIDGE_RESPONSE,
@@ -130,6 +130,18 @@ describe("createBridgeHost", () => {
         origin: "*",
       },
     ]);
+  });
+
+  it("refuses a request body larger than the limit without calling the route", async () => {
+    const frame = fakeFrame();
+    const calls = api();
+    const { handle } = host(frame, { api: calls });
+    const value = "x".repeat(MAX_PARAMS_CHARS);
+    await handle({ source: frame, data: request("1", "storage.set", { key: "k", value }) });
+    await handle({ source: frame, data: request("2", "storage.set", { key: "k", value: "small" }) });
+    assert.deepEqual(calls.calls, ["set:a1:k"]);
+    const reply = frame.posted[0]?.data;
+    assert.equal(reply && !reply.ok && reply.error.code, "invalid_message");
   });
 
   it("answers an unknown method with a typed error", async () => {

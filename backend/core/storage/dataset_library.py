@@ -244,6 +244,10 @@ class RowWrite:
     values: dict[str, Any]
 
 
+class DatasetColumnLimitError(Exception):
+    """A write adds more new columns than its limit allows."""
+
+
 class DatasetRowConflictError(Exception):
     """A row changed after the writer read it, or it does not exist."""
 
@@ -267,9 +271,12 @@ def row_revision(row: dict[str, Any]) -> str:
         row: One dataset row.
 
     Returns:
-        16 hex characters of the SHA-256 of the row's canonical JSON.
+        16 hex characters of the SHA-256 of the row's canonical JSON, nulls left out.
     """
-    raw = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=_JSON_SEPARATORS, default=str)
+    # A null reads the same as a missing key. So a write that adds a column, and puts a
+    # null in every other row, does not change those rows' revisions (SKY-1049).
+    present = {key: value for key, value in row.items() if value is not None}
+    raw = json.dumps(present, ensure_ascii=False, sort_keys=True, separators=_JSON_SEPARATORS, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -495,7 +502,8 @@ class DatasetLibraryStore:
         self,
         dataset_id: str,
         writes: list[RowWrite],
-        gate: Callable[[DatasetRecord, list[str], int, int], None] | None = None,
+        gate: Callable[[DatasetRecord, int, int], None] | None = None,
+        max_new_columns: int | None = None,
     ) -> tuple[DatasetRecord, list[str], list[str], dict[int, str]] | None:
         """Set some columns of some rows, all or nothing (SKY-1049).
 
@@ -506,9 +514,11 @@ class DatasetLibraryStore:
         Args:
             dataset_id: Dataset to write.
             writes: The rows to change, each with the revision the writer read.
-            gate: Called with the current record, the new columns, the new raw
-                size and the new stored size before any byte is written; it
-                raises to refuse a write that grows the dataset too much.
+            gate: Called with the current record, the new raw size and the new
+                stored size before any byte is written; it raises to refuse a
+                write that grows the dataset too much.
+            max_new_columns: The most columns the write may add, or ``None``
+                for no limit.
 
         Returns:
             The updated record, the columns in display order, the names of the
@@ -518,6 +528,8 @@ class DatasetLibraryStore:
         Raises:
             DatasetRowConflictError: When a row changed after the read or does
                 not exist; nothing is written.
+            DatasetColumnLimitError: When the write adds more than
+                ``max_new_columns`` columns; nothing is written.
         """
         with Session(self._engine) as session:
             # FOR NO KEY UPDATE serializes two writers of one dataset but still
@@ -535,12 +547,16 @@ class DatasetLibraryStore:
                 if current is None or row_revision(current) != write.rev:
                     raise DatasetRowConflictError(write.row_id, current)
             schema = dict(row.column_schema or {})
-            columns = dataset_columns(rows, schema)
+            columns = set(dataset_columns(rows, schema))
             created: list[str] = []
+            # The limit stops the count at once, before the work for each row and column.
             for write in writes:
                 for name in write.values:
-                    if name not in columns and name not in created:
+                    if name not in columns:
+                        columns.add(name)
                         created.append(name)
+                        if max_new_columns is not None and len(created) > max_new_columns:
+                            raise DatasetColumnLimitError
             for write in writes:
                 rows[write.row_id].update(write.values)
             if created:
@@ -553,7 +569,7 @@ class DatasetLibraryStore:
             raw = serialize_rows(rows)
             compressed = gzip.compress(raw)
             if gate is not None:
-                gate(_to_record(row), created, len(raw), len(compressed))
+                gate(_to_record(row), len(raw), len(compressed))
             self._blobs.put(
                 dataset_id,
                 DatasetBlob(content_type=_CONTENT_TYPE_JSON, compression=_COMPRESSION_GZIP, data=compressed),

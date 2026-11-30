@@ -33,6 +33,7 @@ from ...storage.artifacts import (
     is_storable,
 )
 from ...storage.dataset_library import (
+    DatasetColumnLimitError,
     DatasetLibraryStore,
     DatasetRecord,
     DatasetRowConflictError,
@@ -205,15 +206,23 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             The dataset id.
 
         Raises:
-            DomainError: 404 for a foreign artifact or an unreachable dataset;
-                409 ``artifacts.bridge.no_dataset`` when none is bound; 403
-                when the caller's role on the dataset is too low.
+            DomainError: 404 for a foreign artifact; 409
+                ``artifacts.bridge.no_dataset`` when none is bound or the bound
+                dataset is gone or out of reach; 403 when the caller's role on
+                the dataset is too low.
         """
         record = _artifact(user, artifact_id)
         if record.dataset_id is None:
             raise DomainError("artifacts.bridge.no_dataset", status=409)
         with Session(job_store.engine) as session:
-            require_role(session, record.dataset_id, user, minimum)
+            try:
+                require_role(session, record.dataset_id, user, minimum)
+            except DomainError as exc:
+                # The binding has no foreign key, so a deleted dataset stays bound. As no
+                # dataset, the chat asks for another one; as not found, nothing could.
+                if exc.status_code != 404:
+                    raise
+                raise DomainError("artifacts.bridge.no_dataset", status=409) from None
         return record.dataset_id
 
     @router.post(
@@ -284,21 +293,17 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             raise _unstorable()
         writes = [RowWrite(row_id=row.id, rev=row.rev, values=row.values) for row in body.rows]
 
-        def gate(record: DatasetRecord, created: list[str], byte_size: int, stored_bytes: int) -> None:
-            """Refuse a write with too many new columns, over the file cap or over the owner's quota.
+        def gate(record: DatasetRecord, byte_size: int, stored_bytes: int) -> None:
+            """Refuse a write that takes the dataset over the file cap or its owner over the quota.
 
             Args:
                 record: The dataset before the write.
-                created: The columns the write adds.
                 byte_size: The raw size after the write.
                 stored_bytes: The stored size after the write.
 
             Raises:
-                DomainError: 422 for too many new columns; 413 over the per-file
-                    cap; 409 over the storage budget.
+                DomainError: 413 over the per-file cap; 409 over the storage budget.
             """
-            if len(created) > MAX_NEW_COLUMNS:
-                raise DomainError("artifacts.bridge.too_many_columns", status=422, max=MAX_NEW_COLUMNS)
             if stored_bytes > settings.dataset_max_file_bytes:
                 raise DomainError(
                     "dataset.library.too_large",
@@ -310,7 +315,9 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 enforce_storage_quota(job_store, record.owner_username, incoming_bytes=growth)
 
         try:
-            result = datasets.write_columns(dataset_id, writes, gate)
+            result = datasets.write_columns(dataset_id, writes, gate, max_new_columns=MAX_NEW_COLUMNS)
+        except DatasetColumnLimitError:
+            raise DomainError("artifacts.bridge.too_many_columns", status=422, max=MAX_NEW_COLUMNS) from None
         except DatasetRowConflictError as exc:
             raise DomainError(
                 "artifacts.bridge.conflict", status=409, row_id=exc.row_id, current=exc.current, rev=exc.rev
