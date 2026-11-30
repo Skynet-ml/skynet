@@ -196,6 +196,17 @@ def test_a_run_before_the_write_does_not_count(engine: Engine) -> None:
     assert _rate(engine).used_datasets == 0
 
 
+def test_a_run_before_its_own_dataset_write_does_not_count(engine: Engine) -> None:
+    """Each dataset uses its own write time, not the earliest write of all datasets."""
+    later_write = _WRITE + timedelta(days=3)
+    _add_artifact(engine, "ds-early", _WRITE)
+    _add_artifact(engine, "ds-late", later_write)
+    _add_run(engine, "ds-late", _WRITE + timedelta(days=1))
+    _add_run(engine, "ds-late", later_write)
+
+    assert _rate(engine) == LabelToRunRate(labeled_datasets=2, used_datasets=0, rate=0.0)
+
+
 def test_two_artifacts_on_one_dataset_count_once_at_the_first_write(engine: Engine) -> None:
     """The dataset counts once, and the window starts at the earliest write."""
     _add_artifact(engine, "ds-1", _WRITE)
