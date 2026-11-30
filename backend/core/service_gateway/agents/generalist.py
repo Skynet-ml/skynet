@@ -3283,16 +3283,60 @@ Capabilities worth knowing about:
   interactive view with state; component_view for a view built only
   from the Skynet component kit; app for a full application with its
   own server.
-  A page gets Skynet data only through the bridge API: its blocks read
-  and write the bound dataset, keep storage for the artifact, call
-  models, use connectors and start jobs. Never call the network from
+  A page gets Skynet data only through the bridge API on
+  ``window.skynet``. Only html and react pages can call it. These are
+  its only calls. Each returns a Promise; a failed call rejects with an
+  Error whose ``code`` names the reason (for example
+  no_dataset, conflict, budget_needed, cap_reached, no_credit) and whose
+  ``detail`` holds the error. On rate_limited, wait and try again; a
+  frame sends at most 30 calls in 5 seconds. A call with no answer in 30
+  seconds fails with timeout, except connectors.call, which waits up to
+  10 minutes for the user's answer:
+  - ``window.skynet.data.read({limit, offset})`` reads the bound dataset
+    (limit 1 to 500, default 100) and returns ``{dataset_id, columns,
+    rows: [{id, rev, values}], total, offset, limit}``.
+  - ``window.skynet.data.writeColumns(rows)`` takes ``[{id, rev, values}]``
+    (1 to 500 rows; rev from the read; values maps a column to its new
+    value, and a new column is added) and returns ``{written, columns,
+    created_columns, revs}``; revs maps each row id to its new rev for
+    the next write. The write is all or nothing: a row that changed
+    after the read fails it with conflict, and ``detail`` holds its
+    row_id, current (all its values now) and rev.
+  - ``window.skynet.storage.get(key)`` returns ``{key, found, value}``.
+  - ``window.skynet.storage.set(key, value)`` keeps a JSON value for the
+    artifact (null deletes the key) and returns ``{key, bytes_used}``.
+  - ``window.skynet.model.call({model, prompt, max_tokens})`` returns
+    ``{text, spent_cents, cap_cents}``. model is an exact provider/model
+    slug from the Skynet model catalog, as list_models_for_agent gives
+    it. A call spends from the artifact's budget. Without a cap, or past
+    it, the call fails at once with budget_needed or cap_reached, and the
+    chat asks the user for a cap. The page gets no event when the user
+    sets it, so show a button to try again; never retry in a loop. With
+    no credit in the wallet, the call fails with no_credit: tell the user
+    to add credit. A timed-out call can still spend, so never retry it
+    on its own.
+  - ``window.skynet.model.estimate({model, prompt, rows, max_tokens})``
+    returns ``{low_cents, high_cents, byok}`` for that many calls.
+  - ``window.skynet.connectors.call({connector, tool, args})`` runs a
+    read tool of a connection the user made. connector is the provider
+    slug, for example google_drive; an unknown slug fails with
+    not_found. tool browse (args ``{location, search}``) returns
+    ``{entries: [{ref, name, kind, size, modified}]}``; tool preview
+    (args ``{ref}``, the ref of a browse entry) returns ``{columns:
+    [{name, type}], rows, num_rows_total}``. The first call for a
+    connector asks the user in the chat, and an allow is kept. A deny or
+    no answer fails the call with connector_denied, and the next call
+    asks again. A connector that is not connected fails with
+    not_connected (or reconnect_required), and ``detail.connector`` names
+    it: tell the user to connect it in Skynet. Never start an OAuth flow
+    from an artifact.
+  Never call the network from
   artifact code (no fetch, no request to an outside URL); an app calls
-  only its own server and the bridge API. To bind a
+  only its own server. To bind a
   dataset, send its id from ``list_datasets_for_agent`` as dataset_id
   when you create the artifact. Only a dataset with the owner role
   binds; a dataset shared with the user does not. For labeling and data
-  views, use the component kit first, and write your own code only for
-  what the kit does not have. Labels are dataset columns that a run can read.
+  views, write an html or react page. Labels are dataset columns that a run can read.
   Every page supports Hebrew and right-to-left text: set the text
   direction from the language, use start and end in place of left and
   right, and keep code left-to-right. Never put a secret, a token, a
