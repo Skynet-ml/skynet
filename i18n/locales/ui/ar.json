@@ -4817,7 +4817,7 @@
   "artifacts.kit.judge.title": "الحَكَم",
   "artifacts.kit.judge.prompt": "موجّه الحَكَم",
   "artifacts.kit.judge.default_prompt": "اقرأ الصف واختر التصنيف الأنسب له.",
-  "artifacts.kit.judge.test": "اختبر على {n} صف مصنف",
+  "artifacts.kit.judge.test": "اختبر على {n} من الصفوف المصنفة",
   "artifacts.kit.judge.need_labels": "صنّف بعض الصفوف أولًا، ثم اختبر الحَكَم عليها.",
   "artifacts.kit.judge.running": "جارٍ الاختبار: {done} من {total} صف",
   "artifacts.kit.judge.agreement": "يتفق الحَكَم مع تصنيفاتك في {percent}% من الصفوف ({agreed} من {total}).",

@@ -10200,7 +10200,7 @@ const ui_ar: Partial<Record<MessageKey, string>> = {
   "artifacts.kit.judge.need_labels": "صنّف بعض الصفوف أولًا، ثم اختبر الحَكَم عليها.",
   "artifacts.kit.judge.prompt": "موجّه الحَكَم",
   "artifacts.kit.judge.running": "جارٍ الاختبار: {done} من {total} صف",
-  "artifacts.kit.judge.test": "اختبر على {n} صف مصنف",
+  "artifacts.kit.judge.test": "اختبر على {n} من الصفوف المصنفة",
   "artifacts.kit.judge.title": "الحَكَم",
   "artifacts.kit.load_failed": "لم يتم تحميل الصفوف.",
   "artifacts.kit.model.budget_needed": "وافق على ميزانية في المحادثة لاستخدام النموذج.",

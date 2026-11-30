@@ -1352,3 +1352,49 @@ void it("a conflict row takes a newer change from a read, and Keep mine writes o
   assert.equal(api.rows[0]!.values.label, "spam");
   view.unmount();
 });
+
+void it("text typed while a save of the row is out keeps the revision the user saw after a conflict", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  const write = api.writeColumns;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let first = true;
+  const shifted = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1, rev: "rB", current: { text: "other row", label: null } } };
+  api.writeColumns = async (id, writes) => {
+    if (!first) return write(id, writes);
+    first = false;
+    api.writes.push(writes);
+    await gate;
+    api.rows[0]!.rev = "rB";
+    api.rows[0]!.values.text = "other row";
+    throw shifted;
+  };
+  await click(button(view.host, "spam"));
+  const reason = view.host.querySelector<HTMLInputElement>('input[type="text"]')!;
+  await type(reason, "typed on the old record");
+  release();
+  await settle();
+  api.writeError = shifted;
+  await blur(reason);
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r1");
+  view.unmount();
+});
+
+void it("a choice keeps the revision the user saw for the row's other typed text", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  await type(numberInput(view.host), "1.5");
+  await click(button(view.host, "spam"));
+  api.rows[0]!.rev = "rZ";
+  api.rows[0]!.values.text = "other row";
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  await type(numberInput(view.host), "0.5");
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1, rev: "rZ", current: { text: "other row", label: null } } };
+  await blur(numberInput(view.host));
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r1+");
+  view.unmount();
+});

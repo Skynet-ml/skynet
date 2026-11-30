@@ -390,6 +390,10 @@ function LiveView({
     [current, data, drafts, dropDrafts, view.controls],
   );
 
+  // A row keeps the revision the user saw while it has typed text.
+  const keepBases = data.keepBases;
+  React.useEffect(() => keepBases(Object.keys(allDrafts).map(Number)), [allDrafts, keepBases]);
+
   // Typed text on every row goes out when the view closes, as on a move. Text that
   // is not valid stays in the row store, so the next view shows it again.
   const closeWith = React.useRef({ allDrafts, data, controls: view.controls });
