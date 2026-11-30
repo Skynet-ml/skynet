@@ -77,6 +77,11 @@ _STOP_GRACE_SECONDS = 3.0
 # The stop signals of the turn whose tool runs the current code and of the
 # turns above it: a coding-agent hand-off runs a nested turn in a tool thread.
 _TURN_STOP: ContextVar[tuple[threading.Event, ...]] = ContextVar("pi_turn_stop", default=())
+# The artifact write tools whose ``content`` argument streams into the pane's
+# draft tab (SKY-1059). ``update_artifact`` finds and replaces, so it has no text to show.
+_STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
+_STREAMED_ARG = "content"
+TOOL_ARGS_PATCH_EVENT = "tool_args_patch"
 
 
 class PiBridgeError(RuntimeError):
@@ -439,7 +444,9 @@ class PiEventTranslator:
     The reply reaches the user through a reply tool (``submit``) whose
     argument streams as ``message_patch``; a plain-text final answer streams
     the same way. Text written beside a tool call is taken back with
-    ``message_reset``, as the old loop never showed it.
+    ``message_reset``, as the old loop never showed it. An artifact write
+    tool's ``content`` argument streams as ``tool_args_patch``
+    ``{index, tool, chunk}``, keyed like its ``tool_pending`` row.
     """
 
     def __init__(
@@ -466,6 +473,8 @@ class PiEventTranslator:
         self._text_reply = ""
         self._reply_index: int | None = None
         self._tool_index: dict[int, int] = {}
+        # One extractor per streamed call, keyed by its content index in the message.
+        self._content: dict[int, tuple[int, str, _NativeSubmitArgExtractor]] = {}
         self.error: str | None = None
         self.settled = False
 
@@ -501,6 +510,7 @@ class PiEventTranslator:
             self._extractor.reset()
             self._reply_index = None
             self._tool_index = {}
+            self._content = {}
             self._emit({"event": TOOL_PENDING_CLEAR_EVENT, "data": {}})
         elif kind == "message_update":
             self._update(event.get("assistantMessageEvent") or {})
@@ -534,8 +544,17 @@ class PiEventTranslator:
                 self._reply_index = content_index
             elif tool and tool not in self._skip:
                 self._emit({"event": TOOL_PENDING_EVENT, "data": {"index": index, "tool": tool}})
-        elif kind == "toolcall_delta" and update.get("contentIndex") == self._reply_index:
-            self._patch(self._extractor.feed(update.get("delta") or ""))
+                if tool in _STREAMED_CONTENT_TOOLS:
+                    self._content[content_index] = (index, tool, _NativeSubmitArgExtractor(_STREAMED_ARG))
+        elif kind == "toolcall_delta":
+            content_index = update.get("contentIndex")
+            if content_index == self._reply_index:
+                self._patch(self._extractor.feed(update.get("delta") or ""))
+            elif content_index in self._content:
+                index, tool, extractor = self._content[content_index]
+                chunk = extractor.feed(update.get("delta") or "")
+                if chunk:
+                    self._emit({"event": TOOL_ARGS_PATCH_EVENT, "data": {"index": index, "tool": tool, "chunk": chunk}})
 
     def _end(self, message: dict[str, Any]) -> None:
         """Settle one finished message.

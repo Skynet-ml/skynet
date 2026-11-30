@@ -621,6 +621,29 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [patchMessages],
   );
 
+  // An artifact call's text, streamed into its placeholder row's arguments.
+  const appendToolContent = React.useCallback(
+    (key: string, id: string, chunk: string) => {
+      patchMessages(key, (prev) => {
+        const last = prev[prev.length - 1];
+        if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
+        let changed = false;
+        const toolCalls = last.toolCalls.map((t) => {
+          if (t.id !== id || t.status !== "running") return t;
+          changed = true;
+          const args = (t.payload?.arguments ?? {}) as Record<string, unknown>;
+          const content = typeof args.content === "string" ? args.content : "";
+          return { ...t, payload: { ...(t.payload ?? {}), arguments: { ...args, content: content + chunk } } };
+        });
+        if (!changed) return prev;
+        const next = prev.slice();
+        next[next.length - 1] = { ...last, toolCalls };
+        return next;
+      });
+    },
+    [patchMessages],
+  );
+
   /** Flag or clear a call the auto-review stopped, so its turn's header counts only calls that did not run. */
   const markAutoReviewDenied = React.useCallback(
     (key: string, id: string, denied: boolean) => {
@@ -660,6 +683,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // a capacity error after it gets only the manual retry (SKY-705).
       let ranTools = false;
       let pendingSeq = 0;
+      // The placeholder row of each pending call in the current model step, by its
+      // `tool_pending` index, so an artifact call's streamed text reaches its row.
+      const pendingRows = new Map<number, string>();
       // Rows for calls the model wrote but never ran (a failed parse, a
       // denied step) must not outlive the turn as spinning pills.
       const dropPendingRows = () =>
@@ -877,7 +903,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 return next;
               });
             },
-            onToolPending: ({ tool }) => {
+            onToolPending: ({ tool, index }) => {
               if (ended()) return;
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchSession(key, {
@@ -886,11 +912,21 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   { p1: tool },
                 ),
               });
-              pushToolCall(key, pendingToolCall(tool, pendingSeq++, Date.now()));
+              const row = pendingToolCall(tool, pendingSeq++, Date.now());
+              if (index !== undefined) pendingRows.set(index, row.id);
+              pushToolCall(key, row);
             },
             onToolPendingClear: () => {
               if (ended()) return;
+              pendingRows.clear();
               dropPendingRows();
+            },
+            // The row's card sends the text to the pane's draft tab; `tool_start`
+            // then replaces the row and its text with the full arguments (SKY-1059).
+            onToolArgsPatch: ({ index, chunk }) => {
+              if (ended()) return;
+              const id = pendingRows.get(index);
+              if (id) appendToolContent(key, id, chunk);
             },
             onToolStart: (ev) => {
               if (ended()) return;
@@ -1106,6 +1142,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     },
     [
       appendReply,
+      appendToolContent,
       appendToolOutput,
       eventContext,
       finishToolCall,

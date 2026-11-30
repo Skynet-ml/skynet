@@ -33,7 +33,14 @@ export function dispatchGeneralistEvent(
     }
     case "tool_pending": {
       const tool = String(data.tool ?? "");
-      if (tool) handlers.onToolPending?.({ tool });
+      if (tool)
+        handlers.onToolPending?.(typeof data.index === "number" ? { tool, index: data.index } : { tool });
+      break;
+    }
+    case "tool_args_patch": {
+      const chunk = String(data.chunk ?? "");
+      if (typeof data.index === "number" && chunk)
+        handlers.onToolArgsPatch?.({ index: data.index, tool: String(data.tool ?? ""), chunk });
       break;
     }
     case "tool_pending_clear":
