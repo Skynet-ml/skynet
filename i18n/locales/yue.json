@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "冇叫 {name} 嘅 MCP 伺服器連線。",
     "mcp_connection.unknown_connector": "未知連接器：{name}。請先將佢當 MCP 伺服器連接。",
     "mcp_connection.invalid_preset": "呢個 MCP 伺服器唔喺清單入面。",
-    "mcp_connection.invalid_request": "請提供預設，或者名稱同 MCP 伺服器網址。"
+    "mcp_connection.invalid_request": "請提供預設，或者名稱同 MCP 伺服器網址。",
+    "artifacts.not_found": "呢個成品唔存在，或者唔係你嘅。",
+    "artifacts.content_too_large": "成品內容超過 1 MB 上限。",
+    "artifacts.text_unstorable": "文字入面有一個儲存唔到嘅字元。",
+    "artifacts.update.no_match": "要替換嘅文字唔喺成品入面。",
+    "artifacts.update.multiple_matches": "要替換嘅文字喺成品入面出現咗 {count} 次。請提供較長而且獨一無二嘅文字。",
+    "artifacts.bridge.no_dataset": "呢個成品冇數據集。喺對話入面揀一個數據集，然後再用一次成品。",
+    "artifacts.bridge.busy": "數據集正忙住處理另一個改動。請再試一次。",
+    "artifacts.bridge.too_many_columns": "呢個改動加咗太多新欄。上限係 {max}。",
+    "artifacts.bridge.conflict": "成品讀完之後，第 {row_id} 行改咗。請再讀一次，然後再試。",
+    "artifacts.bridge.storage_key_too_large": "要儲存嘅值超過咗單一鍵嘅上限。",
+    "artifacts.bridge.storage_full": "成品嘅儲存空間已經滿咗。",
+    "artifacts.bridge.model_unavailable": "呢部伺服器用唔到模型呼叫。",
+    "artifacts.bridge.budget_needed": "呢個成品冇預算。喺對話入面設定一個上限，然後再用一次成品。",
+    "artifacts.bridge.cap_reached": "呢個成品用咗 {spent_cents} 仙，上限係 {cap_cents} 仙。喺對話入面提高上限，然後再用一次成品。",
+    "artifacts.bridge.model_unpriced": "呢個模型冇價錢，所以成品唔可以呼叫佢。",
+    "artifacts.bridge.model_failed": "模型呼叫失敗。請再試一次。",
+    "artifacts.bridge.model_pending": "之前一次模型呼叫嘅費用仲未結算。請稍後再試。",
+    "artifacts.bridge.model_refused": "模型供應商拒絕咗呢次呼叫。"
   }
 }

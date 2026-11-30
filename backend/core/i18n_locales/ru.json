@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "Нет подключения к MCP-серверу с именем {name}.",
     "mcp_connection.unknown_connector": "Неизвестный коннектор: {name}. Сначала подключите его как MCP-сервер.",
     "mcp_connection.invalid_preset": "Этого MCP-сервера нет в списке.",
-    "mcp_connection.invalid_request": "Укажите пресет либо имя и URL MCP-сервера."
+    "mcp_connection.invalid_request": "Укажите пресет либо имя и URL MCP-сервера.",
+    "artifacts.not_found": "Этот артефакт не существует или не принадлежит вам.",
+    "artifacts.content_too_large": "Содержимое артефакта превышает лимит 1 МБ.",
+    "artifacts.text_unstorable": "Текст содержит символ, который нельзя сохранить.",
+    "artifacts.update.no_match": "Текста для замены нет в артефакте.",
+    "artifacts.update.multiple_matches": "Текст для замены встречается в артефакте {count} раз. Укажите более длинный уникальный текст.",
+    "artifacts.bridge.no_dataset": "У этого артефакта нет набора данных. Выберите набор в чате, затем снова используйте артефакт.",
+    "artifacts.bridge.busy": "Набор данных занят другим изменением. Повторите попытку.",
+    "artifacts.bridge.too_many_columns": "Изменение добавляет слишком много новых столбцов. Лимит: {max}.",
+    "artifacts.bridge.conflict": "Строка {row_id} изменилась после того, как артефакт её прочитал. Прочитайте её снова и повторите попытку.",
+    "artifacts.bridge.storage_key_too_large": "Значение для сохранения превышает лимит для одного ключа.",
+    "artifacts.bridge.storage_full": "Хранилище артефакта заполнено.",
+    "artifacts.bridge.model_unavailable": "Вызовы модели недоступны на этом сервере.",
+    "artifacts.bridge.budget_needed": "У этого артефакта нет бюджета. Задайте лимит в чате, затем снова используйте артефакт.",
+    "artifacts.bridge.cap_reached": "Этот артефакт потратил {spent_cents} центов из лимита {cap_cents} центов. Повысьте лимит в чате, затем снова используйте артефакт.",
+    "artifacts.bridge.model_unpriced": "У этой модели нет цены, поэтому артефакт не может её вызвать.",
+    "artifacts.bridge.model_failed": "Вызов модели не удался. Повторите попытку.",
+    "artifacts.bridge.model_pending": "Стоимость предыдущего вызова модели ещё не рассчитана. Повторите попытку через минуту.",
+    "artifacts.bridge.model_refused": "Поставщик модели отклонил вызов."
   }
 }

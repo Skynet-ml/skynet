@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "Aucune connexion de serveur MCP nommée {name}.",
     "mcp_connection.unknown_connector": "Connecteur inconnu : {name}. Connectez-le d'abord comme serveur MCP.",
     "mcp_connection.invalid_preset": "Ce serveur MCP n'est pas dans la liste.",
-    "mcp_connection.invalid_request": "Indiquez un préréglage, ou un nom et une URL de serveur MCP."
+    "mcp_connection.invalid_request": "Indiquez un préréglage, ou un nom et une URL de serveur MCP.",
+    "artifacts.not_found": "Cet artefact n’existe pas ou ne vous appartient pas.",
+    "artifacts.content_too_large": "Le contenu de l’artefact dépasse la limite de 1 Mo.",
+    "artifacts.text_unstorable": "Le texte contient un caractère qui ne peut pas être enregistré.",
+    "artifacts.update.no_match": "Le texte à remplacer n’est pas dans l’artefact.",
+    "artifacts.update.multiple_matches": "Le texte à remplacer apparaît {count} fois dans l’artefact. Donnez un texte plus long et unique.",
+    "artifacts.bridge.no_dataset": "Cet artefact n’a pas de jeu de données. Choisissez-en un dans le chat, puis utilisez à nouveau l’artefact.",
+    "artifacts.bridge.busy": "Le jeu de données est occupé par une autre modification. Réessayez.",
+    "artifacts.bridge.too_many_columns": "La modification ajoute trop de nouvelles colonnes. La limite est de {max}.",
+    "artifacts.bridge.conflict": "La ligne {row_id} a changé après que l’artefact l’a lue. Relisez-la, puis réessayez.",
+    "artifacts.bridge.storage_key_too_large": "La valeur à enregistrer dépasse la limite pour une clé.",
+    "artifacts.bridge.storage_full": "Le stockage de l’artefact est plein.",
+    "artifacts.bridge.model_unavailable": "Les appels au modèle ne sont pas disponibles sur ce serveur.",
+    "artifacts.bridge.budget_needed": "Cet artefact n’a pas de budget. Définissez un plafond dans le chat, puis utilisez à nouveau l’artefact.",
+    "artifacts.bridge.cap_reached": "Cet artefact a dépensé {spent_cents} centimes de son plafond de {cap_cents} centimes. Augmentez le plafond dans le chat, puis utilisez à nouveau l’artefact.",
+    "artifacts.bridge.model_unpriced": "Ce modèle n’a pas de prix, l’artefact ne peut donc pas l’appeler.",
+    "artifacts.bridge.model_failed": "L’appel au modèle a échoué. Réessayez.",
+    "artifacts.bridge.model_pending": "Le coût d’un appel précédent au modèle n’est pas encore réglé. Réessayez dans un instant.",
+    "artifacts.bridge.model_refused": "Le fournisseur du modèle a refusé l’appel."
   }
 }

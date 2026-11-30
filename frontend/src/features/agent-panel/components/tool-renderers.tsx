@@ -10,6 +10,7 @@ import { isArtifactTool } from "../lib/tool-meta";
 import { hostOf } from "../lib/tool-results";
 
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
+import { listenForBudgetQuestions } from "./ArtifactBudgetCard";
 import { ArtifactCard } from "./ArtifactCard";
 import { ArtifactQuestionSlot } from "./ArtifactQuestionCard";
 import { GithubReposCard } from "./GithubReposCard";
@@ -67,6 +68,10 @@ export interface ToolRenderer {
   /** The card also renders while the call runs, for an artifact's live text. */
   live?: boolean;
 }
+
+// The budget question of an artifact's Model block (SKY-1050) is one more
+// question under its card, so it shows only in the chat.
+listenForBudgetQuestions();
 
 // One renderer for every artifact tool, matched by name in `getToolRenderer`.
 // The artifact's open question (SKY-1049) shows under its card.

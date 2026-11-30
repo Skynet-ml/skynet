@@ -4749,5 +4749,13 @@
   "artifacts.question.dataset.text": "Das Artefakt liest und schreibt einen Datensatz. Wähle einen deiner Datensätze und nutze das Artefakt dann erneut.",
   "artifacts.question.dataset.empty": "Das Artefakt liest und schreibt einen Datensatz, aber du hast keine eigenen Datensätze. Lade einen hoch und nutze das Artefakt dann erneut.",
   "artifacts.question.dismiss": "Nicht jetzt",
-  "artifacts.question.failed": "Die Auswahl wurde nicht gespeichert. Versuche es erneut."
+  "artifacts.question.failed": "Die Auswahl wurde nicht gespeichert. Versuche es erneut.",
+  "artifacts.budget.needed.title": "Budget für dieses Artefakt festlegen",
+  "artifacts.budget.needed.text": "Dieses Artefakt fordert einen kostenpflichtigen Modellaufruf an. Ein Aufruf kostet {low} bis {high}. Legen Sie ein Limit fest und nutzen Sie das Artefakt dann erneut.",
+  "artifacts.budget.needed.text_no_estimate": "Dieses Artefakt fordert einen kostenpflichtigen Modellaufruf an. Legen Sie ein Limit fest und nutzen Sie das Artefakt dann erneut.",
+  "artifacts.budget.needed.byok": "Dieses Artefakt fordert einen Modellaufruf mit Ihrem eigenen Schlüssel an. {term.appName} berechnet keine Modellgebühr. Ihr Anbieter rechnet direkt über Ihren Schlüssel ab, und dieses Limit begrenzt diese Kosten nicht. Legen Sie ein Limit fest und nutzen Sie das Artefakt dann erneut.",
+  "artifacts.budget.set": "Limit von {amount} festlegen",
+  "artifacts.budget.reached.title": "Dieses Artefakt hat sein Budgetlimit erreicht",
+  "artifacts.budget.reached.text": "Dieses Artefakt hat {spent} von seinem Limit von {cap} ausgegeben. Erhöhen Sie das Limit und nutzen Sie das Artefakt dann erneut.",
+  "artifacts.budget.raise": "Limit auf {amount} erhöhen"
 }

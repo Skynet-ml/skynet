@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "No hay ninguna conexión de servidor MCP llamada {name}.",
     "mcp_connection.unknown_connector": "Conector desconocido: {name}. Conéctalo primero como servidor MCP.",
     "mcp_connection.invalid_preset": "Este servidor MCP no está en la lista.",
-    "mcp_connection.invalid_request": "Indica un preajuste, o un nombre y una URL de servidor MCP."
+    "mcp_connection.invalid_request": "Indica un preajuste, o un nombre y una URL de servidor MCP.",
+    "artifacts.not_found": "Este artefacto no existe o no es tuyo.",
+    "artifacts.content_too_large": "El contenido del artefacto supera el límite de 1 MB.",
+    "artifacts.text_unstorable": "El texto contiene un carácter que no se puede guardar.",
+    "artifacts.update.no_match": "El texto que quieres reemplazar no está en el artefacto.",
+    "artifacts.update.multiple_matches": "El texto que quieres reemplazar aparece {count} veces en el artefacto. Indica un texto más largo y único.",
+    "artifacts.bridge.no_dataset": "Este artefacto no tiene un conjunto de datos. Elige uno en el chat y luego vuelve a usar el artefacto.",
+    "artifacts.bridge.busy": "El conjunto de datos está ocupado con otro cambio. Inténtalo de nuevo.",
+    "artifacts.bridge.too_many_columns": "El cambio añade demasiadas columnas nuevas. El límite es {max}.",
+    "artifacts.bridge.conflict": "La fila {row_id} cambió después de que el artefacto la leyera. Vuelve a leerla y reinténtalo.",
+    "artifacts.bridge.storage_key_too_large": "El valor que quieres guardar supera el límite de una clave.",
+    "artifacts.bridge.storage_full": "El almacenamiento del artefacto está lleno.",
+    "artifacts.bridge.model_unavailable": "Las llamadas al modelo no están disponibles en este servidor.",
+    "artifacts.bridge.budget_needed": "Este artefacto no tiene presupuesto. Define un límite en el chat y luego vuelve a usar el artefacto.",
+    "artifacts.bridge.cap_reached": "Este artefacto gastó {spent_cents} centavos de su límite de {cap_cents} centavos. Sube el límite en el chat y luego vuelve a usar el artefacto.",
+    "artifacts.bridge.model_unpriced": "Este modelo no tiene precio, así que el artefacto no puede llamarlo.",
+    "artifacts.bridge.model_failed": "La llamada al modelo falló. Inténtalo de nuevo.",
+    "artifacts.bridge.model_pending": "El costo de una llamada anterior al modelo aún no está liquidado. Inténtalo de nuevo en un momento.",
+    "artifacts.bridge.model_refused": "El proveedor del modelo rechazó la llamada."
   }
 }

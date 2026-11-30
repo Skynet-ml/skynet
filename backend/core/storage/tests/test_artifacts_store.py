@@ -298,6 +298,27 @@ def test_bind_dataset_sets_the_dataset_for_the_owner_only(engine: Engine) -> Non
     assert store.get(_OWNER, record.id).dataset_id == "ds-1"
 
 
+def test_set_budget_keeps_the_budget_and_the_cap_for_the_owner_only(engine: Engine) -> None:
+    """A new artifact has no budget; the owner keeps one, another account changes nothing (SKY-1050)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    assert (record.budget_id, record.budget_cap_cents) == (None, None)
+    changed = store.set_budget(_OWNER, record.id, "budget-1", 500)
+    assert (changed.budget_id, changed.budget_cap_cents) == ("budget-1", 500)
+    with pytest.raises(ArtifactNotFoundError):
+        store.set_budget(_OTHER, record.id, "budget-2", 900)
+    kept = store.get(_OWNER, record.id)
+    assert (kept.budget_id, kept.budget_cap_cents) == ("budget-1", 500)
+
+
+def test_set_budget_never_lowers_the_kept_cap(engine: Engine) -> None:
+    """A slower request that writes an older, lower cap keeps the higher cap (SKY-1050)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    store.set_budget(_OWNER, record.id, "budget-1", 1000)
+    assert store.set_budget(_OWNER, record.id, "budget-1", 500).budget_cap_cents == 1000
+
+
 def test_mark_label_write_keeps_the_first_time(engine: Engine) -> None:
     """The first data write sets ``first_label_write_at``; a later write keeps it (SKY-1049)."""
     store = ArtifactStore(engine)

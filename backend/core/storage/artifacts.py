@@ -101,6 +101,7 @@ class ArtifactRecord:
     kind: str
     title: str
     dataset_id: str | None
+    budget_id: str | None
     budget_cap_cents: int | None
     latest_version: int
     content: str
@@ -251,6 +252,7 @@ def _to_record(row: ArtifactModel, content: str) -> ArtifactRecord:
         kind=row.kind,
         title=row.title,
         dataset_id=row.dataset_id,
+        budget_id=row.budget_id,
         budget_cap_cents=row.budget_cap_cents,
         latest_version=row.latest_version,
         content=content,
@@ -617,6 +619,31 @@ class ArtifactStore:
         with Session(self._engine) as session:
             row = self._owned(session, username, artifact_id, lock=True)
             row.dataset_id = dataset_id
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+            session.refresh(row)
+            return _to_record(row, self._content(session, row.id, row.latest_version))
+
+    def set_budget(self, username: str, artifact_id: str, budget_id: str, cap_cents: int) -> ArtifactRecord:
+        """Keep the artifact's execution budget and the cap the user set (SKY-1050).
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+            budget_id: The owner's execution budget for the artifact's model calls.
+            cap_cents: The cap, the total of that budget. The kept cap never
+                falls, so a slower concurrent request cannot write an older cap.
+
+        Returns:
+            The artifact after the change.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            row = self._owned(session, username, artifact_id, lock=True)
+            row.budget_id = budget_id
+            row.budget_cap_cents = max(cap_cents, row.budget_cap_cents or 0)
             row.updated_at = datetime.now(UTC)
             session.commit()
             session.refresh(row)

@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "Não existe nenhuma ligação a servidor MCP chamada {name}.",
     "mcp_connection.unknown_connector": "Conector desconhecido: {name}. Ligue-o primeiro como servidor MCP.",
     "mcp_connection.invalid_preset": "Este servidor MCP não está na lista.",
-    "mcp_connection.invalid_request": "Indique uma predefinição, ou um nome e um URL de servidor MCP."
+    "mcp_connection.invalid_request": "Indique uma predefinição, ou um nome e um URL de servidor MCP.",
+    "artifacts.not_found": "Este artefato não existe ou não é seu.",
+    "artifacts.content_too_large": "O conteúdo do artefato ultrapassa o limite de 1 MB.",
+    "artifacts.text_unstorable": "O texto contém um caractere que não pode ser salvo.",
+    "artifacts.update.no_match": "O texto a substituir não está no artefato.",
+    "artifacts.update.multiple_matches": "O texto a substituir aparece {count} vezes no artefato. Informe um texto mais longo e único.",
+    "artifacts.bridge.no_dataset": "Este artefato não tem um conjunto de dados. Escolha um no chat e depois use o artefato de novo.",
+    "artifacts.bridge.busy": "O conjunto de dados está ocupado com outra alteração. Tente de novo.",
+    "artifacts.bridge.too_many_columns": "A alteração adiciona colunas novas demais. O limite é {max}.",
+    "artifacts.bridge.conflict": "A linha {row_id} mudou depois que o artefato a leu. Leia-a de novo e tente outra vez.",
+    "artifacts.bridge.storage_key_too_large": "O valor a salvar ultrapassa o limite de uma chave.",
+    "artifacts.bridge.storage_full": "O armazenamento do artefato está cheio.",
+    "artifacts.bridge.model_unavailable": "Chamadas ao modelo não estão disponíveis neste servidor.",
+    "artifacts.bridge.budget_needed": "Este artefato não tem orçamento. Defina um limite no chat e depois use o artefato de novo.",
+    "artifacts.bridge.cap_reached": "Este artefato gastou {spent_cents} centavos do seu limite de {cap_cents} centavos. Aumente o limite no chat e depois use o artefato de novo.",
+    "artifacts.bridge.model_unpriced": "Este modelo não tem preço, então o artefato não pode chamá-lo.",
+    "artifacts.bridge.model_failed": "A chamada ao modelo falhou. Tente de novo.",
+    "artifacts.bridge.model_pending": "O custo de uma chamada anterior ao modelo ainda não foi liquidado. Tente de novo em instantes.",
+    "artifacts.bridge.model_refused": "O provedor do modelo recusou a chamada."
   }
 }
