@@ -42,7 +42,7 @@ export function ArtifactFrame({
   // A new document gets a new iframe, so its sandbox and its counts start fresh.
   return (
     <LiveFrame
-      key={frame.doc}
+      key={token}
       doc={frame.doc}
       scripts={frame.scripts}
       token={token}
@@ -84,7 +84,15 @@ function LiveFrame({
   React.useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+  const live = React.useRef(true);
+  React.useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
   const move = React.useCallback(() => {
+    if (!live.current) return;
     setMoved(true);
     onErrorRef.current(msg("artifacts.frame_navigated"));
   }, []);
@@ -116,11 +124,14 @@ function LiveFrame({
   }, [waits, wait, loads, move]);
 
   const shown = scripts ? ready : loads > 0;
-  const onLoad = () => {
-    const now = counts.current;
-    if (scripts ? now.loads > now.lefts : now.loads > 0) return move();
-    setLoads(++now.loads);
-  };
+  // The load and the leave message come from different task sources, so the browser can
+  // run the load first. The check waits one task for a leave message on its way.
+  const onLoad = () =>
+    setTimeout(() => {
+      const now = counts.current;
+      if (scripts ? now.loads > now.lefts : now.loads > 0) return move();
+      if (live.current) setLoads(++now.loads);
+    }, 0);
   if (moved) return <div className="h-full min-h-0 w-full bg-white" />;
   return (
     <div className="relative h-full min-h-0 w-full bg-white">
