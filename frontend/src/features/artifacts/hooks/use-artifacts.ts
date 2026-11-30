@@ -73,7 +73,11 @@ export interface PaneState {
   tabs: readonly PaneTab[];
   /** `CHANGES_TAB` or a tab's key. */
   selected: string;
+  /** The calls whose writing tab the user closed; their later drafts add no tab. */
+  closed: readonly string[];
 }
+
+type TabState = Omit<PaneState, "closed">;
 
 export type PaneAction =
   | ({ type: "open" } & ArtifactOpen)
@@ -85,7 +89,7 @@ export type PaneAction =
   | { type: "title"; key: string; title: string }
   | { type: "version"; key: string; version: number | null };
 
-export const EMPTY_PANE: PaneState = { tabs: [], selected: CHANGES_TAB };
+export const EMPTY_PANE: PaneState = { tabs: [], selected: CHANGES_TAB, closed: [] };
 
 const draftKey = (callId: string) => `draft:${callId}`;
 
@@ -93,13 +97,36 @@ const draftKey = (callId: string) => `draft:${callId}`;
  * Apply one change to the pane's tabs.
  *
  * Args:
- *   state: The tabs and the selection.
+ *   state: The tabs, the selection and the closed writing calls.
  *   action: The change.
  *
  * Returns:
  *   The new state. Closing a tab never deletes its artifact.
  */
 export function paneReducer(state: PaneState, action: PaneAction): PaneState {
+  const inner = action.type === "record" ? action.action : action;
+  let closed = state.closed;
+  const without = (callId: string) => closed.filter((c) => c !== callId);
+  if (inner.type === "draft") {
+    // Chunks come fast, so without this a closed writing tab would come back at once.
+    const { callId, replaces } = inner.draft;
+    if (closed.includes(callId)) return state;
+    if (replaces && closed.includes(replaces)) return { ...state, closed: [...without(replaces), callId] };
+  } else if (inner.type === "open" && inner.callId && closed.includes(inner.callId)) {
+    // The saved artifact is news, so the finished call still opens its tab once.
+    closed = without(inner.callId);
+  } else if (inner.type === "draft_end" && closed.includes(inner.callId)) {
+    return { ...state, closed: without(inner.callId) };
+  } else if (inner.type === "close") {
+    const tab = state.tabs.find((t) => t.key === inner.key);
+    if (tab?.writing && tab.callId) closed = [...closed, tab.callId];
+  }
+  const next = reduceTabs(state, action);
+  return next === state && closed === state.closed ? state : { tabs: next.tabs, selected: next.selected, closed };
+}
+
+/** Apply one change to the tabs and the selection; `paneReducer` keeps the closed calls. */
+function reduceTabs(state: TabState, action: PaneAction): TabState {
   switch (action.type) {
     case "open": {
       const replaced = action.callId ? draftKey(action.callId) : null;
@@ -154,7 +181,7 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
           ? state.tabs.filter((t) => t !== placeholder)
           : state.tabs.map((t) => (t === placeholder ? { ...t, key, id: draft.artifactId } : t));
         const selected = state.selected === from ? key : state.selected;
-        const next = paneReducer({ tabs, selected }, { type: "draft", draft: { ...draft, replaces: undefined } });
+        const next = reduceTabs({ tabs, selected }, { type: "draft", draft: { ...draft, replaces: undefined } });
         return { ...next, selected };
       }
       const existing = state.tabs.find((t) => t.key === key);
@@ -215,11 +242,11 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
             t.key === key ? { ...t, writing: false, callId: null, draft: null, failed: true } : t,
           ),
         };
-      return paneReducer(state, { type: "close", key });
+      return reduceTabs(state, { type: "close", key });
     }
     case "record": {
       // A pane off screen keeps its tabs current, but its selection stays, so a phone opens no dialog.
-      const next = paneReducer(state, action.action);
+      const next = reduceTabs(state, action.action);
       const kept = state.selected === CHANGES_TAB || next.tabs.some((t) => t.key === state.selected);
       return { ...next, selected: kept ? state.selected : next.selected };
     }
@@ -327,9 +354,10 @@ export function useArtifactPane(
       );
       if (detail.replaces && started.delete(detail.replaces)) started.add(detail.callId);
       // Only a draft's start shows the pane, so a user who hides it keeps it hidden.
-      if (started.has(detail.callId) || !visible) return;
+      // A start off screen counts too, so the step's return does not show the pane.
+      if (started.has(detail.callId)) return;
       started.add(detail.callId);
-      onOpenRef.current?.();
+      if (visible) onOpenRef.current?.();
     };
     const end = (e: Event) => {
       const detail = (e as CustomEvent<ArtifactDraftEnd>).detail;

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 
+import { JSDOM } from "jsdom";
+
 import {
   FRAME_ERROR,
   FRAME_LEFT,
@@ -119,28 +121,45 @@ test("an error with no text posts an empty message, not \"undefined\"", () => {
 });
 
 test("a same-page link scrolls in the frame and does not move the frame to another page", () => {
-  const { context, on } = runHook("t1");
+  const hook = /<script>(\(function\(\)\{[\s\S]*?)<\/script>/.exec(frameDocument("html", "", "t1")?.doc ?? "")?.[1];
+  assert.ok(hook);
+  const dom = new JSDOM(
+    '<a id="spaced" href=" #intro "><b>in</b></a><a id="coded" href="#a%20b">c</a><a id="bare" href="#">t</a>' +
+      '<a id="bad" href="#%zz">z</a><a id="out" href="https://example.test/#intro">o</a><a id="none">n</a>' +
+      '<svg><a id="svg" xlink:href="#step"><text>s</text></a></svg>' +
+      '<map><area id="area" href="#intro"></map><p id="intro"></p><p id="a b"></p><p id="step"></p>',
+    { runScripts: "outside-only" },
+  );
+  const { window } = dom;
   const scrolled: string[] = [];
-  const element = (id: string) => ({ scrollIntoView: () => scrolled.push(id) });
-  context.document = { getElementById: (id: string) => (id === "a b" || id === "top" ? element(id) : null) };
-  context.scrollTo = (x: number, y: number) => scrolled.push(`top:${x},${y}`);
-  const click = (href: string | null) => {
-    let prevented = false;
-    const link = { getAttribute: (name: string) => (name === "href" ? href : null) };
-    on.click?.({
-      target: { closest: (selector: string) => (href !== null && selector.includes("[href]") ? link : null) },
-      preventDefault: () => (prevented = true),
-    });
-    return prevented;
+  window.Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.id);
   };
-  assert.equal(click("#a%20b"), true);
-  assert.equal(click("#"), true);
-  assert.equal(click("#top"), true);
-  assert.equal(click("#missing"), true);
+  window.scrollTo = (() => scrolled.push("top")) as typeof window.scrollTo;
+  window.eval(hook);
+  const click = (id: string, child = false) => {
+    const link = window.document.getElementById(id);
+    assert.ok(link);
+    const target = child ? link.firstElementChild : link;
+    const event = new window.MouseEvent("click", { bubbles: true, cancelable: true });
+    target?.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(click("spaced", true), true);
+  assert.equal(click("coded"), true);
+  assert.equal(click("bare"), true);
+  assert.equal(click("bad"), true);
+  assert.equal(click("svg"), true);
+  assert.equal(click("area"), true);
   // A link to another page keeps its default, so the frame's leave check still sees it.
-  assert.equal(click("https://example.test/#a"), false);
-  assert.equal(click(null), false);
-  assert.deepEqual(scrolled, ["a b", "top:0,0", "top"]);
+  assert.equal(click("out"), false);
+  assert.equal(click("none"), false);
+  assert.deepEqual(scrolled, ["intro", "a b", "top", "step", "intro"]);
+  window.close();
+});
+
+test("the svg frame, which runs no scripts, carries no hook script", () => {
+  assert.doesNotMatch(frameDocument("svg", "<svg></svg>", "t1")?.doc ?? "", /<script/);
 });
 
 test("a download name is safe and has an extension", () => {

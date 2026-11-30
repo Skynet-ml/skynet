@@ -106,7 +106,7 @@ void it("closing the selected tab selects its neighbor, then Changes", () => {
   state = paneReducer(state, { type: "close", key: "a2" });
   assert.equal(state.selected, "a1");
   state = paneReducer(state, { type: "close", key: "a1" });
-  assert.deepEqual(state, { tabs: [], selected: CHANGES_TAB });
+  assert.deepEqual(state, EMPTY_PANE);
   assert.equal(paneReducer(state, { type: "select", key: "gone" }), state);
 });
 
@@ -619,6 +619,46 @@ void it("a draft from a hidden wizard step does not ask to show the pane", async
   assert.equal(document.querySelector('[role="dialog"]'), null);
   await act(async () => endArtifactDraft({ callId: "c-hidden-draft", artifactId: null, failed: false }));
   await view.unmount();
+});
+
+void it("a draft that starts in a hidden step does not show the pane when the step comes back", async () => {
+  let opened = 0;
+  const pane = (hidden: boolean) => (
+    <div hidden={hidden}>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />
+    </div>
+  );
+  const view = await mount(pane(true));
+  const draft = { callId: "c-hidden-back", artifactId: null, title: "", kind: null, content: null };
+  await act(async () => publishArtifactDraft(draft));
+  await view.render(pane(false));
+  await act(async () => publishArtifactDraft({ ...draft, content: "# x" }));
+  assert.equal(opened, 0);
+  await act(async () => endArtifactDraft({ callId: "c-hidden-back", artifactId: null, failed: false }));
+  await view.unmount();
+});
+
+void it("a writing tab that the user closes stays closed until its call ends", () => {
+  const draft = (callId: string, content: string, replaces?: string) =>
+    ({ type: "draft", draft: { callId, artifactId: null, title: "T", kind: "html", content, replaces } }) as const;
+  let state = paneReducer(EMPTY_PANE, draft("c1", "<p>"));
+  state = paneReducer(state, { type: "close", key: "draft:c1" });
+  state = paneReducer(state, draft("c1", "<p>more"));
+  assert.deepEqual(state.tabs, []);
+  assert.equal(state.selected, CHANGES_TAB);
+  // The saved artifact still opens once its call ends.
+  state = paneReducer(state, { type: "open", id: "a1", callId: "c1", title: "T" });
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1"]);
+  // A started call that takes over a closed placeholder stays closed too.
+  state = paneReducer(state, draft("pending:0", ""));
+  state = paneReducer(state, { type: "close", key: "draft:pending:0" });
+  state = paneReducer(state, draft("c2", "<p>", "pending:0"));
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1"]);
+  state = paneReducer(state, { type: "draft_end", callId: "c2", artifactId: null, failed: true });
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1"]);
+  // The next turn's placeholder opens a tab again.
+  state = paneReducer(state, draft("pending:0", ""));
+  assert.deepEqual(state.tabs.map((t) => t.key), ["a1", "draft:pending:0"]);
 });
 
 void it("a hidden pane still records the tab that a finished call opens", async () => {

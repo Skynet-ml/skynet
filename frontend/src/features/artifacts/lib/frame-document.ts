@@ -82,7 +82,9 @@ function errorHook(token: string): string {
   return (
     `<script>(function(){var P=parent;function send(m){P.postMessage({type:${type},token:${t},message:m==null?"":String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
-    `addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a[href],area[href]"),h=a&&a.getAttribute("href");` +
+    // The URL parser trims spaces, and an inline SVG link may use xlink:href.
+    `addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a,area"),` +
+    `h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").trim();` +
     `if(!h||h.charAt(0)!=="#")return;e.preventDefault();var id=h.slice(1);try{id=decodeURIComponent(id)}catch(x){}` +
     `var el=id&&document.getElementById(id);if(el)el.scrollIntoView();else if(!id||id.toLowerCase()==="top")scrollTo(0,0)},true);` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
@@ -91,12 +93,12 @@ function errorHook(token: string): string {
   );
 }
 
-function head(token: string, style = ""): string {
+function head(token: string | null, style = ""): string {
   return (
     `<!doctype html><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `${errorHook(token)}${style ? `<style>${style}</style>` : ""}`
+    `${token === null ? "" : errorHook(token)}${style ? `<style>${style}</style>` : ""}`
   );
 }
 
@@ -155,7 +157,7 @@ export function frameDocument(
     case "svg":
       return {
         doc:
-          head("", "html,body{margin:0;height:100%;background:#fff}body{display:grid;place-items:center}svg{max-width:100%;max-height:100vh}") +
+          head(null, "html,body{margin:0;height:100%;background:#fff}body{display:grid;place-items:center}svg{max-width:100%;max-height:100vh}") +
           content,
         scripts: false,
       };
