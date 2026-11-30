@@ -89,7 +89,8 @@ export function PaneHost({
   /** Bring the chat on screen before "Show in chat" scrolls to the card. */
   onShowChat?: () => void;
 }) {
-  const [state, dispatch] = useArtifactPane(onOpen, enabled);
+  const root = React.useRef<HTMLDivElement>(null);
+  const [state, dispatch] = useArtifactPane(onOpen, enabled, root);
   const tabs = enabled ? state.tabs : [];
   const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
   const select = (key: string) => dispatch({ type: "select", key });
@@ -102,17 +103,17 @@ export function PaneHost({
       active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={root} className="flex h-full min-h-0 flex-col">
+      {/* A group of buttons, not a tablist: a tablist may hold only tabs, and each tab has a close button. */}
       {!phone && tabs.length > 0 && (
         <div
-          role="tablist"
+          role="group"
           aria-label={msg("artifacts.tabs")}
           className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-border/60 px-2"
         >
           <button
             type="button"
-            role="tab"
-            aria-selected={state.selected === CHANGES_TAB}
+            aria-current={state.selected === CHANGES_TAB || undefined}
             className={cn(tabClass(state.selected === CHANGES_TAB), "px-2.5")}
             onClick={() => select(CHANGES_TAB)}
           >
@@ -126,8 +127,7 @@ export function PaneHost({
               <div key={tab.key} className={cn(tabClass(active), "ps-2.5 pe-1")}>
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-current={active || undefined}
                   className="min-w-0 truncate"
                   onClick={() => select(tab.key)}
                 >

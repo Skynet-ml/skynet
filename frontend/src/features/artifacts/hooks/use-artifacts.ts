@@ -208,8 +208,8 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
   }
 }
 
-// How many panes listen now; with none, a chat card opens the artifact itself.
-let hosts = 0;
+// A pane on screen sets this while `openArtifact` dispatches; with none, a chat card opens the artifact itself.
+let shown = false;
 
 /**
  * Open an artifact's tab in the pane and select it.
@@ -221,8 +221,9 @@ let hosts = 0;
  *   False when no pane is on screen to show it.
  */
 export function openArtifact(open: ArtifactOpen): boolean {
+  shown = false;
   window.dispatchEvent(new CustomEvent<ArtifactOpen>(ARTIFACT_OPEN_EVENT, { detail: open }));
-  return hosts > 0;
+  return shown;
 }
 
 /** Show what a running artifact call writes, in the artifact's tab. */
@@ -241,6 +242,8 @@ export function endArtifactDraft(end: ArtifactDraftEnd): void {
  * Args:
  *   onOpen: Called when an event opens or selects an artifact, so the host can show the pane.
  *   enabled: False leaves the events alone, so the pane shows only Changes.
+ *   root: The pane's element. Under a `hidden` ancestor (a wizard step not on
+ *     screen) the pane takes no card click and does not ask to be shown.
  *
  * Returns:
  *   The tabs and selection, and the dispatch for the pane's own controls.
@@ -248,6 +251,7 @@ export function endArtifactDraft(end: ArtifactDraftEnd): void {
 export function useArtifactPane(
   onOpen?: () => void,
   enabled = true,
+  root?: React.RefObject<HTMLElement | null>,
 ): [PaneState, React.Dispatch<PaneAction>] {
   const [state, dispatch] = React.useReducer(paneReducer, EMPTY_PANE);
   const onOpenRef = React.useRef(onOpen);
@@ -256,8 +260,17 @@ export function useArtifactPane(
   }, [onOpen]);
   React.useEffect(() => {
     if (!enabled) return;
+    // UnifiedWizard keeps a visited step mounted under `hidden`.
+    const onScreen = () => !root?.current?.closest("[hidden]");
     const open = (e: Event) => {
-      dispatch({ type: "open", ...(e as CustomEvent<ArtifactOpen>).detail });
+      const detail = (e as CustomEvent<ArtifactOpen>).detail;
+      if (!onScreen()) {
+        // A finished call still settles its tab; a card click goes to the card's own dialog.
+        if (detail.callId) dispatch({ type: "open", ...detail });
+        return;
+      }
+      shown = true;
+      dispatch({ type: "open", ...detail });
       onOpenRef.current?.();
     };
     const started = new Set<string>();
@@ -265,22 +278,24 @@ export function useArtifactPane(
       const detail = (e as CustomEvent<ArtifactDraft>).detail;
       dispatch({ type: "draft", draft: detail });
       // Only a draft's start shows the pane, so a user who hides it keeps it hidden.
-      if (started.has(detail.callId)) return;
+      if (started.has(detail.callId) || !onScreen()) return;
       started.add(detail.callId);
       onOpenRef.current?.();
     };
-    const end = (e: Event) =>
-      dispatch({ type: "draft_end", ...(e as CustomEvent<ArtifactDraftEnd>).detail });
-    hosts++;
+    const end = (e: Event) => {
+      const detail = (e as CustomEvent<ArtifactDraftEnd>).detail;
+      // Placeholder ids (`pending:0`) start again each turn, so the next draft shows the pane again.
+      started.delete(detail.callId);
+      dispatch({ type: "draft_end", ...detail });
+    };
     window.addEventListener(ARTIFACT_OPEN_EVENT, open);
     window.addEventListener(ARTIFACT_DRAFT_EVENT, draft);
     window.addEventListener(ARTIFACT_DRAFT_END_EVENT, end);
     return () => {
-      hosts--;
       window.removeEventListener(ARTIFACT_OPEN_EVENT, open);
       window.removeEventListener(ARTIFACT_DRAFT_EVENT, draft);
       window.removeEventListener(ARTIFACT_DRAFT_END_EVENT, end);
     };
-  }, [enabled]);
+  }, [enabled, root]);
   return [state, dispatch];
 }
