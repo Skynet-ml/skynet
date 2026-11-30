@@ -281,6 +281,7 @@ export function hardeningBridgeApi(nodes: readonly EdgeCaseNode[] | null): Bridg
     storageSet: refuse,
     modelCall: refuse,
     modelEstimate: refuse,
+    connectorCall: refuse,
   };
 }
 

@@ -161,6 +161,7 @@ void it("the hardening routes serve the session's nodes and refuse every other m
     api.storageSet("hardening:e1", "k", 1),
     api.modelCall("hardening:e1", { model: "m", prompt: "p" }),
     api.modelEstimate("hardening:e1", { model: "m", prompt: "p" }),
+    api.connectorCall("hardening:e1", { connector: "github", tool: "browse", args: {} }),
   ];
   for (const call of refused) await assert.rejects(call, { status: 403 });
   assert.equal(((await hardeningBridgeApi(null).dataRead("x", { limit: 5 })) as { total: number }).total, 0);
@@ -206,6 +207,7 @@ void it("the view's frame reads the session, gets no verdict method, and falls b
   await ask("v1", "hardening.verdict", { exploit_id: "e1", confirmed: true });
   await ask("f1", "fix.approve", {});
   await ask("w1", "data.write_columns", { rows: [{ id: 0, rev: "0", values: { verdict: "confirmed" } }] });
+  await ask("c1", "connectors.call", { connector: "github", tool: "browse", args: {} });
   await flush();
   const byId = (id: string) => replies.find((r) => r.id === id);
   assert.equal(byId("r1")?.ok, true);
@@ -213,6 +215,8 @@ void it("the view's frame reads the session, gets no verdict method, and falls b
   assert.equal(byId("v1")?.error?.code, "unknown_method");
   assert.equal(byId("f1")?.error?.code, "unknown_method");
   assert.equal(byId("w1")?.error?.code, "forbidden");
+  // A connector call gets no grant question: the view has no connector access at all.
+  assert.equal(byId("c1")?.error?.code, "forbidden");
   // A page that fails in the frame is an invalid view: the user gets the catalog renderer.
   await act(async () => {
     window.dispatchEvent(

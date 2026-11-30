@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "Dieses Modell hat keinen Preis, daher kann das Artefakt es nicht aufrufen.",
     "artifacts.bridge.model_failed": "Der Modellaufruf ist fehlgeschlagen. Versuchen Sie es erneut.",
     "artifacts.bridge.model_pending": "Die Kosten eines früheren Modellaufrufs sind noch nicht abgerechnet. Versuchen Sie es gleich erneut.",
-    "artifacts.bridge.model_refused": "Der Modellanbieter hat den Aufruf abgelehnt."
+    "artifacts.bridge.model_refused": "Der Modellanbieter hat den Aufruf abgelehnt.",
+    "artifacts.bridge.connector_grant_needed": "Erlaube diesem Artefakt im Chat, {connector_name} zu nutzen, und nutze das Artefakt dann erneut.",
+    "artifacts.bridge.connector_bad_args": "Die Argumente passen nicht zum Werkzeug {tool}."
   }
 }

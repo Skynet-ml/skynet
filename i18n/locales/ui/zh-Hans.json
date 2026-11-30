@@ -4760,5 +4760,11 @@
   "artifacts.budget.set": "设置 {amount} 的上限",
   "artifacts.budget.reached.title": "此产物已达到预算上限",
   "artifacts.budget.reached.text": "此产物已用掉 {cap} 上限中的 {spent}。请提高上限，然后再次使用此产物。",
-  "artifacts.budget.raise": "将上限提高到 {amount}"
+  "artifacts.budget.raise": "将上限提高到 {amount}",
+  "artifacts.question.connector.title": "允许此成品使用 {connector}？",
+  "artifacts.question.connector.text": "此成品请求运行你的 {connector} 连接中的“{tool}”工具。它只获得结果，绝不会获得你的凭据。",
+  "artifacts.question.connector.allow": "允许此成品使用",
+  "artifacts.question.connector.deny": "拒绝",
+  "artifacts.question.connector.tool.browse": "列出文件",
+  "artifacts.question.connector.tool.preview": "预览行"
 }

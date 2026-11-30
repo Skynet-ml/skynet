@@ -4760,5 +4760,11 @@
   "artifacts.budget.set": "Задать лимит {amount}",
   "artifacts.budget.reached.title": "Этот артефакт достиг лимита бюджета",
   "artifacts.budget.reached.text": "Этот артефакт потратил {spent} из лимита {cap}. Повысьте лимит, затем снова используйте артефакт.",
-  "artifacts.budget.raise": "Повысить лимит до {amount}"
+  "artifacts.budget.raise": "Повысить лимит до {amount}",
+  "artifacts.question.connector.title": "Разрешить этому артефакту использовать {connector}?",
+  "artifacts.question.connector.text": "Этот артефакт просит запустить инструмент «{tool}» вашего подключения {connector}. Он получает результат, но никогда не получает ваши учётные данные.",
+  "artifacts.question.connector.allow": "Разрешить для этого артефакта",
+  "artifacts.question.connector.deny": "Отклонить",
+  "artifacts.question.connector.tool.browse": "список файлов",
+  "artifacts.question.connector.tool.preview": "предпросмотр строк"
 }

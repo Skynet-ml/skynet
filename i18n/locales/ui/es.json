@@ -4760,5 +4760,11 @@
   "artifacts.budget.set": "Definir un límite de {amount}",
   "artifacts.budget.reached.title": "Este artefacto alcanzó su límite de presupuesto",
   "artifacts.budget.reached.text": "Este artefacto gastó {spent} de su límite de {cap}. Sube el límite y luego vuelve a usar el artefacto.",
-  "artifacts.budget.raise": "Subir el límite a {amount}"
+  "artifacts.budget.raise": "Subir el límite a {amount}",
+  "artifacts.question.connector.title": "¿Permitir que este artefacto use {connector}?",
+  "artifacts.question.connector.text": "Este artefacto pide ejecutar la herramienta \"{tool}\" de tu conexión con {connector}. Recibe el resultado, nunca tus credenciales.",
+  "artifacts.question.connector.allow": "Permitir para este artefacto",
+  "artifacts.question.connector.deny": "Denegar",
+  "artifacts.question.connector.tool.browse": "listar archivos",
+  "artifacts.question.connector.tool.preview": "vista previa de filas"
 }

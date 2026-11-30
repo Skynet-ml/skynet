@@ -4760,5 +4760,11 @@
   "artifacts.budget.set": "הגדרת תקרה של {amount}",
   "artifacts.budget.reached.title": "התוצר הגיע לתקרת התקציב",
   "artifacts.budget.reached.text": "התוצר הוציא {spent} מתוך תקרה של {cap}. כדאי להעלות את התקרה, ואז להשתמש בתוצר שוב.",
-  "artifacts.budget.raise": "העלאת התקרה ל-{amount}"
+  "artifacts.budget.raise": "העלאת התקרה ל-{amount}",
+  "artifacts.question.connector.title": "לאשר לתוצר להשתמש ב-{connector}?",
+  "artifacts.question.connector.text": "התוצר מבקש להריץ את הכלי \"{tool}\" של החיבור שלכם ל-{connector}. הוא מקבל את התוצאה, אף פעם לא את פרטי הגישה שלכם.",
+  "artifacts.question.connector.allow": "אישור לתוצר הזה",
+  "artifacts.question.connector.deny": "דחייה",
+  "artifacts.question.connector.tool.browse": "רשימת קבצים",
+  "artifacts.question.connector.tool.preview": "תצוגה מקדימה של שורות"
 }

@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "این مدل قیمت ندارد، بنابراین خروجی نمی‌تواند آن را فراخوانی کند.",
     "artifacts.bridge.model_failed": "فراخوانی مدل ناموفق بود. دوباره تلاش کنید.",
     "artifacts.bridge.model_pending": "هزینه یک فراخوانی قبلی مدل هنوز تسویه نشده است. کمی بعد دوباره تلاش کنید.",
-    "artifacts.bridge.model_refused": "ارائه‌دهنده مدل فراخوانی را رد کرد."
+    "artifacts.bridge.model_refused": "ارائه‌دهنده مدل فراخوانی را رد کرد.",
+    "artifacts.bridge.connector_grant_needed": "در گفتگو اجازه دهید این مصنوع از {connector_name} استفاده کند، سپس دوباره از مصنوع استفاده کنید.",
+    "artifacts.bridge.connector_bad_args": "آرگومان‌ها با ابزار {tool} سازگار نیستند."
   }
 }

@@ -6,8 +6,8 @@ import { listDatasets } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { CircleNotch } from "@/shared/ui/icons";
 
-import { bindArtifactDataset, bridgeApi } from "../lib/api";
-import { createBridgeHost, type BridgeApi } from "../lib/bridge-host";
+import { bindArtifactDataset, bridgeApi, grantArtifactConnector } from "../lib/api";
+import { askChatForGrant, createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
 import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
@@ -48,6 +48,22 @@ async function askForDataset(artifactId: string): Promise<void> {
     },
   };
   window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question }));
+}
+
+/**
+ * Ask in the chat whether the artifact may use one of the user's connectors (SKY-1052).
+ *
+ * Args:
+ *   request: The artifact, the connector and the tool the call runs.
+ *
+ * Returns:
+ *   True once the allow is kept; false for a deny, a dismiss, or no answer in time.
+ */
+function askForConnector(request: ConnectorGrantRequest): Promise<boolean> {
+  return askChatForGrant(request, {
+    grant: grantArtifactConnector,
+    text: msg,
+  });
 }
 
 /**
@@ -151,6 +167,7 @@ function LiveFrame({
       frame: () => ref.current?.contentWindow,
       api,
       onNoDataset: (id) => void askForDataset(id),
+      onGrant: askForConnector,
       leaves: () => counts.current.lefts,
     });
     const listen = (event: MessageEvent) => {

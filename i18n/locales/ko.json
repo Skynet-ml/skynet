@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "이 모델에는 가격이 없어서 아티팩트가 호출할 수 없습니다.",
     "artifacts.bridge.model_failed": "모델 호출에 실패했습니다. 다시 시도하세요.",
     "artifacts.bridge.model_pending": "이전 모델 호출의 비용이 아직 정산되지 않았습니다. 잠시 후 다시 시도하세요.",
-    "artifacts.bridge.model_refused": "모델 제공업체가 호출을 거부했습니다."
+    "artifacts.bridge.model_refused": "모델 제공업체가 호출을 거부했습니다.",
+    "artifacts.bridge.connector_grant_needed": "채팅에서 이 아티팩트가 {connector_name}을(를) 사용하도록 허용한 다음 아티팩트를 다시 사용하세요.",
+    "artifacts.bridge.connector_bad_args": "인수가 {tool} 도구에 맞지 않습니다."
   }
 }

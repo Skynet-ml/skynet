@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "Ce modèle n’a pas de prix, l’artefact ne peut donc pas l’appeler.",
     "artifacts.bridge.model_failed": "L’appel au modèle a échoué. Réessayez.",
     "artifacts.bridge.model_pending": "Le coût d’un appel précédent au modèle n’est pas encore réglé. Réessayez dans un instant.",
-    "artifacts.bridge.model_refused": "Le fournisseur du modèle a refusé l’appel."
+    "artifacts.bridge.model_refused": "Le fournisseur du modèle a refusé l’appel.",
+    "artifacts.bridge.connector_grant_needed": "Autorisez cet artefact à utiliser {connector_name} dans le chat, puis réutilisez l’artefact.",
+    "artifacts.bridge.connector_bad_args": "Les arguments ne conviennent pas à l’outil {tool}."
   }
 }

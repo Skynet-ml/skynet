@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "呢個模型冇價錢，所以成品唔可以呼叫佢。",
     "artifacts.bridge.model_failed": "模型呼叫失敗。請再試一次。",
     "artifacts.bridge.model_pending": "之前一次模型呼叫嘅費用仲未結算。請稍後再試。",
-    "artifacts.bridge.model_refused": "模型供應商拒絕咗呢次呼叫。"
+    "artifacts.bridge.model_refused": "模型供應商拒絕咗呢次呼叫。",
+    "artifacts.bridge.connector_grant_needed": "喺對話入面允許呢個成品用 {connector_name}，然後再用一次成品。",
+    "artifacts.bridge.connector_bad_args": "啲參數唔啱 {tool} 工具。"
   }
 }

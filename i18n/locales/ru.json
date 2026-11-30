@@ -488,6 +488,8 @@
     "artifacts.bridge.model_unpriced": "У этой модели нет цены, поэтому артефакт не может её вызвать.",
     "artifacts.bridge.model_failed": "Вызов модели не удался. Повторите попытку.",
     "artifacts.bridge.model_pending": "Стоимость предыдущего вызова модели ещё не рассчитана. Повторите попытку через минуту.",
-    "artifacts.bridge.model_refused": "Поставщик модели отклонил вызов."
+    "artifacts.bridge.model_refused": "Поставщик модели отклонил вызов.",
+    "artifacts.bridge.connector_grant_needed": "Разрешите в чате этому артефакту использовать {connector_name}, затем снова используйте артефакт.",
+    "artifacts.bridge.connector_bad_args": "Аргументы не подходят для инструмента {tool}."
   }
 }

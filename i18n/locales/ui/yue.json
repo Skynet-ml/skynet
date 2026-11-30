@@ -4760,5 +4760,11 @@
   "artifacts.budget.set": "設定 {amount} 嘅上限",
   "artifacts.budget.reached.title": "呢個成品已經到咗預算上限",
   "artifacts.budget.reached.text": "呢個成品用咗 {cap} 上限入面嘅 {spent}。調高上限，然後再用一次成品。",
-  "artifacts.budget.raise": "將上限調高到 {amount}"
+  "artifacts.budget.raise": "將上限調高到 {amount}",
+  "artifacts.question.connector.title": "允許呢個成品用 {connector}？",
+  "artifacts.question.connector.text": "呢個成品想執行你 {connector} 連接嘅「{tool}」工具。佢只會攞到結果，永遠攞唔到你嘅憑證。",
+  "artifacts.question.connector.allow": "允許呢個成品",
+  "artifacts.question.connector.deny": "拒絕",
+  "artifacts.question.connector.tool.browse": "列出檔案",
+  "artifacts.question.connector.tool.preview": "預覽資料列"
 }
