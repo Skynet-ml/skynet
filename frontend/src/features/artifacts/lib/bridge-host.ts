@@ -34,6 +34,7 @@ import {
   type ModelEstimate,
   // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 } from "./bridge-protocol.ts";
+import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
 
 /** The bridge routes the host calls, one function for each method. */
 export interface BridgeApi {
@@ -115,7 +116,7 @@ export interface GrantQuestionDeps {
   /** Keep the user's allow for the artifact and the connector. */
   grant: (artifactId: string, connector: string) => Promise<unknown>;
   /** The translated text of a UI message. */
-  text: (key: string, params?: Record<string, string>) => string;
+  text: (key: MessageKey, params?: Record<string, string>) => string;
   /** Show the question in the chat. The default sends the chat's question event. */
   dispatch?: (question: ArtifactQuestion) => void;
   waitMs?: number;
@@ -144,7 +145,9 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
     const answer = new Promise<boolean>((done) => {
       resolve = done;
     });
+    let answered = false;
     const finish = (allowed: boolean) => {
+      answered = true;
       clearTimeout(timer);
       if (openGrants.get(id) === entry) openGrants.delete(id);
       resolve(allowed);
@@ -165,6 +168,8 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
         { id: "deny", label: text("artifacts.question.connector.deny") },
       ],
       choose: async (choiceId) => {
+        // A question that timed out only closes: no call waits for its grant any more.
+        if (answered) return true;
         if (choiceId !== "allow") {
           finish(false);
           return true;

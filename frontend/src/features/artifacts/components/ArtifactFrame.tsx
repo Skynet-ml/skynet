@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { listDatasets } from "@/shared/lib/api";
-import { msg, type MessageKey } from "@/shared/lib/messages";
+import { msg } from "@/shared/lib/messages";
 import { CircleNotch } from "@/shared/ui/icons";
 
 import { bindArtifactDataset, bridgeApi, grantArtifactConnector } from "../lib/api";
@@ -62,7 +62,7 @@ async function askForDataset(artifactId: string): Promise<void> {
 function askForConnector(request: ConnectorGrantRequest): Promise<boolean> {
   return askChatForGrant(request, {
     grant: grantArtifactConnector,
-    text: (key, params) => msg(key as MessageKey, params),
+    text: msg,
   });
 }
 

@@ -767,7 +767,8 @@ describe("askChatForGrant", () => {
     assert.equal(await answer, false);
     void askChatForGrant(req, { ...deps, waitMs: 5 });
     assert.notEqual(shown[1], shown[0]);
+    // The old card closes on any choice, and keeps no grant that no call waits for.
     assert.equal(await shown[0]!.choose("allow"), true);
-    assert.deepEqual(granted, [`${req.artifactId}:github`]);
+    assert.deepEqual(granted, []);
   });
 });
