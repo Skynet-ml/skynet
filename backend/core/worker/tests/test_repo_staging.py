@@ -611,6 +611,71 @@ def test_a_host_cli_the_client_picked_fails_the_setup_check(monkeypatch: pytest.
     assert (caught.value.section, caught.value.key) == ("proposer", "host_cli")
 
 
+def _filled_in_proposer() -> dict[str, Any]:
+    """Return a stored proposer whose host CLI local mode filled in, with its ``host_cli_auto`` mark.
+
+    Returns:
+        The proposer as the stored run request saves it.
+    """
+    proposer = BlackboxProposer()
+    proposer.host_cli = "claude"
+    proposer.model_fields_set.discard("host_cli")
+    stored = proposer.model_dump(mode="json")
+    assert stored[HOST_CLI_AUTO_KEY] is True
+    return stored
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
+        {"mode": "single", "engine": BLACKBOX_ENGINE_META_HARNESS},
+        {"mode": "single", "engine": "gepa"},
+        {"mode": "auto"},
+    ],
+)
+def test_a_filled_in_host_cli_with_no_files_proposer_is_cleared_from_the_staged_payload(
+    strategy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clear a filled-in host CLI and its mark: no engine loop runs a host CLI, so the run binds none (SKY-978).
+
+    Args:
+        strategy: A run strategy whose engine runs its built-in proposer.
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    payload = {**_payload("c" * 40), "strategy": strategy, "proposer": _filled_in_proposer()}
+
+    staged_payload, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
+    staged.cleanup()
+
+    assert staged_payload[repo_staging.REPO_SNAPSHOT_KEY]["file_proposer"] is False
+    assert staged_payload["proposer"]["host_cli"] is None
+    assert HOST_CLI_AUTO_KEY not in staged_payload["proposer"]
+
+
+@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS])
+def test_a_picked_host_cli_with_no_files_proposer_fails_the_setup_check(
+    engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a host CLI that the client picked, also on an engine-loop run with no [proposer] entry (SKY-978).
+
+    Args:
+        engine: An engine whose tool loop runs no host CLI.
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    payload = {
+        **_payload("c" * 40),
+        "strategy": {"mode": "single", "engine": engine},
+        "proposer": {"host_cli": "claude"},
+    }
+
+    with pytest.raises(ConstraintsError, match=f"{ENGINES[engine].label} runs only its built-in proposer") as caught:
+        _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
+
+    assert (caught.value.section, caught.value.key) == ("proposer", "host_cli")
+    assert payload["proposer"] == {"host_cli": "claude"}
+
+
 _RUN_ONLY = 'version = 1\n[run]\nentry = "run.py:main"\n'
 _PROPOSER_MCP = {
     "ascent.toml": _RUN_ONLY + '[proposer]\nmcp = "agent.mcp.json"\n',
