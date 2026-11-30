@@ -287,7 +287,9 @@ class ReactOnPi:
                 return await self._submit(args)
             tool = self._react.tools.get(name)
             if tool is None:
-                return ToolOutcome(f"Unknown tool: {name}", is_error=True)
+                # A bare "Unknown tool" left the agent claiming the action happened anyway (SKY-745).
+                callable_tools = ", ".join(self._react.tools)
+                return ToolOutcome(f"Unknown tool: {name}. You can call: {callable_tools}.", is_error=True)
             try:
                 # Gated tools block on the event loop for approvals, so they run off it.
                 value = await _in_thread(tool, args)
