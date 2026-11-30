@@ -509,6 +509,48 @@ void it("on a phone the artifact opens as a modal dialog that takes focus and cl
   await view.unmount();
 });
 
+void it("on a phone the dialog closes when the agent moves the wizard to another step", async () => {
+  const view = await mount(
+    <div>
+      <PaneHost phone changes={<p>{CHANGES_TEXT}</p>} />
+    </div>,
+  );
+  await act(async () => void openArtifact({ id: "a1", title: "Plan" }));
+  await flush();
+  assert.ok(document.querySelector('[role="dialog"]'));
+  await act(async () => void ((view.host.firstElementChild as HTMLElement).hidden = true));
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  await view.unmount();
+});
+
+void it("after a call saves, the pane does not show the version before it", async () => {
+  let answer = "OLD_TEXT";
+  respond = (url) =>
+    url.includes("/account/experience")
+      ? RESPOND(url)
+      : answer === "wait"
+        ? new Promise<Response>(() => {})
+        : Promise.resolve(
+            url.endsWith("/versions")
+              ? Response.json([])
+              : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: `# ${answer}`, latest_version: 1 }),
+          );
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  assert.ok(view.host.textContent?.includes("OLD_TEXT"));
+  await act(async () =>
+    publishArtifactDraft({ callId: "c1", artifactId: "a1", title: "", kind: null, content: "# NEW_TEXT" }),
+  );
+  answer = "wait";
+  await act(async () => void openArtifact({ id: "a1", callId: "c1" }));
+  await flush();
+  assert.ok(!view.host.textContent?.includes("OLD_TEXT"), "the old version does not come back");
+  await view.unmount();
+  respond = RESPOND;
+});
+
 void it("with no pane on screen a card click opens the artifact full screen", async () => {
   const view = await mount(
     <ArtifactCard
@@ -678,17 +720,37 @@ void it("a writing tab the user closed and opened again shows the running call's
   let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "A" });
   state = paneReducer(state, draft("one"));
   state = paneReducer(state, { type: "close", key: "a1" });
-  assert.deepEqual(paneReducer(state, draft("two")).tabs, []);
+  state = paneReducer(state, draft("two"));
+  assert.deepEqual(state.tabs, []);
+  // The call sends its text once, so the reopened tab shows it with no new chunk.
   state = paneReducer(state, { type: "open", id: "a1" });
   assert.equal(state.tabs[0]?.writing, true);
   assert.equal(state.tabs[0]?.callId, "c1");
+  assert.equal(state.tabs[0]?.draft, "two");
   // The next chunk does not take the user back from Changes.
   state = paneReducer(state, { type: "select", key: CHANGES_TAB });
-  state = paneReducer(state, draft("two"));
+  state = paneReducer(state, draft("three"));
   assert.equal(state.selected, CHANGES_TAB);
   assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.draft, "three");
+  assert.deepEqual(state.closed, []);
+});
+
+void it("an older call's save of a closed tab shows the newer call that still writes it", () => {
+  const draft = (callId: string, content: string) =>
+    ({ type: "draft", draft: { callId, artifactId: "a1", title: "", kind: null, content } }) as const;
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1", title: "A" });
+  state = paneReducer(state, draft("c1", "one"));
+  state = paneReducer(state, { type: "close", key: "a1" });
+  state = paneReducer(state, draft("c2", "two"));
+  state = paneReducer(state, { type: "close", key: "a1" });
+  state = paneReducer(state, { type: "open", id: "a1", callId: "c1" });
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.callId, "c2");
   assert.equal(state.tabs[0]?.draft, "two");
   assert.deepEqual(state.closed, []);
+  state = paneReducer(state, { type: "open", id: "a1", callId: "c2" });
+  assert.equal(state.tabs[0]?.writing, false);
 });
 
 void it("a card click while a call writes selects the tab and keeps the draft", () => {

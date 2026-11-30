@@ -69,14 +69,19 @@ export interface PaneTab {
   failed: boolean;
   /** Bumps when the artifact changed, so the pane reads it again. */
   reload: number;
+  /** A call saved the artifact, so the pane's last read is older than it. */
+  stale: boolean;
 }
 
 export interface PaneState {
   tabs: readonly PaneTab[];
   /** `CHANGES_TAB` or a tab's key. */
   selected: string;
-  /** The calls whose writing tab the user closed, with that tab's key; their later drafts add no tab. */
-  closed: ReadonlyArray<{ callId: string; key: string }>;
+  /**
+   * The calls whose writing tab the user closed, with that tab's key and the call's
+   * latest text; their later drafts add no tab.
+   */
+  closed: ReadonlyArray<{ callId: string; key: string; draft: string | null }>;
 }
 
 type TabState = Omit<PaneState, "closed">;
@@ -116,31 +121,42 @@ function freeSlot(tabs: readonly PaneTab[], key: string): string {
 export function paneReducer(state: PaneState, action: PaneAction): PaneState {
   const inner = action.type === "record" ? action.action : action;
   let closed = state.closed;
-  let lifted: { callId: string; key: string } | undefined;
+  let lifted: PaneState["closed"][number] | undefined;
   const has = (callId: string) => closed.some((c) => c.callId === callId);
   const without = (callId: string) => closed.filter((c) => c.callId !== callId);
   if (inner.type === "draft") {
-    // Chunks come fast, so without this a closed writing tab would come back at once.
-    const { callId, replaces, artifactId } = inner.draft;
-    if (has(callId)) return state;
+    // Chunks come fast, so without this a closed writing tab would come back at once. A
+    // call sends its text once, so the closed call keeps it for a reopen to show.
+    const { callId, replaces, artifactId, content } = inner.draft;
+    if (has(callId))
+      return { ...state, closed: closed.map((c) => (c.callId === callId ? { ...c, draft: content } : c)) };
     if (replaces && has(replaces))
-      return { ...state, closed: [...without(replaces), { callId, key: artifactId ?? draftKey(callId) }] };
+      return {
+        ...state,
+        closed: [...without(replaces), { callId, key: artifactId ?? draftKey(callId), draft: content }],
+      };
   } else if (inner.type === "open") {
-    // The saved artifact is news, so the finished call still opens its tab once. An open
-    // of the artifact again shows the draft of the call whose tab the user closed, so the
-    // tab writes again for that call and its next chunk does not select it.
-    if (!inner.callId) lifted = closed.find((c) => c.key === inner.id);
-    const kept = closed.filter((c) => c.callId !== inner.callId && c.key !== inner.id);
+    // The saved artifact is news, so the finished call still opens its tab once. The open
+    // shows the newest other call whose tab the user closed, so the tab writes again for
+    // that call and its next chunk does not select it.
+    const others = closed.filter((c) => c.callId !== inner.callId);
+    const writers = others.filter((c) => c.key === inner.id);
+    lifted = writers[writers.length - 1];
+    const kept = others.filter((c) => c.key !== inner.id);
     if (kept.length !== closed.length) closed = kept;
   } else if (inner.type === "draft_end" && has(inner.callId)) {
     return { ...state, closed: without(inner.callId) };
   } else if (inner.type === "close") {
     const tab = state.tabs.find((t) => t.key === inner.key);
-    if (tab?.writing && tab.callId) closed = [...closed, { callId: tab.callId, key: tab.key }];
+    if (tab?.writing && tab.callId) closed = [...closed, { callId: tab.callId, key: tab.key, draft: tab.draft }];
   }
   const next = reduceTabs(state, action);
   const tabs = lifted
-    ? next.tabs.map((t) => (t.key === lifted.key ? { ...t, writing: true, callId: lifted.callId } : t))
+    ? next.tabs.map((t) =>
+        t.key === lifted.key
+          ? { ...t, writing: true, callId: lifted.callId, draft: lifted.draft, stale: false }
+          : t,
+      )
     : next.tabs;
   return next === state && closed === state.closed ? state : { tabs, selected: next.selected, closed };
 }
@@ -164,6 +180,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
         draft: null,
         failed: false,
         reload: 0,
+        stale: false,
       };
       // A card click while a call writes only selects the tab, so the draft stays on screen.
       if (existing?.writing && !action.callId) return { tabs: state.tabs, selected: action.id };
@@ -183,6 +200,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
         draft: null,
         failed: false,
         reload: base.reload + 1,
+        stale: Boolean(action.callId),
       };
       const tabs = state.tabs.filter((t) => t.key !== action.id);
       const at = replaced ? tabs.findIndex((t) => t.key === replaced) : -1;
@@ -225,6 +243,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
                   draft: draft.content,
                   failed: false,
                   version: null,
+                  stale: false,
                 }
               : t,
           ),
@@ -243,6 +262,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
         draft: draft.content,
         failed: false,
         reload: 0,
+        stale: false,
       };
       return { tabs: [...state.tabs, tab], selected: key };
     }
@@ -255,7 +275,9 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
         return {
           ...state,
           tabs: state.tabs.map((t) =>
-            t.key === key ? { ...t, writing: false, callId: null, draft: null, reload: t.reload + 1 } : t,
+            t.key === key
+              ? { ...t, writing: false, callId: null, draft: null, reload: t.reload + 1, stale: false }
+              : t,
           ),
         };
       // A new artifact that failed keeps its tab with the failure; a dropped row takes its tab away.

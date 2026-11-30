@@ -132,9 +132,10 @@ function errorHook(token: string): string {
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
     // The hook's listeners come first, so the artifact cannot stop them. A load event the
-    // artifact makes is not trusted, and the artifact cannot change isTrusted.
+    // artifact makes is not trusted, and the artifact cannot change isTrusted. A forged
+    // pagehide would make the host count one leave too many and miss a later move.
     `addEventListener("load",function(e){if(e.isTrusted&&e.target===document)P.postMessage({type:${ready},token:T},"*")},true);` +
-    `addEventListener("pagehide",function(){P.postMessage({type:${left},token:T},"*")},true);})()</script>`
+    `addEventListener("pagehide",function(e){if(e.isTrusted)P.postMessage({type:${left},token:T},"*")},true);})()</script>`
   );
 }
 

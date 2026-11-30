@@ -26,11 +26,13 @@ type Load =
  * Args:
  *   id: The artifact, or null for a new one the agent still writes.
  *   reload: Bumps when the artifact changed.
+ *   keep: Show the last answer until the new one comes. False after a save,
+ *     where the last answer is an older version.
  *
  * Returns:
  *   The load state and a retry.
  */
-function useArtifact(id: string | null, reload: number): [Load, () => void] {
+function useArtifact(id: string | null, reload: number, keep: boolean): [Load, () => void] {
   const [attempt, setAttempt] = React.useState(0);
   const [load, setLoad] = React.useState<{ id: string; key: string; load: Load } | null>(null);
   const key = `${id}:${reload}:${attempt}`;
@@ -55,7 +57,7 @@ function useArtifact(id: string | null, reload: number): [Load, () => void] {
   const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
   // A reload keeps the last answer on screen until the new one comes, so the pane does not blink.
   const current =
-    load && (load.key === key || (load.id === id && load.load.status === "ready"));
+    load && (load.key === key || (keep && load.id === id && load.load.status === "ready"));
   return [current ? load.load : { status: "loading" }, retry];
 }
 
@@ -91,7 +93,7 @@ export function ArtifactPane({
   /** Bring the chat on screen, then call `show` to scroll to the version's card. */
   onShowChat?: (show: () => void) => void;
 }) {
-  const [load, retry] = useArtifact(tab.id, tab.reload);
+  const [load, retry] = useArtifact(tab.id, tab.reload, !tab.stale);
   const [view, setView] = React.useState<ArtifactView>("preview");
   const [error, setError] = React.useState<{ content: string; message: string } | null>(null);
 

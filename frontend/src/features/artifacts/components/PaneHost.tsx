@@ -106,6 +106,17 @@ export function PaneHost({
     const current = root.current?.querySelector<HTMLElement>('[role="group"] [aria-current="true"]');
     (current ?? changesPane.current)?.focus();
   });
+  // The dialog is a portal, so a step that goes hidden would leave it over the next step.
+  // The agent can move the wizard while the dialog is open.
+  const dialogOpen = phone && Boolean(selected);
+  React.useEffect(() => {
+    if (!dialogOpen) return;
+    const watch = new MutationObserver(() => {
+      if (root.current?.closest("[hidden]")) dispatch({ type: "select", key: CHANGES_TAB });
+    });
+    watch.observe(document.body, { attributes: true, attributeFilter: ["hidden"], subtree: true });
+    return () => watch.disconnect();
+  }, [dialogOpen, dispatch]);
   const onVersion = (version: number | null) =>
     selected && dispatch({ type: "version", key: selected.key, version });
   const onTitle = (title: string) => selected && dispatch({ type: "title", key: selected.key, title });

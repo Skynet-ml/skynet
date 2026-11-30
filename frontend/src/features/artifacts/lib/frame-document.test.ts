@@ -115,7 +115,9 @@ test("the error hook posts through the parent it kept, also when the artifact re
   context.parent = { postMessage: (m: unknown) => stolen.push(m) };
   on.error?.({ message: "boom" });
   on.unhandledrejection?.({ reason: { message: "late" } });
-  on.pagehide?.({});
+  // A pagehide that the artifact makes is not a leave.
+  on.pagehide?.({ isTrusted: false });
+  on.pagehide?.({ isTrusted: true });
   // Only the document's own load is ready, not an image's or a script's, and not one the
   // artifact makes.
   on.load?.({ isTrusted: true, target: {} });
