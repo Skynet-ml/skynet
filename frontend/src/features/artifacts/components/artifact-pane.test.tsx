@@ -400,6 +400,25 @@ void it("a call that starts and ends in one render still takes its placeholder's
   }
 });
 
+void it("under StrictMode a placeholder's draft tab stays and its start takes it over", async () => {
+  const view = (c: never) => (
+    <React.StrictMode>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </React.StrictMode>
+  );
+  const page = await mount(view(call({ id: "pending:0" })));
+  await flush();
+  assert.equal(artifactTabs(page.host).length, 1, "the Writing tab stays");
+  await act(async () => void openArtifact({ id: "a2", title: "Other", kind: "markdown" }));
+  await act(async () => page.host.querySelector<HTMLButtonElement>(TAB)?.click());
+  await page.render(view(call({ id: "c-strict", payload: { arguments: { title: "Page", kind: "html" } } })));
+  await flush();
+  assert.deepEqual(artifactTabs(page.host), ["Page", "Other"], "the started call keeps the tab's place");
+  assert.equal(page.host.querySelector(TAB)?.getAttribute("aria-current"), "true", "Changes stays selected");
+  await page.unmount();
+});
+
 void it("an edit of an artifact with no open tab takes the loaded artifact's title", async () => {
   let state = paneReducer(EMPTY_PANE, {
     type: "draft",

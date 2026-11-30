@@ -24,9 +24,10 @@ import { queueAgentPrompt } from "../lib/prompt-queue";
 const FRESH_MS = 15_000;
 // Each call opens its artifact once, even when its card mounts again.
 const autoOpened = new Set<string>();
-// Placeholder rows that went while running. A started call of the same tool
-// takes one over in the same effects pass; the rest end their draft after it.
-const handoffs: Array<{ callId: string; tool: string }> = [];
+// Rows that went while running. A started call of the same tool takes a
+// placeholder's entry (tool set) in the same effects pass; the rest end their
+// draft after it.
+const handoffs: Array<{ callId: string; tool: string | null }> = [];
 
 interface ArtifactCallInfo {
   id: string | null;
@@ -99,6 +100,9 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const takeover = React.useRef<{ callId: string; replaces?: string } | null>(null);
   const placeholder = isPendingToolCall(call);
   React.useEffect(() => {
+    // StrictMode runs the cleanup below and then this effect again: the row takes its own entry back.
+    const own = handoffs.findIndex((h) => h.callId === call.id);
+    if (own >= 0) handoffs.splice(own, 1);
     if (takeover.current?.callId !== call.id) {
       // One network chunk can carry `tool_start` and `tool_end`, so a started call can mount already ended.
       const at = placeholder ? -1 : handoffs.findIndex((h) => h.tool === call.tool);
@@ -133,9 +137,9 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     return () => {
       if (!row.current.running) return;
       const end = { callId, artifactId: row.current.id, failed: false };
-      if (!placeholder) return endArtifactDraft(end);
-      // At `tool_start` the started call's card mounts after this cleanup runs.
-      const handoff = { callId, tool: call.tool };
+      // At `tool_start` the started call's card mounts after this cleanup runs and
+      // takes a placeholder's entry. Only a placeholder's entry has a tool to match.
+      const handoff = { callId, tool: placeholder ? call.tool : null };
       handoffs.push(handoff);
       queueMicrotask(() => {
         const at = handoffs.indexOf(handoff);
