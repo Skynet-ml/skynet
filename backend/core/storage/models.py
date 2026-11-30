@@ -2462,3 +2462,143 @@ class McpServerConnectionModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("username", "name", name="uq_mcp_server_connections_owner_name"),)
+
+
+# An artifact is a page the agent builds next to one chat (SKY-1046). It has
+# one owner and one chat; deleting the chat deletes it. ``latest_version`` is
+# the number of its newest row in ``artifact_versions``. ``dataset_id`` is the
+# dataset it binds to (SKY-1049), ``budget_id`` its execution budget and
+# ``budget_cap_cents`` the cap the user set (SKY-1050, null until set).
+# ``first_label_write_at`` is the first label write from the artifact; the
+# label-to-run rate reads it (SKY-1051).
+class ArtifactModel(Base):
+    __tablename__ = "artifacts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    latest_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    dataset_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    budget_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    budget_cap_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    first_label_write_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# One immutable full copy of an artifact's content. ``message_id`` names the
+# chat message that made it. It has no foreign key on purpose: an edit or a
+# regenerate deletes that message, and the version must stay.
+class ArtifactVersionModel(Base):
+    __tablename__ = "artifact_versions"
+
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
+    )
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# The key-value store an artifact page reads and writes (SKY-1049).
+class ArtifactStorageModel(Base):
+    __tablename__ = "artifact_storage"
+
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
+    )
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON_STORE, nullable=True)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# An artifact one account saved to its library, at one version or the newest
+# one when ``version_number`` is null.
+class ArtifactLibraryEntryModel(Base):
+    __tablename__ = "artifact_library_entries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("username", "artifact_id", name="uq_artifact_library_entries_owner_artifact"),)
+
+
+# A link that shows an artifact to others. ``token`` is the public identifier
+# in the link, as for the dataset share links. The active row has no
+# ``revoked_at``.
+class ArtifactShareModel(Base):
+    __tablename__ = "artifact_shares"
+
+    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# A background model call an artifact page started (SKY-1050). The worker
+# picks up ``queued`` rows; ``cost_cents`` is the settled charge.
+class ArtifactJobModel(Base):
+    __tablename__ = "artifact_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", server_default="queued")
+    request: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cost_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (Index("ix_artifact_jobs_status_created", "status", "created_at"),)
+
+
+# The user's answer, given once, that lets an artifact use one of their
+# connectors (SKY-1052).
+class ArtifactConnectorGrantModel(Base):
+    __tablename__ = "artifact_connector_grants"
+
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
+    )
+    connector: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
