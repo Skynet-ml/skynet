@@ -211,11 +211,11 @@ export function ArtifactPane({
               <Button
                 variant="outline"
                 size="xs"
-                onClick={() =>
-                  onSendError(
-                    formatMsg("artifacts.fix_prompt", { title, error: shownError }),
-                  )
-                }
+                onClick={() => {
+                  onSendError(formatMsg("artifacts.fix_prompt", { title, error: shownError }));
+                  // The sent message shows in the chat, so the send brings the chat on screen as "Show in chat" does.
+                  onShowChat?.(() => {});
+                }}
               >
                 {msg("artifacts.send_error")}
               </Button>

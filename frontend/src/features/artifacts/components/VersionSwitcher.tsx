@@ -19,6 +19,36 @@ export function cardKey(artifactId: string, version: number): string {
   return `${artifactId}:${version}`;
 }
 
+// The chat cards on the page, by `cardKey`, with a count for a key that two cards share.
+const cards = new Map<string, number>();
+const cardListeners = new Set<() => void>();
+
+function changeCards(key: string, by: number) {
+  const count = (cards.get(key) ?? 0) + by;
+  if (count > 0) cards.set(key, count);
+  else cards.delete(key);
+  cardListeners.forEach((listener) => listener());
+}
+
+function subscribeCards(listener: () => void) {
+  cardListeners.add(listener);
+  return () => void cardListeners.delete(listener);
+}
+
+/**
+ * Mark a chat card for one version as on the page while the caller is mounted.
+ *
+ * Args:
+ *   key: The card's `cardKey`, or null when the card shows no version.
+ */
+export function useChatCard(key: string | null) {
+  React.useEffect(() => {
+    if (key === null) return;
+    changeCards(key, 1);
+    return () => changeCards(key, -1);
+  }, [key]);
+}
+
 /**
  * Scroll the chat to the card of the call that made a version.
  *
@@ -62,7 +92,13 @@ export function VersionSwitcher({
     () => [...versions].sort((a, b) => b.number - a.number),
     [versions],
   );
-  const current = versions.find((v) => v.number === shown);
+  // The agent's tools save no message id, so the button shows when the version's card is in the chat.
+  const key = cardKey(artifactId, shown);
+  const inChat = React.useSyncExternalStore(
+    subscribeCards,
+    () => cards.has(key),
+    () => false,
+  );
   return (
     <div className="flex items-center gap-1">
       <DropdownMenu>
@@ -94,7 +130,7 @@ export function VersionSwitcher({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      {current?.message_id != null && (
+      {inChat && (
         <Button
           variant="ghost"
           size="icon-sm"

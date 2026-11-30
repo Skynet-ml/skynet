@@ -1,7 +1,7 @@
 /** Artifacts (SKY-1048): the right pane's tabs, the viewer and the chat's open channel. */
 
 export { ArtifactDialog, PaneHost } from "./components/PaneHost";
-export { cardKey } from "./components/VersionSwitcher";
+export { cardKey, useChatCard } from "./components/VersionSwitcher";
 export { kindLabel } from "./components/ArtifactHeader";
 export {
   endArtifactDraft,
