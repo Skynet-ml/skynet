@@ -74,7 +74,9 @@ export interface GeneralistAgentHandlers {
   /** What the agent said it will do this turn. */
   onPlan?: (text: string) => void;
   /** The model is still writing a call to `tool`; its `tool_start` follows once the call runs. */
-  onToolPending?: (ev: { tool: string }) => void;
+  onToolPending?: (ev: { tool: string; index?: number }) => void;
+  /** More of the `content` argument an artifact call at pending `index` writes (SKY-1059). */
+  onToolArgsPatch?: (ev: { index: number; tool: string; chunk: string }) => void;
   /** A new model step started; pending rows with no `tool_start` yet never run. */
   onToolPendingClear?: () => void;
   onToolStart?: (ev: ToolStartPayload) => void;

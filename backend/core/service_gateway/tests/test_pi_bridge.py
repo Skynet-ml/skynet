@@ -15,7 +15,8 @@ import anyio
 import httpx
 import pytest
 
-from core.service_gateway.agents import pi_bridge
+from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
+from core.service_gateway.agents import generalist, pi_bridge
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
     TOOL_BRIDGE_EXTENSION,
@@ -430,6 +431,156 @@ def test_translator_resets_text_when_the_submit_starts_and_on_retract() -> None:
     translator.retract()
     translator.retract()
     assert [event["event"] for event in events] == ["message_patch", "message_reset", "message_patch", "message_reset"]
+
+
+class _Clock:
+    """A ``time.monotonic`` stand-in that the test moves by hand."""
+
+    def __init__(self, step: float) -> None:
+        """Start the clock at zero.
+
+        Args:
+            step: Seconds the clock moves on each read.
+        """
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self) -> float:
+        """Move the time by one step, then return it."""
+        self.now += self.step
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    """Give the translator a clock that moves a full second on each read.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The clock; a test sets ``step`` to 0 to hold it still.
+    """
+    fake = _Clock(1.0)
+    monkeypatch.setattr(pi_bridge, "monotonic", fake)
+    return fake
+
+
+def test_streamed_tools_are_the_artifact_tools_that_write_full_content() -> None:
+    """The streamed names match the agent's artifact tools, so a rename cannot stop the stream silently."""
+    assert pi_bridge._STREAMED_CONTENT_TOOLS < generalist._ARTIFACT_TOOLS
+    for body in (ArtifactCreateRequest, ArtifactRewriteRequest):
+        assert pi_bridge._STREAMED_ARG in body.model_fields
+    assert pi_bridge._STREAMED_ARG not in ArtifactUpdateRequest.model_fields
+
+
+def test_translator_streams_artifact_content_in_order_with_escapes_decoded(clock: _Clock) -> None:
+    """An artifact write call's ``content`` deltas come out as ``tool_args_patch``, keyed like its pending row."""
+    events: list[dict] = []
+    translator = _translator(events)
+    translator.feed({"type": "turn_start"})
+    _feed(
+        translator,
+        {"type": "toolcall_start", "contentIndex": 0, "id": "a", "toolName": "list_models"},
+        {"type": "toolcall_start", "contentIndex": 1, "id": "b", "toolName": "create_artifact"},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": '{"q": "ignored"}'},
+        {"type": "toolcall_delta", "contentIndex": 1, "delta": '{"title": "Labels", "content": "<p>שלו'},
+        {"type": "toolcall_delta", "contentIndex": 1, "delta": 'ם\\n\\"x\\" \\u00e9'},
+        {"type": "toolcall_delta", "contentIndex": 1, "delta": '</p>", "kind": "html"}'},
+    )
+    patches = [event for event in events if event["event"] == "tool_args_patch"]
+    assert patches == [
+        {"event": "tool_args_patch", "data": {"index": 1, "tool": "create_artifact", "chunk": "<p>שלו"}},
+        {"event": "tool_args_patch", "data": {"index": 1, "tool": "create_artifact", "chunk": 'ם\n"x" é'}},
+        {"event": "tool_args_patch", "data": {"index": 1, "tool": "create_artifact", "chunk": "</p>"}},
+    ]
+    assert events.index(patches[0]) > events.index(
+        {"event": "tool_pending", "data": {"index": 1, "tool": "create_artifact"}}
+    )
+
+
+def test_translator_streams_two_artifact_calls_apart_and_restarts_each_model_call(clock: _Clock) -> None:
+    """Two calls in one message keep their own text; a new model call starts each extractor again."""
+    events: list[dict] = []
+    translator = _translator(events)
+    translator.feed({"type": "turn_start"})
+    _feed(
+        translator,
+        {"type": "toolcall_start", "contentIndex": 0, "id": "a", "toolName": "create_artifact"},
+        {"type": "toolcall_start", "contentIndex": 1, "id": "b", "toolName": "rewrite_artifact"},
+        {"type": "toolcall_delta", "contentIndex": 1, "delta": '{"artifact_id": "x", "content": "B'},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": '{"content": "A'},
+    )
+    translator.feed({"type": "turn_start"})
+    _feed(
+        translator,
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": '{"content": "stale'},
+        {"type": "toolcall_start", "contentIndex": 0, "id": "c", "toolName": "create_artifact"},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": '{"content": "C"}'},
+    )
+    assert [event["data"] for event in events if event["event"] == "tool_args_patch"] == [
+        {"index": 1, "tool": "rewrite_artifact", "chunk": "B"},
+        {"index": 0, "tool": "create_artifact", "chunk": "A"},
+        {"index": 0, "tool": "create_artifact", "chunk": "C"},
+    ]
+
+
+def test_translator_parses_artifact_content_at_most_once_per_interval(clock: _Clock) -> None:
+    """Deltas inside one interval wait and go out as one chunk; the call's end sends what is left."""
+    events: list[dict] = []
+    translator = _translator(events)
+    translator.feed({"type": "turn_start"})
+    clock.step = 0.0
+    _feed(
+        translator,
+        {"type": "toolcall_start", "contentIndex": 0, "id": "a", "toolName": "create_artifact"},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": '{"content": "a'},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": "b"},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": "c"},
+    )
+    clock.now += 1.0
+    _feed(translator, {"type": "toolcall_delta", "contentIndex": 0, "delta": "d"})
+    _feed(
+        translator,
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": 'e"}'},
+        {"type": "toolcall_end", "contentIndex": 0},
+    )
+    assert [event["data"]["chunk"] for event in events if event["event"] == "tool_args_patch"] == ["a", "bcd", "e"]
+
+
+def test_translator_streams_no_args_for_other_tools_and_keeps_the_reply_stream() -> None:
+    """Only the artifact write tools stream; ``update_artifact``, other tools and the reply stay as before."""
+    events: list[dict] = []
+    translator = _translator(events)
+    translator.feed({"type": "turn_start"})
+    _feed(
+        translator,
+        {"type": "toolcall_start", "contentIndex": 0, "id": "a", "toolName": "update_artifact"},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": '{"content": "x", "find": "a"}'},
+        {"type": "toolcall_start", "contentIndex": 1, "id": "b", "toolName": "write_file"},
+        {"type": "toolcall_delta", "contentIndex": 1, "delta": '{"content": "y"}'},
+        {"type": "toolcall_start", "contentIndex": 2, "id": "c", "toolName": "submit"},
+        {"type": "toolcall_delta", "contentIndex": 2, "delta": '{"assistant_message": "Done", "content": "z"}'},
+    )
+    assert events == [
+        {"event": "tool_pending_clear", "data": {}},
+        {"event": "tool_pending", "data": {"index": 0, "tool": "update_artifact"}},
+        {"event": "tool_pending", "data": {"index": 1, "tool": "write_file"}},
+        {"event": "message_patch", "data": {"chunk": "Done"}},
+    ]
+
+
+def test_translator_streams_nothing_when_no_artifact_tool_is_called() -> None:
+    """With the artifacts setting off the agent has no artifact tools, so no call and no patch comes out."""
+    events: list[dict] = []
+    translator = _translator(events)
+    translator.feed({"type": "turn_start"})
+    _feed(
+        translator,
+        {"type": "toolcall_start", "contentIndex": 0, "id": "a", "toolName": "list_models"},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": '{"content": "x"}'},
+    )
+    assert not [event for event in events if event["event"] == "tool_args_patch"]
 
 
 def test_translator_records_a_model_error() -> None:
