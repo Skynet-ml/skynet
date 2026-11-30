@@ -169,6 +169,22 @@ def test_a_run_after_7_days_does_not_count(engine: Engine) -> None:
     assert _rate(engine) == LabelToRunRate(labeled_datasets=1, used_datasets=0, rate=0.0)
 
 
+def test_a_run_at_exactly_7_days_counts(engine: Engine) -> None:
+    """The window includes its end: a run at write time plus 7 days counts."""
+    _add_artifact(engine, "ds-1", _WRITE)
+    _add_run(engine, "ds-1", _WRITE + timedelta(days=7))
+
+    assert _rate(engine).used_datasets == 1
+
+
+def test_a_run_at_exactly_the_write_time_does_not_count(engine: Engine) -> None:
+    """The window excludes its start: a run must come after the write."""
+    _add_artifact(engine, "ds-1", _WRITE)
+    _add_run(engine, "ds-1", _WRITE)
+
+    assert _rate(engine).used_datasets == 0
+
+
 def test_a_run_before_the_write_does_not_count(engine: Engine) -> None:
     """A run created before the write did not use the labels."""
     _add_artifact(engine, "ds-1", _WRITE)
