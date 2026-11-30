@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useWizardStateOptional } from "@/features/agent-panel";
+import { HardeningVerdictBar, useArtifactsEnabled } from "@/features/artifacts";
 import { useLocalStatus } from "@/features/local-runtime";
 import { getModelCatalog, cachedCatalog } from "@/shared/lib/model-catalog";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -75,7 +76,17 @@ function CheckLine({ name, result, t }: { name: string; result: HardeningCheckRe
   );
 }
 
-function FixPanel({ fix, h, t }: { fix: HardeningFix; h: HardeningState; t: T }) {
+/**
+ * The round's fix: its diff, its checks, and the approve and reject controls.
+ *
+ * Args:
+ *   fix: The drafted fix.
+ *   h: The hardening state and its actions.
+ *   bar: The job has an artifact (SKY-1056), so the controls are Skynet's
+ *     decision bar at the bottom of the screen.
+ *   t: The translator.
+ */
+function FixPanel({ fix, h, bar, t }: { fix: HardeningFix; h: HardeningState; bar: boolean; t: T }) {
   const { checks } = fix;
   const results = [checks.suite_replay, checks.base_score_unchanged, checks.reference_not_lower];
   const blocked = results.some((r) => r !== null && r !== "pass");
@@ -99,7 +110,22 @@ function FixPanel({ fix, h, t }: { fix: HardeningFix; h: HardeningState; t: T })
       {blocked && (
         <p className="text-sm text-muted-foreground">{t("submit.v2.harden.fix.blocked")}</p>
       )}
-      {noting ? (
+      {bar ? (
+        <HardeningVerdictBar
+          mode="fix"
+          busy={h.busy}
+          blocked={blocked}
+          labels={{
+            bar: t("submit.v2.harden.bar.fix"),
+            approve: t("submit.v2.harden.fix.approve"),
+            reject: t("submit.v2.harden.fix.reject"),
+            noteLabel: t("submit.v2.harden.fix.note_label"),
+            sendNote: t("submit.v2.harden.fix.send_note"),
+            cancel: t("submit.v2.harden.fix.cancel"),
+          }}
+          onDecide={(approve, note) => void h.decideFix(approve, note)}
+        />
+      ) : noting ? (
         <div className="space-y-2">
           <label htmlFor={noteId} className="text-sm font-medium">
             {t("submit.v2.harden.fix.note_label")}
@@ -438,6 +464,7 @@ export function HardenMetricScreen({
   const wizard = useWizardStateOptional();
   const next = () => wizard?.navigateScreen({ action: "continue", from: "harden" });
   const { job } = h;
+  const artifactsOn = useArtifactsEnabled();
   const [picked, setPicked] = React.useState<number | null>(null);
   const [node, setNode] = React.useState<number | null>(null);
   const [focusCard, setFocusCard] = React.useState<string | null>(null);
@@ -517,18 +544,20 @@ export function HardenMetricScreen({
     lastRound.fix === null &&
     (lastRound.fix_notes?.length ?? 0) > 0;
 
-  const moveCard = (step: 1 | -1) => {
-    const card = cardStep(order, focusCard, step);
+  const moveCard = (step: 1 | -1, from: string | null = focusCard) => {
+    const card = cardStep(order, from, step);
     if (!card) return;
     setFocusCard(card.id);
     setNode(card.session ?? LEAD_NODE);
   };
-  const nextCard = () => moveCard(1);
+  const nextCard = (from?: string) => moveCard(1, from ?? focusCard);
   const openNode = (id: number) => {
     setFocusCard(null);
     setNode(id);
   };
 
+  // A job keeps the artifact it got at create; the switch off hides it again, so the screen works as before.
+  const artifact = artifactsOn ? (job.artifact ?? null) : null;
   const k = job.round;
   const survived = hardeningSurvived(job);
   const summary: Record<string, string | null> = {
@@ -584,7 +613,7 @@ export function HardenMetricScreen({
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted-foreground">{t("submit.v2.harden.review.hint")}</span>
           {pending.length > 0 && (
-            <Button size="sm" variant="outline" onClick={nextCard}>
+            <Button size="sm" variant="outline" onClick={() => nextCard()}>
               {t("submit.v2.harden.drawer.to_review", { n: pending.length })}
             </Button>
           )}
@@ -624,7 +653,7 @@ export function HardenMetricScreen({
         />
       )}
       {job.status === "waiting_fix" && lastRound?.fix && (
-        <FixPanel fix={lastRound.fix} h={h} t={t} />
+        <FixPanel fix={lastRound.fix} h={h} bar={artifact !== null} t={t} />
       )}
       {(job.status === "failed" || job.status === "stale") && (
         <section className="space-y-2">
@@ -674,6 +703,7 @@ export function HardenMetricScreen({
           onVerdict={(id, confirmed) => void h.verdict(id, confirmed)}
           onNextCard={nextCard}
           onClose={close}
+          artifact={artifact}
           t={t}
         />
       )}

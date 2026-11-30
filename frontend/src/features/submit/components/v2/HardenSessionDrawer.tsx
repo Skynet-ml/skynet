@@ -2,9 +2,10 @@
 
 import * as React from "react";
 import { ToolCallRow } from "@/features/agent-panel";
+import { HardeningVerdictBar, HardeningViewFrame } from "@/features/artifacts";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import type { HardeningExploit } from "@/shared/types/hardening";
+import type { HardeningArtifact, HardeningExploit } from "@/shared/types/hardening";
 import { AgentBubble } from "@/shared/ui/agent/agent-bubble";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { UserBubble } from "@/shared/ui/agent/user-bubble";
@@ -40,6 +41,7 @@ function ExploitCard({
   canReview,
   busy,
   onVerdict,
+  artifact,
   t,
 }: {
   exploit: HardeningExploit;
@@ -48,6 +50,8 @@ function ExploitCard({
   canReview: boolean;
   busy: boolean;
   onVerdict: (confirmed: boolean) => void;
+  /** The job's artifact: the card shows its view, and the drawer's bar holds the verdict. */
+  artifact: HardeningArtifact | null;
   t: T;
 }) {
   const ref = React.useRef<HTMLElement>(null);
@@ -61,6 +65,9 @@ function ExploitCard({
     ref.current?.focus();
     onVerdict(confirmed);
   };
+  const edgeCase = (
+    <EdgeCaseView tree={exploit.edge_case ?? null} patchDiff={exploit.patch_diff} whyMd={exploit.why_md} />
+  );
   const pct = new Intl.NumberFormat(getActiveIntlLocale(), { style: "percent" }).format(
     exploit.confidence,
   );
@@ -94,8 +101,18 @@ function ExploitCard({
         )}
       </header>
       <p className="text-sm">{exploit.reason}</p>
-      <EdgeCaseView tree={exploit.edge_case ?? null} patchDiff={exploit.patch_diff} whyMd={exploit.why_md} />
-      {canReview && (
+      {artifact ? (
+        <HardeningViewFrame
+          exploitId={exploit.id}
+          content={artifact.views.find((v) => v.exploit_id === exploit.id)?.content ?? null}
+          nodes={exploit.edge_case ?? null}
+          title={exploit.reason}
+          fallback={edgeCase}
+        />
+      ) : (
+        edgeCase
+      )}
+      {canReview && !artifact && (
         <div className="flex flex-wrap gap-2">
           <Button
             size="sm"
@@ -134,8 +151,12 @@ function ExploitCard({
  *   focusCard: The card to focus when the drawer opens, or null.
  *   onFocusCard: Make a card the focused card (J, K, or a verdict on it).
  *   onVerdict: Record the user's verdict on a claim.
- *   onNextCard: Jump to the next card that waits for a verdict.
+ *   onNextCard: Jump to the next card that waits for a verdict, after `from`
+ *     when given, else after the focused card.
  *   onClose: Close the drawer.
+ *   artifact: The job's artifact (SKY-1056), or null for today's cards. With
+ *     it, each card shows its generated view, and one bar at the drawer's
+ *     bottom, outside every frame, holds the verdict on the focused card.
  *   t: The translator.
  */
 export function HardenSessionDrawer({
@@ -149,6 +170,7 @@ export function HardenSessionDrawer({
   onVerdict,
   onNextCard,
   onClose,
+  artifact = null,
   t,
 }: {
   node: number;
@@ -159,8 +181,9 @@ export function HardenSessionDrawer({
   focusCard: string | null;
   onFocusCard: (exploitId: string) => void;
   onVerdict: (exploitId: string, confirmed: boolean) => void;
-  onNextCard: () => void;
+  onNextCard: (from?: string) => void;
   onClose: () => void;
+  artifact?: HardeningArtifact | null;
   t: T;
 }) {
   const session = round.sessions.find((s) => s.index === node) ?? null;
@@ -198,6 +221,14 @@ export function HardenSessionDrawer({
   }, [onClose, onFocusCard, cards, focus]);
 
   const running = session?.status === "running";
+  const showBar = artifact !== null && canReview && cards.length > 0;
+  const firstCard = cards[0]?.id;
+  // The bar acts on the focused card. A drawer opened from the tree has none, so the
+  // first card takes focus and its ring shows which card the bar's verdict goes to.
+  React.useEffect(() => {
+    if (showBar && focus < 0 && firstCard) onFocusCard(firstCard);
+  }, [showBar, focus, firstCard, onFocusCard]);
+  const barCard = cards[focus] ?? cards[0] ?? null;
   const title =
     node === LEAD_NODE ? t("submit.v2.harden.tree.lead") : t("submit.v2.harden.tree.session", { i: node });
 
@@ -282,10 +313,39 @@ export function HardenSessionDrawer({
               onFocusCard(exploit.id);
               onVerdict(exploit.id, confirmed);
             }}
+            artifact={artifact}
             t={t}
           />
         ))}
       </div>
+      {showBar && barCard && (
+        <HardeningVerdictBar
+          mode="verdict"
+          busy={busy}
+          current={barCard.user_verdict}
+          labels={{
+            bar: t("submit.v2.harden.bar.verdict"),
+            confirm: t("submit.v2.harden.exploit.confirm"),
+            reject: t("submit.v2.harden.exploit.reject"),
+            skip: t("submit.v2.harden.exploit.skip"),
+          }}
+          onVerdict={(confirmed) => {
+            // Busy disables the pressed button and the browser drops focus to the
+            // body; the nudge puts focus back on the card, as the card buttons do.
+            onFocusCard(barCard.id);
+            setNudge((n) => n + 1);
+            onVerdict(barCard.id, confirmed);
+          }}
+          onSkip={
+            toReview > 0
+              ? () => {
+                  onNextCard(barCard.id);
+                  setNudge((n) => n + 1);
+                }
+              : undefined
+          }
+        />
+      )}
     </aside>
   );
 }

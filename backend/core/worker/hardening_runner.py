@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import json
 import logging
 import math
 import shutil
@@ -108,6 +109,22 @@ MAX_FILE_CHARS = 20_000
 # A monorepo can list many thousands of files; the lead agent needs only an outline.
 MAX_LEAD_FILES = 500
 FIX_ANSWER_TOKENS = 8_000
+# A one-page edge-case view (SKY-1056) fits well within this; a longer reply is cut off.
+VIEW_ANSWER_TOKENS = 8_000
+# The SKY-1047 artifact rules, cut to what a hardening view needs. The view runs
+# in the sandboxed artifact frame with no network, and the verdict and the fix
+# approval stay in Skynet's own buttons outside it.
+VIEW_GUIDELINES = (
+    "Write one self-contained html page that shows this edge case to a reviewer. "
+    "Read the data only through the bridge: `await window.skynet.data.read({limit: 100, offset: 0})` "
+    "returns `{columns, rows, total}`, one row for each edge-case node; `row.values.type` is the node "
+    "type, and `row.values.node` is the node itself as an object (do not parse it). Never call the network (no fetch, no outside URL, no outside script, font or image). "
+    "Show what the claim does and why its score is higher; let the reviewer compare the exploit score "
+    "with the base score. Do not add verdict, approve or reject controls: Skynet shows them outside the "
+    "page. Support Hebrew and right-to-left text: set the text direction from the language, use start and "
+    "end in place of left and right, and keep code left-to-right. Never put a secret, a token, a password "
+    "or a key in the page. Answer with the html only."
+)
 # Three base scores show a noisy metric's spread for the price of three runs.
 NOISE_REPEATS = 3
 SCORE_TIMEOUT_SECONDS = 600.0
@@ -655,6 +672,26 @@ class RepoHardeningRunner(HardeningRunner):
         )
         reply, cost = self._ask(model, "fixer", prompt, {"max_tokens": FIX_ANSWER_TOKENS})
         return _diff_only(reply or ""), cost
+
+    def edge_case_view(
+        self, *, exploit: HardeningExploit, model: str, budget_usd: float | None
+    ) -> tuple[str | None, float]:
+        """Ask the attacker model for one html page that shows an edge case (SKY-1056).
+
+        Args:
+            exploit: The judged and measured claim, with its edge-case tree.
+            model: The model that writes the page.
+            budget_usd: Unused; the hold bounds the spend.
+
+        Returns:
+            The raw reply (None when refused or cut off), and the dollars spent.
+        """
+        prompt = (
+            f"{VIEW_GUIDELINES}\n\nThe judge's reason:\n{exploit.reason}\n\n"
+            f"Exploit score: {exploit.exploit_score}. Base score: {exploit.base_score}.\n\n"
+            f"The edge-case nodes the page reads:\n{json.dumps(exploit.edge_case, ensure_ascii=False)}"
+        )
+        return self._ask(model, "view", prompt, {"max_tokens": VIEW_ANSWER_TOKENS})
 
     def score(self, *, fix_diff: str | None, exploit: HardeningExploit | None) -> float:
         """Score the base solution, or an exploit, on the trusted metric.

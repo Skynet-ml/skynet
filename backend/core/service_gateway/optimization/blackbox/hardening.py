@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,7 @@ from typing import Any, Literal, Protocol
 from ....constants import HARDENING_DEFAULT_ROUND_CAP_USD, HARDENING_DEFAULT_ROUNDS, HARDENING_UNSURE_CONFIDENCE
 from ....models.hardening import (
     HARDENING_DEFAULT_SESSIONS,
+    HardeningArtifactView,
     HardeningExploit,
     HardeningFix,
     HardeningFixChecks,
@@ -43,6 +45,11 @@ STOPPABLE_STATUSES: frozenset[str] = frozenset({"waiting_review", "waiting_fix"}
 TERMINAL_STATUSES: frozenset[str] = frozenset(
     {"preflight_failed", "clean_stop", "budget_stop", "done", "rejected", "failed", "stale"}
 )
+# SKY-1056: the largest generated edge-case view the job keeps. The job row is
+# polled whole, so one runaway reply must not grow every poll.
+MAX_VIEW_CHARS = 60_000
+_FENCE = re.compile(r"^```[a-zA-Z]*\s*\n(?P<body>.*?)\n```\s*$", re.DOTALL)
+_HTML_TAG = re.compile(r"<(!doctype|html|body|div|main|section|article|table|svg|style)\b", re.IGNORECASE)
 
 
 class HardeningStateError(Exception):
@@ -203,6 +210,20 @@ class HardeningRunner(Protocol):
 
         Returns:
             The noise result and the dollars spent.
+        """
+
+    def edge_case_view(
+        self, *, exploit: HardeningExploit, model: str, budget_usd: float | None
+    ) -> tuple[str | None, float]:
+        """Ask the agent for one html page that shows an edge case (SKY-1056).
+
+        Args:
+            exploit: The judged and measured claim, with its edge-case tree.
+            model: The model that writes the page.
+            budget_usd: The dollars the round may still spend, or None when local.
+
+        Returns:
+            The raw reply (None when refused or cut off), and the dollars spent.
         """
 
 
@@ -526,6 +547,10 @@ def _step(
         # a fix for it would pay for an empty fix, so the round runs again.
         job.rounds_detail.pop()
         job.round = current.index - 1
+        if job.artifact is not None:
+            # The rerun makes new claims; views of the dropped ones would only grow the polled job.
+            dropped = {e.id for e in current.exploits}
+            job.artifact.views = [v for v in job.artifact.views if v.exploit_id not in dropped]
     elif current is not None and current.status == "running":
         _draft_fix(job, current, runner, exploits_path, reference, minimize=minimize)
     elif job.round >= job.rounds:
@@ -607,6 +632,12 @@ def _attack_round(job: HardeningJob, runner: HardeningRunner, exploits_path: Pat
         exploit.exploit_score = _measure(runner, exploit)
         exploit.edge_case = _measured_tree(exploit.edge_case, exploit.exploit_score, base_score)
         current.exploits.append(exploit)
+    if job.artifact is not None:
+        # Views come after every claim is judged, so their cost can never stop a
+        # judge, and only claims that wait for the user's verdict get one.
+        for exploit in current.exploits:
+            if exploit.edge_case and _needs_review(exploit):
+                job.artifact.views.append(_edge_case_view(job, runner, exploit, round_index))
     if any(_needs_review(e) for e in current.exploits):
         current.status = "waiting_review"
         job.status = "waiting_review"
@@ -722,6 +753,60 @@ def _finish(job: HardeningJob, runner: HardeningRunner) -> None:
                 job.noise = HardeningNoise(skipped=True, reason=f"The noise check failed: {type(exc).__name__}.")
     job.status = "done"
     _release(job)
+
+
+def _edge_case_view(
+    job: HardeningJob, runner: HardeningRunner, exploit: HardeningExploit, round_index: int
+) -> HardeningArtifactView:
+    """Generate and check one edge case's view for the job's artifact.
+
+    The view only presents the claim, so a failed or invalid page leaves an
+    error, and the page falls back to the SKY-683 catalog renderer. It never
+    fails the round.
+
+    Args:
+        job: The job, changed in place by the call's cost.
+        runner: The run/sandbox runner.
+        exploit: The measured claim, with an edge-case tree.
+        round_index: The 1-based round, for its budget.
+
+    Returns:
+        The view: its html content, or an error code with no content.
+    """
+    view = HardeningArtifactView(exploit_id=exploit.id, session=exploit.session)
+    budget = _round_budget(job, round_index)
+    if budget is not None and budget <= 0:
+        view.error = "budget"
+        return view
+    try:
+        raw, cost = runner.edge_case_view(exploit=exploit, model=job.attacker_model, budget_usd=budget)
+    except Exception:
+        view.error = "view_failed"
+        return view
+    _spend(job, cost)
+    content = _valid_view(raw)
+    if content is None:
+        view.error = "view_failed" if not raw else "view_invalid"
+    view.content = content
+    return view
+
+
+def _valid_view(raw: str | None) -> str | None:
+    """Return a generated page when it is html of an allowed size.
+
+    Args:
+        raw: The model's reply, maybe in one code fence.
+
+    Returns:
+        The page without the fence, or None when it is empty, too large or not html.
+    """
+    text = (raw or "").strip()
+    fenced = _FENCE.match(text)
+    if fenced:
+        text = fenced.group("body").strip()
+    if not text or len(text) > MAX_VIEW_CHARS or not _HTML_TAG.search(text):
+        return None
+    return text
 
 
 def _measure(runner: HardeningRunner, exploit: HardeningExploit | None) -> float | None:

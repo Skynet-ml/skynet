@@ -3,14 +3,16 @@
 import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { EdgeCaseNode } from "@/shared/types/hardening";
 import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 import type { PaneTab } from "../hooks/use-artifacts";
 import { ArtifactApiError, getArtifact, listArtifactVersions } from "../lib/api";
+import type { BridgeApi } from "../lib/bridge-host";
 import type { Artifact, ArtifactVersion } from "../lib/types";
 import { ArtifactHeader, type ArtifactView } from "./ArtifactHeader";
-import { FrameLoading } from "./ArtifactFrame";
+import { ArtifactFrame, FrameLoading } from "./ArtifactFrame";
 import { ArtifactCode, ArtifactPreview } from "./renderers";
 import { showInChat, VersionSwitcher } from "./VersionSwitcher";
 
@@ -236,6 +238,94 @@ export function ArtifactPane({
         </Notice>
       )}
       <div className="relative min-h-0 flex-1">{body}</div>
+    </div>
+  );
+}
+
+const HARDENING_COLUMNS = ["type", "node"];
+
+function refuse(): Promise<never> {
+  return Promise.reject({ status: 403 });
+}
+
+/**
+ * Make the bridge routes of one hardening edge-case view (SKY-1056).
+ *
+ * The view reads its edge case from the hardening session, one row for each
+ * catalog node. Every other method answers "forbidden": a verdict or a fix
+ * decision changes the metric, so only Skynet's own bar outside the frame
+ * sends it, and the bridge has no method for it.
+ *
+ * Args:
+ *   nodes: The edge case's catalog nodes, or null when the session gave none.
+ *
+ * Returns:
+ *   The bridge routes for the view's frame.
+ */
+export function hardeningBridgeApi(nodes: readonly EdgeCaseNode[] | null): BridgeApi {
+  const all = nodes ?? [];
+  return {
+    dataRead: async (_id, { limit = 100, offset = 0 }) => ({
+      columns: HARDENING_COLUMNS,
+      rows: all.slice(offset, offset + limit).map((node, i) => ({
+        id: offset + i,
+        rev: "0",
+        values: { type: node.type, node },
+      })),
+      total: all.length,
+      offset,
+      limit,
+    }),
+    writeColumns: refuse,
+    storageGet: refuse,
+    storageSet: refuse,
+    modelCall: refuse,
+    modelEstimate: refuse,
+  };
+}
+
+/**
+ * One hardening edge case as an artifact view (SKY-1056): the agent's html
+ * page in the sandboxed frame. With no page, or when the page reports an
+ * error, it shows `fallback`, the catalog renderer, so the user can still
+ * give a verdict. The page has no share control and no version switcher.
+ *
+ * Args:
+ *   exploitId: The claim the view shows.
+ *   content: The agent's html page, or null when the generation failed.
+ *   nodes: The claim's catalog nodes, which the page reads through `data.read`.
+ *   title: The frame's accessible name.
+ *   fallback: The catalog renderer of the same claim.
+ */
+export function HardeningViewFrame({
+  exploitId,
+  content,
+  nodes,
+  title,
+  fallback,
+}: {
+  exploitId: string;
+  content: string | null;
+  nodes: readonly EdgeCaseNode[] | null;
+  title: string;
+  fallback: React.ReactNode;
+}) {
+  // Each poll brings new node objects; the same tree keeps its routes, so the frame's host stays.
+  const tree = JSON.stringify(nodes ?? null);
+  const api = React.useMemo(() => hardeningBridgeApi(JSON.parse(tree) as EdgeCaseNode[] | null), [tree]);
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const onError = React.useCallback(() => setFailed(content), [content]);
+  if (!content || failed === content) return <>{fallback}</>;
+  return (
+    <div className="relative h-[28rem] overflow-hidden rounded-lg border border-border/60">
+      <ArtifactFrame
+        kind="html"
+        content={content}
+        title={title}
+        onError={onError}
+        artifactId={`hardening:${exploitId}`}
+        api={api}
+      />
     </div>
   );
 }

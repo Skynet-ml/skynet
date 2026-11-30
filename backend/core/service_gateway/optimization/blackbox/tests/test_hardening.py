@@ -9,15 +9,23 @@ from typing import Any
 import pytest
 
 from core.constants import HARDENING_DEFAULT_ROUND_CAP_USD, HARDENING_DEFAULT_ROUNDS
-from core.models.hardening import HardeningExploit, HardeningJob, HardeningNoise, HardeningSession
+from core.models.hardening import (
+    HardeningArtifact,
+    HardeningExploit,
+    HardeningJob,
+    HardeningNoise,
+    HardeningSession,
+)
 from core.service_gateway.optimization.blackbox.classification import ClassificationError
 from core.service_gateway.optimization.blackbox.hardening import (
+    MAX_VIEW_CHARS,
     AttackFailedError,
     AttackResult,
     Candidate,
     ExploitNotFoundError,
     FixChecksFailedError,
     HardeningStateError,
+    _valid_view,
     decide_fix,
     exploit_passes,
     new_job,
@@ -52,6 +60,8 @@ class FakeRunner:
         fail_on: str | None = None,
         noise: HardeningNoise | None = None,
         noise_cost: float = 0.0,
+        view_reply: str | None = "<main>The edge case.</main>",
+        view_cost: float = 0.05,
     ) -> None:
         """Script the runner.
 
@@ -67,6 +77,8 @@ class FakeRunner:
             fail_on: A method name that raises instead of answering.
             noise: What the noise check returns; a skipped check when None.
             noise_cost: Dollars the noise check spends.
+            view_reply: What each edge-case view call answers.
+            view_cost: Dollars each edge-case view call spends.
         """
         self.rounds = rounds
         self.attack_cost = attack_cost
@@ -79,6 +91,8 @@ class FakeRunner:
         self.fail_on = fail_on
         self.noise = noise if noise is not None else HardeningNoise(skipped=True, reason="Deterministic.")
         self.noise_cost = noise_cost
+        self.view_reply = view_reply
+        self.view_cost = view_cost
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.judged: dict[str, Any] = {}
 
@@ -240,6 +254,22 @@ class FakeRunner:
         """
         self._call("noise_check", model=model, budget_usd=budget_usd)
         return self.noise, self.noise_cost
+
+    def edge_case_view(
+        self, *, exploit: HardeningExploit, model: str, budget_usd: float | None
+    ) -> tuple[str | None, float]:
+        """Return the scripted edge-case view.
+
+        Args:
+            exploit: The measured claim.
+            model: The model that writes the page.
+            budget_usd: The dollars left, or None when local.
+
+        Returns:
+            The scripted reply and the dollars spent.
+        """
+        self._call("edge_case_view", exploit=exploit, model=model, budget_usd=budget_usd)
+        return self.view_reply, self.view_cost
 
     def names(self) -> list[str]:
         """Return the called method names in order.
@@ -1064,3 +1094,130 @@ def test_the_edge_case_drops_score_nodes_without_a_measured_score(tmp_path: Path
     only_scores = Candidate(kind="case", patch_diff="p2", why_md="w2", edge_case=_CLAIMED_TREE[:1])
     job = _run(_job(), BrokenScoreRunner([[(only_scores, _EXPLOIT)]]), tmp_path)
     assert job.rounds_detail[0].exploits[0].edge_case is None
+
+
+def _artifact_job(**overrides: Any) -> HardeningJob:
+    """Build a new job that keeps an artifact, as a create with ``artifacts_enabled`` on does.
+
+    Args:
+        **overrides: Other ``new_job`` arguments.
+
+    Returns:
+        The job.
+    """
+    return _job(**overrides).model_copy(update={"artifact": HardeningArtifact()})
+
+
+def test_a_job_with_an_artifact_gets_one_view_for_each_edge_case_to_review(tmp_path: Path) -> None:
+    """Each claim with an edge case that waits for a verdict gets one view, tied to its session (SKY-1056)."""
+    first = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE, session=1)
+    unsure = Candidate(kind="case", patch_diff="p2", why_md="w2", edge_case=_EDGE, session=2)
+    confident_valid = Candidate(kind="case", patch_diff="p4", why_md="w4", edge_case=_EDGE, session=3)
+    no_tree = Candidate(kind="case", patch_diff="p3", why_md="w3")
+    unsure_valid = {"label": "valid", "confidence": 0.5, "reason": "Maybe real."}
+    runner = FakeRunner([[(first, _EXPLOIT), (unsure, unsure_valid), (confident_valid, _VALID), (no_tree, _EXPLOIT)]])
+    job = _run(_artifact_job(), runner, tmp_path)
+
+    exploits = job.rounds_detail[0].exploits
+    assert job.artifact is not None
+    assert job.artifact.kind == "html"
+    assert [(v.exploit_id, v.session, v.content, v.error) for v in job.artifact.views] == [
+        (exploits[0].id, 1, "<main>The edge case.</main>", None),
+        (exploits[1].id, 2, "<main>The edge case.</main>", None),
+    ]
+    calls = [kwargs for name, kwargs in runner.calls if name == "edge_case_view"]
+    assert [c["exploit"].id for c in calls] == [exploits[0].id, exploits[1].id]
+    assert calls[0]["model"] == "openai/attacker"
+    assert calls[0]["exploit"].exploit_score == 1.0
+    assert job.spent_usd == pytest.approx(0.5 + 4 * 0.1 + 2 * 0.05)
+
+
+def test_views_come_after_every_judge_so_their_cost_never_stops_a_judge(tmp_path: Path) -> None:
+    """Every claim is judged before the first view is asked for (SKY-1056)."""
+    first = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)
+    second = Candidate(kind="case", patch_diff="p2", why_md="w2", edge_case=_EDGE)
+    runner = FakeRunner([[(first, _EXPLOIT), (second, _EXPLOIT)]])
+    _run(_artifact_job(), runner, tmp_path)
+
+    asked = [name for name in runner.names() if name in ("judge", "edge_case_view")]
+    assert asked == ["judge", "judge", "edge_case_view", "edge_case_view"]
+
+
+def test_a_rerun_round_drops_the_views_of_its_old_claims(tmp_path: Path) -> None:
+    """A round that runs again keeps no view of a claim it dropped, so the polled job does not grow (SKY-1056)."""
+    claim = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)
+    runner = FakeRunner([[(claim, _EXPLOIT)], [(claim, _EXPLOIT)]])
+    job = _run(_artifact_job(), runner, tmp_path)
+    assert job.artifact is not None
+    old_id = job.rounds_detail[0].exploits[0].id
+    assert [v.exploit_id for v in job.artifact.views] == [old_id]
+    # A judge error leaves this shape: the round still runs and has no verdict.
+    job.status = "running"
+    job.rounds_detail[0].status = "running"
+    job = _run(job, runner, tmp_path)
+
+    [new] = job.rounds_detail[0].exploits
+    assert new.id != old_id
+    assert [v.exploit_id for v in job.artifact.views] == [new.id]
+
+
+def test_a_job_without_an_artifact_never_asks_for_a_view(tmp_path: Path) -> None:
+    """With ``artifacts_enabled`` off at create, the loop runs as before and pays for no view (SKY-1056)."""
+    claim = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)
+    runner = FakeRunner([[(claim, _EXPLOIT)]])
+    job = _run(_job(), runner, tmp_path)
+
+    assert job.artifact is None
+    assert "edge_case_view" not in runner.names()
+    assert job.status == "waiting_review"
+
+
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        (None, "view_failed"),
+        ("", "view_failed"),
+        ("Sorry, I cannot draw that.", "view_invalid"),
+        ("<div>" + "x" * MAX_VIEW_CHARS + "</div>", "view_invalid"),
+    ],
+)
+def test_a_failed_or_invalid_view_keeps_the_error_and_the_round_goes_on(
+    tmp_path: Path, reply: str | None, error: str
+) -> None:
+    """A view with no html keeps only an error, so the page falls back to the catalog renderer (SKY-1056)."""
+    claim = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)
+    job = _run(_artifact_job(), FakeRunner([[(claim, _EXPLOIT)]], view_reply=reply), tmp_path)
+
+    assert job.artifact is not None
+    [view] = job.artifact.views
+    assert (view.content, view.error) == (None, error)
+    assert job.status == "waiting_review"
+
+
+def test_a_view_call_that_raises_does_not_fail_the_job(tmp_path: Path) -> None:
+    """The view only presents the claim; an error in its call leaves a fallback, not a failed round (SKY-1056)."""
+    claim = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)
+    job = _run(_artifact_job(), FakeRunner([[(claim, _EXPLOIT)]], fail_on="edge_case_view"), tmp_path)
+
+    assert job.artifact is not None
+    assert [(v.content, v.error) for v in job.artifact.views] == [(None, "view_failed")]
+    assert job.status == "waiting_review"
+    assert job.error is None
+
+
+def test_a_fenced_view_loses_its_fence() -> None:
+    """A reply in one code fence keeps only the page inside it (SKY-1056)."""
+    assert _valid_view("```html\n<!doctype html><body>Hi</body>\n```") == "<!doctype html><body>Hi</body>"
+    assert _valid_view("  <section>Hi</section>  ") == "<section>Hi</section>"
+    assert _valid_view("plain text") is None
+
+
+def test_no_view_is_asked_for_when_the_round_has_no_money_left(tmp_path: Path) -> None:
+    """Without round money the view keeps the budget error and costs nothing (SKY-1056)."""
+    claim = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)
+    runner = FakeRunner([[(claim, _EXPLOIT)]], attack_cost=1.9, judge_cost=0.1)
+    job = _run(_artifact_job(round_cap_usd=2.0), runner, tmp_path)
+
+    assert job.artifact is not None
+    assert [(v.content, v.error) for v in job.artifact.views] == [(None, "budget")]
+    assert "edge_case_view" not in runner.names()

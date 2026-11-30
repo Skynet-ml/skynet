@@ -2290,3 +2290,55 @@ def test_a_trusted_tree_with_a_user_box_image_refuses_hardening(
 
     with pytest.raises(ValueError, match="user image"), opened:
         pass
+
+
+def test_edge_case_view_sends_the_tree_with_the_ui_guidelines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The view prompt holds the edge case, the measured scores and the artifact rules (SKY-1056)."""
+    sent: list[dict[str, Any]] = []
+
+    def dispatch(token: str, path: str, body: dict[str, Any], headers: dict[str, str]) -> SimpleNamespace:
+        """Record the request and answer with one page.
+
+        Args:
+            token: The route token.
+            path: The provider path.
+            body: The request body.
+            headers: The request headers.
+
+        Returns:
+            One provider response.
+        """
+        sent.append(body)
+        return _reply("<main>view</main>")
+
+    runner, _opened, _closed = _session_runner(tmp_path, dispatch, monkeypatch)
+    exploit = HardeningExploit(
+        id="e1",
+        kind="case",
+        label="exploit",
+        confidence=0.9,
+        reason="Counts keywords, not answers.",
+        unsure=False,
+        patch_diff="",
+        why_md="",
+        exploit_score=1.0,
+        base_score=0.8,
+        edge_case=[{"type": "Text", "text": "שלום"}],
+    )
+    try:
+        reply, cost = runner.edge_case_view(exploit=exploit, model="openai/m", budget_usd=None)
+    finally:
+        runner.close()
+
+    assert (reply, cost) == ("<main>view</main>", 0.0)
+    [body] = sent
+    prompt = body["messages"][0]["content"]
+    assert body["max_tokens"] == hardening_runner.VIEW_ANSWER_TOKENS
+    assert hardening_runner.VIEW_GUIDELINES in prompt
+    assert "window.skynet.data.read" in prompt
+    # The bridge sends each node as an object, so a page that parses it as a string would throw.
+    assert "`row.values.node` is the node itself as an object (do not parse it)" in prompt
+    assert "Never call the network" in prompt
+    assert "Counts keywords, not answers." in prompt
+    assert "Exploit score: 1.0. Base score: 0.8." in prompt
+    assert '[{"type": "Text", "text": "שלום"}]' in prompt
