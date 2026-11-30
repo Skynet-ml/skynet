@@ -1961,7 +1961,7 @@ def _byok(monkeypatch: pytest.MonkeyPatch, connections: dict[str, str | None], m
         )
         for name, rating in models.items()
     ]
-    vault = SimpleNamespace(list_keys=lambda username: SimpleNamespace(keys=views))
+    vault = SimpleNamespace(run_keys=lambda username, **_: views)
     monkeypatch.setattr(continuous, "ProviderKeyVault", lambda engine: vault)
     monkeypatch.setattr(
         continuous, "_byok_catalog_for_user", lambda vault, username: ModelCatalogResponse(providers=[], models=entries)

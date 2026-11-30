@@ -169,7 +169,9 @@ def inject_byok_connections(
 
     For each ModelConfig, resolve the provider from its model string and look up
     the account's connection in the vault, then set ``extra['api_key']`` (plus the
-    connection's ``api_base`` and extra ``params`` when present).
+    connection's ``api_base`` and extra ``params`` when present). With many keys
+    for one provider, the vault gives the first enabled key by ``sort_order``;
+    disabled and deleted keys are never used.
     ``build_language_model`` already forwards ``extra`` into the ``dspy.LM`` call,
     so the key reaches the provider with no further wiring. A config whose model
     carries no ``provider/`` prefix is left untouched (nothing to resolve).

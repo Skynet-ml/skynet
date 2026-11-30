@@ -958,6 +958,52 @@ void it("with the switch on, a finished card is a button that names the artifact
   await view.unmount();
 });
 
+// SKY-1068: an English title in the Hebrew UI must truncate at its own end, so each card state's title takes its direction from its text.
+// SKY-1070: the title box fills the card's width, so a title of the other direction sits at its own start side.
+// jsdom does no layout, so the check reads the classes that stretch the title box.
+void it("every card state's title takes its direction from its own text and fills the card's width", async () => {
+  const TITLE = "A long dashboard for the sales team";
+  const titleSpan = (root: ParentNode) => {
+    const span = [...root.querySelectorAll("span")].find((s) => s.textContent === TITLE);
+    const column = span?.parentElement?.classList;
+    assert.ok(column?.contains("flex") && column.contains("flex-col") && column.contains("min-w-0"));
+    assert.ok(column?.contains("flex-1"), "the column fills the card");
+    for (const name of ["w-full", "truncate"]) assert.ok(span?.classList.contains(name), name);
+    return span;
+  };
+  const markup = (c: never) => {
+    const box = document.createElement("div");
+    box.innerHTML = renderToStaticMarkup(<ArtifactCard call={c} />);
+    return box;
+  };
+  const result = { id: "a1", title: TITLE, kind: "markdown", latest_version: 1 };
+  const states = {
+    label: markup(call({ status: "done", endedAt: 0, payload: { result } })),
+    writing: markup(call({ id: "c-dir-run", payload: { arguments: { title: TITLE } } })),
+    failed: markup(call({ status: "error", endedAt: 0, payload: { arguments: { title: TITLE } } })),
+  };
+  for (const [state, box] of Object.entries(states))
+    assert.equal(titleSpan(box)?.getAttribute("dir"), "auto", state);
+
+  const view = await mount(<ArtifactCard call={finished({ id: "c-dir-button", endedAt: 0, payload: { result } })} />);
+  await flush();
+  assert.ok(view.host.querySelector("button"));
+  assert.equal(titleSpan(view.host)?.getAttribute("dir"), "auto", "button");
+  await view.unmount();
+});
+
+// SKY-1070: Chromium gives dir="auto" "ltr" to text with no letter, so a title like "2026" gets no dir and keeps the UI direction.
+void it("a card title with no letter has no dir of its own", () => {
+  for (const title of ["2026", "📊 1.0"]) {
+    const box = document.createElement("div");
+    const result = { id: "a1", title, kind: "markdown", latest_version: 1 };
+    box.innerHTML = renderToStaticMarkup(<ArtifactCard call={call({ status: "done", endedAt: 0, payload: { result } }) as never} />);
+    const span = [...box.querySelectorAll("span")].find((s) => s.textContent === title);
+    assert.ok(span, title);
+    assert.equal(span.getAttribute("dir"), null, title);
+  }
+});
+
 void it("no old-version notice shows while the artifact loads", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1", version: 1 }));
@@ -1719,5 +1765,46 @@ void it("a narrow pane puts the header controls on a second row, so the title ke
     msg("artifacts.copy"),
     msg("artifacts.download"),
   ]);
+  await view.unmount();
+});
+
+// SKY-1070: the title and its kind label take the title's direction as one group, so a Hebrew title in the English
+// UI starts on the right with its label next to it. The title has no dir of its own: that would hide its text from
+// the group's dir="auto" check. The label keeps its own dir="auto", so its words stay in UI order.
+void it("the title takes its direction from its own text, so an English title in the Hebrew UI keeps its start (SKY-1066)", async () => {
+  const view = await mount(
+    <ArtifactHeader
+      title="A long dashboard for the sales team"
+      kind="html"
+      content="<p>"
+      view="preview"
+      onView={() => {}}
+      versions={null}
+      onBack={() => {}}
+    />,
+  );
+  const h2 = view.host.querySelector("h2");
+  assert.ok(h2);
+  const group = h2.parentElement as HTMLElement;
+  assert.equal(group.getAttribute("dir"), "auto");
+  for (const name of ["flex", "min-w-0", "flex-1"]) assert.ok(group.classList.contains(name), name);
+  assert.equal(h2.getAttribute("dir"), null);
+  assert.ok(h2.classList.contains("truncate"), "the title ends with an ellipsis");
+  assert.ok(!h2.classList.contains("flex-1"), "the title stays as wide as its text, so the label stays next to it");
+  const label = h2.nextElementSibling as HTMLElement;
+  assert.equal(label.textContent, msg("artifacts.kind.html"));
+  assert.equal(label.getAttribute("dir"), "auto");
+  await view.unmount();
+});
+
+// SKY-1070: a header title with no letter gives its group no dir, so the title and its label keep the UI direction.
+void it("a header title with no letter leaves the title group in the UI direction", async () => {
+  const view = await mount(
+    <ArtifactHeader title="2026" kind="html" content="<p>" view="preview" onView={() => {}} versions={null} />,
+  );
+  const h2 = view.host.querySelector("h2");
+  assert.equal(h2?.textContent, "2026");
+  assert.equal(h2?.getAttribute("dir"), null);
+  assert.equal(h2?.parentElement?.getAttribute("dir"), null);
   await view.unmount();
 });

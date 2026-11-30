@@ -182,6 +182,25 @@ export interface HardeningRound {
   fix_notes?: string[];
 }
 
+/**
+ * One edge case's generated view (SKY-1056): the agent's html page, or the
+ * reason it has none. With no content the page shows the catalog renderer.
+ */
+export interface HardeningArtifactView {
+  exploit_id: string;
+  /** The 1-based session that found the claim. */
+  session: number | null;
+  content: string | null;
+  /** "budget", "view_failed" or "view_invalid" when the view has no content. */
+  error: string | null;
+}
+
+/** The job's one artifact, with one view for each edge case. */
+export interface HardeningArtifact {
+  kind: "html";
+  views: HardeningArtifactView[];
+}
+
 export interface HardeningJob {
   id: string;
   status: HardeningStatus;
@@ -211,6 +230,8 @@ export interface HardeningJob {
   noise?: HardeningNoise | null;
   /** True when the metric treats a lower score as better. Set after staging; jobs from before SKY-867 lack it. */
   minimize?: boolean;
+  /** Set at create only while artifacts are on (SKY-1056); null or absent shows today's cards. */
+  artifact?: HardeningArtifact | null;
 }
 
 export interface CreateHardeningJobRequest {

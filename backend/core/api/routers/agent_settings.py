@@ -171,7 +171,7 @@ _SETTINGS: dict[str, _Setting] = {
         "providers",
         "Your own model provider keys (BYOK), masked.",
         "/billing/byok/keys",
-        page_only=("add, replace, verify or remove a provider key",),
+        page_only=("add, replace, verify, turn off, reorder or remove a provider key",),
     ),
     "account_deletion": _Setting(
         "privacy",

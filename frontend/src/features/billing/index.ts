@@ -7,7 +7,7 @@ export { UsageTab } from "./components/UsageTab";
 export { ByokKeysSection } from "./components/ByokKeysSection";
 export { InsufficientFundsModalHost } from "./components/InsufficientFundsModalHost";
 export { useAddFundsAction } from "./hooks/use-add-funds-action";
-export { litellmProviderForByok } from "./lib/byok";
+export { litellmProviderForByok, runKeysByProvider } from "./lib/byok";
 export {
   centsToUsd,
   usdToCents,
