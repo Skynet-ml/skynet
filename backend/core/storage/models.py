@@ -989,6 +989,12 @@ class BillingProviderKeyModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+    # SKY-958: a disabled key stays listed but is never used; the run path takes
+    # the first enabled key of a provider by ``sort_order``. A deleted key keeps
+    # its row (``deleted_at`` set, secret wiped) and is never listed or used.
+    disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (Index("ix_billing_provider_keys_username_provider", "username", "provider"),)
 

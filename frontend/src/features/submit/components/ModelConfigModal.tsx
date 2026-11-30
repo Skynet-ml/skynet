@@ -2,7 +2,12 @@
 
 import * as React from "react";
 import { Coins, Key } from "@/shared/ui/icons";
-import { useByokKeys, litellmProviderForByok, type TokenSourceMode } from "@/features/billing";
+import {
+  useByokKeys,
+  litellmProviderForByok,
+  runKeysByProvider,
+  type TokenSourceMode,
+} from "@/features/billing";
 import { isCliProvider, localCliModels, useLocalStatus } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useSettingsModal } from "@/features/settings";
@@ -161,10 +166,13 @@ export function ModelConfigModal({
   // In BYOK mode the picker lists the BYOK catalog narrowed to the providers
   // the user has a *verified* key for (mapped to their LiteLLM prefix), so a
   // typo'd, revoked, or unverified key never offers models a run could only
-  // fail to authenticate.
+  // fail to authenticate. A run uses only the first enabled key of a provider
+  // (SKY-958), so only that key's verdict counts.
   const byokProviders = React.useMemo(
     () =>
-      keys.filter((k) => k.status === "verified").map((k) => litellmProviderForByok(k.provider)),
+      runKeysByProvider(keys)
+        .filter((k) => k.status === "verified")
+        .map((k) => litellmProviderForByok(k.provider)),
     [keys],
   );
   const byokProviderKey = [...byokProviders].sort().join("\u0000");
