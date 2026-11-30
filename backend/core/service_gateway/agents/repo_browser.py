@@ -12,19 +12,29 @@ In desktop local mode the source can be a local folder (SKY-995).
 output, and never writes to it. It lists and hashes the folder with
 :mod:`core.local.folder_tree`, as the run does, so a draft's base is the
 run's commit. :func:`read_folder_text` and :func:`read_folder_bytes` read one file of it.
+
+A setup chat also gets a full copy of the chosen ref in its command
+workspace (SKY-945). :func:`fetch_repo_tarball` downloads it with the
+caller's token, in the backend, and :func:`checkout_tarball` turns it into a
+clean archive that the workspace unpacks at ``repo/``.
 """
 
 from __future__ import annotations
 
+import io
 import logging
 import os
+import tarfile
+import zlib
 from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+from urllib.parse import quote
 
 from ...api.errors import DomainError
 from ...config import settings
-from ...connectors import github, repo_hosts
+from ...connectors import github, repo_hosts, transport
+from ...connectors.repo_drafts import MAX_ARCHIVE_BYTES
 from ...local.folder_tree import (
     FOLDER_ENTRIES_MAX,
     FolderTreeError,
@@ -48,6 +58,9 @@ READS_PER_TURN = 10
 KEY_FILE_BYTES = 6_000
 # The run's 200 MB cap is on the gzip pack, so the raw files the agent hashes may sum far above it.
 LOCAL_FOLDER_READ_BYTES = 1024 * 1024 * 1024
+# A chat's checkout uses the same raw cap as a chat's folder copy, and the run's cap on the download.
+REPO_CHECKOUT_BYTES = LOCAL_FOLDER_READ_BYTES
+REPO_TARBALL_BYTES = MAX_ARCHIVE_BYTES
 
 # A read's result: the text, ``{"error": ...}`` when the read failed, or
 # ``{"note": ...}`` for an empty folder. The chat card reads the key, never the wording.
@@ -709,3 +722,123 @@ class LocalFolderBrowser(RepoBrowser):
             The note for a folder past :data:`FOLDER_ENTRIES_MAX` entries.
         """
         return f"The folder has more than {FOLDER_ENTRIES_MAX} entries, so some files are missing above."
+
+
+class RepoCheckoutError(RuntimeError):
+    """A repository checkout that cannot go into a chat's workspace; the message is safe to show."""
+
+
+def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> bytes:
+    """Download one ref of a GitHub repository as a gzip tar archive.
+
+    The download runs in the backend. GitHub redirects it to a signed
+    ``codeload`` link, and the HTTP client drops the token on that redirect.
+
+    Args:
+        token: The caller's GitHub token; None reads a public repository.
+        repository: The repository as ``owner/name``.
+        ref: The branch or commit; empty for the default branch.
+
+    Returns:
+        The archive's bytes.
+
+    Raises:
+        RepoCheckoutError: The download failed, or the archive is above :data:`REPO_TARBALL_BYTES`.
+    """
+    ref = (ref or "").strip()
+    try:
+        owner, name = github._split_repo(repository)
+        # A branch name may hold slashes; encoded, it stays one path segment.
+        url = f"{github._repo_url(owner, name)}/tarball" + (f"/{quote(ref, safe='')}" if ref else "")
+        data, truncated = transport.download(
+            url, provider=github.PROVIDER, headers=github._headers(token), max_bytes=REPO_TARBALL_BYTES
+        )
+    except DomainError as exc:
+        raise RepoCheckoutError(f"GitHub did not send {repository} at {ref or 'its default branch'}.") from exc
+    if truncated:
+        raise RepoCheckoutError(
+            f"{repository} is larger than {REPO_TARBALL_BYTES // 1024**2} MB compressed, "
+            "so it is too large for the chat workspace."
+        )
+    return data
+
+
+def checkout_tarball(data: bytes) -> bytes:
+    """Make a clean archive of a GitHub tarball's files for the chat workspace.
+
+    The archive's top folder (``<owner>-<repo>-<sha>/``) goes, so the files
+    unpack straight into ``repo/``. Only folders and regular files stay: a
+    link, a device or a path that leaves the folder is dropped, so the
+    unpacked checkout can never point outside the workspace.
+
+    Args:
+        data: The gzip tar archive from GitHub.
+
+    Returns:
+        A gzip tar archive of the kept folders and files.
+
+    Raises:
+        RepoCheckoutError: The archive is not readable, or its files sum above :data:`REPO_CHECKOUT_BYTES`.
+    """
+    out = io.BytesIO()
+    total = 0
+    try:
+        with (
+            tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as source,
+            tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as target,
+        ):
+            for member in source:
+                parts = PurePosixPath(member.name).parts
+                if len(parts) < 2 or member.name.startswith("/") or ".." in parts:
+                    continue
+                if not (member.isdir() or member.isfile()):
+                    continue
+                info = tarfile.TarInfo("/".join(parts[1:]))
+                info.mtime = member.mtime
+                if member.isdir():
+                    info.type, info.mode = tarfile.DIRTYPE, 0o755
+                    target.addfile(info)
+                    continue
+                total += member.size
+                if total > REPO_CHECKOUT_BYTES:
+                    raise RepoCheckoutError(
+                        f"The repository holds more than {REPO_CHECKOUT_BYTES / 1024**3:g} GB of files, "
+                        "so it is too large for the chat workspace."
+                    )
+                info.size, info.mode = member.size, 0o755 if member.mode & 0o111 else 0o644
+                target.addfile(info, source.extractfile(member))
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
+        raise RepoCheckoutError("The repository archive from GitHub is not readable.") from exc
+    return out.getvalue()
+
+
+def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: str, ref: str) -> Callable[[], bytes]:
+    """Build the function that makes a chat's checkout archive of one GitHub ref.
+
+    The token is read only when the function runs, in the backend, and goes
+    only into the download's headers.
+
+    Args:
+        github_token: Returns the caller's GitHub token, or None; None when the caller cannot supply one.
+        repository: The repository as ``owner/name``.
+        ref: The branch or commit; empty for the default branch.
+
+    Returns:
+        A function that returns the archive from :func:`checkout_tarball`.
+    """
+
+    def fetch() -> bytes:
+        """Download the ref and keep only its folders and regular files.
+
+        Returns:
+            The archive for the chat workspace.
+        """
+        token: str | None = None
+        if github_token is not None:
+            try:
+                token = github_token() or None
+            except Exception as exc:  # GitHub serves a public repository without a token (SKY-568)
+                logger.info("Chat checkout cannot load the GitHub token: %s", type(exc).__name__)
+        return checkout_tarball(fetch_repo_tarball(token, repository, ref))
+
+    return fetch
