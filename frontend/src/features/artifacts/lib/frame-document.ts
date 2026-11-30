@@ -104,12 +104,13 @@ function errorHook(token: string): string {
     // The URL parser trims C0 control characters and spaces, an inline SVG link may use
     // xlink:href, and the path finds a link inside an open shadow root. A click on a
     // control inside the link is the control's, so the link does not follow it. A text
-    // field has no click of its own, so the link follows a click on it.
-    `function frag(e){var p=e.composedPath(),a=null;for(var i=0;!a&&i<p.length;i++){var n=p[i].localName;` +
+    // field has no click of its own, so the link follows a click on it. An `a` with no
+    // href is no link, so the search goes on to the element around it.
+    `function frag(e){var p=e.composedPath(),a=null,X="http://www.w3.org/1999/xlink";for(var i=0;!a&&i<p.length;i++){var n=p[i].localName;` +
     `if(n==="button"||n==="label"||n==="summary"||` +
     `n==="input"&&/^(checkbox|radio|submit|image|reset|button|file|color)$/.test(p[i].type))return null;` +
-    `if(n==="a"||n==="area")a=p[i]}` +
-    `var h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").replace(/^[\\0- ]+|[\\0- ]+$/g,"");return h&&h.charAt(0)==="#"?h:null}` +
+    `if((n==="a"||n==="area")&&(p[i].hasAttribute("href")||p[i].hasAttributeNS(X,"href")))a=p[i]}` +
+    `var h=a&&(a.getAttribute("href")||a.getAttributeNS(X,"href")||"").replace(/^[\\0- ]+|[\\0- ]+$/g,"");return h&&h.charAt(0)==="#"?h:null}` +
     // The capture listener adds the jump as the last listener of this click: on the window,
     // or on the link for a click that does not bubble. So every handler of the artifact
     // runs first, and a click they cancel stays theirs. A handler that stops the click
@@ -118,8 +119,8 @@ function errorHook(token: string): string {
     // them cancels the click. Limits: after a stop, later handlers on the same element see
     // the click as cancelled; an inline handler that stops the click and returns false
     // still jumps; Event methods taken from a child frame get past the hook; and a click
-    // that a script makes inside a shadow root with no composed flag is not seen, so
-    // its link moves the frame and the frame goes.
+    // that a script makes inside a shadow root with no composed flag, or a click on a link
+    // inside a closed shadow root, is not seen, so its link moves the frame and the frame goes.
     `var EP=Event.prototype,PD=EP.preventDefault,live=new WeakMap(),pend=[];` +
     `function stop(e){var s=live.get(e);if(!s||s.stopped)return;s.stopped=true;if(e.defaultPrevented)return;PD.call(e);s.after=true;` +
     `setTimeout(function(){if(!s.own)location.hash=s.h},0)}` +

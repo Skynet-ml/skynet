@@ -168,7 +168,7 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
       '<a id="nest" href="#nest">i</a><button id="btn">b</button><a id="cb" href="#cb">c</a><a id="rv" href="#rv">r</a>' +
       '<a id="flat" href="#flat">f</a><a id="proto" href="#proto">x</a><a id="protocancel" href="#pc">y</a>' +
       '<a id="ctl">l</a><a href="#ctrl"><input id="box" type="checkbox"></a>' +
-      '<a href="#txt"><input id="txt"></a><div id="host"></div>',
+      '<a href="#txt"><input id="txt"></a><a id="wrap" href="#wrap"></a><div id="host"></div>',
     { url: "about:srcdoc", runScripts: "outside-only" },
   );
   const { window } = dom;
@@ -225,6 +225,10 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
   assert.equal((byId("box") as HTMLInputElement).checked, true);
   // A text field has no click of its own, so the browser follows the link around it.
   assert.deepEqual(await click(byId("txt")), [true, "#txt"]);
+  // An `a` with no href is no link, so the click follows the real link around it.
+  const hole = window.document.createElement("a");
+  byId("wrap")?.append(hole);
+  assert.deepEqual(await click(hole), [true, "#wrap"]);
   assert.deepEqual(await click(byId("svg")), [true, "#step"]);
   assert.deepEqual(await click(byId("area")), [true, "#intro"]);
   assert.deepEqual(await click(shadow?.querySelector("b")), [true, "#shadow"]);
