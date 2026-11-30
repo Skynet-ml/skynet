@@ -90,7 +90,7 @@ export function ArtifactHeader({
           </Button>
         )}
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <h2 className="truncate text-sm font-medium text-foreground">
+          <h2 dir="auto" className="truncate text-sm font-medium text-foreground">
             {title || msg("artifacts.untitled")}
           </h2>
           {/* The title gives up its width first, and the label's cap keeps 3rem of it; a min-width would pad a short title. */}

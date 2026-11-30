@@ -57,6 +57,7 @@ _JOB_FIELDS = {
     "live_sessions",
     "noise",
     "minimize",
+    "artifact",
 }
 _EXPLOIT_FIELDS = {
     "id",
@@ -521,6 +522,17 @@ def test_create_keeps_the_session_count_and_defaults_to_three() -> None:
     for bad in (0, 9):
         response = client.post("/hardening/jobs", json={**_BODY, "draft_id": "draft-3", "parallel_sessions": bad})
         assert response.status_code == 422
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_create_keeps_one_artifact_only_while_artifacts_are_on(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    """With ``artifacts_enabled`` on the job gets one empty html artifact; off, it gets none (SKY-1056)."""
+    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+    client, _engine, _caller = _harness()
+    body = client.post("/hardening/jobs", json=_BODY).json()
+
+    assert body["artifact"] == ({"kind": "html", "views": []} if enabled else None)
+    assert client.get(f"/hardening/jobs/{body['id']}").json()["artifact"] == body["artifact"]
 
 
 def test_reject_with_a_note_sends_the_fix_back_to_drafting() -> None:

@@ -3,6 +3,8 @@
 export { ArtifactDialog, PaneHost } from "./components/PaneHost";
 export { cardKey, useChatCard } from "./components/VersionSwitcher";
 export { kindLabel } from "./components/ArtifactHeader";
+export { HardeningViewFrame } from "./components/ArtifactPane";
+export { HardeningVerdictBar } from "./components/HardeningVerdictBar";
 export {
   endArtifactDraft,
   openArtifact,
