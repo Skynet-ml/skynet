@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import vm from "node:vm";
 
 import {
   FRAME_ERROR,
+  FRAME_LEFT,
   codeLanguage,
   downloadName,
   frameDocument,
@@ -70,6 +72,38 @@ test("only this frame's error message is read", () => {
   assert.equal(parseFrameError({ type: "other", token: "a", message: "boom" }, "a"), null);
   assert.equal(parseFrameError("boom", "a"), null);
   assert.equal(parseFrameError(null, "a"), null);
+});
+
+/** Run a frame's error hook with fake globals, and return its event listeners and posts. */
+function runHook(token: string) {
+  const doc = frameDocument("html", "", token)?.doc ?? "";
+  const hook = /<script>(\(function\(\)\{[\s\S]*?)<\/script>/.exec(doc)?.[1];
+  assert.ok(hook);
+  const posts: unknown[] = [];
+  const on: Record<string, (e: unknown) => void> = {};
+  const context = vm.createContext({
+    // The hook's objects come from the vm's realm, so the test copies them out.
+    parent: { postMessage: (m: unknown) => posts.push(JSON.parse(JSON.stringify(m))) },
+    addEventListener: (type: string, fn: (e: unknown) => void) => (on[type] = fn),
+  });
+  context.window = context;
+  vm.runInContext(hook, context);
+  return { context, on, posts };
+}
+
+test("the error hook posts through the parent it kept, also when the artifact replaces it", () => {
+  const { context, on, posts } = runHook("t1");
+  const stolen: unknown[] = [];
+  context.parent = { postMessage: (m: unknown) => stolen.push(m) };
+  on.error?.({ message: "boom" });
+  on.unhandledrejection?.({ reason: { message: "late" } });
+  on.pagehide?.({});
+  assert.deepEqual(posts, [
+    { type: FRAME_ERROR, token: "t1", message: "boom" },
+    { type: FRAME_ERROR, token: "t1", message: "late" },
+    { type: FRAME_LEFT, token: "t1" },
+  ]);
+  assert.deepEqual(stolen, []);
 });
 
 test("a download name is safe and has an extension", () => {

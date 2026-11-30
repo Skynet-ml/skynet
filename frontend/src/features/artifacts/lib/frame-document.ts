@@ -74,7 +74,7 @@ function errorHook(token: string): string {
   const left = scriptJson(FRAME_LEFT);
   // The hook keeps `parent` before the artifact's code runs, which can replace the global.
   return (
-    `<script>(function(){var P=parent;function send(m){parent.postMessage({type:${type},token:${t},message:String(m).slice(0,2000)},"*")}` +
+    `<script>(function(){var P=parent;function send(m){P.postMessage({type:${type},token:${t},message:String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
