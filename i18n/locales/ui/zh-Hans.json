@@ -4784,6 +4784,7 @@
   "artifacts.kit.save.conflict": "该行已在别处更改。现在显示的是另一个值。",
   "artifacts.kit.save.busy": "同时保存的次数过多。请稍后重试。",
   "artifacts.kit.save.gone": "此行已不存在。值未保存。",
+  "artifacts.kit.save.gone_rows": "有 {n} 行已不存在。它们的标注未保存。",
   "artifacts.kit.save.failed_rows": "{n} 个标注未保存。",
   "artifacts.kit.save.conflict_mine": "你的值：{value}",
   "artifacts.kit.save.keep_mine": "保留我的值",

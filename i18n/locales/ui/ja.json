@@ -4784,6 +4784,7 @@
   "artifacts.kit.save.conflict": "この行は別の場所で変更されました。現在は別の値を表示しています。",
   "artifacts.kit.save.busy": "同時に保存が多すぎます。少し待ってからもう一度お試しください。",
   "artifacts.kit.save.gone": "この行はもう存在しません。値は保存されませんでした。",
+  "artifacts.kit.save.gone_rows": "{n} 行はもう存在しません。そのラベルは保存されませんでした。",
   "artifacts.kit.save.failed_rows": "{n} 件のラベルが保存されませんでした。",
   "artifacts.kit.save.conflict_mine": "あなたの値: {value}",
   "artifacts.kit.save.keep_mine": "自分の値を残す",

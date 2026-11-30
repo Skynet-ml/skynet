@@ -294,8 +294,17 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
     const fresh = (store.written.get(row.id) ?? 0) > writesBefore || store.pending.has(row.id);
     return kept && fresh ? kept : row;
   });
+  // A row that is gone from the dataset drops its failed save: nothing can save it.
+  const ids = new Set(rows.map((row) => row.id));
+  const saves = { ...store.snapshot.saves };
+  for (const [rowId, code] of store.codes) {
+    if (code !== "not_found" || ids.has(rowId)) continue;
+    store.codes.delete(rowId);
+    store.pending.delete(rowId);
+    delete saves[rowId];
+  }
   store.loaded = true;
-  emit(store, { ...result, rows });
+  emit(store, { ...result, rows, saves });
   return "ready";
 }
 

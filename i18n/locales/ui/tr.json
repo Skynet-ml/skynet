@@ -4784,6 +4784,7 @@
   "artifacts.kit.save.conflict": "Satır başka bir yerde değişti. Şimdi diğer değeri gösteriyor.",
   "artifacts.kit.save.busy": "Aynı anda çok fazla kayıt var. Biraz sonra yeniden deneyin.",
   "artifacts.kit.save.gone": "Bu satır artık yok. Değer kaydedilmedi.",
+  "artifacts.kit.save.gone_rows": "{n} satır artık yok. Etiketleri kaydedilmedi.",
   "artifacts.kit.save.failed_rows": "{n} etiket kaydedilmedi.",
   "artifacts.kit.save.conflict_mine": "Sizin değeriniz: {value}",
   "artifacts.kit.save.keep_mine": "Benim değerimi koru",

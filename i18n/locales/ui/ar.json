@@ -4784,6 +4784,7 @@
   "artifacts.kit.save.conflict": "تغيّر الصف في مكان آخر. يظهر الآن الإصدار الآخر.",
   "artifacts.kit.save.busy": "عمليات حفظ كثيرة في وقت واحد. حاول مرة أخرى بعد لحظة.",
   "artifacts.kit.save.gone": "هذا الصف لم يعد موجودًا. لم يتم حفظ القيمة.",
+  "artifacts.kit.save.gone_rows": "لم يعد {n} من الصفوف موجودًا. لم يتم حفظ تصنيفاتها.",
   "artifacts.kit.save.failed_rows": "لم يتم حفظ {n} من التصنيفات.",
   "artifacts.kit.save.conflict_mine": "قيمتك: {value}",
   "artifacts.kit.save.keep_mine": "الاحتفاظ بقيمتي",

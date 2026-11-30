@@ -4784,6 +4784,7 @@
   "artifacts.kit.save.conflict": "呢一行喺其他地方改咗。而家顯示緊另一個值。",
   "artifacts.kit.save.busy": "同一時間儲存太多次。等陣再試。",
   "artifacts.kit.save.gone": "呢列已經唔存在。個值冇儲存到。",
+  "artifacts.kit.save.gone_rows": "有 {n} 行已經唔存在。佢哋嘅標記冇儲存到。",
   "artifacts.kit.save.failed_rows": "有 {n} 個標記冇儲存到。",
   "artifacts.kit.save.conflict_mine": "你嘅值：{value}",
   "artifacts.kit.save.keep_mine": "保留我嘅值",

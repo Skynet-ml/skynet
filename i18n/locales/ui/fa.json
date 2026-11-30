@@ -4784,6 +4784,7 @@
   "artifacts.kit.save.conflict": "این ردیف در جای دیگری تغییر کرد. اکنون مقدار دیگر نمایش داده می‌شود.",
   "artifacts.kit.save.busy": "ذخیره‌های هم‌زمان بیش از حد. کمی بعد دوباره تلاش کنید.",
   "artifacts.kit.save.gone": "این ردیف دیگر وجود ندارد. مقدار ذخیره نشد.",
+  "artifacts.kit.save.gone_rows": "{n} ردیف دیگر وجود ندارد. برچسب‌های آن‌ها ذخیره نشد.",
   "artifacts.kit.save.failed_rows": "{n} برچسب ذخیره نشد.",
   "artifacts.kit.save.conflict_mine": "مقدار شما: {value}",
   "artifacts.kit.save.keep_mine": "مقدار من بماند",

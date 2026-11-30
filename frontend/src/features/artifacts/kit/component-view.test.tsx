@@ -1007,3 +1007,49 @@ void it("S1: a conflict on more than one column names each column of the user's 
   view.unmount();
   setClientLocale("he");
 });
+
+void it("the row counts read right for one row", () => {
+  for (const key of [
+    "artifacts.kit.save.failed_rows",
+    "artifacts.kit.save.conflict_rows",
+    "artifacts.kit.draft_rows",
+    "artifacts.kit.judge.test",
+  ] as const) {
+    for (const locale of ["en", "he"] as const) {
+      setClientLocale(locale);
+      assert.notEqual(formatMsg(key, { n: 1 }), formatMsg(key, { n: 2 }).replace("2", "1"), `${locale} ${key}`);
+    }
+  }
+  setClientLocale("he");
+});
+
+void it("Open on a notice keeps the filter when typed text that is not valid keeps the user on the row", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api, NUMBER_VIEW);
+  const search = () => view.host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await type(numberInput(view.host), "7");
+  await type(search(), "second");
+  await settle();
+  await type(numberInput(view.host), "8");
+  await click(button(view.host, msg("artifacts.kit.open_row")));
+  assert.equal(shownRow(view.host), "second row");
+  assert.equal(search().value, "second", "the filter stays while the user stays");
+  view.unmount();
+});
+
+void it("a save on a row that is gone shows on another row, and the next read drops it", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = { status: 409, code: "artifacts.bridge.conflict", params: { row_id: 1 } };
+  await click(button(view.host, "spam"));
+  assert.ok(text(view.host).includes(msg("artifacts.kit.save.gone")));
+  await press(view.host, "j");
+  assert.ok(text(view.host).includes(formatMsg("artifacts.kit.save.gone_rows", { n: 1 })));
+  api.rows.splice(0, 1);
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.save.gone_rows", { n: 1 })));
+  view.unmount();
+});

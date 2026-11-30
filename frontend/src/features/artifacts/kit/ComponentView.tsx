@@ -562,10 +562,15 @@ function LiveView({
       .filter(([id, save]) => save.status === "error" && save.code === "conflict" && elsewhere(id))
       .map(([id]) => Number(id));
     const typed = Object.keys(allDrafts).map(Number).filter((id) => id !== current?.id);
+    const gone = Object.entries(data.saves)
+      .filter(([id, save]) => save.status === "error" && save.code === "not_found" && elsewhere(id))
+      .map(([id]) => Number(id));
     const open = (rowId: number) => {
+      // Text that is not valid keeps the user on the row, and then the filter stays too.
+      if (!commitDrafts()) return;
       // The filter may hide the row, so it shows every row again first.
       setFilter({ query: "", unlabeled: false });
-      select(rowId);
+      setCurrentId(rowId);
     };
     const notice = (text: string, rowId: number) => (
       <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
@@ -593,6 +598,15 @@ function LiveView({
           </p>
         )}
         {conflicts.length > 0 && notice(formatMsg("artifacts.kit.save.conflict_rows", { n: conflicts.length }), conflicts[0]!)}
+        {gone.length > 0 && (
+          <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+            <Warning className="size-3.5 shrink-0" aria-hidden />
+            {formatMsg("artifacts.kit.save.gone_rows", { n: gone.length })}
+            <Button type="button" variant="outline" size="xs" onClick={() => gone.forEach((id) => data.discard(id))}>
+              {msg("shared.dismiss")}
+            </Button>
+          </p>
+        )}
         {typed.length > 0 && notice(formatMsg("artifacts.kit.draft_rows", { n: typed.length }), typed[0]!)}
         {data.total > data.rows.length && (
           <p className="text-xs text-muted-foreground">

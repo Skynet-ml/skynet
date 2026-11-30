@@ -4784,6 +4784,7 @@
   "artifacts.kit.save.conflict": "이 행이 다른 곳에서 변경되었습니다. 이제 다른 값이 표시됩니다.",
   "artifacts.kit.save.busy": "동시에 저장이 너무 많습니다. 잠시 후 다시 시도하세요.",
   "artifacts.kit.save.gone": "이 행은 더 이상 없습니다. 값이 저장되지 않았습니다.",
+  "artifacts.kit.save.gone_rows": "{n}개 행이 더 이상 없습니다. 해당 레이블이 저장되지 않았습니다.",
   "artifacts.kit.save.failed_rows": "레이블 {n}개가 저장되지 않았습니다.",
   "artifacts.kit.save.conflict_mine": "내 값: {value}",
   "artifacts.kit.save.keep_mine": "내 값 유지",
