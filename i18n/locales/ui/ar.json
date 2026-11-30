@@ -4764,7 +4764,7 @@
   "artifacts.kit.pick_dataset": "اختر مجموعة بيانات",
   "artifacts.kit.load_failed": "لم يتم تحميل الصفوف.",
   "artifacts.kit.empty": "لا توجد صفوف في مجموعة البيانات.",
-  "artifacts.kit.first_rows": "يتم عرض أول {shown} من {total} صف.",
+  "artifacts.kit.first_rows": "يتم عرض أول {shown} صف. إجمالي الصفوف: {total}.",
   "artifacts.kit.row.none": "لا يوجد صف يطابق عامل التصفية.",
   "artifacts.kit.row.title": "الصف {n}",
   "artifacts.kit.row.empty_cell": "فارغ",

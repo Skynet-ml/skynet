@@ -1398,3 +1398,31 @@ void it("a choice keeps the revision the user saw for the row's other typed text
   assert.equal(api.writes.at(-1)?.[0]?.rev, "r1+");
   view.unmount();
 });
+
+void it("Keep mine after a conflict writes with the latest revision, also with a second save queued", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  await type(view.host.querySelector<HTMLInputElement>('input[type="text"]')!, "a reason");
+  api.rows[0]!.rev = "r9";
+  api.rows[0]!.values.label = "agent";
+  const write = api.writeColumns;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let first = true;
+  api.writeColumns = async (id, writes) => {
+    if (!first) return write(id, writes);
+    first = false;
+    api.writes.push(writes);
+    await gate;
+    throw CONFLICT("agent");
+  };
+  await click(button(view.host, "spam"));
+  await press(view.host, "2");
+  release();
+  await settle();
+  await click(button(view.host, msg("artifacts.kit.save.keep_mine")));
+  assert.equal(api.writes.at(-1)?.[0]?.rev, "r9");
+  assert.equal(api.rows[0]!.values.label, "ham");
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.save.conflict")));
+  view.unmount();
+});

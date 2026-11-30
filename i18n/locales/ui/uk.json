@@ -4764,7 +4764,7 @@
   "artifacts.kit.pick_dataset": "Вибрати набір даних",
   "artifacts.kit.load_failed": "Рядки не завантажилися.",
   "artifacts.kit.empty": "У наборі даних немає рядків.",
-  "artifacts.kit.first_rows": "Показано перші {shown} з {total} рядків.",
+  "artifacts.kit.first_rows": "Показано перші {shown} рядків. Усього рядків: {total}.",
   "artifacts.kit.row.none": "Жоден рядок не відповідає фільтру.",
   "artifacts.kit.row.title": "Рядок {n}",
   "artifacts.kit.row.empty_cell": "Порожньо",

@@ -4764,7 +4764,7 @@
   "artifacts.kit.pick_dataset": "Выбрать набор данных",
   "artifacts.kit.load_failed": "Строки не загрузились.",
   "artifacts.kit.empty": "В наборе данных нет строк.",
-  "artifacts.kit.first_rows": "Показаны первые {shown} из {total} строк.",
+  "artifacts.kit.first_rows": "Показаны первые {shown} строк. Всего строк: {total}.",
   "artifacts.kit.row.none": "Ни одна строка не подходит под фильтр.",
   "artifacts.kit.row.title": "Строка {n}",
   "artifacts.kit.row.empty_cell": "Пусто",

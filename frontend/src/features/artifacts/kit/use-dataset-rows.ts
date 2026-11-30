@@ -263,6 +263,8 @@ async function flush(api: DataApi, store: Store, rowId: number): Promise<void> {
     // A row that changed elsewhere takes its new value and revision, so the view
     // shows the other change. The user's values stay until the user chooses.
     if (mapped.code === "conflict" && typeof mapped.rev === "string") {
+      // The user's choice after a conflict writes over the latest change, not the seen revision.
+      store.writeRevs.delete(rowId);
       const current = mapped.current;
       const rev = mapped.rev;
       setRows(store, (rows) =>
