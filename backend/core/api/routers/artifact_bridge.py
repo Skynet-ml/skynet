@@ -76,7 +76,7 @@ from ...storage.dataset_library import (
     dataset_columns,
     row_revision,
 )
-from ..auth import AuthenticatedUser, get_authenticated_user
+from ..auth import AuthenticatedUser, _require_account, get_authenticated_user
 from ..dataset_access import dataset_owner, require_role
 from ..errors import DomainError
 from ..sharing_access import ShareRole, _normalize_username
@@ -113,7 +113,9 @@ def get_bridge_user(
     Raises:
         DomainError: 401 ``artifacts.jobs.token_invalid`` for a job token
             that is wrong or whose job ended; 403 ``artifacts.jobs.token_scope``
-            when the job belongs to another artifact; else as
+            when the job belongs to another artifact; 401
+            ``auth.account_not_found`` when the job's owner has no account;
+            else as
             :func:`get_authenticated_user` says.
     """
     token = (authorization or "").removeprefix("Bearer ").strip()
@@ -124,6 +126,8 @@ def get_bridge_user(
         raise DomainError("artifacts.jobs.token_invalid", status=401)
     if job.artifact_id != artifact_id:
         raise DomainError("artifacts.jobs.token_scope", status=403)
+    # A job outlives the sign-in that started it; a deleted account must lose its jobs' access too.
+    _require_account(request, job.username)
     return AuthenticatedUser(username=job.username, role="user", groups=())
 
 

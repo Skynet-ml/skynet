@@ -347,7 +347,10 @@ def _tool_call(
     if name not in allowed:
         return f"The tool {name} is not available."
     if name == "report_progress":
-        done, total = (args.get(key) if isinstance(args.get(key), int) else None for key in ("done", "total"))
+        done, total = (
+            args.get(key) if isinstance(args.get(key), int) and not isinstance(args.get(key), bool) else None
+            for key in ("done", "total")
+        )
         jobs.progress(record.id, str(args.get("text") or ""), done, total)
         return "ok"
     try:
@@ -481,8 +484,12 @@ def run_claimed_job(
             monitor.stop()
     cost = None
     if box is not None:
-        with suppress(UsagePendingError):
+        try:
             box.close()
+        except UsagePendingError:
+            pass
+        except Exception:  # a failed stop must still end the row; the sweep would wait minutes
+            logger.exception("Artifact job %s box failed to close", record.id)
         with suppress(Exception):
             cost = box.spent_cents()
     # A stop or a delete already ended the row; ``finish`` keeps that state.

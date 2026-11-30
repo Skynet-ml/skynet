@@ -685,3 +685,47 @@ def test_a_job_on_an_artifact_with_no_budget_fails_with_budget_needed(engine: En
     assert run_next_artifact_job(engine, _SETTINGS, heartbeat_seconds=0.02) is True
     job = jobs.get(_OWNER, job_id)
     assert (job.status, job.reason) == ("failed", "budget_needed")
+
+
+def test_a_box_that_fails_to_close_still_ends_the_job(engine: Engine) -> None:
+    """A close error other than pending usage must not leave the job running until the sweep."""
+    jobs, job_id = _job(engine, _SCRIPT)
+
+    class FailingClose(FakeSession):
+        """A sandbox whose stop call fails."""
+
+        def close(self) -> None:
+            """Fail like a lost sandbox API.
+
+            Raises:
+                RuntimeError: Always.
+            """
+            raise RuntimeError("stop failed")
+
+    session = FailingClose()
+    _run(engine, make_box(session))
+    assert jobs.get(_OWNER, job_id).status == "completed"
+
+
+def test_report_progress_ignores_a_bool_count(engine: Engine) -> None:
+    """A bool is an int in Python; a progress count of true is not a count."""
+    jobs, job_id = _job(engine, _AGENT)
+    replies = iter(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "a",
+                        "function": {"name": "report_progress", "arguments": '{"text": "t", "done": true, "total": 3}'},
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "b", "function": {"name": "finish", "arguments": '{"summary": "done"}'}}],
+            },
+        ]
+    )
+    _run(engine, make_box(FakeSession(), lambda _body: next(replies)))
+    assert jobs.get(_OWNER, job_id).progress == {"text": "t", "done": None, "total": 3}

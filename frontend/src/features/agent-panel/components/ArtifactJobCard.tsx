@@ -163,7 +163,9 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
       <div className="flex items-center gap-2">
         <span className="flex-1 text-xs text-muted-foreground">
           {job.costCents !== null &&
-            formatMsg("artifacts.job.cost", { amount: formatCentsUsd(job.costCents, getActiveIntlLocale()) })}
+            formatMsg(active ? "artifacts.job.cost" : "artifacts.job.cost_final", {
+              amount: formatCentsUsd(job.costCents, getActiveIntlLocale()),
+            })}
         </span>
         {active && (
           <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>

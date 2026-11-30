@@ -175,6 +175,7 @@ function LiveFrame({
   React.useLayoutEffect(() => {
     // A new document gets a new host, so its rate limit starts again.
     const gone = new AbortController();
+    let page = new AbortController();
     const bridge = createBridgeHost({
       token,
       artifactId,
@@ -184,6 +185,7 @@ function LiveFrame({
       onGrant: askForConnector,
       onJobStart: askForJobStart,
       signal: gone.signal,
+      pageSignal: () => page.signal,
       leaves: () => counts.current.lefts,
     });
     const listen = (event: MessageEvent) => {
@@ -191,6 +193,8 @@ function LiveFrame({
       if (event.source !== ref.current?.contentWindow) return;
       if (isFrameReady(event.data, token)) return setReady(true);
       if (isFrameLeft(event.data, token)) {
+        page.abort();
+        page = new AbortController();
         setReady(false);
         return setLefts(++counts.current.lefts);
       }

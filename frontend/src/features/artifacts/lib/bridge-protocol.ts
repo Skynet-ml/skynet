@@ -203,6 +203,33 @@ export interface ArtifactQuestion {
   choose: (choiceId: string | null) => Promise<boolean>;
 }
 
+/** One line of a question's detail: a field, or one line of a value under its mark. */
+export interface DetailRow {
+  /** True for a line of a value, which the card shows inside a bordered block. */
+  value: boolean;
+  /** The spaces before the value's mark. */
+  indent: number;
+  text: string;
+}
+
+/**
+ * Split a question's detail into its field lines and its marked value lines.
+ *
+ * Args:
+ *   detail: The detail text; a value line is spaces, U+2502 and a space, then the value.
+ *
+ * Returns:
+ *   One row for each line.
+ */
+export function detailRows(detail: string): DetailRow[] {
+  return detail.split("\n").map((line) => {
+    const marked = /^( *)\u2502 (.*)$/s.exec(line);
+    return marked
+      ? { value: true, indent: marked[1]!.length, text: marked[2]! }
+      : { value: false, indent: 0, text: line };
+  });
+}
+
 type Obj = Record<string, unknown>;
 
 function isObj(value: unknown): value is Obj {

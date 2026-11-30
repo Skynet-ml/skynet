@@ -2,7 +2,12 @@
 
 import * as React from "react";
 
-import { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "@/features/artifacts";
+import {
+  ARTIFACT_QUESTION_CLOSE_EVENT,
+  ARTIFACT_QUESTION_EVENT,
+  detailRows,
+  type ArtifactQuestion,
+} from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ChatCenteredDots, CircleNotch } from "@/shared/ui/icons";
@@ -89,6 +94,44 @@ export function ArtifactQuestionSlot({ call }: { call: AgentToolCall }) {
 }
 
 /**
+ * The exact data of a question. Each line of a value sits in a bordered block,
+ * so its wrapped lines cannot look like a field. The user must scroll to the
+ * end before the choices work.
+ */
+function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void }) {
+  const ref = React.useRef<HTMLDivElement | null>(null);
+  const check = React.useCallback(() => {
+    const box = ref.current;
+    if (box && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) onSeen();
+  }, [onSeen]);
+  React.useLayoutEffect(check, [check, detail]);
+  return (
+    <div
+      ref={ref}
+      dir="ltr"
+      onScroll={check}
+      className="mt-2 max-h-48 overflow-auto rounded-md bg-muted px-2 py-1.5 text-start font-mono text-[0.7rem] leading-snug text-foreground"
+    >
+      {detailRows(detail).map((row, index) =>
+        row.value ? (
+          <div
+            key={index}
+            className="whitespace-pre-wrap break-all border-s-2 border-foreground/30 ps-1.5"
+            style={{ marginInlineStart: `${row.indent}ch` }}
+          >
+            {row.text || "\u00a0"}
+          </div>
+        ) : (
+          <div key={index} className="whitespace-pre-wrap break-all ps-[2ch] -indent-[2ch]">
+            {row.text}
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
+
+/**
  * One generic question in the chat: a title, a text and its choices as
  * buttons, plus a dismiss button. A choice that fails keeps the card.
  */
@@ -103,6 +146,8 @@ export function ArtifactQuestionCard({
 }) {
   const [busy, setBusy] = React.useState<string | null>(null);
   const [failed, setFailed] = React.useState(false);
+  const [seen, setSeen] = React.useState(question.detail === undefined);
+  const onSeen = React.useCallback(() => setSeen(true), []);
 
   const choose = async (choiceId: string | null) => {
     setBusy(choiceId ?? "");
@@ -126,14 +171,8 @@ export function ArtifactQuestionCard({
         <div className="min-w-0 flex-1">
           <div className="text-[0.875rem] font-semibold leading-tight text-foreground">{question.title}</div>
           <div className="mt-1 text-[0.75rem] leading-snug text-muted-foreground">{question.text}</div>
-          {question.detail !== undefined && (
-            <pre
-              dir="ltr"
-              className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted px-2 py-1.5 text-start font-mono text-[0.7rem] leading-snug text-foreground"
-            >
-              {question.detail}
-            </pre>
-          )}
+          {question.detail !== undefined && <QuestionDetail detail={question.detail} onSeen={onSeen} />}
+          {!seen && <p className="mt-1 text-[0.7rem] text-muted-foreground">{msg("artifacts.question.read_all")}</p>}
         </div>
       </div>
       {question.choices.length > 0 && (
@@ -144,7 +183,7 @@ export function ArtifactQuestionCard({
               type="button"
               variant="outline"
               size="sm"
-              disabled={busy !== null}
+              disabled={busy !== null || !seen}
               onClick={() => void choose(choice.id)}
             >
               {busy === choice.id && <CircleNotch className="size-3.5 animate-spin" aria-hidden="true" />}

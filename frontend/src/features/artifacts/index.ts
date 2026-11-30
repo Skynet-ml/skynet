@@ -16,5 +16,6 @@ export {
   ARTIFACT_QUESTION_EVENT,
   type ArtifactBudgetRequest,
   type ArtifactQuestion,
+  detailRows,
 } from "./lib/bridge-protocol";
 export { isArtifactKind, type ArtifactKind } from "./lib/types";

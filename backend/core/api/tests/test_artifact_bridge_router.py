@@ -43,6 +43,7 @@ from ...storage.models import (
     Base,
     BillingCustomerModel,
     DatasetShareGrantModel,
+    UserModel,
 )
 from ...storage.remote import RemoteDBJobStore
 from ..app import create_app
@@ -1011,18 +1012,21 @@ def test_every_artifact_error_code_has_english_text() -> None:
     assert sorted(code for code in codes if code not in ENGLISH_MESSAGES or code not in keys) == []
 
 
-def _job_token(harness: _Harness, artifact_id: str) -> tuple[str, str]:
+def _job_token(harness: _Harness, artifact_id: str, *, account: bool = True) -> tuple[str, str]:
     """Queue and claim a job of the artifact, as the worker does.
 
     Args:
         harness: The harness.
         artifact_id: The artifact.
+        account: Whether the owner's account row exists.
 
     Returns:
         The job id and its scoped token.
     """
     with Session(harness.store.engine) as session:
         session.get(ArtifactModel, artifact_id).budget_id = f"budget-{artifact_id}"
+        if account and session.get(UserModel, "alice") is None:
+            session.add(UserModel(email="alice", name="Alice", password_hash="x"))
         session.commit()
     jobs = ArtifactJobStore(harness.store.engine)
     job = jobs.create("alice", artifact_id, {"kind": "script", "command": "true", "max_seconds": 60})
@@ -1067,6 +1071,16 @@ def test_a_job_token_expires_with_its_job(harness: _Harness) -> None:
     ArtifactJobStore(harness.store.engine).finish(job_id, "completed")
     ended = harness.client.get(base, params={"key": "k"}, headers={"Authorization": f"Bearer {token}"})
     assert (ended.status_code, ended.json()["code"]) == (401, "artifacts.jobs.token_invalid")
+
+
+def test_a_job_token_of_a_deleted_account_is_401(harness: _Harness) -> None:
+    """A job token gets the sign-in's account check: a deleted owner reaches nothing."""
+    artifact_id = harness.artifact()
+    _, token = _job_token(harness, artifact_id, account=False)
+    response = harness.client.get(
+        f"/artifacts/{artifact_id}/bridge/storage", params={"key": "k"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert (response.status_code, response.json()["code"]) == (401, "auth.account_not_found")
 
 
 def test_the_page_starts_lists_and_stops_only_its_own_jobs(harness: _Harness) -> None:

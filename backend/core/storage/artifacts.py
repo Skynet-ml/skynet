@@ -1433,9 +1433,23 @@ class ArtifactJobStore:
         cutoff = (now or datetime.now(UTC)).timestamp() - JOB_HEARTBEAT_TIMEOUT_SECONDS
         failed: list[str] = []
         with Session(self._engine) as session:
+            # Find the stale rows without a lock, then lock only those: a lock on every
+            # running row would make each live job's heartbeat wait for the sweep.
+            stale = [
+                job_id
+                for job_id, updated_at in session.execute(
+                    select(ArtifactJobModel.id, ArtifactJobModel.updated_at).where(ArtifactJobModel.status == "running")
+                )
+                if _as_utc(updated_at).timestamp() < cutoff
+            ]
+            if not stale:
+                return failed
             for row in session.scalars(
-                select(ArtifactJobModel).where(ArtifactJobModel.status == "running").with_for_update()
+                select(ArtifactJobModel)
+                .where(ArtifactJobModel.id.in_(stale), ArtifactJobModel.status == "running")
+                .with_for_update()
             ):
+                # A heartbeat can land between the two reads.
                 if _as_utc(row.updated_at).timestamp() >= cutoff:
                     continue
                 row.status = "failed"

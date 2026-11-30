@@ -109,6 +109,8 @@ export interface BridgeHostOptions {
   onJobStart?: (request: JobStartRequest) => Promise<boolean>;
   /** Aborts when the frame's document is gone, so a late allow starts no job. */
   signal?: AbortSignal;
+  /** The signal of the frame's current page; it aborts when that page leaves. */
+  pageSignal?: () => AbortSignal;
   now?: () => number;
 }
 
@@ -235,8 +237,9 @@ export interface JobQuestionDeps {
 const openJobQuestions = new Set<string>();
 let jobQuestions = 0;
 
-// Bidi controls could make the shown text read unlike the text that runs.
-const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+// Bidi controls could make the shown text read unlike the text that runs, and
+// blank-looking characters could push the real text out of view (SKY-1053).
+const HIDDEN_CHARS = /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}\u115f\u1160\u2800\u3164\uffa0]/gu;
 // Every break the card's <pre> can show as a new line.
 const LINE_BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 // The worker's defaults, shown when the frame leaves a field out.
@@ -275,8 +278,8 @@ function marked(value: string, indent: string): string {
 /**
  * Write the full job spec for the start question.
  *
- * The code and the task come first, so they are never below the fold. Every
- * line of a value starts with a mark, so a value cannot fake a field line.
+ * The code and the task come first. Every line of a value starts with a mark,
+ * so a value cannot fake a field line, and hidden characters show as U+FFFD.
  *
  * Args:
  *   spec: The job the frame asks to start.
@@ -293,7 +296,7 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
     const encoder = new TextEncoder();
     lines.push("files:");
     for (const [path, body] of files) {
-      lines.push(`  ${oneLine(path)} (${encoder.encode(body).length} B)`);
+      lines.push(`  - ${oneLine(path)} (${encoder.encode(body).length} B)`);
       if (body) lines.push(marked(body, "    "));
     }
   }
@@ -304,7 +307,7 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
   lines.push(`network: ${spec.network === true}`);
   lines.push(`max_seconds: ${spec.max_seconds ?? `${DEFAULT_JOB_SECONDS} (default)`}`);
   if (spec.title) lines.push(`title: ${oneLine(spec.title)}`);
-  return lines.join("\n").replace(BIDI_CONTROLS, "\ufffd");
+  return lines.join("\n").replace(HIDDEN_CHARS, "\ufffd");
 }
 
 /**
@@ -478,7 +481,7 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
  *   that is not from this frame, and answers the others on the frame's window.
  */
 export function createBridgeHost(options: BridgeHostOptions): (event: { source: unknown; data: unknown }) => Promise<void> {
-  const { token, artifactId, frame, api, onNoDataset, onGrant, onJobStart, signal } = options;
+  const { token, artifactId, frame, api, onNoDataset, onGrant, onJobStart, signal, pageSignal } = options;
   const onBudget = options.onBudget ?? askChatForBudget;
   const now = options.now ?? Date.now;
   const leaves = options.leaves ?? (() => 0);
@@ -565,13 +568,20 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
       if (!onJobStart) return fail({ code: "job_denied" });
       if (jobOpen) return fail({ code: "rate_limited" });
       jobOpen = true;
-      const allowed = await onJobStart({ artifactId, spec: parsed.request.params, signal })
+      // The question ends when the host goes or the page that asked leaves, so its card closes.
+      const ended = new AbortController();
+      const end = () => ended.abort();
+      const ends = [signal, pageSignal?.()].filter((item): item is AbortSignal => item !== undefined);
+      for (const item of ends) item.addEventListener("abort", end);
+      if (ends.some((item) => item.aborted)) end();
+      const allowed = await onJobStart({ artifactId, spec: parsed.request.params, signal: ended.signal })
         .catch(() => false)
         .finally(() => {
           jobOpen = false;
+          for (const item of ends) item.removeEventListener("abort", end);
         });
       // The page that made the call left, or its host is gone, so nobody would get the job.
-      if (leaves() !== left || signal?.aborted) return;
+      if (leaves() !== left || ended.signal.aborted) return;
       if (!allowed) return fail({ code: "job_denied" });
     }
     try {
