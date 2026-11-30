@@ -962,7 +962,9 @@ def _mcp_roster() -> list[str]:
     Returns:
         The tool names.
     """
-    return sorted(screen_tools(tools_for(cast(WizardState, _READY)), cast(WizardState, _READY)))
+    tools = screen_tools(tools_for(cast(WizardState, _READY)), cast(WizardState, _READY))
+    # A turn with no stored chat gets no artifact tool (SKY-1047), and ``_setup_turn`` stores none.
+    return sorted(tools - generalist_module._ARTIFACT_TOOLS)
 
 
 @pytest.mark.parametrize("tool", _mcp_roster())
