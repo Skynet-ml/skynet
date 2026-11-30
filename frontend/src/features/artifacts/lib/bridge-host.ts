@@ -4,18 +4,25 @@
  * each frame to 30 messages in 5 seconds, and calls the bridge routes for
  * the frame. The frame never gets the token, the cookies or the API origin:
  * the host makes every request and posts back only the result.
+ *
+ * A paid model call (SKY-1050) that needs a first cap, or that does not fit
+ * in the cap, fails to the frame with a typed code and asks the chat for the
+ * cap. The frame has no method that sets or raises a cap; only the user does.
  */
 
 import {
+  ARTIFACT_BUDGET_EVENT,
   BRIDGE_RESPONSE,
   createRateLimiter,
   parseBridgeMessage,
+  type ArtifactBudgetRequest,
   type BridgeError,
   type BridgeErrorCode,
   type BridgeParams,
   type BridgeRequest,
   type BridgeResponse,
   type BridgeRowWrite,
+  type ModelEstimate,
   // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 } from "./bridge-protocol.ts";
 
@@ -25,6 +32,8 @@ export interface BridgeApi {
   writeColumns(artifactId: string, rows: BridgeRowWrite[]): Promise<unknown>;
   storageGet(artifactId: string, key: string): Promise<unknown>;
   storageSet(artifactId: string, key: string, value: unknown): Promise<unknown>;
+  modelCall(artifactId: string, params: BridgeParams["model.call"]): Promise<unknown>;
+  modelEstimate(artifactId: string, params: BridgeParams["model.estimate"]): Promise<unknown>;
 }
 
 export interface BridgeHostOptions {
@@ -37,7 +46,16 @@ export interface BridgeHostOptions {
   api: BridgeApi;
   /** Called once when a request finds no dataset, so the chat can ask for one. */
   onNoDataset?: (artifactId: string) => void;
+  /**
+   * Called when a model call needs a cap or does not fit in it, while no
+   * earlier budget question of this host is open. The default asks the chat.
+   */
+  onBudget?: (request: ArtifactBudgetRequest) => void;
   now?: () => number;
+}
+
+function askChatForBudget(request: ArtifactBudgetRequest): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(ARTIFACT_BUDGET_EVENT, { detail: request }));
 }
 
 // The route error codes that have their own bridge code. Other errors map by status.
@@ -46,7 +64,25 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "artifacts.bridge.conflict": "conflict",
   "artifacts.bridge.storage_key_too_large": "storage_key_too_large",
   "artifacts.bridge.storage_full": "storage_full",
+  "artifacts.bridge.budget_needed": "budget_needed",
+  "artifacts.bridge.cap_reached": "cap_reached",
+  "billing.insufficient_funds": "no_credit",
 };
+
+function paramsOf(error: unknown): Record<string, unknown> {
+  const params = (error as { params?: unknown } | null)?.params;
+  return params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+}
+
+function cents(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function estimateOf(value: unknown): ModelEstimate | null {
+  const e = value as Partial<ModelEstimate> | null;
+  if (!e || typeof e !== "object" || typeof e.byok !== "boolean") return null;
+  return { low_cents: cents(e.low_cents), high_cents: cents(e.high_cents), byok: e.byok };
+}
 
 /**
  * Turn a failed route call into a bridge error.
@@ -58,10 +94,13 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
  *   The typed error for the frame. A conflict carries the row's current value.
  */
 export function bridgeError(error: unknown): BridgeError {
-  const e = (error ?? {}) as { status?: unknown; code?: unknown; params?: unknown };
+  const e = (error ?? {}) as { status?: unknown; code?: unknown };
   const mapped = typeof e.code === "string" ? ROUTE_CODES[e.code] : undefined;
+  const params = paramsOf(error);
+  if (mapped === "cap_reached") {
+    return { code: "cap_reached", spent_cents: cents(params.spent_cents), cap_cents: cents(params.cap_cents) };
+  }
   if (mapped === "conflict") {
-    const params = (e.params && typeof e.params === "object" ? e.params : {}) as Record<string, unknown>;
     return {
       code: "conflict",
       row_id: typeof params.row_id === "number" ? params.row_id : undefined,
@@ -86,6 +125,10 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
       return api.storageGet(artifactId, request.params.key);
     case "storage.set":
       return api.storageSet(artifactId, request.params.key, request.params.value);
+    case "model.call":
+      return api.modelCall(artifactId, request.params);
+    case "model.estimate":
+      return api.modelEstimate(artifactId, request.params);
   }
 }
 
@@ -101,9 +144,38 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
  */
 export function createBridgeHost(options: BridgeHostOptions): (event: { source: unknown; data: unknown }) => Promise<void> {
   const { token, artifactId, frame, api, onNoDataset } = options;
+  const onBudget = options.onBudget ?? askChatForBudget;
   const now = options.now ?? Date.now;
   const allow = createRateLimiter();
   let asked = false;
+  // One budget question at a time; a raise can later hit the cap again, so it asks again.
+  let budgetOpen = false;
+
+  const askBudget = (id: string, error: unknown, mapped: BridgeError) => {
+    if (budgetOpen) return;
+    budgetOpen = true;
+    const done = () => {
+      budgetOpen = false;
+    };
+    if (mapped.code === "cap_reached") {
+      onBudget({
+        artifactId: id,
+        done,
+        kind: "cap_reached",
+        spentCents: mapped.spent_cents ?? 0,
+        capCents: mapped.cap_cents ?? 0,
+      });
+    } else {
+      const params = paramsOf(error);
+      onBudget({
+        artifactId: id,
+        done,
+        kind: "budget_needed",
+        defaultCapCents: cents(params.default_cap_cents),
+        estimate: estimateOf(params.estimate),
+      });
+    }
+  };
 
   return async (event) => {
     const source = frame();
@@ -128,6 +200,7 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
         asked = true;
         onNoDataset?.(artifactId);
       }
+      if (mapped.code === "budget_needed" || mapped.code === "cap_reached") askBudget(artifactId, error, mapped);
       fail(mapped);
     }
   };

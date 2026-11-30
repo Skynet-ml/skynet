@@ -4743,5 +4743,13 @@
   "artifacts.question.dataset.text": "此产物会读写一个数据集。请选择一个你自己的数据集，然后再次使用此产物。",
   "artifacts.question.dataset.empty": "此产物会读写一个数据集，但你没有自己的数据集。请上传一个，然后再次使用此产物。",
   "artifacts.question.dismiss": "暂不",
-  "artifacts.question.failed": "未能保存你的选择。请重试。"
+  "artifacts.question.failed": "未能保存你的选择。请重试。",
+  "artifacts.budget.needed.title": "为此产物设置预算",
+  "artifacts.budget.needed.text": "此产物请求一次付费模型调用。每次调用费用为 {low} 至 {high}。请设置上限，然后再次使用此产物。",
+  "artifacts.budget.needed.text_no_estimate": "此产物请求一次付费模型调用。请设置上限，然后再次使用此产物。",
+  "artifacts.budget.needed.byok": "此产物请求使用你自己的密钥调用模型。{term.appName} 不收取模型费用。请设置上限，然后再次使用此产物。",
+  "artifacts.budget.set": "设置 {amount} 的上限",
+  "artifacts.budget.reached.title": "此产物已达到预算上限",
+  "artifacts.budget.reached.text": "此产物已用掉 {cap} 上限中的 {spent}。请提高上限，然后再次使用此产物。",
+  "artifacts.budget.raise": "将上限提高到 {amount}"
 }

@@ -4743,5 +4743,13 @@
   "artifacts.question.dataset.text": "The artifact reads and writes a dataset. Pick one of your datasets, then use the artifact again.",
   "artifacts.question.dataset.empty": "The artifact reads and writes a dataset, but you have no datasets of your own. Upload one, then use the artifact again.",
   "artifacts.question.dismiss": "Not now",
-  "artifacts.question.failed": "The choice was not saved. Try again."
+  "artifacts.question.failed": "The choice was not saved. Try again.",
+  "artifacts.budget.needed.title": "Set a budget for this artifact",
+  "artifacts.budget.needed.text": "This artifact asks for a paid model call. One call costs {low} to {high}. Set a cap, then use the artifact again.",
+  "artifacts.budget.needed.text_no_estimate": "This artifact asks for a paid model call. Set a cap, then use the artifact again.",
+  "artifacts.budget.needed.byok": "This artifact asks for a model call on your own key. {term.appName} adds no model fee. Set a cap, then use the artifact again.",
+  "artifacts.budget.set": "Set a {amount} cap",
+  "artifacts.budget.reached.title": "This artifact reached its budget cap",
+  "artifacts.budget.reached.text": "This artifact spent {spent} of its {cap} cap. Raise the cap, then use the artifact again.",
+  "artifacts.budget.raise": "Raise the cap to {amount}"
 }

@@ -4743,5 +4743,13 @@
   "artifacts.question.dataset.text": "このアーティファクトはデータセットを読み書きします。自分のデータセットを1つ選んでから、もう一度アーティファクトを使ってください。",
   "artifacts.question.dataset.empty": "このアーティファクトはデータセットを読み書きしますが、自分のデータセットがありません。1つアップロードしてから、もう一度アーティファクトを使ってください。",
   "artifacts.question.dismiss": "今はしない",
-  "artifacts.question.failed": "選択を保存できませんでした。もう一度お試しください。"
+  "artifacts.question.failed": "選択を保存できませんでした。もう一度お試しください。",
+  "artifacts.budget.needed.title": "このアーティファクトの予算を設定",
+  "artifacts.budget.needed.text": "このアーティファクトは有料のモデル呼び出しを求めています。1 回の呼び出しは {low} から {high} です。上限を設定してから、もう一度アーティファクトを使ってください。",
+  "artifacts.budget.needed.text_no_estimate": "このアーティファクトは有料のモデル呼び出しを求めています。上限を設定してから、もう一度アーティファクトを使ってください。",
+  "artifacts.budget.needed.byok": "このアーティファクトはご自身のキーでのモデル呼び出しを求めています。{term.appName} はモデル料金を追加しません。上限を設定してから、もう一度アーティファクトを使ってください。",
+  "artifacts.budget.set": "{amount} の上限を設定",
+  "artifacts.budget.reached.title": "このアーティファクトは予算の上限に達しました",
+  "artifacts.budget.reached.text": "このアーティファクトは上限 {cap} のうち {spent} を使いました。上限を上げてから、もう一度アーティファクトを使ってください。",
+  "artifacts.budget.raise": "上限を {amount} に上げる"
 }

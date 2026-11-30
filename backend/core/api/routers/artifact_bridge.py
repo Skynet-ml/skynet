@@ -4,7 +4,8 @@ The page runs in a sandboxed frame with no token, no cookie and no API
 origin. It posts a message to the host page, and the host calls these routes
 for it. The Data block reads and writes the rows of the dataset the artifact
 binds to. The Storage block keeps small JSON values for each artifact and
-user.
+user. The Model block (SKY-1050) runs paid model calls on the artifact's own
+budget, which the user caps in the chat, and estimates their cost for free.
 
 Every route first checks that the caller owns the artifact, and answers 404
 when not. The routes carry no ``agent`` tag: they serve the page, not the
@@ -17,10 +18,24 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from ...billing.artifact_budget import (
+    DEFAULT_CAP_CENTS,
+    CapReachedError,
+    ModelRoute,
+    call_model,
+    estimate,
+    set_cap,
+)
+from ...billing.budget_amounts import MAX_CENTS
+from ...billing.budgets import AccountFundsError, BudgetError, BudgetService
+from ...billing.data_policy import data_policy_for
+from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from ...billing.runtime import UsagePendingError
 from ...config import settings
 from ...storage.artifacts import (
     MAX_STORAGE_KEY_CHARS,
@@ -42,12 +57,21 @@ from ...storage.dataset_library import (
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import dataset_owner, require_role
 from ..errors import DomainError
+from ..model_catalog import require_known_model
+from ..openrouter_byok import own_openrouter_key
 from ..sharing_access import ShareRole, _normalize_username
+from .execution_budgets import budget_http_error
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_PAGE_ROWS = 500
 
 ColumnName = Annotated[str, Field(min_length=1, max_length=255)]
+# Bounds of one Model block call: the prompt size and the output limit also
+# bound the reservation the protected dispatch makes for it.
+MAX_PROMPT_CHARS = 100_000
+MAX_OUTPUT_TOKENS = 4096
+MAX_ESTIMATE_ROWS = 100_000
+ModelName = Annotated[str, Field(min_length=1, max_length=200, description="The exact provider/model slug.")]
 
 
 # The body of ``POST /artifacts/{id}/bridge/data/read``.
@@ -125,6 +149,61 @@ class BridgeDatasetBinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dataset_id: str = Field(min_length=1, max_length=36)
+
+
+# The body of ``POST /artifacts/{id}/bridge/model/call``.
+class BridgeModelCallRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: ModelName
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS, description="The user message.")
+    max_tokens: int = Field(default=1024, ge=1, le=MAX_OUTPUT_TOKENS, description="The output limit of the call.")
+
+
+# The answer of one model call and the budget after it.
+class BridgeModelCallResponse(BaseModel):
+    text: str
+    spent_cents: int = Field(description="The spend against the artifact's cap, in cents.")
+    cap_cents: int
+
+
+# The body of ``POST /artifacts/{id}/bridge/model/estimate``.
+class BridgeModelEstimateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: ModelName
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS, description="The prompt of one row.")
+    rows: int = Field(default=1, ge=1, le=MAX_ESTIMATE_ROWS, description="The number of calls.")
+    max_tokens: int = Field(default=1024, ge=1, le=MAX_OUTPUT_TOKENS, description="The output limit of one call.")
+
+
+# A cost range for a number of calls.
+class BridgeModelEstimateResponse(BaseModel):
+    low_cents: int
+    high_cents: int = Field(description="The most the calls can cost.")
+    byok: bool = Field(description="True when the calls run on the caller's own key, with no Skynet model fee.")
+
+
+# The body of ``PUT /artifacts/{id}/bridge/budget``.
+class BridgeBudgetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cap_cents: int = Field(ge=1, le=MAX_CENTS, description="The most the artifact's model calls may spend.")
+
+
+# The cap of an artifact's budget and the spend against it.
+class BridgeBudgetResponse(BaseModel):
+    cap_cents: int
+    spent_cents: int
+
+
+def _client() -> httpx.Client:
+    """Build the transport for the provider and its price catalog.
+
+    Returns:
+        A client that ignores proxy settings and has the model call timeout.
+    """
+    return httpx.Client(timeout=settings.lm_request_timeout_seconds, trust_env=False)
 
 
 def _not_found() -> DomainError:
@@ -391,5 +470,203 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         except ArtifactNotFoundError:
             raise _not_found() from None
         return BridgeDatasetBinding(dataset_id=record.dataset_id or body.dataset_id)
+
+    def _route(user: AuthenticatedUser, model: str) -> tuple[str, ModelRoute]:
+        """Pick the caller's key for a model call, as the other direct model routes do.
+
+        Args:
+            user: The caller.
+            model: The model the page asks for.
+
+        Returns:
+            The exact model slug and the route.
+
+        Raises:
+            DomainError: 422 for a model outside the catalog; 503 when this
+                server has no platform key and the caller has no own key.
+        """
+        slug = model.removeprefix("openrouter/")
+        require_known_model(f"openrouter/{slug}")
+        own_key = own_openrouter_key(job_store.engine, user.username)
+        if own_key is not None:
+            return slug, ModelRoute(api_key=own_key, policy=ChargePolicy("byok_model"), data_policy=None)
+        if settings.local_mode or settings.openrouter_api_key is None:
+            raise DomainError("artifacts.bridge.model_unavailable", status=503)
+        return slug, ModelRoute(
+            api_key=settings.openrouter_api_key.get_secret_value(),
+            policy=ChargePolicy("managed_model"),
+            data_policy=data_policy_for(user.username),
+        )
+
+    def _estimate_or_none(route: ModelRoute, model: str, prompt: str, max_tokens: int) -> dict[str, Any] | None:
+        """Estimate one call for the budget question, or None when the price is unknown.
+
+        Args:
+            route: The caller's route.
+            model: The exact model slug.
+            prompt: The prompt.
+            max_tokens: The output limit.
+
+        Returns:
+            The range, or None; the question still shows without it.
+        """
+        try:
+            with _client() as client:
+                result = estimate(route=route, model=model, prompt=prompt, max_tokens=max_tokens, rows=1, client=client)
+        except (UnpricedOperationError, httpx.HTTPError):
+            return None
+        return {"low_cents": result.low_cents, "high_cents": result.high_cents, "byok": result.byok}
+
+    @router.post(
+        "/artifacts/{artifact_id}/bridge/model/call",
+        response_model=BridgeModelCallResponse,
+        operation_id="artifact_bridge_model_call",
+        summary="Run one paid model call on the artifact's budget",
+    )
+    def model_call(
+        artifact_id: str, body: BridgeModelCallRequest, user: AuthenticatedUserDep
+    ) -> BridgeModelCallResponse:
+        """Reserve, send and settle one model call on the artifact's budget.
+
+        Args:
+            artifact_id: The artifact.
+            body: The model, the prompt and the output limit.
+            user: The caller; must own the artifact. The budget is the caller's.
+
+        Returns:
+            The answer text and the budget after the call.
+
+        Raises:
+            DomainError: 404 for a foreign artifact; 409
+                ``artifacts.bridge.budget_needed`` with the default cap and an
+                estimate when the artifact has no budget; 402
+                ``artifacts.bridge.cap_reached`` with the spend and the cap
+                when the call does not fit; 402 ``billing.insufficient_funds``
+                with an empty wallet; 422 for an unknown or unpriced model;
+                424 while usage awaits settlement; 502 on a provider failure.
+        """
+        record = _artifact(user, artifact_id)
+        model, route = _route(user, body.model)
+        if record.budget_id is None:
+            raise DomainError(
+                "artifacts.bridge.budget_needed",
+                status=409,
+                default_cap_cents=DEFAULT_CAP_CENTS,
+                estimate=_estimate_or_none(route, model, body.prompt, body.max_tokens),
+            )
+        service = BudgetService(engine=job_store.engine)
+        try:
+            with _client() as client:
+                answer = call_model(
+                    service,
+                    username=user.username,
+                    budget_id=record.budget_id,
+                    route=route,
+                    model=model,
+                    prompt=body.prompt,
+                    max_tokens=body.max_tokens,
+                    client=client,
+                )
+        except CapReachedError as error:
+            raise DomainError(
+                "artifacts.bridge.cap_reached", status=402, spent_cents=error.spent_cents, cap_cents=error.cap_cents
+            ) from None
+        except AccountFundsError:
+            raise DomainError("billing.insufficient_funds", status=402) from None
+        except BudgetError as error:
+            raise budget_http_error(error) from error
+        except UnpricedOperationError:
+            raise DomainError("artifacts.bridge.model_unpriced", status=422) from None
+        except httpx.HTTPError:
+            raise DomainError("artifacts.bridge.model_failed", status=502) from None
+        except UsagePendingError:
+            raise DomainError("artifacts.bridge.model_pending", status=424) from None
+        if answer.result.status in {402, 403}:
+            raise DomainError("artifacts.bridge.model_refused", status=502)
+        if answer.result.status >= 400:
+            raise DomainError("artifacts.bridge.model_failed", status=502)
+        return BridgeModelCallResponse(
+            text=answer.text, spent_cents=answer.state.spent_cents, cap_cents=answer.state.cap_cents
+        )
+
+    @router.post(
+        "/artifacts/{artifact_id}/bridge/model/estimate",
+        response_model=BridgeModelEstimateResponse,
+        operation_id="artifact_bridge_model_estimate",
+        summary="Estimate the cost of model calls with no paid call",
+    )
+    def model_estimate(
+        artifact_id: str, body: BridgeModelEstimateRequest, user: AuthenticatedUserDep
+    ) -> BridgeModelEstimateResponse:
+        """Estimate the cost of one call for each of a number of rows.
+
+        Args:
+            artifact_id: The artifact.
+            body: The model, the prompt of one row, the rows and the output limit.
+            user: The caller; must own the artifact.
+
+        Returns:
+            The cost range in cents.
+
+        Raises:
+            DomainError: 404 for a foreign artifact; 422 for an unknown or
+                unpriced model; 502 when the price catalog is unavailable.
+        """
+        _artifact(user, artifact_id)
+        model, route = _route(user, body.model)
+        try:
+            with _client() as client:
+                result = estimate(
+                    route=route,
+                    model=model,
+                    prompt=body.prompt,
+                    max_tokens=body.max_tokens,
+                    rows=body.rows,
+                    client=client,
+                )
+        except UnpricedOperationError:
+            raise DomainError("artifacts.bridge.model_unpriced", status=422) from None
+        except httpx.HTTPError:
+            raise DomainError("artifacts.bridge.model_failed", status=502) from None
+        return BridgeModelEstimateResponse(low_cents=result.low_cents, high_cents=result.high_cents, byok=result.byok)
+
+    @router.put(
+        "/artifacts/{artifact_id}/bridge/budget",
+        response_model=BridgeBudgetResponse,
+        operation_id="artifact_bridge_set_budget",
+        summary="Set or raise the budget cap of an artifact",
+    )
+    def set_budget(artifact_id: str, body: BridgeBudgetRequest, user: AuthenticatedUserDep) -> BridgeBudgetResponse:
+        """Create the artifact's budget with a cap, or change its cap.
+
+        The chat card calls this when the user answers the budget question
+        or raises the cap. The page cannot: the frame bridge has no method
+        for it, so a page never sets or raises its own cap.
+
+        Args:
+            artifact_id: The artifact.
+            body: The cap.
+            user: The caller; must own the artifact. The budget is the caller's.
+
+        Returns:
+            The cap and the spend against it.
+
+        Raises:
+            DomainError: 404 for a foreign artifact; 402
+                ``billing.insufficient_funds`` with an empty wallet; 409 when
+                the budget changed at the same time.
+        """
+        _artifact(user, artifact_id)
+        try:
+            state = set_cap(
+                BudgetService(engine=job_store.engine), artifacts, user.username, artifact_id, body.cap_cents
+            )
+        except ArtifactNotFoundError:
+            raise _not_found() from None
+        except AccountFundsError:
+            raise DomainError("billing.insufficient_funds", status=402) from None
+        except BudgetError as error:
+            raise budget_http_error(error) from error
+        return BridgeBudgetResponse(cap_cents=state.cap_cents, spent_cents=state.spent_cents)
 
     return router

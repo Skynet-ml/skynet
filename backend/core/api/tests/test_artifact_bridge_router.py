@@ -3,31 +3,42 @@
 The routes run on in-memory SQLite with foreign keys on, as in Postgres. The
 tests cover the rollout switch, the owner check, schema rejection, paging,
 column create, a write by a non-owner of the dataset, a write conflict, the
-storage limits and the dataset bind.
+storage limits and the dataset bind. The Model block tests (SKY-1050) run
+the real budget ledger and dispatch; only the provider is a mock transport.
 """
 
 from __future__ import annotations
 
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...billing.tests.test_protected_dispatch import CATALOG
 from ...config import settings
 from ...registry.core import ServiceRegistry
 from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
-from ...storage.models import AgentConversationModel, ArtifactModel, Base, DatasetShareGrantModel
+from ...storage.models import (
+    AgentConversationModel,
+    ArtifactModel,
+    Base,
+    BillingCustomerModel,
+    DatasetShareGrantModel,
+)
 from ...storage.remote import RemoteDBJobStore
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..routers import artifact_bridge
 from ..routers.artifact_bridge import create_artifact_bridge_router
 from ..routers.artifacts import create_artifacts_router
 
@@ -162,6 +173,9 @@ def test_bridge_routes_are_404_when_the_switch_is_off(monkeypatch: pytest.Monkey
         ("GET", f"/artifacts/{aid}/bridge/storage?key=k"),
         ("PUT", f"/artifacts/{aid}/bridge/storage"),
         ("PUT", f"/artifacts/{aid}/bridge/dataset"),
+        ("POST", f"/artifacts/{aid}/bridge/model/call"),
+        ("POST", f"/artifacts/{aid}/bridge/model/estimate"),
+        ("PUT", f"/artifacts/{aid}/bridge/budget"),
     ]
     assert [client.request(method, path, json={}).status_code for method, path in requests] == [404] * len(requests)
 
@@ -350,3 +364,189 @@ def test_bind_dataset_needs_the_dataset_owner(harness: _Harness) -> None:
     assert own.json() == {"dataset_id": harness.ds_alice}
     read = harness.client.post(f"/artifacts/{artifact_id}/bridge/data/read", json={"limit": 1})
     assert read.json()["total"] == 7
+
+
+class _Provider:
+    """A mock provider that serves the price catalog and answers each call with a fixed cost."""
+
+    def __init__(self) -> None:
+        """Start with no recorded calls."""
+        self.posts: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        """Answer one request.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The catalog for a GET, or a chat answer that reports its cost.
+        """
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": CATALOG})
+        self.posts.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "gen-synthetic",
+                "model": "fixture/text",
+                "choices": [{"message": {"role": "assistant", "content": "spam"}}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 2, "cost": "0.004"},
+            },
+        )
+
+
+@pytest.fixture
+def model(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Provider:
+    """Fund alice, serve the provider from a mock, and accept the fixture model.
+
+    Args:
+        harness: The app.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The mock provider.
+    """
+    provider = _Provider()
+    with Session(harness.store.engine) as session:
+        session.add(
+            BillingCustomerModel(username="alice", stripe_customer_id="fixture", balance_cents=100, grant_remaining=0)
+        )
+        session.commit()
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("synthetic-platform-key"))
+    monkeypatch.setattr(settings, "usage_markup", 1.0)
+    monkeypatch.setattr(artifact_bridge, "require_known_model", lambda _model: None)
+    monkeypatch.setattr(artifact_bridge, "data_policy_for", lambda _username: None)
+    monkeypatch.setattr(artifact_bridge, "own_openrouter_key", lambda _engine, _username: None)
+    monkeypatch.setattr(
+        artifact_bridge, "_client", lambda: httpx.Client(transport=httpx.MockTransport(provider), trust_env=False)
+    )
+    return provider
+
+
+_CALL = {"model": "fixture/text", "prompt": "label this", "max_tokens": 100}
+
+
+def test_the_first_call_asks_for_a_budget_with_a_default_and_an_estimate(harness: _Harness, model: _Provider) -> None:
+    """A new artifact answers the first paid call with the budget question and sends nothing paid."""
+    artifact_id = harness.artifact()
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (response.status_code, response.json()["code"]) == (409, "artifacts.bridge.budget_needed")
+    params = response.json()["params"]
+    assert params["default_cap_cents"] == 500
+    assert params["estimate"]["byok"] is False
+    assert 0 <= params["estimate"]["low_cents"] <= params["estimate"]["high_cents"]
+    assert model.posts == []
+
+
+def test_after_the_cap_is_set_the_call_runs_and_its_cost_is_metered(harness: _Harness, model: _Provider) -> None:
+    """The cap answer lets the next call run with no second question; the spend counts against the cap."""
+    artifact_id = harness.artifact()
+    cap = harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500})
+    assert cap.status_code == 200, cap.text
+    assert cap.json() == {"cap_cents": 500, "spent_cents": 0}
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"text": "spam", "spent_cents": 1, "cap_cents": 500}
+    assert len(model.posts) == 1
+    assert model.posts[0].headers["authorization"] == "Bearer synthetic-platform-key"
+
+
+def test_the_cap_stops_the_call_and_a_raise_lets_it_run(harness: _Harness, model: _Provider) -> None:
+    """At the cap the call stops with the spend and the cap; only a raise lets it run again."""
+    artifact_id = harness.artifact()
+    harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 1})
+    stopped = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (stopped.status_code, stopped.json()["code"]) == (402, "artifacts.bridge.cap_reached")
+    assert stopped.json()["params"] == {"spent_cents": 0, "cap_cents": 1}
+    assert model.posts == []
+    raised = harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 501})
+    assert raised.json()["cap_cents"] == 501
+    assert harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL).status_code == 200
+
+
+def test_an_empty_wallet_gets_the_no_credit_error(harness: _Harness, model: _Provider) -> None:
+    """With no funds, setting the cap answers the existing insufficient-funds 402."""
+    with Session(harness.store.engine) as session:
+        session.get(BillingCustomerModel, "alice").balance_cents = 0
+        session.commit()
+    artifact_id = harness.artifact()
+    response = harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500})
+    assert (response.status_code, response.json()["code"]) == (402, "billing.insufficient_funds")
+
+
+def test_a_byok_call_spends_nothing_from_the_cap(
+    harness: _Harness, model: _Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller with an own key pays the provider directly; the cap spend stays at zero."""
+    monkeypatch.setattr(artifact_bridge, "own_openrouter_key", lambda _engine, _username: "own-key")
+    artifact_id = harness.artifact()
+    harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 1})
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert response.status_code == 200, response.text
+    assert response.json()["spent_cents"] == 0
+    assert model.posts[0].headers["authorization"] == "Bearer own-key"
+
+
+def test_the_estimate_makes_no_paid_call(harness: _Harness, model: _Provider) -> None:
+    """The estimate reads the free catalog and grows with the rows."""
+    artifact_id = harness.artifact()
+    path = f"/artifacts/{artifact_id}/bridge/model/estimate"
+    one = harness.client.post(path, json={**_CALL, "rows": 1})
+    many = harness.client.post(path, json={**_CALL, "rows": 100})
+    assert one.status_code == 200, one.text
+    assert one.json()["byok"] is False
+    assert many.json()["high_cents"] >= one.json()["high_cents"] >= 1
+    assert model.posts == []
+
+
+def test_the_model_routes_need_the_artifact_owner(harness: _Harness, model: _Provider) -> None:
+    """Bob gets 404 on each Model block route of alice's artifact."""
+    artifact_id = harness.artifact()
+    harness.user = _BOB
+    responses = [
+        harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL),
+        harness.client.post(f"/artifacts/{artifact_id}/bridge/model/estimate", json=_CALL),
+        harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500}),
+    ]
+    assert [response.status_code for response in responses] == [404, 404, 404]
+    assert model.posts == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**_CALL, "model": ""},
+        {**_CALL, "prompt": ""},
+        {**_CALL, "max_tokens": 0},
+        {**_CALL, "max_tokens": 4097},
+        {**_CALL, "extra": 1},
+    ],
+)
+def test_a_bad_model_call_is_refused(harness: _Harness, model: _Provider, body: dict) -> None:
+    """The schema refuses an empty model or prompt, an output limit out of range and extra fields."""
+    artifact_id = harness.artifact()
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=body)
+    assert response.status_code == 422
+
+
+def test_an_unknown_model_is_refused(harness: _Harness, model: _Provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model outside the catalog gets the catalog's typed 422 and no provider traffic."""
+
+    def _unknown(_model: str) -> None:
+        """Refuse every model.
+
+        Args:
+            _model: The model (unused).
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("models.unknown_model", status=422)
+
+    monkeypatch.setattr(artifact_bridge, "require_known_model", _unknown)
+    artifact_id = harness.artifact()
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (response.status_code, response.json()["code"]) == (422, "models.unknown_model")
+    assert model.posts == []

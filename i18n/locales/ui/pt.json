@@ -4743,5 +4743,13 @@
   "artifacts.question.dataset.text": "O artefato lê e escreve um conjunto de dados. Escolha um dos seus conjuntos de dados e use o artefato de novo.",
   "artifacts.question.dataset.empty": "O artefato lê e escreve um conjunto de dados, mas você não tem conjuntos de dados próprios. Envie um e use o artefato de novo.",
   "artifacts.question.dismiss": "Agora não",
-  "artifacts.question.failed": "A escolha não foi salva. Tente de novo."
+  "artifacts.question.failed": "A escolha não foi salva. Tente de novo.",
+  "artifacts.budget.needed.title": "Defina um orçamento para este artefato",
+  "artifacts.budget.needed.text": "Este artefato pede uma chamada paga ao modelo. Uma chamada custa de {low} a {high}. Defina um limite e depois use o artefato de novo.",
+  "artifacts.budget.needed.text_no_estimate": "Este artefato pede uma chamada paga ao modelo. Defina um limite e depois use o artefato de novo.",
+  "artifacts.budget.needed.byok": "Este artefato pede uma chamada ao modelo com sua própria chave. O {term.appName} não cobra taxa de modelo. Defina um limite e depois use o artefato de novo.",
+  "artifacts.budget.set": "Definir um limite de {amount}",
+  "artifacts.budget.reached.title": "Este artefato atingiu o limite do orçamento",
+  "artifacts.budget.reached.text": "Este artefato gastou {spent} do limite de {cap}. Aumente o limite e depois use o artefato de novo.",
+  "artifacts.budget.raise": "Aumentar o limite para {amount}"
 }

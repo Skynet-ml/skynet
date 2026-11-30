@@ -1,7 +1,7 @@
 /**
  * The bridge's client: an inline script for the artifact's frame (SKY-1049).
- * It gives the artifact's code `window.skynet.data` and
- * `window.skynet.storage`. Each call posts one request to the parent with the
+ * It gives the artifact's code `window.skynet.data`,
+ * `window.skynet.storage` and `window.skynet.model` (SKY-1050). Each call posts one request to the parent with the
  * document's token and waits for the answer with the same id. The script
  * holds no credential and no API address; the host makes every request.
  */
@@ -37,7 +37,8 @@ export function bridgeClient(tokenJson: string): string {
     `wait[id]={ok:ok,no:no,t:t};parent.postMessage({type:${req},token:${tokenJson},id:id,method:m,params:p||{}},"*")})}` +
     `window.skynet=Object.freeze({` +
     `data:Object.freeze({read:function(o){return call("data.read",o)},writeColumns:function(rows){return call("data.write_columns",{rows:rows})}}),` +
-    `storage:Object.freeze({get:function(k){return call("storage.get",{key:k})},set:function(k,v){return call("storage.set",{key:k,value:v})}})` +
+    `storage:Object.freeze({get:function(k){return call("storage.get",{key:k})},set:function(k,v){return call("storage.set",{key:k,value:v})}}),` +
+    `model:Object.freeze({call:function(o){return call("model.call",o)},estimate:function(o){return call("model.estimate",o)}})` +
     `});})()</script>`
   );
 }

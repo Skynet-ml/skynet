@@ -7,6 +7,7 @@ import {
   BRIDGE_RESPONSE,
   RATE_LIMIT,
   parseBridgeMessage,
+  type ArtifactBudgetRequest,
   type BridgeResponse,
 } from "./bridge-protocol.ts";
 
@@ -47,6 +48,14 @@ function api(overrides: Partial<BridgeApi> = {}): BridgeApi & { calls: string[] 
       calls.push(`set:${id}:${key}`);
       return { key, bytes_used: 1 };
     },
+    modelCall: async (id, params) => {
+      calls.push(`call:${id}:${params.model}:${params.max_tokens}`);
+      return { text: "spam", spent_cents: 1, cap_cents: 500 };
+    },
+    modelEstimate: async (id, params) => {
+      calls.push(`estimate:${id}:${params.rows}`);
+      return { low_cents: 0, high_cents: 3, byok: false };
+    },
     ...overrides,
   };
 }
@@ -72,7 +81,7 @@ describe("parseBridgeMessage", () => {
   });
 
   it("rejects an unknown method with a typed error", () => {
-    const parsed = parseBridgeMessage(request("1", "model.call"), TOKEN);
+    const parsed = parseBridgeMessage(request("1", "jobs.start"), TOKEN);
     assert.deepEqual(parsed, { kind: "reject", id: "1", code: "unknown_method" });
   });
 
@@ -89,6 +98,14 @@ describe("parseBridgeMessage", () => {
       ["storage.get", { key: "k".repeat(201) }],
       ["storage.set", { key: "k", value: () => 1 }],
       ["storage.set", { key: "k" }],
+      ["model.call", { prompt: "p" }],
+      ["model.call", { model: "", prompt: "p" }],
+      ["model.call", { model: "m", prompt: "" }],
+      ["model.call", { model: "m", prompt: "p", max_tokens: 0 }],
+      ["model.call", { model: "m", prompt: "p", max_tokens: 4097 }],
+      ["model.call", { model: "m", prompt: "p", cap_cents: 500 }],
+      ["model.estimate", { model: "m", prompt: "p", rows: 0 }],
+      ["model.estimate", { model: "m", prompt: "p", rows: 100_001 }],
     ];
     for (const [method, params] of bad) {
       assert.deepEqual(parseBridgeMessage(request("1", method, params), TOKEN), {
@@ -218,5 +235,85 @@ describe("createBridgeHost", () => {
     const reply = frame.posted[0]?.data;
     assert.equal(reply && !reply.ok && reply.error.code, "unavailable");
     assert.equal(calls.calls.length, 0);
+  });
+
+  it("runs a model call and an estimate on the frame's artifact", async () => {
+    const frame = fakeFrame();
+    const calls = api();
+    const { handle } = host(frame, { api: calls });
+    await handle({ source: frame, data: request("1", "model.call", { model: "m", prompt: "p", max_tokens: 100 }) });
+    await handle({ source: frame, data: request("2", "model.estimate", { model: "m", prompt: "p", rows: 10 }) });
+    assert.deepEqual(calls.calls, ["call:a1:m:100", "estimate:a1:10"]);
+    assert.deepEqual(frame.posted[0]?.data, {
+      type: BRIDGE_RESPONSE,
+      id: "1",
+      ok: true,
+      result: { text: "spam", spent_cents: 1, cap_cents: 500 },
+    });
+  });
+
+  it("asks the chat for a first cap with the default and the estimate, once while the question is open", async () => {
+    const frame = fakeFrame();
+    const asked: ArtifactBudgetRequest[] = [];
+    const needed = Object.assign(new Error("x"), {
+      status: 409,
+      code: "artifacts.bridge.budget_needed",
+      params: { default_cap_cents: 500, estimate: { low_cents: 0, high_cents: 3, byok: false } },
+    });
+    const { handle } = host(frame, {
+      api: api({ modelCall: async () => Promise.reject(needed) }),
+      onBudget: (budget) => asked.push(budget),
+    });
+    const call = { model: "m", prompt: "p" };
+    await handle({ source: frame, data: request("1", "model.call", call) });
+    await handle({ source: frame, data: request("2", "model.call", call) });
+    const reply = frame.posted[0]?.data;
+    assert.equal(reply && !reply.ok && reply.error.code, "budget_needed");
+    assert.equal(asked.length, 1);
+    const first = asked[0]!;
+    assert.equal(first.kind, "budget_needed");
+    assert.ok(first.kind === "budget_needed");
+    assert.equal(first.artifactId, "a1");
+    assert.equal(first.defaultCapCents, 500);
+    assert.deepEqual(first.estimate, { low_cents: 0, high_cents: 3, byok: false });
+    first.done();
+    await handle({ source: frame, data: request("3", "model.call", call) });
+    assert.equal(asked.length, 2);
+  });
+
+  it("passes a reached cap with its spend to the frame and offers the chat a raise", async () => {
+    const frame = fakeFrame();
+    const asked: ArtifactBudgetRequest[] = [];
+    const reached = Object.assign(new Error("x"), {
+      status: 402,
+      code: "artifacts.bridge.cap_reached",
+      params: { spent_cents: 498, cap_cents: 500 },
+    });
+    const { handle } = host(frame, {
+      api: api({ modelCall: async () => Promise.reject(reached) }),
+      onBudget: (budget) => asked.push(budget),
+    });
+    await handle({ source: frame, data: request("1", "model.call", { model: "m", prompt: "p" }) });
+    const reply = frame.posted[0]?.data;
+    assert.ok(reply && !reply.ok);
+    assert.deepEqual(reply.error, { code: "cap_reached", spent_cents: 498, cap_cents: 500 });
+    assert.equal(asked.length, 1);
+    const first = asked[0]!;
+    assert.ok(first.kind === "cap_reached");
+    assert.deepEqual([first.spentCents, first.capCents], [498, 500]);
+  });
+
+  it("maps an empty wallet to no_credit and asks nothing", async () => {
+    const frame = fakeFrame();
+    const asked: ArtifactBudgetRequest[] = [];
+    const empty = Object.assign(new Error("x"), { status: 402, code: "billing.insufficient_funds" });
+    const { handle } = host(frame, {
+      api: api({ modelCall: async () => Promise.reject(empty) }),
+      onBudget: (budget) => asked.push(budget),
+    });
+    await handle({ source: frame, data: request("1", "model.call", { model: "m", prompt: "p" }) });
+    const reply = frame.posted[0]?.data;
+    assert.equal(reply && !reply.ok && reply.error.code, "no_credit");
+    assert.equal(asked.length, 0);
   });
 });
