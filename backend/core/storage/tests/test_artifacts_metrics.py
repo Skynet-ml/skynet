@@ -286,11 +286,38 @@ def test_command_prints_the_three_numbers(
     ]
 
 
-def test_command_rejects_a_bad_date_with_the_expected_format(capsys: pytest.CaptureFixture[str]) -> None:
+def _no_engine() -> Engine:
+    """Fail the test, so an argument error never opens the deployment database.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("the command opened a database")
+
+
+def test_command_rejects_a_bad_date_with_the_expected_format(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """A date that does not parse names the expected format, not a function."""
+    monkeypatch.setattr(artifacts_metrics, "_engine", _no_engine)
+
     with pytest.raises(SystemExit):
         artifacts_metrics.main(["--since", "2026-13-01"])
 
     error = capsys.readouterr().err
     assert "expected YYYY-MM-DD" in error
     assert "_day" not in error
+
+
+@pytest.mark.parametrize("until", ["2026-12-01", "2026-11-30"])
+def test_command_rejects_an_empty_or_reversed_range(
+    until: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An ``--until`` on or before ``--since`` is an error, not a silent empty result."""
+    monkeypatch.setattr(artifacts_metrics, "_engine", _no_engine)
+
+    with pytest.raises(SystemExit) as exit_info:
+        artifacts_metrics.main(["--since", "2026-12-01", "--until", until])
+
+    assert exit_info.value.code == 2
+    assert "--until must be after --since" in capsys.readouterr().err

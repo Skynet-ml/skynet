@@ -12,6 +12,10 @@ Artifacts of check accounts and internal accounts do not count. Artifacts of
 deleted accounts do not count either: an artifact counts only when its owner
 still has a ``users`` row.
 
+A write less than 7 days old counts as labeled before its window closes, so a
+range that ends less than 7 days ago gives a low rate. Use a range that ended
+at least 7 days ago for a final number.
+
 Usage:
     python -m core.storage.artifacts_metrics --since 2026-12-01 [--until 2026-12-08]
 """
@@ -153,13 +157,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(
         prog="python -m core.storage.artifacts_metrics",
-        description="Print the label-to-run rate. The command only reads.",
+        description=(
+            "Print the label-to-run rate. The command only reads. A range that ends"
+            " less than 7 days ago gives a low rate, because its last windows are still open."
+        ),
     )
     parser.add_argument("--since", required=True, type=_day, help="First day, YYYY-MM-DD (UTC), inclusive.")
     parser.add_argument(
         "--until", type=_day, help="End day, YYYY-MM-DD (UTC), exclusive: the first day after the range."
     )
     args = parser.parse_args(argv)
+    if args.until is not None and args.until <= args.since:
+        parser.error("--until must be after --since")
     engine = _engine()
     # The Postgres drivers open the transaction READ ONLY, so the database
     # itself refuses a write; other dialects ignore the option.
