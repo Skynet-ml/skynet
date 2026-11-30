@@ -53,6 +53,14 @@ if (typeof window !== "undefined") {
   window.addEventListener(ARTIFACT_QUESTION_EVENT, (event) => {
     const question = (event as CustomEvent<unknown>).detail;
     if (!isQuestion(question)) return;
+    // The chat shows one card of an artifact. A card that waits behind a job question, or a
+    // job question that waits behind a card, shows under the user's cursor when the first
+    // one closes and could get a click meant for it, so the new one is dismissed (SKY-1053).
+    const isJob = (q: ArtifactQuestion) => q.id.startsWith("job:");
+    if (questions.some((q) => q.artifactId === question.artifactId && q.id !== question.id && (isJob(q) || isJob(question)))) {
+      void question.choose(null).catch(() => false);
+      return;
+    }
     questions = [...questions.filter((q) => q.id !== question.id), question];
     changed();
   });
@@ -91,6 +99,30 @@ export function ArtifactQuestionSlot({ call }: { call: AgentToolCall }) {
   const question = last?.key === key ? questions.find((q) => q.artifactId === artifactId) : undefined;
   if (!question) return null;
   return <ArtifactQuestionCard key={question.id} question={question} onDone={() => removeQuestion(question.id)} />;
+}
+
+/**
+ * Mark the non-ASCII characters of a line, because they can look like other
+ * letters, such as a Cyrillic "р" in a path or a host (SKY-1053).
+ *
+ * Args:
+ *   text: The line.
+ *
+ * Returns:
+ *   The line, with each run of non-ASCII characters in a mark.
+ */
+function markNonAscii(text: string): React.ReactNode {
+  const parts = text.split(/([^\x00-\x7f]+)/);
+  if (parts.length === 1) return text;
+  return parts.map((part, index) =>
+    index % 2 ? (
+      <mark key={index} data-non-ascii className="rounded-sm bg-amber-200 text-foreground dark:bg-amber-500/40">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
 }
 
 // RTL letters reorder the digits and signs around them; code and paths must show in
@@ -139,7 +171,7 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
             >
               {/* A prompt is the user's own words, maybe RTL; its inner block takes their direction
                   while the border and the indent stay in place. */}
-              {row.prose ? <div dir="auto">{row.text || "\u00a0"}</div> : row.text || "\u00a0"}
+              {row.prose ? <div dir="auto">{row.text || "\u00a0"}</div> : markNonAscii(row.text) || "\u00a0"}
             </div>
           </div>
         ) : (
@@ -149,7 +181,8 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
             className="overflow-hidden whitespace-pre-wrap break-all ps-[6ch] -indent-[6ch]"
             style={LOGICAL_ORDER}
           >
-            {row.text}
+            {/* The title is only the card's name, maybe in the user's own script. */}
+            {row.text.startsWith("title: ") ? row.text : markNonAscii(row.text)}
           </div>
         ),
       )}

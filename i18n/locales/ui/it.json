@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "Consentire a questo artefatto di eseguire un job dell’agente?",
   "artifacts.question.job.text": "Il job viene eseguito in una sandbox senza rete e usa il budget di questo artefatto. Chiede di eseguire:",
   "artifacts.question.job.text_network": "Il job viene eseguito in una sandbox con accesso alla rete e usa il budget di questo artefatto. Può inviare dati all’esterno. Chiede di eseguire:",
+  "artifacts.question.job.non_ascii": "La richiesta contiene caratteri non ASCII. Sono evidenziati perché possono sembrare altre lettere.",
   "artifacts.question.job.allow": "Consenti questo job",
   "artifacts.question.job.deny": "Rifiuta"
 }

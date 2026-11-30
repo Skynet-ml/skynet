@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "Darf dieses Artefakt einen Agent-Job ausführen?",
   "artifacts.question.job.text": "Der Job läuft in einer Sandbox ohne Netzwerk und verbraucht das Budget dieses Artefakts. Er möchte Folgendes ausführen:",
   "artifacts.question.job.text_network": "Der Job läuft in einer Sandbox mit Netzwerkzugriff und verbraucht das Budget dieses Artefakts. Er kann Daten nach außen senden. Er möchte Folgendes ausführen:",
+  "artifacts.question.job.non_ascii": "Die Anfrage enthält Nicht-ASCII-Zeichen. Sie sind markiert, weil sie wie andere Buchstaben aussehen können.",
   "artifacts.question.job.allow": "Diesen Job erlauben",
   "artifacts.question.job.deny": "Ablehnen"
 }

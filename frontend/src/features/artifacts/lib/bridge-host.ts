@@ -258,6 +258,8 @@ const HIDDEN_CHARS =
 const STACKED_MARKS = /\p{M}{5,}/gu;
 // Every break the card's <pre> can show as a new line.
 const LINE_BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+// Outside ASCII, a letter can look like another one, such as a Cyrillic "р" in a path or a host.
+const NON_ASCII = /[^\x00-\x7f]/;
 // The worker's defaults, shown when the frame leaves a field out.
 const DEFAULT_JOB_SECONDS = 3600;
 
@@ -334,6 +336,26 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
 }
 
 /**
+ * Write the start question's text, with a warning when the code has non-ASCII characters.
+ *
+ * The prompt and the title are the user's own words, maybe in another script, so
+ * they get no warning; the card marks the non-ASCII characters of the other rows.
+ *
+ * Args:
+ *   spec: The job the frame asks to start.
+ *   text: The translated text of a UI message.
+ *
+ * Returns:
+ *   The question's text.
+ */
+function jobQuestionText(spec: BridgeParams["jobs.start"], text: JobQuestionDeps["text"]): string {
+  const base = text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text");
+  const code = [spec.command ?? "", spec.model ?? "", ...Object.entries(spec.files ?? {}).flat()];
+  // The base text ends with a colon before the request, so the warning goes first.
+  return code.some((part) => NON_ASCII.test(part)) ? `${text("artifacts.question.job.non_ascii")} ${base}` : base;
+}
+
+/**
  * Ask in the chat whether the artifact may start one background job (SKY-1053).
  *
  * The question shows the whole spec that runs, and the allow is for this
@@ -383,7 +405,7 @@ export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDe
       id,
       artifactId,
       title: text(spec.kind === "agent" ? "artifacts.question.job.title_agent" : "artifacts.question.job.title_script"),
-      text: text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text"),
+      text: jobQuestionText(spec, text),
       detail: jobSpecText(spec),
       choices: [
         { id: "allow", label: text("artifacts.question.job.allow") },

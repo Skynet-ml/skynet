@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "允许此产物运行智能体任务吗？",
   "artifacts.question.job.text": "任务在无网络的沙箱中运行，并消耗此产物的预算。它请求运行：",
   "artifacts.question.job.text_network": "任务在可访问网络的沙箱中运行，并消耗此产物的预算。它可以向外发送数据。它请求运行：",
+  "artifacts.question.job.non_ascii": "此请求包含非 ASCII 字符。它们可能看起来像其他字母，因此已标出。",
   "artifacts.question.job.allow": "允许此任务",
   "artifacts.question.job.deny": "拒绝"
 }

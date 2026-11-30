@@ -22,6 +22,7 @@ from fastmcp.server.providers.openapi.routing import MCPType, RouteMap
 from mcp.types import CallToolResult, TextContent
 from pydantic import SecretStr
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -4299,6 +4300,19 @@ def test_job_notices_reach_the_next_turn_once(monkeypatch: pytest.MonkeyPatch, e
         assert block == ""
     assert generalist_module.job_notices_block(None) == ""
     engine.dispose()
+
+
+def test_a_failed_notice_read_leaves_the_turn_without_notices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database error in the notice read gives no notices; the chat turn goes on."""
+    monkeypatch.setattr(settings, "artifacts_enabled", True)
+
+    def broken(*_args: Any, **_kwargs: Any) -> list[Any]:
+        """Fail like a lost database connection."""
+        raise OperationalError("SELECT", {}, Exception("gone"))
+
+    monkeypatch.setattr(ArtifactJobStore, "take_notices", broken)
+    target = FeedbackTarget(engine=None, username="bob", conversation_id="c1", user_message_id=1)  # type: ignore[arg-type]
+    assert generalist_module.job_notices_block(target) == ""
 
 
 @pytest.mark.asyncio

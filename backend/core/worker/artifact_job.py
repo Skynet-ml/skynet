@@ -257,18 +257,18 @@ class OutputSink:
 class Monitor:
     """Write the job's heartbeat and close its box when the row is stopped or gone."""
 
-    def __init__(self, jobs: ArtifactJobStore, job_id: str, box: JobBox, interval: float) -> None:
+    def __init__(self, jobs: ArtifactJobStore, job_id: str, interval: float) -> None:
         """Prepare the monitor thread.
 
         Args:
             jobs: The job store.
             job_id: The job.
-            box: The job's box.
             interval: Seconds between heartbeats.
         """
         self._jobs = jobs
         self._job_id = job_id
-        self._box = box
+        self._box: JobBox | None = None
+        self._lock = threading.Lock()
         self._interval = interval
         self._done = threading.Event()
         self.ended = threading.Event()
@@ -283,18 +283,43 @@ class Monitor:
         self._done.set()
         self._thread.join(timeout=self._interval + 5)
 
+    def attach(self, box: JobBox) -> None:
+        """Watch the job's box once it is open; close it at once when the row already ended.
+
+        Args:
+            box: The job's open box.
+        """
+        with self._lock:
+            self._box = box
+            ended = self.ended.is_set()
+        if ended:
+            with suppress(Exception):
+                box.session.close()
+
     def _loop(self) -> None:
         """Beat until the job ends; close the box when the row is no longer running."""
         while not self._done.wait(self._interval):
+            cost = None
+            box = self._box
+            if box is not None:
+                # The cost read locks budget rows; its failure must not skip the stop check.
+                try:
+                    cost = box.spent_cents()
+                except Exception:  # isolation boundary: the beat still runs without a cost
+                    logger.warning("Artifact job %s cost read failed", self._job_id, exc_info=True)
             try:
-                status = self._jobs.heartbeat(self._job_id, self._box.spent_cents())
+                status = self._jobs.heartbeat(self._job_id, cost)
             except Exception:  # isolation boundary: one failed beat must not end the job; the sweep is the backstop
                 logger.warning("Artifact job %s heartbeat failed", self._job_id, exc_info=True)
                 continue
             if status != "running":
-                self.ended.set()
-                with suppress(Exception):
-                    self._box.session.close()
+                # The lock pairs with ``attach``: a box that opens after this check is closed there.
+                with self._lock:
+                    self.ended.set()
+                    box = self._box
+                if box is not None:
+                    with suppress(Exception):
+                        box.session.close()
                 return
 
 
@@ -463,9 +488,11 @@ def run_claimed_job(
     box: JobBox | None = None
     monitor: Monitor | None = None
     try:
-        box = open_box(record, token)
-        monitor = Monitor(jobs, record.id, box, heartbeat_seconds)
+        # The heartbeat starts before the box opens, so a slow open does not look like a lost job.
+        monitor = Monitor(jobs, record.id, heartbeat_seconds)
         monitor.start()
+        box = open_box(record, token)
+        monitor.attach(box)
         if record.kind == "script":
             status, reason, summary = _run_script(jobs, record, box)
         else:

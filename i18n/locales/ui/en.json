@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "Allow this artifact to run an agent job?",
   "artifacts.question.job.text": "The job runs in a sandbox with no network and spends this artifact's budget. It asks to run:",
   "artifacts.question.job.text_network": "The job runs in a sandbox with network access and spends this artifact's budget. It can send data out. It asks to run:",
+  "artifacts.question.job.non_ascii": "The request has non-ASCII characters. They are marked, because they can look like other letters.",
   "artifacts.question.job.allow": "Allow this job",
   "artifacts.question.job.deny": "Deny"
 }

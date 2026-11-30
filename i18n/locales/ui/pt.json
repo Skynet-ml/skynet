@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "Permitir que este artefato execute uma tarefa de agente?",
   "artifacts.question.job.text": "A tarefa é executada em uma sandbox sem rede e usa o orçamento deste artefato. Ela pede para executar:",
   "artifacts.question.job.text_network": "A tarefa é executada em uma sandbox com acesso à rede e usa o orçamento deste artefato. Ela pode enviar dados para fora. Ela pede para executar:",
+  "artifacts.question.job.non_ascii": "O pedido tem caracteres que não são ASCII. Eles estão marcados, porque podem parecer outras letras.",
   "artifacts.question.job.allow": "Permitir esta tarefa",
   "artifacts.question.job.deny": "Negar"
 }

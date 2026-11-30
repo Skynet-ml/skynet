@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "Bu yapıtın bir ajan işi çalıştırmasına izin verilsin mi?",
   "artifacts.question.job.text": "İş ağ erişimi olmayan bir sandbox'ta çalışır ve bu yapıtın bütçesini harcar. Şunu çalıştırmak istiyor:",
   "artifacts.question.job.text_network": "İş ağ erişimi olan bir sandbox'ta çalışır ve bu yapıtın bütçesini harcar. Dışarıya veri gönderebilir. Şunu çalıştırmak istiyor:",
+  "artifacts.question.job.non_ascii": "İstekte ASCII olmayan karakterler var. Başka harflere benzeyebilecekleri için işaretlendiler.",
   "artifacts.question.job.allow": "Bu işe izin ver",
   "artifacts.question.job.deny": "Reddet"
 }

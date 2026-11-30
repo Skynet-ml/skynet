@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "このアーティファクトにエージェントジョブの実行を許可しますか？",
   "artifacts.question.job.text": "ジョブはネットワークなしのサンドボックスで実行され、このアーティファクトの予算を使います。実行を求めている内容:",
   "artifacts.question.job.text_network": "ジョブはネットワークにアクセスできるサンドボックスで実行され、このアーティファクトの予算を使います。データを外部に送信できます。実行を求めている内容:",
+  "artifacts.question.job.non_ascii": "このリクエストには ASCII 以外の文字があります。別の文字に見えることがあるため、印を付けています。",
   "artifacts.question.job.allow": "このジョブを許可",
   "artifacts.question.job.deny": "拒否"
 }

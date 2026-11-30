@@ -64,7 +64,9 @@ class ArtifactJobSpec(BaseModel):
         default_factory=dict, description="Files to write in the work folder before the command, by relative path."
     )
     prompt: str | None = Field(default=None, max_length=20_000, description="The task of an agent job.")
-    tools: list[JobTool] | None = Field(default=None, description="The sandbox tools of an agent job; all by default.")
+    tools: list[JobTool] | None = Field(
+        default=None, max_length=len(JOB_TOOLS), description="The sandbox tools of an agent job; all by default."
+    )
     model: str | None = Field(default=None, max_length=200, description="The provider/model slug of an agent job.")
     network: bool = Field(default=False, description="Let the job reach the internet; off by default.")
     max_seconds: int = Field(default=3600, ge=10, description="The most run time, at most 6 hours (21600 s).")
@@ -231,10 +233,11 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
         "network": body.network,
         "max_seconds": body.max_seconds,
     }
+    # An agent job runs no files, but the limits hold for every request the route reads.
+    _check_files(body.files)
     if body.kind == "script":
         if not (body.command or "").strip():
             raise DomainError("artifacts.jobs.bad_request", status=422)
-        _check_files(body.files)
         request |= {"command": body.command, "files": body.files}
     else:
         if not (body.prompt or "").strip() or not body.model:
@@ -417,7 +420,7 @@ def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
         offset: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=MAX_OUTPUT_READ)] = 4000,
     ) -> ArtifactJobOutputResponse:
-        """Read the job's output; the job keeps only its last 64 KB.
+        """Read the job's output; the job keeps only its last 64K characters.
 
         Args:
             job_id: The job.

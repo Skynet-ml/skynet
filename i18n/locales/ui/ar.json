@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "هل تسمح لهذا العنصر بتشغيل مهمة وكيل؟",
   "artifacts.question.job.text": "تعمل المهمة في بيئة معزولة بدون شبكة وتستهلك ميزانية هذا العنصر. تطلب تشغيل:",
   "artifacts.question.job.text_network": "تعمل المهمة في بيئة معزولة مع وصول إلى الشبكة وتستهلك ميزانية هذا العنصر. يمكنها إرسال البيانات إلى الخارج. تطلب تشغيل:",
+  "artifacts.question.job.non_ascii": "يحتوي الطلب على أحرف ليست من ASCII. هي مميزة لأنها قد تشبه أحرفًا أخرى.",
   "artifacts.question.job.allow": "السماح بهذه المهمة",
   "artifacts.question.job.deny": "رفض"
 }

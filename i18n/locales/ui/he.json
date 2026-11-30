@@ -4810,6 +4810,7 @@
   "artifacts.question.job.title_agent": "לאשר לתוצר להריץ משימת סוכן?",
   "artifacts.question.job.text": "המשימה רצה בסביבה מבודדת בלי גישה לרשת ומשתמשת בתקציב של התוצר. היא מבקשת להריץ:",
   "artifacts.question.job.text_network": "המשימה רצה בסביבה מבודדת עם גישה לרשת ומשתמשת בתקציב של התוצר. היא יכולה לשלוח נתונים החוצה. היא מבקשת להריץ:",
+  "artifacts.question.job.non_ascii": "יש בבקשה תווים שאינם ASCII. הם מסומנים, כי הם יכולים להיראות כמו אותיות אחרות.",
   "artifacts.question.job.allow": "אישור למשימה הזו",
   "artifacts.question.job.deny": "דחייה"
 }

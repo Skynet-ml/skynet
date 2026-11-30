@@ -245,6 +245,54 @@ def test_a_deleted_artifact_closes_the_box_and_ends_quietly(engine: Engine) -> N
     assert jobs.list_jobs(_OWNER) == []
 
 
+def test_a_failing_cost_read_still_lets_the_heartbeat_close_a_stopped_box(engine: Engine) -> None:
+    """A beat whose cost read fails still marks the job alive and still sees a stop."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    closed: list[bool] = []
+
+    def play(session: FakeSession, *_args: Any, **_kwargs: Any) -> CommandResult:
+        """Stop the job, then check that the monitor closes the box."""
+        jobs.stop(_OWNER, job_id)
+        closed.append(session.closed.wait(2))
+        return CommandResult(exit_code=-1)
+
+    def broken() -> int:
+        """Fail like a locked budget row."""
+        raise RuntimeError("budget row locked")
+
+    session = FakeSession(play)
+    _run(engine, JobBox(session=session, spent_cents=broken, close=session.close, chat=None))  # type: ignore[arg-type]
+    assert closed == [True]
+
+
+def test_the_heartbeat_runs_while_the_box_opens_and_a_stop_then_closes_the_box(engine: Engine) -> None:
+    """A slow box open keeps the job alive, and a stop during the open closes the box when it opens."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    ran_closed: list[bool] = []
+    session = FakeSession(lambda s, *_a, **_k: ran_closed.append(s.closed.is_set()) or CommandResult(exit_code=0))
+    alive: list[bool] = []
+
+    def opener(record: ArtifactJobRecord, _token: str) -> JobBox:
+        """Open slowly, and get a stop while the box opens."""
+        before = jobs.get(_OWNER, record.id).updated_at
+        beat = threading.Event()
+        for _ in range(200):
+            if jobs.get(_OWNER, record.id).updated_at != before:
+                beat.set()
+                break
+            beat.wait(0.01)
+        alive.append(beat.is_set())
+        jobs.stop(_OWNER, job_id)
+        beat.clear()
+        beat.wait(0.1)
+        return make_box(session)
+
+    run_next_artifact_job(engine, _SETTINGS, open_box=opener, heartbeat_seconds=0.02)
+    assert alive == [True]
+    assert ran_closed in ([], [True])
+    assert jobs.get(_OWNER, job_id).status == "stopped"
+
+
 @pytest.mark.parametrize(
     "error",
     [

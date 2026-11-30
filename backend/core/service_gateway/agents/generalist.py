@@ -51,6 +51,7 @@ import dspy.clients.lm as dspy_lm
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 from sqlalchemy import delete
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...api.interview_model import interview_model_id
@@ -2906,7 +2907,12 @@ def job_notices_block(target: FeedbackTarget | None) -> str:
     """
     if target is None or not settings.artifacts_enabled:
         return ""
-    jobs = ArtifactJobStore(target.engine).take_notices(target.username, target.conversation_id)
+    try:
+        jobs = ArtifactJobStore(target.engine).take_notices(target.username, target.conversation_id)
+    except SQLAlchemyError:
+        # The notices are extra context; a failed read must not fail the user's chat turn.
+        logger.warning("Job notices for chat %s could not be read", target.conversation_id, exc_info=True)
+        return ""
     if not jobs:
         return ""
     lines = [

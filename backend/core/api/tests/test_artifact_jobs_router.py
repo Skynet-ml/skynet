@@ -8,6 +8,7 @@ stop, output, messages and the owner check.
 
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 
@@ -223,6 +224,7 @@ def test_a_run_time_above_six_hours_is_refused(harness: _Harness) -> None:
         {"files": {"a/": "y"}},
         {"files": {"a//b": "y"}},
         {"kind": "agent", "prompt": "do it"},
+        {"kind": "agent", "prompt": "do it", "model": "m", "files": {f"f{n}": "x" for n in range(51)}},
     ],
 )
 def test_a_bad_start_request_is_refused(harness: _Harness, extra: dict) -> None:
@@ -230,6 +232,15 @@ def test_a_bad_start_request_is_refused(harness: _Harness, extra: dict) -> None:
     response = harness.start(harness.artifact(), **extra)
     assert response.status_code == 422
     assert response.json()["code"] in {"artifacts.jobs.bad_request", "artifacts.jobs.bad_files"}
+
+
+def test_a_tool_list_longer_than_the_tools_is_refused(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tool list holds each sandbox tool at most once, so its size has a limit."""
+    route = ModelRoute(api_key="k", policy=ChargePolicy("byok_model"), data_policy=None)
+    monkeypatch.setattr(artifact_jobs, "model_route", lambda _engine, _user, model: (model, route))
+    start = functools.partial(harness.start, harness.artifact(), kind="agent", prompt="p", model="m")
+    assert start(tools=["run_command"] * 4).status_code == 422
+    assert start(tools=["run_command", "read_file", "write_file"]).status_code == 202
 
 
 def test_an_agent_job_keeps_its_prompt_model_and_tools(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:

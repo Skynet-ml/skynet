@@ -317,9 +317,15 @@ function isConnectorArgs(tool: ConnectorTool, args: unknown): boolean {
 
 function isJobFiles(files: unknown, budget: Budget): boolean {
   if (!isObj(files)) return false;
-  return Object.entries(files).every(
-    ([path, text]) => isText(path, 1, MAX_JOB_PATH_CHARS) && typeof text === "string" && (budget.chars -= text.length) >= 0,
-  );
+  // Two paths that differ only in case, width or composed accents look the same in the
+  // start question, so the user could not tell which file the command runs (SKY-1053).
+  const seen = new Set<string>();
+  return Object.entries(files).every(([path, text]) => {
+    const look = path.normalize("NFKC").toLowerCase();
+    if (seen.has(look)) return false;
+    seen.add(look);
+    return isText(path, 1, MAX_JOB_PATH_CHARS) && typeof text === "string" && (budget.chars -= text.length) >= 0;
+  });
 }
 
 const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
@@ -362,7 +368,9 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
     (p.files === undefined || isJobFiles(p.files, budget)) &&
     (p.prompt === undefined || isText(p.prompt, 0, MAX_JOB_PROMPT_CHARS)) &&
     (p.tools === undefined ||
-      (Array.isArray(p.tools) && p.tools.every((tool) => (JOB_TOOLS as readonly unknown[]).includes(tool)))) &&
+      (Array.isArray(p.tools) &&
+        p.tools.length <= JOB_TOOLS.length &&
+        p.tools.every((tool) => (JOB_TOOLS as readonly unknown[]).includes(tool)))) &&
     (p.model === undefined || isText(p.model, 1, MAX_MODEL_CHARS)) &&
     (p.network === undefined || typeof p.network === "boolean") &&
     (p.max_seconds === undefined || isInt(p.max_seconds, MIN_JOB_SECONDS, MAX_JOB_SECONDS)),
