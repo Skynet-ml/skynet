@@ -12,10 +12,12 @@ Hidden from the public Scalar reference.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Coroutine
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -32,9 +34,9 @@ from ...storage.artifacts import (
     is_storable,
 )
 from ..auth import AuthenticatedUser, get_authenticated_user
-from ..dataset_access import resolve_effective_role
+from ..dataset_access import dataset_owner
 from ..errors import DomainError
-from ..sharing_access import ShareRole
+from ..sharing_access import _normalize_username
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -85,14 +87,38 @@ class ArtifactVersionResponse(BaseModel):
     created_at: datetime
 
 
-def _require_enabled() -> None:
-    """Hide every artifact route while the rollout switch is off.
+# A route dependency runs only after FastAPI decodes the JSON body, so a
+# malformed body would answer 422 and show that the routes exist. The check
+# runs in the route handler, before the body is read.
+class _SwitchedRoute(APIRoute):
+    """An artifact route that answers 404 while the rollout switch is off."""
 
-    Raises:
-        DomainError: 404 ``artifacts.not_found`` when ``artifacts_enabled`` is off.
-    """
-    if not settings.artifacts_enabled:
-        raise DomainError("artifacts.not_found", status=404)
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Wrap the route handler with the switch check.
+
+        Returns:
+            The handler, which raises 404 ``artifacts.not_found`` while
+            ``artifacts_enabled`` is off.
+        """
+        handler = super().get_route_handler()
+
+        async def switched(request: Request) -> Response:
+            """Refuse the request while the switch is off, else run the route.
+
+            Args:
+                request: The incoming request.
+
+            Returns:
+                The route's response.
+
+            Raises:
+                DomainError: 404 ``artifacts.not_found`` when ``artifacts_enabled`` is off.
+            """
+            if not settings.artifacts_enabled:
+                raise DomainError("artifacts.not_found", status=404)
+            return await handler(request)
+
+        return switched
 
 
 def _artifact(record: ArtifactRecord) -> ArtifactResponse:
@@ -172,14 +198,15 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
     Returns:
         The router.
     """
-    router = APIRouter(dependencies=[Depends(_require_enabled)])
+    router = APIRouter(route_class=_SwitchedRoute)
     store = ArtifactStore(job_store.engine)
 
     def _require_own_dataset(dataset_id: str, user: AuthenticatedUser) -> None:
         """Refuse a dataset that does not exist or that the caller does not own.
 
         A later artifact change reads the rows of the bound dataset, so a
-        shared or foreign dataset must not bind (SKY-1049).
+        shared or foreign dataset must not bind (SKY-1049). Admins get no
+        exception: only the owner binds.
 
         Args:
             dataset_id: The dataset the artifact binds to.
@@ -191,7 +218,7 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
         """
         if is_storable(dataset_id):
             with Session(job_store.engine) as session:
-                if resolve_effective_role(session, dataset_id, user) is ShareRole.owner:
+                if dataset_owner(session, dataset_id) == _normalize_username(user.username):
                     return
         raise DomainError("dataset.library.not_found", status=404)
 

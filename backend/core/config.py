@@ -761,11 +761,12 @@ class Settings(BaseSettings):
         ),
         alias="TELEMETRY_ENABLED",
     )
-    # A temporary switch for the artifacts rollout (SKY-1046). Staging sets it
-    # on; production stays off. SKY-1058 removes it.
+    # A temporary switch for the artifacts rollout (SKY-1046). Staging turns it
+    # on by default; production stays off. SKY-1058 removes it.
     artifacts_enabled: bool = Field(
         default=False,
-        description="Serve the artifact routes. When off, every artifact route answers 404.",
+        description="Serve the artifact routes. When off, every artifact route answers 404. "
+        "Unset, it is on when APP_ENVIRONMENT is staging and off everywhere else.",
         alias="ARTIFACTS_ENABLED",
     )
     sentry_dsn: SecretStr | None = Field(
@@ -1642,6 +1643,20 @@ class Settings(BaseSettings):
         """
         if self.local_mode and not self.mcp_resource_url.strip() and self.local_state_dir:
             self.mcp_resource_url = f"http://{self.api_host}:{self.port}/remote-mcp"
+        return self
+
+    @model_validator(mode="after")
+    def _staging_artifacts_default(self) -> Settings:
+        """Turn the artifact routes on by default on staging.
+
+        An explicit ``ARTIFACTS_ENABLED`` wins, so staging can still turn them off.
+
+        Returns:
+            The settings instance, with ``artifacts_enabled`` on when the
+            environment is staging and no value was given.
+        """
+        if "artifacts_enabled" not in self.model_fields_set and self.app_environment == "staging":
+            self.artifacts_enabled = True
         return self
 
     @property

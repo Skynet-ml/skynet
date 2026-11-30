@@ -19,7 +19,7 @@ from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...config import settings
+from ...config import Settings, settings
 from ...storage.artifacts import MAX_CONTENT_BYTES
 from ...storage.models import (
     AgentConversationModel,
@@ -38,6 +38,7 @@ from ..routers.experience import create_experience_router
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 _BOB = AuthenticatedUser(username="bob", role="user", groups=())
+_ALICE_ADMIN = AuthenticatedUser(username="alice", role="admin", groups=())
 _ROUTES = {
     ("POST", "/artifacts"): "create_artifact",
     ("POST", "/artifacts/{artifact_id}/rewrite"): "rewrite_artifact",
@@ -181,7 +182,12 @@ def test_every_route_is_404_when_the_switch_is_off(harness: _Harness, monkeypatc
         harness.client.get(f"/artifacts/{aid}/versions/1"),
         harness.client.delete(f"/artifacts/{aid}"),
     ]
-    assert [r.status_code for r in responses] == [404] * 8
+    malformed = [
+        harness.client.post(path, content="{not json", headers={"content-type": "application/json"})
+        for path in ("/artifacts", f"/artifacts/{aid}/rewrite", f"/artifacts/{aid}/update")
+    ]
+    responses += malformed
+    assert [r.status_code for r in responses] == [404] * 11
     assert {r.json()["code"] for r in responses} == {"artifacts.not_found"}
 
 
@@ -295,10 +301,22 @@ def test_unstorable_text_is_422(harness: _Harness, bad: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("dataset_id", "status"), [("ds-alice", 201), ("ds-bob", 404), ("ds-missing", 404), ("ds\x00", 404)]
+    ("user", "dataset_id", "status"),
+    [
+        (_ALICE, "ds-alice", 201),
+        (_ALICE, "ds-bob", 404),
+        (_ALICE, "ds-missing", 404),
+        (_ALICE, "ds\x00", 404),
+        (_ALICE_ADMIN, "ds-alice", 201),
+        (_ALICE_ADMIN, "ds-bob", 404),
+        (_ALICE_ADMIN, "ds-missing", 404),
+    ],
 )
-def test_create_binds_only_an_owned_dataset(harness: _Harness, dataset_id: str, status: int) -> None:
-    """Only the caller's own dataset binds; a shared, foreign or missing dataset answers 404."""
+def test_create_binds_only_an_owned_dataset(
+    harness: _Harness, user: AuthenticatedUser, dataset_id: str, status: int
+) -> None:
+    """Only the caller's own dataset binds; a shared, foreign or missing dataset answers 404, also for an admin."""
+    harness.user = user
     response = harness.post_escaped(
         "/artifacts",
         {"conversation_id": "chat-a", "kind": "code", "title": "t", "content": "x", "dataset_id": dataset_id},
@@ -376,3 +394,19 @@ def test_experience_profile_reports_the_switch(
     response = harness.client.get("/account/experience")
     assert response.status_code == 200
     assert response.json()["artifacts_enabled"] is enabled
+
+
+@pytest.mark.parametrize(
+    ("environment", "explicit", "enabled"),
+    [("staging", None, True), ("production", None, False), ("", None, False), ("staging", "false", False)],
+)
+def test_switch_default_is_on_only_on_staging(
+    monkeypatch: pytest.MonkeyPatch, environment: str, explicit: str | None, enabled: bool
+) -> None:
+    """Staging turns the switch on by default; other environments keep it off; an explicit value wins."""
+    monkeypatch.setenv("APP_ENVIRONMENT", environment)
+    if explicit is None:
+        monkeypatch.delenv("ARTIFACTS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("ARTIFACTS_ENABLED", explicit)
+    assert Settings(_env_file=None).artifacts_enabled is enabled
