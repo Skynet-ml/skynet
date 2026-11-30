@@ -9,7 +9,9 @@ the real budget ledger and dispatch; only the provider is a mock transport.
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
 from unittest.mock import patch
 
 import httpx
@@ -25,6 +27,8 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.tests.test_protected_dispatch import CATALOG
 from ...config import settings
+from ...i18n_en import ENGLISH_MESSAGES
+from ...i18n_keys import I18nKey
 from ...registry.core import ServiceRegistry
 from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES
 from ...storage.dataset_library import DatasetBusyError, DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
@@ -42,6 +46,8 @@ from ..errors import DomainError
 from ..routers import artifact_bridge
 from ..routers.artifact_bridge import create_artifact_bridge_router
 from ..routers.artifacts import create_artifacts_router
+
+_ERROR_CODE = re.compile(r'"(artifacts\.[a-z_]+(?:\.[a-z_]+)*)"')
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 _BOB = AuthenticatedUser(username="bob", role="user", groups=())
@@ -564,6 +570,7 @@ def test_the_first_call_asks_for_a_budget_with_a_default_and_an_estimate(harness
     artifact_id = harness.artifact()
     response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
     assert (response.status_code, response.json()["code"]) == (409, "artifacts.bridge.budget_needed")
+    assert response.json()["detail"] == ENGLISH_MESSAGES["artifacts.bridge.budget_needed"]
     params = response.json()["params"]
     assert params["default_cap_cents"] == 500
     assert params["estimate"]["byok"] is False
@@ -742,3 +749,12 @@ def test_a_call_with_a_catalog_that_is_not_json_is_a_provider_failure(harness: _
     response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
     assert (response.status_code, response.json()["code"]) == (502, "artifacts.bridge.model_failed")
     assert model.posts == []
+
+
+def test_every_artifact_error_code_has_english_text() -> None:
+    """Each artifact code the two routers raise renders English detail, not its raw key."""
+    source = inspect.getsource(artifact_bridge) + inspect.getsource(inspect.getmodule(create_artifacts_router))
+    codes = set(_ERROR_CODE.findall(source))
+    assert {"artifacts.not_found", "artifacts.bridge.cap_reached", "artifacts.update.no_match"} <= codes
+    keys = {member.value for member in I18nKey}
+    assert sorted(code for code in codes if code not in ENGLISH_MESSAGES or code not in keys) == []

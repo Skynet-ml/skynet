@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "{name} नाम का कोई MCP सर्वर कनेक्शन नहीं है।",
     "mcp_connection.unknown_connector": "अज्ञात कनेक्टर: {name}। पहले इसे MCP सर्वर के रूप में कनेक्ट करें।",
     "mcp_connection.invalid_preset": "यह MCP सर्वर सूची में नहीं है।",
-    "mcp_connection.invalid_request": "कोई प्रीसेट दें, या एक नाम और MCP सर्वर URL दें।"
+    "mcp_connection.invalid_request": "कोई प्रीसेट दें, या एक नाम और MCP सर्वर URL दें।",
+    "artifacts.not_found": "यह आर्टिफ़ैक्ट मौजूद नहीं है या आपका नहीं है।",
+    "artifacts.content_too_large": "आर्टिफ़ैक्ट की सामग्री 1 MB की सीमा से ज़्यादा है।",
+    "artifacts.text_unstorable": "टेक्स्ट में एक ऐसा वर्ण है जिसे सहेजा नहीं जा सकता।",
+    "artifacts.update.no_match": "बदला जाने वाला टेक्स्ट आर्टिफ़ैक्ट में नहीं है।",
+    "artifacts.update.multiple_matches": "बदला जाने वाला टेक्स्ट आर्टिफ़ैक्ट में {count} बार आता है। ज़्यादा लंबा और अनोखा टेक्स्ट दें।",
+    "artifacts.bridge.no_dataset": "इस आर्टिफ़ैक्ट का कोई डेटासेट नहीं है। चैट में एक डेटासेट चुनें, फिर आर्टिफ़ैक्ट को दोबारा इस्तेमाल करें।",
+    "artifacts.bridge.busy": "डेटासेट किसी दूसरे बदलाव में व्यस्त है। फिर से कोशिश करें।",
+    "artifacts.bridge.too_many_columns": "यह बदलाव बहुत ज़्यादा नए कॉलम जोड़ता है। सीमा {max} है।",
+    "artifacts.bridge.conflict": "आर्टिफ़ैक्ट के पढ़ने के बाद पंक्ति {row_id} बदल गई। उसे फिर से पढ़ें, फिर दोबारा कोशिश करें।",
+    "artifacts.bridge.storage_key_too_large": "सहेजा जाने वाला मान एक कुंजी की सीमा से ज़्यादा है।",
+    "artifacts.bridge.storage_full": "आर्टिफ़ैक्ट का स्टोरेज भरा हुआ है।",
+    "artifacts.bridge.model_unavailable": "इस सर्वर पर मॉडल कॉल उपलब्ध नहीं हैं।",
+    "artifacts.bridge.budget_needed": "इस आर्टिफ़ैक्ट का कोई बजट नहीं है। चैट में एक सीमा तय करें, फिर आर्टिफ़ैक्ट को दोबारा इस्तेमाल करें।",
+    "artifacts.bridge.cap_reached": "इस आर्टिफ़ैक्ट ने अपनी {cap_cents} सेंट की सीमा में से {spent_cents} सेंट खर्च किए। चैट में सीमा बढ़ाएँ, फिर आर्टिफ़ैक्ट को दोबारा इस्तेमाल करें।",
+    "artifacts.bridge.model_unpriced": "इस मॉडल की कोई कीमत नहीं है, इसलिए आर्टिफ़ैक्ट इसे कॉल नहीं कर सकता।",
+    "artifacts.bridge.model_failed": "मॉडल कॉल विफल रही। फिर से कोशिश करें।",
+    "artifacts.bridge.model_pending": "पिछली मॉडल कॉल की लागत अभी तय नहीं हुई है। थोड़ी देर में फिर से कोशिश करें।",
+    "artifacts.bridge.model_refused": "मॉडल प्रदाता ने कॉल अस्वीकार कर दी।"
   }
 }

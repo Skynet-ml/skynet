@@ -317,6 +317,33 @@ ENGLISH_MESSAGES: dict[str, str] = {
         "Skynet now optimizes repositories only. DSPy program runs can no longer be started, resumed, cloned, "
         "served or scheduled. Start a new repository optimization instead."
     ),
+    "artifacts.not_found": "This artifact does not exist or is not yours.",
+    "artifacts.content_too_large": "The artifact content is above the 1 MB limit.",
+    "artifacts.text_unstorable": "The text holds a character that cannot be stored.",
+    "artifacts.update.no_match": "The text to replace is not in the artifact.",
+    "artifacts.update.multiple_matches": (
+        "The text to replace occurs {count} times in the artifact. Give a longer, unique text."
+    ),
+    "artifacts.bridge.no_dataset": (
+        "This artifact has no dataset. Choose a dataset in the chat, then use the artifact again."
+    ),
+    "artifacts.bridge.busy": "The dataset is busy with another change. Try again.",
+    "artifacts.bridge.too_many_columns": "The change adds too many new columns. The limit is {max}.",
+    "artifacts.bridge.conflict": "Row {row_id} changed after the artifact read it. Read it again, then retry.",
+    "artifacts.bridge.storage_key_too_large": "The storage value is above the limit for one key.",
+    "artifacts.bridge.storage_full": "The artifact storage is full.",
+    "artifacts.bridge.model_unavailable": "Model calls are not available on this server.",
+    "artifacts.bridge.budget_needed": (
+        "This artifact has no budget. Set a cap in the chat, then use the artifact again."
+    ),
+    "artifacts.bridge.cap_reached": (
+        "This artifact spent {spent_cents} cents of its {cap_cents}-cent cap. "
+        "Raise the cap in the chat, then use the artifact again."
+    ),
+    "artifacts.bridge.model_unpriced": "This model has no price, so the artifact cannot call it.",
+    "artifacts.bridge.model_failed": "The model call failed. Try again.",
+    "artifacts.bridge.model_pending": "The cost of an earlier model call is not settled yet. Try again in a moment.",
+    "artifacts.bridge.model_refused": "The model provider refused the call.",
 }
 
 

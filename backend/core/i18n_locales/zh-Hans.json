@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "没有名为 {name} 的 MCP 服务器连接。",
     "mcp_connection.unknown_connector": "未知连接器：{name}。请先将其作为 MCP 服务器连接。",
     "mcp_connection.invalid_preset": "此 MCP 服务器不在列表中。",
-    "mcp_connection.invalid_request": "请提供预设，或提供名称和 MCP 服务器 URL。"
+    "mcp_connection.invalid_request": "请提供预设，或提供名称和 MCP 服务器 URL。",
+    "artifacts.not_found": "此产物不存在或不属于你。",
+    "artifacts.content_too_large": "产物内容超过 1 MB 的上限。",
+    "artifacts.text_unstorable": "文本包含无法保存的字符。",
+    "artifacts.update.no_match": "要替换的文本不在产物中。",
+    "artifacts.update.multiple_matches": "要替换的文本在产物中出现了 {count} 次。请提供更长且唯一的文本。",
+    "artifacts.bridge.no_dataset": "此产物没有数据集。请在聊天中选择一个数据集，然后再次使用此产物。",
+    "artifacts.bridge.busy": "数据集正在处理另一项更改。请重试。",
+    "artifacts.bridge.too_many_columns": "此更改添加了过多新列。上限为 {max}。",
+    "artifacts.bridge.conflict": "第 {row_id} 行在产物读取后发生了变化。请重新读取，然后重试。",
+    "artifacts.bridge.storage_key_too_large": "要保存的值超过了单个键的上限。",
+    "artifacts.bridge.storage_full": "产物的存储空间已满。",
+    "artifacts.bridge.model_unavailable": "此服务器不支持模型调用。",
+    "artifacts.bridge.budget_needed": "此产物没有预算。请在聊天中设置上限，然后再次使用此产物。",
+    "artifacts.bridge.cap_reached": "此产物已花费 {spent_cents} 美分，上限为 {cap_cents} 美分。请在聊天中提高上限，然后再次使用此产物。",
+    "artifacts.bridge.model_unpriced": "此模型没有价格，因此产物无法调用它。",
+    "artifacts.bridge.model_failed": "模型调用失败。请重试。",
+    "artifacts.bridge.model_pending": "之前一次模型调用的费用尚未结算。请稍后重试。",
+    "artifacts.bridge.model_refused": "模型提供方拒绝了此调用。"
   }
 }

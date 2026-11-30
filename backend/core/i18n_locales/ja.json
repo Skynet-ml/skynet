@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "{name} という名前の MCP サーバー接続はありません。",
     "mcp_connection.unknown_connector": "不明なコネクタ: {name}。先に MCP サーバーとして接続してください。",
     "mcp_connection.invalid_preset": "この MCP サーバーは一覧にありません。",
-    "mcp_connection.invalid_request": "プリセット、または名前と MCP サーバーの URL を指定してください。"
+    "mcp_connection.invalid_request": "プリセット、または名前と MCP サーバーの URL を指定してください。",
+    "artifacts.not_found": "このアーティファクトは存在しないか、あなたのものではありません。",
+    "artifacts.content_too_large": "アーティファクトの内容が 1 MB の上限を超えています。",
+    "artifacts.text_unstorable": "テキストに保存できない文字が含まれています。",
+    "artifacts.update.no_match": "置き換えるテキストがアーティファクト内にありません。",
+    "artifacts.update.multiple_matches": "置き換えるテキストがアーティファクト内に {count} 回出現します。より長く一意のテキストを指定してください。",
+    "artifacts.bridge.no_dataset": "このアーティファクトにはデータセットがありません。チャットでデータセットを選んでから、もう一度アーティファクトを使ってください。",
+    "artifacts.bridge.busy": "データセットは別の変更を処理中です。もう一度お試しください。",
+    "artifacts.bridge.too_many_columns": "この変更は新しい列を追加しすぎています。上限は {max} です。",
+    "artifacts.bridge.conflict": "アーティファクトが読み取った後に行 {row_id} が変更されました。もう一度読み取ってから再試行してください。",
+    "artifacts.bridge.storage_key_too_large": "保存する値が 1 つのキーの上限を超えています。",
+    "artifacts.bridge.storage_full": "アーティファクトのストレージがいっぱいです。",
+    "artifacts.bridge.model_unavailable": "このサーバーではモデル呼び出しを利用できません。",
+    "artifacts.bridge.budget_needed": "このアーティファクトには予算がありません。チャットで上限を設定してから、もう一度アーティファクトを使ってください。",
+    "artifacts.bridge.cap_reached": "このアーティファクトは上限 {cap_cents} セントのうち {spent_cents} セントを使いました。チャットで上限を上げてから、もう一度アーティファクトを使ってください。",
+    "artifacts.bridge.model_unpriced": "このモデルには価格がないため、アーティファクトから呼び出せません。",
+    "artifacts.bridge.model_failed": "モデル呼び出しに失敗しました。もう一度お試しください。",
+    "artifacts.bridge.model_pending": "以前のモデル呼び出しの費用がまだ確定していません。少し待ってからもう一度お試しください。",
+    "artifacts.bridge.model_refused": "モデルのプロバイダーが呼び出しを拒否しました。"
   }
 }

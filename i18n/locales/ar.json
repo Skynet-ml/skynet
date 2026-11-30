@@ -470,6 +470,24 @@
     "mcp_connection.not_connected": "لا يوجد اتصال بخادم MCP باسم {name}.",
     "mcp_connection.unknown_connector": "موصّل غير معروف: {name}. اربطه كخادم MCP أولًا.",
     "mcp_connection.invalid_preset": "خادم MCP هذا ليس في القائمة.",
-    "mcp_connection.invalid_request": "قدّم إعدادًا مسبقًا، أو اسمًا وعنوان خادم MCP."
+    "mcp_connection.invalid_request": "قدّم إعدادًا مسبقًا، أو اسمًا وعنوان خادم MCP.",
+    "artifacts.not_found": "هذا العنصر غير موجود أو لا يخصّك.",
+    "artifacts.content_too_large": "محتوى العنصر يتجاوز حد 1 ميغابايت.",
+    "artifacts.text_unstorable": "يحتوي النص على حرف لا يمكن حفظه.",
+    "artifacts.update.no_match": "النص المطلوب استبداله غير موجود في العنصر.",
+    "artifacts.update.multiple_matches": "يظهر النص المطلوب استبداله {count} مرات في العنصر. أدخل نصًا أطول وفريدًا.",
+    "artifacts.bridge.no_dataset": "لا توجد مجموعة بيانات لهذا العنصر. اختر مجموعة بيانات في المحادثة، ثم استخدم العنصر مرة أخرى.",
+    "artifacts.bridge.busy": "مجموعة البيانات مشغولة بتغيير آخر. حاول مرة أخرى.",
+    "artifacts.bridge.too_many_columns": "يضيف التغيير عددًا كبيرًا جدًا من الأعمدة الجديدة. الحد هو {max}.",
+    "artifacts.bridge.conflict": "تغيّر الصف {row_id} بعد أن قرأه العنصر. اقرأه مرة أخرى، ثم أعد المحاولة.",
+    "artifacts.bridge.storage_key_too_large": "القيمة المطلوب حفظها تتجاوز الحد لمفتاح واحد.",
+    "artifacts.bridge.storage_full": "مساحة تخزين العنصر ممتلئة.",
+    "artifacts.bridge.model_unavailable": "استدعاءات النموذج غير متاحة على هذا الخادم.",
+    "artifacts.bridge.budget_needed": "لا توجد ميزانية لهذا العنصر. حدّد حدًا أقصى في المحادثة، ثم استخدم العنصر مرة أخرى.",
+    "artifacts.bridge.cap_reached": "أنفق هذا العنصر {spent_cents} سنتًا من حدّه الأقصى البالغ {cap_cents} سنتًا. ارفع الحد في المحادثة، ثم استخدم العنصر مرة أخرى.",
+    "artifacts.bridge.model_unpriced": "لا يوجد سعر لهذا النموذج، لذا لا يمكن للعنصر استدعاؤه.",
+    "artifacts.bridge.model_failed": "فشل استدعاء النموذج. حاول مرة أخرى.",
+    "artifacts.bridge.model_pending": "لم تتم تسوية تكلفة استدعاء سابق للنموذج بعد. حاول مرة أخرى بعد لحظة.",
+    "artifacts.bridge.model_refused": "رفض مزوّد النموذج الاستدعاء."
   }
 }
