@@ -490,6 +490,15 @@
     "artifacts.bridge.model_pending": "Вартість попереднього виклику моделі ще не розраховано. Спробуйте ще раз за мить.",
     "artifacts.bridge.model_refused": "Постачальник моделі відхилив виклик.",
     "artifacts.bridge.connector_grant_needed": "Дозвольте в чаті цьому артефакту використовувати {connector_name}, а потім знову скористайтеся артефактом.",
-    "artifacts.bridge.connector_bad_args": "Аргументи не підходять для інструмента {tool}."
+    "artifacts.bridge.connector_bad_args": "Аргументи не підходять для інструмента {tool}.",
+    "artifacts.jobs.not_found": "Завдання не існує.",
+    "artifacts.jobs.max_runtime": "Максимальний час роботи завдання: {max} с.",
+    "artifacts.jobs.bad_request": "Завданню скрипта потрібна команда. Завданню агента потрібен промпт.",
+    "artifacts.jobs.bad_files": "Файли завдання недійсні. Використовуйте відносні шляхи й текстовий вміст.",
+    "artifacts.jobs.limit_artifact": "Цей артефакт уже має активні завдання: {max}. Зупиніть одне або дочекайтеся, поки одне завершиться.",
+    "artifacts.jobs.limit_user": "У вас уже є активні завдання: {max}. Зупиніть одне або дочекайтеся, поки одне завершиться.",
+    "artifacts.jobs.not_messageable": "Повідомлення може отримувати лише завдання агента, яке виконується.",
+    "artifacts.jobs.token_invalid": "Токен завдання недійсний, або завдання завершилося.",
+    "artifacts.jobs.token_scope": "Токен завдання належить іншому артефакту."
   }
 }

@@ -490,6 +490,15 @@
     "artifacts.bridge.model_pending": "Die Kosten eines früheren Modellaufrufs sind noch nicht abgerechnet. Versuchen Sie es gleich erneut.",
     "artifacts.bridge.model_refused": "Der Modellanbieter hat den Aufruf abgelehnt.",
     "artifacts.bridge.connector_grant_needed": "Erlaube diesem Artefakt im Chat, {connector_name} zu nutzen, und nutze das Artefakt dann erneut.",
-    "artifacts.bridge.connector_bad_args": "Die Argumente passen nicht zum Werkzeug {tool}."
+    "artifacts.bridge.connector_bad_args": "Die Argumente passen nicht zum Werkzeug {tool}.",
+    "artifacts.jobs.not_found": "Der Job existiert nicht.",
+    "artifacts.jobs.max_runtime": "Ein Job kann höchstens {max} Sekunden laufen.",
+    "artifacts.jobs.bad_request": "Ein Skript-Job braucht einen Befehl. Ein Agent-Job braucht einen Prompt.",
+    "artifacts.jobs.bad_files": "Die Job-Dateien sind ungültig. Verwenden Sie relative Pfade und Textinhalt.",
+    "artifacts.jobs.limit_artifact": "Dieses Artefakt hat bereits {max} aktive Jobs. Stoppen Sie einen oder warten Sie, bis einer endet.",
+    "artifacts.jobs.limit_user": "Sie haben bereits {max} aktive Jobs. Stoppen Sie einen oder warten Sie, bis einer endet.",
+    "artifacts.jobs.not_messageable": "Nur ein laufender Agent-Job kann Nachrichten erhalten.",
+    "artifacts.jobs.token_invalid": "Das Job-Token ist ungültig, oder der Job ist beendet.",
+    "artifacts.jobs.token_scope": "Das Job-Token gehört zu einem anderen Artefakt."
   }
 }

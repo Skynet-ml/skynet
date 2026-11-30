@@ -7,7 +7,13 @@ import { msg } from "@/shared/lib/messages";
 import { CircleNotch } from "@/shared/ui/icons";
 
 import { bindArtifactDataset, bridgeApi, grantArtifactConnector } from "../lib/api";
-import { askChatForGrant, createBridgeHost, type ConnectorGrantRequest } from "../lib/bridge-host";
+import {
+  askChatForGrant,
+  askChatForJobStart,
+  createBridgeHost,
+  type ConnectorGrantRequest,
+  type JobStartRequest,
+} from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
 import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
@@ -64,6 +70,19 @@ function askForConnector(request: ConnectorGrantRequest): Promise<boolean> {
     grant: grantArtifactConnector,
     text: msg,
   });
+}
+
+/**
+ * Ask in the chat whether the artifact may start one background job (SKY-1053).
+ *
+ * Args:
+ *   request: The artifact and the job it asks to start.
+ *
+ * Returns:
+ *   True for an allow; false for a deny, a dismiss, or no answer in time.
+ */
+function askForJobStart(request: JobStartRequest): Promise<boolean> {
+  return askChatForJobStart(request, { text: msg });
 }
 
 /**
@@ -162,6 +181,7 @@ function LiveFrame({
       api: bridgeApi,
       onNoDataset: (id) => void askForDataset(id),
       onGrant: askForConnector,
+      onJobStart: askForJobStart,
       leaves: () => counts.current.lefts,
     });
     const listen = (event: MessageEvent) => {

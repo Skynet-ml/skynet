@@ -1089,4 +1089,7 @@ def test_the_page_starts_lists_and_stops_only_its_own_jobs(harness: _Harness) ->
     assert harness.client.get(f"/artifact-jobs/{other.json()['id']}").status_code == 404
     harness.user = _BOB
     assert harness.client.get(f"/artifacts/{first}/bridge/jobs").status_code == 404
-    assert harness.client.post(f"/artifacts/{first}/bridge/jobs", json={"kind": "script", "command": "x"}).status_code == 404
+    assert (
+        harness.client.post(f"/artifacts/{first}/bridge/jobs", json={"kind": "script", "command": "x"}).status_code
+        == 404
+    )

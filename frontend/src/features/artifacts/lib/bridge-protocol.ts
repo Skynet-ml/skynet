@@ -97,6 +97,7 @@ export type BridgeErrorCode =
   | "not_connected"
   | "reconnect_required"
   | "job_limit"
+  | "job_denied"
   | "failed";
 
 export interface BridgeRowWrite {

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { askChatForGrant, createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "./bridge-host.ts";
+import {
+  askChatForGrant,
+  askChatForJobStart,
+  createBridgeHost,
+  type BridgeApi,
+  type ConnectorGrantRequest,
+  type JobStartRequest,
+} from "./bridge-host.ts";
 import {
   BRIDGE_REQUEST,
   BRIDGE_RESPONSE,
@@ -502,7 +509,14 @@ describe("createBridgeHost", () => {
   it("starts, stops and lists jobs only on the frame's own artifact", async () => {
     const frame = fakeFrame();
     const calls = api();
-    const { handle } = host(frame, { api: calls });
+    const asked: JobStartRequest[] = [];
+    const { handle } = host(frame, {
+      api: calls,
+      onJobStart: async (job) => {
+        asked.push(job);
+        return true;
+      },
+    });
     await handle({
       source: frame,
       data: request("1", "jobs.start", { kind: "script", command: "python a.py", files: { "a.py": "print(1)" } }),
@@ -511,6 +525,10 @@ describe("createBridgeHost", () => {
     await handle({ source: frame, data: request("3", "jobs.stop", { job_id: "j1" }) });
     await handle({ source: frame, data: request("4", "jobs.list") });
     assert.deepEqual(calls.calls, ["job-start:a1:script:false", "job-start:a1:agent:true", "job-stop:a1:j1", "job-list:a1"]);
+    assert.deepEqual(
+      asked.map((job) => `${job.artifactId}:${job.spec.kind}:${job.spec.network ?? false}`),
+      ["a1:script:false", "a1:agent:true"],
+    );
     assert.deepEqual(frame.posted[0]?.data, {
       type: BRIDGE_RESPONSE,
       id: "1",
@@ -536,6 +554,7 @@ describe("createBridgeHost", () => {
     const { handle } = host(frame, {
       api: api({ jobStart: async () => Promise.reject(errors[next++]) }),
       onBudget: (budget) => asked.push(budget),
+      onJobStart: async () => true,
     });
     for (const id of ["1", "2", "3", "4"]) {
       await handle({ source: frame, data: request(id, "jobs.start", { kind: "script", command: "ls" }) });
@@ -551,6 +570,62 @@ describe("createBridgeHost", () => {
     assert.ok(asked[0]!.kind === "budget_needed");
     assert.equal(asked[0]!.defaultCapCents, 500);
     assert.equal(asked[0]!.estimate, null);
+  });
+
+  it("starts no job without the user's allow: a deny, a failed question or no question fail with job_denied", async () => {
+    const answers: Array<Parameters<typeof createBridgeHost>[0]["onJobStart"]> = [
+      async () => false,
+      async () => Promise.reject(new Error("closed")),
+      undefined,
+    ];
+    for (const onJobStart of answers) {
+      const frame = fakeFrame();
+      const calls = api();
+      const { handle } = host(frame, { api: calls, onJobStart });
+      await handle({ source: frame, data: request("1", "jobs.start", { kind: "agent", prompt: "p", network: true }) });
+      assert.deepEqual(calls.calls, []);
+      const reply = frame.posted[0]?.data;
+      assert.equal(reply && !reply.ok && reply.error.code, "job_denied");
+    }
+  });
+
+  it("asks one job question at a time, and refuses a second start while one is open", async () => {
+    const frame = fakeFrame();
+    const calls = api();
+    let allow: (value: boolean) => void = () => undefined;
+    let asked = 0;
+    const { handle } = host(frame, {
+      api: calls,
+      onJobStart: () => {
+        asked += 1;
+        return new Promise<boolean>((done) => (allow = done));
+      },
+    });
+    const first = handle({ source: frame, data: request("1", "jobs.start", { kind: "script", command: "ls" }) });
+    await handle({ source: frame, data: request("2", "jobs.start", { kind: "script", command: "ls" }) });
+    assert.equal(asked, 1);
+    const refused = frame.posted[0]?.data;
+    assert.equal(refused && !refused.ok && refused.error.code, "rate_limited");
+    allow(true);
+    await first;
+    assert.deepEqual(calls.calls, ["job-start:a1:script:false"]);
+  });
+
+  it("starts no job when the frame's page left while the question was open", async () => {
+    const frame = fakeFrame();
+    const calls = api();
+    let lefts = 0;
+    const { handle } = host(frame, {
+      api: calls,
+      leaves: () => lefts,
+      onJobStart: async () => {
+        lefts += 1;
+        return true;
+      },
+    });
+    await handle({ source: frame, data: request("1", "jobs.start", { kind: "script", command: "ls" }) });
+    assert.deepEqual(calls.calls, []);
+    assert.deepEqual(frame.posted, []);
   });
 
   it("answers not_found for a job of another artifact", async () => {
@@ -861,5 +936,47 @@ describe("askChatForGrant", () => {
     // The old card closes on any choice, and keeps no grant that no call waits for.
     assert.equal(await shown[0]!.choose("allow"), true);
     assert.deepEqual(granted, []);
+  });
+});
+
+describe("askChatForJobStart", () => {
+  const text = (key: string) => key;
+
+  function chat() {
+    const shown: ArtifactQuestion[] = [];
+    return { shown, deps: { text, dispatch: (question: ArtifactQuestion) => shown.push(question) } };
+  }
+
+  it("shows the kind, the network state and the task, and answers true for an allow", async () => {
+    const { shown, deps } = chat();
+    const answer = askChatForJobStart(
+      { artifactId: "a1", spec: { kind: "agent", prompt: "summarize the rows", network: true } },
+      deps,
+    );
+    const question = shown[0]!;
+    assert.equal(question.id, "job:a1");
+    assert.equal(question.title, "artifacts.question.job.title_agent");
+    assert.equal(question.text, "artifacts.question.job.text_network\n\nsummarize the rows");
+    assert.deepEqual(question.choices.map((choice) => choice.id), ["allow", "deny"]);
+    assert.equal(await question.choose("allow"), true);
+    assert.equal(await answer, true);
+  });
+
+  it("cuts a long command, and answers false for a deny and for a dismiss", async () => {
+    for (const choice of ["deny", null]) {
+      const { shown, deps } = chat();
+      const answer = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "x".repeat(400) } }, deps);
+      const question = shown[0]!;
+      assert.equal(question.title, "artifacts.question.job.title_script");
+      assert.equal(question.text, `artifacts.question.job.text\n\n${"x".repeat(300)}…`);
+      assert.equal(await question.choose(choice), true);
+      assert.equal(await answer, false);
+    }
+  });
+
+  it("answers false when nobody answers in time", async () => {
+    const { deps } = chat();
+    const answer = askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: "ls" } }, { ...deps, waitMs: 5 });
+    assert.equal(await answer, false);
   });
 });

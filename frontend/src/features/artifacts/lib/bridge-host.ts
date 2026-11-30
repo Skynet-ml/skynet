@@ -15,8 +15,10 @@
  * asks again. The frame has no method that grants a connector.
  *
  * A frame can start, stop and list the background jobs of its own artifact
- * (SKY-1053). A job start that needs a first cap asks the chat, as a model
- * call does.
+ * (SKY-1053). Each start from a frame waits for the user's allow in the chat
+ * first, because a job runs code or an agent on the user's data and budget;
+ * a deny fails with `job_denied`, and nothing is kept. A job start that needs
+ * a first cap asks the chat, as a model call does.
  */
 
 import {
@@ -64,6 +66,12 @@ export interface ConnectorGrantRequest {
   tool: string;
 }
 
+/** A job start of a frame that needs the user's allow before it runs (SKY-1053). */
+export interface JobStartRequest {
+  artifactId: string;
+  spec: BridgeParams["jobs.start"];
+}
+
 // The calls of one frame that may wait for the same grant question.
 const MAX_GRANT_WAITERS = 5;
 
@@ -89,6 +97,11 @@ export interface BridgeHostOptions {
    * the allow is kept. Without it, the host denies every grant.
    */
   onGrant?: (request: ConnectorGrantRequest) => Promise<boolean>;
+  /**
+   * Ask the user to allow one job start of the frame. Resolves to true for an
+   * allow. Without it, the host denies every job start.
+   */
+  onJobStart?: (request: JobStartRequest) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -199,6 +212,69 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
   return open.answer;
 }
 
+/** What `askChatForJobStart` needs from the app. */
+export interface JobQuestionDeps {
+  /** The translated text of a UI message. */
+  text: (key: MessageKey, params?: Record<string, string>) => string;
+  /** Show the question in the chat. The default sends the chat's question event. */
+  dispatch?: (question: ArtifactQuestion) => void;
+  waitMs?: number;
+}
+
+// The start question shows this much of the command or the prompt.
+const JOB_QUESTION_TASK_CHARS = 300;
+
+/**
+ * Ask in the chat whether the artifact may start one background job (SKY-1053).
+ *
+ * The allow is for this start only. Each start asks again, because each job
+ * runs new code or a new prompt.
+ *
+ * Args:
+ *   request: The artifact and the job it asks to start.
+ *   deps: The translations and the chat.
+ *
+ * Returns:
+ *   True for an allow; false for a deny, a dismiss, or no answer in time.
+ */
+export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDeps): Promise<boolean> {
+  const { artifactId, spec } = request;
+  const { text } = deps;
+  const dispatch =
+    deps.dispatch ??
+    ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
+  const task = (spec.kind === "agent" ? spec.prompt : spec.command) ?? "";
+  const cut = task.length > JOB_QUESTION_TASK_CHARS ? `${task.slice(0, JOB_QUESTION_TASK_CHARS)}…` : task;
+  return new Promise<boolean>((resolve) => {
+    let answered = false;
+    const finish = (allowed: boolean) => {
+      answered = true;
+      clearTimeout(timer);
+      resolve(allowed);
+    };
+    const timer = setTimeout(() => finish(false), deps.waitMs ?? GRANT_WAIT_MS);
+    dispatch({
+      id: `job:${artifactId}`,
+      artifactId,
+      title: text(spec.kind === "agent" ? "artifacts.question.job.title_agent" : "artifacts.question.job.title_script"),
+      text: [
+        text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text"),
+        cut,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      choices: [
+        { id: "allow", label: text("artifacts.question.job.allow") },
+        { id: "deny", label: text("artifacts.question.job.deny") },
+      ],
+      choose: async (choiceId) => {
+        if (!answered) finish(choiceId === "allow");
+        return true;
+      },
+    });
+  });
+}
+
 // The route error codes that have their own bridge code. Other errors map by status.
 const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "artifacts.bridge.no_dataset": "no_dataset",
@@ -307,7 +383,7 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
  *   that is not from this frame, and answers the others on the frame's window.
  */
 export function createBridgeHost(options: BridgeHostOptions): (event: { source: unknown; data: unknown }) => Promise<void> {
-  const { token, artifactId, frame, api, onNoDataset, onGrant } = options;
+  const { token, artifactId, frame, api, onNoDataset, onGrant, onJobStart } = options;
   const onBudget = options.onBudget ?? askChatForBudget;
   const now = options.now ?? Date.now;
   const leaves = options.leaves ?? (() => 0);
@@ -315,6 +391,8 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
   let asked = false;
   // One budget question at a time; a raise can later hit the cap again, so it asks again.
   let budgetOpen = false;
+  // One job question at a time, so a frame cannot fill the chat with them.
+  let jobOpen = false;
 
   const askBudget = (id: string, error: unknown, mapped: BridgeError) => {
     if (budgetOpen) return;
@@ -388,6 +466,19 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
     if (parsed.kind === "reject") return fail({ code: parsed.code });
     if (!artifactId) return fail({ code: "unavailable" });
     if (JSON.stringify(parsed.request.params).length > MAX_PARAMS_CHARS) return fail({ code: "invalid_message" });
+    if (parsed.request.method === "jobs.start") {
+      if (!onJobStart) return fail({ code: "job_denied" });
+      if (jobOpen) return fail({ code: "rate_limited" });
+      jobOpen = true;
+      const allowed = await onJobStart({ artifactId, spec: parsed.request.params })
+        .catch(() => false)
+        .finally(() => {
+          jobOpen = false;
+        });
+      if (!allowed) return fail({ code: "job_denied" });
+      // The page that made the call left, so nobody would get the job.
+      if (leaves() !== left) return;
+    }
     try {
       const result = await run(api, artifactId, parsed.request);
       reply({ type: BRIDGE_RESPONSE, id, ok: true, result });

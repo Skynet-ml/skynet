@@ -490,6 +490,15 @@
     "artifacts.bridge.model_pending": "هزینه یک فراخوانی قبلی مدل هنوز تسویه نشده است. کمی بعد دوباره تلاش کنید.",
     "artifacts.bridge.model_refused": "ارائه‌دهنده مدل فراخوانی را رد کرد.",
     "artifacts.bridge.connector_grant_needed": "در گفتگو اجازه دهید این مصنوع از {connector_name} استفاده کند، سپس دوباره از مصنوع استفاده کنید.",
-    "artifacts.bridge.connector_bad_args": "آرگومان‌ها با ابزار {tool} سازگار نیستند."
+    "artifacts.bridge.connector_bad_args": "آرگومان‌ها با ابزار {tool} سازگار نیستند.",
+    "artifacts.jobs.not_found": "این کار وجود ندارد.",
+    "artifacts.jobs.max_runtime": "هر کار حداکثر {max} ثانیه می‌تواند اجرا شود.",
+    "artifacts.jobs.bad_request": "کار اسکریپت به یک فرمان نیاز دارد. کار عامل به یک پرامپت نیاز دارد.",
+    "artifacts.jobs.bad_files": "فایل‌های کار معتبر نیستند. از مسیرهای نسبی و محتوای متنی استفاده کنید.",
+    "artifacts.jobs.limit_artifact": "این خروجی از قبل {max} کار فعال دارد. یکی را متوقف کنید، یا صبر کنید تا یکی تمام شود.",
+    "artifacts.jobs.limit_user": "شما از قبل {max} کار فعال دارید. یکی را متوقف کنید، یا صبر کنید تا یکی تمام شود.",
+    "artifacts.jobs.not_messageable": "فقط کار عاملی که در حال اجراست می‌تواند پیام دریافت کند.",
+    "artifacts.jobs.token_invalid": "توکن کار معتبر نیست، یا کار تمام شده است.",
+    "artifacts.jobs.token_scope": "توکن کار برای خروجی دیگری است."
   }
 }

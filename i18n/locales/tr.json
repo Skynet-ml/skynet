@@ -490,6 +490,15 @@
     "artifacts.bridge.model_pending": "Önceki bir model çağrısının maliyeti henüz kesinleşmedi. Birazdan yeniden deneyin.",
     "artifacts.bridge.model_refused": "Model sağlayıcısı çağrıyı reddetti.",
     "artifacts.bridge.connector_grant_needed": "Sohbette bu yapıtın {connector_name} kullanmasına izin verin, ardından yapıtı yeniden kullanın.",
-    "artifacts.bridge.connector_bad_args": "Bağımsız değişkenler {tool} aracına uymuyor."
+    "artifacts.bridge.connector_bad_args": "Bağımsız değişkenler {tool} aracına uymuyor.",
+    "artifacts.jobs.not_found": "İş mevcut değil.",
+    "artifacts.jobs.max_runtime": "Bir iş en fazla {max} saniye çalışabilir.",
+    "artifacts.jobs.bad_request": "Betik işi bir komut gerektirir. Ajan işi bir istem gerektirir.",
+    "artifacts.jobs.bad_files": "İş dosyaları geçerli değil. Göreli yollar ve metin içeriği kullanın.",
+    "artifacts.jobs.limit_artifact": "Bu yapıtın zaten {max} etkin işi var. Birini durdurun veya birinin bitmesini bekleyin.",
+    "artifacts.jobs.limit_user": "Zaten {max} etkin işiniz var. Birini durdurun veya birinin bitmesini bekleyin.",
+    "artifacts.jobs.not_messageable": "Yalnızca çalışan bir ajan işi mesaj alabilir.",
+    "artifacts.jobs.token_invalid": "İş belirteci geçerli değil veya iş sona erdi.",
+    "artifacts.jobs.token_scope": "İş belirteci başka bir yapıta ait."
   }
 }

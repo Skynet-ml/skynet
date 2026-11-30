@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const {
+  artifactJob,
   excerpt,
   flatPairs,
   githubFile,
@@ -27,6 +28,7 @@ const {
   workspaceSave,
   writeCounts,
   writtenLines,
+  isActiveJob,
 } = await import("./tool-results.ts");
 
 void test("a host drops www. and a bad URL gives an empty host", () => {
@@ -791,4 +793,41 @@ void test("every parser returns its empty value for garbage input and does not t
     assert.equal(taggingGuide(g), null);
     assert.equal(setupCheck(g), null);
   }
+});
+
+test("artifactJob reads a job view and refuses a result that is not a job", () => {
+  const job = artifactJob({
+    id: "j1",
+    artifact_id: "a1",
+    kind: "agent",
+    title: "Tag rows",
+    status: "running",
+    reason: null,
+    network: true,
+    progress: { text: "row 3", done: 3, total: 10 },
+    summary: "",
+    cost_cents: 12,
+  });
+  assert.deepEqual(job, {
+    id: "j1",
+    kind: "agent",
+    title: "Tag rows",
+    status: "running",
+    reason: null,
+    network: true,
+    progress: { text: "row 3", done: 3, total: 10 },
+    summary: "",
+    costCents: 12,
+  });
+  assert.equal(artifactJob({ id: "j1", status: "paused" }), null);
+  assert.equal(artifactJob({ status: "running" }), null);
+  assert.equal(artifactJob({ error: "budget_needed" }), null);
+  const ended = artifactJob({ id: "j2", status: "failed", reason: "worker_lost", network: "yes", progress: { text: "" } });
+  assert.equal(ended?.kind, "script");
+  assert.equal(ended?.network, false);
+  assert.equal(ended?.progress, null);
+  assert.equal(ended?.costCents, null);
+  assert.equal(isActiveJob("queued"), true);
+  assert.equal(isActiveJob("running"), true);
+  assert.equal(isActiveJob("stopped"), false);
 });

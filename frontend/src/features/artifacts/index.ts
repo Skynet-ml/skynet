@@ -9,7 +9,7 @@ export {
   publishArtifactDraft,
 } from "./hooks/use-artifacts";
 export { useArtifactsEnabled } from "./hooks/use-artifacts-enabled";
-export { setArtifactBudget } from "./lib/api";
+export { getArtifactJob, setArtifactBudget, stopArtifactJob } from "./lib/api";
 export {
   ARTIFACT_BUDGET_EVENT,
   ARTIFACT_QUESTION_EVENT,

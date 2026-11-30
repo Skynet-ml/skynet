@@ -490,6 +490,15 @@
     "artifacts.bridge.model_pending": "之前一次模型呼叫嘅費用仲未結算。請稍後再試。",
     "artifacts.bridge.model_refused": "模型供應商拒絕咗呢次呼叫。",
     "artifacts.bridge.connector_grant_needed": "喺對話入面允許呢個成品用 {connector_name}，然後再用一次成品。",
-    "artifacts.bridge.connector_bad_args": "啲參數唔啱 {tool} 工具。"
+    "artifacts.bridge.connector_bad_args": "啲參數唔啱 {tool} 工具。",
+    "artifacts.jobs.not_found": "呢個工作唔存在。",
+    "artifacts.jobs.max_runtime": "一個工作最多可以運行 {max} 秒。",
+    "artifacts.jobs.bad_request": "腳本工作需要指令。智能體工作需要提示。",
+    "artifacts.jobs.bad_files": "工作檔案無效。請用相對路徑同文字內容。",
+    "artifacts.jobs.limit_artifact": "呢個成品已經有 {max} 個進行緊嘅工作。請停止一個，或者等一個完結。",
+    "artifacts.jobs.limit_user": "你已經有 {max} 個進行緊嘅工作。請停止一個，或者等一個完結。",
+    "artifacts.jobs.not_messageable": "只有運行緊嘅智能體工作先可以收訊息。",
+    "artifacts.jobs.token_invalid": "工作權杖無效，或者工作已經完結。",
+    "artifacts.jobs.token_scope": "呢個工作權杖屬於另一個成品。"
   }
 }
