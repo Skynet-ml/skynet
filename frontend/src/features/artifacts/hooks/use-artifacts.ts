@@ -69,8 +69,8 @@ export interface PaneTab {
   failed: boolean;
   /** Bumps when the artifact changed, so the pane reads it again. */
   reload: number;
-  /** A call saved the artifact, so the pane's last read is older than it. */
-  stale: boolean;
+  /** The `reload` of the last save; a read from before it shows an older version. */
+  saved: number;
 }
 
 export interface PaneState {
@@ -79,7 +79,7 @@ export interface PaneState {
   selected: string;
   /**
    * The calls whose writing tab the user closed, with that tab's key and the call's
-   * latest text; their later drafts add no tab.
+   * latest text. Until an open, no call's draft for a closed key adds a tab.
    */
   closed: ReadonlyArray<{ callId: string; key: string; draft: string | null }>;
 }
@@ -126,22 +126,22 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
   const without = (callId: string) => closed.filter((c) => c.callId !== callId);
   if (inner.type === "draft") {
     // Chunks come fast, so without this a closed writing tab would come back at once. A
-    // call sends its text once, so the closed call keeps it for a reopen to show.
+    // call sends its text once, so the closed call keeps it for a reopen to show. A
+    // second call on the same artifact stays closed too, as the tab holds one writer.
     const { callId, replaces, artifactId, content } = inner.draft;
+    const key = artifactId ?? draftKey(callId);
+    if (replaces && has(replaces))
+      return { ...state, closed: [...without(replaces), { callId, key, draft: content }] };
     if (has(callId))
       return { ...state, closed: closed.map((c) => (c.callId === callId ? { ...c, draft: content } : c)) };
-    if (replaces && has(replaces))
-      return {
-        ...state,
-        closed: [...without(replaces), { callId, key: artifactId ?? draftKey(callId), draft: content }],
-      };
+    if (closed.some((c) => c.key === key)) return { ...state, closed: [...closed, { callId, key, draft: content }] };
   } else if (inner.type === "open") {
     // The saved artifact is news, so the finished call still opens its tab once. The open
     // shows the newest other call whose tab the user closed, so the tab writes again for
-    // that call and its next chunk does not select it.
+    // that call and its next chunk does not select it. A tab that a call writes keeps it.
     const others = closed.filter((c) => c.callId !== inner.callId);
     const writers = others.filter((c) => c.key === inner.id);
-    lifted = writers[writers.length - 1];
+    if (!state.tabs.some((t) => t.key === inner.id && t.writing)) lifted = writers[writers.length - 1];
     const kept = others.filter((c) => c.key !== inner.id);
     if (kept.length !== closed.length) closed = kept;
   } else if (inner.type === "draft_end" && has(inner.callId)) {
@@ -154,7 +154,7 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
   const tabs = lifted
     ? next.tabs.map((t) =>
         t.key === lifted.key
-          ? { ...t, writing: true, callId: lifted.callId, draft: lifted.draft, stale: false }
+          ? { ...t, writing: true, callId: lifted.callId, draft: lifted.draft }
           : t,
       )
     : next.tabs;
@@ -180,7 +180,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
         draft: null,
         failed: false,
         reload: 0,
-        stale: false,
+        saved: 0,
       };
       // A card click while a call writes only selects the tab, so the draft stays on screen.
       if (existing?.writing && !action.callId) return { tabs: state.tabs, selected: action.id };
@@ -200,7 +200,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
         draft: null,
         failed: false,
         reload: base.reload + 1,
-        stale: Boolean(action.callId),
+        saved: action.callId ? base.reload + 1 : base.saved,
       };
       const tabs = state.tabs.filter((t) => t.key !== action.id);
       const at = replaced ? tabs.findIndex((t) => t.key === replaced) : -1;
@@ -243,7 +243,6 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
                   draft: draft.content,
                   failed: false,
                   version: null,
-                  stale: false,
                 }
               : t,
           ),
@@ -262,7 +261,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
         draft: draft.content,
         failed: false,
         reload: 0,
-        stale: false,
+        saved: 0,
       };
       return { tabs: [...state.tabs, tab], selected: key };
     }
@@ -276,7 +275,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
           ...state,
           tabs: state.tabs.map((t) =>
             t.key === key
-              ? { ...t, writing: false, callId: null, draft: null, reload: t.reload + 1, stale: false }
+              ? { ...t, writing: false, callId: null, draft: null, reload: t.reload + 1 }
               : t,
           ),
         };

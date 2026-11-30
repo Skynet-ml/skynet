@@ -19,24 +19,26 @@ import { ArtifactFrame } from "./ArtifactFrame";
  *   code: The text.
  *
  * Returns:
- *   The tokens for this exact text, or null while they load or when no grammar matches.
+ *   The tokens for this exact text and grammar, or null while they load or when no grammar matches.
  */
 function useTokens(language: string, code: string): CodeToken[] | null {
-  const [result, setResult] = React.useState<{ code: string; tokens: CodeToken[] } | null>(null);
+  const [result, setResult] = React.useState<{ language: string; code: string; tokens: CodeToken[] } | null>(
+    null,
+  );
   React.useEffect(() => {
     if (language === "text") return;
     let live = true;
     void import("@/shared/ui/agent/markdown-highlight")
       .then((m) => m.highlightTokens(language, code))
       .then((tokens) => {
-        if (live && tokens) setResult({ code, tokens });
+        if (live && tokens) setResult({ language, code, tokens });
       })
       .catch(() => {});
     return () => {
       live = false;
     };
   }, [language, code]);
-  return result?.code === code ? result.tokens : null;
+  return result?.language === language && result.code === code ? result.tokens : null;
 }
 
 /** The artifact's text as code: highlighted, left to right in every locale. */

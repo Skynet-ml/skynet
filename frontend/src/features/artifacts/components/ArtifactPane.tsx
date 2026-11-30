@@ -26,15 +26,15 @@ type Load =
  * Args:
  *   id: The artifact, or null for a new one the agent still writes.
  *   reload: Bumps when the artifact changed.
- *   keep: Show the last answer until the new one comes. False after a save,
- *     where the last answer is an older version.
+ *   saved: The `reload` of the last save. An answer from before it is an older
+ *     version, so it does not stay on screen.
  *
  * Returns:
  *   The load state and a retry.
  */
-function useArtifact(id: string | null, reload: number, keep: boolean): [Load, () => void] {
+function useArtifact(id: string | null, reload: number, saved: number): [Load, () => void] {
   const [attempt, setAttempt] = React.useState(0);
-  const [load, setLoad] = React.useState<{ id: string; key: string; load: Load } | null>(null);
+  const [load, setLoad] = React.useState<{ id: string; key: string; reload: number; load: Load } | null>(null);
   const key = `${id}:${reload}:${attempt}`;
   React.useEffect(() => {
     if (!id) return;
@@ -42,22 +42,23 @@ function useArtifact(id: string | null, reload: number, keep: boolean): [Load, (
     // A failed versions read is a failed load: an old version needs the list to show.
     Promise.all([getArtifact(id), listArtifactVersions(id)]).then(
       ([artifact, versions]) => {
-        if (live) setLoad({ id, key, load: { status: "ready", artifact, versions } });
+        if (live) setLoad({ id, key, reload, load: { status: "ready", artifact, versions } });
       },
       (error: unknown) => {
         if (!live) return;
         const gone = error instanceof ArtifactApiError && error.status === 404;
-        setLoad({ id, key, load: { status: gone ? "deleted" : "error" } });
+        setLoad({ id, key, reload, load: { status: gone ? "deleted" : "error" } });
       },
     );
     return () => {
       live = false;
     };
-  }, [id, key]);
+  }, [id, key, reload]);
   const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
   // A reload keeps the last answer on screen until the new one comes, so the pane does not blink.
   const current =
-    load && (load.key === key || (keep && load.id === id && load.load.status === "ready"));
+    load &&
+    (load.key === key || (load.id === id && load.reload >= saved && load.load.status === "ready"));
   return [current ? load.load : { status: "loading" }, retry];
 }
 
@@ -93,7 +94,7 @@ export function ArtifactPane({
   /** Bring the chat on screen, then call `show` to scroll to the version's card. */
   onShowChat?: (show: () => void) => void;
 }) {
-  const [load, retry] = useArtifact(tab.id, tab.reload, !tab.stale);
+  const [load, retry] = useArtifact(tab.id, tab.reload, tab.saved);
   const [view, setView] = React.useState<ArtifactView>("preview");
   const [error, setError] = React.useState<{ content: string; message: string } | null>(null);
 

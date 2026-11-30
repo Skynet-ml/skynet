@@ -75,6 +75,9 @@ function LiveFrame({
   // reload would run the move again, in a loop.
   const [loads, setLoads] = React.useState(0);
   const [lefts, setLefts] = React.useState(0);
+  // The leave message and the next load can both come before React renders, so the
+  // load compares counts that do not wait for a render.
+  const counts = React.useRef({ loads: 0, lefts: 0 });
   const [ready, setReady] = React.useState(false);
   const [moved, setMoved] = React.useState(false);
   const onErrorRef = React.useRef(onError);
@@ -95,7 +98,7 @@ function LiveFrame({
       if (isFrameReady(event.data, token)) return setReady(true);
       if (isFrameLeft(event.data, token)) {
         setReady(false);
-        return setLefts((n) => n + 1);
+        return setLefts(++counts.current.lefts);
       }
       const error = parseFrameError(event.data, token);
       if (error !== null) onErrorRef.current(error || msg("artifacts.preview_error_unknown"));
@@ -114,8 +117,9 @@ function LiveFrame({
 
   const shown = scripts ? ready : loads > 0;
   const onLoad = () => {
-    if (scripts ? loads > lefts : loads > 0) return move();
-    setLoads(loads + 1);
+    const now = counts.current;
+    if (scripts ? now.loads > now.lefts : now.loads > 0) return move();
+    setLoads(++now.loads);
   };
   if (moved) return <div className="h-full min-h-0 w-full bg-white" />;
   return (

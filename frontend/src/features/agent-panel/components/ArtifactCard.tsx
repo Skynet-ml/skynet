@@ -230,7 +230,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
             draft: null,
             failed: false,
             reload: 0,
-            stale: false,
+            saved: 0,
           }}
           onClose={() => setAlone(null)}
           onVersion={(v) => setAlone({ version: v })}
