@@ -596,6 +596,10 @@ def stage_repository(
             "host_cli": None,
         }
         result["proposer"].pop(HOST_CLI_AUTO_KEY, None)
+    elif (result.get("proposer") or {}).get(HOST_CLI_AUTO_KEY):
+        # No engine loop runs a host CLI (SKY-728), so a filled-in one would only bind a host agent that nothing uses.
+        result["proposer"]["host_cli"] = None
+        result["proposer"].pop(HOST_CLI_AUTO_KEY)
     if environment.constraints is not None:
         result["background"] = "\n\n".join(
             part for part in ((result.get("background") or "").strip(), instructions_brief(environment, hidden)) if part

@@ -468,7 +468,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
 
 def test_streamed_tools_are_the_artifact_tools_that_write_full_content() -> None:
     """The streamed names match the agent's artifact tools, so a rename cannot stop the stream silently."""
-    assert pi_bridge._STREAMED_CONTENT_TOOLS < generalist._ARTIFACT_TOOLS
+    assert pi_bridge.STREAMED_CONTENT_TOOLS < generalist._ARTIFACT_TOOLS
     for body in (ArtifactCreateRequest, ArtifactRewriteRequest):
         assert pi_bridge._STREAMED_ARG in body.model_fields
     assert pi_bridge._STREAMED_ARG not in ArtifactUpdateRequest.model_fields
