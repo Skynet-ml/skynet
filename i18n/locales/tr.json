@@ -490,6 +490,19 @@
     "artifacts.bridge.model_pending": "Önceki bir model çağrısının maliyeti henüz kesinleşmedi. Birazdan yeniden deneyin.",
     "artifacts.bridge.model_refused": "Model sağlayıcısı çağrıyı reddetti.",
     "artifacts.bridge.connector_grant_needed": "Sohbette bu yapıtın {connector_name} kullanmasına izin verin, ardından yapıtı yeniden kullanın.",
-    "artifacts.bridge.connector_bad_args": "Bağımsız değişkenler {tool} aracına uymuyor."
+    "artifacts.bridge.connector_bad_args": "Bağımsız değişkenler {tool} aracına uymuyor.",
+    "artifacts.runtime.not_app": "Bu yapıt bir uygulama değil.",
+    "artifacts.runtime.invalid_manifest": "Uygulama bildirimi geçerli değil: {reason}",
+    "artifacts.runtime.budget_needed": "Bu uygulamanın bütçesi yok. Sohbette bir üst sınır belirleyin, ardından uygulamayı yeniden açın.",
+    "artifacts.runtime.cap_reached": "Bu uygulama, {cap_cents} sentlik üst sınırının {spent_cents} sentini harcadı. Sohbette üst sınırı artırın, ardından uygulamayı yeniden açın.",
+    "artifacts.runtime.limit_reached": "Zaten {limit} uygulamanız çalışıyor. Birini kapatın, ardından yeniden deneyin.",
+    "artifacts.runtime.unavailable": "Uygulama şu anda kullanılamıyor. Yeniden deneyin.",
+    "artifacts.runtime.ticket": "Uygulama bağlantısının süresi doldu. Uygulamayı yeniden açın.",
+    "artifacts.runtime.too_large": "Uygulamaya giden istek boyut sınırını aşıyor.",
+    "artifacts.runtime.build_failed": "Uygulama derlemesi başarısız oldu. Düzeltmesi için günlüğü aracıya gönderin.",
+    "artifacts.runtime.start_failed": "Uygulama sunucusu başlamadı. Düzeltmesi için günlüğü aracıya gönderin.",
+    "artifacts.runtime.image_build_failed": "Uygulama imajı derlemesi başarısız oldu. Düzeltmesi için günlüğü aracıya gönderin.",
+    "artifacts.runtime.image_unsupported": "Bu sunucu uygulama için özel bir imaj derleyemez.",
+    "artifacts.runtime.network_unsupported": "Bu sunucu uygulamaya ağ erişimi veremez."
   }
 }

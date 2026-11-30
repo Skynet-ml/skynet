@@ -4763,5 +4763,10 @@
   "artifacts.question.connector.allow": "इस आर्टिफ़ैक्ट के लिए अनुमति दें",
   "artifacts.question.connector.deny": "अस्वीकार करें",
   "artifacts.question.connector.tool.browse": "फ़ाइलों की सूची",
-  "artifacts.question.connector.tool.preview": "पंक्तियों का पूर्वावलोकन"
+  "artifacts.question.connector.tool.preview": "पंक्तियों का पूर्वावलोकन",
+  "artifacts.kind.app": "वेब ऐप",
+  "artifacts.runtime.starting": "ऐप शुरू हो रहा है…",
+  "artifacts.runtime.building": "ऐप बन रहा है…",
+  "artifacts.runtime.network_on": "नेटवर्क चालू",
+  "artifacts.runtime.network_on_hint": "यह ऐप इंटरनेट तक पहुँच सकता है।"
 }

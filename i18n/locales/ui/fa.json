@@ -4763,5 +4763,10 @@
   "artifacts.question.connector.allow": "اجازه برای این مصنوع",
   "artifacts.question.connector.deny": "رد",
   "artifacts.question.connector.tool.browse": "فهرست فایل‌ها",
-  "artifacts.question.connector.tool.preview": "پیش‌نمایش ردیف‌ها"
+  "artifacts.question.connector.tool.preview": "پیش‌نمایش ردیف‌ها",
+  "artifacts.kind.app": "برنامک وب",
+  "artifacts.runtime.starting": "در حال راه‌اندازی برنامک…",
+  "artifacts.runtime.building": "در حال ساخت برنامک…",
+  "artifacts.runtime.network_on": "شبکه روشن",
+  "artifacts.runtime.network_on_hint": "این برنامک به اینترنت دسترسی دارد."
 }

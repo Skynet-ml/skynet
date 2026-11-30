@@ -490,6 +490,19 @@
     "artifacts.bridge.model_pending": "هزینه یک فراخوانی قبلی مدل هنوز تسویه نشده است. کمی بعد دوباره تلاش کنید.",
     "artifacts.bridge.model_refused": "ارائه‌دهنده مدل فراخوانی را رد کرد.",
     "artifacts.bridge.connector_grant_needed": "در گفتگو اجازه دهید این مصنوع از {connector_name} استفاده کند، سپس دوباره از مصنوع استفاده کنید.",
-    "artifacts.bridge.connector_bad_args": "آرگومان‌ها با ابزار {tool} سازگار نیستند."
+    "artifacts.bridge.connector_bad_args": "آرگومان‌ها با ابزار {tool} سازگار نیستند.",
+    "artifacts.runtime.not_app": "این خروجی برنامک نیست.",
+    "artifacts.runtime.invalid_manifest": "فایل تنظیمات برنامک معتبر نیست: {reason}",
+    "artifacts.runtime.budget_needed": "این برنامک بودجه ندارد. در گفتگو یک سقف تعیین کنید، سپس دوباره برنامک را باز کنید.",
+    "artifacts.runtime.cap_reached": "این برنامک {spent_cents} سنت از سقف {cap_cents} سنتی خود را خرج کرده است. سقف را در گفتگو بالا ببرید، سپس دوباره برنامک را باز کنید.",
+    "artifacts.runtime.limit_reached": "هم‌اکنون {limit} برنامک شما در حال اجراست. یکی را ببندید، سپس دوباره تلاش کنید.",
+    "artifacts.runtime.unavailable": "برنامک اکنون در دسترس نیست. دوباره تلاش کنید.",
+    "artifacts.runtime.ticket": "پیوند برنامک منقضی شده است. دوباره برنامک را باز کنید.",
+    "artifacts.runtime.too_large": "درخواست به برنامک از حد مجاز بزرگ‌تر است.",
+    "artifacts.runtime.build_failed": "ساخت برنامک ناموفق بود. گزارش را برای عامل بفرستید تا آن را درست کند.",
+    "artifacts.runtime.start_failed": "سرور برنامک راه‌اندازی نشد. گزارش را برای عامل بفرستید تا آن را درست کند.",
+    "artifacts.runtime.image_build_failed": "ساخت ایمیج برنامک ناموفق بود. گزارش را برای عامل بفرستید تا آن را درست کند.",
+    "artifacts.runtime.image_unsupported": "این سرور نمی‌تواند ایمیج سفارشی برای برنامک بسازد.",
+    "artifacts.runtime.network_unsupported": "این سرور نمی‌تواند به برنامک دسترسی شبکه بدهد."
   }
 }

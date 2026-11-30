@@ -9,7 +9,7 @@ import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 
 import { codeLanguage } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
-import { ArtifactFrame } from "./ArtifactFrame";
+import { AppFrame, ArtifactFrame } from "./ArtifactFrame";
 
 /**
  * Colour code with the chat's code grammars, loaded on first use.
@@ -137,6 +137,9 @@ export function ArtifactPreview({
     case "diagram":
     case "react":
       return <ArtifactFrame kind={kind} content={content} title={title} onError={onError} artifactId={artifactId} />;
+    case "app":
+      // A new version gets a new frame, so its state starts fresh.
+      return <AppFrame key={content} artifactId={artifactId} content={content} title={title} onError={onError} />;
     default:
       return (
         <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.no_preview")}</p>

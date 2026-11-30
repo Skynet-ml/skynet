@@ -4763,5 +4763,10 @@
   "artifacts.question.connector.allow": "このアーティファクトに許可",
   "artifacts.question.connector.deny": "拒否",
   "artifacts.question.connector.tool.browse": "ファイル一覧",
-  "artifacts.question.connector.tool.preview": "行のプレビュー"
+  "artifacts.question.connector.tool.preview": "行のプレビュー",
+  "artifacts.kind.app": "Web アプリ",
+  "artifacts.runtime.starting": "アプリを起動中…",
+  "artifacts.runtime.building": "アプリをビルド中…",
+  "artifacts.runtime.network_on": "ネットワーク有効",
+  "artifacts.runtime.network_on_hint": "このアプリはインターネットにアクセスできます。"
 }

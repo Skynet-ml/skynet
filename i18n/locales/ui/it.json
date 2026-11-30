@@ -4763,5 +4763,10 @@
   "artifacts.question.connector.allow": "Consenti per questo artefatto",
   "artifacts.question.connector.deny": "Rifiuta",
   "artifacts.question.connector.tool.browse": "elenca file",
-  "artifacts.question.connector.tool.preview": "anteprima righe"
+  "artifacts.question.connector.tool.preview": "anteprima righe",
+  "artifacts.kind.app": "App web",
+  "artifacts.runtime.starting": "Avvio dell’app…",
+  "artifacts.runtime.building": "Build dell’app in corso…",
+  "artifacts.runtime.network_on": "Rete attiva",
+  "artifacts.runtime.network_on_hint": "Questa app può accedere a Internet."
 }

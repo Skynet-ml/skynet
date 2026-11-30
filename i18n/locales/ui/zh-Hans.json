@@ -4763,5 +4763,10 @@
   "artifacts.question.connector.allow": "允许此成品使用",
   "artifacts.question.connector.deny": "拒绝",
   "artifacts.question.connector.tool.browse": "列出文件",
-  "artifacts.question.connector.tool.preview": "预览行"
+  "artifacts.question.connector.tool.preview": "预览行",
+  "artifacts.kind.app": "Web 应用",
+  "artifacts.runtime.starting": "正在启动应用…",
+  "artifacts.runtime.building": "正在构建应用…",
+  "artifacts.runtime.network_on": "网络已开启",
+  "artifacts.runtime.network_on_hint": "此应用可以访问互联网。"
 }

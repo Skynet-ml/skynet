@@ -4763,5 +4763,10 @@
   "artifacts.question.connector.allow": "Permitir para este artefato",
   "artifacts.question.connector.deny": "Negar",
   "artifacts.question.connector.tool.browse": "listar arquivos",
-  "artifacts.question.connector.tool.preview": "pré-visualizar linhas"
+  "artifacts.question.connector.tool.preview": "pré-visualizar linhas",
+  "artifacts.kind.app": "Aplicativo web",
+  "artifacts.runtime.starting": "Iniciando o aplicativo…",
+  "artifacts.runtime.building": "Criando o build do aplicativo…",
+  "artifacts.runtime.network_on": "Rede ativada",
+  "artifacts.runtime.network_on_hint": "Este aplicativo pode acessar a internet."
 }

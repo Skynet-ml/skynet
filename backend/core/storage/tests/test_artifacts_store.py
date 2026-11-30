@@ -27,7 +27,12 @@ from ..artifacts import (
     ArtifactStorageLimitError,
     ArtifactStore,
     ArtifactTextUnstorableError,
+    artifact_owner,
     delete_conversation_artifacts,
+    find_runtime_job,
+    live_runtime_jobs,
+    save_runtime_job,
+    touch_runtime_job,
 )
 from ..models import (
     AgentConversationModel,
@@ -456,3 +461,71 @@ def test_storage_refuses_text_that_postgres_cannot_hold(engine: Engine) -> None:
     with pytest.raises(ArtifactTextUnstorableError):
         store.storage_set(_OWNER, record.id, "k", {"bad\x00": 1})
     assert _count(engine, ArtifactStorageModel) == 0
+
+
+def test_runtime_rows_find_the_newest_row_of_a_version(engine: Engine) -> None:
+    """A runtime row is found by its kind and version, and a change keeps its id (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    build = {"runtime": "build", "version": 1}
+    first = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="building")
+    assert find_runtime_job(engine, record.id, "build", 2) is None
+    assert find_runtime_job(engine, record.id, "server", 1) is None
+    changed = save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request=build,
+        status="build_failed",
+        job_id=first,
+        result={"log_tail": "boom"},
+        error_code="artifacts.runtime.build_failed",
+    )
+    assert changed == first
+    row = find_runtime_job(engine, record.id, "build", 1)
+    assert row is not None
+    assert (row.id, row.status, row.result, row.error_code) == (
+        first,
+        "build_failed",
+        {"log_tail": "boom"},
+        "artifacts.runtime.build_failed",
+    )
+    assert row.updated_at.tzinfo is not None
+
+
+def test_live_runtime_rows_are_the_starting_and_live_servers(engine: Engine) -> None:
+    """Only server rows that start or run count, per owner or for every owner (SKY-1055)."""
+    store = ArtifactStore(engine)
+    mine = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    theirs = store.create(_OTHER, conversation_id="chat-other", kind="app", title="t", content="{}")
+    server = {"runtime": "server", "version": 1, "tag": "t"}
+    live = save_runtime_job(engine, artifact_id=mine.id, username=_OWNER, request=server, status="live")
+    save_runtime_job(engine, artifact_id=mine.id, username=_OWNER, request=server, status="stopped")
+    save_runtime_job(engine, artifact_id=mine.id, username=_OWNER, request={"runtime": "build"}, status="building")
+    other = save_runtime_job(engine, artifact_id=theirs.id, username=_OTHER, request=server, status="starting")
+    assert [row.id for row in live_runtime_jobs(engine, username=_OWNER)] == [live]
+    assert {row.id for row in live_runtime_jobs(engine)} == {live, other}
+
+
+def test_touch_moves_the_time_and_a_deleted_row_is_kept_out(engine: Engine) -> None:
+    """A touch moves ``updated_at``; a change to a row the delete removed adds nothing (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    server = {"runtime": "server", "version": 1}
+    job = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=server, status="live")
+    before = find_runtime_job(engine, record.id, "server", 1)
+    touch_runtime_job(engine, job)
+    after = find_runtime_job(engine, record.id, "server", 1)
+    assert before is not None
+    assert after is not None
+    assert after.updated_at >= before.updated_at
+    assert artifact_owner(engine, record.id) == _OWNER
+    store.delete(_OWNER, record.id)
+    assert artifact_owner(engine, record.id) is None
+    assert artifact_owner(engine, "bad\x00") is None
+    again = save_runtime_job(
+        engine, artifact_id=record.id, username=_OWNER, request=server, status="stopped", job_id=job
+    )
+    assert again == job
+    assert _count(engine, ArtifactJobModel) == 0
+    touch_runtime_job(engine, job)

@@ -8,6 +8,7 @@ import type { BridgeApi } from "./bridge-host";
 import type { BridgeRowWrite, ModelEstimate } from "./bridge-protocol";
 import type {
   Artifact,
+  ArtifactRuntimeState,
   ArtifactVersion,
   BridgeDataPage,
   BridgeStorageValue,
@@ -94,3 +95,16 @@ export const bridgeApi: BridgeApi = {
   connectorCall: (id, params): Promise<unknown> =>
     call(`${bridge(id)}/connectors/call`, send("POST", params)).then((body) => (body as { result: unknown }).result),
 };
+
+/**
+ * Build or start the version of an app artifact that the pane shows (SKY-1055).
+ * `sha256` is the hex SHA-256 of that version's content.
+ */
+export function openArtifactRuntime(id: string, sha256: string): Promise<ArtifactRuntimeState> {
+  return call(`${one(id)}/runtime/open`, send("POST", { sha256 }));
+}
+
+/** Read the runtime state of the version of an app artifact that the pane shows. */
+export function artifactRuntimeStatus(id: string, sha256: string): Promise<ArtifactRuntimeState> {
+  return call(`${one(id)}/runtime/status?sha256=${sha256}`);
+}

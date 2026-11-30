@@ -490,6 +490,19 @@
     "artifacts.bridge.model_pending": "Die Kosten eines früheren Modellaufrufs sind noch nicht abgerechnet. Versuchen Sie es gleich erneut.",
     "artifacts.bridge.model_refused": "Der Modellanbieter hat den Aufruf abgelehnt.",
     "artifacts.bridge.connector_grant_needed": "Erlaube diesem Artefakt im Chat, {connector_name} zu nutzen, und nutze das Artefakt dann erneut.",
-    "artifacts.bridge.connector_bad_args": "Die Argumente passen nicht zum Werkzeug {tool}."
+    "artifacts.bridge.connector_bad_args": "Die Argumente passen nicht zum Werkzeug {tool}.",
+    "artifacts.runtime.not_app": "Dieses Artefakt ist keine App.",
+    "artifacts.runtime.invalid_manifest": "Das Manifest der App ist ungültig: {reason}",
+    "artifacts.runtime.budget_needed": "Diese App hat kein Budget. Legen Sie im Chat ein Limit fest und öffnen Sie die App dann erneut.",
+    "artifacts.runtime.cap_reached": "Diese App hat {spent_cents} Cent ihres Limits von {cap_cents} Cent ausgegeben. Erhöhen Sie das Limit im Chat und öffnen Sie die App dann erneut.",
+    "artifacts.runtime.limit_reached": "Sie führen bereits {limit} Apps aus. Schließen Sie eine und versuchen Sie es dann erneut.",
+    "artifacts.runtime.unavailable": "Die App ist gerade nicht verfügbar. Versuchen Sie es erneut.",
+    "artifacts.runtime.ticket": "Der Link der App ist abgelaufen. Öffnen Sie die App erneut.",
+    "artifacts.runtime.too_large": "Die Anfrage an die App überschreitet die Größengrenze.",
+    "artifacts.runtime.build_failed": "Der Build der App ist fehlgeschlagen. Senden Sie das Protokoll an den Agenten, damit er ihn behebt.",
+    "artifacts.runtime.start_failed": "Der Server der App ist nicht gestartet. Senden Sie das Protokoll an den Agenten, damit er ihn behebt.",
+    "artifacts.runtime.image_build_failed": "Der Build des App-Images ist fehlgeschlagen. Senden Sie das Protokoll an den Agenten, damit er ihn behebt.",
+    "artifacts.runtime.image_unsupported": "Dieser Server kann kein eigenes Image für die App bauen.",
+    "artifacts.runtime.network_unsupported": "Dieser Server kann der App keinen Netzwerkzugriff geben."
   }
 }

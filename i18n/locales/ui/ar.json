@@ -4763,5 +4763,10 @@
   "artifacts.question.connector.allow": "السماح لهذا العنصر",
   "artifacts.question.connector.deny": "رفض",
   "artifacts.question.connector.tool.browse": "عرض الملفات",
-  "artifacts.question.connector.tool.preview": "معاينة الصفوف"
+  "artifacts.question.connector.tool.preview": "معاينة الصفوف",
+  "artifacts.kind.app": "تطبيق ويب",
+  "artifacts.runtime.starting": "جارٍ تشغيل التطبيق…",
+  "artifacts.runtime.building": "جارٍ بناء التطبيق…",
+  "artifacts.runtime.network_on": "الشبكة مفعّلة",
+  "artifacts.runtime.network_on_hint": "يمكن لهذا التطبيق الوصول إلى الإنترنت."
 }

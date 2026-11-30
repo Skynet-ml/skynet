@@ -348,6 +348,21 @@ ENGLISH_MESSAGES: dict[str, str] = {
         "Allow this artifact to use {connector_name} in the chat, then use the artifact again."
     ),
     "artifacts.bridge.connector_bad_args": "The arguments do not fit the {tool} tool.",
+    "artifacts.runtime.not_app": "This artifact is not an app.",
+    "artifacts.runtime.invalid_manifest": "The app manifest is not valid: {reason}",
+    "artifacts.runtime.budget_needed": "This app has no budget. Set a cap in the chat, then open the app again.",
+    "artifacts.runtime.cap_reached": (
+        "This app spent {spent_cents} cents of its {cap_cents}-cent cap. Raise the cap in the chat, then open the app again."
+    ),
+    "artifacts.runtime.limit_reached": "You run {limit} apps already. Close one, then try again.",
+    "artifacts.runtime.unavailable": "The app is not available now. Try again.",
+    "artifacts.runtime.ticket": "The app link expired. Open the app again.",
+    "artifacts.runtime.too_large": "The request to the app is above the size limit.",
+    "artifacts.runtime.build_failed": "The app build failed. Send the log to the agent to fix it.",
+    "artifacts.runtime.start_failed": "The app server did not start. Send the log to the agent to fix it.",
+    "artifacts.runtime.image_build_failed": "The app image build failed. Send the log to the agent to fix it.",
+    "artifacts.runtime.image_unsupported": "This server cannot build a custom image for the app.",
+    "artifacts.runtime.network_unsupported": "This server cannot give the app network access.",
 }
 
 

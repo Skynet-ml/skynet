@@ -490,6 +490,19 @@
     "artifacts.bridge.model_pending": "पिछली मॉडल कॉल की लागत अभी तय नहीं हुई है। थोड़ी देर में फिर से कोशिश करें।",
     "artifacts.bridge.model_refused": "मॉडल प्रदाता ने कॉल अस्वीकार कर दी।",
     "artifacts.bridge.connector_grant_needed": "चैट में इस आर्टिफ़ैक्ट को {connector_name} इस्तेमाल करने की अनुमति दें, फिर आर्टिफ़ैक्ट दोबारा इस्तेमाल करें।",
-    "artifacts.bridge.connector_bad_args": "तर्क {tool} टूल के अनुरूप नहीं हैं।"
+    "artifacts.bridge.connector_bad_args": "तर्क {tool} टूल के अनुरूप नहीं हैं।",
+    "artifacts.runtime.not_app": "यह आर्टिफ़ैक्ट ऐप नहीं है।",
+    "artifacts.runtime.invalid_manifest": "ऐप का मैनिफ़ेस्ट मान्य नहीं है: {reason}",
+    "artifacts.runtime.budget_needed": "इस ऐप का कोई बजट नहीं है। चैट में एक सीमा तय करें, फिर ऐप को दोबारा खोलें।",
+    "artifacts.runtime.cap_reached": "इस ऐप ने अपनी {cap_cents} सेंट की सीमा में से {spent_cents} सेंट खर्च किए। चैट में सीमा बढ़ाएँ, फिर ऐप को दोबारा खोलें।",
+    "artifacts.runtime.limit_reached": "आपके {limit} ऐप पहले से चल रहे हैं। एक को बंद करें, फिर दोबारा कोशिश करें।",
+    "artifacts.runtime.unavailable": "ऐप अभी उपलब्ध नहीं है। दोबारा कोशिश करें।",
+    "artifacts.runtime.ticket": "ऐप का लिंक समाप्त हो गया। ऐप को दोबारा खोलें।",
+    "artifacts.runtime.too_large": "ऐप को भेजा गया अनुरोध आकार की सीमा से बड़ा है।",
+    "artifacts.runtime.build_failed": "ऐप का बिल्ड विफल रहा। ठीक करने के लिए लॉग एजेंट को भेजें।",
+    "artifacts.runtime.start_failed": "ऐप का सर्वर शुरू नहीं हुआ। ठीक करने के लिए लॉग एजेंट को भेजें।",
+    "artifacts.runtime.image_build_failed": "ऐप की इमेज का बिल्ड विफल रहा। ठीक करने के लिए लॉग एजेंट को भेजें।",
+    "artifacts.runtime.image_unsupported": "यह सर्वर ऐप के लिए कस्टम इमेज नहीं बना सकता।",
+    "artifacts.runtime.network_unsupported": "यह सर्वर ऐप को नेटवर्क की पहुँच नहीं दे सकता।"
   }
 }

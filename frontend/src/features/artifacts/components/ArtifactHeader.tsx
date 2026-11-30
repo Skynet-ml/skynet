@@ -8,7 +8,7 @@ import { ArrowLeft, Check, Copy, DownloadSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { downloadName } from "../lib/frame-document";
-import type { ArtifactKind } from "../lib/types";
+import { appNetworkOn, type ArtifactKind } from "../lib/types";
 
 export type ArtifactView = "preview" | "code";
 
@@ -27,6 +27,8 @@ export function kindLabel(kind: ArtifactKind | null): string {
       return msg("artifacts.kind.diagram");
     case "react":
       return msg("artifacts.kind.react");
+    case "app":
+      return msg("artifacts.kind.app");
     default:
       return msg("artifacts.kind.other");
   }
@@ -97,6 +99,14 @@ export function ArtifactHeader({
           <span className="min-w-0 max-w-[calc(100%-3.5rem)] shrink-[0.01] truncate text-xs text-muted-foreground">
             {kindLabel(kind)}
           </span>
+          {kind === "app" && content !== null && appNetworkOn(content) && (
+            <span
+              title={msg("artifacts.runtime.network_on_hint")}
+              className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
+            >
+              {msg("artifacts.runtime.network_on")}
+            </span>
+          )}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 @max-lg:basis-full">
           {versions}

@@ -810,3 +810,164 @@ class ArtifactStore:
             self._owned(session, username, artifact_id)
             delete_artifact_rows(session, [artifact_id])
             session.commit()
+
+
+# The app runtime (SKY-1055) keeps its builds and live servers as
+# ``artifact_jobs`` rows. Each row's request names its ``runtime``, so the
+# background jobs of other issues can share the table. Its statuses never use
+# ``queued`` or ``running``, which those jobs use.
+RUNTIME_LIVE_STATUSES = ("starting", "live")
+
+
+@dataclass(frozen=True)
+class RuntimeJobRecord:
+    """One build or live server of an app artifact."""
+
+    id: str
+    artifact_id: str
+    username: str
+    status: str
+    request: dict[str, Any]
+    result: dict[str, Any] | None
+    error_code: str | None
+    updated_at: datetime
+
+
+def _to_runtime_job(row: ArtifactJobModel) -> RuntimeJobRecord:
+    """Convert a job row to a runtime record.
+
+    Args:
+        row: The row.
+
+    Returns:
+        The record, with an aware ``updated_at``; SQLite drops the zone.
+    """
+    updated = row.updated_at if row.updated_at.tzinfo else row.updated_at.replace(tzinfo=UTC)
+    return RuntimeJobRecord(
+        id=row.id,
+        artifact_id=row.artifact_id,
+        username=row.username,
+        status=row.status,
+        request=dict(row.request or {}),
+        result=row.result,
+        error_code=row.error_code,
+        updated_at=updated,
+    )
+
+
+def artifact_owner(engine: Engine, artifact_id: str) -> str | None:
+    """Return the owner of an artifact, for a route that has no session to name one.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+
+    Returns:
+        The owner's username, or None when the artifact does not exist.
+    """
+    if not is_storable(artifact_id):
+        return None
+    with Session(engine) as session:
+        return session.scalar(select(ArtifactModel.username).where(ArtifactModel.id == artifact_id))
+
+
+def find_runtime_job(engine: Engine, artifact_id: str, runtime: str, version: int) -> RuntimeJobRecord | None:
+    """Return the newest runtime row of one kind for one version of an artifact.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+        runtime: ``build`` or ``server``.
+        version: The version number.
+
+    Returns:
+        The newest matching row, or None.
+    """
+    with Session(engine) as session:
+        # The scan reads no result column: a built row's result holds the whole bundle.
+        rows = session.execute(
+            select(ArtifactJobModel.id, ArtifactJobModel.request)
+            .where(ArtifactJobModel.artifact_id == artifact_id)
+            .order_by(ArtifactJobModel.created_at.desc())
+        ).all()
+        for job_id, request in rows:
+            if (request or {}).get("runtime") == runtime and (request or {}).get("version") == version:
+                row = session.get(ArtifactJobModel, job_id)
+                return _to_runtime_job(row) if row is not None else None
+    return None
+
+
+def save_runtime_job(
+    engine: Engine,
+    *,
+    artifact_id: str,
+    username: str,
+    request: dict[str, Any],
+    status: str,
+    job_id: str | None = None,
+    result: dict[str, Any] | None = None,
+    error_code: str | None = None,
+) -> str:
+    """Insert a runtime row, or change the status, result and error of one.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+        username: The artifact's owner.
+        request: The row's request; it names the ``runtime`` and the ``version``.
+        status: The new status.
+        job_id: The row to change; None inserts a new row.
+        result: The new result.
+        error_code: The new error code, or None.
+
+    Returns:
+        The row id. A changed row that the artifact's delete removed returns its id too.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        row = session.get(ArtifactJobModel, job_id) if job_id is not None else None
+        if row is None and job_id is not None:
+            return job_id
+        if row is None:
+            row = ArtifactJobModel(
+                artifact_id=artifact_id, username=username, request=request, created_at=now, updated_at=now
+            )
+            session.add(row)
+        row.status = status
+        row.result = result
+        row.error_code = error_code
+        row.updated_at = now
+        session.commit()
+        return row.id
+
+
+def touch_runtime_job(engine: Engine, job_id: str) -> None:
+    """Record a request to a live server, so the idle sweep keeps it.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        job_id: The server's row.
+    """
+    with Session(engine) as session:
+        row = session.get(ArtifactJobModel, job_id)
+        if row is not None:
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+
+
+def live_runtime_jobs(engine: Engine, *, username: str | None = None) -> list[RuntimeJobRecord]:
+    """Return the servers that are starting or live, of one user or of every user.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        username: The owner, or None for every owner.
+
+    Returns:
+        The rows whose request is a server and whose status is starting or live.
+    """
+    query = select(ArtifactJobModel).where(ArtifactJobModel.status.in_(RUNTIME_LIVE_STATUSES))
+    if username is not None:
+        query = query.where(ArtifactJobModel.username == username)
+    with Session(engine) as session:
+        rows = session.scalars(query)
+        return [_to_runtime_job(row) for row in rows if (row.request or {}).get("runtime") == "server"]
