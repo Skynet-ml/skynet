@@ -20,14 +20,18 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
 
 from ..storage.artifacts import ArtifactStore
+from ..storage.models import BillingCustomerModel
 from .budgets import AccountFundsError, BudgetConflictError, BudgetInsufficientError, BudgetService, BudgetSnapshot
 from .data_policy import DataPolicy
 from .model_dispatch import ModelHTTPResult, OpenRouterDispatcher
 from .openrouter_quotes import fetch_endpoint_prices, price_text_request
-from .operation_pricing import ChargePolicy, exact_nonnegative
+from .operation_pricing import ChargePolicy, UnpricedOperationError, exact_nonnegative
 from .runtime import BudgetRuntime
+from .service import account_committed_cents, grant_cents
 
 DEFAULT_CAP_CENTS = 500
 # A call that waits on other calls of the same artifact gives up quickly; the
@@ -130,6 +134,27 @@ def chat_body(model: str, prompt: str, max_tokens: int) -> dict[str, Any]:
     return {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens}
 
 
+def has_funds(engine: Engine, username: str) -> bool:
+    """Tell whether the account has funds above its commitments, the test that creating a budget makes.
+
+    The first call of an artifact uses it, so an empty wallet gets the no
+    credit error and not a cap question that cannot succeed. Creating the
+    budget repeats the test under the wallet lock and stays the authority.
+
+    Args:
+        engine: The billing database.
+        username: The account.
+
+    Returns:
+        True when the account has available funds.
+    """
+    with Session(engine) as session:
+        wallet = session.get(BillingCustomerModel, username)
+        # An account with no wallet row yet gets the grant when its first budget creates the row.
+        available = grant_cents() if wallet is None else wallet.balance_cents + int(wallet.grant_remaining or 0)
+        return available > account_committed_cents(session, username)
+
+
 def set_cap(
     service: BudgetService, artifacts: ArtifactStore, username: str, artifact_id: str, cap_cents: int
 ) -> BudgetState:
@@ -165,7 +190,8 @@ def set_cap(
                 raise
     if snapshot.total_cents != cap_cents:
         snapshot = service.update_total(snapshot.id, username, cap_cents, expected_revision=snapshot.revision)
-    artifacts.set_budget(username, artifact_id, snapshot.id, cap_cents)
+    # The ledger's total wins over the request: a concurrent change may have set another cap.
+    artifacts.set_budget(username, artifact_id, snapshot.id, snapshot.total_cents)
     return budget_state(snapshot)
 
 
@@ -274,6 +300,10 @@ def estimate(
         pricing = endpoint.get("pricing") or {}
         base = pricing[0] if isinstance(pricing, list) and pricing else pricing
         if isinstance(base, dict) and base.get("prompt") is not None:
-            rates.append(exact_nonnegative(base["prompt"]))
+            try:
+                rates.append(exact_nonnegative(base["prompt"]))
+            except UnpricedOperationError:
+                # The dispatch skips an endpoint with a bad price, so the low end does too.
+                continue
     low = math.floor(route.policy.convert(min(rates) * tokens).total * rows) if rates else 0
     return CostEstimate(low_cents=min(low, high), high_cents=high, byok=False)

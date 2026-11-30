@@ -4747,7 +4747,7 @@
   "artifacts.budget.needed.title": "הגדרת תקציב לתוצר",
   "artifacts.budget.needed.text": "התוצר מבקש קריאה בתשלום למודל. קריאה אחת עולה בין {low} ל-{high}. כדאי להגדיר תקרה, ואז להשתמש בתוצר שוב.",
   "artifacts.budget.needed.text_no_estimate": "התוצר מבקש קריאה בתשלום למודל. כדאי להגדיר תקרה, ואז להשתמש בתוצר שוב.",
-  "artifacts.budget.needed.byok": "התוצר מבקש קריאה למודל עם המפתח שלכם. {term.appName} לא גובה עמלת מודל. כדאי להגדיר תקרה, ואז להשתמש בתוצר שוב.",
+  "artifacts.budget.needed.byok": "התוצר מבקש קריאה למודל עם המפתח שלכם. {term.appName} לא גובה עמלת מודל. הספק מחייב את המפתח שלכם, והתקרה הזו לא מגבילה את החיוב הזה. כדאי להגדיר תקרה, ואז להשתמש בתוצר שוב.",
   "artifacts.budget.set": "הגדרת תקרה של {amount}",
   "artifacts.budget.reached.title": "התוצר הגיע לתקרת התקציב",
   "artifacts.budget.reached.text": "התוצר הוציא {spent} מתוך תקרה של {cap}. כדאי להעלות את התקרה, ואז להשתמש בתוצר שוב.",

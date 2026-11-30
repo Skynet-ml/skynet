@@ -370,8 +370,10 @@ class _Provider:
     """A mock provider that serves the price catalog and answers each call with a fixed cost."""
 
     def __init__(self) -> None:
-        """Start with no recorded calls."""
+        """Start with no recorded calls and a valid catalog."""
         self.posts: list[httpx.Request] = []
+        self.timeouts: list[float | None] = []
+        self.catalog: httpx.Response | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         """Answer one request.
@@ -383,7 +385,7 @@ class _Provider:
             The catalog for a GET, or a chat answer that reports its cost.
         """
         if request.method == "GET":
-            return httpx.Response(200, json={"data": CATALOG})
+            return self.catalog or httpx.Response(200, json={"data": CATALOG})
         self.posts.append(request)
         return httpx.Response(
             200,
@@ -419,9 +421,20 @@ def model(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Provider:
     monkeypatch.setattr(artifact_bridge, "require_known_model", lambda _model: None)
     monkeypatch.setattr(artifact_bridge, "data_policy_for", lambda _username: None)
     monkeypatch.setattr(artifact_bridge, "own_openrouter_key", lambda _engine, _username: None)
-    monkeypatch.setattr(
-        artifact_bridge, "_client", lambda: httpx.Client(transport=httpx.MockTransport(provider), trust_env=False)
-    )
+
+    def client(timeout: float | None = None) -> httpx.Client:
+        """Send to the mock provider and record the timeout that the route asked for.
+
+        Args:
+            timeout: The route's timeout.
+
+        Returns:
+            The client.
+        """
+        provider.timeouts.append(timeout)
+        return httpx.Client(transport=httpx.MockTransport(provider), trust_env=False)
+
+    monkeypatch.setattr(artifact_bridge, "_client", client)
     return provider
 
 
@@ -550,3 +563,33 @@ def test_an_unknown_model_is_refused(harness: _Harness, model: _Provider, monkey
     response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
     assert (response.status_code, response.json()["code"]) == (422, "models.unknown_model")
     assert model.posts == []
+
+
+def test_an_empty_wallet_gets_the_no_credit_error_before_any_cap_question(harness: _Harness, model: _Provider) -> None:
+    """With no funds and no budget, the first call answers no credit, not a cap question that cannot succeed."""
+    with Session(harness.store.engine) as session:
+        session.get(BillingCustomerModel, "alice").balance_cents = 0
+        session.commit()
+    artifact_id = harness.artifact()
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (response.status_code, response.json()["code"]) == (402, "billing.insufficient_funds")
+    assert model.posts == []
+
+
+def test_the_catalog_reads_use_the_short_timeout(harness: _Harness, model: _Provider) -> None:
+    """The estimate and the budget question read the free catalog with the short timeout."""
+    artifact_id = harness.artifact()
+    harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    harness.client.post(f"/artifacts/{artifact_id}/bridge/model/estimate", json={**_CALL, "rows": 2})
+    assert model.timeouts == [artifact_bridge.CATALOG_TIMEOUT_SECONDS] * 2
+
+
+def test_a_catalog_that_is_not_json_is_a_catalog_failure(harness: _Harness, model: _Provider) -> None:
+    """A catalog body that is not JSON gives 502 on the estimate, and a question with no estimate on a call."""
+    model.catalog = httpx.Response(200, text="<html>")
+    artifact_id = harness.artifact()
+    estimated = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/estimate", json={**_CALL, "rows": 2})
+    assert (estimated.status_code, estimated.json()["code"]) == (502, "artifacts.bridge.model_failed")
+    asked = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (asked.status_code, asked.json()["code"]) == (409, "artifacts.bridge.budget_needed")
+    assert asked.json()["params"]["estimate"] is None

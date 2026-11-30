@@ -4747,7 +4747,7 @@
   "artifacts.budget.needed.title": "Définir un budget pour cet artefact",
   "artifacts.budget.needed.text": "Cet artefact demande un appel payant au modèle. Un appel coûte de {low} à {high}. Définissez un plafond, puis utilisez à nouveau l’artefact.",
   "artifacts.budget.needed.text_no_estimate": "Cet artefact demande un appel payant au modèle. Définissez un plafond, puis utilisez à nouveau l’artefact.",
-  "artifacts.budget.needed.byok": "Cet artefact demande un appel au modèle avec votre propre clé. {term.appName} n’ajoute aucuns frais de modèle. Définissez un plafond, puis utilisez à nouveau l’artefact.",
+  "artifacts.budget.needed.byok": "Cet artefact demande un appel au modèle avec votre propre clé. {term.appName} n’ajoute aucuns frais de modèle. Votre fournisseur facture votre clé, et ce plafond ne limite pas cette dépense. Définissez un plafond, puis utilisez à nouveau l’artefact.",
   "artifacts.budget.set": "Définir un plafond de {amount}",
   "artifacts.budget.reached.title": "Cet artefact a atteint son plafond de budget",
   "artifacts.budget.reached.text": "Cet artefact a dépensé {spent} de son plafond de {cap}. Relevez le plafond, puis utilisez à nouveau l’artefact.",

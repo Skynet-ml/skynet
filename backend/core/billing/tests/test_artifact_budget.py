@@ -275,3 +275,72 @@ def test_a_byok_estimate_is_free_and_reads_nothing() -> None:
         result = estimate(route=route, model=MODEL, prompt="x", max_tokens=100, rows=10, client=client)
     assert (result.low_cents, result.high_cents, result.byok) == (0, 0, True)
     assert (provider.calls, provider.gets) == ([], 0)
+
+
+def test_a_byok_cap_limits_only_skynet_spend(engine: Engine) -> None:
+    """A BYOK call reserves and settles nothing, so a 1-cent cap never stops it (SKY-1050 BYOK rule).
+
+    The cap is a Skynet budget. The provider bills the user's own key
+    directly, as in runs, so the cap does not limit that spend.
+    """
+    provider = Provider()
+    artifact_id = _artifact(engine)
+    set_cap(BudgetService(engine=engine), ArtifactStore(engine), "alice", artifact_id, 1)
+    route = ModelRoute(api_key="own-key", policy=ChargePolicy("byok_model"), data_policy=None)
+
+    answers = [_call(engine, provider, artifact_id, route) for _ in range(3)]
+
+    assert [answer.text for answer in answers] == ["spam"] * 3
+    assert len(provider.calls) == 3
+    assert {(answer.state.cap_cents, answer.state.spent_cents) for answer in answers} == {(1, 0)}
+
+
+def test_has_funds_matches_the_wallet(engine: Engine) -> None:
+    """A funded wallet has funds; an empty wallet has none."""
+    assert artifact_budget.has_funds(engine, "alice") is True
+    with Session(engine) as session:
+        session.get(BillingCustomerModel, "alice").balance_cents = 0
+        session.commit()
+    assert artifact_budget.has_funds(engine, "alice") is False
+
+
+def test_the_artifact_keeps_the_ledger_cap_after_a_concurrent_change(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When another request changes the total at the same time, the row keeps the ledger's total."""
+    artifact_id = _artifact(engine)
+    service, store = BudgetService(engine=engine), ArtifactStore(engine)
+    set_cap(service, store, "alice", artifact_id, 500)
+    update_total = service.update_total
+
+    def concurrent(budget_id: str, username: str, total: int, *, expected_revision: int) -> object:
+        """Apply the request, then a second request's cap of 1000 that lands just after it."""
+        snapshot = update_total(budget_id, username, total, expected_revision=expected_revision)
+        return update_total(budget_id, username, 1000, expected_revision=snapshot.revision)
+
+    monkeypatch.setattr(service, "update_total", concurrent)
+    state = set_cap(service, store, "alice", artifact_id, 700)
+
+    assert state.cap_cents == 1000
+    assert store.get("alice", artifact_id).budget_cap_cents == 1000
+
+
+def test_the_low_end_skips_an_endpoint_with_a_bad_price() -> None:
+    """An extra endpoint with a negative prompt price does not fail the estimate."""
+    bad = {**CATALOG["endpoints"][0], "tag": "fixture/fast", "pricing": {"prompt": "-1", "completion": "-1"}}
+    catalog = {**CATALOG, "endpoints": [*CATALOG["endpoints"], bad]}
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        """Serve the catalog with the bad endpoint.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The catalog.
+        """
+        return httpx.Response(200, json={"data": catalog})
+
+    with httpx.Client(transport=httpx.MockTransport(serve), trust_env=False) as client:
+        result = estimate(route=MANAGED, model=MODEL, prompt="label this", max_tokens=100, rows=1, client=client)
+    assert 0 <= result.low_cents <= result.high_cents

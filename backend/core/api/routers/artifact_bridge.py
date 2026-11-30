@@ -29,6 +29,7 @@ from ...billing.artifact_budget import (
     ModelRoute,
     call_model,
     estimate,
+    has_funds,
     set_cap,
 )
 from ...billing.budget_amounts import MAX_CENTS
@@ -197,13 +198,20 @@ class BridgeBudgetResponse(BaseModel):
     spent_cents: int
 
 
-def _client() -> httpx.Client:
+# The free price catalog read answers fast; a slow catalog must not hold a request thread for minutes.
+CATALOG_TIMEOUT_SECONDS = 10.0
+
+
+def _client(timeout: float | None = None) -> httpx.Client:
     """Build the transport for the provider and its price catalog.
 
+    Args:
+        timeout: The timeout in seconds, or None for the model call timeout.
+
     Returns:
-        A client that ignores proxy settings and has the model call timeout.
+        A client that ignores proxy settings.
     """
-    return httpx.Client(timeout=settings.lm_request_timeout_seconds, trust_env=False)
+    return httpx.Client(timeout=settings.lm_request_timeout_seconds if timeout is None else timeout, trust_env=False)
 
 
 def _not_found() -> DomainError:
@@ -511,9 +519,10 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             The range, or None; the question still shows without it.
         """
         try:
-            with _client() as client:
+            with _client(CATALOG_TIMEOUT_SECONDS) as client:
                 result = estimate(route=route, model=model, prompt=prompt, max_tokens=max_tokens, rows=1, client=client)
-        except (UnpricedOperationError, httpx.HTTPError):
+        # UnpricedOperationError is a ValueError; a catalog body that is not JSON also raises one.
+        except (ValueError, AttributeError, httpx.HTTPError):
             return None
         return {"low_cents": result.low_cents, "high_cents": result.high_cents, "byok": result.byok}
 
@@ -548,6 +557,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         record = _artifact(user, artifact_id)
         model, route = _route(user, body.model)
         if record.budget_id is None:
+            if not has_funds(job_store.engine, user.username):
+                raise DomainError("billing.insufficient_funds", status=402)
             raise DomainError(
                 "artifacts.bridge.budget_needed",
                 status=409,
@@ -615,7 +626,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         _artifact(user, artifact_id)
         model, route = _route(user, body.model)
         try:
-            with _client() as client:
+            with _client(CATALOG_TIMEOUT_SECONDS) as client:
                 result = estimate(
                     route=route,
                     model=model,
@@ -626,7 +637,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 )
         except UnpricedOperationError:
             raise DomainError("artifacts.bridge.model_unpriced", status=422) from None
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError, AttributeError):
+            # A catalog body that is not JSON, or not an object, is a catalog failure.
             raise DomainError("artifacts.bridge.model_failed", status=502) from None
         return BridgeModelEstimateResponse(low_cents=result.low_cents, high_cents=result.high_cents, byok=result.byok)
 

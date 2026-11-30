@@ -4747,7 +4747,7 @@
   "artifacts.budget.needed.title": "이 아티팩트의 예산 설정",
   "artifacts.budget.needed.text": "이 아티팩트가 유료 모델 호출을 요청합니다. 호출 1회 비용은 {low}~{high}입니다. 한도를 설정한 다음 아티팩트를 다시 사용하세요.",
   "artifacts.budget.needed.text_no_estimate": "이 아티팩트가 유료 모델 호출을 요청합니다. 한도를 설정한 다음 아티팩트를 다시 사용하세요.",
-  "artifacts.budget.needed.byok": "이 아티팩트가 내 키로 모델 호출을 요청합니다. {term.appName}은(는) 모델 수수료를 추가하지 않습니다. 한도를 설정한 다음 아티팩트를 다시 사용하세요.",
+  "artifacts.budget.needed.byok": "이 아티팩트가 내 키로 모델 호출을 요청합니다. {term.appName}은(는) 모델 수수료를 추가하지 않습니다. 요금은 제공업체가 내 키로 청구하며, 이 한도는 그 비용을 제한하지 않습니다. 한도를 설정한 다음 아티팩트를 다시 사용하세요.",
   "artifacts.budget.set": "{amount} 한도 설정",
   "artifacts.budget.reached.title": "이 아티팩트가 예산 한도에 도달했습니다",
   "artifacts.budget.reached.text": "이 아티팩트가 {cap} 한도 중 {spent}를 사용했습니다. 한도를 올린 다음 아티팩트를 다시 사용하세요.",
