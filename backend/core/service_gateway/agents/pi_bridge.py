@@ -38,6 +38,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Any, Protocol
 
 import uvicorn
@@ -82,6 +83,20 @@ _TURN_STOP: ContextVar[tuple[threading.Event, ...]] = ContextVar("pi_turn_stop",
 _STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
 _STREAMED_ARG = "content"
 TOOL_ARGS_PATCH_EVENT = "tool_args_patch"
+# The extractor parses its whole buffer on each feed, so feeding every delta of a
+# large artifact costs O(n^2) on the event loop. One feed per interval bounds it.
+_ARGS_PATCH_INTERVAL = 0.1
+
+
+@dataclass
+class _StreamedCall:
+    """One artifact write call whose ``content`` argument streams (SKY-1059)."""
+
+    index: int
+    tool: str
+    extractor: _NativeSubmitArgExtractor
+    held: str = ""
+    fed_at: float = float("-inf")
 
 
 class PiBridgeError(RuntimeError):
@@ -474,7 +489,7 @@ class PiEventTranslator:
         self._reply_index: int | None = None
         self._tool_index: dict[int, int] = {}
         # One extractor per streamed call, keyed by its content index in the message.
-        self._content: dict[int, tuple[int, str, _NativeSubmitArgExtractor]] = {}
+        self._content: dict[int, _StreamedCall] = {}
         self.error: str | None = None
         self.settled = False
 
@@ -545,16 +560,35 @@ class PiEventTranslator:
             elif tool and tool not in self._skip:
                 self._emit({"event": TOOL_PENDING_EVENT, "data": {"index": index, "tool": tool}})
                 if tool in _STREAMED_CONTENT_TOOLS:
-                    self._content[content_index] = (index, tool, _NativeSubmitArgExtractor(_STREAMED_ARG))
+                    self._content[content_index] = _StreamedCall(index, tool, _NativeSubmitArgExtractor(_STREAMED_ARG))
         elif kind == "toolcall_delta":
             content_index = update.get("contentIndex")
             if content_index == self._reply_index:
                 self._patch(self._extractor.feed(update.get("delta") or ""))
             elif content_index in self._content:
-                index, tool, extractor = self._content[content_index]
-                chunk = extractor.feed(update.get("delta") or "")
-                if chunk:
-                    self._emit({"event": TOOL_ARGS_PATCH_EVENT, "data": {"index": index, "tool": tool, "chunk": chunk}})
+                self._stream_content(self._content[content_index], update.get("delta") or "", flush=False)
+        elif kind == "toolcall_end" and update.get("contentIndex") in self._content:
+            self._stream_content(self._content[update.get("contentIndex")], "", flush=True)
+
+    def _stream_content(self, call: _StreamedCall, delta: str, *, flush: bool) -> None:
+        """Send the new text of an artifact call's ``content``, at most once per interval.
+
+        Args:
+            call: The streamed call.
+            delta: The next piece of the call's JSON arguments.
+            flush: Whether to send held text now, as the call's arguments are complete.
+        """
+        call.held += delta
+        now = monotonic()
+        if not call.held or (not flush and now - call.fed_at < _ARGS_PATCH_INTERVAL):
+            return
+        call.fed_at = now
+        chunk = call.extractor.feed(call.held)
+        call.held = ""
+        if chunk:
+            self._emit(
+                {"event": TOOL_ARGS_PATCH_EVENT, "data": {"index": call.index, "tool": call.tool, "chunk": chunk}}
+            )
 
     def _end(self, message: dict[str, Any]) -> None:
         """Settle one finished message.

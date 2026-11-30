@@ -432,7 +432,40 @@ def test_translator_resets_text_when_the_submit_starts_and_on_retract() -> None:
     assert [event["event"] for event in events] == ["message_patch", "message_reset", "message_patch", "message_reset"]
 
 
-def test_translator_streams_artifact_content_in_order_with_escapes_decoded() -> None:
+class _Clock:
+    """A ``time.monotonic`` stand-in that the test moves by hand."""
+
+    def __init__(self, step: float) -> None:
+        """Start the clock at zero.
+
+        Args:
+            step: Seconds the clock moves on each read.
+        """
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self) -> float:
+        """Return the time, then move it by one step."""
+        self.now += self.step
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    """Give the translator a clock that moves a full second on each read.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The clock; a test sets ``step`` to 0 to hold it still.
+    """
+    fake = _Clock(1.0)
+    monkeypatch.setattr(pi_bridge, "monotonic", fake)
+    return fake
+
+
+def test_translator_streams_artifact_content_in_order_with_escapes_decoded(clock: _Clock) -> None:
     """An artifact write call's ``content`` deltas come out as ``tool_args_patch``, keyed like its pending row."""
     events: list[dict] = []
     translator = _translator(events)
@@ -457,7 +490,7 @@ def test_translator_streams_artifact_content_in_order_with_escapes_decoded() -> 
     )
 
 
-def test_translator_streams_two_artifact_calls_apart_and_restarts_each_model_call() -> None:
+def test_translator_streams_two_artifact_calls_apart_and_restarts_each_model_call(clock: _Clock) -> None:
     """Two calls in one message keep their own text; a new model call starts each extractor again."""
     events: list[dict] = []
     translator = _translator(events)
@@ -481,6 +514,29 @@ def test_translator_streams_two_artifact_calls_apart_and_restarts_each_model_cal
         {"index": 0, "tool": "create_artifact", "chunk": "A"},
         {"index": 0, "tool": "create_artifact", "chunk": "C"},
     ]
+
+
+def test_translator_parses_artifact_content_at_most_once_per_interval(clock: _Clock) -> None:
+    """Deltas inside one interval wait and go out as one chunk; the call's end sends what is left."""
+    events: list[dict] = []
+    translator = _translator(events)
+    translator.feed({"type": "turn_start"})
+    clock.step = 0.0
+    _feed(
+        translator,
+        {"type": "toolcall_start", "contentIndex": 0, "id": "a", "toolName": "create_artifact"},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": '{"content": "a'},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": "b"},
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": "c"},
+    )
+    clock.now += 1.0
+    _feed(translator, {"type": "toolcall_delta", "contentIndex": 0, "delta": "d"})
+    _feed(
+        translator,
+        {"type": "toolcall_delta", "contentIndex": 0, "delta": 'e"}'},
+        {"type": "toolcall_end", "contentIndex": 0},
+    )
+    assert [event["data"]["chunk"] for event in events if event["event"] == "tool_args_patch"] == ["a", "bcd", "e"]
 
 
 def test_translator_streams_no_args_for_other_tools_and_keeps_the_reply_stream() -> None:
