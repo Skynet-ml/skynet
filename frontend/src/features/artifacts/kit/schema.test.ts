@@ -117,6 +117,10 @@ void describe("values", () => {
     assert.equal(coerce("c", single), undefined);
     assert.deepEqual(coerce(["z", "x"], multi), ["x", "z"]);
     assert.equal(coerce(["x", "w"], multi), undefined);
+    // A multi cell saved as one value or as JSON text reads as a list, as the controls show it.
+    assert.deepEqual(coerce("y", multi), ["y"]);
+    assert.deepEqual(coerce('["z", "x"]', multi), ["x", "z"]);
+    assert.equal(coerce("[x", multi), undefined);
     assert.equal(coerce("0.5", number), 0.5);
     assert.equal(coerce(2, number), undefined);
     assert.equal(coerce("yes", yesNo), true);

@@ -15,14 +15,19 @@ import { Button } from "@/shared/ui/primitives/button";
 
 import type { BridgeErrorCode } from "../lib/bridge-protocol";
 import type { KitState } from "./ComponentView";
+import { showValue } from "./LabelControls";
 import { readSuggestion, type AiHelpNode, type LabelControl } from "./schema";
 import type { DatasetRow } from "./use-dataset-rows";
 
 const MAX_TOKENS = 512;
 const VALUE_CHARS = 4_000;
-// The bridge refuses a prompt over 100,000 characters. The row (counted as JSON,
-// so the last value can go over by its escapes) and the guidance (up to 20,000) stay under it.
 const ROW_CHARS = 50_000;
+// The bridge refuses a prompt over 100,000 characters (MAX_PROMPT_CHARS in
+// artifact_bridge.py). Long label choices can fill most of it, so the row gets
+// what is left, and a row with less than MIN_ROW_CHARS of room gets no call.
+const MAX_PROMPT_CHARS = 100_000;
+const PROMPT_MARGIN = 1_000;
+const MIN_ROW_CHARS = 2_000;
 
 function describe(c: LabelControl): string {
   switch (c.control) {
@@ -49,34 +54,45 @@ function describe(c: LabelControl): string {
  *   hidden: The controls whose columns the model must not see; by default, `controls`.
  *
  * Returns:
- *   The prompt text.
+ *   The prompt text, or null when the controls and the guidance leave too little
+ *   room for the row under the bridge's limit.
  */
 export function suggestionPrompt(
   row: DatasetRow,
   controls: readonly LabelControl[],
   instructions?: string,
   hidden: readonly LabelControl[] = controls,
-): string {
+): string | null {
   const written = new Set([...controls, ...hidden].map((c) => c.column));
-  let room = ROW_CHARS;
+  const lines = (rowJson: string) =>
+    [
+      "Label this dataset row.",
+      instructions ? `Guidance: ${instructions}` : "",
+      `Row: ${rowJson}`,
+      "Answer with one JSON object and nothing else. Its keys:",
+      ...controls.map((c) => `- ${JSON.stringify(c.column)}: ${describe(c)}`),
+    ]
+      .filter(Boolean)
+      .join("\n");
+  let room = Math.min(ROW_CHARS, MAX_PROMPT_CHARS - PROMPT_MARGIN - lines("{}").length);
+  if (room < MIN_ROW_CHARS) return null;
   // Entries, not assignment, so a column named "__proto__" stays a plain key.
   const values: Array<[string, string]> = [];
   for (const [column, value] of Object.entries(row.values)) {
-    if (written.has(column) || room <= 0) continue;
+    if (written.has(column)) continue;
+    // The name, its quotes, the colon and the comma.
+    const name = JSON.stringify(column).length + 2;
+    if (name + 2 > room) break;
     const text = typeof value === "string" ? value : JSON.stringify(value ?? null);
-    const part = text.slice(0, Math.min(VALUE_CHARS, room));
+    let part = text.slice(0, Math.min(VALUE_CHARS, room - name));
+    // JSON escapes make a value longer than its text, so it is cut again until it fits.
+    for (let over = JSON.stringify(part).length + name - room; over > 0; over = JSON.stringify(part).length + name - room) {
+      part = part.slice(0, Math.max(0, part.length - over));
+    }
     values.push([column, part]);
-    room -= JSON.stringify(part).length + JSON.stringify(column).length + 2;
+    room -= JSON.stringify(part).length + name;
   }
-  return [
-    "Label this dataset row.",
-    instructions ? `Guidance: ${instructions}` : "",
-    `Row: ${JSON.stringify(Object.fromEntries(values))}`,
-    "Answer with one JSON object and nothing else. Its keys:",
-    ...controls.map((c) => `- ${JSON.stringify(c.column)}: ${describe(c)}`),
-  ]
-    .filter(Boolean)
-    .join("\n");
+  return lines(JSON.stringify(Object.fromEntries(values)));
 }
 
 /**
@@ -103,17 +119,11 @@ export function modelErrorText(code: BridgeErrorCode): string {
   }
 }
 
-function show(value: unknown): string {
-  if (value === true) return msg("artifacts.kit.yes");
-  if (value === false) return msg("artifacts.kit.no");
-  if (Array.isArray(value)) return value.join(", ");
-  return String(value);
-}
-
 type Help =
   | { state: "idle" }
   | { state: "asking"; rowId: number }
   | { state: "error"; rowId: number; code: BridgeErrorCode }
+  | { state: "too_large"; rowId: number }
   | { state: "empty"; rowId: number }
   | { state: "suggested"; rowId: number; values: Record<string, unknown> };
 
@@ -136,8 +146,10 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
   const ask = async () => {
     const rowId = row.id;
     const id = ++asked.current;
+    const prompt = suggestionPrompt(row, kit.view.controls, node.instructions);
+    if (prompt === null) return setHelp({ state: "too_large", rowId });
     setHelp({ state: "asking", rowId });
-    const answer = await kit.callModel(node.model, suggestionPrompt(row, kit.view.controls, node.instructions), MAX_TOKENS);
+    const answer = await kit.callModel(node.model, prompt, MAX_TOKENS);
     if (id !== asked.current) return;
     if (!answer.ok) return setHelp({ state: "error", rowId, code: answer.code });
     const values = readSuggestion(answer.text, kit.view.controls);
@@ -162,6 +174,11 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
           {modelErrorText(now.code)}
         </p>
       )}
+      {now.state === "too_large" && (
+        <p role="alert" className="text-xs text-destructive">
+          {msg("artifacts.kit.model.too_large")}
+        </p>
+      )}
       {now.state === "empty" && <p className="text-xs text-muted-foreground">{msg("artifacts.kit.ai.empty")}</p>}
       {now.state === "suggested" && (
         <div className="flex flex-col gap-2">
@@ -172,7 +189,7 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
                   {kit.view.controls.find((c) => c.column === column)?.label ?? column}
                 </dt>
                 <dd dir="auto" className="font-medium">
-                  {show(value)}
+                  {showValue(value)}
                 </dd>
               </div>
             ))}

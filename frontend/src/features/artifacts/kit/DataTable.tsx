@@ -79,7 +79,7 @@ export function DataTable({ node, kit }: { node: DataTableNode; kit: KitState })
                             kit.select(row.id);
                           }}
                         >
-                          {cell(kit.valueOf(row, column)) || formatMsg("artifacts.kit.table.row", { id: row.id })}
+                          {cell(kit.valueOf(row, column)) || formatMsg("artifacts.kit.table.row", { id: row.id + 1 })}
                         </button>
                       ) : (
                         cell(kit.valueOf(row, column))

@@ -19,7 +19,7 @@ import { Input } from "@/shared/ui/primitives/input";
 
 import type { BridgeErrorCode } from "../lib/bridge-protocol";
 import type { KitState } from "./ComponentView";
-import { coerce, type LabelControl, type LabelControlsNode } from "./schema";
+import { coerce, listOf, type LabelControl, type LabelControlsNode } from "./schema";
 
 /**
  * Turn the typed text of a text or number control into the value to save.
@@ -39,6 +39,23 @@ export function parseDraft(text: string, c: LabelControl): unknown {
 function shown(value: unknown): string {
   if (value === undefined || value === null) return "";
   return typeof value === "string" ? value : String(value);
+}
+
+/**
+ * Show a label value as text for the user.
+ *
+ * Args:
+ *   value: The value.
+ *
+ * Returns:
+ *   Yes or No for a boolean, a list joined by commas, "Empty" for no value.
+ */
+export function showValue(value: unknown): string {
+  if (value === true) return msg("artifacts.kit.yes");
+  if (value === false) return msg("artifacts.kit.no");
+  if (value === undefined || value === null || value === "") return msg("artifacts.kit.row.empty_cell");
+  if (Array.isArray(value)) return value.join(", ");
+  return String(value);
 }
 
 /**
@@ -96,14 +113,17 @@ function ControlField({ c, kit, keyed }: { c: LabelControl; kit: KitState; keyed
   const labelId = React.useId();
 
   if (c.control === "single" || c.control === "multi" || c.control === "yes_no") {
+    // The controls read a cell as the judge and the progress do, so a saved "yes"
+    // shows as Yes and a multi cell saved as one value keeps it on a new pick.
+    const flag = c.control === "yes_no" ? coerce(value, c) : undefined;
+    const list = listOf(value);
     const choices: Array<{ key: string; label: string; picked: boolean; next: unknown }> =
       c.control === "yes_no"
         ? [
-            { key: "yes", label: msg("artifacts.kit.yes"), picked: value === true, next: value === true ? null : true },
-            { key: "no", label: msg("artifacts.kit.no"), picked: value === false, next: value === false ? null : false },
+            { key: "yes", label: msg("artifacts.kit.yes"), picked: flag === true, next: flag === true ? null : true },
+            { key: "no", label: msg("artifacts.kit.no"), picked: flag === false, next: flag === false ? null : false },
           ]
         : (c.options ?? []).map((option) => {
-            const list = Array.isArray(value) ? value : [];
             const picked = c.control === "single" ? value === option : list.includes(option);
             const next =
               c.control === "single"
@@ -207,6 +227,22 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
               <CircleNotch className="size-3.5 animate-spin text-muted-foreground" aria-hidden />
               <span className="text-muted-foreground">{msg("artifacts.kit.save.saving")}</span>
             </>
+          ) : save.code === "conflict" ? (
+            <>
+              <Warning className="size-3.5 text-destructive" aria-hidden />
+              <span className="text-destructive">{saveErrorText(save.code)}</span>
+              <span dir="auto" className="text-muted-foreground">
+                {formatMsg("artifacts.kit.save.conflict_mine", {
+                  value: Object.values(save.values).map(showValue).join(", "),
+                })}
+              </span>
+              <Button type="button" variant="outline" size="xs" onClick={() => kit.data.retry(row.id)}>
+                {msg("artifacts.kit.save.keep_mine")}
+              </Button>
+              <Button type="button" variant="ghost" size="xs" onClick={() => kit.data.discard(row.id)}>
+                {msg("artifacts.kit.save.keep_theirs")}
+              </Button>
+            </>
           ) : (
             <>
               <Warning className="size-3.5 text-destructive" aria-hidden />
@@ -220,12 +256,14 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
           )}
         </p>
       )}
+      {/* aria-disabled, not disabled: a disabled button drops the focus out of the view, and its keys stop. */}
       <div className="flex items-center justify-between gap-2">
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          disabled={kit.position <= 0}
+          aria-disabled={kit.position <= 0 || undefined}
+          className="aria-disabled:opacity-50"
           onClick={() => kit.move(-1)}
         >
           <Prev aria-hidden />
@@ -238,7 +276,8 @@ export function LabelControls({ node, kit }: { node: LabelControlsNode; kit: Kit
           type="button"
           variant="ghost"
           size="sm"
-          disabled={kit.position >= kit.visible.length - 1}
+          aria-disabled={kit.position >= kit.visible.length - 1 || undefined}
+          className="aria-disabled:opacity-50"
           onClick={() => kit.move(1)}
         >
           {msg("artifacts.kit.next")}

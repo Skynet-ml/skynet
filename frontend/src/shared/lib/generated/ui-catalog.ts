@@ -499,6 +499,7 @@ export type MessageKey =
   | "artifacts.kit.ai.title"
   | "artifacts.kit.confirm"
   | "artifacts.kit.controls.title"
+  | "artifacts.kit.draft_rows"
   | "artifacts.kit.empty"
   | "artifacts.kit.error.bad_prop"
   | "artifacts.kit.error.duplicate_column"
@@ -526,11 +527,13 @@ export type MessageKey =
   | "artifacts.kit.model.cap_reached"
   | "artifacts.kit.model.failed"
   | "artifacts.kit.model.no_credit"
+  | "artifacts.kit.model.too_large"
   | "artifacts.kit.next"
   | "artifacts.kit.no"
   | "artifacts.kit.no_dataset"
   | "artifacts.kit.number_invalid"
   | "artifacts.kit.number_range"
+  | "artifacts.kit.open_row"
   | "artifacts.kit.pick_dataset"
   | "artifacts.kit.previous"
   | "artifacts.kit.progress.all_done"
@@ -544,9 +547,13 @@ export type MessageKey =
   | "artifacts.kit.row.title"
   | "artifacts.kit.save.busy"
   | "artifacts.kit.save.conflict"
+  | "artifacts.kit.save.conflict_mine"
+  | "artifacts.kit.save.conflict_rows"
   | "artifacts.kit.save.failed"
   | "artifacts.kit.save.failed_rows"
   | "artifacts.kit.save.gone"
+  | "artifacts.kit.save.keep_mine"
+  | "artifacts.kit.save.keep_theirs"
   | "artifacts.kit.save.saving"
   | "artifacts.kit.table.next_page"
   | "artifacts.kit.table.page"
@@ -5329,6 +5336,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "artifacts.kit.ai.title": "עזרה מ-AI",
   "artifacts.kit.confirm": "אישור",
   "artifacts.kit.controls.title": "תיוג",
+  "artifacts.kit.draft_rows": "ב-{n} שורות יש טקסט מוקלד שלא נשמר.",
   "artifacts.kit.empty": "במאגר הנתונים אין שורות.",
   "artifacts.kit.error.bad_prop": "בתצוגה יש ערך לא תקין ב-{path}.",
   "artifacts.kit.error.duplicate_column": "שני פקדים כותבים לעמודה \"{name}\" ({path}).",
@@ -5356,11 +5364,13 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "artifacts.kit.model.cap_reached": "התוצר הגיע לתקרת התקציב שלו. אפשר להעלות אותה בצ׳אט.",
   "artifacts.kit.model.failed": "הקריאה למודל נכשלה.",
   "artifacts.kit.model.no_credit": "היתרה שלכם נמוכה מדי בשביל המודל.",
+  "artifacts.kit.model.too_large": "אפשרויות התיוג ארוכות מדי בשביל המודל. צריך לקצר אותן כדי להשתמש בו.",
   "artifacts.kit.next": "הבאה",
   "artifacts.kit.no": "לא",
   "artifacts.kit.no_dataset": "לתצוגה הזו עדיין אין מאגר נתונים.",
   "artifacts.kit.number_invalid": "יש להזין מספר.",
   "artifacts.kit.number_range": "יש להזין מספר בין {min} ל-{max}.",
+  "artifacts.kit.open_row": "פתיחה",
   "artifacts.kit.pick_dataset": "בחירת מאגר נתונים",
   "artifacts.kit.previous": "הקודמת",
   "artifacts.kit.progress.all_done": "כל השורות מתויגות.",
@@ -5373,10 +5383,14 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "artifacts.kit.row.none": "אין שורה שמתאימה לסינון.",
   "artifacts.kit.row.title": "שורה {n}",
   "artifacts.kit.save.busy": "יותר מדי שמירות בבת אחת. אפשר לנסות שוב בעוד רגע.",
-  "artifacts.kit.save.conflict": "השורה השתנתה במקום אחר. אפשר לנסות שוב כדי לשמור את הערך שלכם.",
+  "artifacts.kit.save.conflict": "השורה השתנתה במקום אחר. עכשיו מוצג הערך האחר.",
+  "artifacts.kit.save.conflict_mine": "הערך שלכם: {value}",
+  "artifacts.kit.save.conflict_rows": "{n} שורות השתנו במקום אחר. צריך לפתוח כל שורה ולבחור ערך.",
   "artifacts.kit.save.failed": "התיוג לא נשמר. הערך שלכם נשמר בצד.",
   "artifacts.kit.save.failed_rows": "{n} תיוגים לא נשמרו.",
   "artifacts.kit.save.gone": "השורה הזו כבר לא קיימת. הערך לא נשמר.",
+  "artifacts.kit.save.keep_mine": "לשמור את הערך שלי",
+  "artifacts.kit.save.keep_theirs": "לשמור את הערך האחר",
   "artifacts.kit.save.saving": "שומרים…",
   "artifacts.kit.table.next_page": "העמוד הבא",
   "artifacts.kit.table.page": "עמוד {n} מתוך {total}",
@@ -19910,6 +19924,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "artifacts.kit.ai.title": "AI help",
   "artifacts.kit.confirm": "Confirm",
   "artifacts.kit.controls.title": "Label",
+  "artifacts.kit.draft_rows": "{n} rows have typed text that did not save.",
   "artifacts.kit.empty": "The dataset has no rows.",
   "artifacts.kit.error.bad_prop": "The view has a bad value at {path}.",
   "artifacts.kit.error.duplicate_column": "Two controls write the column \"{name}\" ({path}).",
@@ -19937,11 +19952,13 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "artifacts.kit.model.cap_reached": "The artifact reached its budget cap. Raise it in the chat.",
   "artifacts.kit.model.failed": "The model call failed.",
   "artifacts.kit.model.no_credit": "Your balance is too low for the model.",
+  "artifacts.kit.model.too_large": "The label choices are too long for the model. Shorten them to use it.",
   "artifacts.kit.next": "Next",
   "artifacts.kit.no": "No",
   "artifacts.kit.no_dataset": "This view has no dataset yet.",
   "artifacts.kit.number_invalid": "Enter a number.",
   "artifacts.kit.number_range": "Enter a number from {min} to {max}.",
+  "artifacts.kit.open_row": "Open",
   "artifacts.kit.pick_dataset": "Pick a dataset",
   "artifacts.kit.previous": "Previous",
   "artifacts.kit.progress.all_done": "All rows are labeled.",
@@ -19954,10 +19971,14 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "artifacts.kit.row.none": "No row matches the filter.",
   "artifacts.kit.row.title": "Row {n}",
   "artifacts.kit.save.busy": "Too many saves at once. Try again in a moment.",
-  "artifacts.kit.save.conflict": "The row changed elsewhere. Try again to keep your value.",
+  "artifacts.kit.save.conflict": "The row changed elsewhere. It shows the other value now.",
+  "artifacts.kit.save.conflict_mine": "Your value: {value}",
+  "artifacts.kit.save.conflict_rows": "{n} rows changed elsewhere. Open each row to choose a value.",
   "artifacts.kit.save.failed": "The label did not save. Your value is kept.",
   "artifacts.kit.save.failed_rows": "{n} labels did not save.",
   "artifacts.kit.save.gone": "This row no longer exists. The value did not save.",
+  "artifacts.kit.save.keep_mine": "Keep my value",
+  "artifacts.kit.save.keep_theirs": "Keep the other value",
   "artifacts.kit.save.saving": "Saving…",
   "artifacts.kit.table.next_page": "Next page",
   "artifacts.kit.table.page": "Page {n} of {total}",

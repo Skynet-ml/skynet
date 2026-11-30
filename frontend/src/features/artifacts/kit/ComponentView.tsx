@@ -39,13 +39,14 @@ import { ProgressBar } from "./ProgressBar";
 import { RowViewer } from "./RowViewer";
 import {
   hasValue,
+  listOf,
   parseComponentView,
   type ComponentViewSpec,
   type LabelControl,
   type ViewError,
   type ViewNode,
 } from "./schema";
-import { useDatasetRows, type DatasetRow, type DatasetRows } from "./use-dataset-rows";
+import { useDatasetRows, type DatasetRow, type DatasetRows, type RowDrafts } from "./use-dataset-rows";
 
 export type KitApi = Pick<BridgeApi, "dataRead" | "writeColumns" | "modelCall">;
 
@@ -207,8 +208,35 @@ export function keyValue(c: LabelControl, n: number, now: unknown): unknown {
   const option = c.options?.[n - 1];
   if (option === undefined) return undefined;
   if (c.control === "single") return option;
-  const picked = Array.isArray(now) ? now : [];
+  const picked = listOf(now);
   return picked.includes(option) ? picked.filter((o) => o !== option) : [...picked, option];
+}
+
+/**
+ * Split a row's typed text into the values to save and the text that is not valid.
+ *
+ * Args:
+ *   drafts: The row's typed text, by column.
+ *   controls: The view's controls.
+ *   only: Look at this column only, when set.
+ *
+ * Returns:
+ *   The values to save and the columns whose text is not valid.
+ */
+function splitDrafts(
+  drafts: Readonly<Record<string, string>>,
+  controls: readonly LabelControl[],
+  only?: string,
+): { values: Record<string, unknown>; invalid: string[] } {
+  const entries: Array<[string, unknown]> = [];
+  const invalid: string[] = [];
+  for (const c of controls) {
+    if (!Object.hasOwn(drafts, c.column) || (only !== undefined && c.column !== only)) continue;
+    const value = parseDraft(drafts[c.column]!, c);
+    if (value !== undefined) entries.push([c.column, value]);
+    else invalid.push(c.column);
+  }
+  return { values: Object.fromEntries(entries), invalid };
 }
 
 function matches(row: DatasetRow, query: string): boolean {
@@ -285,12 +313,15 @@ function LiveView({
   const [filter, setFilter] = React.useState<RowFilter>({ query: "", unlabeled: false });
   const [currentId, setCurrentId] = React.useState<number | null>(null);
   // Typed text belongs to its row, so a filter that changes the row never moves it to another row.
-  const [allDrafts, setAllDrafts] = React.useState<Record<number, Record<string, string>>>({});
+  // Text that was not valid when the view last closed comes back (S3).
+  const [allDrafts, setAllDrafts] = React.useState<RowDrafts>(() => data.drafts);
   const budgetOpen = React.useRef(false);
 
   const valueOf = React.useCallback(
     (row: DatasetRow, column: string) => {
-      const unsaved = data.saves[row.id]?.values;
+      const save = data.saves[row.id];
+      // A conflict shows the other writer's value; the user's value waits in the row's notice.
+      const unsaved = save?.code === "conflict" ? undefined : save?.values;
       // Own keys only: a column such as "toString" must not read an inherited member.
       if (unsaved && Object.hasOwn(unsaved, column)) return unsaved[column];
       return Object.hasOwn(row.values, column) ? row.values[column] : undefined;
@@ -347,30 +378,36 @@ function LiveView({
   const commitDrafts = React.useCallback(
     (only?: string): boolean => {
       if (!current) return true;
-      const entries: Array<[string, unknown]> = [];
-      let valid = true;
-      for (const c of view.controls) {
-        if (!Object.hasOwn(drafts, c.column) || (only !== undefined && c.column !== only)) continue;
-        const value = parseDraft(drafts[c.column]!, c);
-        // A number out of range stays typed and unsaved; the field shows it as invalid.
-        if (value !== undefined) entries.push([c.column, value]);
-        else valid = false;
+      // A number out of range stays typed and unsaved; the field shows it as invalid.
+      const { values, invalid } = splitDrafts(drafts, view.controls, only);
+      if (Object.keys(values).length) {
+        data.save(current.id, values);
+        dropDrafts(current.id, Object.keys(values));
       }
-      if (entries.length) {
-        data.save(current.id, Object.fromEntries(entries));
-        dropDrafts(current.id, entries.map(([column]) => column));
-      }
-      return valid;
+      return invalid.length === 0;
     },
     [current, data, drafts, dropDrafts, view.controls],
   );
 
-  // Text typed but not yet saved goes out when the view closes, as on a move.
-  const commitOnClose = React.useRef(commitDrafts);
+  // Typed text on every row goes out when the view closes, as on a move. Text that
+  // is not valid stays in the row store, so the next view shows it again (S3).
+  const closeWith = React.useRef({ allDrafts, data, controls: view.controls });
   React.useEffect(() => {
-    commitOnClose.current = commitDrafts;
-  }, [commitDrafts]);
-  React.useEffect(() => () => void commitOnClose.current(), []);
+    closeWith.current = { allDrafts, data, controls: view.controls };
+  }, [allDrafts, data, view.controls]);
+  React.useEffect(
+    () => () => {
+      const { allDrafts: left, data: rows, controls } = closeWith.current;
+      const kept: RowDrafts = {};
+      for (const [id, rowDrafts] of Object.entries(left)) {
+        const { values, invalid } = splitDrafts(rowDrafts, controls);
+        if (Object.keys(values).length) rows.save(Number(id), values);
+        if (invalid.length) kept[Number(id)] = Object.fromEntries(invalid.map((column) => [column, rowDrafts[column]!]));
+      }
+      rows.keepDrafts(kept);
+    },
+    [],
+  );
 
   const select = React.useCallback(
     (rowId: number) => {
@@ -514,9 +551,30 @@ function LiveView({
   } else if (data.rows.length === 0) {
     body = <KitMessage>{msg("artifacts.kit.empty")}</KitMessage>;
   } else {
-    // A failed save on a row the user left must still show, or its label is lost.
+    // A failed save on a row the user left must still show, or its label is lost. A conflict
+    // never retries in bulk: the user chooses a value for each conflict in its row (S1).
+    const elsewhere = (id: string) => Number(id) !== current?.id;
     const failed = Object.entries(data.saves).filter(
-      ([id, save]) => save.status === "error" && save.code !== "not_found" && Number(id) !== current?.id,
+      ([id, save]) =>
+        save.status === "error" && save.code !== "not_found" && save.code !== "conflict" && elsewhere(id),
+    );
+    const conflicts = Object.entries(data.saves)
+      .filter(([id, save]) => save.status === "error" && save.code === "conflict" && elsewhere(id))
+      .map(([id]) => Number(id));
+    const typed = Object.keys(allDrafts).map(Number).filter((id) => id !== current?.id);
+    const open = (rowId: number) => {
+      // The filter may hide the row, so it shows every row again first.
+      setFilter({ query: "", unlabeled: false });
+      select(rowId);
+    };
+    const notice = (text: string, rowId: number) => (
+      <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+        <Warning className="size-3.5 shrink-0" aria-hidden />
+        {text}
+        <Button type="button" variant="outline" size="xs" onClick={() => open(rowId)}>
+          {msg("artifacts.kit.open_row")}
+        </Button>
+      </p>
     );
     body = (
       <>
@@ -534,6 +592,8 @@ function LiveView({
             </Button>
           </p>
         )}
+        {conflicts.length > 0 && notice(formatMsg("artifacts.kit.save.conflict_rows", { n: conflicts.length }), conflicts[0]!)}
+        {typed.length > 0 && notice(formatMsg("artifacts.kit.draft_rows", { n: typed.length }), typed[0]!)}
         {data.total > data.rows.length && (
           <p className="text-xs text-muted-foreground">
             {formatMsg("artifacts.kit.first_rows", { shown: data.rows.length, total: data.total })}

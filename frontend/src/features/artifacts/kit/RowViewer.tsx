@@ -133,7 +133,7 @@ export function RowViewer({ node, kit }: { node: RowViewerNode; kit: KitState })
   if (!row) return <p className="text-sm text-muted-foreground">{msg("artifacts.kit.row.none")}</p>;
   return (
     <section
-      aria-label={formatMsg("artifacts.kit.row.title", { n: kit.position + 1 })}
+      aria-label={formatMsg("artifacts.kit.row.title", { n: row.id + 1 })}
       className="flex min-w-0 flex-col gap-3 rounded-lg border p-3"
     >
       <dl className="flex flex-col gap-3">

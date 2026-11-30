@@ -398,6 +398,32 @@ export function hasValue(value: unknown): boolean {
 }
 
 /**
+ * Read a multi choice cell as a list.
+ *
+ * Args:
+ *   value: The cell's value: a list, a JSON list in text, or one value.
+ *
+ * Returns:
+ *   The list; empty for a missing value, null or blank text.
+ */
+export function listOf(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (value === undefined || value === null) return [];
+  if (typeof value !== "string") return [value];
+  const text = value.trim();
+  if (!text) return [];
+  if (text.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      // Text that only starts like a list is one value.
+    }
+  }
+  return [value];
+}
+
+/**
  * Turn a model's answer into values for the view's controls.
  *
  * Args:
@@ -443,9 +469,9 @@ export function coerce(value: unknown, c: LabelControl): unknown {
     case "single":
       return typeof value === "string" && c.options?.includes(value) ? value : undefined;
     case "multi": {
-      if (!Array.isArray(value)) return undefined;
-      const picked = c.options?.filter((o) => value.includes(o)) ?? [];
-      return picked.length === value.length && picked.length > 0 ? picked : undefined;
+      const list = listOf(value);
+      const picked = c.options?.filter((o) => list.includes(o)) ?? [];
+      return picked.length === list.length && picked.length > 0 ? picked : undefined;
     }
     case "yes_no":
       if (typeof value === "boolean") return value;

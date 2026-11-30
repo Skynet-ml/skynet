@@ -7,6 +7,10 @@
  * revision. A failed save keeps the user's values for a retry. The rows read
  * again when the window gets focus and on each data notification, so a write
  * by the agent or a job shows with no page reload.
+ *
+ * The rows, the unsaved values and the typed text live in a store for each
+ * artifact, outside the view. A view that closes and opens again, or a save
+ * that fails after the view closed, still shows every value that did not save.
  */
 
 import * as React from "react";
@@ -40,6 +44,9 @@ export interface RowSave {
   code?: BridgeErrorCode;
 }
 
+/** The typed text of each row's text and number controls, by row and column. */
+export type RowDrafts = Record<number, Record<string, string>>;
+
 export type RowsLoad = "loading" | "ready" | "no_dataset" | "unavailable" | "error";
 
 export interface DatasetRows {
@@ -50,11 +57,123 @@ export interface DatasetRows {
   total: number;
   saves: Readonly<Record<number, RowSave>>;
   save: (rowId: number, values: Record<string, unknown>) => void;
+  /** Send the row's unsaved values again; after a conflict, they write over the other change. */
   retry: (rowId: number) => void;
+  /** Drop the row's unsaved values and keep the saved ones. */
+  discard: (rowId: number) => void;
   reload: () => void;
+  /** The typed text that a closed view left, for the view that opens next. */
+  drafts: RowDrafts;
+  /** Keep typed text for the view that opens next. */
+  keepDrafts: (drafts: RowDrafts) => void;
 }
 
 type DataApi = Pick<BridgeApi, "dataRead" | "writeColumns">;
+
+interface Snapshot {
+  rows: DatasetRow[];
+  columns: string[];
+  total: number;
+  saves: Record<number, RowSave>;
+}
+
+interface Store {
+  key: string;
+  all: Map<string, Store>;
+  loaded: boolean;
+  snapshot: Snapshot;
+  pending: Map<number, Record<string, unknown>>;
+  codes: Map<number, BridgeErrorCode>;
+  chains: Map<number, Promise<void>>;
+  drafts: RowDrafts;
+  /** The saves queued or on the way. */
+  busy: number;
+  reads: number;
+  writes: number;
+  // The write count at each row's last save, so a read keeps rows saved after it began.
+  written: Map<number, number>;
+  listeners: Set<() => void>;
+}
+
+// One map for each bridge, so a test's fake bridge never shares a store with another.
+const STORES = new WeakMap<DataApi, Map<string, Store>>();
+
+const EMPTY: Snapshot = { rows: [], columns: [], total: 0, saves: {} };
+
+/**
+ * Find or make the store of an artifact.
+ *
+ * Args:
+ *   api: The bridge routes.
+ *   artifactId: The artifact.
+ *
+ * Returns:
+ *   The store.
+ */
+function storeFor(api: DataApi, artifactId: string): Store {
+  let all = STORES.get(api);
+  if (!all) STORES.set(api, (all = new Map()));
+  let store = all.get(artifactId);
+  if (!store) {
+    store = {
+      key: artifactId,
+      all,
+      loaded: false,
+      snapshot: EMPTY,
+      pending: new Map(),
+      codes: new Map(),
+      chains: new Map(),
+      drafts: {},
+      busy: 0,
+      reads: 0,
+      writes: 0,
+      written: new Map(),
+      listeners: new Set(),
+    };
+    all.set(artifactId, store);
+  }
+  return store;
+}
+
+/**
+ * Keep the store while a view shows it or it holds values that did not save; drop it after.
+ *
+ * Args:
+ *   store: The store.
+ */
+function keepOrDrop(store: Store): void {
+  const needed =
+    store.listeners.size > 0 || store.busy > 0 || store.pending.size > 0 || Object.keys(store.drafts).length > 0;
+  const held = store.all.get(store.key);
+  if (needed && !held) store.all.set(store.key, store);
+  else if (!needed && held === store) store.all.delete(store.key);
+}
+
+/**
+ * Publish the store's state to its views.
+ *
+ * Args:
+ *   store: The store.
+ *   change: The new rows, columns or saves.
+ */
+function emit(store: Store, change: Partial<Snapshot>): void {
+  store.snapshot = { ...store.snapshot, ...change };
+  keepOrDrop(store);
+  for (const listener of store.listeners) listener();
+}
+
+function setRows(store: Store, update: (rows: DatasetRow[]) => DatasetRow[]): void {
+  emit(store, { rows: update(store.snapshot.rows) });
+}
+
+function showSave(store: Store, rowId: number): void {
+  const values = store.pending.get(rowId);
+  const code = store.codes.get(rowId);
+  const saves = { ...store.snapshot.saves };
+  if (!values || Object.keys(values).length === 0) delete saves[rowId];
+  else saves[rowId] = code ? { values, status: "error", code } : { values, status: "saving" };
+  emit(store, { saves });
+}
 
 /**
  * Read every page of the dataset, up to the view's row limit.
@@ -81,6 +200,75 @@ async function readAll(api: DataApi, artifactId: string): Promise<{ rows: Datase
 }
 
 /**
+ * Send a row's unsaved values, unless an earlier save of the row failed.
+ *
+ * Args:
+ *   api: The bridge routes.
+ *   store: The artifact's store.
+ *   rowId: The row.
+ */
+async function flush(api: DataApi, store: Store, rowId: number): Promise<void> {
+  const sent = store.pending.get(rowId);
+  const row = store.snapshot.rows.find((r) => r.id === rowId);
+  if (!sent || Object.keys(sent).length === 0) return;
+  // A save queued before the last one failed waits: after a conflict, only the
+  // user's choice may write over the other change.
+  if (store.codes.has(rowId)) return;
+  if (!row) {
+    store.codes.set(rowId, "not_found");
+    return showSave(store, rowId);
+  }
+  try {
+    const result = (await api.writeColumns(store.key, [{ id: rowId, rev: row.rev, values: sent }])) as BridgeWriteResult;
+    store.writes += 1;
+    store.written.set(rowId, store.writes);
+    setRows(store, (rows) =>
+      rows.map((r) =>
+        r.id === rowId ? { ...r, rev: result.revs[String(rowId)] ?? r.rev, values: { ...r.values, ...sent } } : r,
+      ),
+    );
+    // A value the user changed during the save stays for the next save in the queue.
+    const now = store.pending.get(rowId) ?? {};
+    const left = Object.fromEntries(Object.entries(now).filter(([key, value]) => sent[key] !== value));
+    if (Object.keys(left).length) store.pending.set(rowId, left);
+    else store.pending.delete(rowId);
+    store.codes.delete(rowId);
+  } catch (error) {
+    const mapped = bridgeError(error);
+    // A conflict with no revision means the row is gone; a retry cannot help.
+    const gone = mapped.code === "conflict" && typeof mapped.rev !== "string";
+    store.codes.set(rowId, gone ? "not_found" : mapped.code);
+    // A row that changed elsewhere takes its new value and revision, so the view
+    // shows the other change. The user's values stay until the user chooses.
+    if (mapped.code === "conflict" && typeof mapped.rev === "string") {
+      const current = mapped.current;
+      const rev = mapped.rev;
+      setRows(store, (rows) =>
+        rows.map((r) =>
+          r.id === rowId
+            ? { ...r, rev, values: current && typeof current === "object" ? (current as Record<string, unknown>) : r.values }
+            : r,
+        ),
+      );
+    }
+  }
+  showSave(store, rowId);
+}
+
+function enqueue(api: DataApi, store: Store, rowId: number): void {
+  store.busy += 1;
+  const done = () => {
+    store.busy -= 1;
+    keepOrDrop(store);
+  };
+  // No check for unmount: a save queued before the view closed still goes out.
+  const next = (store.chains.get(rowId) ?? Promise.resolve()).then(() => flush(api, store, rowId)).then(done, done);
+  store.chains.set(rowId, next);
+}
+
+const NO_DRAFTS: RowDrafts = {};
+
+/**
  * Read and write the rows of an artifact's dataset.
  *
  * Args:
@@ -91,69 +279,61 @@ async function readAll(api: DataApi, artifactId: string): Promise<{ rows: Datase
  *   The load state, the rows, the unsaved values of each row and the actions.
  */
 export function useDatasetRows(artifactId: string | null, api: DataApi = bridgeApi): DatasetRows {
-  const [load, setLoad] = React.useState<RowsLoad>(artifactId ? "loading" : "unavailable");
-  const [data, setData] = React.useState<{ rows: DatasetRow[]; columns: string[]; total: number }>({
-    rows: [],
-    columns: [],
-    total: 0,
-  });
-  const [saves, setSaves] = React.useState<Record<number, RowSave>>({});
-  const rowsRef = React.useRef<DatasetRow[]>([]);
-  const pending = React.useRef(new Map<number, Record<string, unknown>>());
-  const chains = React.useRef(new Map<number, Promise<void>>());
-  const codes = React.useRef(new Map<number, BridgeErrorCode>());
-  const reads = React.useRef(0);
-  const writes = React.useRef(0);
-  // The write count at each row's last save, so a read keeps rows saved after it began.
-  const written = React.useRef(new Map<number, number>());
+  const store = React.useMemo(() => (artifactId ? storeFor(api, artifactId) : null), [api, artifactId]);
+  const subscribe = React.useCallback(
+    (listener: () => void) => {
+      if (!store) return () => {};
+      store.listeners.add(listener);
+      keepOrDrop(store);
+      return () => {
+        store.listeners.delete(listener);
+        keepOrDrop(store);
+      };
+    },
+    [store],
+  );
+  const read = React.useCallback(() => store?.snapshot ?? EMPTY, [store]);
+  const snapshot = React.useSyncExternalStore(subscribe, read, read);
+  // A store that a closed view left starts with its rows on screen.
+  const [load, setLoad] = React.useState<RowsLoad>(!artifactId ? "unavailable" : store?.loaded ? "ready" : "loading");
+  // The typed text a closed view left; the view that opens next takes it, and
+  // gives back what is left when it closes.
+  const [drafts] = React.useState<RowDrafts>(() => store?.drafts ?? NO_DRAFTS);
+  React.useEffect(() => {
+    if (!store) return;
+    store.drafts = {};
+    keepOrDrop(store);
+  }, [store]);
   const live = React.useRef(true);
 
-  const setRows = React.useCallback((update: (rows: DatasetRow[]) => DatasetRow[]) => {
-    rowsRef.current = update(rowsRef.current);
-    const rows = rowsRef.current;
-    setData((d) => ({ ...d, rows }));
-  }, []);
-
-  const showSave = React.useCallback((rowId: number) => {
-    const values = pending.current.get(rowId);
-    const code = codes.current.get(rowId);
-    setSaves((s) => {
-      const next = { ...s };
-      if (!values || Object.keys(values).length === 0) delete next[rowId];
-      else next[rowId] = code ? { values, status: "error", code } : { values, status: "saving" };
-      return next;
-    });
-  }, []);
-
   const reload = React.useCallback(() => {
-    if (!artifactId) return;
-    const read = ++reads.current;
-    const writesBefore = writes.current;
-    readAll(api, artifactId).then(
+    if (!store) return;
+    const id = ++store.reads;
+    const writesBefore = store.writes;
+    readAll(api, store.key).then(
       (result) => {
-        if (!live.current || read !== reads.current) return;
+        if (id !== store.reads) return;
         // A row saved during the read, or with values still to save, keeps its
-        // local copy. A retry then sends the revision the user edited, so a row
-        // that changed elsewhere in the meantime gets a conflict, not an overwrite.
-        const local = new Map(rowsRef.current.map((row) => [row.id, row]));
+        // local copy, so a conflict keeps the revision the user saw.
+        const local = new Map(store.snapshot.rows.map((row) => [row.id, row]));
         const rows = result.rows.map((row) => {
           const kept = local.get(row.id);
-          const fresh = (written.current.get(row.id) ?? 0) > writesBefore || pending.current.has(row.id);
+          const fresh = (store.written.get(row.id) ?? 0) > writesBefore || store.pending.has(row.id);
           return kept && fresh ? kept : row;
         });
-        rowsRef.current = rows;
-        setData({ ...result, rows });
-        setLoad("ready");
+        store.loaded = true;
+        emit(store, { ...result, rows });
+        if (live.current) setLoad("ready");
       },
       (error: unknown) => {
-        if (!live.current || read !== reads.current) return;
+        if (!live.current || id !== store.reads) return;
         const code = bridgeError(error).code;
         if (code === "no_dataset") setLoad("no_dataset");
         // A failed refresh keeps the rows on screen.
         else setLoad((current) => (current === "ready" ? current : "error"));
       },
     );
-  }, [api, artifactId]);
+  }, [api, store]);
 
   React.useEffect(() => {
     live.current = true;
@@ -177,88 +357,60 @@ export function useDatasetRows(artifactId: string | null, api: DataApi = bridgeA
     };
   }, [artifactId, reload]);
 
-  const flush = React.useCallback(
-    async (rowId: number) => {
-      const sent = pending.current.get(rowId);
-      const row = rowsRef.current.find((r) => r.id === rowId);
-      // No check for unmount: a save queued before the view closed still goes out.
-      if (!artifactId || !sent || Object.keys(sent).length === 0) return;
-      // A save queued before the last one failed waits: after a conflict, only the
-      // user's retry or next edit may write over the other change.
-      if (codes.current.has(rowId)) return;
-      if (!row) {
-        codes.current.set(rowId, "not_found");
-        return showSave(rowId);
-      }
-      try {
-        const result = (await api.writeColumns(artifactId, [{ id: rowId, rev: row.rev, values: sent }])) as BridgeWriteResult;
-        writes.current += 1;
-        written.current.set(rowId, writes.current);
-        setRows((rows) =>
-          rows.map((r) =>
-            r.id === rowId ? { ...r, rev: result.revs[String(rowId)] ?? r.rev, values: { ...r.values, ...sent } } : r,
-          ),
-        );
-        // A value the user changed during the save stays for the next save in the queue.
-        const now = pending.current.get(rowId) ?? {};
-        const left = Object.fromEntries(Object.entries(now).filter(([key, value]) => sent[key] !== value));
-        if (Object.keys(left).length) pending.current.set(rowId, left);
-        else pending.current.delete(rowId);
-        codes.current.delete(rowId);
-      } catch (error) {
-        const mapped = bridgeError(error);
-        // A conflict with no revision means the row is gone; a retry cannot help.
-        const gone = mapped.code === "conflict" && typeof mapped.rev !== "string";
-        codes.current.set(rowId, gone ? "not_found" : mapped.code);
-        // A row that changed elsewhere takes its new value and revision, so a retry
-        // writes over the new revision with the user's values, which stay.
-        if (mapped.code === "conflict" && typeof mapped.rev === "string") {
-          const current = mapped.current;
-          const rev = mapped.rev;
-          setRows((rows) =>
-            rows.map((r) =>
-              r.id === rowId
-                ? {
-                    ...r,
-                    rev,
-                    values: current && typeof current === "object" ? (current as Record<string, unknown>) : r.values,
-                  }
-                : r,
-            ),
-          );
-        }
-      }
-      showSave(rowId);
-    },
-    [api, artifactId, setRows, showSave],
-  );
-
-  const enqueue = React.useCallback(
-    (rowId: number) => {
-      const next = (chains.current.get(rowId) ?? Promise.resolve()).then(() => flush(rowId));
-      chains.current.set(rowId, next);
-    },
-    [flush],
-  );
-
   const save = React.useCallback(
     (rowId: number, values: Record<string, unknown>) => {
-      pending.current.set(rowId, { ...pending.current.get(rowId), ...values });
-      codes.current.delete(rowId);
-      showSave(rowId);
-      enqueue(rowId);
+      if (!store) return;
+      // After a conflict the row shows the other change, so a new edit starts from
+      // what the screen shows: the values the user did not see again do not go out.
+      const base = store.codes.get(rowId) === "conflict" ? {} : store.pending.get(rowId);
+      store.pending.set(rowId, { ...base, ...values });
+      store.codes.delete(rowId);
+      showSave(store, rowId);
+      enqueue(api, store, rowId);
     },
-    [enqueue, showSave],
+    [api, store],
   );
 
   const retry = React.useCallback(
     (rowId: number) => {
-      codes.current.delete(rowId);
-      showSave(rowId);
-      enqueue(rowId);
+      if (!store) return;
+      store.codes.delete(rowId);
+      showSave(store, rowId);
+      enqueue(api, store, rowId);
     },
-    [enqueue, showSave],
+    [api, store],
   );
 
-  return { load, rows: data.rows, columns: data.columns, total: data.total, saves, save, retry, reload };
+  const discard = React.useCallback(
+    (rowId: number) => {
+      if (!store) return;
+      store.pending.delete(rowId);
+      store.codes.delete(rowId);
+      showSave(store, rowId);
+    },
+    [store],
+  );
+
+  const keepDrafts = React.useCallback(
+    (kept: RowDrafts) => {
+      if (!store) return;
+      store.drafts = kept;
+      keepOrDrop(store);
+    },
+    [store],
+  );
+
+  return {
+    load,
+    rows: snapshot.rows,
+    columns: snapshot.columns,
+    total: snapshot.total,
+    saves: snapshot.saves,
+    save,
+    retry,
+    discard,
+    reload,
+    drafts,
+    keepDrafts,
+  };
 }

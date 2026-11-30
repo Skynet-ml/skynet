@@ -65,6 +65,7 @@ type Test =
   | { state: "idle" }
   | { state: "running"; done: number; total: number }
   | { state: "error"; code: BridgeErrorCode; agreed: number; done: number }
+  | { state: "too_large" }
   | { state: "done"; agreed: number; total: number };
 
 /**
@@ -75,7 +76,15 @@ type Test =
  *   kit: The view's state.
  */
 export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
-  const [prompt, setPrompt] = React.useState(() => node.prompt ?? msg("artifacts.kit.judge.default_prompt"));
+  const saved = node.prompt ?? msg("artifacts.kit.judge.default_prompt");
+  // The agent can save a new prompt while the panel is open. The panel takes it
+  // unless the user edited the prompt; the user's text is never lost (M2).
+  const [base, setBase] = React.useState(saved);
+  const [prompt, setPrompt] = React.useState(saved);
+  if (base !== saved) {
+    setBase(saved);
+    if (prompt === base) setPrompt(saved);
+  }
   const [test, setTest] = React.useState<Test>({ state: "idle" });
   const promptId = React.useId();
   const control = kit.view.controls.find((c) => c.column === kit.view.label_column);
@@ -96,7 +105,9 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
     for (let i = 0; i < rows.length; i++) {
       setTest({ state: "running", done: i, total: rows.length });
       const row = rows[i]!;
-      const answer = await kit.callModel(node.model, suggestionPrompt(row, [control], prompt, kit.view.controls), MAX_TOKENS);
+      const text = suggestionPrompt(row, [control], prompt, kit.view.controls);
+      if (text === null) return setTest({ state: "too_large" });
+      const answer = await kit.callModel(node.model, text, MAX_TOKENS);
       if (!live.current) return;
       if (!answer.ok) return setTest({ state: "error", code: answer.code, agreed, done: i });
       const judged = readSuggestion(answer.text, [control])[control.column];
@@ -148,6 +159,11 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
               agreed: test.agreed,
               total: test.total,
             })}
+          </p>
+        )}
+        {test.state === "too_large" && (
+          <p role="alert" className="text-destructive">
+            {msg("artifacts.kit.model.too_large")}
           </p>
         )}
         {test.state === "error" && (
