@@ -4085,7 +4085,12 @@ def test_scope_artifact_tool_leaves_other_tools() -> None:
 
 
 async def _artifact_turn(
-    monkeypatch: pytest.MonkeyPatch, *, enabled: bool, stored: bool, script: list[tuple[str, dict[str, Any]]]
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    enabled: bool,
+    stored: bool,
+    script: list[tuple[str, dict[str, Any]]],
+    wizard_state: WizardState | None = None,
 ) -> tuple[_ScriptedLM, dict, list[dict]]:
     """Run one chat turn whose MCP session lists the artifact tools.
 
@@ -4094,6 +4099,7 @@ async def _artifact_turn(
         enabled: The value of ``artifacts_enabled``.
         stored: Whether the chat is stored, so the turn has a feedback target.
         script: The scripted LM calls.
+        wizard_state: The turn's wizard state; ``None`` for a chat with no wizard screen.
 
     Returns:
         The LM, the arguments the create tool got, and the emitted events.
@@ -4127,7 +4133,7 @@ async def _artifact_turn(
     target = FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1) if stored else None
     await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
-        wizard_state=WizardState(),
+        wizard_state=wizard_state or WizardState(),
         chat_history=[],
         user_message="show my runs as a page",
         trust_mode="auto_safe",
@@ -4307,6 +4313,24 @@ async def test_the_turn_puts_the_job_notices_before_the_user_message(monkeypatch
     user_text = json.dumps(lm.requests[0]["messages"], ensure_ascii=False)
     assert "<job_notices>" in user_text
     assert user_text.index("<job_notices>") < user_text.index("show my runs as a page")
+
+
+@pytest.mark.asyncio
+async def test_a_wizard_screen_turn_leaves_the_job_notices_for_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A screen turn has no job tools, so it must not take the notices the chat agent reads next."""
+    taken: list[object] = []
+    monkeypatch.setattr(
+        generalist_module, "job_notices_block", lambda target: taken.append(target) or "<job_notices>\n"
+    )
+    lm, _seen, _events = await _artifact_turn(
+        monkeypatch,
+        enabled=True,
+        stored=True,
+        script=[("submit", {"assistant_message": "What should the run improve?"})],
+        wizard_state=WizardState(wizard_screen="brief"),
+    )
+    assert taken == []
+    assert "<job_notices>" not in json.dumps(lm.requests[0]["messages"], ensure_ascii=False)
 
 
 class _RecordingMCPSession:

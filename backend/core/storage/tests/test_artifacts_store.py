@@ -556,6 +556,16 @@ def test_stop_of_a_queued_job_never_runs_it(engine: Engine) -> None:
     assert jobs.claim() is None
 
 
+@pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
+def test_an_unstorable_artifact_id_finds_no_job(engine: Engine, bad: str) -> None:
+    """A NUL or a lone surrogate in the artifact id is not found, and never reaches the driver."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    for call in (lambda: jobs.get(_OWNER, job.id, bad), lambda: jobs.stop(_OWNER, job.id, bad)):
+        with pytest.raises(ArtifactJobNotFoundError):
+            call()
+
+
 def test_another_account_cannot_see_or_stop_a_job(engine: Engine) -> None:
     """Every call on another account's job is not found."""
     jobs = ArtifactJobStore(engine)

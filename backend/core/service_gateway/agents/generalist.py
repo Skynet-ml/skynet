@@ -4905,10 +4905,13 @@ async def _drive_generalist_agent(
             if steer_key and approval_owner
             else None
         )
+        # A screen turn has no job tools and must keep the automatic message's
+        # prefix, so the notices wait for the next chat turn.
+        notices = await asyncio.to_thread(job_notices_block, feedback_target) if screen is None else ""
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,
-            "user_message": await asyncio.to_thread(job_notices_block, feedback_target) + user_message,
+            "user_message": notices + user_message,
             "history": _history_from_chat(chat_history),
         }
         if images:

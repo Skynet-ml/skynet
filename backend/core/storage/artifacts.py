@@ -1046,7 +1046,7 @@ class ArtifactJobStore:
         Raises:
             ArtifactJobNotFoundError: When the job does not exist for this owner or artifact.
         """
-        if not is_storable(job_id):
+        if not is_storable(job_id) or (artifact_id is not None and not is_storable(artifact_id)):
             raise ArtifactJobNotFoundError
         query = select(ArtifactJobModel).where(ArtifactJobModel.id == job_id, ArtifactJobModel.username == username)
         if artifact_id is not None:

@@ -169,6 +169,9 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
     ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
   const id = `connector:${artifactId}:${connector}`;
   let open = openGrants.get(id);
+  // The chat shows one card of an artifact; a grant card hidden behind a job card would
+  // take its place on the user's click and could get the next click (SKY-1053).
+  if (!open && openJobQuestions.has(artifactId)) return Promise.resolve(false);
   if (!open) {
     let resolve: (allowed: boolean) => void = () => {};
     const answer = new Promise<boolean>((done) => {
@@ -232,8 +235,8 @@ export interface JobQuestionDeps {
   waitMs?: number;
 }
 
-// One open job question per artifact: a new start waits for no card swap, so a
-// click always answers the request its card shows (SKY-1053).
+// One open job question per artifact, and none beside a grant question: a new start
+// waits for no card swap, so a click always answers the request its card shows (SKY-1053).
 const openJobQuestions = new Set<string>();
 let jobQuestions = 0;
 
@@ -242,8 +245,9 @@ let jobQuestions = 0;
 // Unassigned and private-use characters draw as nothing or as any glyph a font picks.
 const HIDDEN_CHARS =
   /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}\p{Cn}\p{Co}\p{Default_Ignorable_Code_Point}\u115f\u1160\u2800\u3164\uffa0]/gu;
-// A letter with many marks draws its ink over the lines around it; real text needs two at most.
-const STACKED_MARKS = /\p{M}{3,}/gu;
+// A letter with many marks draws its ink over the lines around it; real text, such as
+// pointed Hebrew, needs four at most.
+const STACKED_MARKS = /\p{M}{5,}/gu;
 // Every break the card's <pre> can show as a new line.
 const LINE_BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 // The worker's defaults, shown when the frame leaves a field out.
@@ -317,7 +321,7 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
     .replace(HIDDEN_CHARS, "\ufffd")
     .replace(STACKED_MARKS, (run) => {
       const marks = Array.from(run);
-      return marks.slice(0, 2).join("") + "\ufffd".repeat(marks.length - 2);
+      return marks.slice(0, 4).join("") + "\ufffd".repeat(marks.length - 4);
     });
 }
 
@@ -340,7 +344,8 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
 export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDeps): Promise<boolean> {
   const { artifactId, spec, signal } = request;
   const { text } = deps;
-  if (openJobQuestions.has(artifactId) || signal?.aborted) return Promise.resolve(false);
+  const grantOpen = [...openGrants.values()].some((grant) => grant.question.artifactId === artifactId);
+  if (openJobQuestions.has(artifactId) || grantOpen || signal?.aborted) return Promise.resolve(false);
   const dispatch =
     deps.dispatch ??
     ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));

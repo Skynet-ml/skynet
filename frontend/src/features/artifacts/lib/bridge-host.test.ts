@@ -1007,6 +1007,29 @@ describe("askChatForJobStart", () => {
     };
   }
 
+  it("opens no job question beside a connector question of its artifact, and no connector question beside a job question", async () => {
+    // One card of an artifact shows at a time; a hidden second card would take the place of the
+    // first one and could get the click the user meant for the first.
+    const { shown, deps } = chat();
+    const grants: ArtifactQuestion[] = [];
+    const grantDeps = { text, grant: async () => undefined, dispatch: (q: ArtifactQuestion) => grants.push(q) };
+    const ask = (connector: string) =>
+      askChatForGrant({ artifactId: "x1", connector, connectorName: connector, tool: "browse" }, grantDeps);
+    const start = () => askChatForJobStart({ artifactId: "x1", spec: { kind: "script", command: "ls" } }, deps);
+    const grant = ask("github");
+    const refused = start();
+    assert.equal(shown.length, 0);
+    assert.equal(await refused, false);
+    await grants[0]!.choose("deny");
+    assert.equal(await grant, false);
+    const job = start();
+    const blocked = ask("drive");
+    assert.equal(grants.length, 1);
+    assert.equal(await blocked, false);
+    await shown[0]!.choose(null);
+    assert.equal(await job, false);
+  });
+
   it("shows the whole spec the job gets, and answers true for an allow", async () => {
     const { shown, deps } = chat();
     const prompt = `summarize the rows ${"p".repeat(600)} END`;
@@ -1068,10 +1091,12 @@ describe("askChatForJobStart", () => {
     await shown[0]!.choose(null);
   });
 
-  it("keeps at most two marks on a letter, so stacked marks cannot draw over other lines", async () => {
+  it("keeps at most four marks on a letter, so stacked marks cannot draw over other lines", async () => {
     const { shown, deps } = chat();
-    void askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command: `e\u0301\u0302 a${"\u0316".repeat(5)}` } }, deps);
-    assert.equal(shown[0]!.detail!.split("\n")[1], "  \u2502 e\u0301\u0302 a\u0316\u0316\ufffd\ufffd\ufffd");
+    // Pointed Hebrew puts three marks on one letter (shin, dagesh, qamats, shin dot); it must show as written.
+    const command = `\u05e9\u05bc\u05b8\u05c1 a${"\u0316".repeat(6)}`;
+    void askChatForJobStart({ artifactId: "a1", spec: { kind: "script", command } }, deps);
+    assert.equal(shown[0]!.detail!.split("\n")[1], `  \u2502 \u05e9\u05bc\u05b8\u05c1 a${"\u0316".repeat(4)}\ufffd\ufffd`);
     await shown[0]!.choose(null);
   });
 
