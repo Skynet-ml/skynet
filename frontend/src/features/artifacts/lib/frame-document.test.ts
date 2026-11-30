@@ -116,9 +116,11 @@ test("the error hook posts through the parent it kept, also when the artifact re
   on.error?.({ message: "boom" });
   on.unhandledrejection?.({ reason: { message: "late" } });
   on.pagehide?.({});
-  // Only the document's own load is ready, not an image's or a script's.
-  on.load?.({ target: {} });
-  on.load?.({ target: context.document });
+  // Only the document's own load is ready, not an image's or a script's, and not one the
+  // artifact makes.
+  on.load?.({ isTrusted: true, target: {} });
+  on.load?.({ isTrusted: false, target: context.document });
+  on.load?.({ isTrusted: true, target: context.document });
   assert.deepEqual(posts, [
     { type: FRAME_ERROR, token: "t1", message: "boom" },
     { type: FRAME_ERROR, token: "t1", message: "late" },
@@ -150,12 +152,14 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
       '<a id="own" href="#own">m</a><a id="stop" href="#stop">p</a><a id="stopcancel" href="#sc">q</a><a id="win" href="#win">w</a>' +
       '<a id="nest" href="#nest">i</a><button id="btn">b</button><a id="cb" href="#cb">c</a><a id="rv" href="#rv">r</a>' +
       '<a id="flat" href="#flat">f</a><a id="proto" href="#proto">x</a><a id="protocancel" href="#pc">y</a>' +
-      '<div id="host"></div>',
+      '<a id="ctl">l</a><div id="host"></div>',
     { url: "about:srcdoc", runScripts: "outside-only" },
   );
   const { window } = dom;
   const byId = (id: string) => window.document.getElementById(id);
   window.eval(hook);
+  // The URL parser trims C0 control characters too, so this is a same-page link.
+  byId("ctl")?.setAttribute("href", "\u0001\t#ctl");
   // The artifact's own handlers: one cancels its link, one stops the click before the window.
   window.document.getElementById("own")?.addEventListener("click", (e) => e.preventDefault());
   window.document.getElementById("stop")?.addEventListener("click", (e) => e.stopPropagation());
@@ -199,6 +203,7 @@ test("a same-page link jumps inside the frame and does not move the frame to ano
   assert.deepEqual(await click(byId("spaced")?.firstElementChild), [true, "#intro"]);
   assert.deepEqual(await click(byId("coded")), [true, "#a%20b"]);
   assert.deepEqual(await click(byId("bare")), [true, ""]);
+  assert.deepEqual(await click(byId("ctl")), [true, "#ctl"]);
   assert.deepEqual(await click(byId("svg")), [true, "#step"]);
   assert.deepEqual(await click(byId("area")), [true, "#intro"]);
   assert.deepEqual(await click(shadow?.querySelector("b")), [true, "#shadow"]);

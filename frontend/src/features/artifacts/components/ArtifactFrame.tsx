@@ -51,7 +51,9 @@ export function ArtifactFrame({
     onErrorRef.current = onError;
   }, [onError]);
 
-  React.useEffect(() => {
+  // A layout effect listens before the browser runs the frame's document, so its ready
+  // message cannot come first.
+  React.useLayoutEffect(() => {
     const listen = (event: MessageEvent) => {
       // Any frame can post here; only this frame's window with its token counts.
       if (event.source !== ref.current?.contentWindow) return;

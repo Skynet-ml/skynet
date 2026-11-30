@@ -5,8 +5,8 @@
  * adds a content policy. The documents that run scripts also add a hook that
  * keeps same-page links in the frame, says when the document loaded, and posts
  * the frame's errors to the parent, which shows them and never sends them to
- * the agent on its own. The SVG document runs no scripts, so ArtifactFrame's
- * second-load check alone removes a frame that moves.
+ * the agent on its own. The SVG document runs no scripts and keeps no link
+ * targets, so nothing in it can move the frame.
  */
 
 import type { ArtifactKind } from "./types";
@@ -56,6 +56,10 @@ function script(src: string, integrity: string): string {
 // removes the frame, so the other page does not stay on screen. A second load
 // of the frame removes it too. A frame that runs scripts shows only after its
 // own document says it loaded, so a move before the first load never shows.
+// The hook is a guard against mistakes, not against a hostile artifact: the
+// artifact's code runs in the same document and can remove the hook's
+// listeners, for example with document.open(). It then can move the frame to
+// a page that never ends its load, and that page stays on screen.
 const CSP = [
   "default-src 'none'",
   `script-src 'unsafe-inline' 'unsafe-eval' ${CDN}`,
@@ -94,10 +98,10 @@ function errorHook(token: string): string {
     `<script>(function(){var P=parent,T=${t},S=document.currentScript;if(S)S.remove();` +
     `function send(m){P.postMessage({type:${type},token:T,message:m==null?"":String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
-    // The URL parser trims spaces, an inline SVG link may use xlink:href, and the path
-    // finds a link inside an open shadow root.
+    // The URL parser trims C0 control characters and spaces, an inline SVG link may use
+    // xlink:href, and the path finds a link inside an open shadow root.
     `function frag(e){var p=e.composedPath(),a=null;for(var i=0;!a&&i<p.length;i++)if(p[i].localName==="a"||p[i].localName==="area")a=p[i];` +
-    `var h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").trim();return h&&h.charAt(0)==="#"?h:null}` +
+    `var h=a&&(a.getAttribute("href")||a.getAttributeNS("http://www.w3.org/1999/xlink","href")||"").replace(/^[\\0- ]+|[\\0- ]+$/g,"");return h&&h.charAt(0)==="#"?h:null}` +
     // The capture listener adds the jump as the last listener of this click: on the window,
     // or on the link for a click that does not bubble. So every handler of the artifact
     // runs first, and a click they cancel stays theirs. A handler that stops the click
@@ -124,8 +128,9 @@ function errorHook(token: string): string {
     `addEventListener("error",function(e){send(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){send(e.reason&&e.reason.message||e.reason)});` +
     // Capture listeners on the window also see each image's and script's load. The hook's
-    // listeners come first, so the artifact cannot stop them.
-    `addEventListener("load",function(e){if(e.target===document)P.postMessage({type:${ready},token:T},"*")},true);` +
+    // listeners come first, so the artifact cannot stop them. A load event the artifact
+    // makes is not trusted, and the artifact cannot change isTrusted.
+    `addEventListener("load",function(e){if(e.isTrusted&&e.target===document)P.postMessage({type:${ready},token:T},"*")},true);` +
     `addEventListener("pagehide",function(){P.postMessage({type:${left},token:T},"*")},true);})()</script>`
   );
 }

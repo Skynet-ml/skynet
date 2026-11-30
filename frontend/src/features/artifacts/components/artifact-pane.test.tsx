@@ -754,6 +754,40 @@ void it("on a phone a placeholder's takeover and save keep the same dialog open"
   await page.unmount();
 });
 
+void it("a focused writing tab keeps the focus through its takeover and save", async () => {
+  const view = (c: never) => (
+    <>
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
+      <ArtifactCard key={(c as { id: string }).id} call={c} />
+    </>
+  );
+  const page = await mount(view(call({ id: "pending:0" })));
+  await flush();
+  const tab = () => page.host.querySelector<HTMLButtonElement>("button.truncate");
+  const button = tab();
+  assert.ok(button);
+  button.focus();
+  await page.render(view(call({ id: "c-focus", payload: { arguments: { title: "Page", kind: "html" } } })));
+  await flush();
+  await page.render(
+    view(
+      call({
+        id: "c-focus",
+        status: "done",
+        endedAt: Date.now(),
+        payload: {
+          arguments: { title: "Page", kind: "html", content: "<p>" },
+          result: { id: "a-focus", title: "Page", kind: "html", latest_version: 1 },
+        },
+      }),
+    ),
+  );
+  await flush();
+  assert.equal(tab(), button);
+  assert.equal(document.activeElement, button);
+  await page.unmount();
+});
+
 void it("a hidden pane still records the tab that a finished call opens", async () => {
   let opened = 0;
   const view = await mount(
@@ -774,24 +808,25 @@ void it("a hidden pane still records the tab that a finished call opens", async 
   await view.unmount();
 });
 
-void it("an SVG link to its own page has no target, so a click cannot move the frame", async () => {
+void it("an SVG link has no target, so a click cannot move the frame", async () => {
   const svg =
     '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a href="#x"><text>t</text></a>' +
     '<a xlink:href=" #y"><text>u</text></a><a href="https://example.test/"><text>v</text></a>' +
+    '<a xlink:href="http://example.test/"><text>w</text></a><use href="&#1;#c"/>' +
     '<linearGradient id="g" href="#x"/><defs><circle id="c" r="5"/></defs><use href="#c"/>' +
     '<use xlink:href="data:image/svg+xml,<svg/>#c"/><use href="https://example.test/i.svg#c"/></svg>';
   const view = await mount(<ArtifactPreview kind="svg" content={svg} title="Logo" onError={() => {}} />);
   const doc = view.host.querySelector("iframe")?.getAttribute("srcdoc") ?? "";
   assert.ok(doc.includes("<text>t</text>"));
-  assert.doesNotMatch(doc, /<a[^>]*href="\s*#/);
-  // A link to another page stays; the frame's second-load check handles it.
-  assert.match(doc, /<a href="https:\/\/example\.test\/">/);
+  // The SVG frame has no hook, so a page that never ends its load would stay on screen.
+  assert.doesNotMatch(doc, /<a[^>]*href/);
   // Only links lose a fragment target; a gradient still points at its source.
   assert.match(doc, /<lineargradient id="g" href="#x"/i);
   // A shape reused from the same SVG stays; a use of another file loses its target.
   assert.match(doc, /<use href="#c"><\/use>/);
-  assert.equal(doc.match(/<use/g)?.length, 3);
-  assert.doesNotMatch(doc, /<use[^>]*href="(data|https)/);
+  assert.equal(doc.match(/<use/g)?.length, 4);
+  // The URL parser trims a leading control character, so that use is local too.
+  assert.equal(doc.match(/<use[^>]*href/g)?.length, 2);
   await view.unmount();
   // The strip is local to this preview; other sanitizing keeps fragment links.
   const DOMPurify = (await import("dompurify")).default;

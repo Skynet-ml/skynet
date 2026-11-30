@@ -137,7 +137,7 @@ export function PaneHost({
             const name = tab.title || msg("artifacts.untitled");
             const active = state.selected === tab.key;
             return (
-              <div key={tab.key} className={cn(tabClass(active), "ps-2.5 pe-1")}>
+              <div key={tab.slot} className={cn(tabClass(active), "ps-2.5 pe-1")}>
                 <button
                   type="button"
                   aria-current={active || undefined}
