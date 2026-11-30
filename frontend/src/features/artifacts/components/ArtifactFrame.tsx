@@ -7,7 +7,7 @@ import { msg } from "@/shared/lib/messages";
 import { CircleNotch } from "@/shared/ui/icons";
 
 import { bindArtifactDataset, bridgeApi, grantArtifactConnector } from "../lib/api";
-import { askChatForGrant, createBridgeHost, type ConnectorGrantRequest } from "../lib/bridge-host";
+import { askChatForGrant, createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
 import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
@@ -78,6 +78,7 @@ export function ArtifactFrame({
   title,
   onError,
   artifactId = null,
+  api = bridgeApi,
 }: {
   kind: ArtifactKind;
   content: string;
@@ -85,6 +86,8 @@ export function ArtifactFrame({
   onError: (message: string) => void;
   /** The saved artifact; without it, every bridge call answers "unavailable". */
   artifactId?: string | null;
+  /** The routes the bridge calls; a host whose data is not an artifact row (SKY-1056) gives its own. */
+  api?: BridgeApi;
 }) {
   // A new document gets a new token, so a late error from the old one does not attach to it.
   const token = React.useMemo(newToken, [kind, content]);
@@ -100,6 +103,7 @@ export function ArtifactFrame({
       title={title}
       onError={onError}
       artifactId={artifactId}
+      api={api}
     />
   );
 }
@@ -112,6 +116,7 @@ function LiveFrame({
   title,
   onError,
   artifactId,
+  api,
 }: {
   doc: string;
   scripts: boolean;
@@ -119,6 +124,7 @@ function LiveFrame({
   title: string;
   onError: (message: string) => void;
   artifactId: string | null;
+  api: BridgeApi;
 }) {
   const ref = React.useRef<HTMLIFrameElement | null>(null);
   // The sandbox lets a frame move itself to another page, and the policy covers only
@@ -159,7 +165,7 @@ function LiveFrame({
       token,
       artifactId,
       frame: () => ref.current?.contentWindow,
-      api: bridgeApi,
+      api,
       onNoDataset: (id) => void askForDataset(id),
       onGrant: askForConnector,
       leaves: () => counts.current.lefts,
@@ -178,7 +184,7 @@ function LiveFrame({
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
-  }, [token, artifactId]);
+  }, [token, artifactId, api]);
 
   const waits = scripts && !ready && (loads > lefts || lefts > 0);
   const wait = loads > lefts ? READY_WAIT_MS : LEAVE_WAIT_MS;

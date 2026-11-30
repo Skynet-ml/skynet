@@ -10,11 +10,28 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { setClientLocale } from "@/shared/lib/runtime-locale";
-import type { HardeningExploit, HardeningJob, HardeningNoise, HardeningSession } from "@/shared/types/hardening";
+import type {
+  HardeningArtifact,
+  HardeningExploit,
+  HardeningJob,
+  HardeningNoise,
+  HardeningSession,
+} from "@/shared/types/hardening";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
+// The page asks the server once whether artifacts are on (SKY-1056). Answer "off" here:
+// a test must never reach the network.
+const requests: string[] = [];
+globalThis.fetch = ((input: RequestInfo | URL) => {
+  const url = String(input instanceof Request ? input.url : input);
+  requests.push(url);
+  if (!url.includes("/account/experience")) return Promise.reject(new Error(`unexpected request: ${url}`));
+  return Promise.resolve(
+    new Response(JSON.stringify({ artifacts_enabled: false }), { headers: { "content-type": "application/json" } }),
+  );
+}) as typeof fetch;
 const {
   HardenTree,
   LEAD_NODE,
@@ -366,7 +383,7 @@ void describe("HardenTree", () => {
 
 // The page owns the drawer's focused card; this host plays the page's part.
 type DrawerProps = React.ComponentProps<typeof HardenSessionDrawer>;
-function DrawerHost({ initial, ...props }: Omit<DrawerProps, "focusCard" | "onFocusCard"> & { initial: string }) {
+function DrawerHost({ initial, ...props }: Omit<DrawerProps, "focusCard" | "onFocusCard"> & { initial: string | null }) {
   const [focusCard, setFocusCard] = React.useState<string | null>(initial);
   return <HardenSessionDrawer {...props} focusCard={focusCard} onFocusCard={setFocusCard} />;
 }
@@ -500,7 +517,7 @@ void describe("HardenSessionDrawer keys after a verdict", () => {
   });
 
   // Mounts the page in review with these claims, one session per claim's session.
-  const reviewPage = async (exploits: HardeningExploit[]) => {
+  const reviewPage = async (exploits: HardeningExploit[], over: Partial<HardeningJob> = {}) => {
     const dom = new JSDOM("<div id='root'></div>", { url: "https://app.test" });
     Object.assign(globalThis, {
       window: dom.window,
@@ -512,6 +529,7 @@ void describe("HardenSessionDrawer keys after a verdict", () => {
       status: "waiting_review",
       round: 1,
       rounds_detail: [{ index: 1, status: "waiting_review", exploits, fix: null, briefs: ["Brief"], sessions }],
+      ...over,
     });
     const hardening = {
       job: j,
@@ -586,6 +604,175 @@ void describe("HardenSessionDrawer keys after a verdict", () => {
       // From the last card, it wraps to the first.
       await click(toReview(true));
       assert.equal(active(), "a");
+    } finally {
+      await React.act(async () => root.unmount());
+    }
+  });
+
+  void it("keeps today's cards and buttons while artifacts are off, even for a job with an artifact", async () => {
+    const { root, toReview, click } = await reviewPage([exploit({ id: "c1", session: 1 })], {
+      artifact: ARTIFACT,
+    });
+    try {
+      // Let the switch's answer arrive, so the check sees the page after it reads "off".
+      await React.act(async () => new Promise<void>((r) => setTimeout(r, 0)));
+      assert.ok(requests.some((u) => u.includes("/account/experience")));
+      await click(toReview(false));
+      assert.equal(document.querySelector("iframe"), null);
+      assert.equal(document.querySelector("[data-hardening-bar]"), null);
+      const buttons = [...document.querySelectorAll('[data-exploit="c1"] button')].map((b) => b.textContent);
+      assert.deepEqual(buttons, ["submit.v2.harden.exploit.confirm", "submit.v2.harden.exploit.reject"]);
+    } finally {
+      await React.act(async () => root.unmount());
+    }
+  });
+});
+
+const ARTIFACT: HardeningArtifact = {
+  kind: "html",
+  views: [
+    { exploit_id: "c1", session: 1, content: "<main>c1 view</main>", error: null },
+    { exploit_id: "e1", session: LEAD_NODE, content: "<main>e1 view</main>", error: null },
+    { exploit_id: "e2", session: LEAD_NODE, content: null, error: "view_invalid" },
+  ],
+};
+
+void describe("HardenSessionDrawer with an artifact", () => {
+  const cards = [
+    exploit({ id: "e1", session: LEAD_NODE, why_md: "Why e1 text" }),
+    exploit({ id: "e2", session: LEAD_NODE, why_md: "Why e2 text" }),
+  ];
+  const round = { index: 1, sessions: [], exploits: cards, briefs: ["Brief"], live: false };
+
+  void it("draws each session's view in a frame, and the catalog for a view with no page", () => {
+    const html = renderToStaticMarkup(
+      <DrawerHost
+        node={LEAD_NODE}
+        round={round}
+        canReview
+        busy={false}
+        toReview={2}
+        initial="e1"
+        onVerdict={() => {}}
+        onNextCard={() => {}}
+        onClose={() => {}}
+        artifact={ARTIFACT}
+        t={t}
+      />,
+    );
+    assert.equal(html.match(/<iframe/g)?.length, 1);
+    assert.doesNotMatch(html, /Why e1 text/);
+    assert.match(html, /Why e2 text/);
+    assert.equal(html.match(/data-hardening-bar="verdict"/g)?.length, 1);
+  });
+
+  void it("takes the verdict from the bar outside the frames, not from the cards", async () => {
+    const dom = new JSDOM("<div id='root'></div>", { url: "https://app.test" });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const verdicts: string[] = [];
+    const nexts: Array<string | undefined> = [];
+    const root = createRoot(document.getElementById("root")!);
+    try {
+      await React.act(async () =>
+        root.render(
+          <DrawerHost
+            node={LEAD_NODE}
+            round={round}
+            canReview
+            busy={false}
+            toReview={2}
+            initial="e1"
+            onVerdict={(id, confirmed) => verdicts.push(`${id}:${confirmed}`)}
+            onNextCard={(from) => nexts.push(from)}
+            onClose={() => {}}
+            artifact={ARTIFACT}
+            t={t}
+          />,
+        ),
+      );
+      assert.equal(document.querySelectorAll("[data-exploit] button").length, 0);
+      const bar = document.querySelector('[data-hardening-bar="verdict"]')!;
+      assert.equal(bar.closest("[data-exploit]"), null);
+      const barButton = (label: string) =>
+        [...bar.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
+      await React.act(async () => barButton("submit.v2.harden.exploit.reject").click());
+      await React.act(async () => barButton("submit.v2.harden.exploit.skip").click());
+      assert.deepEqual(verdicts, ["e1:false"]);
+      assert.deepEqual(nexts, ["e1"]);
+    } finally {
+      await React.act(async () => root.unmount());
+    }
+  });
+
+  void it("shows which card the bar acts on, keeps focus there after a verdict, and hides skip with nothing to review", async () => {
+    const dom = new JSDOM("<div id='root'></div>", { url: "https://app.test" });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const verdicts: string[] = [];
+    const drawer = (busy: boolean, toReview: number, canReview = true) => (
+      <DrawerHost
+        node={LEAD_NODE}
+        round={round}
+        canReview={canReview}
+        busy={busy}
+        toReview={toReview}
+        initial={null}
+        onVerdict={(id, confirmed) => verdicts.push(`${id}:${confirmed}`)}
+        onNextCard={() => {}}
+        onClose={() => {}}
+        artifact={ARTIFACT}
+        t={t}
+      />
+    );
+    const root = createRoot(document.getElementById("root")!);
+    const active = () => document.activeElement?.getAttribute("data-exploit");
+    const barButtons = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[data-hardening-bar="verdict"] button')].map(
+        (b) => b.textContent,
+      );
+    try {
+      // Opened while the round runs, the drawer has no bar. A poll then makes the round wait for review.
+      await React.act(async () => root.render(drawer(false, 2, false)));
+      const panel = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      assert.equal(document.activeElement === panel, true, "the panel keeps focus");
+      await React.act(async () => root.render(drawer(false, 2)));
+      // The first card's ring names the bar's target, but the poll does not move focus or scroll the user.
+      assert.match(document.querySelector('[data-exploit="e1"]')!.className, /ring-2/);
+      assert.equal(document.activeElement === panel, true, "the panel keeps focus");
+      // A click on another card makes it the bar's target.
+      const second = document.querySelector<HTMLElement>('[data-exploit="e2"]')!;
+      await React.act(async () => second.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true })));
+      assert.match(second.className, /ring-2/);
+      await React.act(async () => {
+        [...document.querySelectorAll<HTMLButtonElement>('[data-hardening-bar="verdict"] button')]
+          .find((b) => b.textContent === "submit.v2.harden.exploit.reject")!
+          .click();
+      });
+      assert.deepEqual(verdicts, ["e2:false"]);
+      verdicts.length = 0;
+      // Focus that enters a card's frame picks the card and stays in the frame.
+      const frame = document.querySelector<HTMLIFrameElement>('[data-exploit="e1"] iframe')!;
+      await React.act(async () => frame.focus());
+      assert.match(document.querySelector('[data-exploit="e1"]')!.className, /ring-2/);
+      assert.equal(document.activeElement === frame, true, "the frame keeps focus");
+      const confirm = [...document.querySelectorAll<HTMLButtonElement>('[data-hardening-bar="verdict"] button')].find(
+        (b) => b.textContent === "submit.v2.harden.exploit.confirm",
+      )!;
+      confirm.focus();
+      await React.act(async () => confirm.click());
+      await React.act(async () => root.render(drawer(true, 2)));
+      assert.deepEqual(verdicts, ["e1:true"]);
+      // Busy disabled the pressed button; focus is back on the card, not on the body.
+      assert.equal(active(), "e1");
+      await React.act(async () => root.render(drawer(false, 0)));
+      assert.deepEqual(barButtons(), ["submit.v2.harden.exploit.confirm", "submit.v2.harden.exploit.reject"]);
     } finally {
       await React.act(async () => root.unmount());
     }

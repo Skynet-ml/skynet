@@ -2,9 +2,10 @@
 
 import * as React from "react";
 import { ToolCallRow } from "@/features/agent-panel";
+import { HardeningVerdictBar, HardeningViewFrame } from "@/features/artifacts";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import type { HardeningExploit } from "@/shared/types/hardening";
+import type { HardeningArtifact, HardeningExploit } from "@/shared/types/hardening";
 import { AgentBubble } from "@/shared/ui/agent/agent-bubble";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { UserBubble } from "@/shared/ui/agent/user-bubble";
@@ -40,6 +41,9 @@ function ExploitCard({
   canReview,
   busy,
   onVerdict,
+  artifact,
+  quiet,
+  onPick,
   t,
 }: {
   exploit: HardeningExploit;
@@ -48,12 +52,18 @@ function ExploitCard({
   canReview: boolean;
   busy: boolean;
   onVerdict: (confirmed: boolean) => void;
+  /** The job's artifact: the card shows its view, and the drawer's bar holds the verdict. */
+  artifact: HardeningArtifact | null;
+  /** A card picked with no focus move (the drawer's own pick, or a click or focus in the card): it shows the ring only. */
+  quiet: React.RefObject<string | null>;
+  /** Make this card the bar's target. */
+  onPick: () => void;
   t: T;
 }) {
   const ref = React.useRef<HTMLElement>(null);
   React.useEffect(() => {
-    if (focused) ref.current?.focus();
-  }, [focused, nudge]);
+    if (focused && quiet.current !== exploit.id) ref.current?.focus();
+  }, [focused, nudge, quiet, exploit.id]);
   // A verdict sets busy, which disables the clicked button, and the browser then
   // drops focus to the body. Focus the card first, so keyboard and screen-reader
   // users keep their place.
@@ -61,6 +71,9 @@ function ExploitCard({
     ref.current?.focus();
     onVerdict(confirmed);
   };
+  const edgeCase = (
+    <EdgeCaseView tree={exploit.edge_case ?? null} patchDiff={exploit.patch_diff} whyMd={exploit.why_md} />
+  );
   const pct = new Intl.NumberFormat(getActiveIntlLocale(), { style: "percent" }).format(
     exploit.confidence,
   );
@@ -69,6 +82,10 @@ function ExploitCard({
       ref={ref}
       tabIndex={-1}
       data-exploit={exploit.id}
+      // With an artifact the bar acts on this card, so a click or focus in it (also in its frame) picks it.
+      // Focus stays where the user put it: moving it to the card would pull it out of the frame.
+      onPointerDown={artifact ? onPick : undefined}
+      onFocus={artifact ? onPick : undefined}
       className={cn(
         "space-y-3 rounded-xl border border-border/60 bg-card p-4 outline-none",
         focused && "ring-2 ring-ring/50",
@@ -94,8 +111,18 @@ function ExploitCard({
         )}
       </header>
       <p className="text-sm">{exploit.reason}</p>
-      <EdgeCaseView tree={exploit.edge_case ?? null} patchDiff={exploit.patch_diff} whyMd={exploit.why_md} />
-      {canReview && (
+      {artifact ? (
+        <HardeningViewFrame
+          exploitId={exploit.id}
+          content={artifact.views.find((v) => v.exploit_id === exploit.id)?.content ?? null}
+          nodes={exploit.edge_case ?? null}
+          title={exploit.reason}
+          fallback={edgeCase}
+        />
+      ) : (
+        edgeCase
+      )}
+      {canReview && !artifact && (
         <div className="flex flex-wrap gap-2">
           <Button
             size="sm"
@@ -134,8 +161,12 @@ function ExploitCard({
  *   focusCard: The card to focus when the drawer opens, or null.
  *   onFocusCard: Make a card the focused card (J, K, or a verdict on it).
  *   onVerdict: Record the user's verdict on a claim.
- *   onNextCard: Jump to the next card that waits for a verdict.
+ *   onNextCard: Jump to the next card that waits for a verdict, after `from`
+ *     when given, else after the focused card.
  *   onClose: Close the drawer.
+ *   artifact: The job's artifact (SKY-1056), or null for today's cards. With
+ *     it, each card shows its generated view, and one bar at the drawer's
+ *     bottom, outside every frame, holds the verdict on the focused card.
  *   t: The translator.
  */
 export function HardenSessionDrawer({
@@ -149,6 +180,7 @@ export function HardenSessionDrawer({
   onVerdict,
   onNextCard,
   onClose,
+  artifact = null,
   t,
 }: {
   node: number;
@@ -159,8 +191,9 @@ export function HardenSessionDrawer({
   focusCard: string | null;
   onFocusCard: (exploitId: string) => void;
   onVerdict: (exploitId: string, confirmed: boolean) => void;
-  onNextCard: () => void;
+  onNextCard: (from?: string) => void;
   onClose: () => void;
+  artifact?: HardeningArtifact | null;
   t: T;
 }) {
   const session = round.sessions.find((s) => s.index === node) ?? null;
@@ -173,6 +206,19 @@ export function HardenSessionDrawer({
   // wrap), so the page state does not change; the nudge still moves focus there.
   const [nudge, setNudge] = React.useState(0);
   const panel = React.useRef<HTMLElement>(null);
+  // A poll can open the bar while the user reads; its own pick must not move focus or scroll.
+  const quiet = React.useRef<string | null>(null);
+  const pick = React.useCallback(
+    (exploitId: string) => {
+      quiet.current = null;
+      onFocusCard(exploitId);
+    },
+    [onFocusCard],
+  );
+  const moveFocus = () => {
+    quiet.current = null;
+    setNudge((n) => n + 1);
+  };
 
   React.useEffect(() => {
     if (focus < 0) panel.current?.focus();
@@ -191,13 +237,24 @@ export function HardenSessionDrawer({
       const card = step ? cards[Math.min(cards.length - 1, Math.max(0, focus + step))] : undefined;
       if (!card) return;
       event.preventDefault();
-      onFocusCard(card.id);
+      pick(card.id);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, onFocusCard, cards, focus]);
+  }, [onClose, pick, cards, focus]);
 
   const running = session?.status === "running";
+  const showBar = artifact !== null && canReview && cards.length > 0;
+  const firstCard = cards[0]?.id;
+  // The bar acts on the focused card. A drawer opened from the tree has none, so the
+  // first card's ring shows which card the bar's verdict goes to.
+  React.useEffect(() => {
+    if (showBar && focus < 0 && firstCard) {
+      quiet.current = firstCard;
+      onFocusCard(firstCard);
+    }
+  }, [showBar, focus, firstCard, onFocusCard]);
+  const barCard = cards[focus] ?? cards[0] ?? null;
   const title =
     node === LEAD_NODE ? t("submit.v2.harden.tree.lead") : t("submit.v2.harden.tree.session", { i: node });
 
@@ -226,7 +283,7 @@ export function HardenSessionDrawer({
             size="sm"
             onClick={() => {
               onNextCard();
-              setNudge((n) => n + 1);
+              moveFocus();
             }}
           >
             {t("submit.v2.harden.drawer.to_review", { n: toReview })}
@@ -279,13 +336,47 @@ export function HardenSessionDrawer({
             canReview={canReview}
             busy={busy}
             onVerdict={(confirmed) => {
-              onFocusCard(exploit.id);
+              pick(exploit.id);
               onVerdict(exploit.id, confirmed);
+            }}
+            artifact={artifact}
+            quiet={quiet}
+            onPick={() => {
+              quiet.current = exploit.id;
+              onFocusCard(exploit.id);
             }}
             t={t}
           />
         ))}
       </div>
+      {showBar && barCard && (
+        <HardeningVerdictBar
+          mode="verdict"
+          busy={busy}
+          current={barCard.user_verdict}
+          labels={{
+            bar: t("submit.v2.harden.bar.verdict"),
+            confirm: t("submit.v2.harden.exploit.confirm"),
+            reject: t("submit.v2.harden.exploit.reject"),
+            skip: t("submit.v2.harden.exploit.skip"),
+          }}
+          onVerdict={(confirmed) => {
+            // Busy disables the pressed button and the browser drops focus to the
+            // body; the nudge puts focus back on the card, as the card buttons do.
+            pick(barCard.id);
+            moveFocus();
+            onVerdict(barCard.id, confirmed);
+          }}
+          onSkip={
+            toReview > 0
+              ? () => {
+                  onNextCard(barCard.id);
+                  moveFocus();
+                }
+              : undefined
+          }
+        />
+      )}
     </aside>
   );
 }
