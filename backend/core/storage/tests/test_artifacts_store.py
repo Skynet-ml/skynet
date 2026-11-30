@@ -23,6 +23,7 @@ from ..artifacts import (
     ArtifactEditMatchError,
     ArtifactNotFoundError,
     ArtifactStore,
+    ArtifactTextUnstorableError,
     delete_conversation_artifacts,
 )
 from ..models import (
@@ -165,6 +166,25 @@ def test_content_above_one_megabyte_is_refused(engine: Engine) -> None:
         store.rewrite(_OWNER, created.id, content="é" * (MAX_CONTENT_BYTES // 2 + 1))
     with pytest.raises(ArtifactContentTooLargeError):
         store.update(_OWNER, created.id, old_string="x" * MAX_CONTENT_BYTES, new_string="x" * (MAX_CONTENT_BYTES + 1))
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
+def test_unstorable_text_is_refused(engine: Engine, bad: str) -> None:
+    """A NUL or a lone surrogate is refused before the write; an unstorable id is not found."""
+    store = ArtifactStore(engine)
+    base = {"conversation_id": "chat-owner", "kind": "code", "title": "t", "content": "x"}
+    for field in ("title", "content", "dataset_id", "message_id"):
+        with pytest.raises(ArtifactTextUnstorableError):
+            store.create(_OWNER, **{**base, field: bad})
+    created = store.create(_OWNER, **base)
+    with pytest.raises(ArtifactTextUnstorableError):
+        store.rewrite(_OWNER, created.id, content=bad)
+    with pytest.raises(ArtifactTextUnstorableError):
+        store.update(_OWNER, created.id, old_string="x", new_string=bad)
+    with pytest.raises(ArtifactNotFoundError):
+        store.get(_OWNER, bad)
+    assert store.list_for_conversation(_OWNER, bad) == []
+    assert store.get(_OWNER, created.id).latest_version == 1
 
 
 def test_another_account_cannot_read_or_change(engine: Engine) -> None:

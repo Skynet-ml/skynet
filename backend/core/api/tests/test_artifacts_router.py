@@ -8,8 +8,11 @@ the exact-match update, chat deletion, the ``agent`` tag and the
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select
@@ -18,7 +21,14 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...storage.artifacts import MAX_CONTENT_BYTES
-from ...storage.models import AgentConversationModel, ArtifactModel, ArtifactVersionModel, Base
+from ...storage.models import (
+    AgentConversationModel,
+    ArtifactModel,
+    ArtifactVersionModel,
+    Base,
+    DatasetModel,
+    DatasetShareGrantModel,
+)
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -84,11 +94,45 @@ class _Harness:
                 content={"detail": exc.detail, "code": exc.code, "params": exc.params},
             )
 
+        @self.app.exception_handler(RequestValidationError)
+        async def _validation_error_handler(_request, _exc: RequestValidationError) -> JSONResponse:
+            """Mirror the app-level 422, which does not echo the input back."""
+            return JSONResponse(status_code=422, content={"code": "invalid_request"})
+
         self.client = TestClient(self.app)
         with Session(self.store.engine) as session:
             session.add(AgentConversationModel(id="chat-a", username="alice", title="a"))
             session.add(AgentConversationModel(id="chat-b", username="bob", title="b"))
+            for dataset_id, owner in (("ds-alice", "alice"), ("ds-bob", "bob")):
+                session.add(
+                    DatasetModel(
+                        id=dataset_id,
+                        owner_username=owner,
+                        name=dataset_id,
+                        row_count=1,
+                        column_count=1,
+                        byte_size=1,
+                        stored_bytes=1,
+                        content_hash="0" * 64,
+                    )
+                )
             session.commit()
+            session.add(
+                DatasetShareGrantModel(dataset_id="ds-bob", grantee_username="alice", role="editor", created_by="bob")
+            )
+            session.commit()
+
+    def post_escaped(self, path: str, body: dict) -> object:
+        """Post a JSON body with every non-ASCII character escaped, as a lone surrogate needs.
+
+        Args:
+            path: The route.
+            body: The body.
+
+        Returns:
+            The response.
+        """
+        return self.client.post(path, content=json.dumps(body), headers={"content-type": "application/json"})
 
     def create(self, **overrides: object) -> dict:
         """Create an artifact as the current user and return its body.
@@ -143,7 +187,7 @@ def test_every_route_is_404_when_the_switch_is_off(harness: _Harness, monkeypatc
 
 def test_create_get_and_list(harness: _Harness) -> None:
     """Create returns the contract fields; get and list return the same artifact."""
-    created = harness.create(dataset_id="ds-1", message_id="msg-1")
+    created = harness.create(dataset_id="ds-alice", message_id="msg-1")
     assert set(created) == {
         "id",
         "conversation_id",
@@ -157,7 +201,7 @@ def test_create_get_and_list(harness: _Harness) -> None:
         "updated_at",
     }
     assert created["latest_version"] == 1
-    assert created["dataset_id"] == "ds-1"
+    assert created["dataset_id"] == "ds-alice"
     assert created["budget_cap_cents"] is None
     assert harness.client.get(f"/artifacts/{created['id']}").json() == created
     listed = harness.client.get("/artifacts", params={"conversation_id": "chat-a"}).json()
@@ -219,6 +263,52 @@ def test_unknown_kind_is_422(harness: _Harness) -> None:
         "/artifacts", json={"conversation_id": "chat-a", "kind": "pdf", "title": "t", "content": "x"}
     )
     assert response.status_code == 422
+
+
+# Pydantic refuses a lone surrogate in a string field with a length limit
+# (title, message_id, old_string), so that field answers the plain validation
+# 422. Every other value reaches the store, which refuses it with its own code.
+@pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
+def test_unstorable_text_is_422(harness: _Harness, bad: str) -> None:
+    """A NUL or a lone surrogate in a written text field answers 422 and writes nothing."""
+    limited = "invalid_request" if "\ud800" in bad else "artifacts.text_unstorable"
+    stored = "artifacts.text_unstorable"
+    # Stored content never holds a NUL, so a NUL old_string simply does not match.
+    no_match = "invalid_request" if "\ud800" in bad else "artifacts.update.no_match"
+    base = {"conversation_id": "chat-a", "kind": "code", "title": "t", "content": "x"}
+    aid = harness.create(content="one")["id"]
+    writes = [
+        ("/artifacts", {**base, "title": bad}, limited),
+        ("/artifacts", {**base, "content": bad}, stored),
+        ("/artifacts", {**base, "message_id": bad}, limited),
+        (f"/artifacts/{aid}/rewrite", {"content": bad}, stored),
+        (f"/artifacts/{aid}/rewrite", {"content": "x", "message_id": bad}, limited),
+        (f"/artifacts/{aid}/update", {"old_string": "one", "new_string": bad}, stored),
+        (f"/artifacts/{aid}/update", {"old_string": "one", "new_string": "x", "message_id": bad}, limited),
+        (f"/artifacts/{aid}/update", {"old_string": bad, "new_string": "x"}, no_match),
+    ]
+    for path, body, code in writes:
+        response = harness.post_escaped(path, body)
+        assert (response.status_code, response.json()["code"]) == (422, code), body
+    assert harness.client.get(f"/artifacts/{aid}").json()["latest_version"] == 1
+    assert [a["id"] for a in harness.client.get("/artifacts", params={"conversation_id": "chat-a"}).json()] == [aid]
+
+
+@pytest.mark.parametrize(
+    ("dataset_id", "status"), [("ds-alice", 201), ("ds-bob", 404), ("ds-missing", 404), ("ds\x00", 404)]
+)
+def test_create_binds_only_an_owned_dataset(harness: _Harness, dataset_id: str, status: int) -> None:
+    """Only the caller's own dataset binds; a shared, foreign or missing dataset answers 404."""
+    response = harness.post_escaped(
+        "/artifacts",
+        {"conversation_id": "chat-a", "kind": "code", "title": "t", "content": "x", "dataset_id": dataset_id},
+    )
+    assert response.status_code == status, response.text
+    if status == 201:
+        assert response.json()["dataset_id"] == "ds-alice"
+    else:
+        assert response.json()["code"] == "dataset.library.not_found"
+        assert harness.client.get("/artifacts", params={"conversation_id": "chat-a"}).json() == []
 
 
 def test_another_account_gets_404(harness: _Harness) -> None:

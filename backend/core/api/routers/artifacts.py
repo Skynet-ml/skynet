@@ -13,26 +13,30 @@ Hidden from the public Scalar reference.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...storage.artifacts import (
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
+    ArtifactKind,
     ArtifactNotFoundError,
     ArtifactRecord,
     ArtifactStore,
+    ArtifactTextUnstorableError,
     ArtifactVersionRecord,
+    is_storable,
 )
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..dataset_access import resolve_effective_role
 from ..errors import DomainError
+from ..sharing_access import ShareRole
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
-
-ArtifactKind = Literal["markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"]
 
 
 # The body of ``POST /artifacts``.
@@ -150,6 +154,15 @@ def _too_large() -> DomainError:
     return DomainError("artifacts.content_too_large", status=413)
 
 
+def _unstorable() -> DomainError:
+    """Build the 422 for text that holds a NUL or a lone surrogate.
+
+    Returns:
+        The error.
+    """
+    return DomainError("artifacts.text_unstorable", status=422)
+
+
 def create_artifacts_router(*, job_store: Any) -> APIRouter:
     """Build the artifact routes.
 
@@ -161,6 +174,26 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
     """
     router = APIRouter(dependencies=[Depends(_require_enabled)])
     store = ArtifactStore(job_store.engine)
+
+    def _require_own_dataset(dataset_id: str, user: AuthenticatedUser) -> None:
+        """Refuse a dataset that does not exist or that the caller does not own.
+
+        A later artifact change reads the rows of the bound dataset, so a
+        shared or foreign dataset must not bind (SKY-1049).
+
+        Args:
+            dataset_id: The dataset the artifact binds to.
+            user: The caller.
+
+        Raises:
+            DomainError: 404 ``dataset.library.not_found`` when the dataset is
+                missing or not the caller's.
+        """
+        if is_storable(dataset_id):
+            with Session(job_store.engine) as session:
+                if resolve_effective_role(session, dataset_id, user) is ShareRole.owner:
+                    return
+        raise DomainError("dataset.library.not_found", status=404)
 
     @router.post(
         "/artifacts",
@@ -181,8 +214,11 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             The new artifact at version 1.
 
         Raises:
-            DomainError: 404 when the chat is not the caller's; 413 above 1 MB.
+            DomainError: 404 when the chat or the dataset is not the caller's;
+                422 when a text field holds a NUL or a lone surrogate; 413 above 1 MB.
         """
+        if body.dataset_id is not None:
+            _require_own_dataset(body.dataset_id, user)
         try:
             record = store.create(
                 user.username,
@@ -195,6 +231,8 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             )
         except ArtifactNotFoundError:
             raise _not_found() from None
+        except ArtifactTextUnstorableError:
+            raise _unstorable() from None
         except ArtifactContentTooLargeError:
             raise _too_large() from None
         return _artifact(record)
@@ -220,12 +258,15 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             The artifact at its new version.
 
         Raises:
-            DomainError: 404 when not found for the caller; 413 above 1 MB.
+            DomainError: 404 when not found for the caller; 422 when the text
+                holds a NUL or a lone surrogate; 413 above 1 MB.
         """
         try:
             record = store.rewrite(user.username, artifact_id, content=body.content, message_id=body.message_id)
         except ArtifactNotFoundError:
             raise _not_found() from None
+        except ArtifactTextUnstorableError:
+            raise _unstorable() from None
         except ArtifactContentTooLargeError:
             raise _too_large() from None
         return _artifact(record)
@@ -250,7 +291,8 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
 
         Raises:
             DomainError: 404 when not found for the caller; 422 when the text
-                occurs 0 times or more than once; 413 when the result is above 1 MB.
+                occurs 0 times or more than once, or when ``new_string`` holds a
+                NUL or a lone surrogate; 413 when the result is above 1 MB.
         """
         try:
             record = store.update(
@@ -262,6 +304,8 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             )
         except ArtifactNotFoundError:
             raise _not_found() from None
+        except ArtifactTextUnstorableError:
+            raise _unstorable() from None
         except ArtifactEditMatchError as exc:
             code = "artifacts.update.no_match" if exc.count == 0 else "artifacts.update.multiple_matches"
             raise DomainError(code, status=422, count=exc.count) from None

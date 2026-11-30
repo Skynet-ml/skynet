@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy import delete, select
@@ -27,7 +28,7 @@ from .models import (
     ArtifactVersionModel,
 )
 
-ARTIFACT_KINDS = ("markdown", "code", "html", "svg", "diagram", "react", "component_view", "app")
+ArtifactKind = Literal["markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"]
 MAX_CONTENT_BYTES = 1024 * 1024
 
 # The tables that hang off one artifact. Postgres cascades them from the
@@ -49,6 +50,10 @@ class ArtifactNotFoundError(LookupError):
 
 class ArtifactContentTooLargeError(ValueError):
     """The content of a version is larger than :data:`MAX_CONTENT_BYTES`."""
+
+
+class ArtifactTextUnstorableError(ValueError):
+    """A text field holds a NUL or a lone surrogate, which PostgreSQL text cannot store."""
 
 
 class ArtifactEditMatchError(ValueError):
@@ -103,6 +108,39 @@ def _check_size(content: str) -> None:
     """
     if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
         raise ArtifactContentTooLargeError
+
+
+def is_storable(value: str | None) -> bool:
+    """Tell whether a PostgreSQL text column can hold a value.
+
+    Args:
+        value: The text, or ``None``.
+
+    Returns:
+        False when the text holds a NUL or a lone surrogate, which UTF-8 cannot encode.
+    """
+    if value is None:
+        return True
+    if "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _check_storable(*values: str | None) -> None:
+    """Refuse text that a PostgreSQL text column cannot hold.
+
+    Args:
+        values: The text fields of one write.
+
+    Raises:
+        ArtifactTextUnstorableError: When a value holds a NUL or a lone surrogate.
+    """
+    if not all(is_storable(value) for value in values):
+        raise ArtifactTextUnstorableError
 
 
 def _match_count(content: str, old_string: str) -> int:
@@ -239,6 +277,8 @@ class ArtifactStore:
         Raises:
             ArtifactNotFoundError: When it does not exist or another account owns it.
         """
+        if not is_storable(artifact_id):
+            raise ArtifactNotFoundError
         query = select(ArtifactModel).where(ArtifactModel.id == artifact_id, ArtifactModel.username == username)
         if lock:
             query = query.with_for_update()
@@ -302,7 +342,7 @@ class ArtifactStore:
         Args:
             username: The owner.
             conversation_id: The owner's chat that the artifact belongs to.
-            kind: One of :data:`ARTIFACT_KINDS`.
+            kind: One of :data:`ArtifactKind`.
             title: The title.
             content: The full content of version 1.
             dataset_id: The dataset the artifact binds to, if any.
@@ -313,8 +353,10 @@ class ArtifactStore:
 
         Raises:
             ArtifactNotFoundError: When the chat does not exist for this owner.
+            ArtifactTextUnstorableError: When a text field holds a NUL or a lone surrogate.
             ArtifactContentTooLargeError: When the content is too large.
         """
+        _check_storable(conversation_id, title, content, dataset_id, message_id)
         _check_size(content)
         with Session(self._engine) as session:
             chat = session.get(AgentConversationModel, conversation_id)
@@ -352,8 +394,10 @@ class ArtifactStore:
 
         Raises:
             ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactTextUnstorableError: When the content or message id holds a NUL or a lone surrogate.
             ArtifactContentTooLargeError: When the content is too large.
         """
+        _check_storable(content, message_id)
         _check_size(content)
         with Session(self._engine) as session:
             row = self._owned(session, username, artifact_id, lock=True)
@@ -382,9 +426,13 @@ class ArtifactStore:
 
         Raises:
             ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactTextUnstorableError: When ``new_string`` or the message id holds a NUL or a lone surrogate.
             ArtifactEditMatchError: When ``old_string`` does not occur exactly once.
             ArtifactContentTooLargeError: When the result is too large.
         """
+        # Stored content is always storable, so an unstorable old_string never
+        # matches and gets the no-match answer.
+        _check_storable(new_string, message_id)
         with Session(self._engine) as session:
             row = self._owned(session, username, artifact_id, lock=True)
             current = self._content(session, row.id, row.latest_version)
@@ -422,6 +470,8 @@ class ArtifactStore:
         Returns:
             The artifacts with their newest content; empty for another account's chat.
         """
+        if not is_storable(conversation_id):
+            return []
         with Session(self._engine) as session:
             rows = session.execute(
                 select(ArtifactModel, ArtifactVersionModel.content)
