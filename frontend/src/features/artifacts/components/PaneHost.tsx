@@ -28,7 +28,7 @@ export function ArtifactDialog({
   onVersion: (version: number | null) => void;
   onTitle?: (title: string) => void;
   onSendError?: (prompt: string) => void;
-  /** Bring the chat on screen before "Show in chat" scrolls to the card. */
+  /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
 }) {
   // "Show in chat" and "Send to agent" close the dialog first; the scroll waits for its focus to go back.
@@ -100,7 +100,7 @@ export function PaneHost({
   /** An artifact opened or the agent started one, so the host shows the pane. */
   onOpen?: () => void;
   onSendError?: (prompt: string) => void;
-  /** Bring the chat on screen before "Show in chat" scrolls to the card. */
+  /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
 }) {
   const root = React.useRef<HTMLDivElement>(null);

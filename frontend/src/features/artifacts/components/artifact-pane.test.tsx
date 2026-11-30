@@ -709,6 +709,45 @@ void it("on a phone Show in chat closes the dialog, shows the chat and focuses t
   respond = RESPOND;
 });
 
+void it("Show in chat waits for a chat that the host shows in a later render", async () => {
+  respond = NO_MESSAGE;
+  const g = globalThis as { CSS?: unknown };
+  const hadCss = "CSS" in g;
+  if (!hadCss) g.CSS = { escape: (v: string) => v };
+  const proto = dom.window.HTMLElement.prototype as { scrollIntoView?: (this: HTMLElement) => void };
+  const oldScroll = proto.scrollIntoView;
+  const hiddenAtScroll: boolean[] = [];
+  proto.scrollIntoView = function () {
+    hiddenAtScroll.push(Boolean(this.closest(".hidden")));
+  };
+  const view = await mount(
+    <>
+      <div className="hidden" data-chat="">
+        <ArtifactCard call={finished({ id: "c-late-chat", endedAt: 0 })} />
+      </div>
+      <PaneHost
+        changes={<p>{CHANGES_TEXT}</p>}
+        onShowChat={() => {
+          setTimeout(() => view.host.querySelector("[data-chat]")?.classList.remove("hidden"), 5);
+        }}
+      />
+    </>,
+  );
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  const button = document.querySelector<HTMLElement>(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
+  assert.ok(button);
+  await act(async () => button.click());
+  await act(async () => new Promise<void>((r) => setTimeout(r, 30)));
+  assert.deepEqual(hiddenAtScroll, [false], "the scroll waits until the chat shows");
+  assert.equal(document.activeElement, view.host.querySelector('[data-artifact-card="a1:1"]'));
+  await view.unmount();
+  proto.scrollIntoView = oldScroll;
+  if (!oldScroll) delete proto.scrollIntoView;
+  if (!hadCss) delete g.CSS;
+  respond = RESPOND;
+});
+
 void it("Send to agent sends the error and shows the chat; on a phone it closes the dialog first", async () => {
   respond = (url) =>
     Promise.resolve(

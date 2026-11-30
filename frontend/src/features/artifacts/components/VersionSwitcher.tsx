@@ -55,21 +55,27 @@ export function useChatCard(key: string | null) {
  * Args:
  *   artifactId: The artifact.
  *   version: The version's number.
+ *   frames: How many more frames to wait for a hidden card to show.
  *
  * Returns:
  *   False when the chat does not show that card.
  */
-export function showInChat(artifactId: string, version: number): boolean {
+export function showInChat(artifactId: string, version: number, frames = 10): boolean {
   const card = document.querySelector<HTMLElement>(
     `[data-artifact-card="${CSS.escape(cardKey(artifactId, version))}"]`,
   );
   if (!card) return false;
+  // The host shows the chat in a React render that can come after this frame, so a hidden card waits for it.
+  if (frames > 0 && card.closest(".hidden")) {
+    requestAnimationFrame(() => void showInChat(artifactId, version, frames - 1));
+    return true;
+  }
   card.scrollIntoView({ block: "center", behavior: "smooth" });
   card.focus({ preventScroll: true });
   return true;
 }
 
-/** The version menu: every version, newest first, and a link to the chat message of the shown one. */
+/** The version menu: every version, newest first, and a link to the chat card of the shown one. */
 export function VersionSwitcher({
   artifactId,
   versions,
