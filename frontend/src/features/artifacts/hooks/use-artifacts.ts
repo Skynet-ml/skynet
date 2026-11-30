@@ -127,21 +127,30 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
   if (inner.type === "draft") {
     // Chunks come fast, so without this a closed writing tab would come back at once. A
     // call sends its text once, so the closed call keeps it for a reopen to show. A
-    // second call on the same artifact stays closed too, as the tab holds one writer.
+    // second call on the same closed artifact stays closed too, as the tab holds one
+    // writer. A tab the user left open still shows the other calls' drafts.
     const { callId, replaces, artifactId, content } = inner.draft;
     const key = artifactId ?? draftKey(callId);
     if (replaces && has(replaces))
       return { ...state, closed: [...without(replaces), { callId, key, draft: content }] };
     if (has(callId))
       return { ...state, closed: closed.map((c) => (c.callId === callId ? { ...c, draft: content } : c)) };
-    if (closed.some((c) => c.key === key)) return { ...state, closed: [...closed, { callId, key, draft: content }] };
+    if (!state.tabs.some((t) => t.key === key) && closed.some((c) => c.key === key)) {
+      // The call's placeholder tab goes, as no later event of the call names it. As with a
+      // row the turn takes away, the view goes back to Changes, so a phone opens no dialog.
+      const gone = replaces ? draftKey(replaces) : null;
+      const next = gone ? reduceTabs(state, { type: "close", key: gone }) : state;
+      const selected = state.selected === gone ? CHANGES_TAB : next.selected;
+      return { tabs: next.tabs, selected, closed: [...closed, { callId, key, draft: content }] };
+    }
   } else if (inner.type === "open") {
     // The saved artifact is news, so the finished call still opens its tab once. The open
     // shows the newest other call whose tab the user closed, so the tab writes again for
     // that call and its next chunk does not select it. A tab that a call writes keeps it.
     const others = closed.filter((c) => c.callId !== inner.callId);
     const writers = others.filter((c) => c.key === inner.id);
-    if (!state.tabs.some((t) => t.key === inner.id && t.writing)) lifted = writers[writers.length - 1];
+    if (!state.tabs.some((t) => t.key === inner.id && t.writing && t.callId !== inner.callId))
+      lifted = writers[writers.length - 1];
     const kept = others.filter((c) => c.key !== inner.id);
     if (kept.length !== closed.length) closed = kept;
   } else if (inner.type === "draft_end" && has(inner.callId)) {
@@ -187,7 +196,9 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       // An older call's save reloads the artifact but keeps a newer call's draft on screen.
       if (existing?.writing && action.callId && existing.callId !== action.callId)
         return {
-          tabs: state.tabs.map((t) => (t.key === action.id ? { ...t, reload: t.reload + 1 } : t)),
+          tabs: state.tabs.map((t) =>
+            t.key === action.id ? { ...t, reload: t.reload + 1, saved: t.reload + 1 } : t,
+          ),
           selected: action.id,
         };
       const tab: PaneTab = {

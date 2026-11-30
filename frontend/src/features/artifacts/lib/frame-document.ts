@@ -95,7 +95,7 @@ function errorHook(token: string): string {
   // load another page into the frame. The hook sets the frame's own hash instead, so the
   // browser finds the target, sets :target and fires hashchange.
   return (
-    `<script>(function(){var P=parent,T=${t},S=document.currentScript;if(S)S.remove();` +
+    `<script>(function(){"use strict";var P=parent,T=${t},S=document.currentScript;if(S)S.remove();` +
     `function send(m){P.postMessage({type:${type},token:T,message:m==null?"":String(m).slice(0,2000)},"*")}` +
     `window.__skynetError=send;` +
     // The URL parser trims C0 control characters and spaces, an inline SVG link may use

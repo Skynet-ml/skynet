@@ -33,6 +33,10 @@ export function ArtifactDialog({
 }) {
   // "Show in chat" closes the dialog first; the scroll waits for its focus to go back.
   const showAfterClose = React.useRef<(() => void) | null>(null);
+  // The dialog has no trigger, so Radix would put the focus on the body when it closes.
+  const [opener] = React.useState(() =>
+    typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null),
+  );
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
@@ -42,7 +46,11 @@ export function ArtifactDialog({
         style={{ zIndex: 50 }}
         onCloseAutoFocus={(event) => {
           const show = showAfterClose.current;
-          if (!show) return;
+          if (!show) {
+            if (!opener?.isConnected) return;
+            event.preventDefault();
+            return opener.focus();
+          }
           showAfterClose.current = null;
           event.preventDefault();
           onShowChat?.();

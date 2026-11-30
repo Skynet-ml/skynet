@@ -296,6 +296,65 @@ void it("an older call's end or save leaves a newer call's draft of the same art
   assert.equal(state.tabs[0]?.draft, null);
 });
 
+void it("a call that starts on a closed artifact takes its placeholder's tab away", () => {
+  const draft = (callId: string, artifactId: string | null, replaces?: string) =>
+    ({ type: "draft", draft: { callId, artifactId, replaces, title: "T", kind: "html", content: callId } }) as const;
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "X" });
+  state = paneReducer(state, draft("c1", "X"));
+  state = paneReducer(state, draft("pending:1", null));
+  state = paneReducer(state, { type: "close", key: "X" });
+  state = paneReducer(state, draft("c2", "X", "pending:1"));
+  assert.deepEqual(state.tabs, [], "no placeholder stays Writing");
+  assert.equal(state.selected, CHANGES_TAB);
+  assert.deepEqual(
+    state.closed.map((c) => c.callId),
+    ["c1", "c2"],
+  );
+});
+
+void it("a call whose placeholder the user closed stays closed, but other calls still write the open tab", () => {
+  const draft = (callId: string, artifactId: string | null, replaces?: string) =>
+    ({ type: "draft", draft: { callId, artifactId, replaces, title: "T", kind: "html", content: callId } }) as const;
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1" });
+  state = paneReducer(state, draft("pending:0", null));
+  state = paneReducer(state, { type: "close", key: "draft:pending:0" });
+  state = paneReducer(state, draft("B", "a1", "pending:0"));
+  assert.deepEqual(
+    state.closed.map((c) => c.callId),
+    ["B"],
+  );
+  assert.equal(state.tabs[0]?.writing, false);
+  state = paneReducer(state, draft("C", "a1"));
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.tabs[0]?.callId, "C");
+  assert.equal(state.tabs[0]?.writing, true);
+});
+
+void it("a call's save lifts a closed call of the same artifact, also when the call wrote the tab", () => {
+  const tab = { key: "X", slot: "X", id: "X", title: "", kind: null, version: null, failed: false, reload: 1, saved: 0 };
+  const state = paneReducer(
+    {
+      tabs: [{ ...tab, writing: true, callId: "c1", draft: "one" }],
+      selected: "X",
+      closed: [{ callId: "c2", key: "X", draft: "two" }],
+    },
+    { type: "open", id: "X", callId: "c1" },
+  );
+  assert.equal(state.tabs[0]?.writing, true);
+  assert.equal(state.tabs[0]?.callId, "c2");
+  assert.equal(state.tabs[0]?.draft, "two");
+  assert.deepEqual(state.closed, []);
+});
+
+void it("an older call's save under a newer writer marks the save, so a read from before it goes", () => {
+  let state = paneReducer(EMPTY_PANE, { type: "open", id: "a1" });
+  state = paneReducer(state, { type: "draft", draft: { callId: "c2", artifactId: "a1", title: "T", kind: "html", content: null } });
+  const before = state.tabs[0]?.reload ?? 0;
+  state = paneReducer(state, { type: "open", id: "a1", callId: "c1" });
+  assert.equal(state.tabs[0]?.reload, before + 1);
+  assert.equal(state.tabs[0]?.saved, before + 1);
+});
+
 void it("a tool_pending row opens a Writing tab at once; its start takes it over; an error shows the failure", async () => {
   const card = (c: never) => (
     <>
@@ -610,9 +669,21 @@ void it("with no pane on screen a card click opens the artifact full screen", as
   );
   await flush();
   assert.equal(document.querySelector('[role="dialog"]'), null);
-  await act(async () => view.host.querySelector<HTMLButtonElement>("button")?.click());
+  const card = view.host.querySelector<HTMLButtonElement>("button");
+  card?.focus();
+  await act(async () => card?.click());
   await flush();
   assert.ok(document.querySelector('[role="dialog"]')?.textContent?.includes("Solo"));
+  // Focus lands on the back control and opens its tooltip; the first Escape closes the tooltip.
+  for (let n = 0; n < 2 && document.querySelector('[role="dialog"]'); n++)
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  await flush();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.equal(document.activeElement, card, "focus goes back to the card");
   await view.unmount();
 });
 

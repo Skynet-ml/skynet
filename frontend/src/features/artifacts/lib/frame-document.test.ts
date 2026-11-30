@@ -144,6 +144,19 @@ test("an error with no text posts an empty message, not \"undefined\"", () => {
   assert.equal(parseFrameError({ type: FRAME_ERROR, token: "a", message: "" }, "a"), "");
 });
 
+test("the artifact cannot get the hook's listeners through a getter's caller", () => {
+  const hook = /<script>(\(function\(\)\{[\s\S]*?)<\/script>/.exec(frameDocument("html", "", "t1")?.doc ?? "")?.[1];
+  assert.ok(hook);
+  const { window } = new JSDOM("", { url: "about:srcdoc", runScripts: "outside-only" });
+  window.eval(hook);
+  // Artifact code is sloppy, so its getter can read `caller`; a strict caller shows as null.
+  window.eval(
+    'window.got="unset";Object.defineProperty(ErrorEvent.prototype,"message",{configurable:true,get:function g(){window.got=g.caller;return "x"}})',
+  );
+  window.dispatchEvent(new window.ErrorEvent("error"));
+  assert.equal((window as unknown as { got: unknown }).got, null);
+});
+
 test("a same-page link jumps inside the frame and does not move the frame to another page", async () => {
   const hook = /<script>(\(function\(\)\{[\s\S]*?)<\/script>/.exec(frameDocument("html", "", "t1")?.doc ?? "")?.[1];
   assert.ok(hook);
