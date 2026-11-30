@@ -246,7 +246,8 @@ class ProviderKeyView:
     optional custom endpoint, ``status`` the verification state, and ``added_at``
     the ISO-8601 instant the connection was saved. ``disabled`` marks a key the
     run path never uses, and ``sort_order`` is its place in the account's key
-    order. The plaintext secret never appears here.
+    order. The four routing flags are the key's mode (SKY-959): all off is
+    prefer. The plaintext secret never appears here.
     """
 
     id: str
@@ -258,6 +259,10 @@ class ProviderKeyView:
     added_at: str
     disabled: bool = False
     sort_order: int = 0
+    is_fallback: bool = False
+    is_required: bool = False
+    is_byok_only: bool = False
+    is_exclusive: bool = False
 
 
 @dataclass(frozen=True)
@@ -273,6 +278,21 @@ class ResolvedConnection:
     secret: str
     api_base: str | None
     params: dict[str, Any]
+    plan: RoutePlan | None = None
+
+
+@dataclass(frozen=True)
+class RoutePlan:
+    """The order in which a run tries one provider's routes (SKY-959).
+
+    ``keys`` are the enabled keys that are not fallbacks, in key order. When
+    ``managed`` is set, Skynet's managed route comes next. ``fallbacks`` are
+    the enabled fallback keys, tried last.
+    """
+
+    keys: tuple[ResolvedConnection, ...]
+    fallbacks: tuple[ResolvedConnection, ...]
+    managed: bool
 
 
 @dataclass(frozen=True)
@@ -315,7 +335,29 @@ def _row_view(row: BillingProviderKeyModel) -> ProviderKeyView:
         added_at=row.created_at.isoformat(),
         disabled=bool(row.disabled),
         sort_order=row.sort_order or 0,
+        is_fallback=bool(row.is_fallback),
+        is_required=bool(row.is_required),
+        is_byok_only=bool(row.is_byok_only),
+        is_exclusive=bool(row.is_exclusive),
     )
+
+
+def _check_modes(*, is_fallback: bool, is_byok_only: bool, is_exclusive: bool) -> None:
+    """Refuse a fallback key that also forbids the managed route.
+
+    A fallback key comes after the managed route, and BYOK only and exclusive
+    forbid that route, so the pair has no order that honours both.
+
+    Args:
+        is_fallback: The key comes after the managed route.
+        is_byok_only: The key's provider never uses the managed route.
+        is_exclusive: The key's models use only this key.
+
+    Raises:
+        ValueError: When the key is a fallback and also BYOK only or exclusive.
+    """
+    if is_fallback and (is_byok_only or is_exclusive):
+        raise ValueError("A fallback key cannot be BYOK only or exclusive.")
 
 
 def _active_rows(
@@ -353,9 +395,10 @@ def _active_rows(
 def _run_row(rows: list[BillingProviderKeyModel], *, verified_only: bool) -> BillingProviderKeyModel | None:
     """Pick the key the run path uses from one provider's ordered rows.
 
-    The run path uses the first enabled key by ``sort_order``, so the key
-    order the user sets is the order runs follow. Falling back to a later key
-    is routing (a later SKY-958 child), not part of this pick.
+    The run path uses the first enabled key by ``sort_order`` that is not a
+    fallback key, so the key order the user sets is the order runs follow.
+    When every enabled key is a fallback key, the first one is the pick. The
+    later keys are in the route plan (SKY-959), not in this pick.
 
     Args:
         rows: One provider's rows that are not deleted, in key order.
@@ -364,7 +407,8 @@ def _run_row(rows: list[BillingProviderKeyModel], *, verified_only: bool) -> Bil
     Returns:
         The chosen row, or ``None`` when no enabled key qualifies.
     """
-    first = next((row for row in rows if not row.disabled), None)
+    enabled = [row for row in rows if not row.disabled]
+    first = next((row for row in enabled if not row.is_fallback), enabled[0] if enabled else None)
     if first is None or (verified_only and first.status != STATUS_VERIFIED):
         return None
     return first
@@ -622,6 +666,10 @@ class ProviderKeyVault:
         api_base: str | None = None,
         params: dict[str, Any] | None = None,
         disabled: bool = False,
+        is_fallback: bool = False,
+        is_required: bool = False,
+        is_byok_only: bool = False,
+        is_exclusive: bool = False,
     ) -> ProviderKeyView:
         """Encrypt, verify and store a new key, after the account's other keys.
 
@@ -637,6 +685,10 @@ class ProviderKeyVault:
             api_base: Optional custom endpoint; required for an unknown provider.
             params: Optional extra LiteLLM kwargs to carry with the key.
             disabled: Store the key turned off, so the run path skips it.
+            is_fallback: Try the key after the managed route.
+            is_required: Never use the managed route for this key's models.
+            is_byok_only: Never use the managed route for this provider.
+            is_exclusive: Required, and no other provider for this key's models.
 
         Returns:
             The masked, verified view of the new key.
@@ -644,7 +696,9 @@ class ProviderKeyVault:
         Raises:
             DomainError: 400 when the provider or secret is invalid or the custom
                 endpoint is unsafe; 503 when the vault key is unconfigured.
+            ValueError: When a fallback key is also BYOK only or exclusive.
         """
+        _check_modes(is_fallback=is_fallback, is_byok_only=is_byok_only, is_exclusive=is_exclusive)
         secret, api_base, ciphertext, status = self._prepare_secret(provider, secret, api_base)
         now = datetime.now(UTC)
         with Session(self._engine) as session:
@@ -658,6 +712,10 @@ class ProviderKeyVault:
                 last4=key_last4(secret),
                 status=status,
                 disabled=disabled,
+                is_fallback=is_fallback,
+                is_required=is_required,
+                is_byok_only=is_byok_only,
+                is_exclusive=is_exclusive,
                 sort_order=self._next_sort_order(session, username),
                 created_at=now,
                 updated_at=now,
@@ -679,8 +737,12 @@ class ProviderKeyVault:
         secret: str | None = None,
         api_base: str | None = None,
         keep_api_base: bool = False,
+        is_fallback: bool | None = None,
+        is_required: bool | None = None,
+        is_byok_only: bool | None = None,
+        is_exclusive: bool | None = None,
     ) -> ProviderKeyView:
-        """Change one key's label, enabled state or secret.
+        """Change one key's label, enabled state, routing mode or secret.
 
         A new secret is validated, encrypted and verified like a new key, and
         replaces the key's endpoint with ``api_base``, or keeps the stored
@@ -698,6 +760,10 @@ class ProviderKeyVault:
             api_base: The endpoint that goes with the new secret.
             keep_api_base: Use the stored endpoint with the new secret, because
                 the caller did not send one.
+            is_fallback: New fallback flag, when given.
+            is_required: New required flag, when given.
+            is_byok_only: New BYOK only flag, when given.
+            is_exclusive: New exclusive flag, when given.
 
         Returns:
             The masked view of the changed key.
@@ -707,12 +773,29 @@ class ProviderKeyVault:
                 ``api_base`` comes without a secret, or the secret or endpoint
                 is invalid; 503 when a secret is given and the vault key is
                 unconfigured.
+            ValueError: When the change makes a fallback key BYOK only or
+                exclusive.
         """
+        modes = {
+            name: value
+            for name, value in (
+                ("is_fallback", is_fallback),
+                ("is_required", is_required),
+                ("is_byok_only", is_byok_only),
+                ("is_exclusive", is_exclusive),
+            )
+            if value is not None
+        }
         with Session(self._engine) as session:
             row = self._owned_row(session, username, key_id)
             provider = row.provider
             if keep_api_base and secret is not None:
                 api_base = row.api_base
+            _check_modes(
+                is_fallback=modes.get("is_fallback", bool(row.is_fallback)),
+                is_byok_only=modes.get("is_byok_only", bool(row.is_byok_only)),
+                is_exclusive=modes.get("is_exclusive", bool(row.is_exclusive)),
+            )
         if secret is None and api_base is not None:
             raise DomainError("billing.byok_endpoint_needs_secret", status=400, provider=provider)
         prepared = self._prepare_secret(provider, secret, api_base) if secret is not None else None
@@ -726,6 +809,16 @@ class ProviderKeyVault:
                 row.label = label
             if disabled is not None:
                 row.disabled = disabled
+            mode_changed = any(getattr(row, name) != value for name, value in modes.items())
+            for name, value in modes.items():
+                setattr(row, name, value)
+            # The probe ran with no lock, so another change may have set a flag
+            # since the first check; check the row that this write commits.
+            _check_modes(
+                is_fallback=bool(row.is_fallback),
+                is_byok_only=bool(row.is_byok_only),
+                is_exclusive=bool(row.is_exclusive),
+            )
             if prepared is not None:
                 plain, new_base, ciphertext, status = prepared
                 row.secret_ciphertext = ciphertext
@@ -734,7 +827,7 @@ class ProviderKeyVault:
                 row.api_base = new_base
             # The preflight fingerprint reads updated_at; a label alone does not
             # change what a run uses, so a rename keeps saved preflights fresh.
-            if disabled is not None or prepared is not None:
+            if disabled is not None or prepared is not None or mode_changed:
                 row.updated_at = datetime.now(UTC)
             view = _row_view(row)
             session.commit()
@@ -912,8 +1005,10 @@ class ProviderKeyVault:
     ) -> ResolvedConnection | None:
         """Decrypt the account's best connection for a provider, for the run path.
 
-        Picks the first enabled key by ``sort_order`` and decrypts it in memory
-        only. Disabled and deleted keys are never used. Used by the run pipeline
+        Picks the first enabled key by ``sort_order`` that is not a fallback
+        key, and decrypts it in memory only. Disabled and deleted keys are never
+        used. The result's ``plan`` holds every key the run may try, in order,
+        and whether the managed route is allowed (SKY-959). Used by the run pipeline
         (BYOK bridge) to authenticate a job against the user's own key and
         endpoint; never exposed through the HTTP surface.
 
@@ -932,17 +1027,45 @@ class ProviderKeyVault:
         """
         cipher = self._cipher()
         with Session(self._engine) as session:
-            row = _run_row(_active_rows(session, username, provider), verified_only=verified_only)
+            rows = _active_rows(session, username, provider)
+            row = _run_row(rows, verified_only=verified_only)
             if row is None:
                 return None
-            ciphertext = row.secret_ciphertext
-            api_base = row.api_base
-            params = safe_connection_params(dict(row.params or {}))
-        try:
-            secret = cipher.decrypt(ciphertext).decode("utf-8")
-        except InvalidToken as exc:
-            raise DomainError("billing.byok_key_undecryptable", status=409, provider=provider) from exc
-        return ResolvedConnection(provider=provider, secret=secret, api_base=api_base, params=params)
+            enabled = [item for item in rows if not item.disabled]
+            # One strict key keeps the whole provider off the managed route:
+            # keys are per provider, so its models are this provider's models.
+            managed = not any(item.is_required or item.is_byok_only or item.is_exclusive for item in enabled)
+            members = [item for item in enabled if not verified_only or item.status == STATUS_VERIFIED]
+            stored = [
+                (bool(item.is_fallback), item.secret_ciphertext, item.api_base, dict(item.params or {}))
+                for item in members
+            ]
+            chosen = members.index(row)
+
+        keys: list[ResolvedConnection] = []
+        fallbacks: list[ResolvedConnection] = []
+        run: ResolvedConnection | None = None
+        for position, (fallback, ciphertext, api_base, params) in enumerate(stored):
+            try:
+                secret = cipher.decrypt(ciphertext).decode("utf-8")
+            except InvalidToken as exc:
+                if position == chosen:
+                    raise DomainError("billing.byok_key_undecryptable", status=409, provider=provider) from exc
+                # A later key that the vault key cannot open only drops out of
+                # the plan; the run key still works.
+                logger.warning("Skipping an undecryptable %s key in the BYOK route plan", provider)
+                continue
+            connection = ResolvedConnection(
+                provider=provider, secret=secret, api_base=api_base, params=safe_connection_params(params)
+            )
+            (fallbacks if fallback else keys).append(connection)
+            if position == chosen:
+                run = connection
+        assert run is not None
+        plan = RoutePlan(keys=tuple(keys), fallbacks=tuple(fallbacks), managed=managed)
+        return ResolvedConnection(
+            provider=provider, secret=run.secret, api_base=run.api_base, params=run.params, plan=plan
+        )
 
     def _probe(self, provider: str, secret: str, api_base: str | None = None) -> str:
         """Make one authenticated request to a provider and classify the verdict.

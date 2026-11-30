@@ -23,7 +23,13 @@ from ..api.errors import DomainError
 from ..constants import TOKEN_SOURCE_BYOK
 from ..models.common import ModelConfig
 from .byok_upstreams import ProviderUpstream, byok_model_prefix, resolve_upstream
-from .byok_vault import ProviderKeyVault, byok_provider_for_litellm, safe_connection_params
+from .byok_vault import (
+    ProviderKeyVault,
+    ResolvedConnection,
+    RoutePlan,
+    byok_provider_for_litellm,
+    safe_connection_params,
+)
 from .operation_pricing import UnpricedOperationError
 
 # Payload keys holding ModelConfig blocks. Runs persist their configs under the
@@ -32,6 +38,12 @@ from .operation_pricing import UnpricedOperationError
 # though it never reaches ``build_language_model`` directly.
 _RUN_MODEL_KEYS = ("model_config", "task_model_config", "reflection_model_config")
 _GRID_MODEL_LIST_KEYS = ("generation_models", "reflection_models", "extra_reflection_model_configs")
+
+# ``extra`` field that carries a BYOK model's route candidates, in order, to the
+# protected model gateway (SKY-959). Each entry is a key (``api_key``,
+# ``base_url``, ``params``) or the managed route (``managed``, ``model``). The
+# gateway pops it before the guest sees the config.
+BYOK_ROUTES_KEY = "_skynet_byok_routes"
 
 
 def provider_slug_for_model(name: str) -> str | None:
@@ -155,6 +167,8 @@ def resolve_byok_model_config(model_config: ModelConfig, *, username: str, vault
         raise ValueError(provider)
     payload = {"model_config": model_config.model_dump(mode="json")}
     inject_byok_connections(payload, username=username, vault=vault)
+    # An in-process ``dspy.LM`` sends with its own key and never switches.
+    payload["model_config"]["extra"].pop(BYOK_ROUTES_KEY, None)
     return ModelConfig.model_validate(payload["model_config"])
 
 
@@ -222,10 +236,136 @@ def inject_byok_connections(
                 model=str(cfg.get("name", "")),
                 provider=provider,
             )
+        routes = _route_candidates(cfg, resolved, provider, configured_provider, custom=upstream.slug == "custom")
         cfg["extra"] = extra
         extra.update(safe_connection_params(resolved.params))
         extra["api_key"] = resolved.secret
+        if routes is not None:
+            extra[BYOK_ROUTES_KEY] = routes
         if resolved.api_base:
             cfg["base_url"] = resolved.api_base
         else:
             cfg.pop("base_url", None)
+
+
+def attach_byok_routes(
+    payload_dict: dict[str, Any],
+    *,
+    username: str,
+    vault: ProviderKeyVault,
+    default_token_source: str = TOKEN_SOURCE_BYOK,
+) -> None:
+    """Add the route candidates to BYOK configs that already carry a verified key.
+
+    The protected setup path resolves one verified key per config. This adds
+    the other verified keys and the managed route, in the order the key modes
+    set (SKY-959), so the model gateway can move a refused call on.
+
+    Args:
+        payload_dict: The prepared payload, mutated in place.
+        username: Account that owns the keys.
+        vault: The provider-key vault.
+        default_token_source: Legacy job-level source for configs without one.
+    """
+    for cfg in _model_config_dicts(payload_dict):
+        if (cfg.get("token_source") or default_token_source) != TOKEN_SOURCE_BYOK:
+            continue
+        provider = str(cfg.get("byok_provider") or "").strip()
+        extra = cfg.get("extra")
+        # Only a config that setup already gave a key gets routes; any other
+        # config keeps the error (or the skip) that the setup path chose.
+        if not provider or not isinstance(extra, dict) or not extra.get("api_key"):
+            continue
+        resolved = vault.resolve_connection(username, provider, verified_only=True)
+        if resolved is None:
+            continue
+        try:
+            custom = resolve_upstream(cfg).slug == "custom"
+        except UnpricedOperationError:
+            continue
+        routes = _route_candidates(cfg, resolved, provider, provider, custom=custom)
+        if routes is not None:
+            extra[BYOK_ROUTES_KEY] = routes
+
+
+def _route_candidates(
+    cfg: dict[str, Any],
+    resolved: ResolvedConnection,
+    provider: str,
+    configured_provider: str | None,
+    *,
+    custom: bool,
+) -> list[dict[str, Any]] | None:
+    """Build a BYOK config's route candidates from the vault's route plan.
+
+    Args:
+        cfg: The model config, before the key is stamped on it.
+        resolved: The vault's answer, with its route plan.
+        provider: The vault slug of the keys.
+        configured_provider: The config's explicit ``byok_provider``, if any.
+        custom: The run key uses a custom endpoint.
+
+    Returns:
+        Keys, then the managed route when the modes allow it, then fallback
+        keys; or ``None`` when there is only one candidate, or the vault gave
+        no plan.
+    """
+    plan = getattr(resolved, "plan", None)
+    if not isinstance(plan, RoutePlan):
+        return None
+    name = str(cfg.get("name") or "")
+
+    def keys(connections: tuple[ResolvedConnection, ...]) -> list[dict[str, Any]]:
+        """Return the entries of the keys that can serve this model.
+
+        Args:
+            connections: Keys from the plan, in order.
+
+        Returns:
+            One entry for each key whose endpoint can route the model.
+        """
+        entries = []
+        for connection in connections:
+            try:
+                upstream = resolve_upstream(
+                    {**cfg, "byok_provider": provider, "base_url": connection.api_base, "extra": {}}
+                )
+            except UnpricedOperationError:
+                continue
+            prefix = byok_model_prefix(name, configured_provider, custom=upstream.slug == "custom")
+            if byok_upstream_routable(prefix, provider, upstream):
+                entries.append(
+                    {
+                        "api_key": connection.secret,
+                        "base_url": connection.api_base,
+                        "params": safe_connection_params(connection.params),
+                    }
+                )
+        return entries
+
+    routes = keys(plan.keys)
+    # A custom endpoint serves its own models, which the managed catalog does not name.
+    if plan.managed and not custom:
+        routes.append({"managed": True, "model": _managed_model(name, provider, configured_provider)})
+    routes += keys(plan.fallbacks)
+    return routes if len(routes) > 1 else None
+
+
+def _managed_model(name: str, provider: str, configured_provider: str | None) -> str:
+    """Return the managed catalog slug for a BYOK model.
+
+    Args:
+        name: The model config's name.
+        provider: The vault slug of the keys.
+        configured_provider: The config's explicit ``byok_provider``, if any.
+
+    Returns:
+        The ``provider/model`` slug the managed route prices and sends.
+    """
+    stripped = name.strip().strip("/")
+    if provider == "openrouter":
+        return stripped.removeprefix("openrouter/")
+    prefix = byok_model_prefix(stripped, configured_provider)
+    if prefix is None:
+        return f"{provider}/{stripped}"
+    return f"{byok_provider_for_litellm(prefix)}/{stripped.split('/', 1)[1]}"

@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Protocol
@@ -42,6 +42,11 @@ MODEL_ATTEMPT_HEADER = "x-app-model-attempt-id"
 
 logger = logging.getLogger(__name__)
 _BYOK_DEFAULT_MAX_TOKENS = 4000
+
+# Provider answers that move a call to the route's next candidate (SKY-959):
+# the key was refused (auth), is out of quota, or is rate limited. Any other
+# answer, including a stream that broke midway (502), is the call's answer.
+SWITCH_STATUSES = frozenset({401, 402, 403, 429})
 
 # How long a route answers a funds refusal locally instead of asking OpenRouter
 # again. The SDK retries every failure, and a drained account refuses each
@@ -446,6 +451,7 @@ class ProviderDispatcher:
         data_policy: DataPolicy | None = None,
         embeddings: bool = False,
         upstream: ProviderUpstream = OPENROUTER,
+        fallbacks: Sequence[ProviderDispatcher] = (),
     ) -> None:
         """Bind one model role to a trusted transport and pricing policy.
 
@@ -463,6 +469,9 @@ class ProviderDispatcher:
             embeddings: Serve only ``/embeddings`` for an embeddings model,
                 instead of the chat protocols.
             upstream: Fixed provider endpoint and permitted protocols.
+            fallbacks: The role's next candidates, in order: other BYOK keys
+                or the managed route. A call moves to the next one when this
+                route refuses it with an auth, quota or rate-limit status.
         """
         self.runtime = runtime
         if upstream != OPENROUTER and policy.kind != "byok_model":
@@ -478,6 +487,7 @@ class ProviderDispatcher:
         self._data_policy = data_policy if upstream == OPENROUTER else None
         self.embeddings = embeddings
         self.upstream = upstream
+        self.fallbacks = tuple(fallbacks)
 
     def dispatch(
         self,
@@ -488,7 +498,53 @@ class ProviderDispatcher:
         attempt: int = 0,
         protocol_headers: Mapping[str, str] | None = None,
     ) -> ModelHTTPResult:
-        """Send one final request only after its physical attempt is fully reserved.
+        """Send one request, moving to the next candidate while a candidate refuses it.
+
+        Each candidate is its own paid attempt: a refused attempt releases its
+        hold, and the attempt that answers is charged at its own route's price.
+
+        Args:
+            path: Chat completions, Anthropic messages, Responses, embeddings, or managed decisions path.
+            request: Fully resolved SDK body including final token and tool settings.
+            operation_key: Optional stable physical-attempt identity for a transport replay.
+            attempt: Physical retry number within a stable logical operation.
+            protocol_headers: Non-secret Anthropic protocol version or beta headers.
+
+        Returns:
+            The first answer that is not a switch status, or the last refusal.
+        """
+        result = self._dispatch_once(
+            path, request, operation_key=operation_key, attempt=attempt, protocol_headers=protocol_headers
+        )
+        for index, candidate in enumerate(self.fallbacks):
+            if result.status not in SWITCH_STATUSES:
+                break
+            try:
+                answer = candidate._dispatch_once(
+                    path,
+                    {**request, "model": candidate.model},
+                    operation_key=f"{operation_key}:fallback:{index}" if operation_key is not None else None,
+                    attempt=attempt,
+                    protocol_headers=protocol_headers,
+                )
+            except (ValueError, httpx.HTTPError) as error:
+                # A candidate that cannot price, afford or reach this request
+                # is skipped; the guest keeps the refusal it already has.
+                logger.warning("Skipping a %s route candidate for %s: %s", self.role, self.model, error)
+                continue
+            result = answer
+        return result
+
+    def _dispatch_once(
+        self,
+        path: str,
+        request: Mapping[str, Any],
+        *,
+        operation_key: str | None = None,
+        attempt: int = 0,
+        protocol_headers: Mapping[str, str] | None = None,
+    ) -> ModelHTTPResult:
+        """Send one request on this route only, after its attempt is fully reserved.
 
         Args:
             path: Chat completions, Anthropic messages, Responses, embeddings, or managed decisions path.
@@ -788,6 +844,8 @@ class ProviderDispatcher:
         """Release callers waiting on an economy batch when the run closes."""
         if self._batch is not None:
             self._batch.stop()
+        for candidate in self.fallbacks:
+            candidate.stop_batch()
 
     def reconcile(self, generation_id: str) -> tuple[Decimal, dict[str, Any]] | None:
         """Read provider billing evidence without launching or repeating inference.

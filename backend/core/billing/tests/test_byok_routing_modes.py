@@ -1,0 +1,510 @@
+"""Tests for the BYOK key routing modes (SKY-959).
+
+Covers the route plan the vault builds for each mode (prefer, required, BYOK
+only, exclusive and fallback), the refused flag pairs, the candidate list the
+bridge attaches to a model config, and the gateway: a prefer key that fails
+with an auth error moves the call to the managed route, a required or BYOK
+only key never does, and a broken stream never switches. The vault uses an
+in-memory SQLite engine; the gateway uses a funded SQLite ledger and a mock
+provider transport, so no network call is made.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+from sqlalchemy import create_engine, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from core.billing.budgets import BudgetService
+from core.billing.byok_bridge import (
+    BYOK_ROUTES_KEY,
+    attach_byok_routes,
+    inject_byok_connections,
+    resolve_byok_model_config,
+)
+from core.billing.byok_vault import ProviderKeyVault, RoutePlan
+from core.billing.model_gateway import ROUTE_KEY, ModelGateway
+from core.billing.runtime import BudgetRuntime
+from core.config import settings
+from core.models.common import ModelConfig
+from core.storage.models import Base, BillingCustomerModel, BillingProviderKeyModel, ExecutionOperationModel
+
+USER = "u@x.com"
+MANAGED_KEY = "managed-openrouter-key"
+CATALOG = {
+    "id": "openai/fixture/text",
+    "endpoints": [
+        {
+            "tag": "fixture",
+            "provider_name": "Fixture",
+            "context_length": 1000,
+            "max_completion_tokens": 1000,
+            "pricing": {"prompt": "0.00001", "completion": "0.00002"},
+        }
+    ],
+}
+
+
+@pytest.fixture(autouse=True)
+def _vault_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure a real Fernet vault key, a fixed address and a passing verify probe."""
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode("utf-8")))
+    monkeypatch.setattr(settings, "usage_markup", 1.0)
+    monkeypatch.setattr("core.billing.byok_vault._pinned_address", lambda *args, **kwargs: "8.8.8.8")
+    # Only the vault's key probe calls the module-level ``httpx.get``; the gateway
+    # reads its catalog through its own client, which the tests mock separately.
+    monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: SimpleNamespace(status_code=200, is_success=True))
+
+
+@pytest.fixture
+def vault() -> Iterator[ProviderKeyVault]:
+    """Yield a vault on an in-memory SQLite engine with the billing tables."""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    yield ProviderKeyVault(engine=engine)
+    engine.dispose()
+
+
+def _add(vault: ProviderKeyVault, secret: str, **flags: bool) -> str:
+    """Add one OpenAI key with the given routing flags and return its id.
+
+    Args:
+        vault: The vault under test.
+        secret: Fake plaintext key.
+        **flags: Routing mode flags for the key.
+
+    Returns:
+        The new key id.
+    """
+    return vault.add_key(USER, "openai", secret, **flags).id
+
+
+def _plan(vault: ProviderKeyVault, *, verified_only: bool = False) -> RoutePlan:
+    """Return the route plan the vault resolves for the OpenAI provider.
+
+    Args:
+        vault: The vault under test.
+        verified_only: Require verified keys.
+
+    Returns:
+        The resolved plan.
+    """
+    resolved = vault.resolve_connection(USER, "openai", verified_only=verified_only)
+    assert resolved is not None
+    assert resolved.plan is not None
+    return resolved.plan
+
+
+def test_prefer_keys_come_first_then_the_managed_route(vault: ProviderKeyVault) -> None:
+    """With every flag off, the plan tries the keys in order and then allows the managed route."""
+    _add(vault, "sk-test-aaaa1111")
+    _add(vault, "sk-test-bbbb2222")
+    plan = _plan(vault)
+    assert [key.secret for key in plan.keys] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
+    assert plan.managed is True
+    assert plan.fallbacks == ()
+
+
+@pytest.mark.parametrize("flag", ["is_required", "is_byok_only", "is_exclusive"])
+def test_required_byok_only_and_exclusive_forbid_the_managed_route(vault: ProviderKeyVault, flag: str) -> None:
+    """One enabled key with a strict mode keeps the whole provider off the managed route."""
+    _add(vault, "sk-test-aaaa1111")
+    _add(vault, "sk-test-bbbb2222", **{flag: True})
+    plan = _plan(vault)
+    assert [key.secret for key in plan.keys] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
+    assert plan.managed is False
+
+
+def test_a_disabled_strict_key_does_not_forbid_the_managed_route(vault: ProviderKeyVault) -> None:
+    """A key that is turned off has no say in the route."""
+    _add(vault, "sk-test-aaaa1111")
+    strict = _add(vault, "sk-test-bbbb2222", is_required=True)
+    vault.update_key(USER, strict, disabled=True)
+    plan = _plan(vault)
+    assert [key.secret for key in plan.keys] == ["sk-test-aaaa1111"]
+    assert plan.managed is True
+
+
+def test_fallback_keys_come_after_the_managed_route(vault: ProviderKeyVault) -> None:
+    """A fallback key is not the run key while a key that is not a fallback exists."""
+    _add(vault, "sk-test-ffff0000", is_fallback=True)
+    _add(vault, "sk-test-aaaa1111")
+    resolved = vault.resolve_connection(USER, "openai")
+    assert resolved is not None
+    assert resolved.secret == "sk-test-aaaa1111"
+    assert [key.secret for key in resolved.plan.keys] == ["sk-test-aaaa1111"]
+    assert [key.secret for key in resolved.plan.fallbacks] == ["sk-test-ffff0000"]
+
+
+def test_only_fallback_keys_still_resolve(vault: ProviderKeyVault) -> None:
+    """With only fallback keys, the run key is the first one, and the managed route comes before it."""
+    _add(vault, "sk-test-ffff0000", is_fallback=True)
+    resolved = vault.resolve_connection(USER, "openai")
+    assert resolved is not None
+    assert resolved.secret == "sk-test-ffff0000"
+    assert resolved.plan.keys == ()
+    assert resolved.plan.managed is True
+    assert [key.secret for key in resolved.plan.fallbacks] == ["sk-test-ffff0000"]
+
+
+def test_verified_only_plan_skips_unverified_later_keys(vault: ProviderKeyVault) -> None:
+    """The gate's plan holds only verified keys after the verified run key."""
+    _add(vault, "sk-test-aaaa1111")
+    with patch.object(httpx, "get", lambda *a, **k: SimpleNamespace(status_code=500, is_success=False)):
+        _add(vault, "sk-test-bbbb2222")
+    assert [key.secret for key in _plan(vault, verified_only=True).keys] == ["sk-test-aaaa1111"]
+    assert [key.secret for key in _plan(vault).keys] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
+
+
+@pytest.mark.parametrize("flag", ["is_byok_only", "is_exclusive"])
+def test_a_fallback_key_cannot_be_byok_only_or_exclusive(vault: ProviderKeyVault, flag: str) -> None:
+    """The vault and the database refuse a fallback key that also forbids the managed route."""
+    with pytest.raises(ValueError, match="fallback"):
+        _add(vault, "sk-test-aaaa1111", is_fallback=True, **{flag: True})
+    key_id = _add(vault, "sk-test-bbbb2222", is_fallback=True)
+    with pytest.raises(ValueError, match="fallback"):
+        vault.update_key(USER, key_id, **{flag: True})
+    other = _add(vault, "sk-test-cccc3333", **{flag: True})
+    with pytest.raises(ValueError, match="fallback"):
+        vault.update_key(USER, other, is_fallback=True)
+    with Session(vault._engine) as session:
+        row = session.get(BillingProviderKeyModel, key_id)
+        setattr(row, flag, True)
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_a_fallback_key_can_be_required(vault: ProviderKeyVault) -> None:
+    """Required is the one strict mode a fallback key may carry."""
+    key_id = _add(vault, "sk-test-aaaa1111", is_fallback=True, is_required=True)
+    view = next(key for key in vault.list_keys(USER).keys if key.id == key_id)
+    assert (view.is_fallback, view.is_required, view.is_byok_only, view.is_exclusive) == (True, True, False, False)
+
+
+def test_a_mode_change_makes_a_saved_preflight_stale(vault: ProviderKeyVault) -> None:
+    """A mode change bumps ``updated_at``, which the preflight fingerprint reads."""
+    key_id = _add(vault, "sk-test-aaaa1111")
+
+    def stamp() -> datetime:
+        """Return the key's ``updated_at``."""
+        with Session(vault._engine) as session:
+            return session.get(BillingProviderKeyModel, key_id).updated_at
+
+    before = stamp()
+    view = vault.update_key(USER, key_id, is_required=True)
+    assert view.is_required is True
+    assert stamp() > before
+
+
+def test_the_bridge_attaches_candidates_in_route_order(vault: ProviderKeyVault) -> None:
+    """The model config carries every candidate: keys, then managed, then fallback keys."""
+    _add(vault, "sk-test-aaaa1111")
+    _add(vault, "sk-test-bbbb2222")
+    _add(vault, "sk-test-ffff0000", is_fallback=True)
+    payload = {"model_config": {"name": "openai/fixture/text", "token_source": "byok", "extra": {}}}
+    inject_byok_connections(payload, username=USER, vault=vault)
+    extra = payload["model_config"]["extra"]
+    assert extra["api_key"] == "sk-test-aaaa1111"
+    routes = extra[BYOK_ROUTES_KEY]
+    assert [route.get("api_key") or route.get("model") for route in routes] == [
+        "sk-test-aaaa1111",
+        "sk-test-bbbb2222",
+        "openai/fixture/text",
+        "sk-test-ffff0000",
+    ]
+    assert routes[2]["managed"] is True
+
+
+def test_the_bridge_attaches_nothing_for_one_required_key(vault: ProviderKeyVault) -> None:
+    """A single key with no managed route keeps the old config shape."""
+    _add(vault, "sk-test-aaaa1111", is_required=True)
+    payload = {"model_config": {"name": "openai/fixture/text", "token_source": "byok", "extra": {}}}
+    inject_byok_connections(payload, username=USER, vault=vault)
+    assert BYOK_ROUTES_KEY not in payload["model_config"]["extra"]
+
+
+def test_the_bridge_ignores_a_vault_without_a_plan() -> None:
+    """A stand-in vault that returns no plan gets the old single-key config."""
+    resolved = SimpleNamespace(api_base=None, params={}, secret="sk-fixture", plan=None)
+    vault = SimpleNamespace(resolve_connection=lambda *_: resolved)
+    payload = {"model_config": {"name": "openai/fixture/text", "token_source": "byok", "extra": {}}}
+    inject_byok_connections(payload, username=USER, vault=vault)
+    assert payload["model_config"]["extra"] == {"api_key": "sk-fixture"}
+
+
+def test_resolved_model_config_never_carries_the_candidates(vault: ProviderKeyVault) -> None:
+    """A config for an in-process ``dspy.LM`` keeps only its own key."""
+    _add(vault, "sk-test-aaaa1111")
+    config = ModelConfig(name="openai/fixture/text", token_source="byok")
+    resolved = resolve_byok_model_config(config, username=USER, vault=vault)
+    assert resolved.extra["api_key"] == "sk-test-aaaa1111"
+    assert BYOK_ROUTES_KEY not in resolved.extra
+
+
+def test_attach_byok_routes_uses_verified_keys_for_a_prepared_payload(vault: ProviderKeyVault) -> None:
+    """The preflight helper adds the candidates to a config that the credential step resolved."""
+    _add(vault, "sk-test-aaaa1111")
+    with patch.object(httpx, "get", lambda *a, **k: SimpleNamespace(status_code=500, is_success=False)):
+        _add(vault, "sk-test-bbbb2222")
+    payload = {
+        "model_config": {
+            "name": "openai/fixture/text",
+            "token_source": "byok",
+            "byok_provider": "openai",
+            "extra": {"api_key": "sk-test-aaaa1111"},
+        },
+        "reflection_model_config": {"name": "openai/fixture/text", "token_source": "managed", "extra": {}},
+    }
+    attach_byok_routes(payload, username=USER, vault=vault)
+    routes = payload["model_config"]["extra"][BYOK_ROUTES_KEY]
+    assert [route.get("api_key") for route in routes] == ["sk-test-aaaa1111", None]
+    assert BYOK_ROUTES_KEY not in payload["reflection_model_config"]["extra"]
+
+
+def test_attach_byok_routes_leaves_a_config_with_no_resolved_key_alone() -> None:
+    """A BYOK config that the credential step did not resolve is not read from the vault."""
+    config = {"name": "openai/fixture/text", "token_source": "byok", "byok_provider": "openai", "extra": {}}
+    payload = {"model_config": config}
+    attach_byok_routes(payload, username=USER, vault=SimpleNamespace())
+    assert payload == {"model_config": config}
+
+
+@pytest.fixture
+def gateway(tmp_path: Path) -> Iterator[ModelGateway]:
+    """Start a gateway on a funded SQLite ledger in the setup phase."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'gateway.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            BillingCustomerModel(username=USER, stripe_customer_id="fixture", balance_cents=50, grant_remaining=0)
+        )
+        session.commit()
+    ledger = BudgetService(engine=engine)
+    budget = ledger.create(USER, 20, idempotency_key="fixture")
+    gateway = ModelGateway(BudgetRuntime(ledger, username=USER, budget_id=budget.id, generation=0, phase="setup"))
+    yield gateway
+    gateway.close()
+    engine.dispose()
+
+
+def _serve(gateway: ModelGateway, answer: Callable[[httpx.Request], httpx.Response]) -> list[httpx.Request]:
+    """Send the gateway's provider traffic to ``answer`` and return the POSTs it sees.
+
+    Args:
+        gateway: The gateway under test.
+        answer: Builds the provider reply for one POST.
+
+    Returns:
+        The list that collects every provider POST.
+    """
+    sent: list[httpx.Request] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Answer catalog reads with the fixture catalog and record each model call."""
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": CATALOG})
+        sent.append(request)
+        return answer(request)
+
+    gateway._client.close()
+    gateway._client = httpx.Client(transport=httpx.MockTransport(provider))
+    return sent
+
+
+def _protect(gateway: ModelGateway, routes: list[dict]) -> tuple[dict, str]:
+    """Protect a payload whose BYOK task model carries ``routes`` and return its route.
+
+    Args:
+        gateway: The gateway under test.
+        routes: The candidate list the bridge would attach.
+
+    Returns:
+        The guest route and the protected payload as JSON.
+    """
+    payload = {
+        "model_config": {
+            "name": "openai/fixture/text",
+            "token_source": "byok",
+            "byok_provider": "openai",
+            "extra": {"api_key": routes[0].get("api_key", ""), BYOK_ROUTES_KEY: routes},
+        }
+    }
+    protected = gateway.protect_payload(payload, managed_key=MANAGED_KEY)
+    return protected["model_config"]["extra"][ROUTE_KEY], json.dumps(protected)
+
+
+def _call(gateway: ModelGateway, route: dict) -> int:
+    """Send one chat call through the route and return the answer status.
+
+    Args:
+        gateway: The gateway under test.
+        route: The guest route.
+
+    Returns:
+        The HTTP status the guest gets.
+    """
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10}
+    return gateway._routes[route["token"]].dispatch("/chat/completions", body).status
+
+
+def _operations(gateway: ModelGateway) -> list[tuple[str, str]]:
+    """Return each ledger operation's charge policy and state, in creation order.
+
+    Args:
+        gateway: The gateway under test.
+
+    Returns:
+        ``(policy kind, state)`` for every operation.
+    """
+    with Session(gateway.runtime.service._engine) as session:
+        rows = session.scalars(select(ExecutionOperationModel).order_by(ExecutionOperationModel.created_at)).all()
+        return [(row.price_snapshot["policy"]["kind"], row.state) for row in rows]
+
+
+def _key_route(secret: str) -> dict:
+    """Build one key candidate as the bridge does.
+
+    Args:
+        secret: The candidate's provider key.
+
+    Returns:
+        The candidate entry.
+    """
+    return {"api_key": secret, "base_url": None, "params": {}}
+
+
+_MANAGED = {"managed": True, "model": "openai/fixture/text"}
+
+
+def _answer_by_key(statuses: dict[str, int]) -> Callable[[httpx.Request], httpx.Response]:
+    """Answer each provider call with the status mapped to its bearer key.
+
+    Args:
+        statuses: Status for each bearer key; a 200 carries a measured cost.
+
+    Returns:
+        The provider answer function.
+    """
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Reply as the key's provider would."""
+        status = statuses[request.headers["authorization"].removeprefix("Bearer ")]
+        if status != 200:
+            return httpx.Response(status, json={"error": {"message": "refused"}})
+        return httpx.Response(
+            200, json={"id": "gen-1", "usage": {"cost": "0.001"}, "choices": [{"message": {"content": "OK"}}]}
+        )
+
+    return answer
+
+
+@pytest.mark.parametrize("status", [401, 402, 403, 429])
+def test_a_failed_prefer_key_gets_a_managed_answer(gateway: ModelGateway, status: int) -> None:
+    """An auth, quota or rate-limit refusal moves the call to the managed route, and both attempts are recorded."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": status, MANAGED_KEY: 200}))
+    route, protected = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    assert "sk-user" not in protected
+    assert MANAGED_KEY not in protected
+    assert _call(gateway, route) == 200
+    assert [str(request.url).split("/v1")[0] for request in sent] == [
+        "https://api.openai.com",
+        "https://openrouter.ai/api",
+    ]
+    assert json.loads(sent[1].content)["model"] == "openai/fixture/text"
+    assert _operations(gateway) == [("byok_model", "released"), ("managed_model", "settled")]
+    snapshot = gateway.runtime.service.get(gateway.runtime.budget_id, USER)
+    assert snapshot.setup_spent_cents > 0
+    assert snapshot.reserved_cents == 0
+
+
+def test_a_second_key_answers_before_the_managed_route(gateway: ModelGateway) -> None:
+    """Keys are tried in order before the managed route."""
+    sent = _serve(gateway, _answer_by_key({"sk-one": 401, "sk-two": 200, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-one"), _key_route("sk-two"), _MANAGED])
+    assert _call(gateway, route) == 200
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-one", "Bearer sk-two"]
+    assert _operations(gateway) == [("byok_model", "released"), ("byok_model", "settled")]
+
+
+def test_a_fallback_key_answers_after_the_managed_route(gateway: ModelGateway) -> None:
+    """A fallback key is tried only after the managed route refuses."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 429, "sk-fallback": 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED, _key_route("sk-fallback")])
+    assert _call(gateway, route) == 200
+    assert [request.headers["authorization"] for request in sent] == [
+        "Bearer sk-user",
+        f"Bearer {MANAGED_KEY}",
+        "Bearer sk-fallback",
+    ]
+
+
+@pytest.mark.parametrize("flag", ["is_required", "is_byok_only"])
+def test_a_failed_required_key_gives_an_error_and_no_managed_charge(
+    gateway: ModelGateway, vault: ProviderKeyVault, flag: str
+) -> None:
+    """With the managed route forbidden, the refusal reaches the guest and nothing is charged."""
+    _add(vault, "sk-user", **{flag: True})
+    payload = {"model_config": {"name": "openai/fixture/text", "token_source": "byok", "extra": {}}}
+    inject_byok_connections(payload, username=USER, vault=vault)
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    protected = gateway.protect_payload(payload, managed_key=MANAGED_KEY)
+    route = protected["model_config"]["extra"][ROUTE_KEY]
+    assert _call(gateway, route) == 401
+    assert len(sent) == 1
+    assert _operations(gateway) == [("byok_model", "released")]
+    assert gateway.runtime.service.get(gateway.runtime.budget_id, USER).setup_spent_cents == 0
+
+
+def test_a_stream_that_breaks_midway_does_not_switch(gateway: ModelGateway) -> None:
+    """A broken answer stream returns a provider error and never tries the managed route."""
+
+    class Broken(httpx.SyncByteStream):
+        """Send one chunk, then fail like a dropped connection."""
+
+        def __iter__(self) -> Iterator[bytes]:
+            """Yield a partial answer, then raise."""
+            yield b'data: {"choices": [{"delta": {"content": "par"}}]}\n\n'
+            raise httpx.ReadError("dropped")
+
+    sent = _serve(
+        gateway, lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Broken())
+    )
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    assert _call(gateway, route) == 502
+    assert len(sent) == 1
+
+
+def test_no_managed_route_without_a_managed_key(gateway: ModelGateway) -> None:
+    """A gateway with no managed key skips the managed candidate."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401}))
+    payload = {
+        "model_config": {
+            "name": "openai/fixture/text",
+            "token_source": "byok",
+            "byok_provider": "openai",
+            "extra": {"api_key": "sk-user", BYOK_ROUTES_KEY: [_key_route("sk-user"), _MANAGED]},
+        }
+    }
+    route = gateway.protect_payload(payload, managed_key="")["model_config"]["extra"][ROUTE_KEY]
+    assert _call(gateway, route) == 401
+    assert len(sent) == 1
+
+
+def test_an_unaffordable_managed_route_keeps_the_key_refusal(gateway: ModelGateway) -> None:
+    """When the budget cannot cover the managed attempt, the guest gets the key's refusal."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
+    assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 401
+    assert len(sent) == 1
