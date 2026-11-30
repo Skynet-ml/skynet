@@ -17,7 +17,9 @@ storage quota apply exactly as they do to an upload.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
@@ -29,10 +31,14 @@ from ...config import settings
 from ...connectors import github, github_repo, registry, repo_hosts
 from ...connectors import huggingface as hf
 from ...connectors import oauth as generic_oauth
-from ...connectors.github_create_repo import RepoCreateError, create_repository_with_files
+from ...connectors.github_create_repo import CreatedRepository, RepoCreateError, create_repository_with_files
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
+from ...local import connector_relay, hosted_link
+from ...local.folder_tree import FolderTreeError, folder_entries
+from ...local.picked_folders import is_picked
+from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import ShareRole
@@ -51,6 +57,10 @@ GITHUB_CASES_MAX_ITEMS = 10_000
 GITHUB_CASES_MAX_BYTES = 5 * 1024 * 1024
 # GitLab paths may hold subgroups, so they can be longer than GitHub's ``owner/name``.
 REPO_PATH_MAX = 1024
+# macOS PATH_MAX; a local folder path is never longer.
+LOCAL_FOLDER_PATH_MAX = 1024
+# Providers whose hosted OAuth link the Mac app can copy (SKY-986).
+RELAY_PROVIDERS = registry.OAUTH_PROVIDERS | {hf.PROVIDER}
 OtherRepoHost = Literal["gitlab", "bitbucket"]
 
 # Some providers resolve a folder's web link with its own API call (OneDrive),
@@ -71,6 +81,9 @@ class ConnectorStatus(BaseModel):
         default=False, description="Whether the Google Picker can choose the files this OAuth link may read."
     )
     connected_at: str | None = None
+    relay_available: bool = Field(
+        default=False, description="Whether the Mac app can copy this OAuth link from the linked hosted account."
+    )
 
 
 class ConnectorListResponse(BaseModel):
@@ -295,16 +308,42 @@ def connector_secret(vault: ConnectorVault, username: str, provider: str) -> Con
     secret = vault.resolve(username, provider)
     if secret is None:
         raise DomainError("connectors.not_connected", status=409, provider=label(provider))
-    if secret.auth_method == "oauth":
+    if secret.auth_method == "oauth" or connector_relay.is_relay(secret):
         token = generic_oauth.current_oauth_token(module.oauth_app(), vault, username)
+        # Provider code branches on "oauth"; a relayed token is the same kind of grant.
         secret = ConnectorSecret(
             access_token=token,
             refresh_token=secret.refresh_token,
             expires_at=secret.expires_at,
-            auth_method=secret.auth_method,
+            auth_method="oauth",
             account_label=secret.account_label,
         )
     return secret
+
+
+def local_folder(path: str) -> Path:
+    """Check that a local folder may be read, and resolve it, with the setup agent's rules (SKY-995).
+
+    Args:
+        path: The folder's absolute path.
+
+    Returns:
+        The resolved folder.
+
+    Raises:
+        DomainError: 404 ``local.not_available`` outside desktop local mode;
+            400 ``connectors.invalid_ref`` for a relative, linked or missing folder;
+            400 ``local.folder_not_picked`` for one the user did not pick in the app (SKY-1007).
+    """
+    if not settings.local_mode:
+        raise DomainError("local.not_available", status=404)
+    try:
+        root = folder_root(path)
+    except FolderTreeError:
+        raise DomainError("connectors.invalid_ref", status=400) from None
+    if not is_picked(root, settings.local_state_dir):
+        raise DomainError("local.folder_not_picked", status=400)
+    return root
 
 
 def create_connectors_router(*, job_store) -> APIRouter:
@@ -331,6 +370,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The list envelope; one entry per supported provider.
         """
         entries: list[ConnectorStatus] = []
+        linked = settings.local_mode and hosted_link.link_status(job_store.engine, username) is not None
         for provider, available in [(hf.PROVIDER, hf.oauth_available())] + [
             (name, registry.oauth_available(name)) for name in registry.PROVIDERS
         ]:
@@ -345,6 +385,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
                     oauth_available=available,
                     picker_available=registry.picker_available(provider),
                     connected_at=view.connected_at.isoformat() if view else None,
+                    relay_available=linked and not available and provider in RELAY_PROVIDERS,
                 )
             )
         return ConnectorListResponse(connectors=entries)
@@ -732,6 +773,54 @@ def create_connectors_router(*, job_store) -> APIRouter:
         repos = github.list_repositories(_secret(user.username, github.PROVIDER), search)
         return GithubRepositoriesResponse(repositories=[GithubRepository(**r) for r in repos])
 
+    def _create_seeded(
+        create: Callable[[dict[str, str]], CreatedRepository], body: GithubCreateRepositoryRequest
+    ) -> GithubCreatedRepository:
+        """Build the first commit's files from the request and create the repository with them.
+
+        The first commit holds ``README.md`` with the objective, plus
+        ``scorer.py`` when a scorer is given and ``data/cases.jsonl`` (one JSON
+        object per line) when cases are given.
+
+        Args:
+            create: Creates the repository on its host with the given files.
+            body: Name, visibility, optional description, the objective text,
+                and the optional scorer code and cases.
+
+        Returns:
+            The new repository, its default branch and the first commit.
+
+        Raises:
+            HTTPException: 409 for a taken name, 413 for oversized cases,
+                422 for a name the host refuses, 502 when the host refuses the request or the first push fails.
+        """
+        files = {"README.md": f"# {body.name}\n\n{body.objective.strip()}\n"}
+        if body.scorer_code and body.scorer_code.strip():
+            files["scorer.py"] = body.scorer_code if body.scorer_code.endswith("\n") else body.scorer_code + "\n"
+        if body.cases:
+            cases = "".join(json.dumps(case, ensure_ascii=False) + "\n" for case in body.cases)
+            if len(cases.encode("utf-8")) > GITHUB_CASES_MAX_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"The cases are larger than {GITHUB_CASES_MAX_BYTES // (1024 * 1024)} MiB. Use fewer cases.",
+                )
+            files["data/cases.jsonl"] = cases
+        try:
+            created = create(files)
+        except RepoCreateError as error:
+            message = str(error)
+            # The library words its errors for the user but has no error kind, so the wording picks the status.
+            if "already has a repository" in message:
+                status = 409
+            elif "does not accept" in message:
+                status = 422
+            else:
+                status = 502
+            raise HTTPException(status_code=status, detail=message) from error
+        return GithubCreatedRepository(
+            full_name=created.full_name, default_branch=created.default_branch, commit=created.commit
+        )
+
     @router.post(
         "/connectors/github/repos",
         response_model=GithubCreatedRepository,
@@ -762,38 +851,47 @@ def create_connectors_router(*, job_store) -> APIRouter:
             HTTPException: 409 for a taken name, 413 for oversized cases,
                 422 for a name GitHub refuses, 502 when GitHub refuses the request or the first push fails.
         """
-        files = {"README.md": f"# {body.name}\n\n{body.objective.strip()}\n"}
-        if body.scorer_code and body.scorer_code.strip():
-            files["scorer.py"] = body.scorer_code if body.scorer_code.endswith("\n") else body.scorer_code + "\n"
-        if body.cases:
-            cases = "".join(json.dumps(case, ensure_ascii=False) + "\n" for case in body.cases)
-            if len(cases.encode("utf-8")) > GITHUB_CASES_MAX_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"The cases are larger than {GITHUB_CASES_MAX_BYTES // (1024 * 1024)} MiB. Use fewer cases.",
-                )
-            files["data/cases.jsonl"] = cases
         token = _secret(user.username, github.PROVIDER).access_token
-        try:
-            created = create_repository_with_files(
-                token,
-                body.name,
-                files,
-                private=body.private,
-                description=body.description or None,
-            )
-        except RepoCreateError as error:
-            message = str(error)
-            # The library words its errors for the user but has no error kind, so the wording picks the status.
-            if "already has a repository" in message:
-                status = 409
-            elif "does not accept" in message:
-                status = 422
-            else:
-                status = 502
-            raise HTTPException(status_code=status, detail=message) from error
-        return GithubCreatedRepository(
-            full_name=created.full_name, default_branch=created.default_branch, commit=created.commit
+        return _create_seeded(
+            lambda files: create_repository_with_files(
+                token, body.name, files, private=body.private, description=body.description or None
+            ),
+            body,
+        )
+
+    @router.post(
+        "/connectors/{provider}/repos",
+        response_model=GithubCreatedRepository,
+        status_code=201,
+        summary="Create a GitLab or Bitbucket repository seeded with the run's objective, scorer and cases",
+    )
+    def create_host_repository(
+        provider: OtherRepoHost,
+        body: GithubCreateRepositoryRequest,
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    ) -> GithubCreatedRepository:
+        """Create a repository in the linked GitLab or Bitbucket account, seeded like the GitHub one.
+
+        Args:
+            provider: ``gitlab`` or ``bitbucket``.
+            body: Name, visibility, optional description, the objective text,
+                and the optional scorer code and cases.
+            user: Authenticated caller.
+
+        Returns:
+            The new repository, its default branch and the first commit.
+
+        Raises:
+            DomainError: 409 ``connectors.not_connected`` when the host is not linked.
+            HTTPException: 409 for a taken name, 413 for oversized cases,
+                422 for a name the host refuses, 502 when the host refuses the request or the first push fails.
+        """
+        token = _secret(user.username, provider).access_token
+        return _create_seeded(
+            lambda files: repo_hosts.create_repository_with_files(
+                provider, token, body.name, files, private=body.private, description=body.description or None
+            ),
+            body,
         )
 
     @router.get(
@@ -889,6 +987,82 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """
         token = _optional_github_token(user.username)
         return GithubFileResponse(**github.read_repo_file(token, repo, ref, path, GITHUB_FILE_MAX_BYTES))
+
+    # Declared before the ``{provider}`` routes, so ``/connectors/local/...`` keeps its own handlers.
+    @router.get(
+        "/connectors/local/tree",
+        response_model=GithubTreeResponse,
+        summary="List every file and folder of a local folder (desktop app only)",
+    )
+    def local_folder_tree(
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        path: str = Query(min_length=1, max_length=LOCAL_FOLDER_PATH_MAX),
+    ) -> GithubTreeResponse:
+        """List a local folder's tree with the run's filter, for the Metric step's explorer.
+
+        Args:
+            user: Authenticated caller.
+            path: The folder's absolute path.
+
+        Returns:
+            Every kept file and folder path, and whether the listing stopped early.
+
+        Raises:
+            DomainError: See :func:`local_folder`.
+        """
+        base = local_folder(path)
+        try:
+            entries, truncated = folder_entries(base)
+        except (FolderTreeError, OSError):
+            raise DomainError("connectors.invalid_ref", status=400) from None
+        return GithubTreeResponse(entries=entries, truncated=truncated)
+
+    @router.get(
+        "/connectors/local/file",
+        response_model=GithubFileResponse,
+        summary="Read one file of a local folder (desktop app only)",
+    )
+    def local_folder_file(
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        path: str = Query(min_length=1, max_length=LOCAL_FOLDER_PATH_MAX),
+        file: str = Query(min_length=1, max_length=github.FILE_PATH_MAX),
+    ) -> GithubFileResponse:
+        """Read one local folder file for the read-only code view, opened lazily per file.
+
+        Args:
+            user: Authenticated caller.
+            path: The folder's absolute path.
+            file: The file path from the folder root.
+
+        Returns:
+            The file's text, or flags for a binary, oversized or missing file.
+            A file the run would not copy (``.env*``, gitignored) reads as missing.
+
+        Raises:
+            DomainError: 400 ``connectors.invalid_ref`` for a path that is
+                absolute, walks out with ``..``, names a ``.env*`` file or goes
+                through a link; see also :func:`local_folder`.
+        """
+        base = local_folder(path)
+        try:
+            # The reader checks this one path against the run's copy filter, so a click never walks the whole folder.
+            content, cut = read_folder_bytes(base, file, GITHUB_FILE_MAX_BYTES)
+        except DomainError as error:
+            if error.code != "connectors.not_found":
+                raise
+            return GithubFileResponse(path=file, missing=True)
+        except (FolderTreeError, OSError):
+            raise DomainError("connectors.invalid_ref", status=400) from None
+        if cut:
+            return GithubFileResponse(path=file, too_large=True)
+        # Strict decoding, as the GitHub route does, so a real U+FFFD in valid UTF-8 stays text.
+        if b"\x00" in content:
+            return GithubFileResponse(path=file, binary=True)
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            return GithubFileResponse(path=file, binary=True)
+        return GithubFileResponse(path=file, text=text)
 
     # Declared after the GitHub routes, so ``/connectors/github/...`` keeps its own handlers.
     @router.get(

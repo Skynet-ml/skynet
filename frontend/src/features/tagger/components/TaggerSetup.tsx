@@ -13,7 +13,7 @@ import {
   Books,
   Sparkle,
 } from "@/shared/ui/icons";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence } from "motion/react";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Card,
@@ -728,7 +728,6 @@ export function TaggerSetup({ onStart }: TaggerSetupProps) {
         }}
         roleLabel={msg("tagger.assist.model.title")}
         catalogModels={catalogModels ?? undefined}
-        byokOnlyLocally
       />
       <WizardStepper
         steps={activeSteps}

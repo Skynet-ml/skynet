@@ -258,7 +258,7 @@ export function initialAssistState(
 
 /**
  * The assist error to show for a failed call: `local_key` when the local
- * build refused the tagging model (it runs only the user's own key), else
+ * build refused the tagging model (it runs only on a signed-in CLI), else
  * `fallback`. `failure` is a caught error or a server error code.
  */
 export function assistFailureKind(failure: unknown, fallback: string): string {

@@ -8,8 +8,8 @@ registerHooks({
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    if (specifier === "./run-floor") {
-      return { shortCircuit: true, url: new URL("./run-floor.ts", context.parentURL).href };
+    if (specifier === "./run-floor" || specifier === "./plan-share") {
+      return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);
   },
@@ -170,7 +170,7 @@ const LEGACY_REPO_RUN = {
     run_command: null,
     max_tool_calls: 100,
     install_command: null,
-    max_no_eval_seconds: null,
+    max_no_eval_seconds: 1800,
     max_candidates_per_iter: null,
   },
   strategy: { mode: "single", engine: "shinka_evolve" },
@@ -188,6 +188,23 @@ const LEGACY_REPO_RUN = {
   extra_reflection_model_configs: [],
 };
 
+// A run has no tool-call cap and no no-score time, so a clone drops the ones an older run stored.
+const {
+  max_tool_calls: _maxToolCalls,
+  max_no_eval_seconds: _maxNoEvalSeconds,
+  ...CLONED_PROPOSER
+} = LEGACY_REPO_RUN.proposer;
+
+test("a clone carries a This Mac run's plan shares over, with the limit on", () => {
+  const slices = cloneToSlices({
+    ...LEGACY_REPO_RUN,
+    plan_shares: [{ cli: "claude", limit: "model:Opus", percent: 12 }],
+  });
+  assert.deepEqual(slices.optimizer.planShares, [{ cli: "claude", limit: "model:Opus", percent: 12 }]);
+  assert.equal(slices.optimizer.planShareUncapped, false);
+  assert.equal(cloneToSlices(LEGACY_REPO_RUN).optimizer.planShares, undefined);
+});
+
 test("a stored legacy repository run clones every setting the wizard holds", () => {
   const slices = cloneToSlices(LEGACY_REPO_RUN, "Repo check: CV (ShinkaEvolve)");
   assert.equal(slices.meta.name, "Repo check: CV (ShinkaEvolve)");
@@ -201,7 +218,7 @@ test("a stored legacy repository run clones every setting the wizard holds", () 
   assert.equal(slices.optimizer.choice, "shinka_evolve");
   assert.deepEqual(slices.optimizer.budget, LEGACY_REPO_RUN.budget);
   assert.deepEqual(slices.optimizer.shinka, LEGACY_REPO_RUN.shinka);
-  assert.deepEqual(slices.optimizer.proposer, LEGACY_REPO_RUN.proposer);
+  assert.deepEqual(slices.optimizer.proposer, CLONED_PROPOSER);
   assert.equal(slices.optimizer.maxCostCents, 448);
   assert.deepEqual(slices.task.repo, {
     repository: "example/site",
@@ -213,20 +230,29 @@ test("a stored legacy repository run clones every setting the wizard holds", () 
   assert.deepEqual(slices.inputs, { mode: "single" });
 });
 
+test("a clone keeps a run's null scorer-run cap, so the clone also has no cap", () => {
+  const budget = { max_scorer_runs: null, max_iterations: null };
+  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, budget }).optimizer.budget, budget);
+});
+
 test("a clone of a run without a stored harness picks none, so the file's proposer still applies", () => {
   const { harness: _harness, ...proposer } = LEGACY_REPO_RUN.proposer;
   const slices = cloneToSlices({ ...LEGACY_REPO_RUN, proposer });
   assert.ok(slices.optimizer.proposer);
   assert.equal("harness" in slices.optimizer.proposer, false);
-  assert.equal(slices.optimizer.proposer.max_tool_calls, 100);
+  assert.equal("max_tool_calls" in slices.optimizer.proposer, false);
+  assert.equal("max_no_eval_seconds" in slices.optimizer.proposer, false);
 });
 
 test("a clone drops a host CLI the server filled in, with its mark, and keeps a picked one", () => {
   const filled = { ...LEGACY_REPO_RUN.proposer, host_cli: "claude", host_cli_auto: true };
   const slices = cloneToSlices({ ...LEGACY_REPO_RUN, proposer: filled });
-  assert.deepEqual(slices.optimizer.proposer, LEGACY_REPO_RUN.proposer);
+  assert.deepEqual(slices.optimizer.proposer, CLONED_PROPOSER);
   const picked = { ...LEGACY_REPO_RUN.proposer, host_cli: "claude" };
-  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, proposer: picked }).optimizer.proposer, picked);
+  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, proposer: picked }).optimizer.proposer, {
+    ...CLONED_PROPOSER,
+    host_cli: "claude",
+  });
 });
 
 test("a CLI picked on a clone goes out as a pick, without the server's filled-in mark", () => {

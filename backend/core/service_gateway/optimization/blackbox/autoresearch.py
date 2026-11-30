@@ -9,8 +9,11 @@ one ``command`` step, so a killed run resumes from its last step.
 
 The agent scores a file with an ``evaluate`` tool in place of ``eval.sh``: the
 tool reads the file from the workspace tree and scores it in the worker, as the
-upstream HTTP handler does. The lab is a tree that the engine builds again from
-its local files before each round, so the frontier can lose a file. After a
+upstream HTTP handler does. A round with no full sweep of a new version ends with
+a sweep of the last probed version, so the run view gets a version score for the
+round. The engine skips that sweep when the version already had a full sweep or
+the budget cannot pay for one. The lab is a tree that the engine builds again
+from its local files before each round, so the frontier can lose a file. After a
 round, only the agent's ``work/`` and ``notebook.md`` come back from the tree.
 
 In a repository run (SKY-825), a version is a tree. Each round's session works
@@ -113,9 +116,9 @@ EVALUATE_TOOL = {
 # The native session gets 90 seconds to write up after it spends its round's allowance. A clock would stop
 # a resumed session at another place, so the worker counts model turns.
 _WRITE_UP_TURNS = 3
-# ``max_no_eval_seconds`` becomes model turns with no budget change, at a nominal 30 seconds for one model reply
-# and its tool calls. The native watchdog reads a clock; a turn count stops a resumed session at the same place.
-_SECONDS_PER_TURN = 30
+# A text session ends after this many model turns in a row with no scorer run. The native watchdog reads a clock;
+# a turn count stops a resumed session at the same place. A request sets no time for it (SKY-1034).
+_NO_EVAL_TURNS = 60
 # The worker holds the carried lab in memory at each round's tree write. This cap bounds only the agent's files
 # that come back from the tree, ``work/`` and ``notebook.md``: room for a few candidates of the largest size that
 # ``evaluate`` scores, and the notebook. A file past the per-file cap could never be scored, so it stays behind.
@@ -414,7 +417,6 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         config: OptimizeAnythingConfig,
         ctx: EngineContext,
         *,
-        max_tool_calls: int,
         proposer: loop_tools.FileProposer | None = None,
     ) -> None:
         """Build the native engine and bind the context.
@@ -422,23 +424,18 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         Args:
             config: The native engine's config.
             ctx: The engine loop's context, with its model, command and tree calls.
-            max_tool_calls: The tool calls one round's session may start.
             proposer: The contract file's command, which makes each repository round's version in place of the
                 tool loop; ``None`` runs the tool loop.
         """
         super().__init__(config)
         self._ctx = ctx
         self._proposer = proposer
-        self._max_tool_calls = max_tool_calls
-        self._no_eval_turns = (
-            None
-            if self.max_no_eval_seconds is None
-            else max(1, math.ceil(self.max_no_eval_seconds / _SECONDS_PER_TURN))
-        )
         # The native ``repo`` mode needs a git checkout and ``eval.sh``, so a repository run keeps it off and works
         # on trees. Its versions are tree ids: the seed's, then the tree that each session leaves.
         self._repo = ctx.repo_seed
         self._swept: set[str] = set()
+        # The last version that a text round's ``evaluate`` tool probed, for the sweep at the round's end.
+        self._probed: str | None = None
 
     def _layout(self, task: UpstreamTask, server: Any) -> None:
         """Create the native lab, without ``eval.sh``: the ``evaluate`` tool or the engine scores each version.
@@ -497,6 +494,14 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
                 (
                     "- `./eval.sh <file> <example_id> [<example_id> ...]` is a **probe**",
                     "- The `evaluate` tool with a `file` and `example_ids` is a **probe**",
+                )
+            )
+            edits.append(
+                (
+                    "they never enter the leaderboard.",
+                    "they never enter the leaderboard. When a round gives no new candidate a full evaluation, the "
+                    "engine gives one to the text of the round's last probe, after the session ends. It skips this "
+                    "when that text already had a full evaluation or the budget cannot pay for one.",
                 )
             )
         return native_engines.adapt(super()._brief(), edits)
@@ -641,15 +646,18 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
     def _session(self, server: Any, directive: str, *, max_budget_usd: float | None) -> native_engines.ProposerOutcome:
         """Run one round's session as a tool loop: one step per model reply and per command.
 
-        The cost cap counts only committed costs, and the write-up grace, the no-evaluation watchdog, the
-        tool-call cap and the prompt cap count model turns, tool calls and committed text, so a resume makes the
-        same choices. As in the native harness, the session stops before the tool call past the cap; the run then
-        goes on to the native stop rules. Billed failed model calls that reach the cost cap end the session as out
+        The cost cap counts only committed costs, and the write-up grace, the no-evaluation watchdog and the
+        prompt cap count model turns and committed text, so a resume makes the same choices. When one of them ends
+        the session, the run goes on to the native stop rules. A session has no tool-call cap (SKY-1034).
+        Billed failed model calls that reach the cost cap end the session as out
         of budget. A model call that fails on every attempt after the session made a tool call ends only the
         session, as the prompt cap does; one before any tool call cannot come from tool output, so it is an error.
 
         A repository session has only the bash tool and makes no evaluation, so the write-up grace and the
         no-evaluation watchdog do not apply. The engine scores the version that the session leaves.
+
+        A text session that gives no new version a full evaluation ends with a full evaluation of its last probed
+        text, when that text had none and the budget can pay for it. This can go past the round's quota by one sweep.
 
         Args:
             server: The upstream server adapter, with the engine's recording wrappers.
@@ -663,6 +671,8 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         assert ctx.put_files is not None
         assert ctx.call_model is not None
         start_used = server.budget.used
+        swept = len(self._swept)
+        self._probed = None
         if self._repo is None:
             quota = self._round_quota(server)
             tools = [BASH_TOOL, EVALUATE_TOOL]
@@ -705,17 +715,13 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         idle_turns = 0
         last_used = start_used
         while True:
-            # A session at the cap would pay for a reply whose tool calls it could not run.
-            if tool_calls >= self._max_tool_calls:
-                killed = True
-                break
             if max_budget_usd is not None and float(spent) / 100 >= max_budget_usd:
                 exhausted = True
                 break
             if server.budget.used != last_used:
                 last_used = server.budget.used
                 idle_turns = 0
-            if self._repo is None and self._no_eval_turns is not None and idle_turns >= self._no_eval_turns:
+            if self._repo is None and idle_turns >= _NO_EVAL_TURNS:
                 killed = True
                 break
             if quota is not None and server.budget.used - start_used >= quota:
@@ -723,8 +729,8 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
                     killed = True
                     break
                 write_up += 1
-            # The prompt cap keeps the transcript inside the model's context. A reply with tool calls makes at least
-            # one call, so the tool-call cap bounds the turns.
+            # The prompt cap keeps the transcript inside the model's context. Every turn adds to the transcript, so
+            # the prompt cap and the spending budget bound the turns.
             if loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
                 killed = True
                 break
@@ -758,18 +764,24 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
                 break
             for call in reply.tool_calls:
                 tool_calls += 1
-                if tool_calls > self._max_tool_calls:
-                    killed = True
-                    break
                 if self._repo is None and call.get("name") == EVALUATE_TOOL["name"]:
                     output = loop_tools.clip(self._evaluate(server, tree, call))
                 else:
                     output, tree = loop_tools.run_bash(ctx, tree, call, misuse=misuse)
                 messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": output})
-            if killed:
-                break
         if self._repo is None:
             self._pull(tree)
+            # A probe scores some cases, so its mean is not a version score. A round with no full sweep of a new
+            # version would leave no point in the run view's score over time, so the engine sweeps the last probed
+            # version, as it sweeps each repository round's version. A budget too small for the sweep skips it.
+            probed = self._probed
+            if (
+                len(self._swept) == swept
+                and probed is not None
+                and probed not in self._swept
+                and server.budget.remaining >= len(self.example_ids)
+            ):
+                exhausted = not self._sweep(server, probed) or exhausted
         else:
             self._pull_notebook(tree)
             version = loop_tools.drop_lab(ctx, start, tree, parent, _REPO_LAB)
@@ -929,7 +941,11 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
                 targets = list(example_ids or self.example_ids)
                 average, info = server.evaluate_examples(candidate, example_ids=targets)
                 if set(targets) == visible:
+                    # A sweep with a crashed case is not a full observation, so ``_ids`` alone would miss it.
+                    self._swept.add(candidate)
                     server.log_progress(average, candidate=candidate)
+                else:
+                    self._probed = candidate
                 body = {
                     "average_score": average,
                     "scores": info.get("scores", {}),
@@ -1025,13 +1041,13 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         return front[0] if front else self._repo.tree_id
 
     def _sweep(self, server: Any, tree: str) -> bool:
-        """Give a repository version a full evaluation, as a full ``evaluate`` call does in a text run.
+        """Give a version a full evaluation, as a full ``evaluate`` call does in a text run.
 
         A version is swept once, also when its sweep fails, so a round that leaves it again spends nothing.
 
         Args:
             server: The upstream server adapter, with the engine's recording wrappers.
-            tree: The version's tree id.
+            tree: The version: a repository version's tree id, or a text round's candidate.
 
         Returns:
             ``False`` when the budget could not score the version.
@@ -1126,7 +1142,6 @@ class AutoResearchEngine:
         engine_config: dict[str, Any] = {
             "model": options.model if options else "",
             "ralph": proposer.ralph,
-            "max_no_eval_seconds": proposer.max_no_eval_seconds,
         }
         config = OptimizeAnythingConfig(
             engine=self.name,
@@ -1140,9 +1155,7 @@ class AutoResearchEngine:
         )
         adapter = _UpstreamServer(server, task, ctx)
         command = loop_tools.FileProposer(ctx, options, _REPO_LAB) if file_proposer and options is not None else None
-        upstream = _WorkerAutoResearch(config, ctx, max_tool_calls=proposer.max_tool_calls, proposer=command).run(
-            UpstreamTask(**payload), adapter
-        )
+        upstream = _WorkerAutoResearch(config, ctx, proposer=command).run(UpstreamTask(**payload), adapter)
         # The incumbent always has a finite mean: the adapter keeps no non-finite best, and the ranking skips one.
         # A best version with a crashed case still has no score (SKY-350, SKY-367).
         crashed = adapter.crashed(upstream.best_candidate)

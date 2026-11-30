@@ -1,8 +1,7 @@
 "use client";
 
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 
 export interface TimelineScrubberProps {
@@ -24,6 +23,10 @@ export interface TimelineScrubberProps {
  * A slider over the steps of a run — GEPA's generations, the meta-harness's
  * versions — that filters the view below it to the steps up to the knob. The
  * far end is live: everything so far, pulsing while the run still grows.
+ *
+ * The track runs left to right in every locale, so its steps line up with the
+ * charts below it, which also run left to right. Only the label follows the
+ * page direction.
  */
 export function TimelineScrubber({
   max,
@@ -37,7 +40,6 @@ export function TimelineScrubber({
 }: TimelineScrubberProps) {
   const current = value ?? max;
   const isAtLive = value === null;
-  const isRtl = getActiveDir() === "rtl";
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -46,13 +48,11 @@ export function TimelineScrubber({
       const el = trackRef.current;
       if (el === null) return current;
       const rect = el.getBoundingClientRect();
-      // Step 0 sits at the inline-start edge — the track's right in RTL, its
-      // left in LTR — so measure the drag from that edge in either direction.
-      const offset = isRtl ? rect.right - clientX : clientX - rect.left;
+      const offset = clientX - rect.left;
       const pct = Math.max(0, Math.min(1, offset / rect.width));
       return Math.round(pct * max);
     },
-    [current, max, isRtl],
+    [current, max],
   );
 
   const applyValue = useCallback(
@@ -87,14 +87,10 @@ export function TimelineScrubber({
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      // Later steps sit toward the inline-end edge — visually left in RTL,
-      // right in LTR — so the arrow pointing that way means "forward in time".
-      const forwardKey = isRtl ? "ArrowLeft" : "ArrowRight";
-      const backKey = isRtl ? "ArrowRight" : "ArrowLeft";
-      if (e.key === forwardKey) {
+      if (e.key === "ArrowRight") {
         e.preventDefault();
         applyValue(Math.min(max, current + 1));
-      } else if (e.key === backKey) {
+      } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         applyValue(Math.max(0, current - 1));
       } else if (e.key === "Home") {
@@ -105,19 +101,17 @@ export function TimelineScrubber({
         applyValue(max);
       }
     },
-    [applyValue, current, max, isRtl],
+    [applyValue, current, max],
   );
 
   const filledPct = max === 0 ? 100 : (current / max) * 100;
   const steps = useMemo(() => Array.from({ length: max + 1 }, (_, i) => i), [max]);
 
   return (
-    // The extra end padding keeps the last step clear of the fixed Agent pill
-    // (bottom-4 end-4), which otherwise covers it when the slider scrolls to the bottom.
-    <div
-      className="rounded-xl border border-border/40 bg-background/70 ps-4 pe-24 pt-3 pb-4"
-      dir={isRtl ? "rtl" : "ltr"}
-    >
+    // The extra end padding keeps the track clear of the fixed Agent pill
+    // (bottom-4 end-4), which otherwise covers its end step when the slider
+    // scrolls to the bottom: the last step in LTR, the first step in RTL.
+    <div className="rounded-xl border border-border/40 bg-background/70 ps-4 pe-24 pt-3 pb-4">
       <div className="mb-3 flex items-center justify-between gap-3">
         <span className="text-[10px] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground">
           {label}
@@ -126,6 +120,7 @@ export function TimelineScrubber({
 
       <div
         ref={trackRef}
+        dir="ltr"
         role="slider"
         tabIndex={0}
         aria-label={label}
@@ -146,7 +141,7 @@ export function TimelineScrubber({
         />
         <div
           className="absolute top-1/2 h-[2px] -translate-y-1/2 rounded-full bg-primary-fill"
-          style={{ ...(isRtl ? { right: 0 } : { left: 0 }), width: `${filledPct}%` }}
+          style={{ left: 0, width: `${filledPct}%` }}
         />
 
         {steps.map((step) => {
@@ -159,8 +154,8 @@ export function TimelineScrubber({
               key={`tick-${step}`}
               className="pointer-events-none absolute top-1/2 inline-flex items-center justify-center rounded-sm bg-background/95 px-1 text-[10px] tabular-nums font-semibold leading-none"
               style={{
-                ...(isRtl ? { right: `${pct}%` } : { left: `${pct}%` }),
-                transform: isRtl ? "translate(50%, -50%)" : "translate(-50%, -50%)",
+                left: `${pct}%`,
+                transform: "translate(-50%, -50%)",
                 color: isPast ? "var(--primary)" : "var(--muted-foreground)",
               }}
               aria-hidden="true"
@@ -173,8 +168,8 @@ export function TimelineScrubber({
         <div
           className="pointer-events-none absolute top-1/2 z-10"
           style={{
-            ...(isRtl ? { right: `${filledPct}%` } : { left: `${filledPct}%` }),
-            transform: isRtl ? "translate(50%, -50%)" : "translate(-50%, -50%)",
+            left: `${filledPct}%`,
+            transform: "translate(-50%, -50%)",
           }}
         >
           {isAtLive && isLive ? (

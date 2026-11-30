@@ -6,9 +6,13 @@ import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { TERMS } from "@/shared/lib/terms";
 
 import { UUID_RE } from "../lib/entry-format";
+import { isArtifactTool } from "../lib/tool-meta";
 import { hostOf } from "../lib/tool-results";
 
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
+import { listenForBudgetQuestions } from "./ArtifactBudgetCard";
+import { ArtifactCard } from "./ArtifactCard";
+import { ArtifactQuestionSlot } from "./ArtifactQuestionCard";
 import { GithubReposCard } from "./GithubReposCard";
 import { JobSummaryCard } from "./JobSummaryCard";
 import { SearchResultsCard } from "./SearchResultsCard";
@@ -37,7 +41,6 @@ import {
   RepoFileCard,
   RepoFolderCard,
   RunLifecycleCard,
-  ServeInfoCard,
   SettingsListCard,
   SettingValuesCard,
   SetupCheckCard,
@@ -62,7 +65,25 @@ export interface ToolRenderer {
    */
   card?: (call: AgentToolCall) => React.ReactNode;
   summary?: (call: AgentToolCall) => string | null;
+  /** The card also renders while the call runs, for an artifact's live text. */
+  live?: boolean;
 }
+
+// The budget question of an artifact's Model block (SKY-1050) is one more
+// question under its card, so it shows only in the chat.
+listenForBudgetQuestions();
+
+// One renderer for every artifact tool, matched by name in `getToolRenderer`.
+// The artifact's open question (SKY-1049) shows under its card.
+const ARTIFACT_RENDERER: ToolRenderer = {
+  card: (call) => (
+    <>
+      <ArtifactCard call={call} />
+      <ArtifactQuestionSlot call={call} />
+    </>
+  ),
+  live: true,
+};
 
 // What each tool does, for the summary line over a burst of steps ("Edited
 // a file, ran a check, read results"). A tool not listed reads by its name:
@@ -111,7 +132,6 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   search_code: "search",
   search_commits: "search",
   profile_datasets_profile_post: "read",
-  serve_info_serve: "read",
   blackbox_engines_blackbox_engines_get: "read",
 };
 
@@ -634,9 +654,6 @@ const RENDERERS: Record<string, ToolRenderer> = {
   get_registry_snapshot_registry_get: {
     card: (call) => <RegistryCard call={call} />,
   },
-  serve_info_serve: {
-    card: (call) => <ServeInfoCard call={call} />,
-  },
 
   list_settings: { card: (call) => <SettingsListCard call={call} /> },
   get_setting: {
@@ -667,7 +684,7 @@ const RENDERERS: Record<string, ToolRenderer> = {
 const GUARDED = new Map<string, ToolRenderer>();
 
 export function getToolRenderer(tool: string): ToolRenderer | undefined {
-  const renderer = RENDERERS[tool];
+  const renderer = RENDERERS[tool] ?? (isArtifactTool(tool) ? ARTIFACT_RENDERER : undefined);
   const card = renderer?.card;
   if (!renderer || !card) return renderer;
   // One wrapped renderer for each tool, so its card keeps the same identity.

@@ -1486,16 +1486,16 @@ def test_a_call_with_the_stall_watchdog_off_has_no_retry_deadline(monkeypatch: p
 @pytest.mark.parametrize(
     ("config", "source", "key", "message"),
     [
-        ({"name": "m", "token_source": "subscription"}, None, _FAKE_KEY, "cannot call"),
+        ({"name": "m", "token_source": "unknown"}, None, _FAKE_KEY, "cannot call"),
         ({"name": "m"}, "managed", "", "no provider credential"),
         ({"name": "m", "token_source": "byok"}, None, _FAKE_KEY, "no provider credential"),
     ],
-    ids=["subscription", "managed-no-key", "byok-no-key"],
+    ids=["unknown-source", "managed-no-key", "byok-no-key"],
 )
 def test_a_model_the_loop_cannot_bill_is_refused(
     config: dict[str, Any], source: str | None, key: str, message: str
 ) -> None:
-    """Only a managed model with the worker's key, or a BYOK model with the user's key, runs on the loop.
+    """A model with no known source, or a managed or BYOK model with no key, does not run on the loop.
 
     Args:
         config: The model config.
@@ -1505,6 +1505,130 @@ def test_a_model_the_loop_cannot_bill_is_refused(
     """
     with pytest.raises(ValueError, match=message):
         LeaseModelClient(config, payload_token_source=source, managed_key=key)
+
+
+class _FakeCli:
+    """Stand in for a CLI dispatcher and keep each request."""
+
+    def __init__(self, cli: str, model: str, role: str, status: int, body: dict[str, Any]) -> None:
+        """Keep the route and the answer to give.
+
+        Args:
+            cli: The CLI that the client picked.
+            model: The model slug that the client picked.
+            role: The usage role.
+            status: The HTTP status to answer with.
+            body: The JSON body to answer with.
+        """
+        self.route = (cli, model, role)
+        self.status = status
+        self.body = body
+        self.requests: list[dict[str, Any]] = []
+
+    def dispatch(self, path: str, request: dict[str, Any]) -> Any:
+        """Answer one chat call.
+
+        Args:
+            path: The protocol path.
+            request: The chat request.
+
+        Returns:
+            The fixed answer.
+        """
+        assert path == "/chat/completions"
+        self.requests.append(request)
+        return SimpleNamespace(status=self.status, body=json.dumps(self.body).encode())
+
+
+def _subscription_client(monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any]) -> tuple[Any, list]:
+    """Build a subscription model client on a fake CLI dispatcher.
+
+    Args:
+        monkeypatch: The test's patcher.
+        status: The fake CLI's HTTP status.
+        body: The fake CLI's JSON body.
+
+    Returns:
+        The client, and the list that gets the fake dispatcher.
+    """
+    made: list[_FakeCli] = []
+
+    def dispatcher(_runtime: Any, cli: str, model: str, role: str, _settings: Any) -> _FakeCli:
+        """Make the fake dispatcher.
+
+        Args:
+            _runtime: Unused spending authority.
+            cli: The CLI.
+            model: The model slug.
+            role: The usage role.
+            _settings: Unused settings.
+
+        Returns:
+            The fake.
+        """
+        made.append(_FakeCli(cli, model, role, status, body))
+        return made[-1]
+
+    monkeypatch.setattr(loop_host, "CliDispatcher", dispatcher)
+    client = LeaseModelClient(
+        {
+            "name": "subscription/codex/openai/gpt-5.5",
+            "token_source": "subscription",
+            "extra": {"reasoning_effort": "high"},
+        },
+        payload_token_source=None,
+        managed_key="",
+    )
+    return client, made
+
+
+def test_a_subscription_call_runs_on_the_users_cli_and_costs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local-mode subscription model answers from the user's CLI, so the lease pays nothing.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    client, made = _subscription_client(
+        monkeypatch, 200, {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}]}
+    )
+
+    reply = client([{"role": "user", "content": "hello"}], None)
+
+    assert (reply.text, reply.cost_cents) == ("cli hi", Decimal(0))
+    [fake] = made
+    assert fake.route == ("codex", "openai/gpt-5.5", "optimization")
+    [request] = fake.requests
+    assert request["model"] == "openai/gpt-5.5"
+    assert request["skynet_cli_effort"] == "high"
+    client.close()
+
+
+def test_a_failed_subscription_call_is_a_service_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI error answer fails the call, so the loop records it with no cost.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    client, _made = _subscription_client(monkeypatch, 429, {"error": {"message": "limit reached"}})
+
+    with pytest.raises(ServiceError, match=r"HTTP 429.*limit reached"):
+        client([{"role": "user", "content": "hello"}], None)
+
+
+def test_a_hosted_subscription_model_is_refused_so_no_call_goes_unmetered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Outside local mode a subscription source is refused, so a hosted run never records a call at 0 cents.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", False)
+
+    with pytest.raises(UnpricedOperationError, match="only in local mode"):
+        LeaseModelClient(
+            {"name": "subscription/codex/openai/gpt-5.5", "token_source": "subscription"},
+            payload_token_source=None,
+            managed_key=_FAKE_KEY,
+        )
 
 
 def test_a_byok_call_uses_the_user_key_and_costs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1806,7 +1930,7 @@ def test_the_loop_job_closes_its_model_client(monkeypatch: pytest.MonkeyPatch, f
     monkeypatch.setattr(loop_host, "LeaseModelClient", _Model)
     monkeypatch.setattr(loop_host, "RemoteSandboxRuntime", lambda *args: object())
     monkeypatch.setattr(loop_host, "get_job_store", lambda: SimpleNamespace(engine=None))
-    monkeypatch.setattr(loop_host, "S3ObjectStore", object)
+    monkeypatch.setattr(loop_host, "pack_store", object)
     monkeypatch.setattr(loop_host, "host_loop_job", host)
     payload = {
         LOOP_HOST_KEY: {"reflection_model": {}},
@@ -1820,6 +1944,47 @@ def test_the_loop_job_closes_its_model_client(monkeypatch: pytest.MonkeyPatch, f
         run_loop_job(payload, "artifact", queue.Queue(), "spawn")
 
     assert closed == [True]
+
+
+def test_the_loop_job_refuses_to_start_with_no_pack_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build with no bucket and no local folder reports the missing bucket and does not run.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+
+    class _Model:
+        """A model client that needs nothing."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            """Take the real client's arguments.
+
+            Args:
+                *args: The real client's positional values.
+                **kwargs: The real client's named values.
+            """
+
+        def close(self) -> None:
+            """Close nothing."""
+
+    ran: list[bool] = []
+    monkeypatch.setattr(loop_host, "LeaseModelClient", _Model)
+    monkeypatch.setattr(loop_host, "RemoteSandboxRuntime", lambda *args: object())
+    monkeypatch.setattr(loop_host, "get_job_store", lambda: SimpleNamespace(engine=None))
+    monkeypatch.setattr(loop_host, "pack_store", lambda: None)
+    monkeypatch.setattr(loop_host, "host_loop_job", lambda *args, **kwargs: ran.append(True))
+    payload = {
+        LOOP_HOST_KEY: {"reflection_model": {}},
+        "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control"},
+    }
+    events: queue.Queue = queue.Queue()
+
+    run_loop_job(payload, "artifact", events, "spawn")
+
+    event = events.get_nowait()
+    assert event["type"] == "error"
+    assert event["error"] == "SKYNET_TREE_BUCKET is not set"
+    assert ran == []
 
 
 def test_close_keeps_a_given_http_client_open() -> None:

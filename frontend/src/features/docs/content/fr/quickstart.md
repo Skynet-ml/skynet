@@ -49,7 +49,7 @@ La troisième étape est **Optimiseur** (« Optimiseur, modèles et budget »).
 
 - Laissez l'optimiseur sur **Auto**.
 - Sélectionnez un **Modèle de réflexion**. L'optimiseur l'utilise pour écrire les nouvelles versions. Ce modèle est obligatoire.
-- Sous **Budget**, laissez **Exécutions du scoreur max.** à sa valeur par défaut de 200.
+- Sous **Budget**, laissez **Exécutions du scoreur max.** vide. Le budget total arrête alors l'exécution.
 
 Lisez [Moteurs](/docs/concepts/engines) pour choisir un moteur précis.
 
@@ -73,7 +73,7 @@ def score(repo_path, case, output=None):
     return {"score": 0.0, "feedback": f"Expected '{want}', got '{got}'."}
 ```
 
-`case["input"]` contient les colonnes d'entrée d'un cas. `case["expected"]` contient la colonne de sortie, indexée par le nom de la colonne. Le dépôt contient un fichier `serve.py` avec `def serve(input)`. L'entrée `[run]` l'appelle, et `output` est sa valeur de retour. L'évaluateur s'exécute dans une boîte de sandbox séparée qui contient seulement vos fichiers de métrique et aucun code de la version, donc il ne peut pas importer `serve.py`. Skynet utilise la même fonction pour servir la meilleure version après l'exécution.
+`case["input"]` contient les colonnes d'entrée d'un cas. `case["expected"]` contient la colonne de sortie, indexée par le nom de la colonne. Le dépôt contient un fichier `serve.py` avec `def serve(input)`. L'entrée `[run]` l'appelle, et `output` est sa valeur de retour. L'évaluateur s'exécute dans une boîte de sandbox séparée qui contient seulement vos fichiers de métrique et aucun code de la version, donc il ne peut pas importer `serve.py`.
 
 Lancez ensuite la vérification. La vérification exécute votre installation, l'entrée `[run]` et votre évaluateur sur la version de départ, dans la sandbox. Vous ne pouvez lancer l'exécution qu'une fois la vérification réussie.
 

@@ -1067,7 +1067,8 @@ async def test_a_cancelled_start_terminates_the_pending_instance(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert fake_ec2.live() == []
+    # A terminate slower than the shrunk grace time ends in the background.
+    await _until(lambda: fake_ec2.live() == [])
     fake_ec2.wait_gate.set()
     await _until(lambda: not ec2_provider._LATE_TERMINATES and fake_ec2.ops().count("terminate_instances") >= 2)
     assert fake_ec2.live() == []
@@ -1127,7 +1128,9 @@ async def test_a_start_cancelled_during_run_instances_terminates_without_waiting
     with pytest.raises(asyncio.CancelledError):
         await task
     fake_ec2.run_gate.set()
-    await _until(lambda: "terminate_instances" in fake_ec2.ops() and not ec2_provider._LATE_TERMINATES)
+    # The fake records the terminate call before it ends the instance.
+    await _until(lambda: fake_ec2.instances != {} and fake_ec2.live() == [] and not ec2_provider._LATE_TERMINATES)
+    assert "terminate_instances" in fake_ec2.ops()
     assert "wait" not in fake_ec2.ops()
     assert _ssh_calls(fake_ec2) == []
     assert fake_ec2.live() == []
@@ -1289,14 +1292,18 @@ async def test_stop_terminates_an_instance_whose_launch_lost_the_id(
     fake_ec2.run_gate = threading.Event()
     env = EC2Environment(_spec())
     env._client = fake_ec2
+    state = ec2_provider._LaunchState()
     # A loop shutdown cancels the launch task itself, so no start code sees the id.
-    launch = asyncio.create_task(env._launch(fake_ec2, ec2_provider._LaunchState()))
+    launch = asyncio.create_task(env._launch(fake_ec2, state))
     await _until(lambda: "run_instances" in fake_ec2.ops())
     launch.cancel()
     with pytest.raises(asyncio.CancelledError):
         await launch
     fake_ec2.run_gate.set()
-    await _until(lambda: fake_ec2.live() != [])
+    # The fake shows the instance before the worker thread records the call
+    # as done. A stop in that gap leaves the terminate to the worker thread.
+    await _until(lambda: state.call_done)
+    assert fake_ec2.live() != []
     assert env._instance_id is None
     await env.stop()
     assert fake_ec2.live() == []
@@ -1411,8 +1418,13 @@ async def test_a_cancelled_launch_with_an_unknown_outcome_terminates_by_tag_in_i
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    state = next(iter(env._lost_launches.values()))
     fake_ec2.run_gate.set()
-    await _until(lambda: fake_ec2.instances != {} and fake_ec2.live() == [])
+    # The instance ends before the worker thread marks the launch terminated,
+    # and a stop in that gap looks the launch up again.
+    await _until(lambda: state.terminated)
+    assert fake_ec2.instances != {}
+    assert fake_ec2.live() == []
     assert fake_ec2.ops().count("describe_instances") == 1
     await env.stop()
     assert env._lost_launches == {}
@@ -1469,7 +1481,8 @@ async def test_a_late_launch_never_touches_a_newer_start(fake_ec2: FakeEC2, monk
     with pytest.raises(asyncio.CancelledError):
         await task
     old = next(name for name in fake_ec2.instances)
-    assert fake_ec2.instances[old]["state"] == "terminated"
+    # A terminate slower than the shrunk grace time ends in the background.
+    await _until(lambda: fake_ec2.instances[old]["state"] == "terminated")
     fake_ec2.wait_gate = None
     await env.start()
     new, host = env._instance_id, env._host

@@ -4,12 +4,10 @@ O painel do agente é um assistente de conversa dentro do Skynet. Ele pode ler a
 
 O painel abre na lateral do app. Quando você o minimiza, um botão com o rótulo **Abrir o agente** fica na tela. Clique nele para abrir o painel de novo.
 
-Clique em **O que posso fazer** para ver a lista das ferramentas do agente.
-
 ### Conversas
 
-- **Nova conversa** inicia uma conversa vazia.
-- **Conversas anteriores** lista as suas conversas mais antigas. Você pode pesquisá-las, fixá-las, renomeá-las e excluí-las.
+- Abra o modo **Chats** na barra lateral para ver as suas conversas. Clique ali em **Novo chat** para iniciar uma conversa vazia.
+- Cada linha de conversa tem um menu de três pontos com **Fixar**, **Renomear chat**, **Copiar a conversa** e **Excluir**.
 
 ### Enviar uma mensagem
 
@@ -22,7 +20,7 @@ Enquanto o agente trabalha, o campo de mensagem continua disponível:
 - Uma mensagem marcada como **Não confirmado** pode já ter chegado ao agente. Você pode editá-la ou excluí-la a qualquer momento. Outras mensagens na fila podem continuar antes dela.
 - **Parar** termina o turno atual e coloca a fila em pausa. As instruções por ler regressam à lista. Nada começa automaticamente. **Esc** no campo faz o mesmo, exceto com um menu aberto ou durante a composição com IME. Esc fecha primeiro uma sugestão ou um menu deste campo.
 - Com a fila em pausa e sem um turno ativo, **Orientar** envia essa mensagem. Depois a fila continua pela ordem definida. O fim normal de um turno também inicia a mensagem seguinte.
-- Com sessão iniciada, **Enter** orienta o assistente de documentação quando este anuncia um limite de passo seguro. A mensagem é lida no próximo passo do modelo já previsto. **Tab** coloca sempre na fila. Antes do aviso, sem sessão e na conversa protegida dos programas disponibilizados, Enter e Tab colocam mensagens na fila. O assistente de documentação pausa as restantes após atingir um limite de pedidos.
+- Com sessão iniciada, **Enter** orienta o assistente de documentação quando este anuncia um limite de passo seguro. A mensagem é lida no próximo passo do modelo já previsto. **Tab** coloca sempre na fila. Antes do aviso e sem sessão, Enter e Tab colocam mensagens na fila. O assistente de documentação pausa as restantes após atingir um limite de pedidos.
 
 ## O que o agente pode fazer
 
@@ -43,13 +41,11 @@ O agente também pode agir. As ações seguras incluem:
 - Encontrar os modelos disponíveis.
 - Atualizar o assistente de envio e as suas preferências.
 - Preparar um conjunto de dados de exemplo.
-- Criar uma pasta.
 
 As ações destrutivas incluem:
 
 - Excluir uma execução ou muitas execuções.
 - Enviar, cancelar, clonar, tentar novamente, retomar ou reiniciar uma execução, e cancelar muitas execuções.
-- Excluir, mover ou atualizar uma pasta, e mover execuções entre pastas.
 
 > [!NOTE]
 > As ferramentas web (pesquisar, buscar uma URL, rastrear um site) só estão disponíveis quando o servidor tem uma chave de pesquisa web configurada. Se você não as vê, a sua instância do Skynet não as oferece.

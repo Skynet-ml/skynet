@@ -7,14 +7,16 @@ from unittest.mock import patch
 import pytest
 
 from core.api.app import create_app
+from core.config import settings
 from core.registry.core import ServiceRegistry
 from core.service_gateway.agents.generalist import (
     _ALWAYS_TOOLS,
+    _ARTIFACT_TOOLS,
     _DATASET_READY_TOOLS,
     _DESTRUCTIVE_TOOLS,
     _POST_SUBMIT_TOOLS,
     _SAFE_MUTATIONS,
-    _needs_approval,
+    DATASET_ROWS_TOOL,
 )
 
 # Agent-tagged routes the generalist deliberately does not see. Each one has a
@@ -22,20 +24,10 @@ from core.service_gateway.agents.generalist import (
 _HIDDEN_FROM_GENERALIST = {
     # Every run optimizes a repository, and the wizard's own Run button submits it (SKY-316).
     "submit_unified_run_optimize_post",
-    # The chat's inference card runs this itself; the agent cannot know the user's inputs.
-    "serve_program_serve",
     # Needs a black-box run ordinal the agent has no listing for, and returns a full transcript.
     "get_agent_run_optimizations",
-    # Folder organizing and the per-run cost breakdown are their own feature;
-    # this list keeps them out until that change gives them to the generalist.
-    "list_folders",
-    "list_folder_runs",
-    "list_runs_for_organizing",
-    "create_folder",
-    "update_folder",
-    "move_folder",
-    "move_runs_to_folder",
-    "delete_folder",
+    # The per-run cost breakdown is its own feature; this list keeps it out
+    # until that change gives it to the generalist.
     "get_usage_optimizations",
     # Metric hardening is a new feature; the generalist gets hardening tools in a later change.
     "create_hardening_job",
@@ -50,9 +42,17 @@ _HIDDEN_FROM_GENERALIST = {
     "list_run_candidates_optimizations",
     # The step log is the same owner-only debug data, read by the step viewer (SKY-726).
     "list_steps_optimizations",
+    # The tree diff is the same owner-only debug data, read by the candidate replay (SKY-1022).
+    "diff_trees_optimizations",
+    # The chat agent writes and reads the newest artifact (SKY-1047); the version history and
+    # delete stay with the user's artifact pane.
+    "list_artifact_versions",
+    "get_artifact_version",
+    "delete_artifact",
 }
 
-_FOLDER_WRITES = ("create_folder", "update_folder", "move_folder", "move_runs_to_folder", "delete_folder")
+# Tools that ``tools_for`` adds only on one wizard screen, so no phase list holds them.
+_SCREEN_ONLY_TOOLS = {DATASET_ROWS_TOOL}
 
 
 @pytest.fixture(scope="module")
@@ -64,9 +64,11 @@ def agent_tool_names() -> set[str]:
     Returns:
         The set of tool names the generalist's MCP session can list.
     """
+    # The artifact routes exist only with the switch on (SKY-1046).
     with (
         patch("core.api.app.get_job_store"),
         patch("core.api.app.get_worker"),
+        patch.object(settings, "artifacts_enabled", True),
     ):
         app = create_app(registry=ServiceRegistry())
     names: set[str] = set()
@@ -79,7 +81,7 @@ def agent_tool_names() -> set[str]:
 
 def test_every_generalist_tool_name_matches_an_agent_route(agent_tool_names: set[str]) -> None:
     """A tool name with no agent route would silently drop out of the agent's tool list."""
-    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS
+    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS | _SCREEN_ONLY_TOOLS | _ARTIFACT_TOOLS
     assert sorted(listed - agent_tool_names) == []
 
 
@@ -90,15 +92,6 @@ def test_every_gated_tool_name_matches_an_agent_route(agent_tool_names: set[str]
 
 def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: set[str]) -> None:
     """A new agent route must be given to the generalist or listed with a reason it is hidden."""
-    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS
+    listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS | _SCREEN_ONLY_TOOLS | _ARTIFACT_TOOLS
     assert sorted(agent_tool_names - listed - _HIDDEN_FROM_GENERALIST) == []
     assert sorted(_HIDDEN_FROM_GENERALIST - agent_tool_names) == []
-
-
-def test_folder_writes_keep_their_approval_cards() -> None:
-    """Exposed folder writes still ask first; the ones that change access ask even in auto-safe."""
-    for name in _FOLDER_WRITES:
-        assert _needs_approval(name, "ask") is True
-    for name in ("update_folder", "move_folder", "move_runs_to_folder", "delete_folder"):
-        assert _needs_approval(name, "auto_safe") is True
-    assert _needs_approval("create_folder", "auto_safe") is False

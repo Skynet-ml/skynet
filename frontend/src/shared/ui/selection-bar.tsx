@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { Trash, X } from "@/shared/ui/icons";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -28,7 +28,7 @@ export function SelectionAction({
   children: React.ReactNode;
 }) {
   return (
-    <TooltipButton tooltip={label} side="top" delayDuration={150}>
+    <TooltipButton tooltip={label} side="top">
       <button
         type="button"
         onClick={onClick}

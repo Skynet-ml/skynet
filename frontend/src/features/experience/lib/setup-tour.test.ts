@@ -8,7 +8,6 @@ import { INTAKE_LLM_PHASES } from "./intake.ts";
 import {
   SETUP_STOPS,
   THEME_OPTIONS,
-  advancesOnAnswer,
   arrowStep,
   billingChoices,
   resumeStopIndex,
@@ -42,10 +41,10 @@ test("the setup stays short and every stop is unique", () => {
   assert.equal(new Set(SETUP_STOPS.map((s) => s.id)).size, SETUP_STOPS.length);
 });
 
-test("the level comes first and every settings question is asked once", () => {
-  assert.equal(SETUP_STOPS[0]!.question, "level");
+test("the theme comes first and every settings question is asked once", () => {
+  assert.equal(SETUP_STOPS[0]!.question, "theme");
   const asked = SETUP_STOPS.flatMap((s) => (s.question ? [s.question] : []));
-  assert.deepEqual([...asked].sort(), ["level", "theme", ...INTAKE_LLM_PHASES].sort());
+  assert.deepEqual([...asked].sort(), ["theme", ...INTAKE_LLM_PHASES].sort());
 });
 
 test("the last stop is the new-optimization entry finishing opens", () => {
@@ -55,10 +54,11 @@ test("the last stop is the new-optimization entry finishing opens", () => {
 test("every stop's anchor is on a real part of the app", () => {
   const code = sources(SRC).join("\n");
   for (const stop of SETUP_STOPS) {
-    // The sidebar tags its nav entries through a `setupAnchor` prop.
+    // The sidebar tags its nav entries through a `setupAnchor` prop, and its
+    // Chats tab through a conditional `data-setup`.
     const tagged =
       code.includes(`data-setup="${stop.anchor}"`) ||
-      new RegExp(`setupAnchor=\\{[^}]*"${stop.anchor}"`).test(code);
+      new RegExp(`(setupAnchor|data-setup)=\\{[^}]*"${stop.anchor}"`).test(code);
     assert.ok(tagged, `no data-setup="${stop.anchor}" in the app`);
   }
 });
@@ -77,6 +77,7 @@ const HANDS_ON: Record<string, string> = {
   providers: "features/billing/components/ByokKeysSection.tsx",
   connectors: "features/connectors/components/ConnectorsTab.tsx",
   notifications: "features/settings/components/NotificationsTab.tsx",
+  calibration: "features/plan-calibration/components/PlanCalibrationCard.tsx",
 };
 
 test("each hands-on stop opens its Settings tab on the real controls, with no question", () => {
@@ -114,36 +115,63 @@ test("the model key stop shows only after a bring-your-own-key answer", () => {
   assert.ok(setupStops("byok").length <= MAX_SETUP_STOPS);
 });
 
+test("only the Mac app shows the plan calibration stop", () => {
+  assert.ok(setupStops("platform", true).some((s) => s.id === "calibration"));
+  assert.ok(!setupStops("platform").some((s) => s.id === "calibration"));
+  assert.ok(setupStops("platform", true).length <= MAX_SETUP_STOPS);
+});
+
+test("the calibration card is on the Usage tab in every resource mode", () => {
+  // UsageTab shows `localPanel` only while the resource mode is Local, but the
+  // tour stop runs in every Mac app, so the card's anchor must not sit in it.
+  const modal = readFileSync(join(SRC, "features/settings/components/SettingsModal.tsx"), "utf8");
+  const usage = modal.slice(modal.indexOf('<TabsContent value="usage">'));
+  const tab = usage.slice(0, usage.indexOf("</TabsContent>"));
+  assert.ok(tab.includes("<PlanCalibrationCard />"), "the Usage tab has no calibration card");
+  const open = tab.indexOf("localPanel={");
+  let end = open < 0 ? tab.length : open + "localPanel=".length;
+  for (let depth = 0; end < tab.length; end++) {
+    if (tab[end] === "{") depth++;
+    if (tab[end] === "}" && --depth === 0) break;
+  }
+  const panel = open < 0 ? "" : tab.slice(open, end);
+  assert.ok(!panel.includes("PlanCalibrationCard"), "the card shows only in the Local resource mode");
+});
+
 test("a CLI subscription answer adds no stop", () => {
   assert.deepEqual(setupStops("subscription"), setupStops("platform"));
 });
 
-test("the Mac app offers the coding CLI subscription as a billing answer; the hosted app does not", () => {
+test("the web app asks credits or an own key; the Mac app asks no billing question", () => {
   assert.deepEqual(
-    billingChoices(true).map((c) => c.value),
-    ["platform", "byok", "subscription"],
-  );
-  assert.deepEqual(
-    billingChoices(false).map((c) => c.value),
+    billingChoices().map((c) => c.value),
     ["platform", "byok"],
   );
+  for (const billing of ["platform", "byok", "subscription"] as const) {
+    const ids = setupStops(billing, true).map((s) => s.id);
+    assert.ok(!ids.includes("billing") && !ids.includes("providers"), `${billing}: ${ids}`);
+  }
+  assert.ok(setupStops("byok").some((s) => s.id === "providers"));
   for (const locale of ["he", "en"]) {
     const catalog = JSON.parse(readFileSync(join(CATALOG_DIR, `${locale}.json`), "utf8"));
-    for (const choice of billingChoices(true)) {
+    for (const choice of billingChoices()) {
       assert.ok(catalog[choice.label], `${locale}: missing ${choice.label}`);
       assert.ok(catalog[choice.description], `${locale}: missing ${choice.description}`);
     }
   }
 });
 
-test("an answer that changes how the app looks does not move the tour on", () => {
-  assert.equal(advancesOnAnswer("level"), false);
-  assert.equal(advancesOnAnswer("theme"), false);
-  for (const question of INTAKE_LLM_PHASES) assert.equal(advancesOnAnswer(question), true);
+test("the billing question opens the Billing tab in Settings", () => {
+  const tabs = readFileSync(join(SRC, "features/settings/lib/tabs.ts"), "utf8");
+  const wallet = readFileSync(join(SRC, "features/billing/components/WalletTab.tsx"), "utf8");
+  const stop = SETUP_STOPS.find((s) => s.question === "billing")!;
+  assert.equal(stop.settings, "billing");
+  assert.ok(tabs.includes(`"${stop.settings}",`), `no Settings tab "${stop.settings}"`);
+  assert.ok(wallet.includes(`data-setup="${stop.anchor}"`));
 });
 
-test("the theme stop follows the level and offers every Settings theme", () => {
-  assert.equal(SETUP_STOPS[1]!.question, "theme");
+test("the theme stop offers every Settings theme", () => {
+  assert.equal(SETUP_STOPS[0]!.question, "theme");
   assert.deepEqual(
     THEME_OPTIONS.map((o) => o.value),
     [...COLOR_THEMES],
@@ -171,7 +199,7 @@ test("every stop's copy exists in the base and English catalogs", () => {
     const catalog = JSON.parse(readFileSync(join(CATALOG_DIR, `${locale}.json`), "utf8"));
     for (const stop of SETUP_STOPS) {
       assert.ok(catalog[stop.title], `${locale}: missing ${stop.title}`);
-      assert.ok(catalog[stop.body], `${locale}: missing ${stop.body}`);
+      if (stop.body) assert.ok(catalog[stop.body], `${locale}: missing ${stop.body}`);
     }
   }
 });

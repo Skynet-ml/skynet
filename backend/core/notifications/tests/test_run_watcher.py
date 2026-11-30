@@ -14,6 +14,7 @@ from core.constants import (
     TQDM_N_KEY,
     TQDM_TOTAL_KEY,
 )
+from core.models.blackbox import UNCAPPED_PLAN_RUNS
 from core.notifications.catalog import BUDGET_NEAR, FINISHED, NEW_BEST, STUCK
 from core.notifications.notifier import (
     notify_run_budget,
@@ -187,6 +188,33 @@ def test_stuck_fires_once_when_no_improvement_over_the_fraction() -> None:
 
     assert sent.kinds() == [notify_run_stuck]
     assert sent.calls[0][1] == (_JOB, _USER, 0.5, 0.25)
+
+
+def test_stuck_fires_for_a_run_with_no_scorer_run_cap() -> None:
+    """A bar with a null total measures the stall against the count the engines plan with (SKY-1032)."""
+    sent = _Sent()
+    watcher = _watcher(_ClaimStore(), sent, stuck_fraction=0.25)
+    stall = int(0.25 * UNCAPPED_PLAN_RUNS)
+
+    watcher.observe_progress(PROGRESS_OPTIMIZER, {TQDM_TOTAL_KEY: None, TQDM_N_KEY: 1})
+    watcher.observe_progress(PROGRESS_CANDIDATE, {"score": 0.5, "discovered_at_evals": 1})
+    watcher.observe_progress(PROGRESS_OPTIMIZER, {TQDM_TOTAL_KEY: None, TQDM_N_KEY: stall})
+    assert sent.calls == []
+    watcher.observe_progress(PROGRESS_OPTIMIZER, {TQDM_TOTAL_KEY: None, TQDM_N_KEY: stall + 1})
+
+    assert sent.kinds() == [notify_run_stuck]
+    assert sent.calls[0][1] == (_JOB, _USER, 0.5, 0.25)
+
+
+def test_an_event_with_no_bar_total_field_does_not_count_as_a_bar_tick() -> None:
+    """Only an explicit null total marks an uncapped bar; other events leave the stall window alone."""
+    sent = _Sent()
+    watcher = _watcher(_ClaimStore(), sent, stuck_fraction=0.25)
+
+    watcher.observe_progress(PROGRESS_CANDIDATE, {"score": 0.5})
+    watcher.observe_progress(PROGRESS_OPTIMIZER, {TQDM_N_KEY: 5000})
+
+    assert sent.calls == []
 
 
 def test_stuck_resets_on_improvement() -> None:

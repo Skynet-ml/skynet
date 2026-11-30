@@ -43,6 +43,15 @@ from core.service_gateway.optimization.blackbox.sandbox import LocalSubprocessRu
 from core.storage.models import Base, BillingCustomerModel, BillingProviderKeyModel
 from core.storage.preflights import PreflightStore, setup_seed
 from core.worker.repo_gate import GateFailure, check_repository
+from core.worker.repo_staging import APT_PACKAGES_KEY, StagedRepository
+from core.worker.tests.test_repo_staging import (
+    _BUILT_IMAGE,
+    _FakeBuilder,
+    _FakeRegistry,
+    _ImageRuntime,
+    _ImageStore,
+    _tree,
+)
 
 PAYLOAD = {
     "seed_candidate": "A real starting candidate",
@@ -268,6 +277,128 @@ def test_a_role_with_a_user_image_reports_its_setup_as_not_checked(
     assert (body["status"], body["may_advance"]) == ("succeeded", True)
 
 
+def test_the_setup_check_builds_and_pays_for_the_apt_image_and_checks_setup_in_it(
+    setup_client, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Build the generated [run] image as the run does, charge it, and check the run setup in it (SKY-967).
+
+    Args:
+        setup_client: The test client, engine and recorded calls.
+        monkeypatch: Pytest fixture that replaces the staging, build and check steps.
+        tmp_path: Holds the fetched tree.
+    """
+    client, _engine, _calls = setup_client
+    # The check deletes the staged folder, and tmp_path also holds the database.
+    workdir = tmp_path / "staged"
+    workdir.mkdir()
+    staged = StagedRepository(
+        snapshot=SimpleNamespace(archive=_tree(workdir, {"src/app.py": "x = 1\n"})),
+        secrets={},
+        workdir=workdir,
+    )
+    builder, runtime = _FakeBuilder(), _ImageRuntime()
+    charges: list[str] = []
+    bound: list[tuple[StagedRepository, dict]] = []
+    verify = wizard_preflight._verify_anything
+    verified: list[dict] = []
+
+    class _ImageGateway(_Gateway):
+        """Give the check a sandbox runtime that starts user images, and record each charge."""
+
+        def __init__(self, budget_runtime: Any) -> None:
+            """Keep the real spending authority and record the key of each paid call.
+
+            Args:
+                budget_runtime: The setup budget passed by the real API.
+            """
+            super().__init__(budget_runtime)
+            execute = budget_runtime.execute
+
+            def recorded(*args: Any, **kwargs: Any) -> Any:
+                """Record the operation key, then pay through the real ledger.
+
+                Args:
+                    *args: The paid call's arguments.
+                    **kwargs: The paid call's keyword arguments, with ``operation_key``.
+
+                Returns:
+                    What the real ledger returns.
+                """
+                charges.append(kwargs["operation_key"])
+                return execute(*args, **kwargs)
+
+            budget_runtime.execute = recorded
+
+        def parent_sandbox_runtime(self) -> _ImageRuntime:
+            """Return the runtime that starts the image check box.
+
+            Returns:
+                The fake runtime.
+            """
+            return runtime
+
+    def stage(payload: dict, **kwargs: Any) -> tuple[dict, StagedRepository]:
+        """Stage a real tree with no [run] image, on Skynet's default image.
+
+        Args:
+            payload: The run request to stage.
+            **kwargs: The other staging arguments.
+
+        Returns:
+            The protected payload and the staged tree.
+        """
+        repo = {**payload["target"]["repo"], "environment": {}}
+        protected = {**payload, "target": {**payload["target"], "repo": repo}}
+        protected["_budget_gateway_descriptor"] = {"image": "skynet-default@sha256:" + "d" * 64}
+        return protected, staged
+
+    def infer(payload: dict, *args: Any) -> None:
+        """Answer as a setup model that names one Debian package.
+
+        Args:
+            payload: The protected payload, updated in place.
+            *args: The staged tree and the gateway, not used.
+        """
+        payload["target"][APT_PACKAGES_KEY] = ["gcc"]
+
+    def recorded_verify(gateway: Any, payload: dict, **kwargs: Any) -> dict:
+        """Record the roles the guest check skips.
+
+        Args:
+            gateway: The model gateway of the check.
+            payload: The run request to check.
+            **kwargs: The other check arguments, with ``unchecked``.
+
+        Returns:
+            The result of the fixture check.
+        """
+        verified.append(kwargs)
+        return verify(gateway, payload, **kwargs)
+
+    monkeypatch.setattr(wizard_preflight, "ModelGateway", _ImageGateway)
+    monkeypatch.setattr(wizard_preflight, "stage_repository", stage)
+    monkeypatch.setattr(wizard_preflight, "infer_repo_setup", infer)
+    monkeypatch.setattr(wizard_preflight, "image_builder", lambda settings: builder)
+    monkeypatch.setattr(wizard_preflight, "image_registry", lambda settings: _FakeRegistry({"sha256:" + "b" * 64}))
+    monkeypatch.setattr(wizard_preflight, "get_job_store", _ImageStore)
+    monkeypatch.setattr(
+        wizard_preflight, "bind_repo_scorer", lambda payload, staged, *args, **kwargs: bound.append((staged, kwargs))
+    )
+    monkeypatch.setattr(wizard_preflight, "_verify_anything", recorded_verify)
+    body = client.post("/wizard/preflight", json=_request(_budget(client))).json()
+
+    checked, kwargs = bound[0]
+    assert len(builder.requests) == 1
+    assert [key for key in charges if key.startswith("image-build:")] == [f"image-build:{kwargs['owner_id']}:run"]
+    assert kwargs["owner_id"].startswith("preflight-")
+    assert checked.box_sources["run"][0] == "apt"
+    assert checked.box_user_images["run"].reference == _BUILT_IMAGE
+    assert [check.commands[0] for check in runtime.checks] == ["ascent check --image --role candidate"]
+    assert kwargs["skip_setup"] == ()
+    assert verified[0]["unchecked"] == ()
+    assert (body["status"], body["may_advance"]) == ("succeeded", True)
+
+
 @pytest.mark.parametrize("scope", ["evaluation", "execution"])
 def test_a_check_where_both_roles_use_a_user_image_succeeds_on_its_other_checks(
     setup_client, monkeypatch: pytest.MonkeyPatch, scope: str
@@ -319,12 +450,14 @@ def test_a_check_where_both_roles_use_a_user_image_succeeds_on_its_other_checks(
         )
         events.put({"type": "preflight_result", "result": result})
 
-    def model_routes(_gateway: Any, *, native: bool) -> list[dict]:
+    def model_routes(_gateway: Any, *, native: bool, record_refusal: bool = True, checks: Any = None) -> list[dict]:
         """Record that the model routes are checked.
 
         Args:
             _gateway: The model gateway, not used.
             native: Whether the check uses the native engines.
+            record_refusal: Whether the gateway records a budget refusal, not used.
+            checks: Checks of an earlier pass, not used.
 
         Returns:
             One passed model route check.
@@ -363,7 +496,7 @@ def test_preflight_rejects_invalid_byok_before_execution(
     """Return localized BYOK admission errors before setup work starts."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="anthropic", api_base=base, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     payload = {
         **PAYLOAD,
@@ -394,7 +527,7 @@ def test_preflight_accepts_native_provider_namespace(
     """Pass native provider IDs with foreign namespaces through admission."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider=provider, api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     monkeypatch.setattr(wizard_preflight, "prepare_protected_credentials", lambda payload, **kwargs: payload)
     payload = {**PAYLOAD, "reflection_model_config": {"name": model, "token_source": "byok", "byok_provider": provider}}
@@ -409,7 +542,7 @@ def test_preflight_rejects_openrouter_prefix_with_native_provider(
     """Reject an OpenRouter prefix before starting setup with a native key."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="openai", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     payload = {
         **PAYLOAD,
@@ -445,7 +578,7 @@ def test_evaluation_preflight_checks_supplied_reflection_route(setup_client, mon
     """Reject unsupported novelty in a partial Anything evaluation payload."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="anthropic", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     payload = {
         **PAYLOAD,
@@ -462,7 +595,7 @@ def test_preflight_accepts_openai_custom_endpoint(setup_client, monkeypatch: pyt
     """Admit an OpenAI-compatible custom endpoint before setup."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="openai", api_base="https://custom.example/v1", status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     budget = _budget(client)
 
@@ -485,7 +618,7 @@ def test_preflight_accepts_together_bare_slash_model(setup_client, monkeypatch: 
     """Admit a namespaced Together model with an explicit provider."""
     client, _engine, calls = setup_client
     view = SimpleNamespace(provider="together", api_base=None, status="verified")
-    vault = SimpleNamespace(has_verified_connection=lambda *_: True, list_keys=lambda *_: SimpleNamespace(keys=[view]))
+    vault = SimpleNamespace(has_verified_connection=lambda *_: True, run_keys=lambda *_, **__: [view])
     monkeypatch.setattr(submission_router, "ProviderKeyVault", lambda **kwargs: vault)
     budget = _budget(client)
 

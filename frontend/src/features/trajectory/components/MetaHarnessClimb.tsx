@@ -1,6 +1,6 @@
 "use client";
 
-import { motion, useReducedMotion } from "framer-motion";
+import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowCounterClockwise,
   ArrowsIn,
@@ -466,7 +466,7 @@ export function MetaHarnessClimb({
             {layout.ticks.map((tick) => (
               <g key={tick.value}>
                 <line
-                  x1={CLIMB_LAYOUT.padStart - CLIMB_LAYOUT.nodeRadius - 6}
+                  x1={CLIMB_LAYOUT.padStart}
                   x2={gridEnd}
                   y1={tick.y}
                   y2={tick.y}
@@ -474,7 +474,7 @@ export function MetaHarnessClimb({
                   strokeWidth={1}
                 />
                 <text
-                  x={CLIMB_LAYOUT.padStart - CLIMB_LAYOUT.nodeRadius - 10}
+                  x={CLIMB_LAYOUT.padStart - 4}
                   y={tick.y + 3}
                   textAnchor="end"
                   fontSize={10}
@@ -486,7 +486,7 @@ export function MetaHarnessClimb({
               </g>
             ))}
             <text
-              x={CLIMB_LAYOUT.padStart - CLIMB_LAYOUT.nodeRadius - 6}
+              x={CLIMB_LAYOUT.padStart}
               y={CLIMB_LAYOUT.padTop - 18}
               fontSize={10}
               fontWeight={600}
@@ -496,7 +496,7 @@ export function MetaHarnessClimb({
               {msg("meta_harness.axis.score")}
             </text>
             <text
-              x={CLIMB_LAYOUT.padStart - CLIMB_LAYOUT.nodeRadius - 6}
+              x={CLIMB_LAYOUT.padStart}
               y={layout.height - 10}
               fontSize={10}
               fontWeight={600}
@@ -695,7 +695,7 @@ const ClimbContent = memo(function ClimbContent({
           const isWinner = point.id === model.bestId;
           const winnerShown = isWinner && layers.winner;
           // The seed is the baseline the climb starts from, not a version the
-          // harness wrote, so it keeps its ring but no disc or id label.
+          // harness wrote, so it keeps its ring and number but no disc.
           const isSeed = version.candidate.parent_id === null;
           const shown = versionShown(point, layers);
           const coreStroke = isSelected
@@ -722,6 +722,8 @@ const ClimbContent = memo(function ClimbContent({
                 transition={reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }}
                 style={{ cursor: "pointer", transformOrigin: `${point.x}px ${point.y}px` }}
               >
+                {/* A ring has no fill, so without this disc a click in its middle hits nothing. */}
+                <circle data-node-hit cx={point.x} cy={point.y} r={R} fill="transparent" />
                 {isNewest && !reduceMotion ? (
                   <motion.circle
                     cx={point.x}
@@ -796,32 +798,32 @@ const ClimbContent = memo(function ClimbContent({
                   ringFraction(version.score, layout.domain),
                 )}
                 {isSeed ? null : (
-                  <>
-                    <circle
-                      cx={point.x}
-                      cy={point.y}
-                      r={INNER_R}
-                      fill={winnerShown ? WINNER_FILL : NODE_CORE_FILL}
-                      stroke={coreStroke}
-                      strokeWidth={isSelected ? 1.4 : 0.8}
-                      style={{
-                        transition: "fill 250ms ease, stroke 120ms ease, stroke-width 120ms ease",
-                      }}
-                    />
-                    <text
-                      x={point.x}
-                      y={point.y + 4.5}
-                      textAnchor="middle"
-                      fontFamily="var(--font-mono, monospace)"
-                      fontSize="13"
-                      fontWeight={700}
-                      fill={winnerShown ? "var(--tree-winner-number)" : "var(--foreground)"}
-                      pointerEvents="none"
-                    >
-                      {displayCandidateId(point.id)}
-                    </text>
-                  </>
+                  <circle
+                    cx={point.x}
+                    cy={point.y}
+                    r={INNER_R}
+                    fill={winnerShown ? WINNER_FILL : NODE_CORE_FILL}
+                    stroke={coreStroke}
+                    strokeWidth={isSelected ? 1.4 : 0.8}
+                    style={{
+                      transition: "fill 250ms ease, stroke 120ms ease, stroke-width 120ms ease",
+                    }}
+                  />
                 )}
+                {/* A run whose candidates are all seeds would otherwise be a row of identical rings. */}
+                <text
+                  data-node-number
+                  x={point.x}
+                  y={point.y + 4.5}
+                  textAnchor="middle"
+                  fontFamily="var(--font-mono, monospace)"
+                  fontSize="13"
+                  fontWeight={700}
+                  fill={winnerShown && !isSeed ? "var(--tree-winner-number)" : "var(--foreground)"}
+                  pointerEvents="none"
+                >
+                  {displayCandidateId(point.id)}
+                </text>
                 {isWinner ? (
                   <LayerFade show={layers.winner} reduceMotion={reduceMotion}>
                     <WinnerBadge x={point.x} y={point.y + R + 4} />

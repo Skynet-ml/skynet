@@ -158,6 +158,27 @@ void describe("finished-run Overview fixtures", () => {
     assert.ok(!html.includes("optimization.overview.no_score"), "no 'no score' label");
   });
 
+  void it("shows a count with no percent or bar for a running run with no scorer-run cap (SKY-1032)", () => {
+    const fixture = overviewFixture("oa-gepa");
+    const running = (latest_metrics: Record<string, unknown>) =>
+      renderToStaticMarkup(
+        <TooltipProvider>
+          <OverviewTab
+            job={{ ...fixture.job, status: "running", latest_metrics }}
+            isActive
+            scorePoints={fixture.scorePoints}
+            payload={fixture.payload}
+          />
+        </TooltipProvider>,
+      );
+    const uncapped = running({ tqdm_desc: "scorer runs", tqdm_n: 37, tqdm_total: null, tqdm_percent: null });
+    assert.ok(uncapped.includes("optimization.progress.blackbox"), "the progress card shows");
+    assert.ok(uncapped.includes(">37<"), "the count shows");
+    assert.ok(!uncapped.includes("/100000") && !/\d%</.test(uncapped), "no fake total or percent");
+    const capped = running({ tqdm_desc: "scorer runs", tqdm_n: 50, tqdm_total: 200, tqdm_percent: 25 });
+    assert.ok(capped.includes(">25%<") && capped.includes(">50/200<"), "a capped run keeps its percent and total");
+  });
+
   void it("formats scores raw", () => {
     const html = render(overviewFixture("oa-gepa"));
     assert.ok(html.includes(">0.42<") && html.includes(">0.78<"), "raw black-box scores");
@@ -174,20 +195,10 @@ void describe("detail page result layout", () => {
     assert.ok(!view.includes("resultCard"));
   });
 
-  void it("shows the not-held-out notice once, just above the run summary card", () => {
+  void it("shows no not-held-out notice on a finished run: setup says it", () => {
     const view = fs.readFileSync(path.join(dir, "OptimizationDetailView.tsx"), "utf8");
-    assert.equal(view.match(/<HeldOutNotice /g)?.length, 1);
-    const notice = view.indexOf("<HeldOutNotice ");
-    const summary = view.indexOf(
-      '<div className="rounded-xl border border-border/40 bg-card p-4 sm:p-5">',
-    );
-    assert.ok(notice > 0 && notice < summary, "notice renders before the summary card");
-    assert.ok(!view.slice(notice, summary).includes("<div"), "nothing else sits between them");
-    const gate = view.lastIndexOf("{jobIsBlackbox", notice);
-    assert.ok(
-      view.slice(gate, notice).includes("isNotHeldOut("),
-      "the FadeIn wrapper renders only with the notice, so no empty gap sits above the summary",
-    );
+    assert.ok(!view.includes("HeldOut"));
+    assert.ok(!fs.existsSync(path.join(dir, "HeldOutNotice.tsx")));
 
     const fixture = overviewFixture("oa-gepa");
     const job = {

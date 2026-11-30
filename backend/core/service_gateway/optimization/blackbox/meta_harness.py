@@ -43,7 +43,6 @@ from gepa.oa.task import Task as UpstreamTask
 
 from .... import run_log
 from ....exceptions import ServiceError
-from ....models.blackbox import BlackboxProposer
 from ....worker.engine_loop import ModelCallFailedError
 from . import loop_tools, native_engines, sandbox_log
 from .feedback import emit_candidate, emit_case_scored, emit_scorer_feedback
@@ -307,7 +306,6 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         self,
         config: OptimizeAnythingConfig,
         ctx: EngineContext,
-        max_tool_calls: int | None = None,
         proposer: loop_tools.FileProposer | None = None,
     ) -> None:
         """Build the native engine and bind the context.
@@ -315,7 +313,6 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         Args:
             config: The native engine's config.
             ctx: The engine loop's context, with its model, command and tree calls.
-            max_tool_calls: The most tool calls in one session; ``None`` takes the proposer default.
             proposer: The contract file's command, which makes each repository candidate in place of the tool
                 loop; ``None`` runs the tool loop.
         """
@@ -327,7 +324,6 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         # so they never go back up over the tree, where the agent may have changed or deleted them since.
         self._pulled: set[str] = set()
         self._oversize: set[str] = set()
-        self._max_tool_calls = BlackboxProposer().max_tool_calls if max_tool_calls is None else max_tool_calls
         self._repo = ctx.repo_seed
         if self._repo is not None:
             # A session leaves one tree, so a repository iteration has one candidate.
@@ -432,9 +428,9 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         """Run one proposer session as a tool loop: one step per model reply and per command.
 
         The proposer cap counts only committed costs, so a resume makes the same choices. The session also ends
-        as out of budget after the proposer's ``max_tool_calls`` commands, at a prompt over
-        ``loop_tools.MAX_PROMPT_BYTES``, or at a model call that fails after the session ran a command; all depend
-        only on the committed replies, results and failures, so a resume ends it at the same place.
+        as out of budget at a prompt over ``loop_tools.MAX_PROMPT_BYTES``, or at a model call that fails after the
+        session ran a command; both depend only on the committed replies, results and failures, so a resume ends
+        it at the same place.
 
         Args:
             iteration: One-based iteration number.
@@ -489,10 +485,10 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
             if remaining_cost is not None and float(spent) / 100 >= remaining_cost:
                 exhausted = True
                 break
-            # A reply with tool calls runs at least one command, so the command cap also bounds the turns.
-            # A session at a cap ends as out of budget, so its iteration still reads ``pending_eval.json``, and the
+            # Every turn adds to the transcript, so the prompt cap and the spending budget bound the turns.
+            # A session at the cap ends as out of budget, so its iteration still reads ``pending_eval.json``, and the
             # run does not stop.
-            if commands >= self._max_tool_calls or loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
+            if loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
                 exhausted = True
                 break
             reply, failed_cents = loop_tools.call_model(ctx, messages, [tool], spent, remaining_cost)
@@ -524,9 +520,6 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
             if not reply.tool_calls:
                 break
             for call in reply.tool_calls:
-                if commands >= self._max_tool_calls:
-                    exhausted = True
-                    break
                 commands += 1
                 output, tree = self._exec(tree, call)
                 messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": output})
@@ -812,7 +805,7 @@ class MetaHarnessEngine:
             engine_config=engine_config,
         )
         command = loop_tools.FileProposer(ctx, options, _REPO_LAB) if file_proposer and options is not None else None
-        worker = _WorkerMetaHarness(config, ctx, options.proposer.max_tool_calls if options else None, command)
+        worker = _WorkerMetaHarness(config, ctx, command)
         adapter = _UpstreamServer(server, list(task.cases), ctx)
         upstream = worker.run(UpstreamTask(**payload), adapter)
         # A best version with no finite mean, or with a crashed case, has no score (SKY-350, SKY-367, SKY-751).

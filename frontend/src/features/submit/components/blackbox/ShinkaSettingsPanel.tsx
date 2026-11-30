@@ -25,7 +25,6 @@ import {
   type ShinkaStepperField,
 } from "../../lib/shinka-settings";
 import { Disclosure } from "../Disclosure";
-import { MaxToolCallsField } from "./MaxToolCallsField";
 import { Field } from "./shared";
 
 const EDITORS: readonly BlackboxShinkaEditor[] = ["single_call", "agent"];
@@ -57,16 +56,12 @@ export function ShinkaSettingsPanel({
   onChange,
   open,
   onOpenChange,
-  maxToolCalls,
-  onMaxToolCallsChange,
   label,
 }: {
   settings: BlackboxShinkaSettings;
   onChange: (next: BlackboxShinkaSettings) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  maxToolCalls: number | null | undefined;
-  onMaxToolCallsChange: (value: number | null | undefined) => void;
   /** Overrides the disclosure title, e.g. with plainer guided copy. */
   label?: string;
 }) {
@@ -137,15 +132,6 @@ export function ShinkaSettingsPanel({
               {msg(`submit.blackbox.shinka.editor.${s.editor}_hint`)}
             </p>
           </Field>
-          {agentEditor && (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <MaxToolCallsField
-                value={maxToolCalls}
-                onChange={onMaxToolCallsChange}
-                id="bb-shinka-max-tool-calls"
-              />
-            </div>
-          )}
         </Group>
 
         <Group title={msg("submit.blackbox.shinka.group.search")}>

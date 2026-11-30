@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import hashlib
 import io
@@ -39,7 +40,7 @@ from vercel.sandbox import SandboxApiError
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.model_catalog import CatalogModel, ModelCatalogResponse
 from core.api.routers import wizard_preflight
-from core.billing import model_mailbox
+from core.billing import model_mailbox, protected_execution
 from core.billing.budgets import BudgetError
 from core.billing.host_agent import attach_host_agent_token
 from core.billing.model_dispatch import ModelHTTPResult
@@ -54,7 +55,9 @@ from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_
 from core.connectors.github_publish import HardeningSummary, PublishedChange, RepoPublishError
 from core.connectors.github_repo import RepoFetchError, RepoRateLimitError, RepoSnapshot
 from core.exceptions import InfrastructureInterruptionError, ServiceError
+from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
+from core.local import folder_tree
 from core.models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_META_HARNESS,
@@ -65,7 +68,7 @@ from core.models.blackbox import (
     BlackboxProposer,
 )
 from core.models.hardening import HardeningExploit, HardeningJob, HardeningJobModel, HardeningRound
-from core.sandbox import image_build, image_registry
+from core.sandbox import bridge, image_build, image_registry
 from core.sandbox.errors import SandboxInfraError, SandboxRejectedError, SandboxTransientError
 from core.sandbox.image_build import (
     BuildResult,
@@ -89,6 +92,7 @@ from core.service_gateway.optimization.blackbox.repo_constraints import (
     ServiceSpec,
     TargetStage,
 )
+from core.service_gateway.optimization.blackbox.repo_setup import SetupPlan
 from core.service_gateway.optimization.blackbox.repo_tree import extract_folder
 from core.service_gateway.optimization.blackbox.rule_judge import (
     JUDGE_ANSWER_TOKENS,
@@ -104,9 +108,9 @@ from core.service_gateway.optimization.blackbox.sandbox import (
 )
 from core.service_gateway.optimization.blackbox.sandbox_contract import UserImage
 from core.service_gateway.optimization.blackbox.service import CASE_SPLIT_KEY, case_split_positions, legacy_case_splits
-from core.storage.models import Base, PackageRegistryPreferenceModel
+from core.storage.models import Base
 from core.storage.run_call_store import SECRET_MASK, PostgresRunCallStore
-from core.worker import repo_staging, scoped_relay
+from core.worker import local_folder, repo_staging, scoped_relay
 from core.worker.repo_gate import RepoGateError, check_hidden
 from core.worker.scoped_relay import McpRelay
 
@@ -223,7 +227,6 @@ def _stage_with(
     """
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {"API_KEY": "secret-value"})
     monkeypatch.setattr(repo_staging, "github_token", lambda engine, username: "gh-token")
-    monkeypatch.setattr(repo_staging, "saved_index_url", lambda engine, username: "https://pypi.org/simple")
     monkeypatch.setattr(
         repo_staging,
         "fetch_snapshot",
@@ -375,44 +378,25 @@ def test_staging_keeps_drafts_on_their_own_commit_or_with_no_base(
     staged.cleanup()
 
 
-def test_the_saved_index_is_the_account_setting_or_pypi() -> None:
-    """An account with no saved index installs from PyPI; a saved one replaces it."""
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine, tables=[PackageRegistryPreferenceModel.__table__])  # type: ignore[list-item]
-    with Session(engine) as session:
-        session.add(PackageRegistryPreferenceModel(username="bob", index_url="https://pkgs.example.com/simple"))
-        session.commit()
-
-    assert repo_staging.saved_index_url(engine, "alice") == "https://pypi.org/simple"
-    assert repo_staging.saved_index_url(engine, "bob") == "https://pkgs.example.com/simple"
-
-
 @pytest.mark.parametrize(
-    ("proposer", "index_url", "hosts"),
+    ("proposer", "hosts"),
     [
-        ("", "https://pypi.org/simple", list(PROPOSER_REGISTRY_HOSTS)),
-        ("\n[proposer]\nnetwork = []\n", "https://pypi.org/simple", []),
-        (
-            '\n[proposer]\nnetwork = ["docs.python.org"]\n',
-            "https://pypi.org/simple",
-            sorted({*PROPOSER_REGISTRY_HOSTS, "docs.python.org"}),
-        ),
-        ("", "https://pkgs.example.com/simple", ["pkgs.example.com", "registry.npmjs.org"]),
+        ("", list(PROPOSER_REGISTRY_HOSTS)),
+        ("\n[proposer]\nnetwork = []\n", []),
+        ('\n[proposer]\nnetwork = ["docs.python.org"]\n', sorted({*PROPOSER_REGISTRY_HOSTS, "docs.python.org"})),
     ],
 )
 def test_staging_records_the_hosts_the_proposer_box_reaches(
-    proposer: str, index_url: str, hosts: list[str], monkeypatch: pytest.MonkeyPatch
+    proposer: str, hosts: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The snapshot and the record both carry the proposer's effective hosts, from the saved index (E57).
+    """The snapshot and the record both carry the proposer's effective hosts (E57).
 
     Args:
         proposer: The ``[proposer]`` table of the file.
-        index_url: The saved package index URL.
         hosts: The hosts the proposer box must reach.
         monkeypatch: Pytest monkeypatch.
     """
     files = {**_FILES, "ascent.toml": _CONSTRAINTS + _RUN + proposer}
-    monkeypatch.setattr(repo_staging, "saved_index_url", lambda engine, username: index_url)
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
     monkeypatch.setattr(repo_staging, "github_token", lambda engine, username: "gh-token")
     monkeypatch.setattr(
@@ -506,7 +490,7 @@ def test_a_request_without_a_harness_and_a_file_without_a_proposer_runs_the_defa
         monkeypatch: Pytest fixture for the fake fetch.
     """
     files = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n'}
-    payload = {**_payload("c" * 40), "proposer": {"max_tool_calls": 100}}
+    payload = {**_payload("c" * 40), "proposer": {"max_candidates_per_iter": 3}}
 
     staged_payload, staged = _stage_with(files, monkeypatch, payload=payload)
     staged.cleanup()
@@ -627,6 +611,71 @@ def test_a_host_cli_the_client_picked_fails_the_setup_check(monkeypatch: pytest.
     assert (caught.value.section, caught.value.key) == ("proposer", "host_cli")
 
 
+def _filled_in_proposer() -> dict[str, Any]:
+    """Return a stored proposer whose host CLI local mode filled in, with its ``host_cli_auto`` mark.
+
+    Returns:
+        The proposer as the stored run request saves it.
+    """
+    proposer = BlackboxProposer()
+    proposer.host_cli = "claude"
+    proposer.model_fields_set.discard("host_cli")
+    stored = proposer.model_dump(mode="json")
+    assert stored[HOST_CLI_AUTO_KEY] is True
+    return stored
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
+        {"mode": "single", "engine": BLACKBOX_ENGINE_META_HARNESS},
+        {"mode": "single", "engine": "gepa"},
+        {"mode": "auto"},
+    ],
+)
+def test_a_filled_in_host_cli_with_no_files_proposer_is_cleared_from_the_staged_payload(
+    strategy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clear a filled-in host CLI and its mark: no engine loop runs a host CLI, so the run binds none (SKY-978).
+
+    Args:
+        strategy: A run strategy whose engine runs its built-in proposer.
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    payload = {**_payload("c" * 40), "strategy": strategy, "proposer": _filled_in_proposer()}
+
+    staged_payload, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
+    staged.cleanup()
+
+    assert staged_payload[repo_staging.REPO_SNAPSHOT_KEY]["file_proposer"] is False
+    assert staged_payload["proposer"]["host_cli"] is None
+    assert HOST_CLI_AUTO_KEY not in staged_payload["proposer"]
+
+
+@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS])
+def test_a_picked_host_cli_with_no_files_proposer_fails_the_setup_check(
+    engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a host CLI that the client picked, also on an engine-loop run with no [proposer] entry (SKY-978).
+
+    Args:
+        engine: An engine whose tool loop runs no host CLI.
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    payload = {
+        **_payload("c" * 40),
+        "strategy": {"mode": "single", "engine": engine},
+        "proposer": {"host_cli": "claude"},
+    }
+
+    with pytest.raises(ConstraintsError, match=f"{ENGINES[engine].label} runs only its built-in proposer") as caught:
+        _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
+
+    assert (caught.value.section, caught.value.key) == ("proposer", "host_cli")
+    assert payload["proposer"] == {"host_cli": "claude"}
+
+
 _RUN_ONLY = 'version = 1\n[run]\nentry = "run.py:main"\n'
 _PROPOSER_MCP = {
     "ascent.toml": _RUN_ONLY + '[proposer]\nmcp = "agent.mcp.json"\n',
@@ -639,7 +688,6 @@ _MODEL_ONLY_REFUSALS = [
     ({"harness": "pi"}, {}, "harness"),
     ({"install_command": "npm ci"}, {}, "install_command"),
     ({"host_cli": "codex"}, {}, "host_cli"),
-    ({"max_tool_calls": 5}, {}, "max_tool_calls"),
     ({}, _PROPOSER_MCP, "mcp"),
     ({}, _PROPOSER_SERVICES, "services"),
 ]
@@ -668,19 +716,21 @@ def test_an_engine_with_a_model_only_proposer_refuses_each_tool_setting_at_stagi
 
 
 @pytest.mark.parametrize("engine", ["gepa", "best_of_n", "autosaddler"])
+@pytest.mark.parametrize("proposer", [{}, {"max_tool_calls": 100, "max_no_eval_seconds": 1_800}])
 def test_an_engine_with_a_model_only_proposer_applies_the_reasoning_effort(
-    engine: str, monkeypatch: pytest.MonkeyPatch
+    engine: str, proposer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Stage a reasoning effort and the default tool budget, which the loop's model calls apply (SKY-829).
+    """Stage a reasoning effort, which the loop's model calls apply (SKY-829), with the removed cap keys or without.
 
     Args:
         engine: A single engine whose built-in proposer makes model calls only.
+        proposer: No settings, or the cap keys that a run from before SKY-1034 holds in its stored request.
         monkeypatch: Pytest fixture for the fake fetch.
     """
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": engine},
-        "proposer": {"max_tool_calls": BlackboxProposer().max_tool_calls},
+        "proposer": proposer,
         "reflection_model_config": {"name": "vendor/m", "extra": {"reasoning_effort": "high"}},
     }
 
@@ -734,10 +784,12 @@ def test_a_headed_proposer_mcp_server_fails_the_setup_check(
 
 
 @pytest.mark.parametrize("strategy", [{"mode": "single", "engine": "autoresearch"}, {"mode": "auto"}])
-def test_a_tool_loop_proposer_runs_its_tool_budget_and_services(
+def test_a_tool_loop_proposer_runs_its_services_and_ignores_a_stored_tool_cap(
     strategy: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Stage a tool budget and [proposer] services for the AutoResearch tool loop, which Auto also runs (SKY-728).
+    """Stage [proposer] services for the AutoResearch tool loop, which Auto also runs (SKY-728).
+
+    The stored tool-call cap of an older run does not block the staging (SKY-1034).
 
     Args:
         strategy: A run strategy whose proposer is the tool loop.
@@ -801,7 +853,6 @@ def test_a_tool_loop_proposer_refuses_mcp_and_a_reasoning_effort_at_staging(
     [
         ("max_candidates_per_iter", 3, 5, BLACKBOX_ENGINE_META_HARNESS, BLACKBOX_ENGINE_AUTORESEARCH),
         ("ralph", True, False, BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS),
-        ("max_no_eval_seconds", 1_800, 600, BLACKBOX_ENGINE_AUTORESEARCH, "gepa"),
     ],
 )
 def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
@@ -1144,7 +1195,6 @@ def test_staging_pins_the_commit_and_keeps_secrets_in_the_parent(
     monkeypatch.setattr(repo_staging, "github_token", lambda engine, username: "gh-token")
     monkeypatch.setattr(repo_staging, "resolve_commit", lambda token, repository, branch: "a" * 40)
     monkeypatch.setattr(repo_staging, "fetch_snapshot", fetch)
-    monkeypatch.setattr(repo_staging, "saved_index_url", lambda engine, username: "https://pypi.org/simple")
     original = _payload(commit)
 
     staged_payload, staged = repo_staging.stage_repository(original, username="alice", binding_id="b", engine=None)
@@ -1219,7 +1269,6 @@ def test_staging_reads_a_public_repository_without_a_connection(monkeypatch: pyt
     monkeypatch.setattr(repo_staging, "github_token", _no_connection)
     monkeypatch.setattr(repo_staging, "resolve_commit", resolve)
     monkeypatch.setattr(repo_staging, "fetch_snapshot", fetch)
-    monkeypatch.setattr(repo_staging, "saved_index_url", lambda engine, username: "https://pypi.org/simple")
 
     staged_payload, staged = repo_staging.stage_repository(
         _payload(None), username="alice", binding_id="b", engine=None
@@ -1387,7 +1436,6 @@ def test_staging_uses_the_gitlab_connection_and_falls_back_without_one(monkeypat
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
     monkeypatch.setattr(repo_staging.repo_hosts, "resolve_commit", resolve)
     monkeypatch.setattr(repo_staging, "fetch_snapshot", fetch)
-    monkeypatch.setattr(repo_staging, "saved_index_url", lambda engine, username: "https://pypi.org/simple")
     payload = _payload(None)
     payload["target"]["repo"]["provider"] = "gitlab"
 
@@ -1589,6 +1637,188 @@ def test_failed_fetch_leaves_nothing_on_disk(monkeypatch: pytest.MonkeyPatch) ->
 
     assert workdirs
     assert not workdirs[0].exists()
+
+
+def _local_payload(folder: Path, **repo: Any) -> dict[str, Any]:
+    """Build a stored payload whose source is a folder on this computer (SKY-990).
+
+    Args:
+        folder: The folder.
+        **repo: Extra source fields.
+
+    Returns:
+        The payload.
+    """
+    source = {"provider": "local", "repository": f"local/{folder.name}", "path": str(folder), "editable_paths": ["."]}
+    return {"target": {"kind": "repo", "repo": {**source, **repo}}}
+
+
+@pytest.fixture
+def local_stack(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Stage as the desktop local stack, where any host read or remote sandbox fails the test.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        tmp_path: Scratch folder.
+
+    Returns:
+        The local state folder.
+    """
+
+    def never(*_args: Any, **_kwargs: Any) -> Any:
+        """Fail the test: a local folder never reads a host.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("a local folder must not read a host")
+
+    def no_remote_box(*_args: Any, **_kwargs: Any) -> Any:
+        """Fail the test: a local folder never opens a remote sandbox.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("a local folder must not open a remote sandbox")
+
+    state = tmp_path / "state"
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(state))
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    for name in ("github_token", "fetch_snapshot", "resolve_commit", "_owner_token"):
+        monkeypatch.setattr(repo_staging, name, never)
+    # protected_execution binds the name at import, so both places are patched.
+    monkeypatch.setattr(bridge, "protected_runtime", no_remote_box)
+    monkeypatch.setattr(protected_execution, "protected_runtime", no_remote_box)
+    return state
+
+
+def test_staging_packs_a_local_folder_with_drafts_and_never_writes_it(local_stack: Path, tmp_path: Path) -> None:
+    """An empty folder plus drafts stages with no host read; the folder stays empty and its copy is kept.
+
+    Args:
+        local_stack: The local state folder.
+        tmp_path: Scratch folder.
+    """
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    payload = _local_payload(folder, draft_files={**_FILES, "src/geocode/app.py": "drafted = True\n"})
+
+    staged_payload, staged = repo_staging.stage_repository(payload, username="alice", binding_id="b", engine=None)
+
+    commit = staged_payload["target"]["repo"]["commit"]
+    assert commit == staged.snapshot.commit == folder_tree.folder_source_id(folder)
+    assert staged_payload["target"]["repo"]["editable_paths"] == ["src/geocode"]
+    with tarfile.open(staged.snapshot.archive) as packed:
+        assert packed.extractfile("src/geocode/app.py").read() == b"drafted = True\n"  # type: ignore[union-attr]
+    assert local_folder.kept_snapshot(commit).is_file()
+    assert list(folder.iterdir()) == []
+    staged.cleanup()
+
+
+def test_staging_refuses_a_local_folder_on_a_remote_sandbox(local_stack: Path, tmp_path: Path) -> None:
+    """A local folder never goes to a remote box, and nothing is packed for it.
+
+    Args:
+        local_stack: The local state folder.
+        tmp_path: Scratch folder.
+    """
+    payload = _local_payload(tmp_path)
+    payload["sandbox_provider"] = "vercel"
+
+    with pytest.raises(local_folder.LocalFolderError, match=r"A local folder runs only on this computer\."):
+        repo_staging.stage_repository(payload, username="alice", binding_id="b", engine=None)
+
+    assert not local_stack.exists()
+
+
+def test_staging_checks_a_local_drafts_base_against_the_folder(local_stack: Path, tmp_path: Path) -> None:
+    """Drafts read at the folder's current state stage; drafts read before it changed stop with a code.
+
+    Args:
+        local_stack: The local state folder.
+        tmp_path: Scratch folder.
+    """
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "main.py").write_text("x = 1\n")
+    drafts = {"main.py": "x = 2\n"}
+    base = folder_tree.folder_source_id(folder)
+
+    _, staged = repo_staging.stage_repository(
+        _local_payload(folder, draft_files=drafts, draft_base=base), username="alice", binding_id="b", engine=None
+    )
+    staged.cleanup()
+    (folder / "main.py").write_text("x = 3\n")
+
+    with pytest.raises(RepoGateError) as refused:
+        repo_staging.stage_repository(
+            _local_payload(folder, draft_files=drafts, draft_base=base), username="alice", binding_id="b", engine=None
+        )
+
+    assert refused.value.code == I18nKey.REPO_GATE_DRAFT_FOLDER_CHANGED
+    assert refused.value.params == {}
+    assert str(refused.value) == t_en(I18nKey.REPO_GATE_DRAFT_FOLDER_CHANGED)
+    assert "branch" not in str(refused.value)
+
+
+def test_a_later_hardening_pass_stages_the_pinned_local_commit(local_stack: Path, tmp_path: Path) -> None:
+    """A pass after ``_pin_commit`` stages the kept pack of the first pass, even after the folder changed.
+
+    Args:
+        local_stack: The local state folder.
+        tmp_path: Scratch folder.
+    """
+    folder = tmp_path / "app"
+    for name, text in {**_FILES, "src/geocode/app.py": "x = 1\n"}.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+    # A hardening pass sends only the job's stored target, with no sandbox_provider.
+    target = _local_payload(folder)["target"]
+
+    first_payload, first = repo_staging.stage_repository(
+        {"target": copy.deepcopy(target)}, username="alice", binding_id="b", engine=None
+    )
+    first.cleanup()
+    target["repo"]["commit"] = first_payload["target"]["repo"]["commit"]
+    (folder / "src" / "geocode" / "app.py").write_text("changed = True\n")
+
+    later_payload, later = repo_staging.stage_repository(
+        {"target": copy.deepcopy(target)}, username="alice", binding_id="b", engine=None, started=True
+    )
+
+    assert later_payload["target"]["repo"]["commit"] == target["repo"]["commit"]
+    with tarfile.open(later.snapshot.archive) as packed:
+        assert packed.extractfile("src/geocode/app.py").read() == b"x = 1\n"  # type: ignore[union-attr]
+    later.cleanup()
+
+    local_folder.kept_snapshot(target["repo"]["commit"]).unlink()
+    with pytest.raises(local_folder.LocalFolderError, match="The folder changed after the run was set up"):
+        repo_staging.stage_repository(
+            {"target": copy.deepcopy(target)}, username="alice", binding_id="b", engine=None, started=True
+        )
+
+
+def test_a_local_run_publishes_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A local folder has no host, so an improved run opens no pull request; Apply takes the version.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        tmp_path: Scratch folder.
+    """
+    monkeypatch.setattr(repo_staging, "push_version", lambda *args: pytest.fail("a local run must not push"))
+
+    outcome = repo_staging.publish_improvement(
+        _result(0.5, 0.8),
+        _local_payload(tmp_path, commit="c" * 40),
+        _staged(tmp_path),
+        username="ada",
+        engine=None,
+        optimization_id="0123456789abcdef",
+        app_url="https://skynetml.com/",
+    )
+
+    assert outcome is None
 
 
 def test_only_repository_targets_are_staged() -> None:
@@ -3231,8 +3461,9 @@ def test_inference_asks_the_optimization_model_and_writes_the_target(tmp_path: P
 
     inferred = repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway)
 
-    assert inferred == "make setup"
+    assert inferred == SetupPlan("make setup")
     assert payload["target"]["setup_command"] == "make setup"
+    assert repo_staging.APT_PACKAGES_KEY not in payload["target"]
     assert [(token, path, body["model"]) for token, path, body in gateway.calls] == [
         ("opt-token", "/v1/chat/completions", "opt/model")
     ]
@@ -3253,6 +3484,23 @@ def test_an_explicit_setup_command_is_kept(tmp_path: Path) -> None:
     assert gateway.calls == []
 
 
+def test_inference_records_the_debian_packages_once(tmp_path: Path) -> None:
+    """The model's packages go on the target, and a resume with them asks nothing again (SKY-967).
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    payload = _payload("a" * 40)
+    gateway = _ModelGateway(answer="none\napt: libpq-dev gcc")
+
+    inferred = repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway)
+
+    assert inferred == SetupPlan(None, ("gcc", "libpq-dev"))
+    assert payload["target"][repo_staging.APT_PACKAGES_KEY] == ["gcc", "libpq-dev"]
+    assert repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway) is None
+    assert len(gateway.calls) == 1
+
+
 @pytest.mark.parametrize(("economy", "status"), [(True, 200), (False, 402)])
 def test_inference_falls_back_to_the_lockfile(economy: bool, status: int, tmp_path: Path) -> None:
     """An economy run never waits on a batch, and a refused call falls back to the manifests.
@@ -3265,7 +3513,7 @@ def test_inference_falls_back_to_the_lockfile(economy: bool, status: int, tmp_pa
     payload = {**_payload("a" * 40), "economy_mode": economy}
     gateway = _ModelGateway(status=status)
 
-    assert repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway) == "uv sync --frozen"
+    assert repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway) == SetupPlan("uv sync --frozen")
     assert payload["target"]["setup_command"] == "uv sync --frozen"
     assert len(gateway.calls) == (0 if economy else 1)
 
@@ -3280,7 +3528,7 @@ def test_an_economy_reflection_model_is_not_asked(tmp_path: Path) -> None:
     gateway = _ModelGateway()
     gateway.batched = {"opt-token"}
 
-    assert repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway) == "uv sync --frozen"
+    assert repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway) == SetupPlan("uv sync --frozen")
     assert gateway.calls == []
 
 
@@ -3293,7 +3541,7 @@ def test_a_cut_off_setup_answer_falls_back_to_the_lockfile(tmp_path: Path) -> No
     payload = _payload("a" * 40)
     gateway = _ModelGateway(answer="make se", finish_reason="length")
 
-    assert repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway) == "uv sync --frozen"
+    assert repo_staging.infer_repo_setup(payload, _repo_tree(tmp_path), gateway) == SetupPlan("uv sync --frozen")
     assert len(gateway.calls) == 1
 
 
@@ -3412,7 +3660,7 @@ _METRIC_EDIT = (
 
 
 def test_the_stored_result_keeps_only_the_scored_change(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Serving and download read the stored versions, so a metric edit never stays in them (SKY-353).
+    """Download reads the stored versions, so a metric edit never stays in them (SKY-353).
 
     Args:
         monkeypatch: Pytest monkeypatch.
@@ -8285,6 +8533,42 @@ def test_the_path_script_skips_a_dangling_optional_program(tmp_path: Path) -> No
     assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.parametrize(
+    ("name", "passes", "listed"), [("rosetta", True, False), ("present", True, True), ("other", False, False)]
+)
+def test_the_path_script_skips_only_a_missing_rosetta_in_the_memory_map(
+    tmp_path: Path, name: str, passes: bool, listed: bool
+) -> None:
+    """The map scan skips Docker's Rosetta only when the box cannot see it, and refuses any other missing file (SKY-974).
+
+    Args:
+        tmp_path: The folder that holds the fake memory map.
+        name: Which file the fake map names: a missing Rosetta, a Rosetta in the box, or another missing file.
+        passes: Whether the script passes.
+        listed: Whether the script lists the Rosetta file for the trust walk.
+    """
+    if sys.platform != "linux":
+        pytest.skip("the script reads /proc, as in the box images")
+    rosetta = tmp_path / "rosetta"
+    if name == "present":
+        rosetta.write_text("not an ELF file\n")
+    mapped = tmp_path / "gone" if name == "other" else rosetta
+    maps = tmp_path / "maps"
+    maps.write_text(f"7f0000000000-7f0000001000 r-xp 00000000 00:00 0    {mapped}\n")
+    script = repo_staging._PATH_SCRIPT.replace('"/run/rosetta/rosetta"', repr(str(rosetta))).replace(
+        'open(f"/proc/{pid}/maps")', f'open({str(maps)!r} if pid == "self" else f"/proc/{{pid}}/maps")'
+    )
+    assert script.count(repr(str(rosetta))) == 1
+    assert script.count(repr(str(maps))) == 1
+    base = getattr(sys, "_base_executable", sys.executable)
+    done = subprocess.run(
+        [base, "-I", "-S", "-c", script], capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin"}
+    )
+
+    assert (done.returncode == 0) is passes, done.stderr
+    assert (f"file {rosetta}" in done.stdout.split("\n")) is listed
+
+
 def test_the_path_script_refuses_a_sudo_that_is_not_an_elf_file(tmp_path: Path) -> None:
     """The ELF scan stops at a sudo script, whose interpreter the walk would never see (SKY-912).
 
@@ -10177,3 +10461,222 @@ def test_a_cloud_deployment_without_every_build_setting_has_no_builder(
 
     assert repo_staging.image_builder(config) is None
     assert isinstance(repo_staging.image_builder(SimpleNamespace(local_mode=True)), LocalDockerImageBuilder)
+
+
+_APT_BASE = "skynet-default@sha256:" + "d" * 64
+
+
+def _apt_payload(staged_payload: dict[str, Any], packages: list[str]) -> dict[str, Any]:
+    """Give a staged payload the default image and the Debian packages that setup named (SKY-967).
+
+    Args:
+        staged_payload: The staged payload.
+        packages: The packages on the target.
+
+    Returns:
+        The same payload.
+    """
+    staged_payload["target"][repo_staging.APT_PACKAGES_KEY] = packages
+    staged_payload["_budget_gateway_descriptor"] = {"image": _APT_BASE}
+    return staged_payload
+
+
+def test_the_apt_dockerfile_is_one_layer_on_the_default_image() -> None:
+    """The generated Dockerfile installs the sorted packages in one RUN and gives the box user back (SKY-967)."""
+    dockerfile = repo_staging.apt_dockerfile(_APT_BASE, ("libpq-dev", "gcc", "gcc"))
+
+    assert dockerfile == repo_staging.apt_dockerfile(_APT_BASE, ("gcc", "libpq-dev"))
+    assert dockerfile.splitlines()[:2] == [f"FROM {_APT_BASE}", "USER root"]
+    assert dockerfile.count("RUN ") == 1
+    assert "apt-get update" in dockerfile
+    assert "apt-get install -y --no-install-recommends gcc libpq-dev" in dockerfile
+    assert "rm -rf /var/lib/apt/lists/*" in dockerfile
+    assert dockerfile.endswith("USER 1001\n")
+    assert "sudo" not in dockerfile
+
+
+@pytest.mark.parametrize("packages", [[], ["Bad Name", "x", "-rf"]])
+def test_no_valid_packages_keep_the_default_image(packages: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no valid package names, the run builds nothing and keeps today's image (SKY-967).
+
+    Args:
+        packages: The packages on the target.
+        monkeypatch: Pytest monkeypatch.
+    """
+    staged_payload, staged = _stage_with(_RUN_TREE, monkeypatch)
+    try:
+        assert repo_staging.with_apt_image(staged, _apt_payload(staged_payload, packages)) is staged
+    finally:
+        staged.cleanup()
+
+
+def test_a_run_image_in_ascent_toml_wins_over_the_packages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``[run]`` image or dockerfile is the user's choice, so no image is generated (SKY-967).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    staged_payload, staged = _stage_with(_BOX_TREE, monkeypatch)
+    try:
+        assert repo_staging.with_apt_image(staged, _apt_payload(staged_payload, ["gcc"])) is staged
+        assert staged.box_sources["run"] == ("dockerfile", "box/Dockerfile")
+    finally:
+        staged.cleanup()
+
+
+def test_the_apt_image_builds_and_checks_once_then_a_second_run_reuses_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The image builds through the paid image build, passes the run check, and a second run reuses it (SKY-967).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    staged_payload, staged = _stage_with(_RUN_TREE, monkeypatch)
+    builder, store, budget, runtime = _FakeBuilder(), _ImageStore(), _FakeBudget(), _ImageRuntime()
+    registry = _FakeRegistry({"sha256:" + "b" * 64})
+    try:
+        staged = repo_staging.with_apt_image(staged, _apt_payload(staged_payload, ["libpq-dev", "gcc"]))
+        first = _prepare(staged, runtime, builder=builder, store=store, budget=budget, registry=registry)
+        second = _prepare(staged, runtime, builder=builder, store=store, budget=budget, registry=registry)
+        built = (builder.requests[0].context_dir / "Dockerfile").read_text()
+    finally:
+        staged.cleanup()
+
+    assert staged.box_sources["run"][0] == "apt"
+    assert built == repo_staging.apt_dockerfile(_APT_BASE, ("gcc", "libpq-dev"))
+    assert len(builder.requests) == 1
+    assert [charge["operation_key"] for charge in budget.charges] == ["image-build:job-1:run"]
+    assert first.box_images["run"]["image"] == _BUILT_IMAGE
+    assert first.box_images["run"]["source"] == "apt"
+    assert second.box_images == first.box_images
+    assert first.box_user_images["run"].reference == _BUILT_IMAGE
+    assert [check.commands[0] for check in runtime.checks] == ["ascent check --image --role candidate"] * 2
+
+
+def test_other_packages_build_another_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The input hash covers the package list, so another list does not reuse the build (SKY-967).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    staged_payload, staged = _stage_with(_RUN_TREE, monkeypatch)
+    builder, store = _FakeBuilder(), _ImageStore()
+    registry = _FakeRegistry({"sha256:" + "b" * 64})
+    try:
+        for packages in (["gcc"], ["gcc", "make"]):
+            _prepare(
+                repo_staging.with_apt_image(staged, _apt_payload(staged_payload, packages)),
+                _ImageRuntime(),
+                builder=builder,
+                store=store,
+                registry=registry,
+            )
+    finally:
+        staged.cleanup()
+
+    assert len(builder.requests) == 2
+    assert len({build["input_hash"] for build in store.builds}) == 2
+
+
+@pytest.mark.parametrize("no_builder", [True, False])
+def test_a_deployment_that_cannot_build_skips_the_apt_image(
+    no_builder: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With no builder, or a runtime that starts no user image, the run keeps today's image and logs it (SKY-967).
+
+    Args:
+        no_builder: Whether the deployment has no builder; otherwise the runtime refuses user images.
+        monkeypatch: Pytest monkeypatch.
+        caplog: Pytest log capture.
+    """
+    staged_payload, staged = _stage_with(_RUN_TREE, monkeypatch)
+    runtime = _ImageRuntime()
+    if not no_builder:
+        runtime.accepts_user_images = False  # type: ignore[misc]
+    try:
+        staged = repo_staging.with_apt_image(staged, _apt_payload(staged_payload, ["gcc"]))
+        with caplog.at_level(logging.WARNING, logger=repo_staging.__name__):
+            prepared = _prepare(staged, runtime, builder=None if no_builder else _FakeBuilder())
+    finally:
+        staged.cleanup()
+
+    assert prepared.box_sources == {}
+    assert prepared.box_images == {}
+    assert runtime.checks == []
+    assert "Debian packages" in caplog.text
+
+
+def test_a_resume_reuses_the_pinned_apt_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resume starts the image it pinned and builds and checks nothing (SKY-967).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    staged_payload, staged = _stage_with(_RUN_TREE, monkeypatch)
+    builder, runtime = _FakeBuilder(), _ImageRuntime()
+    pinned = {"run": {"image": _BUILT_IMAGE, "digest": "sha256:" + "b" * 64, "source": "apt", "input_hash": "h"}}
+    try:
+        staged = repo_staging.with_apt_image(staged, _apt_payload(staged_payload, ["gcc"]))
+        resumed = _prepare(staged, runtime, builder=builder, pinned=pinned)
+    finally:
+        staged.cleanup()
+
+    assert resumed.box_images == pinned
+    assert resumed.box_user_images["run"].reference == _BUILT_IMAGE
+    assert builder.requests == []
+    assert runtime.checks == []
+
+
+def test_the_setup_check_builds_only_the_apt_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The setup check builds the generated ``[run]`` image and leaves a ``[metric]`` source unbuilt (SKY-967).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    staged_payload, staged = _stage_with(_RUN_TREE, monkeypatch)
+    builder, budget = _FakeBuilder(), _FakeBudget()
+    try:
+        staged = dataclasses.replace(staged, box_sources={"metric": ("dockerfile", "box/Dockerfile")})
+        staged = repo_staging.with_apt_image(staged, _apt_payload(staged_payload, ["gcc"]))
+        checked = repo_staging.prepare_apt_image(
+            staged,
+            owner_id="preflight-1",
+            username="alice",
+            runtime=_ImageRuntime(),
+            builder=builder,
+            store=_ImageStore(),
+            budget=budget,
+            registry=_FakeRegistry({"sha256:" + "b" * 64}),
+        )
+    finally:
+        staged.cleanup()
+
+    assert len(builder.requests) == 1
+    assert [charge["operation_key"] for charge in budget.charges] == ["image-build:preflight-1:run"]
+    assert set(checked.box_images) == {"run"}
+    assert checked.box_sources["metric"] == ("dockerfile", "box/Dockerfile")
+    assert checked.box_sources["run"][0] == "apt"
+
+
+def test_staging_removes_the_files_the_setup_deleted_and_keeps_the_list_from_the_guest(
+    local_stack: Path, tmp_path: Path
+) -> None:
+    """A deleted folder file leaves the staged tree, and ``draft_deleted`` leaves the payload (SKY-997).
+
+    Args:
+        local_stack: The local state folder.
+        tmp_path: Scratch folder.
+    """
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "old.py").write_text("gone\n")
+    payload = _local_payload(folder, draft_files=dict(_FILES), draft_deleted=["old.py"])
+
+    staged_payload, staged = repo_staging.stage_repository(payload, username="alice", binding_id="b", engine=None)
+
+    assert "draft_deleted" not in staged_payload["target"]["repo"]
+    with tarfile.open(staged.snapshot.archive) as packed:
+        names = packed.getnames()
+    assert "old.py" not in names
+    assert "ascent.toml" in names
+    assert (folder / "old.py").read_text() == "gone\n"
+    staged.cleanup()

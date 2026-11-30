@@ -1,0 +1,317 @@
+/*
+ * Mounts the sidebar chat list in jsdom (SKY-1021).
+ * conversation-list.render.test.ts runs this file through jiti inside
+ * `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  MutationObserver: dom.window.MutationObserver,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  FocusEvent: dom.window.FocusEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MouseEvent: dom.window.MouseEvent,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  localStorage: dom.window.localStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+
+// CSS has no behavior in this DOM test; the real list still mounts.
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
+    return nextLoad(url, context);
+  },
+});
+const { createRoot } = await import("react-dom/client");
+const { ConversationList } = await import("./ConversationDrawer");
+const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+
+after(() => dom.window.close());
+
+const NOW = new Date().toISOString();
+const ROWS = [
+  { id: "a", title: "Tune the ranking prompt", pinned: false, updatedAt: NOW },
+  { id: "b", title: "Fix the flaky metric", pinned: false, updatedAt: NOW },
+];
+
+/** Mount the list with two chats; `show` renders it again with other rows. */
+async function mount() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const noop = () => {};
+  const renames: Array<[string, string]> = [];
+  const copies: string[] = [];
+  const forks: string[] = [];
+  const deletes: string[] = [];
+  const show = (rows: typeof ROWS, loading = false, hideWorkspace = false) =>
+    React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <ConversationList
+            conversations={rows as never}
+            loading={loading}
+            hideWorkspace={hideWorkspace}
+            activeId={null}
+            unreadIds={new Set()}
+            busyIds={new Set()}
+            onPick={noop}
+            onRename={(id: string, title: string) => renames.push([id, title])}
+            onCopy={(row: { id: string }) => copies.push(row.id)}
+            onFork={(id: string) => forks.push(id)}
+            onTogglePin={noop}
+            onDelete={(id: string) => deletes.push(id)}
+          />
+        </LocaleProvider>,
+      ),
+    );
+  await show(ROWS);
+  return { container, root, show, renames, copies, forks, deletes };
+}
+
+/** Open row `index`'s menu and pick the action named `label`. */
+async function pickAction(container: Element, index: number, label: string) {
+  await click(container.querySelectorAll('button[aria-label="More actions"]')[index]!);
+  const item = [...document.querySelectorAll("button")].find((b) => b.textContent === label);
+  assert.ok(item, document.body.innerHTML);
+  await click(item);
+}
+
+const renameInput = () =>
+  document.querySelector<HTMLInputElement>('input[aria-label="Rename chat"]');
+/** True when a dialog that shows `text` is open. */
+const dialogShows = (text: string) =>
+  [...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent?.includes(text));
+
+/** Click `el` inside act. */
+async function click(el: Element) {
+  await React.act(async () => {
+    (el as HTMLElement).click();
+  });
+}
+
+/** Type `value` into the rename field. */
+async function typeTitle(value: string) {
+  await React.act(async () => {
+    const input = renameInput()!;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+/** Press `key` in the rename field. */
+async function press(key: string) {
+  await React.act(async () => {
+    renameInput()!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    );
+  });
+}
+
+void test("a chat row has the box of an optimization row, and Pin is only in its menu", async () => {
+  const { container, root } = await mount();
+  assert.equal(container.querySelector('button[aria-label="Pin"]'), null);
+  const box = container.querySelector("li > div")!.className.split(/\s+/);
+  for (const cls of ["min-h-[44px]", "lg:min-h-0", "px-2", "py-2", "text-[0.6875rem]"]) {
+    assert.ok(box.includes(cls), `missing ${cls}`);
+  }
+  await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
+  assert.ok([...document.querySelectorAll("button")].some((b) => b.textContent === "Pin"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("rename opens a field in that chat's row, with the full title selected", async () => {
+  const { container, root } = await mount();
+  for (const [index, title] of [
+    [0, "Tune the ranking prompt"],
+    [1, "Fix the flaky metric"],
+  ] as const) {
+    await pickAction(container, index, "Rename chat");
+    const input = renameInput();
+    assert.ok(input, document.body.innerHTML);
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+    assert.equal(input.closest("li"), container.querySelectorAll("li")[index]);
+    assert.equal(input.value, title);
+    assert.deepEqual([input.selectionStart, input.selectionEnd], [0, title.length]);
+    await press("Escape");
+    assert.equal(renameInput(), null);
+  }
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Enter saves the trimmed title one time, and Escape or no change saves nothing", async () => {
+  const { container, root, renames } = await mount();
+  await pickAction(container, 0, "Rename chat");
+  await typeTitle("  New name  ");
+  await press("Enter");
+  assert.equal(renameInput(), null);
+  assert.deepEqual(renames, [["a", "New name"]]);
+
+  await pickAction(container, 1, "Rename chat");
+  await typeTitle("Half typed");
+  await press("Escape");
+  await pickAction(container, 1, "Rename chat");
+  assert.equal(renameInput()!.value, "Fix the flaky metric");
+  await press("Enter");
+  await pickAction(container, 1, "Rename chat");
+  await typeTitle("   ");
+  await press("Enter");
+  assert.deepEqual(renames, [["a", "New name"]]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a chat that leaves the list closes its rename field and its delete dialog", async () => {
+  const { container, root, show } = await mount();
+  await pickAction(container, 0, "Rename chat");
+  assert.ok(renameInput());
+  await show(ROWS.slice(1));
+  assert.equal(renameInput(), null);
+  await show(ROWS);
+  assert.equal(renameInput(), null);
+
+  await pickAction(container, 0, "Delete");
+  assert.ok(dialogShows("Delete chat?"), document.body.innerHTML);
+  await show([], true);
+  assert.equal(dialogShows("Delete chat?"), false);
+  await show(ROWS);
+  assert.equal(dialogShows("Delete chat?"), false);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a new title shows part by part, then as plain text; the first title does not", async () => {
+  const { container, root, show } = await mount();
+  assert.equal(container.querySelector(".title-reveal"), null);
+  await show([{ ...ROWS[0]!, title: "Ranking" }, ROWS[1]!]);
+  const reveal = container.querySelector(".title-reveal");
+  assert.ok(reveal, container.innerHTML);
+  assert.equal(reveal.children.length, 7);
+  assert.equal(reveal.textContent, "Ranking");
+  await React.act(async () => new Promise((r) => setTimeout(r, 400)));
+  assert.equal(container.querySelector(".title-reveal"), null);
+  assert.ok(container.textContent!.includes("Ranking"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("the title that comes back after a rename shows part by part when it is new", async () => {
+  const { container, root, show } = await mount();
+  await pickAction(container, 0, "Rename chat");
+  // The store sets the new title while the field still has the place of the title.
+  await show([{ ...ROWS[0]!, title: "New name" }, ROWS[1]!]);
+  await press("Escape");
+  assert.equal(container.querySelector(".title-reveal")?.textContent, "New name");
+  await pickAction(container, 1, "Rename chat");
+  await press("Escape");
+  assert.equal(container.querySelectorAll(".title-reveal").length, 1);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Copy chat in a row's menu copies that chat", async () => {
+  const { container, root, copies } = await mount();
+  await pickAction(container, 1, "Copy chat");
+  assert.deepEqual(copies, ["b"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a row's menu lists Rename, Copy, Fork, then Pin and Delete after a line", async () => {
+  const { container, root } = await mount();
+  await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
+  const menu = document.querySelector('[role="dialog"]')!;
+  const items = [...menu.querySelectorAll('button, [role="separator"]')].map((el) =>
+    el.getAttribute("role") === "separator" ? "---" : el.textContent,
+  );
+  assert.deepEqual(items, ["Rename chat", "Copy chat", "Fork", "---", "Pin", "Delete"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Fork in a row's menu forks that chat and closes the menu", async () => {
+  const { container, root, forks } = await mount();
+  await pickAction(container, 1, "Fork");
+  assert.deepEqual(forks, ["b"]);
+  assert.equal(
+    [...document.querySelectorAll("button")].some((b) => b.textContent === "Fork"),
+    false,
+  );
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Delete in a row's menu asks first, and deletes nothing before the answer", async () => {
+  const { container, root, deletes } = await mount();
+  await pickAction(container, 0, "Delete");
+  assert.ok(dialogShows("Delete chat?"), document.body.innerHTML);
+  assert.deepEqual(deletes, []);
+  const confirm = [...document.querySelectorAll('[role="dialog"] button')].find(
+    (b) => b.textContent === "Delete",
+  );
+  assert.ok(confirm, document.body.innerHTML);
+  await click(confirm);
+  assert.deepEqual(deletes, ["a"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a row in a repository group does not repeat the repository's name", async () => {
+  const { container, root, show } = await mount();
+  const rows = [
+    { ...ROWS[0]!, workspace: { provider: "github", repository: "acme/ranker", path: null } },
+  ] as never;
+  await show(rows, false, true);
+  const row = container.querySelector("li")!;
+  assert.equal(row.querySelector('[title="acme/ranker"]'), null);
+  assert.ok(!row.textContent!.includes("ranker"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a row shows its repository's short name, with the full name as its tip; a row without one shows none", async () => {
+  const { container, root, show } = await mount();
+  await show([
+    { ...ROWS[0]!, workspace: { provider: "github", repository: "acme/ranker", path: null } },
+    { ...ROWS[1]!, workspace: null },
+  ] as never);
+  const [bound, unbound] = [...container.querySelectorAll("li")];
+  const tag = bound!.querySelector('[title="acme/ranker"]');
+  assert.ok(tag, bound!.innerHTML);
+  assert.equal(tag.textContent, "ranker");
+  assert.equal(unbound!.querySelector('[title="acme/ranker"]'), null);
+  assert.ok(!unbound!.textContent!.includes("ranker"));
+  const box = bound!.querySelector("div")!.className.split(/\s+/);
+  for (const cls of ["min-h-[44px]", "lg:min-h-0", "px-2", "py-2", "text-[0.6875rem]"]) {
+    assert.ok(box.includes(cls), `missing ${cls}`);
+  }
+  await React.act(async () => root.unmount());
+  container.remove();
+});

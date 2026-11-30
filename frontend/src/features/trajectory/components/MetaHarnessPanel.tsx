@@ -1,7 +1,7 @@
 "use client";
 
 import { PingDot } from "@/shared/ui/ping-dot";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { TrendUp } from "@/shared/ui/icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OptimizationStatusResponse } from "@/shared/types/api";
@@ -32,6 +32,7 @@ import { AgentRunViewer } from "./AgentRunViewer";
 import { MetaHarnessClimb } from "./MetaHarnessClimb";
 import { TimelineScrubber } from "./TimelineScrubber";
 import { TrajectoryDrawer, type DrawerSelection } from "./TrajectoryDrawer";
+import { candidateWindow } from "../lib/replay";
 
 const NEWEST_HIGHLIGHT_MS = 2200;
 
@@ -64,6 +65,8 @@ export interface MetaHarnessPanelProps {
   blackbox: BlackboxTrajectoryContext;
   // Where the run lives; the agent-run drawer reads from the same backend.
   source?: ApiSource;
+  // Whether the viewer can open the run's step log (see canReplay).
+  replay?: boolean;
 }
 
 /**
@@ -74,7 +77,7 @@ export interface MetaHarnessPanelProps {
  * with the best so far as a staircase, and a version's drawer shows how it did
  * case by case, each score opening the agent run behind it.
  */
-export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessPanelProps) {
+export function MetaHarnessPanel({ job, engine, blackbox, source, replay = false }: MetaHarnessPanelProps) {
   const live = isLive(job);
   const optimizationId = job.optimization_id;
   const minimize = minimizesRun(job);
@@ -192,6 +195,10 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
     setDrawerOpen(true);
   }, []);
 
+  const windowFor = useCallback(
+    (candidateId: string) => candidateWindow(candidates, candidateId, displayCandidateId(candidateId)),
+    [candidates],
+  );
   const handleOpenRun = useCallback((run: AgentRunSummary) => {
     setOpenRun(run);
     setRunOpen(true);
@@ -246,7 +253,7 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
               </HelpTip>
             </CardTitle>
           </div>
-          {live ? (
+          {live && (
             <motion.div
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
@@ -255,10 +262,6 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
               <PingDot size="sm" />
               <span className="tabular-nums">{versionCount}</span>
             </motion.div>
-          ) : (
-            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground tabular-nums">
-              {versionCount}
-            </span>
           )}
         </CardHeader>
         <CardContent className="space-y-4">
@@ -293,9 +296,11 @@ export function MetaHarnessPanel({ job, engine, blackbox, source }: MetaHarnessP
             open={drawerOpen}
             onOpenChange={setDrawerOpen}
             minibatch={minibatch}
+            minimize={minimize}
             blackbox={blackbox}
             caseRuns={caseRuns}
             onOpenRun={handleOpenRun}
+            implementation={replay ? { optimizationId: job.optimization_id, source, windowFor } : undefined}
           />
           <div ref={liveRegionRef} role="status" aria-live="polite" className="sr-only" />
         </CardContent>

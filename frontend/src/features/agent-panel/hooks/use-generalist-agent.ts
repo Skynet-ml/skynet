@@ -31,7 +31,7 @@ import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
-import { CAPACITY_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
+import { CAPACITY_ERROR_CODE, PROVIDER_QUOTA_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
 import { midTurnOf, SteerQueue, type MidTurnQueue } from "@/shared/ui/agent/steer-queue";
 import { agentSteerChannel, newSteerKey } from "@/shared/ui/agent/use-steer-queue";
 
@@ -51,6 +51,7 @@ import {
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
 import { loadConversation } from "../lib/conversation-api";
+import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
   dropPendingToolCalls,
   pendingToolCall,
@@ -161,6 +162,8 @@ export interface ChatCompacting {
 export interface UseGeneralistAgentArgs {
   wizardState: WizardState;
   trustMode: TrustMode;
+  /** The repository or folder a new chat's first turn binds it to. */
+  workspace?: ChatWorkspace | null;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
   onConversationMeta?: (id: string, title: string, ctx: SessionEventContext) => void;
@@ -239,6 +242,8 @@ interface PendingRun {
   mediaIds: string[];
   /** For each sent original, the id of the file card it belongs to (SKY-782). */
   mediaCards: Record<string, string>;
+  /** The binding the turn gives the chat when it creates it. */
+  workspace: ChatWorkspace | null;
 }
 
 /** Per-session mutable machinery that must never trigger a render. */
@@ -286,6 +291,21 @@ function messageMedia(media: AgentMessage["media"], content: string): AgentMessa
   ]);
   const next = media.filter((m) => m.kind !== "document" || kept.has(m));
   return next.length ? next : undefined;
+}
+
+/** The most live command output one tool row keeps; older text leaves from the start. */
+export const LIVE_OUTPUT_MAX_CHARS = 16_000;
+
+/** Add a live output chunk, mark text the server skipped, and keep only the newest text. */
+export function tailOutput(live: string, chunk: string, skipped: boolean): string {
+  const next = live + (skipped ? "\n…\n" : "") + chunk;
+  return next.length > LIVE_OUTPUT_MAX_CHARS ? next.slice(-LIVE_OUTPUT_MAX_CHARS) : next;
+}
+
+/** Drop a tool call's live output; the saved chat and the final row keep only the result. */
+function withoutLiveOutput(payload: Record<string, unknown> | undefined): Record<string, unknown> {
+  const { liveOutput: _live, ...rest } = payload ?? {};
+  return rest;
 }
 
 function blankSession(key: string): SessionView {
@@ -337,7 +357,7 @@ function isBusy(session: SessionView): boolean {
  * projected from whichever session is currently displayed.
  */
 export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgentState {
-  const { wizardState, trustMode } = args;
+  const { wizardState, trustMode, workspace = null } = args;
 
   const keyCounterRef = React.useRef(1);
   const nextKey = React.useCallback(() => `session-${keyCounterRef.current++}`, []);
@@ -408,10 +428,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Effect ordering guarantees this snapshot is current at send time: this
   // child hook's effects run before the parent panel's, so any same-commit
   // programmatic send sees the latest props.
-  const snapshotRef = React.useRef({ wizardState, trustMode });
+  const snapshotRef = React.useRef({ wizardState, trustMode, workspace });
   React.useEffect(() => {
-    snapshotRef.current = { wizardState, trustMode };
-  }, [wizardState, trustMode]);
+    snapshotRef.current = { wizardState, trustMode, workspace };
+  }, [wizardState, trustMode, workspace]);
 
   // Controllers of streams past ``done`` that stay open for the chat title.
   const openTailsRef = React.useRef(new Set<AbortController>());
@@ -567,11 +587,57 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   ...t,
                   status: nextStatus,
                   endedAt: Date.now(),
-                  payload: { ...(t.payload ?? {}), result },
+                  // The final result replaces the live output, as in the Codex app.
+                  payload: { ...withoutLiveOutput(t.payload), result },
                 }
               : t,
           ),
         };
+        return next;
+      });
+    },
+    [patchMessages],
+  );
+
+  // One SSE batch is about 100 ms of output, so each chunk is one state update.
+  const appendToolOutput = React.useCallback(
+    (key: string, id: string, chunk: string, skipped: boolean) => {
+      patchMessages(key, (prev) => {
+        const last = prev[prev.length - 1];
+        if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
+        let changed = false;
+        const toolCalls = last.toolCalls.map((t) => {
+          if (t.id !== id || t.status !== "running") return t;
+          changed = true;
+          const live = typeof t.payload?.liveOutput === "string" ? t.payload.liveOutput : "";
+          return { ...t, payload: { ...(t.payload ?? {}), liveOutput: tailOutput(live, chunk, skipped) } };
+        });
+        if (!changed) return prev;
+        const next = prev.slice();
+        next[next.length - 1] = { ...last, toolCalls };
+        return next;
+      });
+    },
+    [patchMessages],
+  );
+
+  // An artifact call's text, streamed into its placeholder row's arguments.
+  const appendToolContent = React.useCallback(
+    (key: string, id: string, chunk: string) => {
+      patchMessages(key, (prev) => {
+        const last = prev[prev.length - 1];
+        if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
+        let changed = false;
+        const toolCalls = last.toolCalls.map((t) => {
+          if (t.id !== id || t.status !== "running") return t;
+          changed = true;
+          const args = (t.payload?.arguments ?? {}) as Record<string, unknown>;
+          const content = typeof args.content === "string" ? args.content : "";
+          return { ...t, payload: { ...(t.payload ?? {}), arguments: { ...args, content: content + chunk } } };
+        });
+        if (!changed) return prev;
+        const next = prev.slice();
+        next[next.length - 1] = { ...last, toolCalls };
         return next;
       });
     },
@@ -617,6 +683,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // a capacity error after it gets only the manual retry (SKY-705).
       let ranTools = false;
       let pendingSeq = 0;
+      // The placeholder row of each pending call in the current model step, by its
+      // `tool_pending` index, so an artifact call's streamed text reaches its row.
+      const pendingRows = new Map<number, string>();
       // Rows for calls the model wrote but never ran (a failed parse, a
       // denied step) must not outlive the turn as spinning pills.
       const dropPendingRows = () =>
@@ -740,6 +809,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             chat_allowed_tools: [...rt.chatAllowedTools],
             ...(run.mediaIds.length ? { media_ids: run.mediaIds } : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
+            ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
           {
             signal: controller.signal,
@@ -833,7 +903,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 return next;
               });
             },
-            onToolPending: ({ tool }) => {
+            onToolPending: ({ tool, index }) => {
               if (ended()) return;
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchSession(key, {
@@ -842,11 +912,21 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   { p1: tool },
                 ),
               });
-              pushToolCall(key, pendingToolCall(tool, pendingSeq++, Date.now()));
+              const row = pendingToolCall(tool, pendingSeq++, Date.now());
+              if (index !== undefined) pendingRows.set(index, row.id);
+              pushToolCall(key, row);
             },
             onToolPendingClear: () => {
               if (ended()) return;
+              pendingRows.clear();
               dropPendingRows();
+            },
+            // The row's card sends the text to the pane's draft tab; `tool_start`
+            // then replaces the row and its text with the full arguments (SKY-1059).
+            onToolArgsPatch: ({ index, chunk }) => {
+              if (ended()) return;
+              const id = pendingRows.get(index);
+              if (id) appendToolContent(key, id, chunk);
             },
             onToolStart: (ev) => {
               if (ended()) return;
@@ -886,6 +966,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 }
               }
               callbacksRef.current.onToolEnd?.(ev, eventContext(key));
+            },
+            onToolOutput: (ev) => {
+              if (ended()) return;
+              appendToolOutput(key, ev.id, ev.chunk, ev.skipped);
             },
             onPendingApproval: (ev) => {
               if (ended()) return;
@@ -1006,7 +1090,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                     ? msg("agent.error.context_too_long")
                     : code === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
                       ? msg("agent.error.insufficient_funds")
-                      : code === CAPACITY_ERROR_CODE
+                      : code === PROVIDER_QUOTA_ERROR_CODE
+                        ? msg("agent.error.provider_quota")
+                        : code === CAPACITY_ERROR_CODE
                         ? msg("agent.error.capacity")
                         : message),
                 errorCode: code ?? null,
@@ -1056,6 +1142,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     },
     [
       appendReply,
+      appendToolContent,
+      appendToolOutput,
       eventContext,
       finishToolCall,
       getRuntime,
@@ -1160,7 +1248,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // (accumulated across turns from panel-side derivations like
       // ``staged_dataset_id``) <- this-turn override. The sticky layer
       // is what survives between turns when there's no wizardCtx writer.
-      const { wizardState: snapshotWs, trustMode: tm } = snapshotRef.current;
+      const { wizardState: snapshotWs, trustMode: tm, workspace: ws0 } = snapshotRef.current;
       const ws = {
         ...snapshotWs,
         ...rt.persistentExtras,
@@ -1180,6 +1268,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         mediaCards: Object.fromEntries(
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
+        workspace: ws0,
       };
 
       commit((draft) => {
@@ -1220,10 +1309,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const key = activeKeyRef.current;
       if (wizardStateOverride) {
         const rt = getRuntime(key);
-        rt.persistentExtras = {
-          ...rt.persistentExtras,
-          ...wizardStateOverride,
-        };
+        const extras: Partial<WizardState> = { ...rt.persistentExtras, ...wizardStateOverride };
+        // An undefined key drops an older sticky value for this turn only; kept,
+        // it would hide every later value the wizard snapshot holds for it.
+        for (const [field, value] of Object.entries(wizardStateOverride)) {
+          if (value === undefined) delete extras[field as keyof WizardState];
+        }
+        rt.persistentExtras = extras;
       }
       // A message sent during a manual /compact waits in the chat's queue and
       // runs as the next turn when the compaction ends (Gilad, 2026-11-12).
@@ -1455,7 +1547,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                     ? msg("agent.compact.nothing")
                     : code === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
                       ? msg("agent.error.insufficient_funds")
-                      : message,
+                      : code === PROVIDER_QUOTA_ERROR_CODE
+                        ? msg("agent.error.provider_quota")
+                        : message,
                 );
               },
             },

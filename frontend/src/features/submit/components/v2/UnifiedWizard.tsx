@@ -9,10 +9,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { toast } from "react-toastify";
 
-import { useHideAgentPill, useWizardStateOptional } from "@/features/agent-panel";
+import { useWizardStateOptional } from "@/features/agent-panel";
 import { useAddFundsAction, useBalance } from "@/features/billing";
 import { useSettingsModal } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
@@ -42,7 +42,8 @@ import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
-import { belowFloorMessage, shortBalanceMessage } from "../TotalBudgetCard";
+import { planShareOverMessage } from "../PlanShareCard";
+import { belowFloorMessage, limitAboveBalanceMessage, shortBalanceMessage } from "../TotalBudgetCard";
 import { shortfallToast } from "./shortfall-toast";
 import { InputsStep } from "./InputsStep";
 import { MetricStep } from "./MetricStep";
@@ -59,7 +60,7 @@ const STEP_VIEWS: Record<WizardStepId, (page: number, back: () => void) => React
 const FIRST_PAGES: Record<WizardStepId, number> = { task: 0, inputs: 0, optimizer: 0, metric: 0 };
 
 // The screens that set the spending limit, as `budgetContinueBlock` knows them.
-const LIMIT_SCREENS = ["budget", "plan"] as const;
+const LIMIT_SCREENS = ["budget"] as const;
 
 // One toast per shortfall, however often Continue is pressed.
 const SHORTFALL_TOAST_ID = "submit-budget-shortfall";
@@ -84,9 +85,9 @@ function setupToast(
 }
 
 function shortfallMessage(shortfall: BudgetShortfall): string {
-  return shortfall.kind === "balance"
-    ? shortBalanceMessage(shortfall.needed)
-    : belowFloorMessage(shortfall.needed);
+  if (shortfall.kind === "balance") return shortBalanceMessage(shortfall.needed);
+  if (shortfall.kind === "above_balance") return limitAboveBalanceMessage(shortfall.needed);
+  return belowFloorMessage(shortfall.needed);
 }
 
 // Arrow keys page the wizard only when they have no job where focus sits:
@@ -99,9 +100,6 @@ function arrowsBelongElsewhere(target: EventTarget | null): boolean {
 }
 
 function UnifiedWizardFrame() {
-  // Each step's Auto/Manual switch is the wizard's way to its agent, so the
-  // app-wide launcher would be a second, redundant button by Continue.
-  useHideAgentPill();
   const w = useWizardV2Shell();
   const current = w.state.step;
   const index = WIZARD_STAGE[current];
@@ -175,7 +173,13 @@ function UnifiedWizardFrame() {
   );
   // The stepper holds too: no step past a held Continue, and never the
   // metric step while the run can't start, from wherever the user stands.
-  const metricHeld = useMemo(
+  // A This Mac share above what its plan limit has left holds the same way.
+  const planHold =
+    w.planShareOver &&
+    (beforeMetric || (LIMIT_SCREENS as readonly string[]).includes(visibleScreen))
+      ? w.planShareOver
+      : null;
+  const metricBudgetHeld = useMemo(
     () =>
       metricStepHeld(
         floorCents,
@@ -185,6 +189,7 @@ function UnifiedWizardFrame() {
       ),
     [floorCents, budgetUncapped, maxCostCents, balance, w.costSettled, w.limitCleared],
   );
+  const metricHeld = metricBudgetHeld || w.planShareOver !== null;
   const { openTo } = useSettingsModal();
   const addFunds = useAddFundsAction();
   // The hook returns a new object each render; a ref keeps ``forward`` stable.
@@ -300,10 +305,18 @@ function UnifiedWizardFrame() {
         toast.error(
           shortfallToast(
             shortfallMessage(shortfall),
-            shortfall.kind === "balance" ? addFundsRef.current : null,
+            shortfall.kind === "balance" || shortfall.kind === "above_balance"
+              ? addFundsRef.current
+              : null,
           ),
           { toastId: SHORTFALL_TOAST_ID },
         );
+        return;
+      }
+      if (planHold !== null) {
+        toast.error(shortfallToast(planShareOverMessage(planHold), null), {
+          toastId: SHORTFALL_TOAST_ID,
+        });
         return;
       }
       const advance = () => {
@@ -329,6 +342,7 @@ function UnifiedWizardFrame() {
       maxCostCents,
       balance,
       shortfall,
+      planHold,
       openTo,
       page,
       pageCount,
@@ -384,7 +398,7 @@ function UnifiedWizardFrame() {
       const later =
         step !== undefined &&
         (steps.indexOf(step) > position || (step === current && target > page));
-      const open = inputsOpen && !pricing && shortfall === null;
+      const open = inputsOpen && !pricing && shortfall === null && planHold === null;
       // The stepper's own hold on the metric step (``metricStepHeld``).
       const held = step !== undefined && metricHeld && WIZARD_STAGE[step] >= WIZARD_STAGE.metric;
       // A step on the way with a problem (an optimizer that no longer fits
@@ -408,6 +422,7 @@ function UnifiedWizardFrame() {
       inputsOpen,
       pricing,
       shortfall,
+      planHold,
       metricHeld,
       agentForward,
       goTo,
@@ -432,7 +447,9 @@ function UnifiedWizardFrame() {
       ? v2Text(blockedIssue, w.guided)
       : shortfall !== null
         ? shortfallMessage(shortfall)
-        : null;
+        : planHold !== null
+          ? planShareOverMessage(planHold)
+          : null;
   const shareReopenedScreen = wizardCtx?.setReopenedScreen;
   useEffect(() => {
     shareReopenedScreen?.(reopenedScreen);
@@ -503,9 +520,11 @@ function UnifiedWizardFrame() {
 
   const reachable = (step: WizardStepId) =>
     WIZARD_STAGE[step] <= WIZARD_STAGE[current] ||
-    (shortfall === null && !(metricHeld && WIZARD_STAGE[step] >= WIZARD_STAGE.metric));
+    (shortfall === null &&
+      planHold === null &&
+      !(metricHeld && WIZARD_STAGE[step] >= WIZARD_STAGE.metric));
   const stepper =
-    shortfall === null && !metricHeld
+    shortfall === null && planHold === null && !metricHeld
       ? w
       : {
           ...w,
@@ -570,16 +589,10 @@ function UnifiedWizardFrame() {
 }
 
 /** The one submission wizard: Task, Inputs, Optimizer, Metric, then Run. */
-export function UnifiedWizard({
-  accountId,
-  folderId = null,
-}: {
-  accountId: string;
-  folderId?: string | null;
-}) {
+export function UnifiedWizard({ accountId }: { accountId: string }) {
   return (
     <ExecutionBudgetProvider>
-      <WizardV2Provider accountId={accountId} folderId={folderId}>
+      <WizardV2Provider accountId={accountId}>
         <UnifiedWizardFrame />
       </WizardV2Provider>
     </ExecutionBudgetProvider>

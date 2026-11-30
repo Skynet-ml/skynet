@@ -22,7 +22,7 @@ def score(repo_path, case, output=None):
 - `repo_path` es una carpeta que contiene solo tus archivos de métrica.
 - `score` devuelve un objeto: un número en `"score"` y una cadena `"feedback"` opcional.
 
-El repositorio tiene un archivo `serve.py` en su raíz con `def serve(input)`. La entrada `[run]` lo llama en su propia caja de sandbox. Skynet lo usa para servir la mejor versión después de la ejecución.
+El repositorio tiene un archivo `serve.py` en su raíz con `def serve(input)`. La entrada `[run]` lo llama en su propia caja de sandbox.
 
 El evaluador se ejecuta en una caja de sandbox separada. Esa caja contiene solo tus archivos de métrica y ningún código de la versión, así que el evaluador no puede importar `serve.py`. Ve la versión solo a través de `output`, o a través de `call()` a una etapa `[target.<name>]`. Importa `call` con `from openascent import call`. Sin una entrada `[run]` o una etapa `[target.<name>]`, Skynet rechaza el archivo `ascent.toml`.
 
@@ -90,7 +90,7 @@ Auto lee el texto de los comentarios de tu evaluador.
 
 | Tu situación                             | Usa                                                                                        |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Tienes código en un repositorio de GitHub | **Usar un repositorio**. El código de la rama o el commit que elijas es el punto de partida. |
+| Tienes código en un repositorio de GitHub, GitLab o Bitbucket | **Usar un repositorio**. El código de la rama o el commit que elijas es el punto de partida. |
 | Solo tienes una tarea y datos            | **Crear un repositorio nuevo**. Skynet escribe una primera solución. Ese es el punto de partida. |
 
 > [!WARNING]

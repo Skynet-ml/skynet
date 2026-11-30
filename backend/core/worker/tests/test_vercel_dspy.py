@@ -154,11 +154,11 @@ def test_remote_result_and_checkpoint_stream(tmp_path: Path, monkeypatch: pytest
     assert not (tmp_path.parent / "escaped.bin").exists()
 
 
-@pytest.mark.parametrize("image_protocol", [12, 16, 21])
+@pytest.mark.parametrize("image_protocol", [12, 16, 21, 22])
 def test_an_image_before_the_current_protocol_is_refused_at_the_probe(
     image_protocol: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An image before protocol 22 reads the old model names, so the worker refuses it before it sends work (SKY-776).
+    """An image before the current protocol is refused at the probe, before the worker sends work (SKY-776).
 
     Args:
         image_protocol: The protocol the image answers to the probe.

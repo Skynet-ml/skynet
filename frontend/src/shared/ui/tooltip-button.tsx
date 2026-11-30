@@ -18,7 +18,6 @@ interface TooltipButtonProps {
   align?: "start" | "center" | "end";
   /** Tooltip text direction; useful for RTL apps that want LTR tooltip strings. */
   dir?: "ltr" | "rtl";
-  delayDuration?: number;
   /**
    * The interactive element to wrap. Must accept a ref forwarded by Radix
    * (e.g. `<button>`, `<Button asChild>`, `<PopoverTrigger asChild>`).
@@ -38,13 +37,12 @@ export function TooltipButton({
   side = "bottom",
   align,
   dir,
-  delayDuration,
   children,
   contentClassName,
 }: TooltipButtonProps) {
   if (tooltip == null) return children;
   return (
-    <TooltipProvider delayDuration={delayDuration}>
+    <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>{children}</TooltipTrigger>
         <TooltipContent side={side} align={align} dir={dir} className={contentClassName}>
@@ -52,6 +50,36 @@ export function TooltipButton({
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  );
+}
+
+/**
+ * Show a tooltip for a trigger that already has a tooltip provider above it.
+ * The shared `Tooltip` gives the behavior: it opens on a mouse hover or a
+ * keyboard focus, and closes when the mouse is no longer on the trigger.
+ *
+ * Args:
+ *   label: The tooltip body.
+ *   side: The side of the trigger where the tooltip shows.
+ *   children: The trigger button.
+ *
+ * Returns:
+ *   The tooltip with its trigger.
+ */
+export function HoverTooltip({
+  label,
+  side = "bottom",
+  children,
+}: {
+  label: React.ReactNode;
+  side?: "top" | "right" | "bottom" | "left";
+  children: React.ReactElement;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side={side}>{label}</TooltipContent>
+    </Tooltip>
   );
 }
 

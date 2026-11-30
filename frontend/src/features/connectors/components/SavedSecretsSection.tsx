@@ -1,28 +1,29 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "react-toastify";
 
 import { deleteSavedSecret, listSavedSecrets, saveSecret, type SavedSecret } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { Key, Trash } from "@/shared/ui/icons";
+import { Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 
 import {
   cleanSecretHost,
-  SECRET_HOST,
+  isSecretHost,
   SECRET_NAME,
   secretNameFromSearch,
   withoutSecretParam,
 } from "../lib/secret-prefill";
 
 /**
- * Settings → Connectors → Saved secrets: the secrets saved on the account, by
- * name, with a form to save or replace one (SKY-641). A remote MCP
- * `request_secret` link fills in the name. A saved value never comes back
- * from the server, so the list shows names and approved hosts only. A run
- * sends a secret only to its approved hosts, and the server enforces them.
+ * Settings → Secrets: the secrets saved on the account, by name, with a form
+ * to save or replace one (SKY-641). A remote MCP `request_secret` link fills
+ * in the name. A saved value never comes back from the server, so the list
+ * shows names and approved hosts only. A run sends a secret only to its
+ * approved hosts, and the server enforces them.
  */
 export function SavedSecretsSection() {
   const [secrets, setSecrets] = React.useState<SavedSecret[] | null>(null);
@@ -31,7 +32,11 @@ export function SavedSecretsSection() {
   const [value, setValue] = React.useState("");
   const [host, setHost] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-  const [notice, setNotice] = React.useState<"saved" | "save_failed" | "delete_failed" | null>(null);
+  const [notice, setNotice] = React.useState<"save_failed" | "delete_failed" | null>(null);
+  // The saved secret that the form replaces; its value never comes back, so the user types a new one.
+  const [editing, setEditing] = React.useState<SavedSecret | null>(null);
+  // The form shows only after "Add secret", an edit, or a request_secret link.
+  const [formOpen, setFormOpen] = React.useState(false);
   const sectionRef = React.useRef<HTMLElement>(null);
   const valueRef = React.useRef<HTMLInputElement>(null);
 
@@ -49,14 +54,21 @@ export function SavedSecretsSection() {
     const prefill = secretNameFromSearch(window.location.search);
     if (!prefill) return;
     setName(prefill);
+    setFormOpen(true);
     window.history.replaceState(window.history.state, "", withoutSecretParam(window.location.href));
     sectionRef.current?.scrollIntoView({ block: "center" });
-    valueRef.current?.focus();
   }, [load]);
+
+  // The value field mounts with the form, so focus it once the form opens.
+  React.useEffect(() => {
+    if (formOpen) valueRef.current?.focus();
+  }, [formOpen, editing]);
 
   const validName = SECRET_NAME.test(name);
   const cleanHost = cleanSecretHost(host);
-  const validHost = SECRET_HOST.test(cleanHost);
+  // The host is optional (SKY-994): a secret with no host reaches a run only
+  // as an environment variable.
+  const validHost = cleanHost === "" || isSecretHost(cleanHost);
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -64,13 +76,14 @@ export function SavedSecretsSection() {
     setBusy(true);
     setNotice(null);
     // Saving again keeps the hosts already approved for the name and adds this one.
-    const approved = secrets?.find((secret) => secret.name === name)?.allowed_hosts ?? [];
+    // An edit replaces the host it showed in the form.
+    const approved = (secrets?.find((secret) => secret.name === name)?.allowed_hosts ?? []).filter(
+      (approvedHost) => editing?.name !== name || approvedHost !== editing.allowed_hosts[0],
+    );
     try {
-      await saveSecret(name, value, [...new Set([...approved, cleanHost])]);
-      setValue("");
-      setName("");
-      setHost("");
-      setNotice("saved");
+      await saveSecret(name, value, cleanHost ? [...new Set([...approved, cleanHost])] : approved);
+      clearForm();
+      toast.success(msg("settings.secrets.saved"));
       load();
     } catch {
       // The server's error text stays out of the page; it may name the input.
@@ -78,6 +91,33 @@ export function SavedSecretsSection() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const clearForm = () => {
+    setNotice(null);
+    setValue("");
+    setName("");
+    setHost("");
+    setEditing(null);
+    setFormOpen(false);
+  };
+
+  const edit = (secret: SavedSecret) => {
+    setNotice(null);
+    setEditing(secret);
+    setName(secret.name);
+    setHost(secret.allowed_hosts[0] ?? "");
+    setValue("");
+    setFormOpen(true);
+  };
+
+  const add = () => {
+    setNotice(null);
+    setEditing(null);
+    setName("");
+    setHost("");
+    setValue("");
+    setFormOpen(true);
   };
 
   const remove = async (secret: SavedSecret) => {
@@ -118,79 +158,110 @@ export function SavedSecretsSection() {
                   )}
                 </span>
               </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={() => remove(secret)}
-                aria-label={formatMsg("settings.secrets.delete_aria", { name: secret.name })}
-              >
-                <Trash aria-hidden="true" />
-              </Button>
+              <div className="flex shrink-0 items-center">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => edit(secret)}
+                  aria-label={formatMsg("settings.secrets.edit_aria", { name: secret.name })}
+                  aria-pressed={editing?.id === secret.id}
+                >
+                  <PencilSimple aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => remove(secret)}
+                  aria-label={formatMsg("settings.secrets.delete_aria", { name: secret.name })}
+                >
+                  <Trash aria-hidden="true" />
+                </Button>
+              </div>
             </li>
           ))}
         </ul>
       )}
 
-      <form onSubmit={save} autoComplete="off" className="flex flex-col gap-2 rounded-lg border border-border/50 p-3">
-        <div className="grid gap-2 sm:grid-cols-2">
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="saved-secret-name">{msg("settings.secrets.name_label")}</Label>
-            <Input
-              id="saved-secret-name"
-              dir="ltr"
-              spellCheck={false}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              aria-invalid={(name !== "" && !validName) || undefined}
-              placeholder="MAPS_KEY"
-              className="font-mono"
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="saved-secret-value">{msg("settings.secrets.value_label")}</Label>
-            <Input
-              id="saved-secret-value"
-              ref={valueRef}
-              type="password"
-              dir="ltr"
-              autoComplete="off"
-              spellCheck={false}
-              value={value}
-              onChange={(event) => setValue(event.target.value)}
-              className="font-mono"
-            />
-          </div>
-        </div>
-        <div className="flex flex-col gap-1">
-          <Label htmlFor="saved-secret-host">{msg("settings.secrets.host_label")}</Label>
-          <Input
-            id="saved-secret-host"
-            dir="ltr"
-            spellCheck={false}
-            value={host}
-            onChange={(event) => setHost(event.target.value)}
-            aria-invalid={(host !== "" && !validHost) || undefined}
-            aria-describedby="saved-secret-host-hint"
-            placeholder="maps.googleapis.com"
-            className="font-mono"
-          />
-          <p id="saved-secret-host-hint" className="text-xs text-muted-foreground">
-            {msg("settings.secrets.host_hint")}
-          </p>
-        </div>
-        {name !== "" && !validName && (
-          <p className="text-xs text-destructive">{msg("submit.blackbox.repo.validation.secret_name")}</p>
-        )}
-        {notice && (
-          <p role="status" className={notice === "saved" ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
-            {msg(`settings.secrets.${notice}`)}
-          </p>
-        )}
-        <Button type="submit" disabled={busy || !validName || !value || !validHost} className="self-end">
-          {msg("settings.secrets.save")}
+      {notice && (
+        <p role="status" className="text-xs text-destructive">
+          {msg(`settings.secrets.${notice}`)}
+        </p>
+      )}
+
+      {!formOpen && (
+        <Button type="button" variant="outline" onClick={add} className="w-full">
+          <Plus aria-hidden="true" />
+          {msg("settings.secrets.add")}
         </Button>
-      </form>
+      )}
+
+      {formOpen && (
+        <form
+          onSubmit={save}
+          autoComplete="off"
+          className="flex flex-col gap-2 rounded-lg border border-border/50 p-3"
+        >
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="saved-secret-name">{msg("settings.secrets.name_label")}</Label>
+              <Input
+                id="saved-secret-name"
+                dir="ltr"
+                spellCheck={false}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                aria-invalid={(name !== "" && !validName) || undefined}
+                placeholder="MAPS_KEY"
+                className="font-mono"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="saved-secret-value">{msg("settings.secrets.value_label")}</Label>
+              <Input
+                id="saved-secret-value"
+                ref={valueRef}
+                type="password"
+                dir="ltr"
+                autoComplete="off"
+                spellCheck={false}
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+                className="font-mono"
+              />
+            </div>
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="saved-secret-host">{msg("settings.secrets.host_label")}</Label>
+            <Input
+              id="saved-secret-host"
+              dir="ltr"
+              spellCheck={false}
+              value={host}
+              onChange={(event) => setHost(event.target.value)}
+              aria-invalid={(host !== "" && !validHost) || undefined}
+              aria-describedby="saved-secret-host-hint"
+              placeholder="maps.googleapis.com"
+              className="font-mono"
+            />
+            <p id="saved-secret-host-hint" className="text-xs text-muted-foreground">
+              {msg("settings.secrets.host_hint")}
+            </p>
+          </div>
+          {name !== "" && !validName && (
+            <p className="text-xs text-destructive">
+              {msg("submit.blackbox.repo.validation.secret_name")}
+            </p>
+          )}
+          <Button type="submit" disabled={busy || !validName || !value || !validHost} className="w-full">
+            {msg("settings.secrets.save")}
+          </Button>
+          <Button type="button" variant="ghost" onClick={clearForm} className="w-full">
+            {msg(editing ? "settings.secrets.cancel_edit" : "settings.secrets.cancel")}
+          </Button>
+        </form>
+      )}
     </section>
   );
 }

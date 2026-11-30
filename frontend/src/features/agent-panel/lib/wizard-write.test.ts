@@ -24,6 +24,7 @@ const {
   liveValues,
   lockedCodeFiles,
   mergedPatch,
+  parsePlanShares,
   rolesFields,
   wizardWriteChanges,
   writeSummary,
@@ -149,6 +150,47 @@ test("a running budget write holds the form's budget field", () => {
   ]);
 });
 
+test("a running plan-share write holds the form's plan shares", () => {
+  const shares = [{ cli: "codex", limit: "weekly", percent: 5 }];
+  assert.deepEqual(writingFields([running("update_wizard_state", { plan_shares: shares })]), ["plan_shares"]);
+});
+
+// The same cases as the submit feature's normalizePlanShares test, so both parsers keep one rule.
+const GOOD_SHARES = [
+  { cli: "codex", limit: "weekly", percent: 5 },
+  { cli: "claude", limit: "model:Opus 4.1", percent: 2.5 },
+  { cli: "codex", limit: "model:gpt", percent: 100 },
+];
+const BAD_SHARES = [
+  { cli: "gemini", limit: "weekly", percent: 5 },
+  { cli: "codex", limit: "daily", percent: 5 },
+  { cli: "codex", limit: "model:", percent: 5 },
+  { cli: "codex", limit: `model:${"x".repeat(200)}`, percent: 5 },
+  { cli: "codex", limit: "weekly", percent: "5" },
+  { cli: "codex", limit: "weekly", percent: Number.NaN },
+  { cli: "codex", limit: "weekly", percent: Number.POSITIVE_INFINITY },
+  { cli: "codex", limit: "weekly", percent: 0 },
+  { cli: "codex", limit: "weekly", percent: -1 },
+  { cli: "codex", limit: "weekly", percent: 100.5 },
+  null,
+];
+
+test("plan shares parse whole, and an empty list means no limit", () => {
+  assert.deepEqual(
+    parsePlanShares(GOOD_SHARES.map((share) => ({ ...share, extra: 1 }))),
+    GOOD_SHARES,
+  );
+  assert.deepEqual(parsePlanShares([]), []);
+});
+
+test("one malformed plan share drops the whole list", () => {
+  for (const bad of BAD_SHARES) {
+    assert.equal(parsePlanShares([GOOD_SHARES[0], bad]), null);
+  }
+  assert.equal(parsePlanShares({ cli: "codex" }), null);
+  assert.equal(parsePlanShares(undefined), null);
+});
+
 test("a running column-role write holds the roles card's fields", () => {
   const roles = { column_roles: { q: "input", a: "output" }, dataset_columns: ["q", "a"] };
   assert.deepEqual(writingFields([running(ROLES_WRITE_TOOL, roles)]), [
@@ -188,6 +230,14 @@ test("a file tool's patch merges its file over the files the state holds", () =>
   });
   const plain = { metric_code: "x = 1\n" };
   assert.equal(mergedPatch(state, plain), plain);
+});
+
+test("a shell delete takes its file out of the merged files (SKY-997)", () => {
+  const state = { workspace_files: { "src/a.py": "a = 1\n", "src/b.py": "b = 1\n" } };
+  assert.deepEqual(mergedPatch(state, { workspace_deleted: ["src/a.py"] }), {
+    workspace_deleted: ["src/a.py"],
+    workspace_files: { "src/b.py": "b = 1\n" },
+  });
 });
 
 // SKY-743: a finished write keeps its place in its group as a step row; only

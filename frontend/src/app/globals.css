@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "./boardui.css";
+@import "../shared/ui/agent/rich-markdown/editor.css";
 
 /* Dark mode is class-driven: ThemeProvider (and the pre-paint script in
    layout.tsx) puts `.dark` on <html> for the Dark choice, or for System when
@@ -250,6 +251,23 @@
   --success: #2f7565;
   --success-dim: rgba(47, 117, 101, 0.1);
   --success-border: rgba(47, 117, 101, 0.25);
+
+  /* Diff colors follow the Codex model: one base pair for each code theme
+     (DiffColorStyle sets it), and every surface mixes from that pair. The
+     tint shares keep each Skynet syntax color at or above its contrast on
+     the old success and danger tints (code-appearance.test.ts checks it).
+     The other themes get lower shares (THEME_DIFF_TINTS in code-appearance.ts). */
+  --diff-added: #00a240;
+  --diff-removed: #ba2623;
+  --diff-added-bg: color-mix(in srgb, var(--diff-added) 10%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 8%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 25%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 17%, transparent);
+  /* Text in a diff color mixes toward the foreground so it reaches 4.5:1 on
+     the page and on every code theme's background (code-appearance.test.ts
+     checks it). A word tint stacks on its line tint. */
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #9a6510;
   --warning-dim: rgba(154, 101, 16, 0.1);
   --warning-border: rgba(154, 101, 16, 0.25);
@@ -331,9 +349,12 @@
   --code-punct: #a0a1a6;
   --code-function: #8fb8de;
 
-  --background: #221d19;
+  /* Desktop shape: the main panel is the darkest
+     surface, the sidebar sits one step lighter behind a hairline, and cards
+     step clearly up with a lighter 1px border. Kept warm, not neutral gray. */
+  --background: #171411;
   --foreground: #f3ede6;
-  --card: #2c2621;
+  --card: #2b2520;
   --card-foreground: #f3ede6;
   --popover: #312a24;
   --popover-foreground: #f3ede6;
@@ -360,13 +381,13 @@
   --effort-arc: oklch(0.99 0.03 85);
 
   --bg: #1c1814;
-  --surface-1: #2c2621;
+  --surface-1: #2b2520;
   --surface-2: #27211d;
   --surface-3: #382f28;
   /* The setup splash sits on the page's near-black with pure white type, for full contrast. */
   --splash-ground: var(--background);
   --splash-ink: #ffffff;
-  --border-subtle: #3a312a;
+  --border-subtle: #2f2924;
   --text-1: #f3ede6;
   --text-2: #cdbfb1;
   --text-3: #a0917f;
@@ -379,6 +400,15 @@
   --success: #6cc0a8;
   --success-dim: rgba(108, 192, 168, 0.15);
   --success-border: rgba(108, 192, 168, 0.4);
+
+  --diff-added: #40c977;
+  --diff-removed: #fa423e;
+  --diff-added-bg: color-mix(in srgb, var(--diff-added) 15%, transparent);
+  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 18%, transparent);
+  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 20%, transparent);
+  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+  --diff-added-text: color-mix(in srgb, var(--diff-added) 50%, var(--foreground));
+  --diff-removed-text: color-mix(in srgb, var(--diff-removed) 50%, var(--foreground));
   --warning: #e0a84a;
   --warning-dim: rgba(224, 168, 74, 0.15);
   --warning-border: rgba(224, 168, 74, 0.4);
@@ -414,13 +444,13 @@
 
   --gradient-progress: linear-gradient(90deg, #b4521f, #e0935a, #f0b98a);
 
-  --sidebar: #1c1814;
+  --sidebar: #1f1b17;
   --sidebar-foreground: #f3ede6;
   --sidebar-primary: #e0935a;
   --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #382f28;
   --sidebar-accent-foreground: #f3ede6;
-  --sidebar-border: #483d34;
+  --sidebar-border: #3a322b;
   --sidebar-ring: #e0935a;
 
   --skeleton-base: color-mix(in srgb, var(--text-1) 8%, transparent);
@@ -725,6 +755,53 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
   background: var(--scrollbar-thumb-hover);
 }
 
+/* A composer draft at its height cap (SKY-772): a quiet scrollbar, no scroll
+   chaining to the chat, and a soft fade only on the edge that hides more text. */
+@property --composer-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --composer-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+.composer-scroll {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+@keyframes composer-scroll-fade {
+  0% {
+    --composer-fade-top: 0px;
+    --composer-fade-bottom: 14px;
+  }
+  6%,
+  94% {
+    --composer-fade-top: 14px;
+    --composer-fade-bottom: 14px;
+  }
+  100% {
+    --composer-fade-top: 14px;
+    --composer-fade-bottom: 0px;
+  }
+}
+/* A draft that does not scroll has an inactive timeline, so it gets no fade. */
+@supports (animation-timeline: scroll()) {
+  .composer-scroll {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 var(--composer-fade-top),
+      #000 calc(100% - var(--composer-fade-bottom)),
+      transparent
+    );
+    animation: composer-scroll-fade linear both;
+    animation-timeline: scroll(self);
+  }
+}
+
 /* Close button — global style for all X dismiss buttons. Positioning is
    left to the consumer (e.g. ``absolute top-4 end-4`` for dialog corners,
    nothing for inline table cells) so the same visual treatment applies in
@@ -926,7 +1003,7 @@ main {
    share routes (which render no sidebar) are unaffected. */
 @media (min-width: 768px) {
   .app-main {
-    margin-inline-start: var(--app-sidebar-width, min(240px, 40vw, 92vw));
+    margin-inline-start: var(--app-sidebar-width, min(291px, 40vw, 92vw));
   }
   /* When the rail is collapsed to its 64px icon strip, let the page box grow
      into the freed space instead of staying capped at 7xl and leaving a dead
@@ -943,10 +1020,19 @@ main {
    arms html[data-sidebar-snapping], gliding the rail's own width and <main>'s
    reserved margin together over one matched transition instead of jumping in a
    single frame. Continuous drags clear the flag so the rail tracks the cursor
-   1:1 (no transition). Honour reduced-motion — the snap stays instant there. */
+   1:1 (no transition). Honour reduced-motion — the snap stays instant there.
+   This rule replaces the rail's own transition-colors, so it repeats the
+   color fade. The header's Back/Forward gap reads --app-sidebar-width and
+   glides with the rail. */
 @media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
   html[data-sidebar-snapping] .app-sidebar-rail {
-    transition: width 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition:
+      width 200ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 200ms cubic-bezier(0.4, 0, 0.2, 1),
+      border-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  html[data-sidebar-snapping] .app-shell-nav-gap {
+    transition: margin-inline-start 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   html[data-sidebar-snapping] .app-main {
     transition: margin-inline-start 200ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -973,6 +1059,123 @@ html body[data-scroll-locked] {
   padding-right: 0 !important;
   padding-left: 0 !important;
   --removed-body-scroll-bar-size: 0px;
+}
+
+/* A held answer card lands: it settles back from the press with a small overshoot. */
+@keyframes choice-confirm {
+  0% {
+    transform: scale(0.985);
+  }
+  60% {
+    transform: scale(1.012);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* A choice card's icon tile lands when the card is chosen: a press, then a soft overshoot. */
+@keyframes choice-tile-pop {
+  0% {
+    transform: scale(0.86);
+  }
+  55% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* The icon inside the tile turns into place as the tile lands. */
+@keyframes choice-icon-settle {
+  0% {
+    transform: rotate(-24deg) scale(0.6);
+    opacity: 0.4;
+  }
+  60% {
+    transform: rotate(6deg) scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0) scale(1);
+  }
+}
+
+/* Hover gestures of the choice-card icons. Each plays once and ends at rest. They
+   animate transform, so they add to the icon's own rotate and scale hover pose. */
+
+/* An existing repository: the folder lifts and tips, as if it opens. */
+@keyframes choice-icon-open {
+  0% {
+    transform: translateY(0) rotate(0);
+  }
+  35% {
+    transform: translateY(-3px) rotate(-10deg);
+  }
+  65% {
+    transform: translateY(1px) rotate(3deg);
+  }
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+}
+
+/* A new repository: the plus pulses, as if it adds one. */
+@keyframes choice-icon-add {
+  0% {
+    transform: scale(1);
+  }
+  30% {
+    transform: scale(1.3);
+  }
+  60% {
+    transform: scale(0.9);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Remote: the globe turns once on its axis. */
+@keyframes choice-icon-spin {
+  0% {
+    transform: rotate(0);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+/* This computer: the screen dims and comes on, as if it boots. */
+@keyframes choice-icon-boot {
+  0% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+  25% {
+    transform: translateY(1px) scale(0.9);
+    opacity: 0.45;
+  }
+  60% {
+    transform: translateY(-2px) scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* One ring of the tile's color spreads out and fades as the card is chosen. */
+@keyframes choice-tile-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
 }
 
 @keyframes fadeIn {
@@ -1017,7 +1220,7 @@ code,
     box-shadow var(--duration-fast) var(--ease-snappy);
 }
 
-/* Active sidebar link indicator — now handled by framer-motion layoutId */
+/* Active sidebar link indicator — now handled by Motion layoutId */
 
 /* ════════════════════════════════════════════
    PREMIUM POLISH
@@ -1761,6 +1964,37 @@ table {
     )
   );
 }
+/* The pill and the list move together: the list arrives from the side of
+   the tab it belongs to, so the two views read as neighbours. */
+.model-view-toggle [role="radiogroup"] > span[aria-hidden] {
+  transition-duration: 300ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+.model-view {
+  --model-view-side: 1;
+}
+.model-view:dir(rtl) {
+  --model-view-side: -1;
+}
+.model-view[data-slide="all"] {
+  animation: model-view-in 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.model-view[data-slide="suggested"] {
+  --model-view-from: -1;
+  animation: model-view-in 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes model-view-in {
+  from {
+    opacity: 0;
+    translate: calc(var(--model-view-side) * var(--model-view-from, 1) * 16px) 0;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    filter: blur(0);
+  }
+}
 .model-search-results {
   animation: model-search-update 120ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -1804,6 +2038,9 @@ table {
   .model-fold[data-state],
   .model-search-results {
     animation: none;
+  }
+  .model-view[data-slide] {
+    animation: model-search-update 150ms ease-out;
   }
 }
 
@@ -2409,56 +2646,151 @@ table {
 
 /* The agentic IDE review pane and code editor. */
 /* Syntax colours for the code review views, from the app's --code-* tokens. */
-.ide-code .tok-keyword { color: var(--code-keyword); font-weight: 600; }
-.ide-code .tok-operator { color: var(--code-operator); }
-.ide-code .tok-number { color: var(--code-number); }
-.ide-code .tok-string { color: var(--code-string); }
-.ide-code .tok-comment { color: var(--code-comment); font-style: italic; }
+.ide-code .tok-keyword {
+  color: var(--code-keyword);
+  font-weight: 600;
+}
+.ide-code .tok-operator {
+  color: var(--code-operator);
+}
+.ide-code .tok-number {
+  color: var(--code-number);
+}
+.ide-code .tok-string {
+  color: var(--code-string);
+}
+.ide-code .tok-comment {
+  color: var(--code-comment);
+  font-style: italic;
+}
 .ide-code .tok-typeName,
 .ide-code .tok-bool,
-.ide-code .tok-atom { color: var(--code-type); }
+.ide-code .tok-atom {
+  color: var(--code-type);
+}
 .ide-code .tok-propertyName,
-.ide-code .tok-className { color: var(--code-accent); }
-.ide-code .tok-variableName { color: var(--code-text); }
-.ide-code .tok-punctuation { color: var(--code-punct); }
-.ide-code .tok-variableName.tok-definition { color: var(--code-function); }
+.ide-code .tok-className {
+  color: var(--code-accent);
+}
+.ide-code .tok-variableName {
+  color: var(--code-text);
+}
+.ide-code .tok-punctuation {
+  color: var(--code-punct);
+}
+.ide-code .tok-variableName.tok-definition {
+  color: var(--code-function);
+}
 
 /* Light mode code sat on plain white and read as prose. A warm editor tint
    marks it as code. Dark mode already reads as an editor, so it keeps its ground. */
-:root { --ide-code-bg: #f6f2ec; }
-.dark { --ide-code-bg: transparent; }
-.ide-code { font-variant-ligatures: none; tab-size: 4; background: var(--ide-code-bg); }
-.ide-code ::selection { background: color-mix(in oklab, var(--primary) 22%, transparent); }
+:root {
+  --ide-code-bg: #f6f2ec;
+}
+.dark {
+  --ide-code-bg: transparent;
+}
+.ide-code {
+  font-variant-ligatures: none;
+  tab-size: 4;
+  background: var(--ide-code-bg);
+}
+.ide-code ::selection {
+  background: color-mix(in oklab, var(--primary) 22%, transparent);
+}
 
-.ide-scroll { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--foreground) 18%, transparent) transparent; }
+.ide-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--foreground) 18%, transparent) transparent;
+}
 
 /* One authored moment: a file the agent just touched pulses once in the tree. */
 @keyframes ide-touch {
-  from { background-color: color-mix(in oklab, var(--primary) 16%, transparent); }
-  to { background-color: transparent; }
+  from {
+    background-color: color-mix(in oklab, var(--primary) 16%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
 }
-.ide-touched { animation: ide-touch 1.4s cubic-bezier(0.16, 1, 0.3, 1); }
+.ide-touched {
+  animation: ide-touch 1.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
 @media (prefers-reduced-motion: reduce) {
-  .ide-touched { animation: none; }
+  .ide-touched {
+    animation: none;
+  }
 }
 
-@keyframes ide-line-in { from { opacity: 0; transform: translateY(2px); } }
-.ide-line { animation: ide-line-in 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
-@media (prefers-reduced-motion: reduce) { .ide-line { animation: none; } }
+@keyframes ide-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+.ide-line {
+  animation: ide-line-in 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ide-line {
+    animation: none;
+  }
+}
 
 /* A review pane menu grows from its button on open and fades out fast on close. */
-@keyframes ide-menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } }
-@keyframes ide-menu-out { to { opacity: 0; transform: scale(0.98); } }
-.ide-menu-pop[data-state="open"] { animation: ide-menu-in 180ms cubic-bezier(0.22, 1, 0.36, 1); }
-.ide-menu-pop[data-state="closed"] { animation: ide-menu-out 110ms ease-in forwards; }
-@media (prefers-reduced-motion: reduce) { .ide-menu-pop[data-state] { animation: none; } }
+@keyframes ide-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+@keyframes ide-menu-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+.ide-menu-pop[data-state="open"] {
+  animation: ide-menu-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ide-menu-pop[data-state="closed"] {
+  animation: ide-menu-out 110ms ease-in forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ide-menu-pop[data-state] {
+    animation: none;
+  }
+}
 
 /* A new comment box: its row opens, and the box fades and settles in. */
-@keyframes ide-comment-row { from { grid-template-rows: 0fr; } to { grid-template-rows: 1fr; } }
-@keyframes ide-comment-in { from { opacity: 0; transform: translateY(-6px) scale(0.985); } }
-.ide-comment-row { display: grid; animation: ide-comment-row 300ms cubic-bezier(0.22, 1, 0.36, 1); }
-.ide-comment-in { animation: ide-comment-in 260ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both; transform-origin: top; }
-@media (prefers-reduced-motion: reduce) { .ide-comment-row, .ide-comment-in { animation: none; } }
+@keyframes ide-comment-row {
+  from {
+    grid-template-rows: 0fr;
+  }
+  to {
+    grid-template-rows: 1fr;
+  }
+}
+@keyframes ide-comment-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+}
+.ide-comment-row {
+  display: grid;
+  animation: ide-comment-row 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ide-comment-in {
+  animation: ide-comment-in 260ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+  transform-origin: top;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ide-comment-row,
+  .ide-comment-in {
+    animation: none;
+  }
+}
 
 /* The completion popup, drawn like Skynet's floating cards: large round rows and round chips.
    It takes the colors, font and size of Settings > Code (code-style.tsx): the Skynet themes keep
@@ -2466,34 +2798,119 @@ table {
    monospace font, so the list inherits the popup's code font here. */
 .ide-editor .cm-tooltip.cm-tooltip-autocomplete {
   font-family: var(--font-mono);
-  background: var(--ide-popup-bg, var(--card)); color: var(--code-text);
+  background: var(--ide-popup-bg, var(--card));
+  color: var(--code-text);
   border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-radius: 16px; box-shadow: var(--shadow-float); overflow: hidden;
+  border-radius: 16px;
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
 }
 .ide-editor .cm-tooltip.cm-tooltip-autocomplete > ul {
-  min-width: 260px; max-width: 560px; padding: 6px; font-family: inherit; font-size: inherit;
+  min-width: 260px;
+  max-width: 560px;
+  padding: 6px;
+  font-family: inherit;
+  font-size: inherit;
 }
 .ide-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
-  display: flex; align-items: center; gap: 0.65em; height: 2.4em; padding-block: 0; padding-inline: 8px 12px;
-  border-radius: 10px; color: var(--code-text);
+  display: flex;
+  align-items: center;
+  gap: 0.65em;
+  height: 2.4em;
+  padding-block: 0;
+  padding-inline: 8px 12px;
+  border-radius: 10px;
+  color: var(--code-text);
 }
 .ide-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
-  background: color-mix(in srgb, var(--code-text) 8%, transparent); color: var(--code-text);
+  background: color-mix(in srgb, var(--code-text) 8%, transparent);
+  color: var(--code-text);
 }
-.ide-editor .cm-completionLabel { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.ide-editor .cm-completionMatchedText { text-decoration: none; color: var(--code-keyword); }
+.ide-editor .cm-completionLabel {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ide-editor .cm-completionMatchedText {
+  text-decoration: none;
+  color: var(--code-keyword);
+}
 .ide-editor .cm-completionDetail {
-  margin-inline-start: auto; padding-inline-start: 16px; font: 0.92em ui-sans-serif, system-ui, sans-serif;
+  margin-inline-start: auto;
+  padding-inline-start: 16px;
+  font:
+    0.92em ui-sans-serif,
+    system-ui,
+    sans-serif;
   color: var(--code-comment);
 }
 .ide-editor .pc-icon {
-  flex: none; display: inline-grid; place-items: center; inline-size: 2em; block-size: 2em;
-  font: 600 0.72em/1 ui-sans-serif, system-ui, sans-serif;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2em;
+  block-size: 2em;
+  font:
+    600 0.72em/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
 }
 .ide-editor .pc-icon[data-kind] {
-  border-radius: 50%; color: var(--ide-popup-bg, var(--card)); background: var(--kind);
+  border-radius: 50%;
+  color: var(--ide-popup-bg, var(--card));
+  background: var(--kind);
 }
-.ide-editor .pc-icon[data-kind="m"], .ide-editor .pc-icon[data-kind="f"] { --kind: var(--code-function); }
-.ide-editor .pc-icon[data-kind="c"] { --kind: var(--code-type); }
-.ide-editor .pc-icon[data-kind="v"] { --kind: var(--code-number); }
-.ide-editor .pc-icon[data-kind="p"] { --kind: var(--code-string); }
+.ide-editor .pc-icon[data-kind="m"],
+.ide-editor .pc-icon[data-kind="f"] {
+  --kind: var(--code-function);
+}
+.ide-editor .pc-icon[data-kind="c"] {
+  --kind: var(--code-type);
+}
+.ide-editor .pc-icon[data-kind="v"] {
+  --kind: var(--code-number);
+}
+.ide-editor .pc-icon[data-kind="p"] {
+  --kind: var(--code-string);
+}
+
+/* Skynet for Mac has no native title bar. Its preload script puts
+   data-desktop-titlebar="inset" on <html> while the traffic lights show. The
+   header then moves the window, and starts after the lights (they end 70px
+   from the window's left edge, also in RTL). */
+html[data-desktop-titlebar="inset"] .app-shell-header {
+  padding-left: 84px;
+  -webkit-app-region: drag;
+}
+html[data-desktop-titlebar="inset"] .app-shell-header :is(button, a, input, [role="button"]) {
+  -webkit-app-region: no-drag;
+}
+/* The extra start padding (84px - 16px). In RTL the Back and Forward buttons
+   sit at the other end of the header, so their gap does not change. */
+html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
+  --titlebar-inset: 68px;
+}
+
+/* A new chat title shows one grapheme after the other, each from a blur.
+   The timing is that of the session list in the Claude desktop app. */
+.title-reveal > span {
+  animation: title-grapheme-reveal 90ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
+  animation-delay: calc(var(--i, 0) * 30ms);
+}
+@keyframes title-grapheme-reveal {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* No blur and no sequence: the whole title fades in one time. */
+  .title-reveal > span {
+    animation: title-fade 150ms ease-out both;
+  }
+}
+@keyframes title-fade {
+  from {
+    opacity: 0;
+  }
+}

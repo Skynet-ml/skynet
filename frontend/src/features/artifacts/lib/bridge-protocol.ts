@@ -1,0 +1,328 @@
+/**
+ * The message protocol between an artifact's frame and Skynet (SKY-1049).
+ * The frame posts a request with its document's token; the host checks the
+ * message against these schemas before it calls any route, and answers each
+ * request with a result or a typed error. Nothing here imports the app, so
+ * the frame's client script and the tests can use it.
+ */
+
+/** The `type` of a request the frame posts to the host. */
+export const BRIDGE_REQUEST = "skynet-bridge-request";
+/** The `type` of the answer the host posts back to the frame. */
+export const BRIDGE_RESPONSE = "skynet-bridge-response";
+/** The window event that asks the chat a question for an artifact. */
+export const ARTIFACT_QUESTION_EVENT = "skynet:artifact-question";
+/** The window event that asks the chat for an artifact's budget cap (SKY-1050). */
+export const ARTIFACT_BUDGET_EVENT = "skynet:artifact-budget";
+
+/** Each frame may post this many requests in each window of time. */
+export const RATE_LIMIT = { count: 30, windowMs: 5_000 } as const;
+
+// The same limits as the bridge routes, so a bad request stops in the browser.
+const MAX_READ_ROWS = 500;
+const MAX_WRITE_ROWS = 500;
+const MAX_KEY_CHARS = 200;
+const MAX_COLUMN_CHARS = 255;
+const MAX_REV_CHARS = 64;
+const MAX_ID_CHARS = 64;
+const MAX_JSON_DEPTH = 64;
+// postMessage keeps shared references and cycles, so a small message can unfold into a
+// huge tree. Every check of one message shares one budget of visited values and of
+// string characters, keys included.
+const MAX_JSON_NODES = 200_000;
+// The backend has no body limit, so no request body is larger than an artifact's whole
+// storage allowance.
+export const MAX_PARAMS_CHARS = 5 * 1024 * 1024;
+
+interface Budget {
+  nodes: number;
+  chars: number;
+}
+
+function newBudget(): Budget {
+  return { nodes: MAX_JSON_NODES, chars: MAX_PARAMS_CHARS };
+}
+
+const MAX_MODEL_CHARS = 200;
+const MAX_PROMPT_CHARS = 100_000;
+const MAX_OUTPUT_TOKENS = 4096;
+const MAX_ESTIMATE_ROWS = 100_000;
+const MAX_CONNECTOR_CHARS = 64;
+const MAX_REF_CHARS = 2048;
+const MAX_SEARCH_CHARS = 200;
+/** The read tools of a connector that an artifact may run (SKY-1052). */
+export const CONNECTOR_TOOLS = ["browse", "preview"] as const;
+export type ConnectorTool = (typeof CONNECTOR_TOOLS)[number];
+
+export const BRIDGE_METHODS = [
+  "data.read",
+  "data.write_columns",
+  "storage.get",
+  "storage.set",
+  "model.call",
+  "model.estimate",
+  "connectors.call",
+] as const;
+export type BridgeMethod = (typeof BRIDGE_METHODS)[number];
+
+export type BridgeErrorCode =
+  | "invalid_message"
+  | "unknown_method"
+  | "rate_limited"
+  | "unavailable"
+  | "no_dataset"
+  | "conflict"
+  | "forbidden"
+  | "not_found"
+  | "storage_key_too_large"
+  | "storage_full"
+  | "budget_needed"
+  | "cap_reached"
+  | "no_credit"
+  | "connector_grant_needed"
+  | "connector_denied"
+  | "not_connected"
+  | "reconnect_required"
+  | "failed";
+
+export interface BridgeRowWrite {
+  id: number;
+  /** The row's revision from the read; a changed row refuses the write. */
+  rev: string;
+  values: Record<string, unknown>;
+}
+
+export interface BridgeParams {
+  "data.read": { limit?: number; offset?: number };
+  "data.write_columns": { rows: BridgeRowWrite[] };
+  "storage.get": { key: string };
+  "storage.set": { key: string; value: unknown };
+  "model.call": { model: string; prompt: string; max_tokens?: number };
+  "model.estimate": { model: string; prompt: string; rows?: number; max_tokens?: number };
+  "connectors.call": { connector: string; tool: ConnectorTool; args?: Record<string, unknown> };
+}
+
+export type BridgeRequest = {
+  [M in BridgeMethod]: { id: string; method: M; params: BridgeParams[M] };
+}[BridgeMethod];
+
+export interface BridgeError {
+  code: BridgeErrorCode;
+  /** For a conflict: the row, its current value and its current revision. */
+  row_id?: number;
+  current?: unknown;
+  rev?: string | null;
+  /** For a reached cap: the spend and the cap, in cents. */
+  spent_cents?: number;
+  cap_cents?: number;
+  /** For a connector the user did not connect, or must connect again: its name or slug. */
+  connector?: string;
+}
+
+/** A cost range in cents; a BYOK call has no Skynet model fee. */
+export interface ModelEstimate {
+  low_cents: number;
+  high_cents: number;
+  byok: boolean;
+}
+
+/**
+ * The detail of `ARTIFACT_BUDGET_EVENT`: a paid call of an artifact needs a
+ * first cap, or does not fit in its cap. The chat turns it into a question.
+ */
+export type ArtifactBudgetRequest = { artifactId: string; done: () => void } & (
+  | { kind: "budget_needed"; defaultCapCents: number; estimate: ModelEstimate | null }
+  | { kind: "cap_reached"; spentCents: number; capCents: number }
+);
+
+export type BridgeResponse =
+  | { type: typeof BRIDGE_RESPONSE; id: string; ok: true; result: unknown }
+  | { type: typeof BRIDGE_RESPONSE; id: string; ok: false; error: BridgeError };
+
+export type ParsedBridgeMessage =
+  | { kind: "ignore" }
+  | { kind: "reject"; id: string; code: "invalid_message" | "unknown_method" }
+  | { kind: "request"; request: BridgeRequest };
+
+/**
+ * A question the host asks in the chat for an artifact, as the detail of
+ * `ARTIFACT_QUESTION_EVENT`. The chat shows it as one generic card.
+ */
+export interface ArtifactQuestion {
+  /** A new question with the same id replaces the old one. */
+  id: string;
+  artifactId: string;
+  title: string;
+  text: string;
+  choices: Array<{ id: string; label: string }>;
+  /**
+   * Act on the user's choice; null when the user dismisses the question.
+   * Resolves to false when the action failed, so the card stays.
+   */
+  choose: (choiceId: string | null) => Promise<boolean>;
+}
+
+type Obj = Record<string, unknown>;
+
+function isObj(value: unknown): value is Obj {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasOnly(value: Obj, keys: readonly string[]): boolean {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+
+function isInt(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+}
+
+function isText(value: unknown, min: number, max: number): value is string {
+  return typeof value === "string" && value.length >= min && value.length <= max;
+}
+
+/**
+ * Check that a value is plain JSON, as the routes store it.
+ *
+ * Args:
+ *   value: The value to check.
+ *   depth: How deep the check is in the value.
+ *   budget: The values and string characters the check may still visit, shared by
+ *     every check of one message.
+ *
+ * Returns:
+ *   True for null, booleans, finite numbers, strings, arrays and plain objects of these,
+ *   within the depth and the budget.
+ */
+export function isJsonValue(value: unknown, depth = 0, budget: Budget = newBudget()): boolean {
+  if (depth > MAX_JSON_DEPTH || --budget.nodes < 0) return false;
+  if (typeof value === "string") return (budget.chars -= value.length) >= 0;
+  if (value === null || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) {
+    // every() skips the empty slots of a sparse array, which postMessage copies for free and
+    // JSON writes as nulls, so the whole length counts against the budget first.
+    if ((budget.nodes -= value.length) < 0) return false;
+    return value.every((item) => isJsonValue(item, depth + 1, budget));
+  }
+  if (!isObj(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  return Object.entries(value).every(
+    ([key, item]) => (budget.chars -= key.length) >= 0 && isJsonValue(item, depth + 1, budget),
+  );
+}
+
+function isRowWrite(value: unknown, budget: Budget): value is BridgeRowWrite {
+  if (!isObj(value) || !hasOnly(value, ["id", "rev", "values"])) return false;
+  if (!isInt(value.id, 0) || !isText(value.rev, 1, MAX_REV_CHARS) || !isObj(value.values)) return false;
+  const columns = Object.keys(value.values);
+  return (
+    columns.length > 0 &&
+    columns.every((column) => column.length >= 1 && column.length <= MAX_COLUMN_CHARS) &&
+    isJsonValue(value.values, 0, budget)
+  );
+}
+
+// The same arguments as the connector route takes for each tool.
+function isConnectorArgs(tool: ConnectorTool, args: unknown): boolean {
+  if (!isObj(args)) return false;
+  if (tool === "preview") return hasOnly(args, ["ref"]) && isText(args.ref, 1, MAX_REF_CHARS);
+  return (
+    hasOnly(args, ["location", "search"]) &&
+    (args.location === undefined || isText(args.location, 0, MAX_REF_CHARS)) &&
+    (args.search === undefined || isText(args.search, 0, MAX_SEARCH_CHARS))
+  );
+}
+
+const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
+  "data.read": (p) =>
+    hasOnly(p, ["limit", "offset"]) &&
+    (p.limit === undefined || isInt(p.limit, 1, MAX_READ_ROWS)) &&
+    (p.offset === undefined || isInt(p.offset, 0)),
+  "data.write_columns": (p, budget) =>
+    hasOnly(p, ["rows"]) &&
+    Array.isArray(p.rows) &&
+    p.rows.length >= 1 &&
+    p.rows.length <= MAX_WRITE_ROWS &&
+    p.rows.every((row) => isRowWrite(row, budget)),
+  "storage.get": (p) => hasOnly(p, ["key"]) && isText(p.key, 1, MAX_KEY_CHARS),
+  "storage.set": (p, budget) =>
+    hasOnly(p, ["key", "value"]) && isText(p.key, 1, MAX_KEY_CHARS) && "value" in p && isJsonValue(p.value, 0, budget),
+  "model.call": (p) =>
+    hasOnly(p, ["model", "prompt", "max_tokens"]) &&
+    isText(p.model, 1, MAX_MODEL_CHARS) &&
+    isText(p.prompt, 1, MAX_PROMPT_CHARS) &&
+    (p.max_tokens === undefined || isInt(p.max_tokens, 1, MAX_OUTPUT_TOKENS)),
+  "model.estimate": (p) =>
+    hasOnly(p, ["model", "prompt", "rows", "max_tokens"]) &&
+    isText(p.model, 1, MAX_MODEL_CHARS) &&
+    isText(p.prompt, 1, MAX_PROMPT_CHARS) &&
+    (p.rows === undefined || isInt(p.rows, 1, MAX_ESTIMATE_ROWS)) &&
+    (p.max_tokens === undefined || isInt(p.max_tokens, 1, MAX_OUTPUT_TOKENS)),
+  "connectors.call": (p) =>
+    hasOnly(p, ["connector", "tool", "args"]) &&
+    isText(p.connector, 1, MAX_CONNECTOR_CHARS) &&
+    (CONNECTOR_TOOLS as readonly unknown[]).includes(p.tool) &&
+    (p.args === undefined || isConnectorArgs(p.tool as ConnectorTool, p.args)),
+};
+
+function isMethod(value: unknown): value is BridgeMethod {
+  return typeof value === "string" && (BRIDGE_METHODS as readonly string[]).includes(value);
+}
+
+/**
+ * Find the id of a bridge request of this frame, without checking its params.
+ *
+ * Args:
+ *   data: The message event's data.
+ *   token: The token the frame's document was built with.
+ *
+ * Returns:
+ *   The request's id, or null for a message the bridge ignores.
+ */
+export function bridgeRequestId(data: unknown, token: string): string | null {
+  if (!isObj(data) || data.type !== BRIDGE_REQUEST || data.token !== token) return null;
+  return isText(data.id, 1, MAX_ID_CHARS) ? data.id : null;
+}
+
+/**
+ * Read a message that a frame posted, against the bridge's schemas.
+ *
+ * Args:
+ *   data: The message event's data.
+ *   token: The token the frame's document was built with.
+ *
+ * Returns:
+ *   "ignore" for a message that is not a bridge request of this frame, or
+ *   that has no id to answer; "reject" with a typed code for a bad method or
+ *   bad params; else the checked request.
+ */
+export function parseBridgeMessage(data: unknown, token: string): ParsedBridgeMessage {
+  const id = bridgeRequestId(data, token);
+  if (id === null || !isObj(data)) return { kind: "ignore" };
+  if (!isMethod(data.method)) return { kind: "reject", id, code: "unknown_method" };
+  const params = data.params === undefined ? {} : data.params;
+  if (!isObj(params) || !PARAMS[data.method](params, newBudget())) return { kind: "reject", id, code: "invalid_message" };
+  return { kind: "request", request: { id, method: data.method, params } as BridgeRequest };
+}
+
+/**
+ * Make a sliding-window limiter for one frame.
+ *
+ * Args:
+ *   count: The most messages in one window.
+ *   windowMs: The window's length in milliseconds.
+ *
+ * Returns:
+ *   A function that takes the time now and says whether one more message may pass.
+ */
+export function createRateLimiter(
+  count: number = RATE_LIMIT.count,
+  windowMs: number = RATE_LIMIT.windowMs,
+): (now: number) => boolean {
+  const times: number[] = [];
+  return (now) => {
+    while (times.length && now - times[0]! >= windowMs) times.shift();
+    if (times.length >= count) return false;
+    times.push(now);
+    return true;
+  };
+}

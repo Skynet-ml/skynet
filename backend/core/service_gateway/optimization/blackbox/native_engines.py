@@ -731,8 +731,6 @@ class AutoResearchEngine:
         engine_config = dict(config.engine_config)
         self.model = str(engine_config.pop("model"))
         self.multi_round = bool(engine_config.pop("ralph", True))
-        no_eval = engine_config.pop("max_no_eval_seconds", None)
-        self.max_no_eval_seconds = None if no_eval is None else float(no_eval)
         self.suffix = ".txt"
         self.max_token_cost = config.max_token_cost
         self.stop_at_score = config.stop_at_score

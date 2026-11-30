@@ -9,6 +9,7 @@ import type {
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
 import { dispatchGeneralistEvent } from "./stream-events";
@@ -55,6 +56,8 @@ export interface GeneralistAgentRequest {
   media_ids?: string[];
   /** For each sent document original, the id of its file card (SKY-782). */
   media_cards?: Record<string, string>;
+  /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
+  workspace?: RawWorkspace;
 }
 
 interface ConversationMetaPayload {
@@ -71,11 +74,15 @@ export interface GeneralistAgentHandlers {
   /** What the agent said it will do this turn. */
   onPlan?: (text: string) => void;
   /** The model is still writing a call to `tool`; its `tool_start` follows once the call runs. */
-  onToolPending?: (ev: { tool: string }) => void;
+  onToolPending?: (ev: { tool: string; index?: number }) => void;
+  /** More of the `content` argument an artifact call at pending `index` writes (SKY-1059). */
+  onToolArgsPatch?: (ev: { index: number; tool: string; chunk: string }) => void;
   /** A new model step started; pending rows with no `tool_start` yet never run. */
   onToolPendingClear?: () => void;
   onToolStart?: (ev: ToolStartPayload) => void;
   onToolEnd?: (ev: ToolEndPayload) => void;
+  /** New output of a running shell command, for display only; `skipped` marks lost text before `chunk`. */
+  onToolOutput?: (ev: { id: string; chunk: string; skipped: boolean }) => void;
   onPendingApproval?: (ev: PendingApprovalPayload) => void;
   onApprovalResolved?: (ev: ApprovalResolvedPayload) => void;
   onMessagePatch?: (chunk: string) => void;

@@ -40,9 +40,10 @@ the run log at loopback URLs that the metric box's runner serves (SKY-767).
 
 The same relay carries the metric's requests to the run's ``[services.<name>]``
 that have a url (E45). The parent checks that the calling role lists the
-service (E55), fills the service's ``${NAME}`` headers and query with
+service (E55), fills the service's ``${NAME}`` headers with
 :func:`relay_request` (each secret only to its own host and the run's allowed
-hosts, a Skynet key metered, E49-E53), calls the url with no redirects, and
+hosts, a Skynet key metered, E49-E53), adds the declared plain query, calls
+the url with no redirects, and
 removes every filled value from the answer's headers and body before the box
 gets it (E56). The version's ``[run]`` entry reaches its own services the same
 way, checked against the ``[run]`` role. No box ever holds those
@@ -81,7 +82,7 @@ import httpx
 import openascent
 
 from ....billing.budgets import BudgetError, BudgetInsufficientError
-from ....billing.env_connectors import relay_request
+from ....billing.env_connectors import _DECODE_PASSES, _misplaced_secret, relay_request
 from ....billing.mcp_broker import _pinned_address, _PinnedTransport
 from ....billing.model_dispatch import ModelHTTPResult
 from ....billing.model_gateway import _tool_target
@@ -89,6 +90,7 @@ from ....billing.operation_pricing import UnpricedOperationError
 from ....billing.runtime import BudgetRuntime, UsagePendingError
 from ....billing.signals import BudgetReached
 from ....billing.usage_tags import LANE_KEY, box_tag, current_tags
+from ....sandbox import SandboxSpecError
 from ....sandbox.errors import is_temporary_provider_error
 from ....sandbox.snapshots import snapshot_cache_key
 from ....storage.run_call_store import call_candidate_key
@@ -207,10 +209,6 @@ _DECODED_HEADERS = frozenset({"content-encoding", "content-length", "connection"
 _GUEST_DROPPED_HEADERS = frozenset({"accept-encoding", "range"})
 # A server may decode a path again, so a fully decoded service path may hold only plain URL path characters.
 _SERVICE_PATH_CHARS = frozenset(string.ascii_letters + string.digits + "-._~!$&'()*+,=:@/")
-# A service's query secrets ride through relay_request as declared values under this mark, so
-# they get the same host checks, record and answer mask as header secrets. No header name
-# holds it: the parser allows only letters, digits and '-' there (SKY-630).
-_QUERY_MARK = "?"
 # The version's [run] entry and the metric run in separate boxes, each with
 # its own relay, so each frame is checked against its own role (E37, SKY-398).
 _METRIC_ROLE = "metric"
@@ -765,7 +763,12 @@ class RepoScorer:
                     # starts the entry as the tree's owner. On Vercel the
                     # wrapper's output files are then root's own in sticky
                     # /tmp, so the entry cannot replace them (SKY-398).
-                    sudo=True,
+                    # Local Docker's root has no capability: it cannot switch
+                    # users or write the box user's 0755 tree, so an entry it
+                    # started could not build in its own tree. There the box
+                    # user runs both, with a pipe stdout, as the protected
+                    # check does. An unknown session keeps root.
+                    sudo=getattr(session, "root_has_capabilities", True),
                 )
         self._check_changes(relay, secrets, candidate)
         try:
@@ -854,7 +857,10 @@ class RepoScorer:
 
         Raises:
             RepoScoreError: When a stage box cannot open for a reason other
-                than the budget, or cannot lay out the version.
+                than the budget or its spec, or cannot lay out the version.
+            ServiceError: When the provider refuses a stage box's spec, such
+                as its vCPUs. A runtime that is not bridged raises the
+                ``SandboxSpecError`` itself.
             Exception: A temporary provider error from a stage box, raw, only
                 when ``raw_provider_errors`` is set; the stage snapshot stays.
             BudgetReached: When the budget refuses a stage box.
@@ -904,6 +910,8 @@ class RepoScorer:
             Exception: A temporary provider error (``SandboxTransientError``,
                 or a sandbox API 429 or 5xx) from a box open or layout, raw,
                 only when ``raw_provider_errors`` is set.
+            ServiceError: When the provider refuses a stage box's spec. A
+                runtime that is not bridged raises the ``SandboxSpecError`` itself.
             BudgetReached: And the other budget errors, from a stage box.
         """
         evaluation_id = uuid.uuid4().hex
@@ -927,6 +935,8 @@ class RepoScorer:
             # RepoScoreError it would store a lasting failure, and as a
             # _StageSnapshotError it would drop a good snapshot.
             if self.raw_provider_errors and is_temporary_provider_error(error):
+                raise
+            if _spec_refused(error):
                 raise
             logger.warning("Stage boxes did not open: %s", error)
             failure = _StageSnapshotError if snapshot_id is not None else RepoScoreError
@@ -1056,14 +1066,21 @@ class RepoScorer:
         then starts from it and only applies the version.
 
         Returns:
-            The snapshot id, or ``None`` when the runtime has no snapshots or
-            the build failed; stage boxes then unpack the tree themselves.
+            The snapshot id, or ``None`` when the runtime has no snapshots, the
+            stages have different vCPUs, or the build failed; stage boxes then
+            unpack the tree themselves.
 
         Raises:
             BudgetReached: And the other budget errors, from the builder box.
+            ServiceError: When the provider refuses the builder box's spec. A
+                runtime that is not bridged raises the ``SandboxSpecError`` itself.
         """
         take = getattr(self._stage_runtime, "snapshot", None)
         if take is None or not getattr(self._stage_runtime, "supports_snapshots", False) or not self._stages:
+            return None
+        if len({stage.vcpus for stage in self._stages.values()}) > 1:
+            # A restore may keep the builder box's size, and the builder has
+            # one stage's size, so stages of different sizes unpack (SKY-980).
             return None
         with self._stage_snapshot_lock:
             if self._stage_snapshot_done:
@@ -1086,6 +1103,10 @@ class RepoScorer:
             except (BudgetReached, BudgetError, UsagePendingError, UnpricedOperationError):
                 raise
             except Exception as error:
+                if _spec_refused(error):
+                    # Every later score would refuse the same builder again.
+                    self._stage_snapshot_done = True
+                    raise
                 # Only the type: the provider's text can name the snapshot.
                 logger.warning("The stage snapshot failed (%s); stage boxes unpack the tree", type(error).__name__)
                 self._stage_snapshot_id = None
@@ -1224,6 +1245,23 @@ class RepoScorer:
             logger.warning("The stage snapshot was not deleted (%s); the run end retries it", type(error).__name__)
 
 
+def _spec_refused(error: BaseException) -> bool:
+    """Return whether the provider refused a stage box's spec, such as its vCPUs.
+
+    No spec refusal depends on the snapshot, so an unpacked box with the same
+    spec fails the same way, and no retry fixes it. The bridged runtime raises
+    it as a ``ServiceError`` from the spec error, so the run stops at once
+    with the provider's limit, as a ``[run]`` or ``[metric]`` box does (SKY-980).
+
+    Args:
+        error: The error from a stage box, or from the builder box and its snapshot.
+
+    Returns:
+        Whether the error is, or comes from, a ``SandboxSpecError``.
+    """
+    return isinstance(error, SandboxSpecError) or isinstance(error.__cause__, SandboxSpecError)
+
+
 def _control_answer(error: BaseException) -> dict[str, Any] | None:
     """Return the control answer for a budget stop, the same codes as a stage call gets.
 
@@ -1251,18 +1289,24 @@ def _control_answer(error: BaseException) -> dict[str, Any] | None:
 
 
 def _decoded(path: str) -> str:
-    """Return a path without its query, percent-decoded until nothing changes.
+    """Return a path without its query, percent-decoded up to ``_DECODE_PASSES`` times.
 
-    A server may decode ``%252e`` to ``%2e`` and then to ``.``, so one pass is not enough.
+    A server may decode ``%252e`` to ``%2e`` and then to ``.``, so one pass is
+    not enough. An unbounded loop took time that grows with the square of the
+    length for ``%2525...`` (SKY-1000). A path that still decodes after the
+    cap keeps a ``%``, which :func:`_unsafe_path` refuses.
 
     Args:
         path: A path, with or without a query.
 
     Returns:
-        The fully decoded path.
+        The decoded path.
     """
     path = path.partition("?")[0]
-    while (decoded := unquote(path)) != path:
+    for _ in range(_DECODE_PASSES):
+        decoded = unquote(path)
+        if decoded == path:
+            break
         path = decoded
     return path
 
@@ -1304,13 +1348,13 @@ def _under(target: httpx.URL, base: httpx.URL) -> bool:
     return path == root or path.startswith(root + "/")
 
 
-class _SecretQueryTransport(httpx.BaseTransport):
-    """Add a service's filled query secrets to each request, below the client (SKY-630).
+class _DeclaredQueryTransport(httpx.BaseTransport):
+    """Add a service's declared query parameters to each request, below the client (SKY-630).
 
-    The client logs and raises with its own request url, so the secret is
-    added only to the copy that goes to the wire. A guest parameter with a
-    declared name, in any case, is dropped first, so the guest can never
-    replace the secret.
+    A query value is plain text, never a secret: openascent refuses
+    ``${NAME}`` in a query table (SKY-999), and ``relay_request`` refuses one
+    in the url (SKY-1000). A guest parameter with a declared name, in any
+    case, is dropped first, so the guest can never replace a declared value.
     """
 
     def __init__(self, transport: httpx.BaseTransport, query: Mapping[str, str]) -> None:
@@ -1318,14 +1362,14 @@ class _SecretQueryTransport(httpx.BaseTransport):
 
         Args:
             transport: The pinned transport that sends the request.
-            query: The declared parameters with their secrets filled in.
+            query: The declared parameters.
         """
         self._transport = transport
         self._query = dict(query)
         self._names = {name.lower() for name in query}
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        """Send the request with the guest's other parameters and the filled secrets.
+        """Send the request with the guest's other parameters and the declared ones.
 
         Args:
             request: The request the client built from the guest's path.
@@ -1858,8 +1902,8 @@ class _StageRelay:
     ) -> dict[str, Any]:
         """Call a service's or MCP server's url through :func:`relay_request`, so its secrets stay in the parent.
 
-        ``relay_request`` fills the declared headers and query, refuses a secret outside
-        its host or the run's allowed hosts, meters a Skynet key, and removes
+        ``relay_request`` fills the declared headers, refuses a secret outside
+        its host or the run's allowed hosts or in the url or body, meters a Skynet key, and removes
         every filled value from the answer. The host must resolve to public
         addresses only, the connection stays on that address and origin, and
         redirects come back to the guest unchanged.
@@ -1872,8 +1916,8 @@ class _StageRelay:
             kind: ``host`` for a service, ``mcp`` for an MCP server, for the run record.
             server: The MCP server's name, so its record target is
                 ``server@host/tool``; ``""`` for a service.
-            query: The service's declared query parameters, each one
-                ``${SECRET}``; they replace any guest parameter of the same name.
+            query: The service's declared plain query parameters; they replace
+                any guest parameter of the same name.
 
         Returns:
             ``{"status", "headers", "body"}`` with a base64 body, or
@@ -1891,11 +1935,11 @@ class _StageRelay:
         # An empty path is the declared url itself: an MCP endpoint may not answer with a slash added.
         url = origin.rstrip("/") + "/" + path.lstrip("/") if path else origin
         base, target = httpx.URL(origin), httpx.URL(url)
+        # A run secret in the path gets relay_request's header-only refusal and record, not a path error (SKY-1000).
+        secret_in_path = _misplaced_secret(path, b"", {*self._secrets, *self._bindings, *self._secret_hosts})
         # The secret headers go with every path, so a service and an MCP server get the same path check.
-        if (
-            (target.scheme, target.host, target.port) != (base.scheme, base.host, base.port)
-            or _unsafe_path(path)
-            or not _under(target, base)
+        if (target.scheme, target.host, target.port) != (base.scheme, base.host, base.port) or (
+            secret_in_path is None and (_unsafe_path(path) or not _under(target, base))
         ):
             return {"status": 400, "error": f"{label} got a path outside its url."}
         overrides = {key.lower() for key in declared}
@@ -1917,8 +1961,7 @@ class _StageRelay:
 
             Args:
                 address: The declared url with the guest's path.
-                filled: The declared headers with their secrets filled in, and
-                    the filled query parameters under ``_QUERY_MARK``.
+                filled: The declared headers with their secrets filled in.
                 content: The guest's body.
 
             Returns:
@@ -1935,11 +1978,9 @@ class _StageRelay:
             except ValueError as error:
                 # Not a secret refusal: relay_request's ValueError means only that.
                 raise _UnreachableError(str(error)) from error
-            secret_query = {key[1:]: value for key, value in filled.items() if key.startswith(_QUERY_MARK)}
-            filled = {key: value for key, value in filled.items() if not key.startswith(_QUERY_MARK)}
             transport: httpx.BaseTransport = _PinnedTransport(origin, pinned)
-            if secret_query:
-                transport = _SecretQueryTransport(transport, secret_query)
+            if query:
+                transport = _DeclaredQueryTransport(transport, query)
             with contextlib.ExitStack() as stack:
                 stack.callback(transport.close)
                 client = stack.enter_context(
@@ -1978,7 +2019,7 @@ class _StageRelay:
         try:
             answer = relay_request(
                 url=url,
-                headers={**declared, **{_QUERY_MARK + key: value for key, value in (query or {}).items()}},
+                headers=declared,
                 body=body,
                 user_secrets=self._secrets,
                 bindings=self._bindings,

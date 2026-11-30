@@ -692,3 +692,54 @@ def test_local_mode_interview_lm_runs_a_subscription_pick(monkeypatch: pytest.Mo
         "claude",
     )
     assert config.base_url is None
+
+
+@pytest.mark.parametrize(
+    ("local_mode", "cli"), [(True, "claude"), (False, "claude"), (True, "gemini"), (True, []), (True, {"a": 1})]
+)
+def test_sanitize_model_params_passes_a_cli_pick_only_in_local_mode(
+    monkeypatch: pytest.MonkeyPatch, local_mode: bool, cli: object
+) -> None:
+    """Keep a CLI pick only in the Mac app, and only for a known CLI name.
+
+    Args:
+        monkeypatch: Sets local mode.
+        local_mode: Whether the backend runs in the Mac app.
+        cli: The saved CLI provider, which any API caller can set to a non-string.
+    """
+    monkeypatch.setattr(tagging.settings, "local_mode", local_mode)
+    out = tagging._sanitize_model_params({"token_source": "subscription", "cli_provider": cli})
+    kept = local_mode and cli == "claude"
+    assert out == ({"token_source": "subscription", "cli_provider": "claude"} if kept else {})
+
+
+def test_local_mode_tagging_run_builds_a_cli_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run a saved CLI pick on that CLI, with no hosted base URL.
+
+    Args:
+        monkeypatch: Turns local mode on and records the built config.
+    """
+    captured: list = []
+
+    def fake_build(config: object, disable_cache: bool) -> str:
+        """Record the config instead of building a model."""
+        captured.append(config)
+        return "lm"
+
+    monkeypatch.setattr(tagging.settings, "local_mode", True)
+    monkeypatch.setattr(tagging.settings, "tagger_assist_base_url", "http://hosted.example/v1")
+    monkeypatch.setattr(tagging, "build_language_model", fake_build)
+    selected = assist_model_config(
+        {
+            "model": "anthropic/claude-sonnet-5.5",
+            "modelParams": {"token_source": "subscription", "cli_provider": "claude"},
+        }
+    )
+    tagging._build_assist_lm(model_config=selected)
+    (config,) = captured
+    assert (config.name, config.token_source, config.cli_provider, config.base_url) == (
+        "anthropic/claude-sonnet-5.5",
+        "subscription",
+        "claude",
+        None,
+    )

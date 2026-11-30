@@ -10,7 +10,7 @@ import { useTableSort } from "@/shared/hooks/use-table-sort";
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
-import { motion, useReducedMotion } from "framer-motion";
+import { motion, useReducedMotion } from "motion/react";
 import {
   BookOpen,
   Columns,
@@ -43,7 +43,8 @@ import { CopyButton } from "@/shared/ui/copy-button";
 import { ExpandToggleButton } from "@/shared/ui/expand-toggle-button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection } from "@/features/connectors";
-import { LocalCliUsagePanel } from "@/features/local-usage";
+import { LocalCliUsagePanel, usageTabExpands } from "@/features/local-usage";
+import { PlanCalibrationCard } from "@/features/plan-calibration";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
 import { Input } from "@/shared/ui/primitives/input";
@@ -103,12 +104,12 @@ import { CodeTab } from "./CodeTab";
 import { PrivacyTab } from "./PrivacyTab";
 import { ColorThemeControl } from "./ColorThemeControl";
 import { OptimizationDefaults } from "./OptimizationDefaults";
-import { PackageRegistrySetting } from "./PackageRegistrySetting";
 import { SecurityTab } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
 import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tabs";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
@@ -116,7 +117,6 @@ import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
 function WizardTab() {
   return (
     <div className="space-y-1">
-      <PackageRegistrySetting />
       <OptimizationDefaults />
       {/* Local budgets are uncapped and check no balance, so the setting changes nothing there. */}
       {!isLocalMode() && <SetupBillingSetting />}
@@ -1109,7 +1109,10 @@ export function SettingsModal() {
   const [activeTab, setActiveTab] = React.useState<SettingsTab>(isPhone ? "account" : "wizard");
   const [expandedState, setExpanded] = React.useState(false);
   const expandButton = React.useRef<HTMLButtonElement>(null);
-  const canExpand = !isPhone && EXPANDABLE_SETTINGS_TABS.has(activeTab);
+  const resourceMode = useResourceMode().mode;
+  // The Usage tab follows the Local/Web pick; on this Mac's side it holds only the small CLI panel.
+  const canExpand =
+    !isPhone && EXPANDABLE_SETTINGS_TABS.has(activeTab) && (activeTab !== "usage" || usageTabExpands(resourceMode));
   const expanded = canExpand && expandedState;
   const settingsTabsId = React.useId();
   const selectTab = React.useCallback((tab: SettingsTab) => {
@@ -1264,13 +1267,20 @@ export function SettingsModal() {
                 <WalletTab />
               </TabsContent>
               <TabsContent value="usage">
-                <UsageTab localPanel={<LocalCliUsagePanel />} />
+                {/* Outside `localPanel`, which shows only in the Local resource mode: the
+                    setup tour frames this card in every Mac app. It renders nothing on the web. */}
+                <div className="flex flex-col gap-6">
+                  <UsageTab localPanel={<LocalCliUsagePanel />} />
+                  <PlanCalibrationCard />
+                </div>
               </TabsContent>
               <TabsContent value="providers">
                 <ByokKeysSection />
               </TabsContent>
-              <TabsContent value="connectors" className="space-y-6">
+              <TabsContent value="connectors">
                 <ConnectorsTab />
+              </TabsContent>
+              <TabsContent value="secrets">
                 <SavedSecretsSection />
               </TabsContent>
               <TabsContent value="api">

@@ -1,11 +1,12 @@
 "use client";
 
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   CaretRight,
   CheckCircle,
   Code,
   Eye,
+  Gauge,
   GitDiff,
   Hash,
   Hourglass,
@@ -15,10 +16,14 @@ import {
   type Icon,
 } from "@/shared/ui/icons";
 import {
+  useCallback,
   useEffect,
+  useId,
   useMemo,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import {
@@ -39,7 +44,6 @@ import {
   formatJson,
   isDrawable,
   type RenderKind,
-  type SideImage,
 } from "@/shared/lib/candidate-render";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { arrowPageStep } from "@/shared/lib/arrow-paging";
@@ -49,7 +53,6 @@ import { TERMS } from "@/shared/lib/terms";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { Segmented } from "@/shared/ui/segmented";
 import { PingDot } from "@/shared/ui/ping-dot";
-import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { LazyCodeEditor } from "@/shared/ui/lazy-code-editor";
 import { RenderedText } from "@/shared/ui/rendered-text";
 import {
@@ -60,9 +63,20 @@ import {
   type PendingCase,
 } from "../lib/meta-harness";
 import { agentRunStatusKey, agentRunSucceeded } from "./AgentRunViewer";
-import { parseScorerNote } from "../lib/scorer-note";
+import { caseShade } from "../lib/case-shade";
+import { CaseResult, RenderFigure } from "./CaseResult";
 import { Carousel, CarouselNav } from "@/features/agent-panel";
 import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/primitives/tabs";
+import type { ApiSource } from "@/shared/lib/api-route";
+import { drawerWidthDefault, opensFileBrowser, replayHidesFiles, type CandidateWindow } from "../lib/replay";
+import {
+  CANDIDATE_TAB_CLASS,
+  CandidateImplementation,
+  TabUnderline,
+  useCandidateReplay,
+  type CandidateReplay,
+} from "./CandidateImplementation";
 import {
   Sheet,
   SheetContent,
@@ -95,6 +109,8 @@ export interface TrajectoryDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   minibatch: MinibatchEntry[];
+  // Whether a lower score is better, for the case shading and score hints.
+  minimize?: boolean;
   // What the run was configured to optimize, so the drawer names a candidate
   // by what it is, shows per-case scores only when cases exist and reads the
   // scorer's notes as such.
@@ -103,7 +119,19 @@ export interface TrajectoryDrawerProps {
   // can open the sandboxed run that produced its score.
   caseRuns?: (exampleId: string) => AgentRunSummary[];
   onOpenRun?: (run: AgentRunSummary) => void;
+  // Where a scored version's agent work is in the step log, for the
+  // Implementation tab; absent where the run has no step log.
+  implementation?: CandidateSteps;
 }
+
+/** The run's step log, and a scored version's place in it. */
+export interface CandidateSteps {
+  optimizationId: string;
+  source?: ApiSource;
+  windowFor: (candidateId: string) => CandidateWindow | null;
+}
+
+type DrawerTab = "evaluation" | "implementation";
 
 interface NodeView {
   kind: "accepted" | "rejected";
@@ -113,7 +141,6 @@ interface NodeView {
   // Null while a version is being scored and no case has come back yet.
   score: number | null;
   scoreMode: "valset" | "minibatch";
-  scoreN: number;
   parentScoreOnMinibatch: number | null;
   parentId: string | null;
   prompt: Record<string, string>;
@@ -133,7 +160,6 @@ function toNodeView(selection: NonNullable<DrawerSelection>): NodeView {
       iteration: node.iteration,
       score: node.score,
       scoreMode: "valset",
-      scoreN: node.per_example.length,
       parentScoreOnMinibatch: null,
       parentId: node.parent_id,
       prompt: node.prompt,
@@ -152,7 +178,6 @@ function toNodeView(selection: NonNullable<DrawerSelection>): NodeView {
       iteration: selection.index,
       score: meanOf(scored.map((c) => c.score)),
       scoreMode: "valset",
-      scoreN: selection.total,
       parentScoreOnMinibatch: null,
       parentId: null,
       prompt: {},
@@ -169,7 +194,6 @@ function toNodeView(selection: NonNullable<DrawerSelection>): NodeView {
     iteration: ghost.iteration,
     score: ghost.proposal_score,
     scoreMode: "minibatch",
-    scoreN: ghost.subsample_size,
     parentScoreOnMinibatch: ghost.parent_score,
     parentId: ghost.parent_id,
     prompt: ghost.proposal_prompt,
@@ -179,23 +203,184 @@ function toNodeView(selection: NonNullable<DrawerSelection>): NodeView {
   };
 }
 
+const DRAWER_WIDTH_MIN = 380;
+// The grip sets the width on md and up; small screens keep the full width.
+const DRAWER_WIDTH_CLASS = "md:w-[min(var(--drawer-w),92vw)] md:max-w-none";
+
+/** The widest drawer that still leaves some of the run in view. */
+function maxDrawerWidth(): number {
+  return Math.max(DRAWER_WIDTH_MIN, Math.min(1100, window.innerWidth - 120));
+}
+
+/** Clamp a drawer width to the allowed range. */
+function clampDrawerWidth(px: number): number {
+  return Math.round(Math.min(maxDrawerWidth(), Math.max(DRAWER_WIDTH_MIN, px)));
+}
+
+/**
+ * Hold the drawer width. The last width persists.
+ *
+ * Args:
+ *   key: The storage key for the saved width.
+ *   fallback: The width when nothing is saved.
+ *
+ * Returns:
+ *   The width in pixels and its setter.
+ */
+function useDrawerWidth(key: string, fallback: number): [number, (px: number) => void] {
+  const [width, setWidthState] = useState(fallback);
+  useEffect(() => {
+    let next = fallback;
+    try {
+      const saved = Number(window.localStorage.getItem(key));
+      if (saved > 0) next = saved;
+    } catch {
+      /* storage disabled: keep the default */
+    }
+    setWidthState(clampDrawerWidth(next));
+  }, [key, fallback]);
+  const setWidth = useCallback(
+    (px: number) => {
+      const next = clampDrawerWidth(px);
+      setWidthState(next);
+      try {
+        window.localStorage.setItem(key, String(next));
+      } catch {
+        /* storage disabled: the width lasts for this page only */
+      }
+    },
+    [key],
+  );
+  return [width, setWidth];
+}
+
+/**
+ * The grip on the drawer's inner edge. Drag it, or use the arrow keys, to
+ * change the drawer width. A double click resets the width.
+ *
+ * Args:
+ *   width: The current width in pixels.
+ *   onWidth: Called with the new width.
+ *   rtl: Whether the drawer opens from the left.
+ *   reset: The width a double click restores.
+ */
+function DrawerResizeGrip({
+  width,
+  onWidth,
+  rtl,
+  reset,
+}: {
+  width: number;
+  onWidth: (px: number) => void;
+  rtl: boolean;
+  reset: number;
+}) {
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const grip = e.currentTarget;
+    grip.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => onWidth(rtl ? ev.clientX : window.innerWidth - ev.clientX);
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
+      document.body.style.removeProperty("cursor");
+    };
+    document.body.style.cursor = "col-resize";
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    // The grip is on the inner edge: the arrow toward the page widens the drawer.
+    const wider = rtl ? "ArrowRight" : "ArrowLeft";
+    const narrower = rtl ? "ArrowLeft" : "ArrowRight";
+    const stepPx = e.shiftKey ? 80 : 20;
+    if (e.key === wider) onWidth(width + stepPx);
+    else if (e.key === narrower) onWidth(width - stepPx);
+    else if (e.key === "Home") onWidth(DRAWER_WIDTH_MIN);
+    else if (e.key === "End") onWidth(maxDrawerWidth());
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={msg("trajectory.drawer.resize")}
+      aria-valuenow={width}
+      aria-valuemin={DRAWER_WIDTH_MIN}
+      aria-valuemax={maxDrawerWidth()}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onDoubleClick={() => onWidth(reset)}
+      className="group absolute inset-y-0 start-0 z-20 hidden w-1.5 cursor-col-resize touch-none md:block focus-visible:outline-none"
+    >
+      <span
+        aria-hidden="true"
+        className="absolute inset-y-0 start-0 w-px bg-transparent transition-colors duration-150 group-hover:bg-primary/50 group-focus-visible:bg-primary group-active:bg-primary"
+      />
+    </div>
+  );
+}
+
 export function TrajectoryDrawer({
   selection,
   open,
   onOpenChange,
   minibatch,
+  minimize = false,
   blackbox,
   caseRuns,
   onOpenRun,
+  implementation,
 }: TrajectoryDrawerProps) {
   const isRtl = getActiveDir() === "rtl";
-  if (selection === null) {
+  const view = useMemo(() => (selection === null ? null : toNodeView(selection)), [selection]);
+  const scored = view !== null && view.kind === "accepted" && view.pending === null;
+  const rawId = view?.rawId ?? null;
+  // Keyed on the callback, not the props object, which the panel builds anew each render.
+  // The window it returns is new whenever the candidates change; useCandidateReplay
+  // keys its load on the window's values.
+  const windowFor = implementation?.windowFor;
+  const workWindow = useMemo(
+    () => (windowFor !== undefined && scored && rawId !== null ? windowFor(rawId) : null),
+    [windowFor, scored, rawId],
+  );
+  // The drawer stays mounted while closed and the panels select the winner
+  // then, so only an open drawer loads the replay; closing it stops the load.
+  const live = useCandidateReplay(
+    implementation?.optimizationId,
+    implementation?.source,
+    open ? workWindow : null,
+  );
+  // The sheet keeps its content during the slide-out, so a closed drawer keeps
+  // the last open replay and its layout does not change while it closes.
+  const [held, setHeld] = useState(live);
+  if (open && held !== live) setHeld(live);
+  const replay = open ? live : held;
+  // The file browser opens wide; the owner's replay takes its place, so the drawer
+  // opens narrow while the replay loads or shows steps and wide when it has none.
+  const fileBrowser = opensFileBrowser(
+    Boolean(blackbox.renderRepoVersion),
+    blackbox.isRepository === true,
+    view !== null && Object.keys(view.prompt).length > 0,
+    replay.shows || replay.pending,
+  );
+  const start = drawerWidthDefault(fileBrowser);
+  const [width, setWidth] = useDrawerWidth(start.key, start.px);
+  const widthStyle = { "--drawer-w": `${width}px` } as CSSProperties;
+  if (view === null) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
           side={isRtl ? "left" : "right"}
-          className="w-full sm:max-w-md md:max-w-[min(520px,92vw)] overflow-hidden"
+          className={cn("w-full sm:max-w-md overflow-hidden", DRAWER_WIDTH_CLASS)}
+          style={widthStyle}
         >
+          <DrawerResizeGrip width={width} onWidth={setWidth} rtl={isRtl} reset={start.px} />
           <SheetHeader className="border-b border-border/40">
             <SheetTitle>{TERMS.candidate}</SheetTitle>
           </SheetHeader>
@@ -204,26 +389,27 @@ export function TrajectoryDrawer({
     );
   }
 
-  const view = toNodeView(selection);
-
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side={isRtl ? "left" : "right"}
         className={cn(
           "w-full overflow-hidden flex flex-col",
-          // A file tree beside the open file needs an editor's width, not a column's.
-          blackbox.renderRepoVersion
-            ? "sm:max-w-2xl md:max-w-[min(1080px,94vw)]"
-            : "sm:max-w-md md:max-w-[min(520px,92vw)]",
+          fileBrowser ? "sm:max-w-2xl" : "sm:max-w-md",
+          DRAWER_WIDTH_CLASS,
         )}
+        style={widthStyle}
       >
+        <DrawerResizeGrip width={width} onWidth={setWidth} rtl={isRtl} reset={start.px} />
         <NodeBody
           view={view}
           minibatch={minibatch}
+          minimize={minimize}
           blackbox={blackbox}
           caseRuns={caseRuns}
           onOpenRun={onOpenRun}
+          implementation={implementation}
+          replay={replay}
         />
       </SheetContent>
     </Sheet>
@@ -233,22 +419,31 @@ export function TrajectoryDrawer({
 function NodeBody({
   view,
   minibatch,
+  minimize,
   blackbox,
   caseRuns,
   onOpenRun,
+  implementation,
+  replay,
 }: {
   view: NodeView;
   minibatch: MinibatchEntry[];
+  minimize: boolean;
   blackbox: BlackboxTrajectoryContext;
   caseRuns?: (exampleId: string) => AgentRunSummary[];
   onOpenRun?: (run: AgentRunSummary) => void;
+  implementation?: CandidateSteps;
+  replay: CandidateReplay;
 }) {
   const [pinnedExampleId, setPinnedExampleId] = useState<string | null>(null);
   const [promptViewMode, setPromptViewMode] = usePromptView();
   const repoBrowser = blackbox.renderRepoVersion ?? null;
+  const [tab, setTab] = useState<DrawerTab>("evaluation");
+  const underline = useId();
 
   useEffect(() => {
     setPinnedExampleId(null);
+    setTab("evaluation");
   }, [view.rawId]);
 
   const promptEntries = useMemo(() => Object.entries(view.prompt), [view.prompt]);
@@ -304,9 +499,7 @@ function NodeBody({
   const scoreSub =
     view.pending !== null
       ? formatMsg("trajectory.blackbox.header.sub.cases_scored", view.pending)
-      : hasCases
-        ? formatMsg("trajectory.blackbox.header.sub.cases", { n: view.scoreN })
-        : undefined;
+      : undefined;
   const versionTitleKey: MessageKey =
     view.kind === "rejected"
       ? "trajectory.blackbox.rejected.title"
@@ -318,45 +511,31 @@ function NodeBody({
 
   const showCases = view.kind === "accepted" && view.cases.length > 0 && hasCases;
 
-  return (
+  const evaluation = (
     <>
-      <SheetHeader className="border-b border-border/40">
-        <SheetTitle className="flex items-center gap-2">
-          {view.kind === "rejected" ? (
-            <XCircle className="size-4 text-[#a85a3b] dark:text-[#fba584]" aria-hidden="true" />
-          ) : view.pending !== null ? (
-            <PingDot tone="agent" />
-          ) : null}
-          <span>{headerTitle}</span>
-        </SheetTitle>
-        <SheetDescription asChild>
-          <div className="mt-1.5 flex items-stretch rounded-md border border-border/40 bg-background/50 overflow-hidden">
-            {view.iteration !== null ? (
-              <StatTile
-                label={msg("trajectory.node.header.label.iteration")}
-                value={String(view.iteration)}
-                icon={Hash}
-              />
-            ) : null}
+        <div className="flex items-stretch rounded-md border border-border/40 bg-background/50 overflow-hidden">
+          {view.iteration !== null ? (
             <StatTile
-              label={scoreLabel}
-              value={view.score === null ? "—" : formatBlackboxScore(view.score)}
-              sub={scoreSub}
-              tone={view.kind === "rejected" ? "rejected" : "accepted"}
-              emphasis
+              label={msg("trajectory.node.header.label.iteration")}
+              value={String(view.iteration)}
+              icon={Hash}
             />
-            {view.parentScoreOnMinibatch !== null ? (
-              <StatTile
-                label={msg("trajectory.node.header.label.parent_score")}
-                value={formatBlackboxScore(view.parentScoreOnMinibatch)}
-                tone="muted"
-              />
-            ) : null}
-          </div>
-        </SheetDescription>
-      </SheetHeader>
-
-      <div className="flex-1 overflow-y-auto px-4 pb-6 space-y-5">
+          ) : null}
+          <StatTile
+            label={scoreLabel}
+            value={view.score === null ? "—" : formatBlackboxScore(view.score)}
+            sub={scoreSub}
+            tone={view.kind === "rejected" ? "rejected" : "accepted"}
+            emphasis
+          />
+          {view.parentScoreOnMinibatch !== null ? (
+            <StatTile
+              label={msg("trajectory.node.header.label.parent_score")}
+              value={formatBlackboxScore(view.parentScoreOnMinibatch)}
+              tone="muted"
+            />
+          ) : null}
+        </div>
         {showCases ? (
           <Section
             title={msg("trajectory.blackbox.section.cases")}
@@ -367,13 +546,17 @@ function NodeBody({
               pinnedId={pinnedExampleId}
               onPin={setPinnedExampleId}
               notes={scorerNotes}
+              minimize={minimize}
               runs={caseRuns}
               onOpenRun={onOpenRun}
             />
           </Section>
         ) : null}
 
-        {view.kind === "rejected" || view.pending !== null || promptEntries.length > 0 ? (
+        {/* A repository version is a whole repository; for the owner its files
+            say little next to the replay, so a candidate with a replay shows only scores. */}
+        {(view.kind === "rejected" || view.pending !== null || promptEntries.length > 0) &&
+        !replayHidesFiles(blackbox.isRepository === true, promptEntries.length > 0, replay.shows) ? (
           <Section
             // The file browser carries its own context; a kind word above it
             // would only mislabel a whole repository.
@@ -429,10 +612,65 @@ function NodeBody({
             title={msg("trajectory.blackbox.section.feedback")}
             info={msg("trajectory.blackbox.section.feedback.explain")}
           >
-            <MinibatchPanel entries={scorerEntries} caseLabels={hasCases} />
+            <MinibatchPanel entries={scorerEntries} caseLabels={hasCases} minimize={minimize} />
           </Section>
         )}
-      </div>
+    </>
+  );
+
+  return (
+    <>
+      <SheetHeader className="border-b border-border/40">
+        <SheetTitle className="flex items-center gap-2 pe-14">
+          {view.kind === "rejected" ? (
+            <XCircle className="size-4 text-[#a85a3b] dark:text-[#fba584]" aria-hidden="true" />
+          ) : view.pending !== null ? (
+            <PingDot tone="agent" />
+          ) : null}
+          <span>{headerTitle}</span>
+        </SheetTitle>
+        {/* The score tiles moved into the Evaluation tab; screen readers still
+            hear the score when the drawer opens. */}
+        <SheetDescription className="sr-only">
+          {scoreLabel}: {view.score === null ? "—" : formatBlackboxScore(view.score)}
+        </SheetDescription>
+      </SheetHeader>
+
+      {replay.window !== null ? (
+        <Tabs
+          value={tab}
+          onValueChange={(next) => setTab(next as DrawerTab)}
+          className="min-h-0 flex-1 gap-0"
+        >
+          <TabsList
+            variant="line"
+            className="h-auto w-full gap-0 rounded-none border-b border-border/40 bg-transparent p-0"
+          >
+            <TabsTrigger value="evaluation" className={cn(CANDIDATE_TAB_CLASS, "flex-1")}>
+              {tab === "evaluation" && <TabUnderline layoutId={underline} />}
+              <Gauge className="size-3.5" aria-hidden="true" />
+              {msg("replay.tab.evaluation")}
+            </TabsTrigger>
+            <TabsTrigger value="implementation" className={cn(CANDIDATE_TAB_CLASS, "flex-1")}>
+              {tab === "implementation" && <TabUnderline layoutId={underline} />}
+              <GitDiff className="size-3.5" aria-hidden="true" />
+              {msg("replay.tab.implementation")}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="evaluation" className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-6 space-y-5">
+            {evaluation}
+          </TabsContent>
+          <TabsContent value="implementation" className="flex min-h-0 flex-1 flex-col">
+            <CandidateImplementation
+              optimizationId={implementation!.optimizationId}
+              source={implementation!.source}
+              replay={replay}
+            />
+          </TabsContent>
+        </Tabs>
+      ) : (
+        <div className="flex-1 overflow-y-auto px-4 pt-4 pb-6 space-y-5">{evaluation}</div>
+      )}
     </>
   );
 }
@@ -503,11 +741,13 @@ function StatTile({
 function MinibatchPanel({
   entries,
   caseLabels,
+  minimize,
 }: {
   entries: MinibatchEntry[];
   // Whether an entry's case is worth naming: a single-task run scores one
   // thing, so its entries carry no case.
   caseLabels: boolean;
+  minimize: boolean;
 }) {
   const RECENT = 8;
   const recent = useMemo(() => entries.slice(-RECENT).reverse(), [entries]);
@@ -522,61 +762,47 @@ function MinibatchPanel({
   return (
     <ol className="space-y-2.5">
       {recent.map((entry) => (
-        <MinibatchEntryCard key={entry.sequence} entry={entry} caseLabels={caseLabels} />
+        <li key={entry.sequence} className="overflow-hidden rounded-lg border border-border/60 bg-background/70">
+          {caseLabels && entry.example_id !== "?" ? (
+            <div className="border-b border-border/30 bg-muted/60 px-3 py-2">
+              <span className="font-mono text-[10px] text-muted-foreground" dir="ltr">
+                {formatMsg("trajectory.blackbox.cases.case_label", {
+                  id: displayCaseId(entry.example_id),
+                })}
+              </span>
+            </div>
+          ) : null}
+          <div className="px-3 pb-3 pt-2.5">
+            <EntryResult entry={entry} minimize={minimize} />
+          </div>
+        </li>
       ))}
     </ol>
   );
 }
 
-function MinibatchEntryCard({ entry, caseLabels }: { entry: MinibatchEntry; caseLabels: boolean }) {
-  // A scorer's score lives on its own scale, so it is neither passed nor failed.
+/** One scorer note as a case result. */
+function EntryResult({
+  entry,
+  score = entry.score,
+  minimize,
+}: {
+  entry: MinibatchEntry;
+  score?: number | null;
+  minimize: boolean;
+}) {
   return (
-    <li className="overflow-hidden rounded-lg border border-border/60 bg-background/70">
-      <div className="flex items-center justify-between gap-2 border-b border-border/30 bg-muted/60 px-3 py-2">
-        <div className="flex items-center gap-2 text-[11px]">
-          {caseLabels && entry.example_id !== "?" ? (
-            <span className="font-mono text-[10px] text-muted-foreground" dir="ltr">
-              {formatMsg("trajectory.blackbox.cases.case_label", {
-                id: displayCaseId(entry.example_id),
-              })}
-            </span>
-          ) : null}
-        </div>
-        <HelpTip text={msg("trajectory.blackbox.score_label.explain")}>
-          <span className="inline-flex items-baseline gap-1.5">
-            <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground">
-              {msg("trajectory.minibatch.score_label")}
-            </span>
-            <span className="font-mono tabular-nums text-[11px] font-semibold text-foreground">
-              {formatBlackboxScore(entry.score)}
-            </span>
-          </span>
-        </HelpTip>
-      </div>
-
-      <div className="space-y-2.5 px-3 pb-3 pt-2.5">
-        {entry.feedback.length > 0 ? <FeedbackBlock body={entry.feedback} /> : null}
-      </div>
-    </li>
-  );
-}
-
-function FeedbackBlock({ body }: { body: string }) {
-  return (
-    <div className="space-y-1">
-      <HelpTip text={msg("trajectory.minibatch.scorer_feedback_label.explain")}>
-        <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground">
-          {msg("trajectory.minibatch.scorer_feedback_label")}
-        </div>
-      </HelpTip>
-      <div
-        className="rounded border border-border/40 bg-background/80 px-2.5 py-2 text-[11px] leading-relaxed text-foreground/90 whitespace-pre-wrap"
-        dir="auto"
-        style={{ wordBreak: "break-word" }}
-      >
-        {body}
-      </div>
-    </div>
+    <CaseResult
+      score={score}
+      minimize={minimize}
+      feedback={entry.feedback}
+      scores={entry.scores}
+      status={entry.status}
+      error={entry.error}
+      images={entry.images}
+      imagesDropped={entry.images_dropped}
+      scoresDropped={entry.scores_dropped}
+    />
   );
 }
 
@@ -1150,24 +1376,6 @@ function scorerNotesByCase(entries: MinibatchEntry[]): ReadonlyMap<string, Minib
   return notes;
 }
 
-// Black-box scores live on the scorer's own scale, so a case cell shades from
-// the lowest score in the set to the highest instead of pass/fail — unless every
-// score already sits in [0, 1], which reads as a fraction as it is.
-function caseShade(
-  score: number,
-  min: number,
-  max: number,
-  unit: boolean,
-): { background: string; color: string } {
-  const t = unit ? score : max > min ? (score - min) / (max - min) : 0.5;
-  const clamped = Math.min(1, Math.max(0, t));
-  const mix = (from: number, to: number) => Math.round(from + (to - from) * clamped);
-  return {
-    background: `rgb(${mix(168, 138)}, ${mix(90, 154)}, ${mix(59, 91)})`,
-    color: clamped >= 0.5 ? "#2a3812" : "#4a1c0a",
-  };
-}
-
 // The dashed ring the climb draws around the version being scored, so an
 // unscored case reads as the same "still in the box" state.
 const PENDING_CASE_STROKE = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)";
@@ -1234,6 +1442,7 @@ function BlackboxCasesGrid({
   pinnedId,
   onPin,
   notes,
+  minimize,
   runs,
   onOpenRun,
 }: {
@@ -1241,6 +1450,7 @@ function BlackboxCasesGrid({
   pinnedId: string | null;
   onPin: (id: string) => void;
   notes: ReadonlyMap<string, MinibatchEntry>;
+  minimize: boolean;
   runs?: (exampleId: string) => AgentRunSummary[];
   onOpenRun?: (run: AgentRunSummary) => void;
 }) {
@@ -1254,9 +1464,6 @@ function BlackboxCasesGrid({
   const index = pinnedIndex === -1 ? 0 : pinnedIndex;
   const focused = examples[index];
   const scores = examples.flatMap((e) => (e.score === null ? [] : [e.score]));
-  const min = Math.min(...scores);
-  const max = Math.max(...scores);
-  const unit = scores.every((score) => score >= 0 && score <= 1);
   const runsOf = (id: string) => (runs === undefined ? [] : runs(id));
   const isRunning = (id: string) =>
     runsOf(id).some((run) => run.status === AGENT_RUN_STATUS_RUNNING);
@@ -1278,14 +1485,8 @@ function BlackboxCasesGrid({
   if (focused === undefined) return null;
 
   const note = notes.get(focused.id) ?? null;
-  const parsed = note === null ? null : parseScorerNote(note.feedback);
-  let images: SideImage[] = [];
-  let cut = 0;
-  if (note !== null && parsed !== null) {
-    images = note.images.length > 0 ? note.images : parsed.images;
-    cut = parsed.truncated + note.images_dropped;
-  }
-  const hasNotes = parsed !== null && (parsed.body.length > 0 || images.length > 0);
+  const focusedScore = focused.score ?? note?.score ?? null;
+  const focusedFailed = note?.status != null;
   const focusedRuns = runsOf(focused.id);
 
   return (
@@ -1298,16 +1499,20 @@ function BlackboxCasesGrid({
         >
           {examples.map((ex, idx) => {
             const active = idx === index;
-            const shade = ex.score === null ? null : caseShade(ex.score, min, max, unit);
+            const failed = notes.get(ex.id)?.status != null;
+            const shade =
+              ex.score === null || failed ? null : caseShade(ex.score, scores, minimize);
             // An unscored case pulses while its sandbox run is still going.
-            const running = ex.score === null && isRunning(ex.id);
+            const running = ex.score === null && !failed && isRunning(ex.id);
             return (
               <button
                 key={ex.id}
                 type="button"
                 onClick={() => go(idx)}
                 aria-label={
-                  ex.score === null
+                  failed
+                    ? formatMsg("trajectory.blackbox.cases.cell_failed_label", { id: idx + 1 })
+                    : ex.score === null
                     ? formatMsg("trajectory.blackbox.cases.cell_pending_label", { id: idx + 1 })
                     : formatMsg("trajectory.blackbox.cases.cell_label", {
                         id: idx + 1,
@@ -1322,9 +1527,13 @@ function BlackboxCasesGrid({
                 style={{
                   width: 24,
                   height: 24,
-                  background: shade === null ? "transparent" : shade.background,
-                  color: shade === null ? PENDING_CASE_INK : shade.color,
-                  border: shade === null ? `1px dashed ${PENDING_CASE_STROKE}` : undefined,
+                  background: failed ? "var(--danger-dim)" : shade === null ? "transparent" : shade.background,
+                  color: failed ? "var(--danger)" : shade === null ? PENDING_CASE_INK : shade.color,
+                  border: failed
+                    ? "1px solid var(--danger)"
+                    : shade === null
+                      ? `1px dashed ${PENDING_CASE_STROKE}`
+                      : undefined,
                   outline: active ? "2px solid var(--foreground)" : "none",
                   outlineOffset: active ? "1px" : undefined,
                   boxShadow: active ? "inset 0 0 0 1px color-mix(in srgb, var(--foreground) 45%, transparent)" : undefined,
@@ -1383,28 +1592,23 @@ function BlackboxCasesGrid({
               <span className="text-[12px] font-semibold text-foreground">
                 {formatMsg("trajectory.blackbox.cases.case_label", { id: index + 1 })}
               </span>
-              <HelpTip text={msg("trajectory.blackbox.score_label.explain")}>
-                <span className="inline-flex items-baseline gap-1.5">
-                  <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {msg("trajectory.minibatch.score_label")}
-                  </span>
-                  {focused.score === null ? (
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground italic">
-                      {isRunning(focused.id) ? <PingDot size="sm" /> : null}
-                      {msg("trajectory.blackbox.cases.pending_score")}
-                    </span>
-                  ) : (
-                    <span
-                      className="font-mono text-[15px] font-semibold tabular-nums leading-none text-foreground"
-                      dir="ltr"
-                    >
-                      {formatBlackboxScore(focused.score)}
-                    </span>
-                  )}
+              {focusedScore === null && !focusedFailed ? (
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground italic">
+                  {isRunning(focused.id) ? <PingDot size="sm" /> : null}
+                  {msg("trajectory.blackbox.cases.pending_score")}
                 </span>
-              </HelpTip>
+              ) : null}
             </header>
             <div className="space-y-3 px-3 pb-3 pt-2.5">
+              {note !== null ? (
+                <EntryResult entry={note} score={focusedScore} minimize={minimize} />
+              ) : focusedScore !== null ? (
+                <CaseResult score={focusedScore} minimize={minimize} />
+              ) : (
+                <div className="text-[11px] text-muted-foreground italic">
+                  {msg("trajectory.blackbox.cases.pending_feedback")}
+                </div>
+              )}
               {focusedRuns.length > 0 && onOpenRun !== undefined ? (
                 <ul className="m-0 list-none divide-y divide-border/30 overflow-hidden rounded-md border border-border/50 p-0">
                   {focusedRuns.map((run) => (
@@ -1412,77 +1616,12 @@ function BlackboxCasesGrid({
                   ))}
                 </ul>
               ) : null}
-              {images.length > 0 ? (
-                <div className="space-y-1">
-                  <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {msg("trajectory.blackbox.cases.renders_label")}
-                  </div>
-                  <ul
-                    className="m-0 flex snap-x list-none gap-2 overflow-x-auto p-0 pb-1"
-                    aria-label={msg("trajectory.blackbox.cases.renders_label")}
-                  >
-                    {images.map((image) => (
-                      <li key={image.key} className="max-w-full shrink-0 snap-start">
-                        <RenderFigure image={image} />
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-              {parsed !== null && parsed.body.length > 0 ? (
-                <div className="space-y-1">
-                  <HelpTip text={msg("trajectory.minibatch.scorer_feedback_label.explain")}>
-                    <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground">
-                      {msg("trajectory.minibatch.scorer_feedback_label")}
-                    </div>
-                  </HelpTip>
-                  <ScorerNoteBody text={parsed.body} />
-                </div>
-              ) : null}
-              {cut > 0 ? (
-                <p className="m-0 text-[10px] text-muted-foreground italic">
-                  {formatMsg("trajectory.blackbox.cases.renders_dropped", { n: cut })}
-                </p>
-              ) : null}
-              {hasNotes ? null : (
-                <div className="text-[11px] text-muted-foreground italic">
-                  {msg(
-                    focused.score === null
-                      ? "trajectory.blackbox.cases.pending_feedback"
-                      : "trajectory.blackbox.cases.no_feedback",
-                  )}
-                </div>
-              )}
             </div>
           </motion.article>
         </AnimatePresence>
       </div>
     </div>
   );
-}
-
-// The scorer's note, drawn the way a version's own artifacts are: prose as
-// markdown, SVG and HTML in a sandboxed frame, JSON pretty-printed, code as code.
-function ScorerNoteBody({ text }: { text: string }) {
-  const kind = detectRenderKind(text);
-  if (kind === "markdown") {
-    return (
-      <MessageMarkdown
-        content={text}
-        className="max-w-[68ch] text-[11px] leading-relaxed text-foreground/90"
-      />
-    );
-  }
-  if (isDrawable(kind)) {
-    return (
-      <RenderedText
-        text={text}
-        kind={kind}
-        title={msg("trajectory.minibatch.scorer_feedback_label")}
-      />
-    );
-  }
-  return <PromptCodeView value={text} />;
 }
 
 function BlackboxEntry({
@@ -1550,18 +1689,6 @@ function BlackboxRenders({ images }: { images: ReadonlyArray<{ key: string; src:
       fluid
       ariaLabel={msg("trajectory.blackbox.renders.carousel_aria")}
     />
-  );
-}
-
-function RenderFigure({ image }: { image: { key: string; src: string } }) {
-  return (
-    <figure className="select-text overflow-hidden rounded-md border border-border/40 bg-background/60 p-3">
-      <img
-        src={image.src}
-        alt={image.key}
-        className="mx-auto max-h-[28rem] max-w-full object-contain"
-      />
-    </figure>
   );
 }
 

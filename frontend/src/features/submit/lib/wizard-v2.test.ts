@@ -22,6 +22,7 @@ const {
   optimizerModelsReady,
   defaultModels,
   presetEngine,
+  restoreWorkspaceFile,
   taskIssue,
   withRepository,
   withTaskPatch,
@@ -32,7 +33,8 @@ const {
   workspacePathIssue,
   writeWorkspaceFile,
 } = await import("./wizard-v2.ts");
-const { stepPages } = await import("./wizard-pages.ts");
+const { optimizerHeaderKey, stepPages } = await import("./wizard-pages.ts");
+const { agentRepoFields, isLocalRepo, repoIssue, sandboxCatalogForRepo, withLocalFolder } = await import("./wizard-v2.ts");
 
 // A repository run whose interview found it needs data, so every step shows.
 function filledState() {
@@ -51,12 +53,12 @@ function filledState() {
   };
 }
 
-test("a new wizard starts at Guided on Auto, with the Settings scorer runs or 200", () => {
+test("a new wizard starts at Expert on Auto, with the Settings scorer runs or no cap", () => {
   const state = initialWizardV2State();
-  assert.equal(state.level, "guided");
+  assert.equal(state.level, "expert");
   assert.equal(state.optimizer.choice, "auto");
-  assert.equal(state.optimizer.budget.max_scorer_runs, 200);
-  assert.equal(initialWizardV2State("expert").level, "expert");
+  assert.equal(state.optimizer.budget.max_scorer_runs, null);
+  assert.equal(initialWizardV2State("guided").level, "guided");
   assert.equal(initialWizardV2State("standard", 50).optimizer.budget.max_scorer_runs, 50);
 });
 
@@ -218,14 +220,21 @@ test("Inputs is one screen, before and after data arrives", () => {
   assert.deepEqual(stepPages("inputs", readyState("expert")), ["source"]);
 });
 
-test("Optimizer screens: Standard sees one plan screen, Expert and a blocked Guided the three", () => {
-  assert.deepEqual(stepPages("optimizer", readyState("standard")), ["plan"]);
+test("Optimizer screens: Standard sees the plan and budget screens, Expert and a blocked Guided the three", () => {
+  assert.deepEqual(stepPages("optimizer", readyState("standard")), ["plan", "budget"]);
   assert.deepEqual(stepPages("optimizer", readyState("expert")), ["optimizer", "models", "budget"]);
   assert.deepEqual(stepPages("optimizer", readyState("guided", false)), [
     "optimizer",
     "models",
     "budget",
   ]);
+});
+
+test("the optimizer header copy follows the screen on view", () => {
+  assert.equal(optimizerHeaderKey("plan"), "submit.v2.optimizer.plan.desc");
+  assert.equal(optimizerHeaderKey("budget"), "submit.v2.optimizer.budget.header");
+  assert.equal(optimizerHeaderKey("optimizer"), "submit.v2.optimizer.desc");
+  assert.equal(optimizerHeaderKey("models"), "submit.v2.optimizer.desc");
 });
 
 test("switching to Guided on the Optimizer step moves on to the next step", () => {
@@ -248,7 +257,7 @@ test("switching level keeps every answer and re-lays out the current step", () =
   const expert = withLevel(onOptimizer, "expert", false);
   assert.equal(expert.step, "optimizer");
   assert.deepEqual({ ...expert, level: "standard" }, onOptimizer);
-  assert.deepEqual(stepPages("optimizer", onOptimizer), ["plan"]);
+  assert.deepEqual(stepPages("optimizer", onOptimizer), ["plan", "budget"]);
   assert.deepEqual(stepPages("optimizer", expert), ["optimizer", "models", "budget"]);
 
   const onMetric = { ...readyState("guided"), step: "metric" as const };
@@ -299,6 +308,41 @@ test("deleting the last draft file forgets the commit the drafts were read at", 
   assert.deepEqual(deleteWorkspaceFile(ws, "a.py"), { files: { "b.py": "b = 1\n" } });
   const last = { ...ws, files: { "b.py": "b = 1\n" } };
   assert.deepEqual(deleteWorkspaceFile(last, "b.py"), { files: {}, filesBase: undefined });
+});
+
+test("restoring a deleted file takes it out of the deleted list", () => {
+  const ws = {
+    ...initialWizardV2State().workspace,
+    files: { "a.py": "a = 1\n" },
+    deleted: ["old.py", "gone.py"],
+    filesBase: "c".repeat(40),
+  };
+  assert.deepEqual(restoreWorkspaceFile(ws, "old.py"), { deleted: ["gone.py"] });
+  assert.deepEqual(restoreWorkspaceFile({ ...ws, deleted: ["old.py"] }, "old.py"), {
+    deleted: undefined,
+  });
+  assert.equal(restoreWorkspaceFile(ws, "a.py"), null);
+  assert.equal(restoreWorkspaceFile({ ...ws, deleted: undefined }, "old.py"), null);
+});
+
+test("restoring the last delete with no draft file forgets the draft commit", () => {
+  const ws = {
+    ...initialWizardV2State().workspace,
+    deleted: ["old.py"],
+    filesBase: "c".repeat(40),
+  };
+  assert.deepEqual(restoreWorkspaceFile(ws, "old.py"), {
+    deleted: undefined,
+    filesBase: undefined,
+  });
+});
+
+test("a user's write to a deleted path clears its delete", () => {
+  const ws = { ...initialWizardV2State().workspace, deleted: ["old.py", "gone.py"] };
+  assert.deepEqual(writeWorkspaceFile(ws, "old.py", "x = 1\n"), {
+    files: { "old.py": "x = 1\n" },
+    deleted: ["gone.py"],
+  });
 });
 
 test("a new file's path must be relative, clean, a known suffix and free", () => {
@@ -431,4 +475,88 @@ test("only AutoResearch and Meta-Harness offer the contract file's proposer (SKY
   // The server refuses [proposer] entry for every other engine, so the picker keeps its old item.
   assert.equal(fileProposerCommand(proposer, command, "auto"), null);
   assert.equal(fileProposerCommand(proposer, command, "autosaddler"), null);
+});
+
+// SKY-993: a folder on this computer as the run source.
+const localRepo = (path: string) => ({ ...emptyRepoDraft(), localPath: path, editablePaths: ["src"] });
+
+test("a local folder source needs a path and the editable paths, not a repository or commit", () => {
+  assert.equal(isLocalRepo(emptyRepoDraft()), false);
+  assert.equal(isLocalRepo(localRepo("")), true);
+  assert.equal(repoIssue(localRepo("")), "submit.v2.repo.issue.local_path");
+  assert.equal(repoIssue(localRepo("   ")), "submit.v2.repo.issue.local_path");
+  assert.equal(repoIssue(localRepo("/Users/me/Documents/Skynet/app")), null);
+  assert.equal(repoIssue({ ...localRepo("/Users/me/app"), editablePaths: [" "] }), "submit.v2.repo.issue.paths");
+});
+
+test("a folder pick drops the old git repository, host, branch, commit and Skynet flag", () => {
+  const git = {
+    ...emptyRepoDraft(),
+    provider: "gitlab" as const,
+    repository: "acme/bot",
+    branch: "dev",
+    commit: "a".repeat(40),
+    createdBySkynet: true,
+    editablePaths: ["src"],
+    setupCommand: "make",
+    secrets: [{ name: "API_KEY", value: "", allowedHosts: "" }],
+  };
+  const folder = withLocalFolder(git, "/Users/me/app");
+  assert.equal("provider" in folder, false);
+  assert.equal(folder.repository, "");
+  assert.equal(folder.branch, "");
+  assert.equal(folder.commit, "");
+  assert.equal(folder.createdBySkynet, false);
+  assert.equal(folder.localPath, "/Users/me/app");
+  // The paths, setup command and secrets work the same as for a git source.
+  assert.deepEqual(folder.editablePaths, ["src"]);
+  assert.equal(folder.setupCommand, "make");
+  assert.deepEqual(folder.secrets, git.secrets);
+  assert.equal(repoIssue(folder), null);
+  // The agent and the metric step see no repository, so no repository file is read.
+  assert.equal(agentRepoFields(folder).repository, undefined);
+  assert.equal(isLocalRepo(withLocalFolder(git, "")), true);
+});
+
+test("the agent sees a local folder as provider local with its path, and a git source as before", () => {
+  assert.deepEqual(agentRepoFields(localRepo("/Users/me/app")), {
+    repository: undefined,
+    repo_provider: "local",
+    repo_branch: undefined,
+    repo_path: "/Users/me/app",
+  });
+  assert.equal(agentRepoFields(localRepo("  ")).repo_path, undefined);
+  const git = agentRepoFields({ ...emptyRepoDraft(), provider: "gitlab", repository: "acme/bot", branch: "dev" });
+  assert.equal(git.repository, "acme/bot");
+  assert.equal(git.repo_provider, "gitlab");
+  assert.equal(git.repo_branch, "dev");
+  assert.equal(git.repo_path, undefined);
+});
+
+test("a local folder runs only in the local Docker box", () => {
+  const catalog = {
+    providers: [
+      { id: "vercel", label: "Vercel" },
+      { id: "docker", label: "Docker" },
+    ],
+    default_provider: "vercel",
+  };
+  assert.deepEqual(sandboxCatalogForRepo(catalog, localRepo("/Users/me/app")), {
+    providers: [{ id: "docker", label: "Docker" }],
+    default_provider: "docker",
+  });
+  assert.deepEqual(sandboxCatalogForRepo(catalog, emptyRepoDraft()), catalog);
+});
+
+test("withTaskPatch drops the draft files when the local folder changes, and keeps them for the same folder", () => {
+  const state = initialWizardV2State();
+  const files = { "src/app.py": "x = 1\n" };
+  const base = {
+    ...state,
+    task: { ...state.task, repo: localRepo("/Users/me/a") },
+    workspace: { ...state.workspace, files },
+  };
+  assert.deepEqual(withTaskPatch(base, { repo: { ...localRepo("/Users/me/a"), setupCommand: "make" } }).workspace.files, files);
+  assert.deepEqual(withTaskPatch(base, { repo: localRepo("/Users/me/b") }).workspace.files, {});
+  assert.deepEqual(withTaskPatch(base, { repo: { ...emptyRepoDraft(), repository: "acme/bot" } }).workspace.files, {});
 });

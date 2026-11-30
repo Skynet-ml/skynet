@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Settings
-from ..local import cli_isolation, cli_probe
+from ..local import calibration_state, cli_isolation, cli_probe
 
 _LIMIT_TEXT = re.compile(
     r"usage limit|rate limit|rate-limit|hit your limit|limit reached|limit exceeded|quota|too many requests",
@@ -96,13 +96,21 @@ _TRANSIENT_TEXT = re.compile(
 
 @dataclass(frozen=True)
 class CliCompletion:
-    """One finished CLI answer and the usage the CLI reported for it."""
+    """One finished CLI answer and the usage the CLI reported for it.
+
+    ``prompt_tokens`` is all input. The ``cache_*`` fields are the parts of it
+    that the provider read from or wrote to its prompt cache; they are kept
+    for the Usage tab only and never change a charge.
+    """
 
     text: str
     prompt_tokens: int
     completion_tokens: int
     model_ms: int | None
     raw: dict[str, Any] = field(default_factory=dict)
+    cache_read_tokens: int = 0
+    cache_write_5m_tokens: int = 0
+    cache_write_1h_tokens: int = 0
 
 
 class SubscriptionRateLimitedError(Exception):
@@ -218,7 +226,9 @@ def _int(value: Any) -> int:
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _start(provider: str, argv: list[str], env: Mapping[str, str], cwd: Path) -> subprocess.Popen[str]:
+def _start(
+    provider: str, argv: list[str], env: Mapping[str, str], cwd: Path, settings: Settings
+) -> subprocess.Popen[str]:
     """Start a CLI in its own process group, with pipes for all three streams.
 
     Args:
@@ -226,26 +236,32 @@ def _start(provider: str, argv: list[str], env: Mapping[str, str], cwd: Path) ->
         argv: The full command.
         env: The CLI's environment, from :func:`cli_isolation.isolated_cli`.
         cwd: The directory the CLI runs in.
+        settings: Application settings, for the plan calibration gate.
 
     Returns:
         The running process; its process group id is its pid.
 
     Raises:
         CliRunError: When the binary is missing.
+        CalibrationInProgressError: When a plan calibration started after the caller's gate check.
     """
-    try:
-        return subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=cwd,
-            env=dict(env),
-            start_new_session=True,
-        )
-    except FileNotFoundError as error:
-        raise CliRunError(provider, f"{provider} is not installed", transient=False, started=False) from error
+    with calibration_state.spawn_guard(settings):
+        try:
+            process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=cwd,
+                env=dict(env),
+                start_new_session=True,
+            )
+        except FileNotFoundError as error:
+            raise CliRunError(provider, f"{provider} is not installed", transient=False, started=False) from error
+        # Quiet mode spares the plan calibrator's own CLI processes.
+        calibration_state.note_started(process.pid)
+    return process
 
 
 def _kill_group(process: subprocess.Popen[str]) -> None:
@@ -306,7 +322,7 @@ def _stream(
     Raises:
         CliRunError: When the binary is missing.
     """
-    process = _start(provider, argv, env, cwd)
+    process = _start(provider, argv, env, cwd, settings)
     timed_out = threading.Event()
 
     def expire() -> None:
@@ -510,6 +526,13 @@ def run_claude(
         + _int(usage.get("cache_read_input_tokens"))
         + _int(usage.get("cache_creation_input_tokens"))
     )
+    # Claude Code splits cache writes by lifetime when it can; else it gives one total.
+    creation = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+    write_5m = _int(creation.get("ephemeral_5m_input_tokens"))
+    write_1h = _int(creation.get("ephemeral_1h_input_tokens"))
+    if write_5m + write_1h == 0:
+        # The total counts as 1-hour writes, since Skynet marks its prompt with ttl 1h.
+        write_1h = _int(usage.get("cache_creation_input_tokens"))
     api_ms = raw.get("duration_api_ms")
     return CliCompletion(
         text=text,
@@ -517,6 +540,9 @@ def run_claude(
         completion_tokens=_int(usage.get("output_tokens")),
         model_ms=_int(api_ms) if isinstance(api_ms, int | float) and api_ms > 0 else None,
         raw=raw,
+        cache_read_tokens=_int(usage.get("cache_read_input_tokens")),
+        cache_write_5m_tokens=write_5m,
+        cache_write_1h_tokens=write_1h,
     )
 
 
@@ -702,7 +728,7 @@ def _codex_turn(
         SubscriptionRateLimitedError: When the subscription is capped.
         CliRunError: When the call fails.
     """
-    process = _start("codex", argv, env, cwd)
+    process = _start("codex", argv, env, cwd, settings)
     timed_out = threading.Event()
 
     def expire() -> None:
@@ -772,6 +798,8 @@ def _codex_turn(
         completion_tokens=_int(usage.get("outputTokens")),
         model_ms=round((times["finished"] - times.get("started", times["finished"])) * 1000),
         raw={"usage": usage},
+        # inputTokens already counts the cached part; the app server reports no cache writes.
+        cache_read_tokens=min(_int(usage.get("cachedInputTokens")), _int(usage.get("inputTokens"))),
     )
 
 

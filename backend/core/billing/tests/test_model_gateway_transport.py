@@ -1020,8 +1020,8 @@ def test_model_economy_never_batches_an_own_key_model(gateway: ModelGateway) -> 
     assert "timeout" not in config["extra"]
 
 
-def test_interaction_payload_never_batches_a_managed_economy_model(gateway: ModelGateway) -> None:
-    """Keep a completed-run interaction off batches and still strip the model's economy flag."""
+def test_no_batch_payload_never_batches_a_managed_economy_model(gateway: ModelGateway) -> None:
+    """Keep an ``allow_batch=False`` payload off batches and still strip the model's economy flag."""
     protected = gateway.protect_payload(
         {
             "economy_mode": True,
@@ -1892,6 +1892,33 @@ def test_guest_call_the_limit_refuses_is_remembered(gateway: ModelGateway) -> No
         del gateway._routes["fixture-token"]
 
     assert str(gateway.budget_refusal) == "The next operation needs up to 135 cents."
+
+
+def test_a_guest_call_can_skip_recording_its_budget_refusal(gateway: ModelGateway) -> None:
+    """Raise the refusal but keep ``budget_refusal`` empty, so a check beside the box never reads as the box's (SKY-1037).
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+    """
+
+    class _Route:
+        """Refuse every call the way the ledger does when one hold exceeds the limit."""
+
+        def dispatch(self, path: str, body: Any, **kwargs: Any) -> ModelHTTPResult:
+            """Raise the ledger's refusal."""
+            raise BudgetInsufficientError("The next operation needs up to 135 cents.")
+
+    gateway._routes["fixture-token"] = _Route()  # type: ignore[assignment]
+
+    try:
+        with pytest.raises(BudgetInsufficientError, match="135 cents"):
+            gateway.dispatch_guest(
+                "fixture-token", "/v1/chat/completions", {"model": "fixture/text"}, {}, record_refusal=False
+            )
+    finally:
+        del gateway._routes["fixture-token"]
+
+    assert gateway.budget_refusal is None
 
 
 def test_a_role_observer_sees_each_answered_model_call_of_that_role_only(gateway: ModelGateway) -> None:

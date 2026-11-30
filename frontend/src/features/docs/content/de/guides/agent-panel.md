@@ -4,12 +4,10 @@ Der Agentenbereich ist ein Chat-Assistent in Skynet. Er kann Ihre Durchläufe, D
 
 Der Bereich öffnet sich am Rand der App. Wenn Sie ihn minimieren, bleibt eine Schaltfläche mit der Beschriftung **Agent öffnen** auf dem Bildschirm. Klicken Sie darauf, um den Bereich wieder zu öffnen.
 
-Klicken Sie auf **Was ich kann**, um eine Liste der Werkzeuge des Agenten zu sehen.
-
 ### Konversationen
 
-- **Neue Konversation** startet einen leeren Chat.
-- **Frühere Konversationen** listet Ihre älteren Chats auf. Sie können sie durchsuchen, anheften, umbenennen und löschen.
+- Öffnen Sie den Modus **Chats** in der Seitenleiste, um Ihre Chats zu sehen. Klicken Sie dort auf **Neuer Chat**, um einen leeren Chat zu starten.
+- Jede Chat-Zeile hat ein Drei-Punkte-Menü mit **Anheften**, **Chat umbenennen**, **Chat kopieren** und **Löschen**.
 
 ### Eine Nachricht senden
 
@@ -22,7 +20,7 @@ Während der Agent arbeitet, bleibt das Eingabefeld verfügbar:
 - Eine als **Nicht bestätigt** markierte Nachricht hat den Agenten möglicherweise schon erreicht. Du kannst sie jederzeit bearbeiten oder löschen. Andere Nachrichten in der Warteschlange können vorher fortfahren.
 - **Stoppen** beendet die laufende Runde und pausiert die Warteschlange. Ungelesene Steuerungsnachrichten kehren zurück. Nichts startet automatisch. **Esc** im Eingabefeld bewirkt dasselbe, außer bei geöffnetem Menü oder während einer IME-Texteingabe. Esc schließt zuerst einen Vorschlag oder ein Menü dieses Eingabefelds.
 - Ist die Warteschlange pausiert und läuft keine Runde, sendet **Steuern** diese Nachricht. Danach fährt die Warteschlange der Reihe nach fort. Auch ein normaler Rundenabschluss startet die nächste Nachricht.
-- Nach der Anmeldung steuert **Enter** den Dokumentationsassistenten, sobald er eine sichere Schrittgrenze meldet. Er liest die Nachricht beim nächsten ohnehin geplanten Modellschritt. **Tab** reiht sie immer ein. Vor der Meldung, ohne Anmeldung und in geschützten Chats mit bereitgestellten Programmen reihen Enter und Tab Nachrichten ein. Nach einem Anfragelimit pausiert der Dokumentationsassistent die übrigen Nachrichten.
+- Nach der Anmeldung steuert **Enter** den Dokumentationsassistenten, sobald er eine sichere Schrittgrenze meldet. Er liest die Nachricht beim nächsten ohnehin geplanten Modellschritt. **Tab** reiht sie immer ein. Vor der Meldung und ohne Anmeldung reihen Enter und Tab Nachrichten ein. Nach einem Anfragelimit pausiert der Dokumentationsassistent die übrigen Nachrichten.
 
 ## Was der Agent kann
 
@@ -43,13 +41,11 @@ Der Agent kann auch handeln. Zu den sicheren Aktionen gehören:
 - Verfügbare Modelle finden.
 - Den Einreichungsassistenten und Ihre Einstellungen aktualisieren.
 - Einen Beispieldatensatz bereitstellen.
-- Einen Ordner erstellen.
 
 Zu den destruktiven Aktionen gehören:
 
 - Einen oder viele Durchläufe löschen.
 - Einen Durchlauf einreichen, abbrechen, klonen, erneut versuchen, fortsetzen oder neu starten, und viele Durchläufe abbrechen.
-- Einen Ordner löschen, verschieben oder aktualisieren und Durchläufe zwischen Ordnern verschieben.
 
 > [!NOTE]
 > Web-Werkzeuge (Suche, eine URL abrufen, eine Website crawlen) sind nur verfügbar, wenn auf dem Server ein Schlüssel für die Websuche eingerichtet ist. Sehen Sie sie nicht, bietet Ihre Skynet-Instanz sie nicht an.

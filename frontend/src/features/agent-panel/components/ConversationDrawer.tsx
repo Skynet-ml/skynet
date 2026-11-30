@@ -3,9 +3,9 @@
 import { EmptyState } from "@/shared/ui/empty-state";
 import { PingDot } from "@/shared/ui/ping-dot";
 import * as React from "react";
-import { DotsThree, PencilSimple, PushPin, PushPinSlash, Trash } from "@/shared/ui/icons";
+import { Reorder, useDragControls } from "motion/react";
+import { Copy, DotsThree, GitFork, PencilSimple, PushPin, Trash } from "@/shared/ui/icons";
 
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
 import { Input } from "@/shared/ui/primitives/input";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import {
@@ -13,18 +13,21 @@ import {
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
 } from "@/shared/ui/compact-popover-menu";
+import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
-import { msg } from "@/shared/lib/messages";
-import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ConversationDrawerSkeleton } from "./ConversationDrawerSkeleton";
 
 import type { ConversationSummary } from "../lib/conversation-api";
-import { SearchInput } from "@/shared/ui/search-input";
+import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
 
-interface ConversationDrawerProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+/** The date field a chat list sorts by. */
+export type ConversationSortField = "updatedAt" | "createdAt";
+
+/** The props of the chat list. */
+export interface ConversationListProps {
   conversations: ConversationSummary[];
   loading: boolean;
   /** A Local/Web switch is in progress: show the skeleton, not the other side's chats. */
@@ -33,47 +36,82 @@ interface ConversationDrawerProps {
   unreadIds: ReadonlySet<string>;
   /** Conversations with a turn still streaming or waiting in the queue. */
   busyIds: ReadonlySet<string>;
-  query: string;
-  onQueryChange: (q: string) => void;
+  /** The date that orders the rows, names their day groups and shows as their age. */
+  sortBy?: ConversationSortField;
+  /** The empty-state title; the default says that no chat exists. */
+  emptyTitle?: string;
+  /**
+   * Set when the user orders the rows by hand. The list then shows the rows in the given
+   * order with no day groups, and a drag or Alt+Arrow moves a row inside its group.
+   * It gets the ids of that group in their new order.
+   */
+  onReorder?: (ids: string[]) => void;
+  /** Show the rows with no day groups and no section labels, pinned rows first. */
+  flat?: boolean;
+  /** Hide each row's repository or folder name, as a group heading above the rows shows it. */
+  hideWorkspace?: boolean;
   onPick: (id: string) => void;
   onRename: (id: string, title: string) => void;
+  /** Copy the chat to the clipboard. */
+  onCopy: (row: ConversationSummary) => void;
+  /** Save a copy of the whole chat as a new chat. */
+  onFork: (id: string) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
   onDelete: (id: string) => void;
 }
 
-// Bucket conversations into pinned → concrete calendar dates, mirroring the
-// optimizations sidebar grouping (features/sidebar/lib/group-jobs.ts) so the
-// two histories use the same visual rhythm. Date labels follow the active
-// locale's short numeric date format.
 interface ConversationGroup {
+  key: string;
   label: string;
   rows: ConversationSummary[];
 }
 
-function groupConversationsByRecency(rows: ConversationSummary[]): ConversationGroup[] {
+const DAY_MS = 86_400_000;
+
+function dayStart(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+// Pinned, then Today, Yesterday and one group for each older calendar date,
+// as the Codex chat list does.
+function groupConversationsByRecency(
+  rows: ConversationSummary[],
+  sortBy: ConversationSortField,
+  manual: boolean,
+): ConversationGroup[] {
   const pinned: ConversationSummary[] = [];
   const dated = new Map<string, ConversationGroup>();
+  const today = dayStart(new Date());
 
   for (const row of rows) {
     if (row.pinned) {
       pinned.push(row);
       continue;
     }
-    const updated = new Date(row.updatedAt ?? 0);
-    const validDate = !Number.isNaN(updated.getTime());
-    const key = validDate
-      ? `${updated.getFullYear()}-${String(updated.getMonth() + 1).padStart(2, "0")}-${String(
-          updated.getDate(),
-        ).padStart(2, "0")}`
-      : "unknown";
-    const label = validDate
-      ? updated.toLocaleDateString(getActiveIntlLocale(), {
-          day: "2-digit",
-          month: "2-digit",
-          year: "numeric",
-        })
-      : msg("auto.features.agent.panel.components.conversationdrawer.section_unknown_date");
-    const group = dated.get(key) ?? { label, rows: [] };
+    if (manual) {
+      const group = dated.get("manual") ?? { key: "manual", label: "", rows: [] };
+      group.rows.push(row);
+      dated.set("manual", group);
+      continue;
+    }
+    const updated = new Date(row[sortBy] ?? 0);
+    let key = "unknown";
+    let label = msg("auto.features.agent.panel.components.conversationdrawer.section_unknown_date");
+    if (!Number.isNaN(updated.getTime())) {
+      const day = dayStart(updated);
+      key = String(day);
+      label =
+        day >= today
+          ? msg("auto.features.agent.panel.components.conversationdrawer.section_today")
+          : day >= today - DAY_MS
+            ? msg("auto.features.agent.panel.components.conversationdrawer.section_yesterday")
+            : updated.toLocaleDateString(getActiveIntlLocale(), {
+                day: "numeric",
+                month: "short",
+                year: "numeric",
+              });
+    }
+    const group = dated.get(key) ?? { key, label, rows: [] };
     group.rows.push(row);
     dated.set(key, group);
   }
@@ -81,6 +119,7 @@ function groupConversationsByRecency(rows: ConversationSummary[]): ConversationG
   const groups: ConversationGroup[] = [];
   if (pinned.length > 0) {
     groups.push({
+      key: "pinned",
       label: msg("auto.features.agent.panel.components.conversationdrawer.section_pinned"),
       rows: pinned,
     });
@@ -89,132 +128,221 @@ function groupConversationsByRecency(rows: ConversationSummary[]): ConversationG
   return groups;
 }
 
-export function ConversationDrawer(props: ConversationDrawerProps) {
-  const {
-    open,
-    onOpenChange,
-    conversations,
-    loading,
-    swapping = false,
-    activeId,
-    unreadIds,
-    busyIds,
-    query,
-    onQueryChange,
-    onPick,
-    onRename,
-    onTogglePin,
-    onDelete,
-  } = props;
-  const groups = groupConversationsByRecency(conversations);
-  // Dock on the same edge as the agent panel (logical `end`): right in LTR,
-  // left in RTL. The Sheet's `side` is physical, so map direction → side.
-  const drawerSide = getActiveDir() === "rtl" ? "left" : "right";
+const AGE_UNITS = [
+  { unit: "minute", ms: 60_000, below: 60 },
+  { unit: "hour", ms: 3_600_000, below: 24 },
+  { unit: "day", ms: DAY_MS, below: 7 },
+  { unit: "week", ms: 7 * DAY_MS, below: 5 },
+] as const;
 
-  return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side={drawerSide}
-        className="flex w-full flex-col p-0 sm:w-[min(420px,90vw)] sm:max-w-none"
-      >
-        <SheetHeader className="border-b border-border/40 p-3">
-          <SheetTitle className="text-center">
-            {msg("auto.features.agent.panel.components.conversationdrawer.title")}
-          </SheetTitle>
-          <div className="mt-2">
-            <SearchInput
-              size="sm"
-              value={query}
-              onChange={(e) => onQueryChange(e.target.value)}
-              placeholder={msg(
-                "auto.features.agent.panel.components.conversationdrawer.search_placeholder",
-              )}
-              className="text-[0.8125rem]"
-            />
-          </div>
-        </SheetHeader>
-
-        <div className="flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
-          {swapping || (loading && conversations.length === 0) ? (
-            <ConversationDrawerSkeleton />
-          ) : conversations.length === 0 ? (
-            <EmptyState
-              variant="list"
-              title={
-                query.trim()
-                  ? msg("auto.features.agent.panel.components.conversationdrawer.no_results")
-                  : msg("auto.features.agent.panel.components.conversationdrawer.empty")
-              }
-            />
-          ) : (
-            <div className="swap-in">
-              {groups.map((group) => (
-                <Section
-                  key={group.label}
-                  label={group.label}
-                  rows={group.rows}
-                  activeId={activeId}
-                  unreadIds={unreadIds}
-                  busyIds={busyIds}
-                  onPick={onPick}
-                  onRename={onRename}
-                  onTogglePin={onTogglePin}
-                  onDelete={onDelete}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      </SheetContent>
-    </Sheet>
-  );
+/**
+ * Format how long ago a chat changed, in the short form of the Codex list ("5m", "2h", "3d", "1w").
+ *
+ * Args:
+ *   iso: The chat's last update time.
+ *
+ * Returns:
+ *   The short age, "now" under a minute, or a short date past four weeks.
+ */
+function shortAge(iso: string | null | undefined): string {
+  const date = new Date(iso ?? "");
+  if (Number.isNaN(date.getTime())) return "";
+  const diff = Math.max(0, Date.now() - date.getTime());
+  if (diff < 60_000) return msg("auto.shared.lib.formatters.literal.1");
+  const locale = getActiveIntlLocale();
+  for (const { unit, ms, below } of AGE_UNITS) {
+    const n = Math.floor(diff / ms);
+    if (n < below) {
+      return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow" }).format(
+        n,
+      );
+    }
+  }
+  // Narrow months read as minutes in English ("2m"), so older chats show a date.
+  return date.toLocaleDateString(locale, { day: "numeric", month: "short" });
 }
 
-interface SectionProps {
-  label: string;
-  rows: ConversationSummary[];
-  activeId: string | null;
-  unreadIds: ReadonlySet<string>;
-  busyIds: ReadonlySet<string>;
-  onPick: (id: string) => void;
-  onRename: (id: string, title: string) => void;
-  onTogglePin: (id: string, pinned: boolean) => void;
-  onDelete: (id: string) => void;
-}
-
-function Section({
-  label,
-  rows,
+/**
+ * The grouped chat history (pinned, then by date), with its loading and empty states.
+ * The sidebar's Chats view shows it.
+ */
+export function ConversationList({
+  conversations,
+  loading,
+  swapping = false,
   activeId,
   unreadIds,
   busyIds,
+  sortBy = "updatedAt",
+  emptyTitle,
+  onReorder,
+  flat = false,
+  hideWorkspace = false,
   onPick,
   onRename,
+  onCopy,
+  onFork,
   onTogglePin,
   onDelete,
-}: SectionProps) {
-  if (rows.length === 0) return null;
+}: ConversationListProps) {
+  // What a screen reader hears after a keyboard move.
+  const [moveStatus, setMoveStatus] = React.useState("");
+  const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
+  const [deleting, setDeleting] = React.useState<ConversationSummary | null>(null);
+
+  const skeleton = swapping || (loading && conversations.length === 0);
+  // A chat that leaves the list (deleted, filtered out, or behind the skeleton)
+  // drops its open dialog, so the dialog does not come back with the row.
+  const listed = (target: ConversationSummary | null) =>
+    !target || (!skeleton && conversations.some((c) => c.id === target.id));
+  if (!listed(renaming)) setRenaming(null);
+  if (!listed(deleting)) setDeleting(null);
+
+  if (skeleton) return <ConversationDrawerSkeleton />;
+  if (conversations.length === 0) {
+    return (
+      <EmptyState
+        variant="list"
+        title={emptyTitle ?? msg("auto.features.agent.panel.components.conversationdrawer.empty")}
+      />
+    );
+  }
   return (
-    <div className="mt-3">
-      <div className="px-2 pb-1 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
-        {label}
-      </div>
-      <ul className="space-y-0.5">
-        {rows.map((row) => (
+    <div className="swap-in">
+      {groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat).map((group) => {
+        const ids = group.rows.map((row) => row.id);
+        const move = (id: string, delta: number) => {
+          const from = ids.indexOf(id);
+          const to = from + delta;
+          if (!onReorder || to < 0 || to >= ids.length) return;
+          const next = [...ids];
+          next[from] = ids[to]!;
+          next[to] = id;
+          onReorder(next);
+          setMoveStatus(
+            formatMsg("sidebar.chats.moved_position", { position: to + 1, count: ids.length }),
+          );
+        };
+        const rows = group.rows.map((row) => (
           <ConversationRow
             key={row.id}
             row={row}
             active={row.id === activeId}
             unread={unreadIds.has(row.id)}
             busy={busyIds.has(row.id)}
+            age={shortAge(row[sortBy])}
+            hideWorkspace={hideWorkspace}
+            onMove={onReorder ? (delta) => move(row.id, delta) : undefined}
             onPick={onPick}
-            onRename={onRename}
             onTogglePin={onTogglePin}
-            onDelete={onDelete}
+            renaming={renaming?.id === row.id}
+            onRenameStart={() => setRenaming(row)}
+            onRenameEnd={(title) => {
+              if (title && title !== row.title) onRename(row.id, title);
+              setRenaming(null);
+            }}
+            onCopy={() => onCopy(row)}
+            onFork={() => onFork(row.id)}
+            onDelete={() => setDeleting(row)}
           />
-        ))}
-      </ul>
+        ));
+        return (
+          <div key={group.key} className="mt-2 first:mt-0">
+            {group.label && !flat && (
+              <div className="px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+                {group.label}
+              </div>
+            )}
+            {onReorder ? (
+              <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
+                {rows}
+              </Reorder.Group>
+            ) : (
+              <ul>{rows}</ul>
+            )}
+          </div>
+        );
+      })}
+      {onReorder && (
+        <div role="status" aria-live="polite" className="sr-only">
+          {moveStatus}
+        </div>
+      )}
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        variant="danger"
+        title={msg("auto.features.agent.panel.components.conversationdrawer.delete_title")}
+        description={msg("auto.features.agent.panel.components.conversationdrawer.delete_body")}
+        confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+        cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
+        onConfirm={() => {
+          if (deleting) onDelete(deleting.id);
+          setDeleting(null);
+        }}
+      />
     </div>
+  );
+}
+
+const REVEAL_STEP_MS = 30;
+const REVEAL_GRAPHEME_MS = 90;
+// Letters of these scripts join or stack, so a title in one of them shows word by word.
+const JOINING_SCRIPT =
+  /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}]/u;
+
+/**
+ * Split a title into the parts that show one after the other.
+ *
+ * Args:
+ *   text: The chat title.
+ *
+ * Returns:
+ *   The graphemes of the title, or its words when its letters join.
+ */
+function revealParts(text: string): string[] {
+  if (typeof Intl.Segmenter !== "function") return Array.from(text);
+  const granularity = JOINING_SCRIPT.test(text) ? "word" : "grapheme";
+  return Array.from(new Intl.Segmenter(undefined, { granularity }).segment(text), (s) => s.segment);
+}
+
+/**
+ * A chat title that shows a new text one grapheme after the other, each from a blur,
+ * as the session list of the Claude desktop app does. The first text shows at once.
+ *
+ * Args:
+ *   text: The title to show.
+ *   from: The title the row showed before this component mounted, when it showed one.
+ */
+function RevealTitle({ text, from = text }: { text: string; from?: string }) {
+  const [shown, setShown] = React.useState(from);
+  const [revealing, setRevealing] = React.useState(false);
+  if (text !== shown) {
+    setShown(text);
+    setRevealing(true);
+  }
+  const parts = React.useMemo(() => (revealing ? revealParts(text) : []), [revealing, text]);
+  React.useEffect(() => {
+    if (!revealing) return;
+    // Plain text comes back after the last part, so the letters shape and truncate as one run.
+    const timer = window.setTimeout(
+      () => setRevealing(false),
+      parts.length * REVEAL_STEP_MS + REVEAL_GRAPHEME_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [revealing, parts]);
+  if (!revealing) return text;
+  return (
+    <>
+      <span className="sr-only">{text}</span>
+      <span aria-hidden="true" className="title-reveal">
+        {parts.map((part, index) => (
+          <span key={index} style={{ "--i": index } as React.CSSProperties}>
+            {part}
+          </span>
+        ))}
+      </span>
+    </>
   );
 }
 
@@ -223,10 +351,68 @@ interface RowProps {
   active: boolean;
   unread: boolean;
   busy: boolean;
+  /** The short age that shows at the row's end. */
+  age: string;
+  /** Hide the repository or folder name. */
+  hideWorkspace: boolean;
+  /** Set when the user can move the row: called with -1 (up) or 1 (down). */
+  onMove?: (delta: number) => void;
   onPick: (id: string) => void;
-  onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
-  onDelete: (id: string) => void;
+  /** The row shows its title in a text field. */
+  renaming: boolean;
+  onRenameStart: () => void;
+  /** Called with the trimmed new title, or null when the user cancels. */
+  onRenameEnd: (title: string | null) => void;
+  onCopy: () => void;
+  onFork: () => void;
+  onDelete: () => void;
+}
+
+/**
+ * The text field that takes the place of a chat row while the user renames the chat.
+ * Enter or a click outside saves; Escape cancels.
+ *
+ * Args:
+ *   title: The chat's title before the rename.
+ *   onEnd: Called one time, with the trimmed text, or null on Escape.
+ */
+function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | null) => void }) {
+  const [draft, setDraft] = React.useState(title);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  // Enter ends the rename, which removes the field; that blur must not end it again.
+  const ended = React.useRef(false);
+  const end = (value: string | null) => {
+    if (ended.current) return;
+    ended.current = true;
+    onEnd(value);
+  };
+  React.useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+  return (
+    <div className="px-2 py-1.5">
+      <Input
+        ref={inputRef}
+        type="text"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            end(draft.trim());
+          }
+          if (e.key === "Escape") end(null);
+        }}
+        onBlur={() => end(draft.trim())}
+        maxLength={120}
+        aria-label={msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
+        className="h-7 px-2 text-[0.6875rem] font-medium"
+        dir="auto"
+      />
+    </div>
+  );
 }
 
 function ConversationRow({
@@ -234,168 +420,218 @@ function ConversationRow({
   active,
   unread,
   busy,
+  age,
+  hideWorkspace,
+  onMove,
   onPick,
-  onRename,
   onTogglePin,
+  renaming,
+  onRenameStart,
+  onRenameEnd,
+  onCopy,
+  onFork,
   onDelete,
 }: RowProps) {
-  const [editing, setEditing] = React.useState(false);
-  const [draft, setDraft] = React.useState(row.title);
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const controls = useDragControls();
+  // A drag that ends on the row also sends a click; that click must not open the chat.
+  const dragged = React.useRef(false);
+  const showUnread = unread && !active;
+  const title =
+    row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
 
-  React.useEffect(() => {
-    if (!editing) setDraft(row.title);
-  }, [editing, row.title]);
-
-  const commit = React.useCallback(() => {
-    const trimmed = draft.trim();
-    setEditing(false);
-    if (!trimmed || trimmed === row.title) return;
-    onRename(row.id, trimmed);
-  }, [draft, onRename, row.id, row.title]);
-
-  if (editing) {
-    return (
-      <li>
-        <div className="px-2 py-1.5">
-          <Input
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commit}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                commit();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                setEditing(false);
-              }
-            }}
-            className="h-7 text-[0.8125rem]"
-          />
-        </div>
-      </li>
-    );
+  // The rename field takes the place of the title, so the title mounts again after a rename.
+  // It starts from the title of before the rename, so a changed title shows part by part.
+  const [wasRenaming, setWasRenaming] = React.useState(renaming);
+  const [titleBeforeRename, setTitleBeforeRename] = React.useState<string>();
+  if (renaming !== wasRenaming) {
+    setWasRenaming(renaming);
+    if (renaming) setTitleBeforeRename(title);
   }
-
-  return (
-    <li>
-      <div
+  const body = renaming ? (
+    <RenameField title={row.title} onEnd={onRenameEnd} />
+  ) : (
+    // The same box, type and spacing as an optimization row, so the two lists line up.
+    <div
+      className={cn(
+        "flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 py-2 text-[0.6875rem] transition-all duration-150 lg:min-h-0",
+        active
+          ? "bg-sidebar-accent text-sidebar-accent-foreground"
+          : cn(
+              "hover:bg-sidebar-accent/30 hover:text-foreground",
+              menuOpen && "bg-sidebar-accent/30",
+              showUnread ? "text-foreground" : "text-muted-foreground",
+            ),
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => {
+          if (!dragged.current) onPick(row.id);
+        }}
+        onPointerDown={onMove ? (e) => controls.start(e) : undefined}
+        onKeyDown={
+          onMove
+            ? (e) => {
+                if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                e.preventDefault();
+                onMove(e.key === "ArrowUp" ? -1 : 1);
+              }
+            : undefined
+        }
+        aria-current={active ? "page" : undefined}
         className={cn(
-          "group flex min-h-[44px] items-center gap-1.5 rounded-md px-2 py-1.5 cursor-pointer",
-          active ? "bg-accent" : "hover:bg-accent/60",
+          "flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-2 overflow-hidden rounded-sm text-start lg:min-h-0",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
         )}
-        onClick={() => onPick(row.id)}
       >
         {busy ? (
           <span aria-label={msg("agent.parallel.busy_indicator")} className="shrink-0">
             <PingDot size="sm" tone="agent" />
           </span>
         ) : (
-          unread &&
-          !active && (
+          showUnread && (
             <span
               aria-label={msg(
                 "auto.features.agent.panel.components.conversationdrawer.unread_indicator",
               )}
-              className="size-1.5 rounded-full bg-primary-fill shrink-0"
+              className="size-1.5 shrink-0 rounded-full bg-primary-fill"
             />
           )
         )}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1 truncate text-[0.8125rem]">
-            {row.pinned && <PushPin className="size-3 text-muted-foreground shrink-0" />}
-            <span className={cn("truncate", unread && !active && "font-semibold text-foreground")}>
-              {row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled")}
-            </span>
-            {row.source === "hosted" && (
-              <span className="shrink-0 rounded border border-border px-1 text-[0.625rem] font-medium text-muted-foreground">
-                {msg("agent.web_chat.tag")}
-              </span>
-            )}
-          </div>
-          {row.preview && (
-            <div className="truncate text-[0.6875rem] text-muted-foreground">{row.preview}</div>
-          )}
-        </div>
-        <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
-          <PopoverPrimitive.Trigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={(e) => {
-                e.stopPropagation();
-              }}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
-              autoTooltip={false}
-              aria-label={msg("auto.features.agent.panel.components.conversationdrawer.row_menu")}
-            >
-              <DotsThree
-                className={cn(
-                  "size-3.5 transition-colors duration-150 motion-reduce:transition-none",
-                  menuOpen && "text-foreground",
-                )}
-                aria-hidden="true"
-              />
-            </Button>
-          </PopoverPrimitive.Trigger>
-          <PopoverPrimitive.Portal>
-            <PopoverPrimitive.Content
-              align="end"
-              side="bottom"
-              sideOffset={6}
-              collisionPadding={8}
-              className={COMPACT_POPOVER_PANEL_CLASS}
-              onClick={(e) => e.stopPropagation()}
-            >
+        <span className="block min-w-0 flex-1 truncate font-medium leading-tight" title={title}>
+          <RevealTitle text={title} from={titleBeforeRename} />
+        </span>
+        {row.workspace && !hideWorkspace && (
+          <span
+            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70"
+            title={workspaceFullName(row.workspace)}
+            dir="auto"
+          >
+            {workspaceShortName(row.workspace)}
+          </span>
+        )}
+        {row.source === "hosted" && (
+          <span className="shrink-0 rounded border border-border px-1 text-[0.625rem] font-medium text-muted-foreground">
+            {msg("agent.web_chat.tag")}
+          </span>
+        )}
+        {row.pinned && (
+          <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
+        )}
+        <span className="shrink-0 text-[0.625rem] tabular-nums text-muted-foreground/70">
+          {age}
+        </span>
+      </button>
+      <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        <PopoverPrimitive.Trigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={(e) => {
+              e.stopPropagation();
+            }}
+            autoTooltip={false}
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+            aria-label={msg("auto.features.agent.panel.components.conversationdrawer.row_menu")}
+          >
+            <DotsThree
+              className={cn(
+                "size-3.5 transition-colors duration-150 motion-reduce:transition-none",
+                menuOpen && "text-foreground",
+              )}
+              aria-hidden="true"
+            />
+          </Button>
+        </PopoverPrimitive.Trigger>
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Content
+            align="end"
+            side="bottom"
+            sideOffset={6}
+            collisionPadding={8}
+            className={COMPACT_POPOVER_PANEL_CLASS}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <PopoverPrimitive.Close asChild>
+              <button type="button" onClick={onRenameStart} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">
+                  {msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
+                </span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button type="button" onClick={onCopy} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <Copy className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("agent.copy_chat.label")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
+              <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
+                <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
+            <PopoverPrimitive.Close asChild>
               <button
                 type="button"
-                onClick={() => {
-                  setEditing(true);
-                  setMenuOpen(false);
-                }}
+                onClick={() => onTogglePin(row.id, !row.pinned)}
                 className={COMPACT_POPOVER_ITEM_CLASS}
               >
-                <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} />
-                {msg("auto.features.agent.panel.components.conversationdrawer.rename")}
+                <PushPin
+                  className={cn(COMPACT_POPOVER_ICON_CLASS, row.pinned && "text-foreground")}
+                  aria-hidden="true"
+                />
+                <span className="flex-1 text-start">
+                  {row.pinned
+                    ? msg("auto.features.agent.panel.components.conversationdrawer.unpin")
+                    : msg("auto.features.agent.panel.components.conversationdrawer.pin")}
+                </span>
               </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
               <button
                 type="button"
-                onClick={() => {
-                  onTogglePin(row.id, !row.pinned);
-                  setMenuOpen(false);
-                }}
-                className={COMPACT_POPOVER_ITEM_CLASS}
-              >
-                {row.pinned ? (
-                  <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} />
-                ) : (
-                  <PushPin className={COMPACT_POPOVER_ICON_CLASS} />
-                )}
-                {row.pinned
-                  ? msg("auto.features.agent.panel.components.conversationdrawer.unpin")
-                  : msg("auto.features.agent.panel.components.conversationdrawer.pin")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onDelete(row.id);
-                  setMenuOpen(false);
-                }}
+                onClick={onDelete}
                 className={cn(
                   COMPACT_POPOVER_ITEM_CLASS,
                   "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
                 )}
               >
-                <Trash className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")} />
-                {msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+                <Trash
+                  className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")}
+                  aria-hidden="true"
+                />
+                <span className="flex-1 text-start">
+                  {msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+                </span>
               </button>
-            </PopoverPrimitive.Content>
-          </PopoverPrimitive.Portal>
-        </PopoverPrimitive.Root>
-      </div>
-    </li>
+            </PopoverPrimitive.Close>
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
+    </div>
+  );
+  if (!onMove) return <li className="group/row relative">{body}</li>;
+  return (
+    <Reorder.Item
+      value={row.id}
+      dragListener={false}
+      dragControls={controls}
+      onDragStart={() => {
+        dragged.current = true;
+      }}
+      onDragEnd={() => {
+        window.setTimeout(() => {
+          dragged.current = false;
+        }, 0);
+      }}
+      className="group/row relative select-none"
+    >
+      {body}
+    </Reorder.Item>
   );
 }

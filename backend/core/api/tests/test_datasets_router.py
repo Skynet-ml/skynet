@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from core.exceptions import AppError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
 
+from ...storage.models import Base
+from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..routers import datasets as datasets_router
+from ..routers.dataset_library import create_dataset_library_router
 from ..routers.datasets import create_datasets_router
 from .mocks import FakeJobStore
 
@@ -162,9 +171,7 @@ def test_get_staged_dataset_is_scoped_to_owner(
 ) -> None:
     """A dataset staged by another user is invisible (404), not readable."""
     client, store = staged_client
-    staged_id = store.stage_dataset(
-        username="mallory", dataset_filename="d.json", rows=[{"q": "x", "a": "y"}]
-    )
+    staged_id = store.stage_dataset(username="mallory", dataset_filename="d.json", rows=[{"q": "x", "a": "y"}])
 
     resp = client.get(f"/datasets/staged/{staged_id}")
 
@@ -214,9 +221,7 @@ def test_profile_inline_dataset_ignores_staged_id(
 ) -> None:
     """An inline dataset wins; a staged id alongside it is not rehydrated."""
     client, store = staged_client
-    staged_id = store.stage_dataset(
-        username="alice", dataset_filename="d.json", rows=[{"q": "x", "a": "y"}]
-    )
+    staged_id = store.stage_dataset(username="alice", dataset_filename="d.json", rows=[{"q": "x", "a": "y"}])
 
     resp = client.post(
         "/datasets/profile",
@@ -306,3 +311,211 @@ def test_column_roles_accept_a_file_wider_than_100_columns(datasets_client: Test
     wizard_state = resp.json()["wizard_state"]
     assert wizard_state["dataset_columns"] == columns
     assert wizard_state["columns_configured"] is True
+
+
+def test_validate_warns_when_too_few_cases_are_held_out(datasets_client: TestClient) -> None:
+    """Under five rows the split is valid but warns that no case is held out; five rows warn nothing."""
+    fractions = {"train": 0.5, "val": 0.25, "test": 0.25}
+    small = datasets_client.post("/datasets/validate", json={"row_count": 4, "fractions": fractions}).json()
+    assert small["valid"] is True
+    assert len(small["warnings"]) == 1
+    assert "not a held-out result" in small["warnings"][0]
+    enough = datasets_client.post("/datasets/validate", json={"row_count": 5, "fractions": fractions}).json()
+    assert enough["warnings"] == []
+
+
+def test_rows_for_agent_returns_three_cut_rows_of_the_staged_dataset(
+    staged_client: tuple[TestClient, FakeJobStore],
+) -> None:
+    """The agent reads at most three real rows by staged id, each long value cut (SKY-752)."""
+    client, store = staged_client
+    rows = [{"q": f"q{i}", "a": i, "essay": "x" * 1000} for i in range(5)]
+    staged_id = store.stage_dataset(username="alice", dataset_filename="d.json", rows=rows)
+
+    resp = client.get("/datasets/rows-for-agent", params={"staged_dataset_id": staged_id})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["row_count"] == 5
+    assert [row["q"] for row in body["rows"]] == ["q0", "q1", "q2"]
+    assert [row["a"] for row in body["rows"]] == [0, 1, 2]
+    assert len(body["rows"][0]["essay"]) == 301
+    assert body["rows"][0]["essay"].endswith("…")
+    assert store.get_staged_dataset(staged_id, "alice") == rows
+
+
+def test_rows_for_agent_without_a_staged_dataset_returns_404(
+    staged_client: tuple[TestClient, FakeJobStore],
+) -> None:
+    """No staged id, or an id of another user, is a 404, never an empty list (SKY-752)."""
+    client, store = staged_client
+    other = store.stage_dataset(username="bob", dataset_filename="d.json", rows=[{"q": "x"}])
+
+    missing = client.get("/datasets/rows-for-agent")
+    foreign = client.get("/datasets/rows-for-agent", params={"staged_dataset_id": other})
+
+    assert missing.status_code == 404
+    assert foreign.status_code == 404
+    assert foreign.json()["detail"] == "dataset.staged.not_found"
+
+
+def test_rows_for_agent_caps_columns_names_and_total_size(
+    staged_client: tuple[TestClient, FakeJobStore],
+) -> None:
+    """A wide table with long column names stays small: 30 columns, cut names, a total cap (SKY-752)."""
+    client, store = staged_client
+    rows = [{f"{col:03d}{'c' * 300}": "v" * 300 for col in range(200)} for _ in range(3)]
+    staged_id = store.stage_dataset(username="alice", dataset_filename="d.json", rows=rows)
+
+    body = client.get("/datasets/rows-for-agent", params={"staged_dataset_id": staged_id}).json()
+
+    assert body["column_count"] == 200
+    assert len(body["rows"]) == 1
+    assert all(len(row) == 30 for row in body["rows"])
+    assert all(len(name) == 81 for row in body["rows"] for name in row)
+    assert len(json.dumps(body["rows"], ensure_ascii=False)) <= 12_000
+
+
+def test_rows_for_agent_keeps_cut_column_names_unique(
+    staged_client: tuple[TestClient, FakeJobStore],
+) -> None:
+    """Names that share their first 80 characters stay apart, so no column is lost (SKY-752)."""
+    client, store = staged_client
+    prefix = "p" * 97
+    rows = [{f"{prefix}a": 1, f"{prefix}b": 2, f"{prefix}c": 3}]
+    staged_id = store.stage_dataset(username="alice", dataset_filename="d.json", rows=rows)
+
+    row = client.get("/datasets/rows-for-agent", params={"staged_dataset_id": staged_id}).json()["rows"][0]
+
+    cut = "p" * 80 + "…"
+    assert row == {cut: 1, f"{cut}#2": 2, f"{cut}#3": 3}
+
+
+def test_rows_for_agent_keeps_one_row_with_escaped_values_under_the_total_cap(
+    staged_client: tuple[TestClient, FakeJobStore],
+) -> None:
+    """Values that JSON escapes to many characters still give an answer under the total cap (SKY-752)."""
+    client, store = staged_client
+    rows = [{f"c{col}": '"\n\x01' * 100 for col in range(30)} for _ in range(3)]
+    staged_id = store.stage_dataset(username="alice", dataset_filename="d.json", rows=rows)
+
+    body = client.get("/datasets/rows-for-agent", params={"staged_dataset_id": staged_id}).json()
+
+    assert len(body["rows"]) == 1
+    assert "c0" in body["rows"][0]
+    assert len(json.dumps(body["rows"], ensure_ascii=False)) <= 12_000
+
+
+def test_rows_for_agent_schema_names_any_dataset_not_only_a_staged_one() -> None:
+    """The route also serves library datasets, so the row count says "dataset" (SKY-752)."""
+    schema = datasets_router.DatasetRowsForAgentResponse.model_json_schema()
+
+    assert schema["properties"]["row_count"]["description"] == "Rows in the whole dataset."
+
+
+def test_rows_for_agent_shows_nested_cells_as_json(
+    staged_client: tuple[TestClient, FakeJobStore],
+) -> None:
+    """A dict or list cell reads as JSON text, not a Python repr (SKY-752)."""
+    client, store = staged_client
+    rows = [{"meta": {"lang": "עברית", "ok": True}, "tags": ["a", None]}]
+    staged_id = store.stage_dataset(username="alice", dataset_filename="d.json", rows=rows)
+
+    row = client.get("/datasets/rows-for-agent", params={"staged_dataset_id": staged_id}).json()["rows"][0]
+
+    assert row == {"meta": '{"lang": "עברית", "ok": true}', "tags": '["a", null]'}
+
+
+class _MemStore(RemoteDBJobStore):
+    """In-memory SQLite job store with the dataset-library tables (no pgvector)."""
+
+    def __init__(self) -> None:
+        """Build an in-memory SQLite engine and create the ORM tables."""
+        self._engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(self._engine)
+        self._session_factory = sessionmaker(bind=self._engine)
+
+
+def _library_client(store: _MemStore, username: str) -> TestClient:
+    """Mount the datasets and library routers on one store, authed as ``username``.
+
+    Args:
+        store: Backing store both routers read and write.
+        username: Identity the auth dependency resolves to.
+
+    Returns:
+        A ``TestClient`` over both routers.
+    """
+    app = FastAPI()
+    app.include_router(create_datasets_router(job_store=store))
+    app.include_router(create_dataset_library_router(job_store=store))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=username, role="user", groups=()
+    )
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def test_rows_for_agent_reads_a_saved_library_dataset_of_the_owner() -> None:
+    """A library dataset is read by its id with the same caps, and only by a user who can open it (SKY-752)."""
+    store = _MemStore()
+    alice = _library_client(store, "alice")
+    rows = [{"q": f"q{i}", "essay": "x" * 1000} for i in range(5)]
+    saved = alice.post(
+        "/datasets/library",
+        json={
+            "name": "Essays",
+            "source": "upload",
+            "dataset": rows,
+            "column_schema": {"column_order": ["q", "essay"], "column_roles": {"q": "input", "essay": "output"}},
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    dataset_id = saved.json()["dataset"]["id"]
+
+    resp = alice.get("/datasets/rows-for-agent", params={"source_dataset_id": dataset_id})
+    foreign = _library_client(store, "bob").get("/datasets/rows-for-agent", params={"source_dataset_id": dataset_id})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["row_count"] == 5
+    assert [row["q"] for row in body["rows"]] == ["q0", "q1", "q2"]
+    assert len(body["rows"][0]["essay"]) == 301
+    assert foreign.status_code == 404
+
+
+def test_rows_for_agent_never_reads_the_library_when_a_staged_id_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired staged id is a 404, never another dataset's rows; a missing library dataset is its own 404 (SKY-752).
+
+    The wizard can hold a library id from an earlier pick next to the staged
+    id of a newer upload, so the library rows can belong to another file.
+    """
+    store = _MemStore()
+    alice = _library_client(store, "alice")
+    saved = alice.post(
+        "/datasets/library",
+        json={
+            "name": "Mail",
+            "source": "upload",
+            "dataset": [{"q": "hello"}],
+            "column_schema": {"column_order": ["q"], "column_roles": {"q": "input"}},
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    dataset_id = saved.json()["dataset"]["id"]
+
+    expired = alice.get(
+        "/datasets/rows-for-agent", params={"staged_dataset_id": "expired", "source_dataset_id": dataset_id}
+    )
+    assert expired.status_code == 404
+    assert expired.json()["detail"] == "dataset.staged.not_found"
+
+    monkeypatch.setattr(datasets_router.DatasetLibraryStore, "get_rows", lambda _self, _dataset_id: None)
+    no_rows = alice.get("/datasets/rows-for-agent", params={"source_dataset_id": dataset_id})
+    assert no_rows.status_code == 404
+    assert no_rows.json()["detail"] == t_en("dataset.library.not_found")

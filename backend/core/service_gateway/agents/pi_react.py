@@ -23,7 +23,7 @@ Pi owns the loop; this module keeps the program's contract:
 * **Models without native tool calls.** A local CLI subscription route
   (SKY-245) answers in DSPy's ``[[ ## tool_calls ## ]]`` text protocol. The
   relay renders that protocol with the same adapter, parses the reply with
-  it and hands Pi the calls as one native tool-call chunk.
+  it and hands Pi the calls as native tool-call chunks.
 
 The setup agent and the workspace coding agent run here.
 """
@@ -34,6 +34,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from typing import Any
 
 import anyio
@@ -46,7 +47,14 @@ from dspy.utils.exceptions import AdapterParseError, format_error_for_lm
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from ..optimization.retrying_react import PARSE_RETRY_ATTEMPTS
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
-from .pi_bridge import PiEventTranslator, ToolOutcome, run_pi_turn, turn_stopped
+from .pi_bridge import (
+    ARGS_PATCH_INTERVAL,
+    STREAMED_CONTENT_TOOLS,
+    PiEventTranslator,
+    ToolOutcome,
+    run_pi_turn,
+    turn_stopped,
+)
 from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
 
 logger = logging.getLogger(__name__)
@@ -58,6 +66,25 @@ _SUBMIT_NOT_ALONE = (
     "Not delivered: `submit` was called beside other tools, before their results existed. "
     "Read those results, then call `submit` alone."
 )
+# A provider that sends a whole artifact call in one chunk, and the
+# whole-output fallbacks below, would fill the artifact pane in one step
+# (SKY-1063). The relay sends that call's arguments in timed slices instead.
+# Only the artifact tools stream into the pane, so other calls never wait. A
+# chunk at or below _SLICE_ABOVE already reads as streamed, so it goes whole.
+# The gap is above the translator interval, so Pi's timing jitter does not
+# merge two slices into one patch. The wait budget holds the added wait to
+# about one second for each model call.
+_SLICE_ABOVE = 1000
+_SLICE_CHARS = 200
+_MAX_SLICES = 8
+_SLICE_GAP_SECONDS = ARGS_PATCH_INTERVAL * 1.5
+
+
+@dataclass
+class _PaceBudget:
+    """The waits one model call may still add between slices."""
+
+    waits: int = _MAX_SLICES
 
 
 def _without_text_reasoning(signature: type[dspy.Signature]) -> type[dspy.Signature]:
@@ -189,6 +216,90 @@ def output_chunk(output: Any) -> str:
     )
 
 
+def _sliced(chunk: dict[str, Any], names: dict[int, str]) -> list[dict[str, Any]]:
+    """Split a chunk whose artifact tool-call arguments are long into several chunks.
+
+    Pi sends one ``toolcall_delta`` for each chunk, so a call that arrives
+    whole would reach the artifact pane as one patch (SKY-1063).
+
+    Args:
+        chunk: One OpenAI stream chunk.
+        names: The tool name of each call index seen so far in this stream.
+            Later chunks of a streamed call carry no name.
+
+    Returns:
+        The chunk alone, or its pieces in order. The first piece keeps the
+        text. The first piece of each call keeps that call's id and name. The
+        last piece keeps the finish reason and the usage.
+    """
+    choices = chunk.get("choices") or []
+    calls = ((choices[0].get("delta") or {}).get("tool_calls") or []) if len(choices) == 1 else []
+    calls = [
+        {**call, "index": position if call.get("index") is None else call["index"]}
+        for position, call in enumerate(calls)
+    ]
+
+    def sliceable(call: dict[str, Any]) -> bool:
+        """Tell whether a call streams into the pane and has long arguments.
+
+        Args:
+            call: One tool-call delta, with its index set.
+
+        Returns:
+            True when the relay should send the call in slices.
+        """
+        function = call.get("function") or {}
+        name = function.get("name") or names.get(call["index"])
+        return name in STREAMED_CONTENT_TOOLS and len(function.get("arguments") or "") > _SLICE_ABOVE
+
+    if not any(sliceable(call) for call in calls):
+        return [chunk]
+    choice = choices[0]
+    deltas: list[dict[str, Any]] = []
+    for call in calls:
+        function = call.get("function") or {}
+        arguments = function.get("arguments") or ""
+        size = max(_SLICE_CHARS, -(-len(arguments) // _MAX_SLICES)) if sliceable(call) else max(len(arguments), 1)
+        deltas.append({"tool_calls": [{**call, "function": {**function, "arguments": arguments[:size]}}]})
+        for start in range(size, len(arguments), size):
+            part = {"index": call["index"], "function": {"arguments": arguments[start : start + size]}}
+            deltas.append({"tool_calls": [part]})
+    deltas[0] = {**{key: value for key, value in choice["delta"].items() if key != "tool_calls"}, **deltas[0]}
+    pieces = []
+    for number, delta in enumerate(deltas):
+        last = number == len(deltas) - 1
+        piece = {key: value for key, value in chunk.items() if last or key != "usage"}
+        piece["choices"] = [{**choice, "delta": delta, "finish_reason": choice.get("finish_reason") if last else None}]
+        pieces.append(piece)
+    return pieces
+
+
+async def _paced(chunk_json: str, names: dict[int, str], budget: _PaceBudget) -> AsyncIterator[str]:
+    """Relay one chunk to Pi, as timed pieces when an artifact call in it is long.
+
+    Pieces sent at once would reach the browser in one read and show in one
+    render, so a short wait between them lets the pane fill in steps. When the
+    budget of the model call is used up, the pieces go without a wait.
+
+    Args:
+        chunk_json: One OpenAI stream chunk as JSON.
+        names: The tool name of each call index seen so far in this stream.
+        budget: The waits this model call may still add.
+
+    Yields:
+        The chunk, or its pieces, as JSON strings.
+    """
+    pieces = _sliced(json.loads(chunk_json), names)
+    if len(pieces) == 1:
+        yield chunk_json
+        return
+    for number, piece in enumerate(pieces):
+        if number and budget.waits > 0:
+            budget.waits -= 1
+            await asyncio.sleep(_SLICE_GAP_SECONDS)
+        yield json.dumps(piece)
+
+
 def stop_chunk() -> str:
     """Return a chunk that ends Pi's run with no output.
 
@@ -287,7 +398,9 @@ class ReactOnPi:
                 return await self._submit(args)
             tool = self._react.tools.get(name)
             if tool is None:
-                return ToolOutcome(f"Unknown tool: {name}", is_error=True)
+                # A bare "Unknown tool" left the agent claiming the action happened anyway (SKY-745).
+                callable_tools = ", ".join(self._react.tools)
+                return ToolOutcome(f"Unknown tool: {name}. You can call: {callable_tools}.", is_error=True)
             try:
                 # Gated tools block on the event loop for approvals, so they run off it.
                 value = await _in_thread(tool, args)
@@ -414,8 +527,10 @@ class ReactOnPi:
         self._forcing = self._calls == self._react.max_iters + 1
         await self._take_steers(len(tail))
         messages = self._messages(tail)
+        budget = _PaceBudget()
         if not self._native:
-            yield await self._text_protocol_reply(messages)
+            async for piece in _paced(await self._text_protocol_reply(messages), {}, budget):
+                yield piece
             return
         kwargs = self._call_kwargs()
         send, receive = anyio.create_memory_object_stream[Any](max_buffer_size=1024)
@@ -449,13 +564,15 @@ class ReactOnPi:
                         name = getattr(call_delta.function, "name", None) if call_delta.function else None
                         if name:
                             names[call_delta.index or 0] = name
-                yield _chunk_json(chunk)
+                async for piece in _paced(_chunk_json(chunk), names, budget):
+                    yield piece
         outputs = await task
         if not streamed:
             output = outputs[0] if outputs else ""
             for index, call in enumerate((output.get("tool_calls") or []) if isinstance(output, dict) else []):
                 names[index] = _wire_call(index, call)["function"]["name"]
-            yield output_chunk(output)
+            async for piece in _paced(output_chunk(output), names, budget):
+                yield piece
         self._last_tools = [names[index] for index in sorted(names)]
 
     async def force_submit(self, final_text: str) -> None:

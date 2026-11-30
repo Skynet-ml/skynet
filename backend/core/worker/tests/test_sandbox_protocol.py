@@ -47,6 +47,18 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     21: {"blackbox": "3e02206ab3dc54ab"},
     # The same request; every box gets the ASCENT_MODEL* and ASCENT_TASK names (SKY-776).
     22: {"blackbox": "3e02206ab3dc54ab"},
+    # target.repo.provider "local" and target.repo.path: a folder on this computer (SKY-990).
+    23: {"blackbox": "e87133d61d8c74a2"},
+    # target.repo.draft_deleted: the folder files the setup shell deleted (SKY-997).
+    24: {"blackbox": "d70b43449d3621dd"},
+    # budget.max_scorer_runs and proposer.max_tool_calls became optional: a run may cap only dollars (SKY-1032).
+    25: {"blackbox": "5bd66677ba7da53f"},
+    # proposer.max_tool_calls, proposer.max_no_eval_seconds and deadline_seconds are gone (SKY-1034).
+    26: {"blackbox": "96c0d042e2dc71a7"},
+    # plan_shares: a This Mac run's shares of the CLI plans' weekly limits (SKY-1035).
+    27: {"blackbox": "bc38818aef30a20c"},
+    # source_dataset_id: a library dataset a repository run takes by reference (SKY-1060).
+    28: {"blackbox": "39b885afaf30ff37"},
 }
 
 

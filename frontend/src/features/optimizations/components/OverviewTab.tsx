@@ -43,6 +43,7 @@ function OverviewTabImpl({
   scorePoints,
   payload,
   source,
+  replay = false,
 }: {
   job: OptimizationStatusResponse;
   isActive: boolean;
@@ -52,6 +53,8 @@ function OverviewTabImpl({
   payload?: OptimizationPayloadResponse | null;
   // Where the run lives; panels that read more of the run follow it.
   source?: ApiSource;
+  // Whether the viewer can open the run's step log (see canReplay).
+  replay?: boolean;
 }) {
   const metrics = job.latest_metrics ?? {};
   const isRepo = payload?.payload?.recipe === "repo";
@@ -70,6 +73,7 @@ function OverviewTabImpl({
     return {
       ...context,
       renderVersionFeedback,
+      isRepository: replay,
       renderRepoVersion: (prompt: Record<string, string>) => (
         <RepoCandidateBrowser
           optimizationId={job.optimization_id}
@@ -78,7 +82,7 @@ function OverviewTabImpl({
         />
       ),
     };
-  }, [isRepo, job.blackbox_result, job.optimization_id, payload]);
+  }, [isRepo, job.blackbox_result, job.optimization_id, payload, replay]);
   const scoreChartArtifact = useMemo(
     () => describeBlackboxArtifact(job.blackbox_result ?? null, payload ?? null),
     [job.blackbox_result, payload],
@@ -175,7 +179,7 @@ function OverviewTabImpl({
 
   return (
     <div className="space-y-6">
-      {job.status !== "stopped" && job.recovery?.state !== "recovering" && (
+      {job.status !== "stopped" && job.recovery?.state !== "recovering" && viewStatus !== "other" && (
         <FadeIn>
           <p className="text-sm text-muted-foreground">
             {viewStatus === "queued"
@@ -188,23 +192,20 @@ function OverviewTabImpl({
                   ? formatMsg("auto.features.optimizations.components.overviewtab.template.2", {
                       p1: TERMS.optimization,
                     })
-                  : viewStatus === "failed"
-                    ? formatMsg("auto.features.optimizations.components.overviewtab.template.3", {
-                        p1: TERMS.optimization,
-                      })
-                    : formatMsg("auto.features.optimizations.components.overviewtab.template.4", {
-                        p1: TERMS.optimization,
-                      })}
+                  : formatMsg("auto.features.optimizations.components.overviewtab.template.3", {
+                      p1: TERMS.optimization,
+                    })}
           </p>
         </FadeIn>
       )}
 
       {stagesActive &&
         (() => {
-          const tqdmPercent = metrics.tqdm_percent as number | undefined;
-          if (tqdmPercent == null) return null;
+          const tqdmPercent = metrics.tqdm_percent as number | null | undefined;
           const tqdmN = metrics.tqdm_n as number | undefined;
-          const tqdmTotal = metrics.tqdm_total as number | undefined;
+          const tqdmTotal = metrics.tqdm_total as number | null | undefined;
+          // A run with no scorer-run cap reports a count with no total or percent (SKY-1032).
+          if (tqdmPercent == null && tqdmN == null) return null;
 
           return (
             <FadeIn>
@@ -215,15 +216,23 @@ function OverviewTabImpl({
                     {msg("optimization.progress.blackbox")}
                   </span>
                   <span dir="ltr" className="flex items-baseline gap-1.5 font-mono tabular-nums">
-                    <span className="text-sm font-semibold text-foreground">
-                      {tqdmPercent.toFixed(0)}%
-                    </span>
-                    <span className="text-[0.6875rem] text-muted-foreground">
-                      {tqdmN ?? 0}/{tqdmTotal ?? "?"}
+                    {tqdmPercent != null && (
+                      <span className="text-sm font-semibold text-foreground">
+                        {tqdmPercent.toFixed(0)}%
+                      </span>
+                    )}
+                    <span
+                      className={
+                        tqdmPercent != null
+                          ? "text-[0.6875rem] text-muted-foreground"
+                          : "text-sm font-semibold text-foreground"
+                      }
+                    >
+                      {tqdmPercent != null ? `${tqdmN ?? 0}/${tqdmTotal ?? "?"}` : tqdmN}
                     </span>
                   </span>
                 </div>
-                <ProgressBar value={tqdmPercent} className="mt-2" />
+                {tqdmPercent != null && <ProgressBar value={tqdmPercent} className="mt-2" />}
               </div>
             </FadeIn>
           );
@@ -297,10 +306,13 @@ function OverviewTabImpl({
           engine={climbEngine}
           blackbox={blackboxTrajectory}
           source={source}
+          replay={replay}
         />
       )}
 
-      {!showClimb && <TrajectoryPanel job={job} blackbox={blackboxTrajectory} />}
+      {!showClimb && (
+        <TrajectoryPanel job={job} blackbox={blackboxTrajectory} source={source} replay={replay} />
+      )}
 
       {scorePoints.length > 1 && (
         <FadeIn delay={0.1}>

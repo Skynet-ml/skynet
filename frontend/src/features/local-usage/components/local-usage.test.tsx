@@ -5,12 +5,21 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
 
+import { resolveResourceMode } from "@/shared/lib/resource-mode";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
-import type { CliUsageReport, CliUsageTotals } from "../lib/cli-usage";
+import {
+  SIGN_IN_POLL_MS,
+  signInFrom,
+  signInPollActive,
+  usageTabExpands,
+  type CliUsageReport,
+  type CliUsageTotals,
+} from "../lib/cli-usage";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
@@ -88,6 +97,26 @@ void describe("LocalCliUsageView", () => {
     const html = render({ report: withQuota("claude", { status: "reconnect", windows: [] }) });
     assert.match(html, /localUsage\.reconnect/);
     assert.doesNotMatch(html, /role="progressbar"/);
+  });
+
+  void it("offers an in-app sign-in button in place of the terminal command when sign-in is wired", () => {
+    const html = render({
+      report: withQuota("claude", { status: "reconnect", windows: [] }),
+      onSignIn: () => Promise.resolve({ status: "started", url: null, seconds_left: 600 }),
+    });
+    assert.match(html, /localUsage\.signedOut/);
+    assert.match(html, /localUsage\.signIn</);
+    assert.doesNotMatch(html, /localUsage\.reconnect/);
+  });
+
+  void it("offers the sign-in button for a signed-out Codex", () => {
+    const html = render({
+      report: withQuota("codex", { status: "reconnect", windows: [] }),
+      defaultCli: "codex",
+      onSignIn: () => Promise.resolve({ status: "started", url: null, seconds_left: 600 }),
+    });
+    assert.match(html, /localUsage\.signIn</);
+    assert.doesNotMatch(html, /localUsage\.unavailable/);
   });
 
   void it("says so when the CLI reports no window", () => {
@@ -195,5 +224,179 @@ void describe("LocalCliUsageView", () => {
 
   void it("shows an error row when the load fails", () => {
     assert.match(render({ failed: true }), /localUsage\.loadFailed/);
+  });
+});
+
+void describe("signInPollActive", () => {
+  const signedOut = withQuota("claude", { status: "reconnect", windows: [] });
+  const signIn = signInFrom("claude", { seconds_left: 600 }, 1_000);
+
+  void it("polls every 3 s while the CLI that signs in still reports signed out", () => {
+    assert.equal(SIGN_IN_POLL_MS, 3_000);
+    assert.equal(signInPollActive(signedOut, signIn, 1_000), true);
+    assert.equal(signInPollActive(signedOut, signIn, 1_000 + 600_000 - 1), true);
+  });
+
+  void it("stops when the status becomes ok", () => {
+    assert.equal(signInPollActive(withQuota("claude", { status: "ok", windows: [] }), signIn, 1_000), false);
+  });
+
+  void it("stops when the backend stops the sign-in", () => {
+    assert.equal(signInPollActive(signedOut, signIn, 1_000 + 600_000), false);
+  });
+
+  void it("stops at the first sign-in's end after a second click, which gets the time left", () => {
+    const again = signInFrom("claude", { seconds_left: 100 }, 500_000);
+    assert.equal(signInPollActive(signedOut, again, 599_999), true);
+    assert.equal(signInPollActive(signedOut, again, 600_000), false);
+  });
+
+  void it("does not poll with no report, or for another CLI's sign-in", () => {
+    assert.equal(signInPollActive(null, signIn, 1_000), false);
+    assert.equal(signInPollActive(signedOut, signInFrom("codex", { seconds_left: 600 }, 1_000), 1_000), false);
+  });
+});
+
+void describe("usageTabExpands", () => {
+  void it("lets the Usage tab grow on a linked Mac that works on the web account, the default pick", () => {
+    assert.equal(usageTabExpands(resolveResourceMode(null, true, true)), true);
+    assert.equal(usageTabExpands(resolveResourceMode("hosted", true, true)), true);
+  });
+
+  void it("keeps the Usage tab small where it shows only this Mac's CLI panel", () => {
+    assert.equal(usageTabExpands(resolveResourceMode("local", true, true)), false);
+    assert.equal(usageTabExpands(resolveResourceMode(null, true, false)), false);
+  });
+});
+
+void describe("SignIn waiting note", () => {
+  void it("goes away when the backend stops the first sign-in, also after a second click", async () => {
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      HTMLElement: dom.window.HTMLElement,
+      Node: dom.window.Node,
+      Event: dom.window.Event,
+      MouseEvent: dom.window.MouseEvent,
+      IS_REACT_ACT_ENVIRONMENT: true,
+      ResizeObserver: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    });
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+    // Like the backend: the first click starts a 600 s sign-in, and a later click gets its time left.
+    let endsAt: number | null = null;
+    const onSignIn = () => {
+      endsAt ??= Date.now() + 600_000;
+      return Promise.resolve({
+        status: "started" as const,
+        url: "https://example.test/login",
+        seconds_left: (endsAt - Date.now()) / 1_000,
+      });
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const click = async () => {
+      const button = [...container.querySelectorAll("button")].find((item) => item.textContent === "localUsage.signIn");
+      assert.ok(button);
+      await act(async () => {
+        button.click();
+      });
+    };
+    const tick = async (ms: number) => {
+      await act(async () => {
+        mock.timers.tick(ms);
+      });
+    };
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <LocalCliUsageView
+              report={withQuota("claude", { status: "reconnect", windows: [] })}
+              loading={false}
+              failed={false}
+              onSignIn={onSignIn}
+            />
+          </TooltipProvider>,
+        );
+      });
+      await click();
+      assert.match(container.innerHTML, /localUsage\.signInWaiting/);
+      await tick(500_000);
+      await click();
+      await tick(99_999);
+      assert.match(container.innerHTML, /localUsage\.signInWaiting/);
+      await tick(1);
+      assert.doesNotMatch(container.innerHTML, /localUsage\.signInWaiting/);
+      assert.doesNotMatch(container.innerHTML, /localUsage\.signInLink/);
+    } finally {
+      act(() => root.unmount());
+      mock.timers.reset();
+    }
+  });
+});
+
+void describe("useLocalCliUsage", () => {
+  void it("shows the last report at once, not loading, when the panel mounts again", async () => {
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+    Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      HTMLElement: dom.window.HTMLElement,
+      Node: dom.window.Node,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    const { useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
+    const realFetch = globalThis.fetch;
+    let answer: (value: Response) => void = () => {};
+    globalThis.fetch = () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+    const renders: Array<{ report: CliUsageReport | null; loading: boolean }> = [];
+    function Probe() {
+      const { report: current, loading } = useLocalCliUsage();
+      renders.push({ report: current, loading });
+      return null;
+    }
+    let root: ReturnType<typeof createRoot> | null = null;
+    const mount = async () => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(<Probe />);
+      });
+    };
+    // The hook's poll interval keeps the process alive until the panel unmounts.
+    const unmount = () => {
+      act(() => root?.unmount());
+      root = null;
+    };
+    try {
+      await mount();
+      assert.deepEqual(renders[0], { report: null, loading: true });
+      await act(async () => {
+        answer(new Response(JSON.stringify(report), { status: 200 }));
+      });
+      assert.deepEqual(renders.at(-1), { report, loading: false });
+      unmount();
+      renders.length = 0;
+      await mount();
+      assert.deepEqual(renders[0], { report, loading: false });
+    } finally {
+      unmount();
+      globalThis.fetch = realFetch;
+    }
   });
 });

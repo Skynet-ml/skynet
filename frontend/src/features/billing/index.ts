@@ -1,12 +1,13 @@
 export { BalanceProvider, useBalance, usePricingTerms } from "./providers/balance-provider";
 export { ByokKeysProvider, useByokKeys } from "./providers/byok-provider";
 export { WalletTab } from "./components/WalletTab";
+export { BalanceChip } from "./components/BalanceChip";
 export { LinkAccountPrompt } from "./components/LinkAccountPrompt";
 export { UsageTab } from "./components/UsageTab";
 export { ByokKeysSection } from "./components/ByokKeysSection";
 export { InsufficientFundsModalHost } from "./components/InsufficientFundsModalHost";
 export { useAddFundsAction } from "./hooks/use-add-funds-action";
-export { litellmProviderForByok } from "./lib/byok";
+export { litellmProviderForByok, runKeysByProvider } from "./lib/byok";
 export {
   centsToUsd,
   usdToCents,

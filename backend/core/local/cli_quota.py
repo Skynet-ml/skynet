@@ -4,8 +4,10 @@ Claude Code and Codex both report a used percent for their 5-hour and weekly
 windows. This is the whole account's use, not only Skynet's.
 
 - Claude: the module reads the Claude Code sign-in from
-  ``~/.claude/.credentials.json`` or, on macOS, the Keychain, and asks
-  Claude's usage endpoint, the same source that Claude's ``/usage`` reads.
+  ``~/.claude/.credentials.json`` or, on macOS, the Keychain item for the
+  user's account (another item with the same service can hold only MCP
+  sign-ins), and asks Claude's usage endpoint, the same source that
+  Claude's ``/usage`` reads.
   An expired sign-in makes the module run ``claude -p /cost`` once. That
   local command starts no model turn, and Claude Code refreshes and stores
   its own token. Skynet never sends or writes the refresh token. When the
@@ -22,6 +24,8 @@ sees which subscription the bars belong to.
 
 from __future__ import annotations
 
+import contextvars
+import getpass
 import json
 import os
 import re
@@ -40,6 +44,7 @@ from typing import Any
 import httpx
 
 from ..config import Settings
+from .calibration_state import CalibrationInProgressError, note_started, spawn_guard
 from .cli_probe import CLI_IDS, cli_binary, cli_env
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -48,6 +53,10 @@ _CLAUDE_WINDOWS = (("5h", "five_hour"), ("7d", "seven_day"))
 _CODEX_WINDOWS = {300: "5h", 10080: "7d"}
 _TIMEOUT_SECONDS = 10.0
 _CACHE_SECONDS = 30.0
+# An ``unavailable`` read shows the last good quota only this long after
+# that good read, so a Mac that was offline overnight does not show old
+# numbers as current.
+_GOOD_QUOTA_SECONDS = 15 * 60.0
 _REFRESH_TIMEOUT_SECONDS = 60.0
 # A signed-out CLI stays signed out, so the polled usage tab must not start a
 # Claude Code process on each read.
@@ -55,6 +64,11 @@ _REFRESH_RETRY_SECONDS = 300.0
 
 _cache_lock = threading.Lock()
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
+# The last ``ok`` read of each CLI, with the monotonic time of that read.
+_last_good: dict[str, tuple[float, dict[str, Any]]] = {}
+# Grows on each clear, so a read that started before a clear does not store
+# its old answer after it.
+_cache_generation = 0
 # Held while a CLI's read runs, so a second request waits for that read and
 # takes its cached answer instead of starting another CLI process.
 _read_locks: dict[str, threading.Lock] = {cli: threading.Lock() for cli in CLI_IDS}
@@ -222,24 +236,41 @@ def _claude_credentials() -> dict[str, Any] | None:
         The ``claudeAiOauth`` object, or ``None`` when Claude Code is not signed in.
     """
     config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    text: str | None = None
     try:
-        text = (config_dir / ".credentials.json").read_text(encoding="utf-8")
+        return _oauth((config_dir / ".credentials.json").read_text(encoding="utf-8"))
     except OSError:
-        if sys.platform == "darwin":
-            try:
-                result = subprocess.run(
-                    ["security", "find-generic-password", "-s", _CLAUDE_KEYCHAIN_SERVICE, "-w"],
-                    capture_output=True,
-                    text=True,
-                    timeout=_TIMEOUT_SECONDS,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                return None
-            text = result.stdout if result.returncode == 0 else None
-    if not text:
+        pass
+    if sys.platform != "darwin":
         return None
+    # Claude Code stores its sign-in under the user's account name. Other
+    # writers can leave a same-named item (account "unknown", MCP sign-ins
+    # only), and a lookup without ``-a`` may return that one first.
+    for account in (["-a", getpass.getuser()], []):
+        try:
+            result = subprocess.run(
+                ["security", "find-generic-password", "-s", _CLAUDE_KEYCHAIN_SERVICE, *account, "-w"],
+                capture_output=True,
+                text=True,
+                timeout=_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        oauth = _oauth(result.stdout) if result.returncode == 0 else None
+        if oauth is not None:
+            return oauth
+    return None
+
+
+def _oauth(text: str) -> dict[str, Any] | None:
+    """Take the ``claudeAiOauth`` object out of a stored sign-in document.
+
+    Args:
+        text: The JSON text from the credentials file or the Keychain.
+
+    Returns:
+        The object when it has an access token, else ``None``.
+    """
     try:
         oauth = json.loads(text).get("claudeAiOauth")
     except (ValueError, AttributeError):
@@ -253,6 +284,7 @@ def refresh_claude_sign_in(settings: Settings) -> bool:
     ``/cost`` is a local command, so it uses no tokens. Claude Code checks
     its token when it starts and refreshes an expired one with its own lock
     and store, so a Claude Code session that runs at the same time keeps working.
+    While a plan calibration runs, only the calibrator's own refresh starts.
 
     Args:
         settings: Settings with ``claude_bin``.
@@ -277,19 +309,27 @@ def refresh_claude_sign_in(settings: Settings) -> bool:
     ]
     with tempfile.TemporaryDirectory(prefix="skynet-claude-refresh-") as cwd:
         try:
-            result = subprocess.run(
-                command,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                cwd=cwd,
-                env=cli_env(),
-                timeout=_REFRESH_TIMEOUT_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
+            with spawn_guard(settings):
+                process = subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=cwd,
+                    env=cli_env(),
+                )
+                # Quiet mode spares the plan calibrator's own sign-in refresh.
+                note_started(process.pid)
+        except (OSError, CalibrationInProgressError):
             return False
-    return result.returncode == 0
+        try:
+            process.communicate(timeout=_REFRESH_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            return False
+    return process.returncode == 0
 
 
 def read_claude_quota(
@@ -406,7 +446,8 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     """Send requests to a short ``codex app-server`` session and collect the answers.
 
     Codex can answer in any order, so the session ends only when every
-    request has an answer, or at the timeout.
+    request has an answer, or at the timeout. While a plan calibration runs,
+    only the calibrator's own session starts.
 
     Args:
         settings: Settings with ``codex_bin``.
@@ -425,16 +466,19 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     answers: dict[Any, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="skynet-codex-quota-") as cwd:
         try:
-            process = subprocess.Popen(
-                [cli_binary("codex", settings), "app-server"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                cwd=cwd,
-                env=cli_env(),
-            )
-        except OSError:
+            with spawn_guard(settings):
+                process = subprocess.Popen(
+                    [cli_binary("codex", settings), "app-server"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    cwd=cwd,
+                    env=cli_env(),
+                )
+                # Quiet mode spares the plan calibrator's own quota reads.
+                note_started(process.pid)
+        except (OSError, CalibrationInProgressError):
             return answers
         timer = threading.Timer(_TIMEOUT_SECONDS, process.kill)
         timer.start()
@@ -461,7 +505,7 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     return answers
 
 
-def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
     """Ask Codex for the account and its rate limits.
 
     Args:
@@ -469,19 +513,31 @@ def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[
 
     Returns:
         The rate-limit read's ``result`` object and the ``account`` object,
-        each ``None`` when its read fails. An older codex answers the account
-        read with an error, which only loses the account.
+        each ``None`` when its read fails, and whether Codex is signed out.
+        An older codex answers the account read with an error, which only
+        loses the account.
     """
     answers = _codex_requests(
         settings,
         [{"id": 3, "method": "account/read", "params": {}}, {"id": 2, "method": "account/rateLimits/read"}],
     )
     limits = answers.get(2, {}).get("result")
-    account = answers.get(3, {}).get("result")
-    account = account.get("account") if isinstance(account, dict) else None
+    error = answers.get(2, {}).get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    read = answers.get(3, {}).get("result")
+    account = read.get("account") if isinstance(read, dict) else None
+    # codex-cli 0.163.0 signed out: account/read gives ``account: null`` with
+    # ``requiresOpenaiAuth: true``, and the rate-limit read fails with
+    # "codex account authentication required to read rate limits".
+    # An API-key sign-in gets "chatgpt authentication required ...", which is
+    # not signed out, so only the exact Codex text counts.
+    signed_out = (isinstance(read, dict) and account is None and read.get("requiresOpenaiAuth") is True) or (
+        isinstance(message, str) and "codex account authentication required" in message
+    )
     return (
         limits if isinstance(limits, dict) else None,
         account if isinstance(account, dict) else None,
+        signed_out,
     )
 
 
@@ -502,6 +558,7 @@ def use_codex_reset(settings: Settings) -> str:
         kept), ``noCredit``, ``alreadyRedeemed``, or ``error`` when Codex
         gave no clear answer.
     """
+    global _cache_generation
     answers = _codex_requests(
         settings,
         [
@@ -513,7 +570,9 @@ def use_codex_reset(settings: Settings) -> str:
         ],
     )
     with _cache_lock:
+        _cache_generation += 1
         _cache.pop("codex", None)
+        _last_good.pop("codex", None)
     result = answers.get(2, {}).get("result")
     outcome = result.get("outcome") if isinstance(result, dict) else None
     return outcome if outcome in _CODEX_RESET_OUTCOMES else "error"
@@ -526,9 +585,12 @@ def read_codex_quota(settings: Settings) -> dict[str, Any]:
         settings: Settings with ``codex_bin``.
 
     Returns:
-        The quota document; ``unavailable`` when codex cannot answer.
+        The quota document; ``reconnect`` when Codex is signed out, and
+        ``unavailable`` when codex cannot answer.
     """
-    result, account_info = _codex_rate_limits(settings)
+    result, account_info, signed_out = _codex_rate_limits(settings)
+    if signed_out:
+        return _quota("reconnect")
     account = _account(account_info.get("email"), account_info.get("planType")) if account_info else None
     limits = result.get("rateLimits") if result else None
     if not isinstance(limits, dict):
@@ -584,6 +646,12 @@ def _codex_window(entry: Any) -> dict[str, Any] | None:
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Return one CLI's cached quota, or read it once and cache it.
 
+    An ``unavailable`` read keeps the last good quota. Claude's usage
+    endpoint answers 429 for minutes after a burst of reads, and old
+    numbers help the user more than an empty panel. The good quota stays
+    only for ``_GOOD_QUOTA_SECONDS`` after its own read, and only while
+    none of its limits passed its reset time.
+
     Args:
         cli: The CLI id.
         reader: Reads that CLI's quota.
@@ -594,12 +662,45 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
     with _read_locks[cli]:
         with _cache_lock:
             cached = _cache.get(cli)
+            generation = _cache_generation
         if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
             return cached[1]
         quota = reader()
+        now = time.monotonic()
         with _cache_lock:
-            _cache[cli] = (time.monotonic(), quota)
+            if generation != _cache_generation:
+                return quota
+            if quota["status"] == "ok":
+                _last_good[cli] = (now, quota)
+            elif quota["status"] == "reconnect":
+                _last_good.pop(cli, None)
+            else:
+                good = _last_good.get(cli)
+                if good is not None and now - good[0] < _GOOD_QUOTA_SECONDS and not _reset_passed(good[1]):
+                    quota = good[1]
+            _cache[cli] = (now, quota)
         return quota
+
+
+def _reset_passed(quota: dict[str, Any]) -> bool:
+    """Tell whether a window or model limit of a quota passed its reset time.
+
+    Args:
+        quota: A quota document.
+
+    Returns:
+        ``True`` when at least one ``resets_at`` is in the past.
+    """
+    now = datetime.now(UTC)
+    for item in (*quota["windows"], *quota.get("models", [])):
+        try:
+            resets_at = item.get("resets_at")
+            if resets_at is not None and datetime.fromisoformat(resets_at) <= now:
+                return True
+        except (ValueError, TypeError):
+            # TypeError: a reset time with no time zone cannot be compared with an aware ``now``.
+            continue
+    return False
 
 
 def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
@@ -620,12 +721,38 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
         "codex": lambda: read_codex_quota(settings),
     }
     with ThreadPoolExecutor(max_workers=len(CLI_IDS), thread_name_prefix="cli-quota") as pool:
-        futures = {cli: pool.submit(_cached_quota, cli, readers[cli]) for cli in CLI_IDS}
+        # A copied context carries the plan calibrator's bypass into the reader threads.
+        futures = {
+            cli: pool.submit(contextvars.copy_context().run, _cached_quota, cli, readers[cli]) for cli in CLI_IDS
+        }
         return {cli: future.result() for cli, future in futures.items()}
+
+
+def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
+    """Return how many seconds ago a served ``ok`` quota was read from the CLI.
+
+    A failed read serves the last good quota again, so the age counts from
+    that good read, not from the reuse.
+
+    Args:
+        cli: The CLI id.
+        quota: A quota that :func:`read_cli_quotas` served for that CLI.
+
+    Returns:
+        The age in seconds, or ``None`` when ``quota`` is not the CLI's last good read.
+    """
+    with _cache_lock:
+        good = _last_good.get(cli)
+    if good is None or good[1] is not quota:
+        return None
+    return time.monotonic() - good[0]
 
 
 def clear_quota_cache() -> None:
     """Forget the cached quotas and refresh tries, so the next read asks the CLIs again."""
+    global _cache_generation
     with _cache_lock:
+        _cache_generation += 1
         _cache.clear()
+        _last_good.clear()
         _last_refresh.clear()

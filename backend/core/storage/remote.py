@@ -512,6 +512,41 @@ def _result_summary_columns() -> tuple[Any, ...]:
     )
 
 
+def _repo_target_columns() -> tuple[Any, ...]:
+    """SELECT expressions extracting the ``payload.target`` repository fields list rows carry.
+
+    The sidebar groups runs by their repository or folder, and ``payload`` is
+    deferred on the list SELECTs, so only these scalars leave the database.
+    Positional order is the contract with :func:`_assemble_repo_target`.
+
+    Returns:
+        The target kind, then the repository's provider, ``owner/name`` and folder path.
+    """
+    payload = JobModel.payload
+    return (
+        payload[("target", "kind")].as_string(),
+        payload[("target", "repo", "provider")].as_string(),
+        payload[("target", "repo", "repository")].as_string(),
+        payload[("target", "repo", "path")].as_string(),
+    )
+
+
+def _assemble_repo_target(values: Any) -> dict[str, Any] | None:
+    """Rebuild a pruned ``target.repo`` dict from :func:`_repo_target_columns` scalars.
+
+    Args:
+        values: The positional scalars, in :func:`_repo_target_columns` order.
+
+    Returns:
+        The repository's ``provider``, ``repository`` and ``path``, or ``None``
+        when the run's target is not a repository.
+    """
+    kind, provider, repository, path = values
+    if kind != "repo":
+        return None
+    return {"provider": provider, "repository": repository, "path": path}
+
+
 def _assemble_result_summary(values: Any) -> dict[str, Any] | None:
     """Rebuild a pruned ``result`` dict from :func:`_result_summary_columns` scalars.
 
@@ -4110,7 +4145,8 @@ class RemoteDBJobStore:
         """Base SELECT shared by the list surfaces.
 
         Every ``jobs`` column except the two JSON blobs, plus the ``result``
-        scalars from :func:`_result_summary_columns`. ``payload`` (the
+        scalars from :func:`_result_summary_columns` and the repository
+        scalars from :func:`_repo_target_columns`. ``payload`` (the
         training set) and ``result`` (per-example outputs, program artifacts)
         are the multi-MB members of a row and no list reader looks past the
         summary scalars, so neither leaves the database.
@@ -4119,9 +4155,9 @@ class RemoteDBJobStore:
             session: The open session to build the query on.
 
         Returns:
-            A query yielding ``(JobModel, *result scalars)`` rows.
+            A query yielding ``(JobModel, *result scalars, *repository scalars)`` rows.
         """
-        return session.query(JobModel, *_result_summary_columns()).options(
+        return session.query(JobModel, *_result_summary_columns(), *_repo_target_columns()).options(
             defer(JobModel.payload), defer(JobModel.result)
         )
 
@@ -4129,14 +4165,17 @@ class RemoteDBJobStore:
         """Convert one :meth:`_list_query` row to a ``JobRecord`` carrying the pruned ``result``.
 
         Args:
-            row: A ``(JobModel, *result scalars)`` row.
+            row: A ``(JobModel, *result scalars, *repository scalars)`` row.
 
         Returns:
-            The ``JobRecord`` with ``payload`` omitted and ``result`` summarized.
+            The ``JobRecord`` with ``payload`` omitted, ``result`` summarized and
+            ``repo`` set from the run's repository target.
         """
-        job, *summary = row
+        job, *scalars = row
+        split = len(scalars) - len(_repo_target_columns())
         record = self._job_to_dict(job, include_payload=False, include_result=False)
-        record["result"] = _assemble_result_summary(summary)
+        record["result"] = _assemble_result_summary(scalars[:split])
+        record["repo"] = _assemble_repo_target(scalars[split:])
         return record
 
     def list_jobs(
@@ -4189,32 +4228,6 @@ class RemoteDBJobStore:
             if not with_counts:
                 return records
             return self._rows_with_counts(session, records)
-        finally:
-            session.close()
-
-    def list_jobs_by_ids(self, optimization_ids: list[str]) -> list[JobRecord]:
-        """List the user-facing jobs among ``optimization_ids``, newest first.
-
-        Backs folder contents, where membership (not ownership) picks the rows;
-        the caller has already resolved access to each id.
-
-        Args:
-            optimization_ids: Ids to load. Unknown ids are skipped.
-
-        Returns:
-            Matching ``JobRecord`` rows shaped like :meth:`list_jobs` rows,
-            without the progress/log count folding.
-        """
-        if not optimization_ids:
-            return []
-        session = self._get_session()
-        try:
-            q = (
-                self._list_query(session)
-                .filter(JobModel.optimization_id.in_(optimization_ids), _user_facing_jobs())
-                .order_by(JobModel.created_at.desc())
-            )
-            return [self._list_row_to_dict(row) for row in q.all()]
         finally:
             session.close()
 

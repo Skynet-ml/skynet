@@ -13,6 +13,7 @@ import type {
 } from "@/shared/types/api";
 import type { ExperienceLevel } from "@/features/experience";
 import type { ExecutionBudget } from "@/shared/types/execution-budget";
+import type { PlanLimit, PlanRemainder, PlanShare, PlanShareOver } from "./plan-share";
 import {
   optimizersFor,
   resolveOptimizer,
@@ -22,7 +23,7 @@ import {
   type UnifiedCase,
 } from "@/shared/types/unified-run";
 import type { TokenSourceMode } from "@/features/billing";
-import type { RepoHost } from "@/shared/lib/api";
+import type { RepoHost, SandboxProviderCatalog } from "@/shared/lib/api";
 import type { RunFloor } from "./run-floor";
 
 export type WizardStepId = "task" | "inputs" | "optimizer" | "metric";
@@ -48,11 +49,59 @@ export interface RepoDraft {
   commit: string;
   editablePaths: string[];
   setupCommand: string;
-  /** True when the wizard created this repository through `POST /connectors/github/repos`. */
+  /** True when the wizard created this repository through `POST /connectors/{host}/repos`. */
   createdBySkynet?: boolean;
   /** Environment variables the repository needs, each with the hosts it may go to. */
   secrets?: RepoSecretDraft[];
+  /**
+   * The absolute path of a folder on this computer that the run uses in place
+   * of a repository (desktop app only). Set, even empty, it makes the draft a
+   * local source; `provider`, `repository`, `branch` and `commit` are then unused.
+   */
+  localPath?: string;
+  /** The names in the folder's root `.env` that are saved with another value (SKY-994); names only. */
+  envClashes?: string[];
+  /** The user's pick per clash: keep the saved value, or use the `.env` value. A run needs a pick for each. */
+  envChoices?: Record<string, "keep" | "use">;
 }
+
+/** The `.env` clashes the user has not decided on yet. */
+export function undecidedEnvClashes(repo: RepoDraft): string[] {
+  return (repo.envClashes ?? []).filter((name) => !repo.envChoices?.[name]);
+}
+
+/** The `.env` clashes whose saved value the user chose to replace with the `.env` value. */
+export function envReplaceNames(repo: RepoDraft): string[] {
+  return (repo.envClashes ?? []).filter((name) => repo.envChoices?.[name] === "use");
+}
+
+/** Whether the draft runs on a folder of this computer, not on a hosted repository. */
+export function isLocalRepo(repo: RepoDraft): boolean {
+  return repo.localPath !== undefined;
+}
+
+/**
+ * Make the draft a local folder source and drop every git field.
+ *
+ * Hardening, the metric step's file list and the run read the git fields, so
+ * an old repository must not stay behind a folder (SKY-993).
+ *
+ * Args:
+ *   repo: The current draft; its paths, setup command and secrets stay.
+ *   path: The absolute folder path, or "" before the user picks one.
+ *
+ * Returns:
+ *   The draft with the folder and no repository, host, branch or commit.
+ */
+export function withLocalFolder(repo: RepoDraft, path: string): RepoDraft {
+  const { provider: _provider, envClashes, envChoices, ...rest } = repo;
+  // Another folder has another `.env`, so its clashes and picks do not carry over.
+  const env = repo.localPath === path ? { envClashes, envChoices } : {};
+  return { ...rest, ...env, repository: "", branch: "", commit: "", createdBySkynet: false, localPath: path };
+}
+
+/** The sandbox provider id of the local Docker box, the only box a local folder may run in. */
+export const LOCAL_SANDBOX_PROVIDER = "docker";
 
 /**
  * One secret of a repository run (SKY-381 E52). `allowedHosts` is the text the
@@ -94,6 +143,8 @@ export interface InputsSlice {
   mode: DataMode | null;
   cases: UnifiedCase[];
   stagedDatasetId: string | null;
+  /** The library dataset the setup chat picked; the run sends it by reference. Unset in an older draft. */
+  sourceDatasetId?: string | null;
   datasetLabel: string | null;
   columns: string[];
   sampleRows: Array<Record<string, unknown>>;
@@ -119,10 +170,18 @@ export interface OptimizerSlice {
   budget: BlackboxBudget;
   maxCostCents: number | null;
   budgetUncapped: boolean;
+  /** "No limit" came from a This Mac run, not the user, so Remote clears it; unset in an older draft. */
+  budgetUncappedForced?: boolean;
+  /** The limit had a value once in this setup, so a reload still knows an empty limit was cleared; unset in an older draft. */
+  limitSet?: boolean;
   proposer: BlackboxProposer;
   shinka: BlackboxShinkaSettings | null;
   /** The sandbox provider the user picked; null (or unset in an older draft) runs on the server default. */
   sandboxProvider?: string | null;
+  /** A This Mac run's share of each CLI plan limit it uses; unset in an older draft. */
+  planShares?: PlanShare[];
+  /** A This Mac run sets no plan share ("No limit"); unset in an older draft means "Limit". */
+  planShareUncapped?: boolean;
 }
 
 export interface WorkspaceSlice {
@@ -138,6 +197,8 @@ export interface WorkspaceSlice {
    * run refuses the drafts when it would start from another commit.
    */
   filesBase?: string;
+  /** The folder files the Mac setup agent's shell deleted; the run removes them (SKY-997). */
+  deleted?: string[];
   metricTimeoutSeconds: number;
 }
 
@@ -145,7 +206,6 @@ export interface MetaSlice {
   name: string;
   description: string;
   isPrivate: boolean;
-  folderId: string | null;
   tokenSource: "managed" | "byok" | "subscription";
 }
 
@@ -164,7 +224,7 @@ export interface WizardV2State {
 // The default level mirrors DEFAULT_LEVEL; this module stays free of runtime
 // imports so its tests load without the app's path aliases.
 export function initialWizardV2State(
-  level: ExperienceLevel = "guided",
+  level: ExperienceLevel = "expert",
   maxScorerRuns: number | null = null,
 ): WizardV2State {
   return {
@@ -180,6 +240,7 @@ export function initialWizardV2State(
       mode: "single",
       cases: [],
       stagedDatasetId: null,
+      sourceDatasetId: null,
       datasetLabel: null,
       columns: [],
       sampleRows: [],
@@ -196,8 +257,8 @@ export function initialWizardV2State(
       reflectionModel: null,
       followsDefaults: { taskModel: true, reflectionModel: true },
       extraReflectionModels: [],
-      // Mirrors the backend BlackboxBudget defaults.
-      budget: { max_scorer_runs: maxScorerRuns ?? 200, max_iterations: null },
+      // No scorer-run cap unless Settings sets one: the spending limit stops the run (SKY-1032).
+      budget: { max_scorer_runs: maxScorerRuns, max_iterations: null },
       maxCostCents: null,
       budgetUncapped: false,
       // DEFAULT_PROPOSER without the harness: a harness the user did not pick
@@ -205,8 +266,6 @@ export function initialWizardV2State(
       proposer: {
         max_candidates_per_iter: 3,
         ralph: true,
-        max_no_eval_seconds: 1_800,
-        max_tool_calls: 100,
       },
       shinka: null,
       sandboxProvider: null,
@@ -222,7 +281,6 @@ export function initialWizardV2State(
       name: "",
       description: "",
       isPrivate: false,
-      folderId: null,
       tokenSource: "managed",
     },
   };
@@ -235,7 +293,12 @@ const hasModel = (config: ModelConfig | null): boolean => Boolean(config?.name.t
  * move on. There is no separate confirm: Continue is the confirmation.
  */
 export function taskIssue(task: TaskSlice): string | null {
-  return repoIssue(task.repo) ?? secretsIssue(task.repo.secrets ?? []);
+  return repoIssue(task.repo) ?? envClashIssue(task.repo) ?? secretsIssue(task.repo.secrets ?? []);
+}
+
+/** The issue of a local draft whose `.env` clashes are not all picked; no silent default (SKY-994). */
+function envClashIssue(repo: RepoDraft): string | null {
+  return isLocalRepo(repo) && undecidedEnvClashes(repo).length > 0 ? "submit.v2.repo.issue.env_clash" : null;
 }
 
 const REPO_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
@@ -285,6 +348,11 @@ function secretIssue(secret: RepoSecretDraft): string | null {
  * browser and hardening need only the repository fields.
  */
 export function repoIssue(repo: RepoDraft): string | null {
+  if (isLocalRepo(repo)) {
+    if (!repo.localPath?.trim()) return "submit.v2.repo.issue.local_path";
+    if (!repo.editablePaths.some((path) => path.trim())) return "submit.v2.repo.issue.paths";
+    return null;
+  }
   if (!isRepoPath(repo.repository.trim(), repo.provider)) return "submit.v2.repo.issue.repository";
   if (repo.commit.trim() && !COMMIT_SHA.test(repo.commit.trim()))
     return "submit.v2.repo.issue.commit";
@@ -311,8 +379,10 @@ export function withRepository(repo: RepoDraft, repository: string): RepoDraft {
   return { ...repo, repository, branch: "", commit: "", ...(repo.createdBySkynet ? { createdBySkynet: false } : {}) };
 }
 
-/** Whether two drafts name the same repository on the same provider. */
+/** Whether two drafts name the same repository on the same provider, or the same folder. */
 function sameRepository(before: RepoDraft, after: RepoDraft): boolean {
+  if (isLocalRepo(before) || isLocalRepo(after))
+    return isLocalRepo(before) && isLocalRepo(after) && before.localPath?.trim() === after.localPath?.trim();
   return (
     before.repository.trim() === after.repository.trim() &&
     (before.provider ?? "github") === (after.provider ?? "github")
@@ -346,12 +416,71 @@ export function withTaskPatch(state: WizardV2State, patch: Partial<TaskSlice>): 
   const before = state.task.repo;
   const after = task.repo;
   if (
-    Object.keys(state.workspace.files).length === 0 ||
+    (Object.keys(state.workspace.files).length === 0 && !state.workspace.deleted?.length) ||
     !repoBaseMoved(before, after) ||
     (sameRepository(before, after) && pinsDraftBase(after.commit, state.workspace.filesBase))
   )
     return { ...state, task };
-  return { ...state, task, workspace: { ...state.workspace, files: {}, filesBase: undefined } };
+  return {
+    ...state,
+    task,
+    workspace: { ...state.workspace, files: {}, filesBase: undefined, deleted: undefined },
+  };
+}
+
+/**
+ * The repository fields of the state the setup agent reads, so the agent
+ * knows which repository, or which folder, the run uses.
+ *
+ * Args:
+ *   repo: The wizard's repository draft.
+ *
+ * Returns:
+ *   `repository`, `repo_provider`, `repo_branch` and `repo_path`; a field the
+ *   draft does not set is undefined.
+ */
+export function agentRepoFields(repo: RepoDraft): {
+  repository: string | undefined;
+  repo_provider: RepoHost | "local";
+  repo_branch: string | undefined;
+  repo_path: string | undefined;
+} {
+  if (isLocalRepo(repo))
+    return {
+      repository: undefined,
+      repo_provider: "local",
+      repo_branch: undefined,
+      repo_path: repo.localPath?.trim() || undefined,
+    };
+  return {
+    repository: repo.repository.trim() || undefined,
+    repo_provider: repo.provider ?? "github",
+    // The agent reads the tree the run starts from: the pinned commit, else the branch.
+    repo_branch: repo.commit.trim() || repo.branch.trim() || undefined,
+    repo_path: undefined,
+  };
+}
+
+/**
+ * The sandbox providers a run of this draft may use. A local folder never
+ * leaves this computer, so it keeps only the local Docker box.
+ *
+ * Args:
+ *   catalog: The provider list of the run's server.
+ *   repo: The wizard's repository draft.
+ *
+ * Returns:
+ *   The list unchanged for a hosted repository, else only the local box.
+ */
+export function sandboxCatalogForRepo(
+  catalog: SandboxProviderCatalog,
+  repo: RepoDraft,
+): SandboxProviderCatalog {
+  if (!isLocalRepo(repo)) return catalog;
+  return {
+    providers: catalog.providers.filter((provider) => provider.id === LOCAL_SANDBOX_PROVIDER),
+    default_provider: LOCAL_SANDBOX_PROVIDER,
+  };
 }
 
 /** Whether the models a repository run needs are set. */
@@ -525,25 +654,44 @@ export function workspacePathIssue(
 
 /** The patch that writes one file, creating an extra file that does not exist yet. */
 export function writeWorkspaceFile(
-  ws: Pick<WorkspaceSlice, "files">,
+  ws: Pick<WorkspaceSlice, "files" | "deleted">,
   path: string,
   text: string,
 ): Partial<WorkspaceSlice> {
   if (path === RUN_FILE) return { runCode: text };
   if (path === METRIC_FILE) return { metricCode: text };
-  return { files: { ...ws.files, [path]: text } };
+  const files = { ...ws.files, [path]: text };
+  // A written file is no longer deleted.
+  return ws.deleted?.includes(path)
+    ? { files, deleted: ws.deleted.filter((other) => other !== path) }
+    : { files };
 }
 
 /** The patch that deletes one extra file; run.py and metric.py are never deleted. */
 export function deleteWorkspaceFile(
-  ws: Pick<WorkspaceSlice, "files">,
+  ws: Pick<WorkspaceSlice, "files" | "deleted">,
   path: string,
 ): Partial<WorkspaceSlice> | null {
   if (FIXED_FILES.includes(path) || !(path in ws.files)) return null;
   const files = { ...ws.files };
   delete files[path];
   // With no draft left, the next draft records the commit it is read at.
-  return Object.keys(files).length === 0 ? { files, filesBase: undefined } : { files };
+  return Object.keys(files).length === 0 && !ws.deleted?.length
+    ? { files, filesBase: undefined }
+    : { files };
+}
+
+/** The patch that takes back the delete of one file, so the run keeps it (SKY-1011). */
+export function restoreWorkspaceFile(
+  ws: Pick<WorkspaceSlice, "files" | "deleted">,
+  path: string,
+): Partial<WorkspaceSlice> | null {
+  if (!ws.deleted?.includes(path)) return null;
+  const deleted = ws.deleted.filter((other) => other !== path);
+  // With no draft left, the next draft records the commit it is read at.
+  return Object.keys(ws.files).length === 0 && deleted.length === 0
+    ? { deleted: undefined, filesBase: undefined }
+    : { deleted: deleted.length ? deleted : undefined };
 }
 
 /**
@@ -621,6 +769,22 @@ export interface WizardV2Context {
   setMaxCostCents(v: number | null): void;
   budgetUncapped: boolean;
   setBudgetUncapped(v: boolean): void;
+  /** The account balance that funds the run, in cents; null while it has not loaded. */
+  balanceCents: number | null;
+  /** The run runs on This Mac, so its budget is a share of the CLI plans, not money. */
+  planBudget: boolean;
+  /** The plan limits the run's models use, in display order. */
+  planLimits: readonly PlanLimit[];
+  /** The run's share of each limit in `planLimits`. */
+  planShares: readonly PlanShare[];
+  setPlanShares(shares: readonly PlanShare[]): void;
+  /** What each limit has left, from the CLI reading; a limit with no reading is left out. */
+  planRemainders: readonly PlanRemainder[];
+  /** The user picked "No limit" for the plan share. */
+  planShareUncapped: boolean;
+  setPlanShareUncapped(v: boolean): void;
+  /** The first share above its limit's remainder, while the run has a plan limit; else null. */
+  planShareOver: PlanShareOver | null;
   /** Guided users get the plainer `<key>.guided` copy where it exists. */
   guided: boolean;
 }

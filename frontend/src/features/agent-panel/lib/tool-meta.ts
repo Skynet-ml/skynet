@@ -267,13 +267,6 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: ChartBar,
   },
-  request_user_inference: {
-    title: () => msg("auto.features.agent.panel.lib.tool.meta.literal.70"),
-    description: () => msg("auto.features.agent.panel.lib.tool.meta.literal.71"),
-    confirmLabel: () => msg("auto.features.agent.panel.lib.tool.meta.literal.72"),
-    severity: "info",
-    icon: Sparkle,
-  },
   get_wallet_for_agent: {
     title: () => msg("auto.features.agent.panel.components.walletcard.title"),
     description: () => msg("auto.features.agent.panel.lib.tool.meta.literal.80"),
@@ -382,6 +375,21 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: PencilSimple,
   },
+  // The setup screen moves ask only in Ask mode (SKY-755); they move the wizard, never start a run.
+  continue_to_next_screen: {
+    title: () => msg("agent.tool.continue_to_next_screen.title"),
+    description: () => msg("agent.tool.continue_to_next_screen.description"),
+    confirmLabel: () => msg("agent.tool.screen_move.confirm"),
+    severity: "info",
+    icon: FlowArrow,
+  },
+  go_back_to_screen: {
+    title: () => msg("agent.tool.go_back_to_screen.title"),
+    description: () => msg("agent.tool.go_back_to_screen.description"),
+    confirmLabel: () => msg("agent.tool.screen_move.confirm"),
+    severity: "info",
+    icon: ClockCounterClockwise,
+  },
 };
 
 // Read-only / lookup tools (no TOOL_META entry, no approval card) fall through
@@ -398,9 +406,8 @@ const DEFAULT_META: ToolMetaDef = {
   icon: Check,
 };
 
-// Hebrew display labels for tools that aren't in TOOL_META — read-only
-// discovery / lookup tools that never trigger an approval card, so they
-// don't need icon/severity/description. Keeps tool rows from falling back
+// Tool row titles. Most are read-only lookup tools with no approval card, so
+// they need no icon/severity/description. Keeps tool rows from falling back
 // to an English-looking prettified snake_case (e.g. "list models for agent").
 const TOOL_TITLES: Record<string, LocaleString> = {
   list_models_for_agent: () =>
@@ -435,7 +442,6 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   optimizer_catalog_optimizers_get: () => msg("agent.tool.optimizers.title"),
   list_github_repositories_connectors_github_repos_get: () => msg("agent.tool.github_repos.title"),
   list_host_repositories_connectors: () => msg("agent.tool.host_repos.any_title"),
-  serve_info_serve: () => msg("auto.features.agent.panel.lib.tool.meta.literal.74"),
   request_user_dataset_datasets_request_upload_post: () =>
     msg("auto.features.agent.panel.lib.tool.meta.literal.76"),
   list_settings: () => msg("agent.tool.list_settings.title"),
@@ -488,15 +494,12 @@ export const TOOL_ICONS: Record<string, Icon> = {
   optimizer_catalog_optimizers_get: Target,
   list_github_repositories_connectors_github_repos_get: GithubLogo,
   list_host_repositories_connectors: GitBranch,
-  serve_info_serve: Info,
   request_user_dataset_datasets_request_upload_post: UploadSimple,
   list_settings: ListBullets,
   get_setting: GearSix,
   open_page: ArrowSquareOut,
   remember_for_later: Feather,
-  continue_to_next_screen: FlowArrow,
   check_setup: SealCheck,
-  go_back_to_screen: ClockCounterClockwise,
   ask_user: ChatCenteredDots,
   turn_check: Check,
   search_repositories: GithubLogo,
@@ -534,14 +537,39 @@ function resolveMeta(def: ToolMetaDef): ToolMeta {
   };
 }
 
+// The artifact tools (SKY-1047) are matched by their operation id's start,
+// as the route's full name is set by the backend.
+const ARTIFACT_TOOL_RE = /^(create|rewrite|update)_artifact/;
+
+/** Whether a tool writes an artifact, so its call shows the artifact card. */
+export function isArtifactTool(tool: string): boolean {
+  return ARTIFACT_TOOL_RE.test(tool);
+}
+
+function artifactToolTitle(tool: string): string | undefined {
+  const verb = ARTIFACT_TOOL_RE.exec(tool)?.[1];
+  if (verb === "create") return msg("artifacts.tool.create");
+  if (verb === "rewrite") return msg("artifacts.tool.rewrite");
+  if (verb === "update") return msg("artifacts.tool.update");
+  return undefined;
+}
+
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
   // A read tool has no approval meta; keep its own icon so its running row
   // does not show the default check mark.
-  return { ...resolveMeta(DEFAULT_META), icon: TOOL_ICONS[tool] ?? DEFAULT_META.icon };
+  const icon = TOOL_ICONS[tool] ?? (isArtifactTool(tool) ? FileText : DEFAULT_META.icon);
+  return { ...resolveMeta(DEFAULT_META), icon };
 }
 
+// A row title in TOOL_TITLES wins over the approval title, so a screen move's
+// row keeps its receipt wording ("Moved to the next screen").
 export function getToolTitle(tool: string): string {
-  return TOOL_META[tool]?.title() ?? TOOL_TITLES[tool]?.() ?? prettifyToolName(tool);
+  return (
+    TOOL_TITLES[tool]?.() ??
+    TOOL_META[tool]?.title() ??
+    artifactToolTitle(tool) ??
+    prettifyToolName(tool)
+  );
 }

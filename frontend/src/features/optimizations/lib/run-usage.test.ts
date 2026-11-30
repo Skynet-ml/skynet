@@ -2,8 +2,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   availableGroupings,
+  formatCachedInput,
   groupUsage,
   hasProviderSpend,
+  showsCache,
   UNATTRIBUTED,
   usageTotal,
   type RunUsageRow,
@@ -131,5 +133,57 @@ describe("apiRateCents", () => {
     assert.equal(usageTotal(rows).apiRateCents, null);
     const unpriced = row({ billing: "subscription", calls: 2, api_rate_cents: null });
     assert.equal(usageTotal([unpriced]).apiRateCents, null);
+  });
+});
+
+describe("cache totals", () => {
+  it("sums cached input and savings, and reads old rows as no cache", () => {
+    const total = usageTotal([
+      row({
+        input_tokens: 1000,
+        cached_input_tokens: 600,
+        cache_savings_cents: 0.2,
+      }),
+      row({ input_tokens: 500 }),
+    ]);
+    assert.equal(total.cachedInputTokens, 600);
+    assert.equal(total.cacheSavingsCents, 0.2);
+    assert.equal(usageTotal([row({ input_tokens: 5 })]).cacheSavingsCents, null);
+  });
+});
+
+describe("formatCachedInput", () => {
+  it("writes the count and share in the locale's digits and percent sign", () => {
+    const total = usageTotal([row({ input_tokens: 2000, cached_input_tokens: 1600 })]);
+    assert.equal(formatCachedInput(total, "en"), "1,600 · 80%");
+    assert.equal(formatCachedInput(total, "tr"), "1.600 · %80");
+    const fa = formatCachedInput(total, "fa");
+    assert.match(fa, /[۰-۹]/);
+    assert.doesNotMatch(fa, /[0-9%]/);
+    assert.match(fa, /٪/);
+  });
+
+  it("writes only the count when the group has no input", () => {
+    assert.equal(formatCachedInput(usageTotal([row({ input_tokens: 0 })]), "en"), "0");
+  });
+});
+
+describe("showsCache", () => {
+  it("hides the cache columns for rows with no cache data", () => {
+    const old = row({
+      input_tokens: 1000,
+      cached_input_tokens: null,
+      cache_write_tokens: null,
+      cache_savings_cents: null,
+    });
+    assert.equal(showsCache(usageTotal([old, row({ input_tokens: 5 })])), false);
+  });
+
+  it("shows them for cached reads or a net saving, also a negative one", () => {
+    assert.equal(showsCache(usageTotal([row({ cached_input_tokens: 600 })])), true);
+    assert.equal(
+      showsCache(usageTotal([row({ cache_write_tokens: 400, cache_savings_cents: -0.1 })])),
+      true,
+    );
   });
 });

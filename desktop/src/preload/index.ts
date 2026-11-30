@@ -19,6 +19,14 @@ if (window.location.protocol === "file:") {
     },
   });
 } else {
+  // Only the local web app gets the folder actions. The main process also
+  // checks the sender's exact origin (with its port) on every call.
+  if (window.location.protocol === "http:" && window.location.hostname === "127.0.0.1") {
+    contextBridge.exposeInMainWorld("skynetDesktop", {
+      pickFolder: (): Promise<string | null> => ipcRenderer.invoke("folders:pick"),
+      createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
+    });
+  }
   // The web app marks its dark theme with a "dark" class on <html>. The main
   // process picks the Dock icon and the window background from it.
   let sent: string | null = null;
@@ -28,7 +36,15 @@ if (window.location.protocol === "file:") {
     sent = theme;
     ipcRenderer.send("theme:changed", theme);
   };
+  // The window has no native title bar on macOS. This mark tells the web app
+  // to keep room for the traffic lights and to make its header a drag region.
+  const markInset = (inset: boolean) => {
+    if (inset) document.documentElement.dataset.desktopTitlebar = "inset";
+    else delete document.documentElement.dataset.desktopTitlebar;
+  };
+  ipcRenderer.on("titlebar:inset", (_event: IpcRendererEvent, inset: boolean) => markInset(inset));
   window.addEventListener("DOMContentLoaded", () => {
+    if (process.platform === "darwin") markInset(true);
     report();
     new MutationObserver(report).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   });

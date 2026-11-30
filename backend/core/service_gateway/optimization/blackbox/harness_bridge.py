@@ -2000,51 +2000,38 @@ class SessionOutcome:
     timed_out: bool = False
     budget_exceeded: bool = False
     tool_calls: int = 0
-    tool_cap_reached: bool = False
     refusals: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def failed(self) -> bool:
-        """Tell whether the session ended in an error rather than a finish or a tool-cap stop.
+        """Tell whether the session ended in an error rather than a finish.
 
         Returns:
-            True for a timeout, or a non-zero exit the tool cap did not cause.
+            True for a timeout or a non-zero exit.
         """
-        return self.timed_out or (self.returncode != 0 and not self.tool_cap_reached)
+        return self.timed_out or self.returncode != 0
 
 
 @dataclass
 class _Monitor:
-    """Stream the harness output, stopping it once the session budget or tool-call cap is spent."""
+    """Stream the harness output, stopping it once the session budget is spent."""
 
     process: subprocess.Popen[str]
     output_format: str
     price: dict[str, float] | None
     max_cost_usd: float | None
-    max_tool_calls: int | None = None
     root_start: int | None = None
     chunks: list[str] = field(default_factory=list)
     budget_exceeded: bool = False
     tool_calls: int = 0
-    tool_cap_reached: bool = False
     _seen_calls: set[str] = field(default_factory=set)
-
-    @property
-    def stopped(self) -> bool:
-        """Tell whether the monitor itself stopped the harness.
-
-        Returns:
-            True once the budget or the tool-call cap was exceeded.
-        """
-        return self.budget_exceeded or self.tool_cap_reached
 
     def pump(self) -> None:
         """Read stdout to completion, re-pricing and counting tool calls as events arrive."""
         assert self.process.stdout is not None
         for line in self.process.stdout:
             self.chunks.append(line)
-            if self.max_tool_calls is not None:
-                self._count_tool_calls(line)
+            self._count_tool_calls(line)
             if self.max_cost_usd is None or not self.price or "usage" not in line:
                 continue
             _, usage = parse_output(self.output_format, "".join(self.chunks))
@@ -2053,7 +2040,7 @@ class _Monitor:
                 _stop_group(self.process, signal.SIGTERM, self.root_start)
 
     def _count_tool_calls(self, line: str) -> None:
-        """Count the tool calls one output line starts and stop the harness past the cap.
+        """Count the tool calls one output line starts, for the session report; the count stops nothing.
 
         Args:
             line: One line of harness stdout.
@@ -2065,9 +2052,6 @@ class _Monitor:
                 if call_id:
                     self._seen_calls.add(call_id)
                 self.tool_calls += 1
-        if self.max_tool_calls is not None and self.tool_calls > self.max_tool_calls and not self.tool_cap_reached:
-            self.tool_cap_reached = True
-            _stop_group(self.process, signal.SIGTERM, self.root_start)
 
 
 def _stop_group(process: subprocess.Popen[Any], signum: int, root_start: int | None) -> None:
@@ -2341,9 +2325,7 @@ def run_session(
 
     Args:
         proposer: Serialized launch: ``run_command``, ``files``, ``env``,
-            ``output_format``, ``instructions_file`` and optional ``price``
-            and ``max_tool_calls`` (stop the harness once it starts more
-            tool calls than this; its workspace edits so far stand),
+            ``output_format``, ``instructions_file`` and optional ``price``,
             ``hidden_hashes`` (the parent's :func:`hidden_hashes` of the
             scoring-side paths; every tool call that names one is refused),
             ``exec_commands`` (command names the exec shim records), and
@@ -2466,13 +2448,11 @@ def run_session(
                 errors="replace",
                 start_new_session=True,
             )
-            max_tool_calls = proposer.get("max_tool_calls")
             monitor = _Monitor(
                 process,
                 proposer.get("output_format", "plain"),
                 proposer.get("price"),
                 max_cost_usd,
-                int(max_tool_calls) if max_tool_calls else None,
                 _start_time(process.pid),
             )
             _OWNED_GROUPS[process.pid] = (process, monitor.root_start)
@@ -2495,7 +2475,7 @@ def run_session(
             # A child forked while the first signal landed can outlive the shell and
             # keep the pipe open, so keep sweeping the group until the reader sees EOF.
             deadline = time.monotonic() + 5.0
-            while (timed_out or monitor.stopped) and reader.is_alive() and time.monotonic() < deadline:
+            while (timed_out or monitor.budget_exceeded) and reader.is_alive() and time.monotonic() < deadline:
                 _stop_group(process, signal.SIGKILL, monitor.root_start)
                 reader.join(timeout=0.2)
             reader.join(timeout=30)
@@ -2519,7 +2499,6 @@ def run_session(
         timed_out=timed_out,
         budget_exceeded=monitor.budget_exceeded,
         tool_calls=monitor.tool_calls,
-        tool_cap_reached=monitor.tool_cap_reached,
         refusals=refusals,
     )
 
@@ -2624,17 +2603,11 @@ def result_document(session_id: str, model: str, outcome: SessionOutcome) -> dic
     Returns:
         The result document the upstream engines parse.
     """
-    # A tool-cap stop ends the session early on purpose: its workspace edits
-    # are the answer, so it reports success even without a final message.
-    is_error = outcome.failed or (outcome.text is None and not outcome.tool_cap_reached)
+    is_error = outcome.failed or outcome.text is None
     input_tokens = outcome.usage.get("input_tokens", 0)
     output_tokens = outcome.usage.get("output_tokens", 0)
     if outcome.text is not None:
         result = outcome.text
-    elif outcome.tool_cap_reached:
-        result = (
-            f"Stopped at the session's tool-call cap ({outcome.tool_calls} started); the workspace holds its edits."
-        )
     else:
         result = f"Harness exited with {outcome.returncode}: {failure_detail(outcome)}"
     return {
@@ -2811,8 +2784,6 @@ def main(argv: list[str]) -> int:
         print(failure_detail(outcome) or f"harness exited {outcome.returncode}", file=sys.stderr, flush=True)
     print(json.dumps(document))
     sys.stdout.flush()
-    if outcome.tool_cap_reached and not outcome.timed_out:
-        return 0
     return outcome.returncode if outcome.returncode is not None else 1
 
 

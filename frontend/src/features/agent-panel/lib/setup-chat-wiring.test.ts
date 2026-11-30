@@ -110,6 +110,7 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   const meta = expression(panel, "handleConversationMeta", {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
+    draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {},
   });
   meta("c1", "Title", { isActive: true, conversationId: "c1" });
   meta("c2", "Other", { isActive: false, conversationId: "c2" });
@@ -327,6 +328,7 @@ test("the agent's Back request stays hidden in the chat history", async () => {
     getConversation: async () => ({ messages: stored }),
     agent: { activateConversation: () => false, openConversation: (id: string, m: unknown[]) => opened.push([id, m]) },
     store: { setActiveId: () => {}, markSeen: () => {} },
+    setWorkspaceOverride: () => {},
   });
   await pick("c1");
   const shown = opened[0][1] as { hidden?: boolean }[];
@@ -566,11 +568,6 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
   const text = source(panel);
   assert.ok(text.includes("const start = newSetupChatStart(shownScreen, reopenedScreenRef.current);"));
   assert.ok(text.indexOf("kickedScreensRef.current = new Set(start.kicked);") < text.indexOf("void openSetupChat(null, start.kickoff ? shownScreen : null);"));
-});
-
-test("a chat deep link waits while the setup is open", () => {
-  const text = source(panel);
-  assert.match(text, /if \(inSetup \|\| !chatId \|\| chatDeepLinkRef\.current === chatId\) return;/);
 });
 
 function runKeep(submitted = false) {

@@ -89,11 +89,79 @@ describe("extractMinibatch", () => {
     assert.equal(entry?.images_dropped, 2);
   });
 
+  it("reads the count of named scores past the event's cap", () => {
+    const [entry, older] = extractMinibatch([
+      event("minibatch_feedback", { example_id: "0", score: 0.5, feedback: "ok", scores_dropped: 36 }),
+      event("minibatch_feedback", { example_id: "1", score: 0.5, feedback: "ok" }),
+    ]);
+    assert.equal(entry?.scores_dropped, 36);
+    assert.equal(older?.scores_dropped, 0);
+  });
+
   it("reads DSPy events, which carry no renders, as having none", () => {
     const [entry] = extractMinibatch([
       event("minibatch_feedback", { example_id: "0", score: 1, feedback: "ok" }),
     ]);
     assert.deepEqual(entry?.images, []);
     assert.equal(entry?.images_dropped, 0);
+  });
+
+  it("reads the named scores, with their notes and direction", () => {
+    const [entry] = extractMinibatch([
+      event("minibatch_feedback", {
+        example_id: "0",
+        score: 0.7,
+        feedback: "fine",
+        scores: {
+          accuracy: { score: 0.9, feedback: "most right" },
+          latency_ms: { score: 120, direction: "minimize" },
+          broken: { feedback: "no score" },
+        },
+      }),
+    ]);
+    assert.deepEqual(entry?.scores, {
+      accuracy: { score: 0.9, feedback: "most right", direction: null },
+      latency_ms: { score: 120, feedback: "", direction: "minimize" },
+    });
+    assert.equal(entry?.status, null);
+    assert.equal(entry?.error, null);
+  });
+
+  it("keeps a failed case that has no score", () => {
+    const [metricError, runFailed] = extractMinibatch([
+      event("minibatch_feedback", {
+        example_id: "0",
+        score: null,
+        feedback: "",
+        status: "metric_error",
+        error: "Traceback: boom",
+      }),
+      event("minibatch_feedback", { example_id: "1", status: "run_failed", error: "exit 1" }),
+    ]);
+    assert.equal(metricError?.score, null);
+    assert.equal(metricError?.status, "metric_error");
+    assert.equal(metricError?.error, "Traceback: boom");
+    assert.equal(runFailed?.status, "run_failed");
+    assert.equal(runFailed?.feedback, "");
+  });
+
+  it("drops an event with no score and no failure status", () => {
+    const entries = extractMinibatch([
+      event("minibatch_feedback", { example_id: "0", score: null, feedback: "x" }),
+      event("minibatch_feedback", { example_id: "1", score: null, feedback: "x", status: "other" }),
+    ]);
+    assert.equal(entries.length, 0);
+  });
+
+  it("reads an old flattened event as its text, with no named scores", () => {
+    const [entry] = extractMinibatch([
+      event("minibatch_feedback", {
+        example_id: "0",
+        score: 0.5,
+        feedback: "ok\naccuracy: 0.9 — most right",
+      }),
+    ]);
+    assert.equal(entry?.feedback, "ok\naccuracy: 0.9 — most right");
+    assert.deepEqual(entry?.scores, {});
   });
 });

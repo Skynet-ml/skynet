@@ -13,6 +13,9 @@ so non-technical users can try the product end-to-end with zero setup.
 and return a ``wizard_state`` patch so the agent can configure column
 roles on the user's behalf.
 
+``GET /datasets/rows-for-agent`` — the first few rows of the staged or
+saved library dataset, each value cut short, so the Metric screen's agent writes the metric from real values.
+
 ``POST /datasets/request-upload`` — agent-callable signal that the chat
 UI should render an inline upload card so the user can attach a dataset
 file. Stateless; the upload itself is handled client-side.
@@ -23,13 +26,16 @@ All endpoints are hidden from the public Scalar reference (none are in
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from ...i18n import SAMPLE_DATASETS
 from ...models import (
+    MIN_PAIRS_FOR_HELD_OUT,
     ProfileDatasetRequest,
     ProfileDatasetResponse,
     ValidateDatasetRequest,
@@ -37,10 +43,21 @@ from ...models import (
 )
 from ...service_gateway.datasets.planner import recommend_split
 from ...service_gateway.datasets.profiler import profile_dataset
+from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..dataset_access import ShareRole, require_role
 from ..errors import DomainError
 
 _SAMPLE_PREVIEW_ROWS = 3
+# The agent needs a few real values to score, not the dataset: a long cell
+# (an essay, an inline image) would fill the turn's context (SKY-752).
+_AGENT_ROWS = 3
+_AGENT_VALUE_CHARS = 300
+# A wide table fills the context through its columns, not its cells, so the
+# columns, their names and the whole answer have caps too.
+_AGENT_COLUMNS = 30
+_AGENT_COLUMN_NAME_CHARS = 80
+_AGENT_TOTAL_CHARS = 12_000
 
 
 class SampleDatasetSummary(BaseModel):
@@ -135,6 +152,104 @@ class StagedDatasetResponse(BaseModel):
     columns: list[str]
     rows: list[dict[str, Any]]
     row_count: int
+
+
+class DatasetRowsForAgentResponse(BaseModel):
+    """A few rows of the staged or library dataset for the agent, each value cut to a safe length."""
+
+    rows: list[dict[str, Any]]
+    row_count: int = Field(description="Rows in the whole dataset.")
+    column_count: int = Field(description="Columns in the dataset; each row shows at most the first 30.")
+
+
+def _cut_text(text: str, limit: int) -> str:
+    """Cut ``text`` to ``limit`` characters.
+
+    Args:
+        text: The text to cut.
+        limit: The most characters to keep.
+
+    Returns:
+        ``text``, with a trailing ``…`` when it was longer than ``limit``.
+    """
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _cut_value(value: Any) -> Any:
+    """Cut one cell to :data:`_AGENT_VALUE_CHARS` characters.
+
+    Args:
+        value: A cell of a dataset row.
+
+    Returns:
+        Numbers, booleans and ``None`` as they are; a dict or list as JSON
+        text; anything else as text. Text is cut with a trailing ``…`` when it
+        is longer than the limit.
+    """
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    else:
+        text = value if isinstance(value, str) else str(value)
+    return _cut_text(text, _AGENT_VALUE_CHARS)
+
+
+def _cut_names(keys: list[Any]) -> list[str]:
+    """Cut column names to :data:`_AGENT_COLUMN_NAME_CHARS` and keep them unique.
+
+    Args:
+        keys: The column names of one row, in order.
+
+    Returns:
+        One name per key. A cut name that is already taken gets a
+        ``#<position>`` suffix (1-based), so no column is lost in the row dict.
+    """
+    names: list[str] = []
+    for position, key in enumerate(keys, start=1):
+        name = _cut_text(str(key), _AGENT_COLUMN_NAME_CHARS)
+        while name in names:
+            name = f"{name}#{position}"
+        names.append(name)
+    return names
+
+
+def _json_chars(shown: list[dict[str, Any]]) -> int:
+    """Count the characters of ``shown`` as JSON text.
+
+    Args:
+        shown: The rows the agent gets.
+
+    Returns:
+        The length of the JSON text, without ASCII escapes.
+    """
+    return len(json.dumps(shown, ensure_ascii=False))
+
+
+def _rows_for_agent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Cut the first dataset rows to the agent's row, column and size caps.
+
+    Args:
+        rows: Every row of the dataset.
+
+    Returns:
+        At most :data:`_AGENT_ROWS` rows of at most :data:`_AGENT_COLUMNS`
+        columns, with names and values cut. Cut names that collide get a
+        ``#<position>`` suffix. Trailing rows are dropped while the JSON text
+        is over :data:`_AGENT_TOTAL_CHARS`; then trailing columns of the one
+        row left are dropped until it fits, so one row with at least one
+        column always stays.
+    """
+    shown = []
+    for row in rows[:_AGENT_ROWS]:
+        keys = list(row)[:_AGENT_COLUMNS]
+        shown.append({name: _cut_value(row[key]) for name, key in zip(_cut_names(keys), keys, strict=True)})
+    while len(shown) > 1 and _json_chars(shown) > _AGENT_TOTAL_CHARS:
+        shown.pop()
+    # JSON escapes can make one capped row several times the cap.
+    while shown and len(shown[0]) > 1 and _json_chars(shown) > _AGENT_TOTAL_CHARS:
+        shown[0].popitem()
+    return shown
 
 
 _VALID_COLUMN_ROLES = {"input", "output", "ignore"}
@@ -237,6 +352,11 @@ def create_datasets_router(*, job_store) -> APIRouter:
             if val_count + test_count == 0:
                 errors.append(
                     "Dataset is too small to run optimization: chosen split has 0 validation and 0 test rows."
+                )
+            if total < MIN_PAIRS_FOR_HELD_OUT:
+                warnings.append(
+                    f"Fewer than {MIN_PAIRS_FOR_HELD_OUT} cases: none is held out. The final scores will use "
+                    "cases the optimizer saw, so they are not a held-out result."
                 )
         return ValidateDatasetResponse(valid=not errors, errors=errors, warnings=warnings)
 
@@ -437,10 +557,14 @@ def create_datasets_router(*, job_store) -> APIRouter:
 
         Stateless twin of :func:`request_user_dataset` for the by-reference
         path: the agent calls this named tool so the frontend renders a picker
-        over the caller's dataset library. The chosen dataset's rows, column
-        roles, and ``source_dataset_id`` are hydrated into the wizard
-        client-side; the run then submits against the library dataset by
-        reference (durable) rather than a staged upload (evicted after the run).
+        over the caller's dataset library. The pick writes the dataset's
+        ``source_dataset_id`` and columns into the wizard, but no rows. When
+        the saved roles name an input and an output, it also writes
+        ``input_fields`` and ``expected_field``; otherwise the agent sets the
+        roles. The run submits the id by reference (durable) rather than a
+        staged upload (evicted after the run). Submit checks that the caller
+        can read the dataset, then loads its rows on the server and records
+        the id on the run.
 
         Args:
             req: Optional prompt describing why the dataset is needed.
@@ -487,6 +611,56 @@ def create_datasets_router(*, job_store) -> APIRouter:
         return StageDatasetForAgentResponse(
             staged_dataset_id=staged_id,
             row_count=len(req.dataset),
+        )
+
+    @router.get(
+        "/datasets/rows-for-agent",
+        response_model=DatasetRowsForAgentResponse,
+        summary="Read the first rows of the staged or library dataset, each value cut short",
+        operation_id="read_dataset_rows_for_agent",
+        tags=["agent"],
+    )
+    def read_dataset_rows_for_agent(
+        current_user: AuthenticatedUserDep,
+        staged_dataset_id: str | None = None,
+        source_dataset_id: str | None = None,
+    ) -> DatasetRowsForAgentResponse:
+        """Return the first dataset rows so the agent sees the real values it scores.
+
+        The agent never passes rows: the chat fills ``staged_dataset_id``, or
+        ``source_dataset_id`` for a saved library dataset, from the wizard.
+        The library id is read only when no staged id is set. Reading never
+        evicts the staged dataset.
+
+        Args:
+            current_user: Authenticated caller; the rows are scoped to them.
+            staged_dataset_id: Id from ``POST /datasets/stage-for-agent``.
+            source_dataset_id: Id of a library dataset the caller can view.
+
+        Returns:
+            A :class:`DatasetRowsForAgentResponse` with at most three rows.
+
+        Raises:
+            DomainError: 404 when no dataset matches the ids for this user.
+        """
+        rows = job_store.get_staged_dataset(staged_dataset_id, current_user.username) if staged_dataset_id else None
+        # A staged id wins even when its rows expired: the wizard can keep a
+        # library id from an earlier pick, so its rows can be another file's.
+        if not staged_dataset_id and source_dataset_id:
+            # Built here, not with the router: the store needs the job store's
+            # engine, and routes that never read the library need none.
+            with Session(job_store.engine) as session:
+                require_role(session, source_dataset_id, current_user, ShareRole.viewer)
+            library = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine))
+            rows = library.get_rows(source_dataset_id)
+            if not rows:
+                raise DomainError("dataset.library.not_found", status=404)
+        if not rows:
+            raise DomainError("dataset.staged.not_found", status=404)
+        return DatasetRowsForAgentResponse(
+            rows=_rows_for_agent(rows),
+            row_count=len(rows),
+            column_count=len(rows[0]),
         )
 
     @router.get(

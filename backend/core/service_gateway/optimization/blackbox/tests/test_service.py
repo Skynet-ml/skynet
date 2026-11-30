@@ -31,6 +31,7 @@ from core.constants import (
     PROGRESS_OPTIMIZED,
     PROGRESS_OPTIMIZER,
     TQDM_N_KEY,
+    TQDM_PERCENT_KEY,
     TQDM_TOTAL_KEY,
 )
 from core.exceptions import ServiceError
@@ -40,6 +41,7 @@ from core.models.blackbox import (
     BLACKBOX_ENGINE_GEPA,
     BLACKBOX_HARNESSES,
     BLACKBOX_REPO_ENGINES,
+    MAX_SCORER_RUNS,
     BlackboxRepoSource,
     BlackboxRunRequest,
     BlackboxRunResponse,
@@ -1627,6 +1629,17 @@ def test_final_run_without_cases_scores_the_version_once() -> None:
         "accuracy": (0.9, "one slip"),
         "tone": (0.7, "a bit stiff"),
     }
+
+
+def test_merged_named_score_feedback_is_cut_to_the_cap() -> None:
+    """The merged feedback of a named score keeps at most the cap of characters."""
+    cap = service_mod.MINIBATCH_FEEDBACK_CHAR_CAP
+    side_infos = [{"scores": {"accuracy": {"score": 1.0, "feedback": "x" * cap}}} for _ in range(2)]
+
+    merged = service_mod._mean_named_scores(side_infos)
+
+    assert len(merged["accuracy"].feedback) == cap
+    assert merged["accuracy"].feedback.startswith("Case 1: x")
 
 
 def test_final_run_averages_named_scores_over_cases() -> None:
@@ -3566,3 +3579,72 @@ def test_the_side_info_trim_keeps_the_lowest_version_of_a_minimize_run(monkeypat
 
     assert versions["low"].side_info.get("feedback") == "x" * 100
     assert versions["high"].side_info == {"trimmed": True}
+
+
+def test_auto_with_no_scorer_run_cap_passes_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An Auto run with no scorer-run cap skips the minimum-runs check (SKY-1032).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    # The test deployment has no model gateway; the engine's availability is not what this test checks.
+    monkeypatch.setattr(service_mod, "get_engine", lambda name, caps: None)
+    payload = _payload(strategy={"mode": "auto"}, budget={"max_scorer_runs": None})
+
+    service_mod.validate_job(payload)
+
+
+def test_a_run_with_no_scorer_run_cap_scores_against_the_server_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no scorer-run cap, the run's scorer server counts against ``MAX_SCORER_RUNS`` (SKY-1032).
+
+    The server also says that the run has no cap, and a run with a cap of ``MAX_SCORER_RUNS`` does not.
+
+    Args:
+        tmp_path: Pytest temporary directory for the run log.
+        monkeypatch: Pytest monkeypatch.
+    """
+    seen: list[tuple[int, bool]] = []
+
+    def strategy(
+        _strategy: object, _task: object, server: EvalServer, _ctx: object, *_args: object, **_kwargs: object
+    ) -> tuple[Result, list[Any]]:
+        """Record the server's cap and its no-cap flag, and return the seed."""
+        seen.append((server.max_evals, server.uncapped))
+        return Result(best_candidate="hello world", best_score=0.5, total_evals=0), []
+
+    monkeypatch.setattr(service_mod, "run_strategy", strategy)
+    _run(_payload(budget={"max_scorer_runs": None}), artifact_id="uncapped", gepa_log_dir_path=str(tmp_path))
+    _run(
+        _payload(budget={"max_scorer_runs": MAX_SCORER_RUNS}),
+        artifact_id="largest-cap",
+        gepa_log_dir_path=str(tmp_path / "largest-cap"),
+    )
+
+    assert seen == [(MAX_SCORER_RUNS, True), (MAX_SCORER_RUNS, False)]
+
+
+def test_progress_with_no_scorer_run_cap_sends_a_count_and_no_total() -> None:
+    """With no scorer-run cap, progress goes out at a fixed step with no total or percent (SKY-1032)."""
+    sink: list[dict[str, Any]] = []
+    listener = service_mod._progress_listener(lambda event, meta: sink.append(meta), capped=False)
+    server = EvalServer(lambda c, e: (1.0, {}), max_evals=MAX_SCORER_RUNS, on_eval=listener)
+
+    for _ in range(20):
+        server.evaluate("x")
+
+    assert [meta[TQDM_N_KEY] for meta in sink] == [1, 10, 20]
+    assert all(meta[TQDM_TOTAL_KEY] is None and meta[TQDM_PERCENT_KEY] is None for meta in sink)
+
+
+def test_progress_with_a_scorer_run_cap_sends_the_total_and_percent() -> None:
+    """With a scorer-run cap, the last event shows the cap as the total and 100 percent."""
+    sink: list[dict[str, Any]] = []
+    listener = service_mod._progress_listener(lambda event, meta: sink.append(meta), capped=True)
+    server = EvalServer(lambda c, e: (1.0, {}), max_evals=4, on_eval=listener)
+
+    for _ in range(4):
+        server.evaluate("x")
+
+    assert (sink[-1][TQDM_N_KEY], sink[-1][TQDM_TOTAL_KEY], sink[-1][TQDM_PERCENT_KEY]) == (4, 4, 100.0)

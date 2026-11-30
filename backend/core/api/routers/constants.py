@@ -24,6 +24,11 @@ TERMINAL_STATUSES = {
     OptimizationStatus.paused,
 }
 
+# The statuses after which a run never runs again. A paused run resumes, so
+# code that acts once at a run's end (the plan-share end log, the MCP
+# ``terminal`` flag that ends a client's polling) leaves paused out.
+FINAL_STATUSES = frozenset(status.value for status in TERMINAL_STATUSES - {OptimizationStatus.paused})
+
 VALID_STATUSES = {s.value for s in OptimizationStatus}
 
 VALID_OPTIMIZATION_TYPES = {OPTIMIZATION_TYPE_BLACKBOX}

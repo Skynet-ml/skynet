@@ -3,7 +3,7 @@
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
 import { toast } from "react-toastify";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { CircleNotch, UploadSimple } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -13,6 +13,7 @@ import { attachedFile, type AttachedFile } from "@/shared/ui/agent/pasted-text";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { draftHasChip, putDatasetChip } from "../lib/dataset-chip";
 import type { WizardState } from "../lib/types";
+import { rolesFields } from "../lib/wizard-write";
 import type { ConfirmedLibraryDataset } from "./LibraryDatasetCard";
 
 /** A read dataset file. It carries no column roles: the setup agent infers them (SKY-742). */
@@ -68,6 +69,9 @@ export function datasetAttachedNote(dataset: ConfirmedDataset): string {
 export function libraryPickOverride(picked: ConfirmedLibraryDataset): WizardState {
   return {
     source_dataset_id: picked.sourceDatasetId,
+    // The turn overrides stack across turns, so an earlier upload's id must
+    // go; a run that names two datasets is refused.
+    staged_dataset_id: undefined,
     dataset_ready: true,
     dataset_columns: picked.columns,
   };
@@ -119,6 +123,8 @@ export function applyDatasetUpload(
   // not set to false: roles the user then sets on the Data screen do not
   // write the flag, and a stale false would tell the agent to redo them.
   if (wizard) {
+    // A run sends one dataset, so the upload replaces an earlier library pick.
+    wizard.clearField("source_dataset_id");
     wizard.clearField("input_fields");
     wizard.clearField("expected_field");
     wizard.clearField("columns_configured");
@@ -131,10 +137,16 @@ export function applyDatasetUpload(
       wizard_state: { dataset_ready: true, dataset_columns: dataset.columns },
     },
     // The override stays on every later turn, so a role in it would outlive
-    // the agent's own column-role call.
+    // the agent's own column-role call. It also drops an earlier library
+    // pick's id (see libraryPickOverride).
     override: stagedDatasetId
-      ? { staged_dataset_id: stagedDatasetId, dataset_ready: true, dataset_columns: dataset.columns }
-      : undefined,
+      ? {
+          staged_dataset_id: stagedDatasetId,
+          source_dataset_id: undefined,
+          dataset_ready: true,
+          dataset_columns: dataset.columns,
+        }
+      : { source_dataset_id: undefined },
   };
 }
 
@@ -194,6 +206,25 @@ function libraryPickNote(picked: ConfirmedLibraryDataset): string {
     p2: picked.rowCount,
     p3: mappingLine,
   });
+}
+
+/**
+ * Hand a dataset to the wizard: by event while it is open, and through the
+ * session key when it mounts later. The listener in use-unified-wizard reads
+ * and clears the key on mount.
+ *
+ * Args:
+ *   detail: The upload or library pick the wizard adopts.
+ */
+function handOffDataset(detail: unknown): void {
+  // Persist before dispatch so the wizard can replay it after navigation.
+  try {
+    window.sessionStorage.setItem("wizard:staged-dataset", JSON.stringify(detail));
+  } catch {
+    // sessionStorage can throw under quota or private-mode policy; the
+    // live event below still covers the same-page case.
+  }
+  window.dispatchEvent(new CustomEvent("wizard:dataset-staged", { detail }));
 }
 
 /**
@@ -324,23 +355,37 @@ export function useDatasetDraft({
         // By reference: the run reads the rows from ``source_dataset_id`` on
         // submit, so nothing stages.
         if (wizard) {
+          // A run sends one dataset, so the pick replaces an earlier upload.
+          wizard.clearField("staged_dataset_id");
           wizard.setField("source_dataset_id", picked.sourceDatasetId, "user");
           wizard.setField("dataset_columns", picked.columns, "user");
           wizard.setField("dataset_ready", true, "user");
-          wizard.setField("columns_configured", true, "user");
+          // Submit maps the rows with these fields, so the saved roles go in
+          // with the pick; without an input and an output the agent sets them.
+          const roles = rolesFields(picked.columnRoles);
+          if (roles) {
+            wizard.setField("input_fields", roles.input_fields, "user");
+            wizard.setField("expected_field", roles.expected_field, "user");
+            wizard.setField("columns_configured", true, "user");
+          } else {
+            wizard.clearField("input_fields");
+            wizard.clearField("expected_field");
+            wizard.clearField("columns_configured");
+          }
         }
+        // The wizard's own inputs decide the run, so the pick goes there
+        // too, on the same handoff as an upload.
+        handOffDataset({
+          source_dataset_id: picked.sourceDatasetId,
+          name: picked.name,
+          columns: picked.columns,
+          column_roles: picked.columnRoles,
+          row_count: picked.rowCount,
+        });
         return { override: libraryPickOverride(picked) };
       }
       const { detail, override } = applyDatasetUpload(wizard, current.dataset, current.stagedId);
-      // Persist before dispatch so the wizard can replay it after navigation;
-      // the listener in use-unified-wizard reads and clears this key on mount.
-      try {
-        window.sessionStorage.setItem("wizard:staged-dataset", JSON.stringify(detail));
-      } catch {
-        // sessionStorage can throw under quota or private-mode policy; the
-        // live event below still covers the same-page case.
-      }
-      window.dispatchEvent(new CustomEvent("wizard:dataset-staged", { detail }));
+      handOffDataset(detail);
       return { override };
     },
     [update, wizard],

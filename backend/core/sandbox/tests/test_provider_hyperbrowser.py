@@ -866,6 +866,7 @@ async def test_a_failed_start_after_the_create_settles(fake_sdk: FakeCloud) -> N
     env, made = _protected()
     with pytest.raises(SandboxInfraError):
         await env.start()
+    await _late()
     assert made[0].calls[-1] == ("fail", False)
     assert made[0].names() == ["reserve", "sent", "confirm", "stopped", "report", "settle", "fail"]
     assert fake_sdk.boxes[0].stopped
@@ -883,6 +884,7 @@ async def test_a_refused_create_reports_that_no_box_exists(fake_sdk: FakeCloud, 
     env, made = _protected()
     with pytest.raises(FakeHyperbrowserError):
         await env.start()
+    await _late()
     assert made[0].calls[-1] == ("fail", True)
     assert fake_sdk.clients[0].closed
 
@@ -907,6 +909,7 @@ async def test_an_unclear_create_error_keeps_the_hold(fake_sdk: FakeCloud, error
     env, made = _protected()
     with pytest.raises(type(error)):
         await env.start()
+    await _late()
     assert made[0].calls[-1] == ("fail", False)
 
 
@@ -920,6 +923,7 @@ async def test_a_local_check_error_is_never_sent(fake_sdk: FakeCloud) -> None:
     env, made = _protected()
     with pytest.raises(ValueError, match="bad params"):
         await env.start()
+    await _late()
     assert made[0].names() == ["reserve", "fail"]
     assert fake_sdk.create_calls == 0
 
@@ -960,6 +964,7 @@ async def test_a_cancel_during_a_refused_create_releases_and_raises(fake_sdk: Fa
     fake_sdk.create_gate.set()
     with pytest.raises(asyncio.CancelledError):
         await start
+    await _late()
     assert made[0].calls[-1] == ("fail", True)
 
 
@@ -1211,6 +1216,8 @@ async def test_the_real_reservation_releases_only_a_refused_create(
     fake_sdk.create_error = error
     with pytest.raises(type(error)):
         await _ledger_env(ledger).start()
+    # The release or keep can outlast the cancel grace; then it goes on in the background (SKY-1041).
+    await _late()
     assert _state(ledger) == state
 
 

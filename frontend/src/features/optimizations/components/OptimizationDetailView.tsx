@@ -3,8 +3,9 @@
 import { notifyCopied } from "@/shared/lib/notify";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
   XCircle,
@@ -24,7 +25,6 @@ import {
   Cube,
   Coins,
   Repeat,
-  PaperPlaneTilt,
 } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 
@@ -65,7 +65,7 @@ import type {
 } from "@/shared/types/api";
 import type { SharedOptimizationData } from "@/shared/lib/api";
 import { extractBlackboxScorePoints } from "../lib/blackbox";
-import { ReplayViewer, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
+import { canReplay, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
 import {
   rememberRunKind,
   measureOverview,
@@ -83,19 +83,75 @@ import { StatusBadge } from "@/shared/ui/status-badge";
 import { ConfigTab } from "./ConfigTab";
 import { CodeTab } from "./CodeTab";
 import { OverviewTab } from "./OverviewTab";
-import { HeldOutNotice, isNotHeldOut } from "./HeldOutNotice";
 import { RunLifecycleNotice } from "./RunLifecycleNotice";
 import { isBudgetPause } from "../lib/run-lifecycle";
 import { RunCostChip } from "./RunCostChip";
-import { BestVersionTab } from "./BestVersionTab";
+import { BestVersionTab, hasLocalDrafts } from "./BestVersionTab";
 import { UsageTab } from "./UsageTab";
 import { ContinuousTab } from "./ContinuousTab";
-import { ServeTab } from "./ServeTab";
 import { linkifyMessage } from "@/shared/lib/linkify";
 import { useStreamWithPollFallback } from "@/shared/hooks/use-stream-with-poll-fallback";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 
 const BLACKBOX_LOG_FETCH_DELAY_MS = 3000;
+// One underline for the whole tab row: motion moves it from the old tab to
+// the new one, so it slides the full distance instead of popping. The theme
+// provider's MotionConfig already honours reduced motion.
+function DetailTabUnderline() {
+  return (
+    <motion.span
+      layoutId="detail-tab-underline"
+      transition={{ type: "tween", duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+      className="pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 bg-primary"
+      aria-hidden="true"
+    />
+  );
+}
+
+/**
+ * Builds the URL that opens a detail tab and keeps the other query keys.
+ *
+ * Args:
+ *   pathname: The run page path.
+ *   search: The current query string, without the leading "?".
+ *   tab: The tab to open. Overview is the default, so it drops `tab`.
+ *
+ * Returns:
+ *   The path with the new query string.
+ */
+export function detailTabHref(pathname: string, search: string, tab: string): string {
+  const query = new URLSearchParams(search);
+  if (tab === "overview") query.delete("tab");
+  else query.set("tab", tab);
+  const qs = query.toString();
+  return qs ? `${pathname}?${qs}` : pathname;
+}
+
+/**
+ * Tells whether the tab row shows a level-gated tab.
+ *
+ * Args:
+ *   tab: The tab to check.
+ *   isShare: A share view shows every tab.
+ *   levelAllows: The experience level allows the tab.
+ *   linkedTab: The tab the page first opened on. A deep link to a gated tab
+ *     keeps it in the row after the user clicks another tab.
+ *   currentTab: The tab the URL names now. Back and Forward change it without
+ *     a remount, so a gated tab they open must still show with its content.
+ *
+ * Returns:
+ *   True when the tab row shows the tab.
+ */
+export function levelShowsDetailTab(
+  tab: string,
+  isShare: boolean,
+  levelAllows: boolean,
+  linkedTab: string,
+  currentTab: string,
+): boolean {
+  return isShare || levelAllows || tab === linkedTab || tab === currentTab;
+}
+
 /**
  * Records the Overview's block heights for this view's next loading skeleton,
  * again whenever they change (a live run grows, a chart lands).
@@ -435,7 +491,22 @@ export function OptimizationDetailView({
   const shareCanInteract = isShare && shareRole != null;
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [detailTab, setDetailTab] = useState(() => requestedDetailTab(searchParams.get("tab")));
+  const pathname = usePathname();
+  // The tab lives in the URL, so each switch is a history entry and Back and
+  // Forward step through tabs like the desktop app's other navigation.
+  const detailTab = requestedDetailTab(searchParams.get("tab"));
+  // The tab the page first opened on, kept after later clicks change ?tab=.
+  const [linkedDetailTab] = useState(detailTab);
+  // router.push re-renders the page segment on the server when the query
+  // changes. Next syncs useSearchParams with pushState, so a tab click stays
+  // on the client.
+  const setDetailTab = useCallback(
+    (tab: string) => {
+      if (tab === detailTab) return;
+      window.history.pushState(null, "", detailTabHref(pathname, searchParams.toString(), tab));
+    },
+    [detailTab, pathname, searchParams],
+  );
   // Phones get the view-first subset: Overview, Best version, Logs, Usage and
   // cost. Data/Code/LM activity/Config are desk work; a deep link to one of
   // those tabs lands on Overview instead of an empty pane.
@@ -443,7 +514,6 @@ export function OptimizationDetailView({
   const activeDetailTab = shownDetailTab(detailTab, isPhone);
   const surfaceLevel = useExperienceLevel();
   const levelTabGate = detailTabGate(surfaceLevel);
-  const linkedDetailTab = requestedDetailTab(searchParams.get("tab"));
 
   // Public read-only share view: seed from props; never call authed endpoints.
   const skipNetwork = isShare;
@@ -844,7 +914,8 @@ export function OptimizationDetailView({
   const showStorageLink = source === "local" && (job.stored_bytes ?? 0) > 0;
   // The level trims desk tabs, but a deep link to one still opens it: the
   // linked tab is kept rather than stranding the link on Overview.
-  const levelShowsTab = (tab: string) => isShare || levelTabGate(tab) || tab === linkedDetailTab;
+  const levelShowsTab = (tab: string) =>
+    levelShowsDetailTab(tab, isShare, levelTabGate(tab), linkedDetailTab, detailTab);
   const showLogsTab = levelShowsTab("logs");
   const showBestVersionTab = jobIsBlackbox && !!job.blackbox_result;
   // A remote-scorer black-box run has no code to show at all.
@@ -853,36 +924,15 @@ export function OptimizationDetailView({
   // Usage reads the run's billing records, which only an authenticated viewer can fetch.
   // The billing reads behind it have no hosted route.
   const showUsageTab = !skipNetwork && source === "local";
-  // The steps route is owner only, so a shared viewer or editor never asks for it.
-  const showReplay = !skipNetwork && source === "local" && sharedTier === null;
+  const showReplay = canReplay(skipNetwork, source, sharedTier);
   // Continuous optimization starts from the owner's own successful repository
   // run; the backend still decides whether this run can carry a plan.
   const showContinuousTab =
     !skipNetwork && jobIsBlackbox && (job.status === "success" || endedRunHasPlan);
 
-  // Serving a repository run is opt-in and billed per call, so only its owner
-  // (or an owner-tier grant) sees the tab, and only once the run succeeded.
-  const showServeTab =
-    !skipNetwork &&
-    jobIsBlackbox &&
-    // Same check as the backend's is_repo_payload: old text and agent
-    // blackbox runs have no serve.py to run.
-    (payload?.payload?.target as { kind?: string } | undefined)?.kind === "repo" &&
-    job.status === "success" &&
-    effectiveRole == null;
-
   return (
     <div className="space-y-6 pb-12">
       {sharedTier && <RunAccessBanner tier={sharedTier} owner={sharedByOwner} />}
-      {/* Gate on the predicate too: an empty FadeIn div would add a space-y-6 gap above the summary. */}
-      {jobIsBlackbox &&
-        job.status === "success" &&
-        job.blackbox_result &&
-        isNotHeldOut(job.blackbox_result.split_counts) && (
-          <FadeIn delay={0.1} className="mb-3">
-            <HeldOutNotice splitCounts={job.blackbox_result.split_counts} />
-          </FadeIn>
-        )}
       <FadeIn delay={0.1}>
         <div className="rounded-xl border border-border/40 bg-card p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
@@ -1110,7 +1160,7 @@ export function OptimizationDetailView({
 
       {(() => {
         const tabCls =
-          "relative min-h-[44px] shrink-0 flex-none px-2.5 sm:px-4 py-2.5 rounded-none border-b-2 border-transparent text-foreground/70 hover:text-foreground data-[state=active]:border-transparent data-[state=active]:border-b-primary data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none transition-all duration-200 text-xs sm:text-sm";
+          "relative min-h-[44px] shrink-0 flex-none px-2.5 sm:px-4 py-2.5 rounded-none border-b-2 border-transparent text-foreground/70 hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:shadow-none transition-all duration-200 text-xs sm:text-sm";
         const pingActive = isActive;
         return (
           <Tabs value={activeDetailTab} onValueChange={setDetailTab} data-detail-tabs="">
@@ -1135,21 +1185,18 @@ export function OptimizationDetailView({
                   Number(showCodeTab) +
                   Number(showLogsTab) +
                   Number(showUsageTab) +
-                  Number(showServeTab) +
                   Number(showContinuousTab),
                 phoneTabs:
                   1 +
                   Number(showBestVersionTab) +
                   Number(showLogsTab) +
-                  Number(showUsageTab) +
-                  Number(showServeTab),
+                  Number(showUsageTab),
                 tabIds: [
                   "overview",
                   ...(showBestVersionTab ? ["best"] : []),
                   ...(showCodeTab ? ["code"] : []),
                   ...(showLogsTab ? ["logs"] : []),
                   ...(showUsageTab ? ["usage"] : []),
-                  ...(showServeTab ? ["playground"] : []),
                   ...(showContinuousTab ? ["continuous"] : []),
                   ...(showConfigTab ? ["config"] : []),
                 ],
@@ -1160,24 +1207,28 @@ export function OptimizationDetailView({
               className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar"
             >
               <TabsTrigger value="overview" className={tabCls}>
+                {activeDetailTab === "overview" && <DetailTabUnderline />}
                 <TrendUp className="size-3.5" />
                 {msg("auto.app.optimizations.id.page.14")}
                 {pingActive && <PingDot className="ms-1" />}
               </TabsTrigger>
               {showBestVersionTab && (
                 <TabsTrigger value="best" className={tabCls}>
+                  {activeDetailTab === "best" && <DetailTabUnderline />}
                   <Package className="size-3.5" />
                   {msg("optimization.artifact.tab")}
                 </TabsTrigger>
               )}
               {!isPhone && showCodeTab && (
                 <TabsTrigger value="code" className={tabCls}>
+                  {activeDetailTab === "code" && <DetailTabUnderline />}
                   <Code className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.17")}
                 </TabsTrigger>
               )}
               {showLogsTab && (
                 <TabsTrigger value="logs" className={tabCls}>
+                  {activeDetailTab === "logs" && <DetailTabUnderline />}
                   <Terminal className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.18")}
                   {pingActive && <PingDot className="ms-1" />}
@@ -1185,25 +1236,22 @@ export function OptimizationDetailView({
               )}
               {showUsageTab && (
                 <TabsTrigger value="usage" className={tabCls}>
+                  {activeDetailTab === "usage" && <DetailTabUnderline />}
                   <Coins className="size-3.5" />
                   {msg("usage_tab.title")}
                   {pingActive && <PingDot className="ms-1" />}
                 </TabsTrigger>
               )}
-              {showServeTab && (
-                <TabsTrigger value="playground" className={tabCls}>
-                  <PaperPlaneTilt className="size-3.5" />
-                  {msg("serve_tab.title")}
-                </TabsTrigger>
-              )}
               {!isPhone && showContinuousTab && (
                 <TabsTrigger value="continuous" className={tabCls}>
+                  {activeDetailTab === "continuous" && <DetailTabUnderline />}
                   <Repeat className="size-3.5" />
                   {msg("continuous_tab.title")}
                 </TabsTrigger>
               )}
               {!isPhone && showConfigTab && (
                 <TabsTrigger value="config" className={tabCls}>
+                  {activeDetailTab === "config" && <DetailTabUnderline />}
                   <Gear className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.19")}
                 </TabsTrigger>
@@ -1217,14 +1265,8 @@ export function OptimizationDetailView({
                 scorePoints={scorePoints}
                 payload={payload}
                 source={source}
+                replay={showReplay}
               />
-              {showReplay && (
-                <ReplayViewer
-                  key={`${source}:${job.optimization_id}`}
-                  optimizationId={job.optimization_id}
-                  source={source}
-                />
-              )}
             </TabsContent>
 
             {showBestVersionTab && job.blackbox_result && (
@@ -1234,6 +1276,13 @@ export function OptimizationDetailView({
                   source={source}
                   jobName={job.name}
                   repository={payloadRecipe === "repo"}
+                  localFolder={
+                    (payload?.payload?.target as { repo?: { provider?: unknown } } | undefined)
+                      ?.repo?.provider === "local"
+                  }
+                  localDrafts={hasLocalDrafts(
+                    (payload?.payload?.target as { repo?: unknown } | undefined)?.repo,
+                  )}
                   optimizationId={job.optimization_id}
                 />
               </TabsContent>
@@ -1253,17 +1302,7 @@ export function OptimizationDetailView({
 
             {showUsageTab && (
               <TabsContent value="usage" className="mt-4">
-                <UsageTab job={job} />
-              </TabsContent>
-            )}
-
-            {showServeTab && (
-              <TabsContent value="playground">
-                <ServeTab
-                  key={`${source}:${job.optimization_id}`}
-                  optimizationId={job.optimization_id}
-                  source={source}
-                />
+                <UsageTab job={job} source={source} />
               </TabsContent>
             )}
 
@@ -1280,7 +1319,7 @@ export function OptimizationDetailView({
 
             {!isPhone && (
               <TabsContent value="config" className="mt-4">
-                <ConfigTab job={job} payload={payload} />
+                <ConfigTab job={job} payload={payload} source={source} />
               </TabsContent>
             )}
           </Tabs>

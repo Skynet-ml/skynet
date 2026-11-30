@@ -1,4 +1,5 @@
 import type { CliProvider } from "@/features/billing";
+import type { ApiSource } from "@/shared/lib/api-route";
 
 /** One window's totals, as `GET /local/cli-usage` sends them. */
 export interface CliUsageTotals {
@@ -44,6 +45,39 @@ export interface CliCredits {
   balance: number | null;
   resets_available: number | null;
   resets_expire_at: string | null;
+}
+
+/**
+ * The CLI's own sign-in, started from the app. `url` is the sign-in page the CLI printed.
+ * `seconds_left` is the time until the backend stops that sign-in; a second click gets the first one's time left.
+ */
+export type CliLoginResult =
+  | { status: "started"; url: string | null; seconds_left: number }
+  | { status: "error"; url: null; seconds_left: null };
+
+// While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
+export const SIGN_IN_POLL_MS = 3_000;
+
+/** A sign-in the app started; `endsAt` is when the backend stops it, in epoch milliseconds. */
+export interface CliSignIn {
+  cli: CliProvider;
+  endsAt: number;
+}
+
+/** The sign-in that a `started` answer describes, ending when the backend stops it. */
+export function signInFrom(cli: CliProvider, result: { seconds_left: number }, now: number): CliSignIn {
+  return { cli, endsAt: now + result.seconds_left * 1_000 };
+}
+
+/** Whether the panel still polls fast: the CLI still reports signed out, and the backend did not stop the sign-in. */
+export function signInPollActive(report: CliUsageReport | null, signIn: CliSignIn, now: number): boolean {
+  if (now >= signIn.endsAt) return false;
+  return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status === "reconnect";
+}
+
+/** Whether Settings' Usage tab can grow to full screen: only the web ledger needs the room. */
+export function usageTabExpands(mode: ApiSource): boolean {
+  return mode !== "local";
 }
 
 /** What Codex answered when the user used a limit reset; `error` means no clear answer. */

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { FileMagnifyingGlassIcon } from "@phosphor-icons/react/dist/ssr/FileMagnifyingGlass";
 import { HighlighterIcon } from "@phosphor-icons/react/dist/ssr/Highlighter";
 import { ParagraphIcon } from "@phosphor-icons/react/dist/ssr/Paragraph";
@@ -113,6 +113,10 @@ type Props = {
   onEdit: (path: string, text: string) => void;
   /** A file tab opened: its repository text is needed. */
   onOpenFile: (path: string) => void;
+  /** The repository files the draft deletes; each lists with a Restore button. */
+  deleted?: readonly string[];
+  /** Take back a delete; absent where no delete can be taken back. */
+  onRestore?: (path: string) => void;
   comments: readonly PaneComment[];
   /** Absent when no chat takes comments. */
   onComment?: (c: Omit<PaneComment, "id">) => void;
@@ -160,7 +164,6 @@ function ToolButton({
 }) {
   return (
     <TooltipButton
-      delayDuration={250}
       tooltip={
         <span className="flex items-center gap-2">
           {label}
@@ -197,7 +200,7 @@ function RepoHostButton({ host }: { host: RepoHostLink }) {
   const { name, Mark } = REPO_HOSTS[host.provider];
   const label = formatMsg("submit.agentic_ide.review.open_on_host", { host: name });
   return (
-    <TooltipButton delayDuration={250} tooltip={label}>
+    <TooltipButton tooltip={label}>
       <a href={host.url} target="_blank" rel="noreferrer" aria-label={label} className={iconButton}>
         <Mark size={16} />
       </a>
@@ -208,7 +211,7 @@ function RepoHostButton({ host }: { host: RepoHostLink }) {
 /** A menu trigger with a tooltip; Radix needs the trigger inside the tooltip. */
 function MenuButton({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <TooltipButton delayDuration={250} tooltip={label}>
+    <TooltipButton tooltip={label}>
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label={label} className={iconButton}>
           {children}
@@ -283,7 +286,7 @@ function SourceMenu({
   if (!onSource) return <span className={sourcePill}>{label}</span>;
   return (
     <DropdownMenu>
-      <TooltipButton delayDuration={250} tooltip={msg("submit.agentic_ide.review.source_menu")}>
+      <TooltipButton tooltip={msg("submit.agentic_ide.review.source_menu")}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
@@ -521,6 +524,8 @@ export function ReviewPane({
   readOnly,
   onEdit,
   onOpenFile,
+  deleted,
+  onRestore,
   comments,
   onComment,
   onRemoveComment,
@@ -752,6 +757,11 @@ export function ReviewPane({
   const commentCount = (path: string) =>
     source === "turn" ? 0 : comments.filter((c) => c.path === path).length;
   const matching = filter.trim() ? changed.filter((f) => fuzzyScore(filter, f.path) > 0) : changed;
+  // A delete has no turn data, so "Last turn" shows none.
+  const draftDeleted = source === "turn" ? [] : (deleted ?? []);
+  const deletedMatching = draftDeleted.filter(
+    (path) => !filter.trim() || fuzzyScore(filter, path) > 0,
+  );
   const newPage = isNewTab(active);
   const tabFile = active === "changes" || newPage ? null : (byPath.get(active) ?? null);
   const plainFile = !!tabFile && statusOf(tabFile) === "unchanged";
@@ -809,7 +819,7 @@ export function ReviewPane({
         if (o) setJumpQuery("");
       }}
     >
-      <TooltipButton delayDuration={250} tooltip={jumpLabel}>
+      <TooltipButton tooltip={jumpLabel}>
         <PopoverTrigger asChild>
           <button type="button" aria-label={jumpLabel} className={iconButton}>
             <FileMagnifyingGlassIcon className="size-4" />
@@ -890,6 +900,36 @@ export function ReviewPane({
       </button>
     );
   });
+
+  // A deleted file has no text left to diff: its row shows the path struck through.
+  const deletedRow = (path: string, inBody: boolean) => (
+    <div
+      key={`deleted:${path}`}
+      title={path}
+      className={cn(
+        "flex w-full shrink-0 items-center gap-1.5 text-[13px]",
+        inBody ? "h-9 bg-[var(--surface-2)] ps-3 pe-2" : "h-7 rounded-md ps-5 pe-1",
+      )}
+    >
+      <FileGlyph path={path} />
+      <span className="min-w-0 flex-1 truncate text-[var(--destructive)] line-through" dir="ltr">
+        {inBody ? path : baseName(path)}
+      </span>
+      <span className="sr-only">{msg("submit.agentic_ide.review.status.deleted")}</span>
+      {onRestore && (
+        <button
+          type="button"
+          onClick={() => onRestore(path)}
+          disabled={readOnly}
+          aria-label={formatMsg("submit.agentic_ide.review.restore_file", { path })}
+          className="h-6 shrink-0 rounded px-1.5 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+        >
+          {msg("submit.agentic_ide.review.restore")}
+        </button>
+      )}
+    </div>
+  );
+  const deletedRows = deletedMatching.map((path) => deletedRow(path, false));
 
   const body = (f: RepoFile) => {
     if (f.loading || f.issue) return <FileNotice file={f} />;
@@ -1265,7 +1305,7 @@ export function ReviewPane({
               <NewTabPage showList={showList} onShowList={() => setShowList(true)} />
             ) : tabFile ? (
               tabView(tabFile)
-            ) : !changed.length ? (
+            ) : !changed.length && !draftDeleted.length ? (
               <div className="flex h-full flex-col items-center justify-center gap-1.5 px-6 pb-16 text-center">
                 <h2 className="text-[14px] font-medium text-foreground">
                   {source === "turn"
@@ -1378,6 +1418,14 @@ export function ReviewPane({
                 );
               })
             )}
+            {/* The diffs list the deletes too, so a hidden file list still shows them. */}
+            {!newPage &&
+              !tabFile &&
+              draftDeleted.map((path) => (
+                <section key={path} className="border-t border-border/60 first:border-t-0">
+                  {deletedRow(path, true)}
+                </section>
+              ))}
           </div>
         </div>
 
@@ -1434,10 +1482,13 @@ export function ReviewPane({
                 {!plainFile && (
                   <Section
                     label={msg("submit.agentic_ide.review.changed_files")}
-                    marker={matching.length > 0}
+                    marker={matching.length + deletedRows.length > 0}
                   >
-                    {matching.length ? (
-                      changedRows
+                    {matching.length || deletedRows.length ? (
+                      <>
+                        {changedRows}
+                        {deletedRows}
+                      </>
                     ) : (
                       <p className="px-2 py-2 text-[12.5px] text-muted-foreground">
                         {msg("submit.agentic_ide.review.no_matching")}

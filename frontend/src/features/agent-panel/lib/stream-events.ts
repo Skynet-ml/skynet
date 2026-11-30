@@ -33,7 +33,14 @@ export function dispatchGeneralistEvent(
     }
     case "tool_pending": {
       const tool = String(data.tool ?? "");
-      if (tool) handlers.onToolPending?.({ tool });
+      if (tool)
+        handlers.onToolPending?.(typeof data.index === "number" ? { tool, index: data.index } : { tool });
+      break;
+    }
+    case "tool_args_patch": {
+      const chunk = String(data.chunk ?? "");
+      if (typeof data.index === "number" && chunk)
+        handlers.onToolArgsPatch?.({ index: data.index, tool: String(data.tool ?? ""), chunk });
       break;
     }
     case "tool_pending_clear":
@@ -55,6 +62,12 @@ export function dispatchGeneralistEvent(
         result: data.result,
       });
       break;
+    case "tool_output": {
+      const id = String(data.id ?? "");
+      const chunk = String(data.chunk ?? "");
+      if (id && chunk) handlers.onToolOutput?.({ id, chunk, skipped: data.skipped === true });
+      break;
+    }
     // The status text is written in the server's language, not the viewer's;
     // the panel words its own status from tool_start and tool_end instead.
     case "status_patch":

@@ -12,10 +12,12 @@ Internal (dashboard plumbing, hidden from public docs):
 from __future__ import annotations
 
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 
+from ....connectors import repo_hosts
+from ....connectors.github_repo import RepoFetchError
 from ....constants import (
     PAYLOAD_OVERVIEW_MODEL_NAME,
     PAYLOAD_OVERVIEW_MODULE_NAME,
@@ -28,6 +30,7 @@ from ....models import (
     OptimizationCountsResponse,
     PaginatedJobsResponse,
 )
+from ....worker.local_folder import LOCAL_PROVIDER
 from ...auth import AuthenticatedUser, get_authenticated_user, is_admin
 from ...converters import parse_overview, parse_timestamp
 from ...errors import DomainError
@@ -38,7 +41,6 @@ from .._helpers import (
     grant_roles_for,
     pausable_id_flags,
     resumable_id_flags,
-    run_folder_ids,
 )
 from ..constants import VALID_OPTIMIZATION_TYPES, VALID_STATUSES
 from .schemas import SidebarJobItem, SidebarJobsResponse
@@ -69,13 +71,41 @@ def _scope_username(current_user: AuthenticatedUser, requested: str | None) -> s
     return current_user.username
 
 
+def _sidebar_repo(row: dict) -> dict[str, str | None]:
+    """Return the sidebar's repository fields for one job row.
+
+    List rows carry the run's ``target.repo`` as ``repo``, since they omit
+    ``payload``; a full job row (an imported run) still reads it from ``payload``.
+
+    Args:
+        row: Raw job row from the store.
+
+    Returns:
+        ``repo_provider``, ``repository`` and ``repo_path``; all ``None`` when the
+        run has no repository target or names an unknown host.
+    """
+    if "repo" in row:
+        repo: Any = row["repo"]
+    else:
+        target = (row.get("payload") or {}).get("target")
+        repo = target.get("repo") if isinstance(target, dict) and target.get("kind") == "repo" else None
+    if not isinstance(repo, dict):
+        return {"repo_provider": None, "repository": None, "repo_path": None}
+    if repo.get("provider") == LOCAL_PROVIDER:
+        return {"repo_provider": LOCAL_PROVIDER, "repository": None, "repo_path": repo.get("path")}
+    try:
+        provider = repo_hosts.provider_of(repo)
+    except RepoFetchError:
+        return {"repo_provider": None, "repository": None, "repo_path": None}
+    return {"repo_provider": provider, "repository": repo.get("repository"), "repo_path": None}
+
+
 def build_sidebar_item(
     row: dict,
     resumable_ids: set[str],
     pausable_ids: set[str],
     *,
     role: str | None = None,
-    folder_id: str | None = None,
     automated: bool = False,
 ) -> SidebarJobItem:
     """Build the compact sidebar entry for one job row.
@@ -85,7 +115,6 @@ def build_sidebar_item(
         resumable_ids: Ids that can offer Resume (see ``resumable_id_flags``).
         pausable_ids: Ids that can offer Pause (see ``pausable_id_flags``).
         role: Caller's share role when the run is not their own.
-        folder_id: Folder the run is filed in, if any.
         automated: Whether the run belongs to a continuous plan.
 
     Returns:
@@ -106,8 +135,8 @@ def build_sidebar_item(
         resumable=row["optimization_id"] in resumable_ids,
         pausable=row["optimization_id"] in pausable_ids,
         role=role,
-        folder_id=folder_id,
         automated=automated,
+        **_sidebar_repo(row),
     )
 
 
@@ -236,8 +265,8 @@ def register_listing_routes(router: APIRouter, *, job_store) -> None:
             caller_norm = current_user.username.strip().lower()
             roles = grant_roles_for(job_store, [s.optimization_id for s in items], caller_norm)
             for s in items:
-                # A folder grants roles to every run inside it, including the
-                # caller's own; owned runs must keep ``role=None`` ("mine").
+                # Owned runs keep ``role=None`` ("mine") even if a grant row
+                # also names the caller.
                 if (s.username or "").strip().lower() != caller_norm:
                     s.role = roles.get(s.optimization_id)
         return PaginatedJobsResponse(items=items, total=total, limit=resolved_limit, offset=offset)
@@ -370,14 +399,12 @@ def register_listing_routes(router: APIRouter, *, job_store) -> None:
         resumable_ids = resumable_id_flags(job_store, rows)
         pausable_ids = pausable_id_flags(job_store, rows)
         row_ids = [row["optimization_id"] for row in rows]
-        folder_ids = run_folder_ids(job_store, row_ids)
         automated_ids = automated_run_ids(job_store, row_ids)
         items = [
             build_sidebar_item(
                 row,
                 resumable_ids,
                 pausable_ids,
-                folder_id=folder_ids.get(row["optimization_id"]),
                 automated=row["optimization_id"] in automated_ids,
             )
             for row in rows

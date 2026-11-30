@@ -37,7 +37,6 @@ export function DeleteJobDialog({
       <Button
         variant="ghost"
         size="icon-sm"
-        autoTooltip={false}
         className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         onClick={() => setOpen(true)}
         aria-label={msg("auto.features.optimizations.components.deletejobdialog.literal.1")}

@@ -16,9 +16,10 @@ from gepa.oa.ensemble import optimize_best_of
 
 from core.billing.usage_tags import current_tags
 from core.exceptions import ServiceError
-from core.models.blackbox import BlackboxLaneResult, BlackboxStrategy
+from core.models.blackbox import MAX_SCORER_RUNS, UNCAPPED_PLAN_RUNS, BlackboxLaneResult, BlackboxStrategy
 
 from ...budget_stop import BudgetReached
+from ...cost_ceiling import CostCeilingExceededError
 from .. import auto
 from ..harness import GatewayConfig
 from ..native_runtime import NativeOptions
@@ -577,3 +578,110 @@ def test_auto_budget_stop_evidence_gives_raw_scores_for_a_minimize_run(
     completed = stopped.value.evidence["completed_lanes"]
     assert completed
     assert {row["score"] for row in completed} <= {-1.0, -2.0}
+
+
+def test_auto_with_no_scorer_run_cap_spends_the_dollar_budget_in_the_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no scorer-run cap, the lanes run a planned share and the dollar stop ends the continuation (SKY-1032).
+
+    Args:
+        tmp_path: Artifact directory.
+        monkeypatch: Patch fixture.
+    """
+    allowances: list[tuple[str, int]] = []
+    calls = [0]
+
+    class RecordingEngine(FixtureEngine):
+        """Record each engine's scorer-run allowance before it spends it."""
+
+        def run(self, task: Any, server: Any, ctx: EngineContext | None = None) -> Any:
+            """Record the allowance, then score every run in it.
+
+            Args:
+                task: Scheduler-selected task.
+                server: Scoring allowance.
+                ctx: Run accounting context.
+
+            Returns:
+                Deterministic candidate result.
+            """
+            allowances.append((self.name, server.remaining if ctx is not None else server.budget.remaining))
+            return super().run(task, server, ctx)
+
+    def dollar_capped(candidate: str, example: Any = None) -> tuple[float, dict[str, Any]]:
+        """Charge one cent for each scorer run and stop the run at three dollars.
+
+        Args:
+            candidate: Candidate containing the engine identifier.
+            example: Ignored dataset example.
+
+        Returns:
+            The fixture score.
+
+        Raises:
+            CostCeilingExceededError: When the dollar budget is spent.
+        """
+        calls[0] += 1
+        if calls[0] > 300:
+            raise CostCeilingExceededError("run budget reached")
+        return score(candidate, example)
+
+    monkeypatch.setattr(auto, "get_engine", lambda name, caps: RecordingEngine(name))
+    with pytest.raises(BudgetReached):
+        auto.run_strategy(
+            BlackboxStrategy(),
+            Task("seed"),
+            EvalServer(dollar_capped, max_evals=MAX_SCORER_RUNS, uncapped=True),
+            make_ctx(str(tmp_path)),
+            caps=CAPS,
+        )
+
+    per_lane = UNCAPPED_PLAN_RUNS // (len(AUTO_ENGINES) + 1)
+    assert sorted(allowances[:-1]) == sorted((name, per_lane) for name in AUTO_ENGINES)
+    assert allowances[-1] == ("gepa", MAX_SCORER_RUNS - len(AUTO_ENGINES) * per_lane)
+
+
+def test_auto_with_the_largest_scorer_run_cap_shares_the_whole_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cap of ``MAX_SCORER_RUNS`` is a cap: the lanes share it, not the planned size of a run with no cap (SKY-1032).
+
+    Args:
+        tmp_path: Artifact directory.
+        monkeypatch: Patch fixture.
+    """
+    allowances: list[tuple[str, int]] = []
+
+    class RecordingEngine(FixtureEngine):
+        """Record each engine's scorer-run allowance and spend one run of it."""
+
+        def run(self, task: Any, server: Any, ctx: EngineContext | None = None) -> Any:
+            """Record the allowance, then score one run.
+
+            Args:
+                task: Scheduler-selected task.
+                server: Scoring allowance.
+                ctx: Run accounting context.
+
+            Returns:
+                Deterministic candidate result.
+            """
+            allowances.append((self.name, server.remaining if ctx is not None else server.budget.remaining))
+            candidate = f"{task.seed_candidate}:{self.name}"
+            return (Result if ctx is not None else UpstreamResult)(
+                candidate, server.evaluate(candidate, {"i": 0})[0], 1
+            )
+
+    monkeypatch.setattr(auto, "get_engine", lambda name, caps: RecordingEngine(name))
+    auto.run_strategy(
+        BlackboxStrategy(),
+        Task("seed"),
+        EvalServer(score, max_evals=MAX_SCORER_RUNS),
+        make_ctx(str(tmp_path)),
+        caps=CAPS,
+    )
+
+    per_lane = MAX_SCORER_RUNS // (len(AUTO_ENGINES) + 1)
+    assert sorted(allowances[:-1]) == sorted((name, per_lane) for name in AUTO_ENGINES)
+    assert allowances[-1][1] == MAX_SCORER_RUNS - len(AUTO_ENGINES) * per_lane

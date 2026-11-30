@@ -2,7 +2,9 @@ import type { SideImage } from "@/shared/lib/candidate-render";
 import type { ProgressEvent } from "@/shared/types/api";
 import type {
   CandidateMetrics,
+  CaseStatus,
   MinibatchEntry,
+  NamedCaseScore,
   PerExampleScore,
   RejectedMetrics,
 } from "./types";
@@ -86,6 +88,7 @@ function coerceCandidate(
     discovered_at_evals: typeof discovered_at_evals === "number" ? discovered_at_evals : 0,
     iteration: typeof iteration === "number" ? iteration : null,
     timestamp,
+    lane: typeof metrics.lane === "string" ? metrics.lane : null,
   };
 }
 
@@ -157,19 +160,46 @@ function coerceMinibatch(
   const feedback = metrics.feedback;
   const iteration = metrics.iteration;
   const images_dropped = metrics.images_dropped;
+  const scores_dropped = metrics.scores_dropped;
+  const status = coerceStatus(metrics.status);
   if (typeof example_id !== "string") return null;
-  if (typeof score !== "number") return null;
-  if (typeof feedback !== "string") return null;
+  // A failed case may have no score; it still shows, as failed.
+  if (typeof score !== "number" && !(score == null && status !== null)) return null;
+  if (typeof feedback !== "string" && status === null) return null;
   return {
     example_id,
-    score,
-    feedback,
+    score: typeof score === "number" ? score : null,
+    feedback: typeof feedback === "string" ? feedback : "",
+    scores: coerceNamedScores(metrics.scores),
+    status,
+    error: typeof metrics.error === "string" ? metrics.error : null,
     sequence,
     iteration: typeof iteration === "number" ? iteration : null,
     candidate_id: typeof metrics.candidate_id === "string" ? metrics.candidate_id : null,
     images: coerceImages(metrics.images),
     images_dropped: typeof images_dropped === "number" && images_dropped > 0 ? images_dropped : 0,
+    scores_dropped: typeof scores_dropped === "number" && scores_dropped > 0 ? scores_dropped : 0,
   };
+}
+
+function coerceStatus(value: unknown): CaseStatus | null {
+  return value === "metric_error" || value === "run_failed" ? value : null;
+}
+
+function coerceNamedScores(value: unknown): Record<string, NamedCaseScore> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const out: Record<string, NamedCaseScore> = {};
+  for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const entry = raw as Record<string, unknown>;
+    if (typeof entry.score !== "number") continue;
+    out[name] = {
+      score: entry.score,
+      feedback: typeof entry.feedback === "string" ? entry.feedback : "",
+      direction: entry.direction === "minimize" ? "minimize" : null,
+    };
+  }
+  return out;
 }
 
 function coerceImages(value: unknown): SideImage[] {

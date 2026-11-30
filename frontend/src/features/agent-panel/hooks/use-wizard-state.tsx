@@ -8,7 +8,7 @@ import { carryLineCommentId, type LineComment } from "@/shared/ui/agent/line-com
 import type { ScreenNav, ScreenNavigator } from "../lib/screen-agent";
 import { nextReturnScreen, reachedReturnScreen, runScreenNav } from "../lib/screen-agent";
 import type { FileEdit } from "../lib/turn-edits";
-import { mergedPatch, rolesFields } from "../lib/wizard-write";
+import { mergedPatch, parsePlanShares, rolesFields } from "../lib/wizard-write";
 import type { ScreenNote, WizardState } from "../lib/types";
 
 type WizardKey = keyof WizardState;
@@ -533,6 +533,8 @@ export function extractWizardPatch(result: unknown): Partial<WizardState> {
     );
     if (files.length > 0) patch.workspace_files = Object.fromEntries(files);
   }
+  // Sent whole, so an empty list clears the deletes.
+  if (isStringList(wrap.workspace_deleted)) patch.workspace_deleted = wrap.workspace_deleted;
   if (isStringList(wrap.dataset_columns)) patch.dataset_columns = wrap.dataset_columns;
   const notes = parseScreenNotes(wrap.screen_notes);
   if (notes) patch.screen_notes = notes;
@@ -569,6 +571,9 @@ export function extractWizardPatch(result: unknown): Partial<WizardState> {
   ) {
     patch.max_cost_cents = wrap.max_cost_cents;
   }
+  // Sent whole, so an empty list sets no limit.
+  const shares = parsePlanShares(wrap.plan_shares);
+  if (shares) patch.plan_shares = shares;
 
   return patch;
 }

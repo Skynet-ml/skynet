@@ -26,7 +26,6 @@ from ...service_gateway.agents.generalist import (
     _DESTRUCTIVE_TOOLS,
     ApprovalRegistry,
     _needs_approval,
-    _screen_needs_approval,
     _wrap_tool_with_approval,
 )
 from ...service_gateway.optimization.training_ground import run_react
@@ -156,12 +155,12 @@ def test_list_settings_hides_hosted_tabs_in_an_unlinked_mac_app(monkeypatch: pyt
 
 
 def test_list_settings_shows_billing_but_not_security_in_a_linked_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A linked Mac app lists the billing areas again, but never the security area."""
+    """A linked Mac app lists the billing areas again, but never the security or providers area."""
     monkeypatch.setattr(agent_settings_module.settings, "local_mode", True)
     monkeypatch.setattr(agent_settings_module.hosted_link, "link_status", lambda _engine, _username: object())
     tabs = _area_tabs(_LinkStore())
     assert "billing" in tabs
-    assert "security" not in tabs
+    assert not tabs & {"security", "providers"}
 
 
 def _mac_client(monkeypatch: pytest.MonkeyPatch, *, linked: bool) -> tuple[TestClient, list[dict[str, Any]]]:
@@ -192,7 +191,7 @@ def _assert_hosted_only(resp: Any, tab: str) -> None:
 
 
 def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every tool refuses the security and billing areas in an unlinked Mac app."""
+    """Every tool refuses the security, billing and providers areas in an unlinked Mac app."""
     client, calls = _mac_client(monkeypatch, linked=False)
     _assert_hosted_only(client.get("/agent/settings/security"), "security")
     _assert_hosted_only(client.get("/agent/settings/payment_methods"), "billing")
@@ -203,8 +202,9 @@ def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.Mon
     )
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "billing"}), "billing")
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "security"}), "security")
+    _assert_hosted_only(client.get("/agent/settings/provider_keys"), "providers")
+    _assert_hosted_only(client.post("/agent/open-page", json={"tab": "providers"}), "providers")
     assert calls == []
-    assert client.get("/agent/settings/provider_keys").status_code == 200
     assert client.post("/agent/open-page", json={"tab": "account"}).status_code == 200
 
 
@@ -301,6 +301,9 @@ def test_open_page_returns_navigation() -> None:
     client, _ = _client()
     assert client.post("/agent/open-page", json={"tab": "billing"}).json() == {
         "navigate": {"kind": "settings", "tab": "billing"}
+    }
+    assert client.post("/agent/open-page", json={"tab": "secrets"}).json() == {
+        "navigate": {"kind": "settings", "tab": "secrets"}
     }
     assert client.post("/agent/open-page", json={"path": "/optimizations"}).json() == {
         "navigate": {"kind": "route", "path": "/optimizations"}
@@ -442,9 +445,8 @@ def test_router_tags_every_route_for_the_agent() -> None:
 
 @pytest.mark.parametrize("mode", ["ask", "auto_safe", "yolo"])
 def test_protected_settings_always_need_approval(mode: str) -> None:
-    """The protected tool asks in every trust mode and on screen chats."""
+    """The protected tool asks in every trust mode, on screen chats too."""
     assert _needs_approval("change_protected_setting", mode) is True
-    assert _screen_needs_approval("change_protected_setting", mode) is True
 
 
 def test_change_setting_follows_trust_mode() -> None:

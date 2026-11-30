@@ -288,13 +288,15 @@ def open_session(
         unattached, and the caller's next call gets the ended answer.
 
     Raises:
-        DomainError: 402 without balance, 409 for a quota or budget conflict.
+        DomainError: 402 without balance, 404 when the caller cannot read the
+            library dataset, 409 for a quota or budget conflict, 422 when that
+            dataset has no rows.
         JudgePendingError: When a concurrent call opens the same session.
     """
     payload = request
     username = user.username
     payload.username = username
-    _materialize_repo_cases(payload, job_store=job_store, username=username)
+    _materialize_repo_cases(payload, job_store=job_store, user=user)
     _enforce_submission_admission(job_store, username)
     requested_source = payload.token_source
     configs, by_model = normalize_model_token_sources(payload)

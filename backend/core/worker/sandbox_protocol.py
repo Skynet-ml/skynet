@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 22
+SANDBOX_PROTOCOL = 28
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -55,7 +55,33 @@ SANDBOX_PROTOCOL = 22
 # transition period. A worker and an image with different names must never run
 # together, so the worker reads no image before 22 (until 22, it read 12-21).
 # The probe refuses every image before 22, so the worker sends no older protocol number.
-READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
+# Protocol 23 (SKY-990) added ``target.repo.provider = "local"`` and
+# ``target.repo.path``: a folder on this computer as the run's source. An image
+# at 22 refuses the ``local`` provider when it validates the request, so the
+# worker reads no image before 23.
+# Protocol 24 (SKY-997) added ``target.repo.draft_deleted``: the folder files
+# the setup agent's shell deleted. The new field changed the request shape.
+# Staging removes the files from the staged tree and removes
+# ``draft_deleted`` before the image gets the request, so an older image never
+# sees it.
+# Protocol 25 (SKY-1032) makes ``budget.max_scorer_runs`` and
+# ``proposer.max_tool_calls`` optional: a run may set only a dollar cap, and no
+# tool-call cap is the default. An image before 25 refuses a null cap at
+# validation, so the worker reads no image before 25.
+# Protocol 26 (SKY-1034) removes ``proposer.max_tool_calls``,
+# ``proposer.max_no_eval_seconds`` and ``deadline_seconds`` from the request,
+# and ``tool_cap_reached`` from the ShinkaEvolve editor reply. The request
+# shape changed, and an image at 25 holds the engine code from before the
+# removal, so the worker reads no image before 26.
+# Protocol 27 (SKY-1035) added ``plan_shares``: a This Mac run's shares of the
+# CLI plans' weekly limits. Only the submit route and the host CLI dispatch
+# read it, and an image's models ignore a field they do not know, so an image
+# at 26 runs the request the same way and stays readable.
+# Protocol 28 (SKY-1060) added ``source_dataset_id``: a library dataset that a
+# repository run takes by reference. The submit route loads its rows into
+# ``cases`` and clears the field before it stores the run, so no image reads
+# it, and an image at 26 or 27 runs the request the same way and stays readable.
+READABLE_PROTOCOLS = frozenset({26, 27, SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.
 # A later bump that keeps the verdict must not refuse the images at this one.

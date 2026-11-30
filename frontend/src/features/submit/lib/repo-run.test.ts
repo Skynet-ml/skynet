@@ -16,7 +16,17 @@ registerHooks({
   },
 });
 
-const { initialWizardV2State, emptyRepoDraft, fileProposerCommand, parseAllowedHosts, repoIssue } = await import("./wizard-v2.ts");
+const {
+  initialWizardV2State,
+  emptyRepoDraft,
+  envReplaceNames,
+  fileProposerCommand,
+  parseAllowedHosts,
+  repoIssue,
+  taskIssue,
+  undecidedEnvClashes,
+  withLocalFolder,
+} = await import("./wizard-v2.ts");
 const { stepPages } = await import("./wizard-pages.ts");
 const { computeStepIssue } = await import("./step-issue.ts");
 const {
@@ -26,7 +36,16 @@ const {
   finishedHardeningJobId,
   metricCommandText,
   repoBaseText,
+  RUN_SECRETS_MAX,
+  EnvImportFailedError,
+  TooManyRunSecretsError,
+  UndecidedEnvClashesError,
+  envSecretClashesState,
+  envSubmitFailure,
+  withEnvClashes,
   repoRunRequest,
+  withEnvSecrets,
+  withLocalEnvImport,
 } = await import("./repo-run.ts");
 const { BYOK_PROVIDERS, litellmProviderForByok } = await import("../../billing/lib/byok.ts");
 const { prepareModelConfig } = await import("./model-config.ts");
@@ -74,6 +93,12 @@ test("a repository run submits its repo, commit, paths and setup command", () =>
   assert.equal(request.task_model_config, null);
 });
 
+test("a repository run sends the plan shares it is given, and null without them", () => {
+  const shares = [{ cli: "codex" as const, limit: "weekly", percent: 5 }];
+  assert.deepEqual(repoRunRequest(repoState(), { ...options, planShares: shares })?.plan_shares, shares);
+  assert.equal(repoRunRequest(repoState(), options)?.plan_shares, null);
+});
+
 test("a repository run never sends the retired stop score, also from a clone or a restored setup", () => {
   for (const stop of [0.9, null]) {
     const state = repoState();
@@ -85,6 +110,13 @@ test("a repository run never sends the retired stop score, also from a clone or 
   const fresh = repoRunRequest(repoState(), options);
   assert.ok(fresh);
   assert.equal("stop_at_score" in fresh.budget, false);
+});
+
+test("a fresh repository run sends no scorer-run cap as an explicit null, so the server default does not apply", () => {
+  const request = repoRunRequest(repoState(), options);
+  assert.ok(request);
+  assert.equal(request.budget.max_scorer_runs, null);
+  assert.equal(JSON.parse(JSON.stringify(request)).budget.max_scorer_runs, null);
 });
 
 test("a repository run sends the chosen sandbox provider and omits it when none is chosen", () => {
@@ -106,7 +138,7 @@ test("a repository run sends no harness until the user picks one (SKY-753)", () 
   const fresh = repoRunRequest(repoState(), options);
   assert.ok(fresh?.proposer);
   assert.equal("harness" in fresh.proposer, false);
-  assert.equal(fresh.proposer.max_tool_calls, 100);
+  assert.deepEqual(fresh.proposer, { max_candidates_per_iter: 3, ralph: true });
 
   const state = repoState();
   state.optimizer.proposer = { ...state.optimizer.proposer, harness: "pi" };
@@ -144,7 +176,7 @@ test("the default harness item drops the picked harness and host CLI again (SKY-
   state.optimizer.proposer = pickHarness(state.optimizer.proposer, HARNESS_DEFAULT_PICK);
   assert.equal("harness" in state.optimizer.proposer, false);
   assert.equal("host_cli" in state.optimizer.proposer, false);
-  assert.equal(state.optimizer.proposer.max_tool_calls, 100);
+  assert.deepEqual(state.optimizer.proposer, { max_candidates_per_iter: 3, ralph: true });
   assert.equal(harnessPickerValue(state.optimizer.proposer), "");
   // With no harness, the repository's [proposer] entry runs again.
   assert.equal("harness" in repoRunRequest(state, options)!.proposer!, false);
@@ -329,6 +361,52 @@ test("a repository run sends a staged dataset by reference", () => {
   assert.equal(repoRunRequest(state, options)?.staged_dataset_id, undefined);
 });
 
+test("a repository run sends a library dataset by reference", () => {
+  const state = repoState();
+  state.inputs.inputFields = ["url"];
+  state.inputs.expectedField = "note";
+  assert.equal(repoRunRequest(state, options)?.source_dataset_id, undefined);
+  state.inputs.sourceDatasetId = "lib-1";
+  state.task.needsData = true;
+  const request = repoRunRequest(state, options);
+  assert.equal(request?.source_dataset_id, "lib-1");
+  assert.deepEqual(request?.input_fields, ["url"]);
+  assert.equal(request?.expected_field, "note");
+  assert.equal(request?.cases, undefined);
+  assert.equal(request?.staged_dataset_id, undefined);
+  // Without the Inputs step the user cannot see or clear the pick, so it stays.
+  state.task.needsData = false;
+  assert.equal(repoRunRequest(state, options)?.source_dataset_id, undefined);
+});
+
+test("a repository run never sends two datasets, so the server never refuses it", () => {
+  const state = repoState();
+  state.inputs.sourceDatasetId = "lib-1";
+  state.inputs.stagedDatasetId = "ds-1";
+  // The chat keeps one of the two (an upload clears a pick, a pick clears an
+  // upload). This guards the request if both still reach it.
+  state.task.needsData = true;
+  const staged = repoRunRequest(state, options);
+  assert.equal(staged?.staged_dataset_id, "ds-1");
+  assert.equal(staged?.source_dataset_id, undefined);
+  state.inputs.cases = [{ input: { url: "/" } }];
+  const inline = repoRunRequest(state, options);
+  assert.deepEqual(inline?.cases, [{ input: { url: "/" } }]);
+  assert.equal(inline?.source_dataset_id, undefined);
+});
+
+test("a library pick counts as the data the Inputs step needs", () => {
+  const state = repoState();
+  state.task.needsData = true;
+  state.inputs.mode = "pairs";
+  state.inputs.inputFields = ["q"];
+  state.inputs.expectedField = "a";
+  state.inputs.rowCount = 12;
+  assert.notEqual(computeStepIssue(state, "inputs", null), null);
+  state.inputs.sourceDatasetId = "lib-1";
+  assert.equal(computeStepIssue(state, "inputs", null), null);
+});
+
 test("a repository run carries no hardening job of its own", () => {
   assert.equal("hardening_job_id" in (repoRunRequest(repoState(), options) ?? {}), false);
 });
@@ -409,7 +487,7 @@ test("a repository run sends each secret with its allowed hosts as a list", () =
 const SERVICES_TOML = [
   "[services.geocode]",
   'url = "https://Maps.GoogleApis.com/maps/api/geocode/json"',
-  'query = { key = "${MAPS_KEY}" }',
+  'headers = { X-Goog-Api-Key = "${MAPS_KEY}" }',
   "",
   "[services.search]",
   'url = "https://api.search.example/v1"',
@@ -504,6 +582,11 @@ test("the task step names what a repository secret still lacks", () => {
   assert.equal(withSecrets([{ ...ok, value: "" }]), "submit.v2.repo.issue.secret_value");
   assert.equal(withSecrets([{ ...ok, allowedHosts: "*.com" }]), "submit.v2.repo.issue.secret_hosts");
   assert.equal(withSecrets([{ ...ok, allowedHosts: "localhost" }]), "submit.v2.repo.issue.secret_hosts");
+  // SKY-1024: `*.` takes a suffix of two or more labels; a bare `*`, a one-label suffix and regex text fail.
+  assert.equal(withSecrets([{ ...ok, allowedHosts: "*.example.com, *.api.example.com" }]), null);
+  for (const wide of ["*", "*.co", "*.*.example.com", ".example.com", "api\\d+\\.example\\.com", "(com|org)"]) {
+    assert.equal(withSecrets([{ ...ok, allowedHosts: wide }]), "submit.v2.repo.issue.secret_hosts", wide);
+  }
   assert.equal(withSecrets([{ ...ok, allowedHosts: "https://api.example.com" }]), "submit.v2.repo.issue.secret_hosts");
   const hosts = (n: number) => Array.from({ length: n }, (_, i) => `h${i}.example.com`).join(",");
   assert.equal(withSecrets([{ ...ok, allowedHosts: hosts(20) }]), null);
@@ -645,4 +728,276 @@ test("the LiteLLM to BYOK map is the exact reverse of the billing bridge", () =>
     ),
   );
   assert.deepEqual({ ...LITELLM_TO_BYOK_PROVIDER }, reverse);
+});
+
+test("a local folder run sends provider local with its path, and runs in the local Docker box (SKY-993)", () => {
+  const state = repoState();
+  state.task.repo = { ...state.task.repo, localPath: " /Users/me/Documents/Skynet/app ", secrets: [] };
+  state.optimizer.sandboxProvider = "vercel";
+  state.workspace.files = { "src/app.py": "x = 2\n" };
+  state.workspace.filesBase = "c".repeat(40);
+  const request = repoRunRequest(state, options);
+  assert.ok(request);
+  assert.deepEqual(request.target, {
+    kind: "repo",
+    repo: {
+      provider: "local",
+      path: "/Users/me/Documents/Skynet/app",
+      editable_paths: ["src"],
+      draft_files: { "src/app.py": "x = 2\n" },
+    },
+    setup_command: "npm ci",
+  });
+  assert.equal(request.sandbox_provider, "docker");
+});
+
+test("a local folder run sends the shell deletes that no draft writes again (SKY-997)", () => {
+  const state = repoState();
+  state.task.repo = { ...state.task.repo, localPath: "/Users/me/app", secrets: [] };
+  state.workspace.files = { "src/app.py": "x = 2\n", "lib/new/a.py": "a = 1\n" };
+  state.workspace.deleted = ["old.py", "src/app.py", "lib/new", "lib/new/a.py/x"];
+  // A file swapped with a folder keeps its delete; the run deletes before it writes.
+  assert.deepEqual(repoRunRequest(state, options)?.target.repo.draft_deleted, [
+    "old.py",
+    "lib/new",
+    "lib/new/a.py/x",
+  ]);
+
+  state.workspace.deleted = ["src/app.py"];
+  assert.equal("draft_deleted" in repoRunRequest(state, options)!.target.repo, false);
+});
+
+test("a repository run never sends shell deletes (SKY-997)", () => {
+  const state = repoState();
+  state.workspace.deleted = ["old.py"];
+  assert.equal("draft_deleted" in repoRunRequest(state, options)!.target.repo, false);
+});
+
+test("a setup with only a chosen folder is worth keeping (SKY-993)", async () => {
+  const { setupWorthKeeping } = await import("./session-state.ts");
+  const state = initialWizardV2State();
+  assert.equal(setupWorthKeeping(state), false);
+  state.task.repo = { ...state.task.repo, localPath: "  " };
+  assert.equal(setupWorthKeeping(state), false);
+  state.task.repo = { ...state.task.repo, localPath: "/Users/me/app" };
+  assert.equal(setupWorthKeeping(state), true);
+});
+
+test("a local run sends each imported .env secret by its saved id, with no host (SKY-994)", () => {
+  const state = repoState();
+  state.task.repo = {
+    ...state.task.repo,
+    localPath: "/Users/me/app",
+    secrets: [{ name: "TYPED", value: "typed", allowedHosts: "api.example.com" }],
+  };
+  const request = repoRunRequest(state, options);
+  assert.ok(request);
+  const sent = withEnvSecrets(request, [
+    { id: "s-typed-env", name: "TYPED" },
+    { id: "s-db", name: "DB_URL" },
+  ]);
+  const secrets = sent.target.repo!.secrets!;
+  assert.equal(secrets.length, 2);
+  assert.equal(secrets[0].name, "TYPED");
+  assert.deepEqual(secrets[1], { name: "DB_URL", saved_secret_id: "s-db", allowed_hosts: [] });
+});
+
+test("a repository run and an empty import keep the request as it is (SKY-994)", () => {
+  const git = repoRunRequest(repoState(), options)!;
+  assert.equal(withEnvSecrets(git, [{ id: "s-db", name: "DB_URL" }]), git);
+  const state = repoState();
+  state.task.repo = { ...state.task.repo, localPath: "/Users/me/app", secrets: [] };
+  const local = repoRunRequest(state, options)!;
+  assert.equal(withEnvSecrets(local, []), local);
+});
+
+test("only an explicit Use .env pick replaces a clashing saved secret (SKY-994)", () => {
+  const repo = {
+    ...emptyRepoDraft(),
+    localPath: "/Users/me/app",
+    envClashes: ["A", "B", "C"],
+    envChoices: { A: "use" as const, B: "keep" as const },
+  };
+  assert.deepEqual(envReplaceNames(repo), ["A"]);
+  assert.deepEqual(undecidedEnvClashes(repo), ["C"]);
+  const moved = withLocalFolder(repo, "/Users/me/other");
+  assert.equal(moved.envClashes, undefined);
+  assert.equal(moved.envChoices, undefined);
+  assert.deepEqual(withLocalFolder(repo, "/Users/me/app").envChoices, repo.envChoices);
+});
+
+test("a local run imports the folder's .env with the Use .env picks and sends the ids (SKY-994)", async () => {
+  const state = repoState();
+  state.task.repo = {
+    ...state.task.repo,
+    localPath: " /Users/me/app ",
+    secrets: [],
+    envClashes: ["A", "B"],
+    envChoices: { A: "use", B: "keep" },
+  };
+  const request = repoRunRequest(state, options)!;
+  const calls: Array<[string, string[]]> = [];
+  const sent = await withLocalEnvImport(request, state.task.repo, async (path, replace) => {
+    calls.push([path, replace]);
+    return {
+      status: "found" as const,
+      kept: ["B"],
+      secrets: [
+        { id: "s-a", name: "A" },
+        { id: "s-b", name: "B" },
+        { id: "s-db", name: "DB_URL" },
+      ],
+    };
+  });
+  assert.deepEqual(calls, [["/Users/me/app", ["A"]]]);
+  assert.deepEqual(sent.target.repo!.secrets, [
+    { name: "A", saved_secret_id: "s-a", allowed_hosts: [] },
+    { name: "B", saved_secret_id: "s-b", allowed_hosts: [] },
+    { name: "DB_URL", saved_secret_id: "s-db", allowed_hosts: [] },
+  ]);
+});
+
+test("a repository run never imports a .env (SKY-994)", async () => {
+  const state = repoState();
+  const request = repoRunRequest(state, options)!;
+  let called = false;
+  const sent = await withLocalEnvImport(request, state.task.repo, async () => {
+    called = true;
+    return { status: "found" as const, kept: [], secrets: [] };
+  });
+  assert.equal(called, false);
+  assert.equal(sent, request);
+});
+
+test("the agent state lists only the .env clashes with no pick (SKY-994)", () => {
+  const local = {
+    ...emptyRepoDraft(),
+    localPath: "/Users/me/app",
+    envClashes: ["A", "B", "C"],
+    envChoices: { A: "use" as const, B: "keep" as const },
+  };
+  assert.deepEqual(envSecretClashesState(local), ["C"]);
+  assert.equal(envSecretClashesState({ ...local, envChoices: { ...local.envChoices, C: "keep" as const } }), undefined);
+  assert.equal(envSecretClashesState({ ...local, localPath: undefined }), undefined);
+});
+
+test("a local run with more secrets than a run takes fails with the count before submit (SKY-994)", async () => {
+  const state = repoState();
+  state.task.repo = { ...state.task.repo, localPath: "/Users/me/app", secrets: [] };
+  const request = repoRunRequest(state, options)!;
+  const many = Array.from({ length: RUN_SECRETS_MAX + 1 }, (_, i) => ({ id: `s-${i}`, name: `K_${i}` }));
+  await assert.rejects(
+    withLocalEnvImport(request, state.task.repo, async () => ({ status: "found" as const, kept: [], secrets: many })),
+    (err: unknown) => err instanceof TooManyRunSecretsError && err.count === RUN_SECRETS_MAX + 1,
+  );
+  const atLimit = await withLocalEnvImport(request, state.task.repo, async () => ({
+    status: "found" as const,
+    kept: [],
+    secrets: many.slice(0, RUN_SECRETS_MAX),
+  }));
+  assert.equal(atLimit.target.repo!.secrets!.length, RUN_SECRETS_MAX);
+});
+
+test("a late .env clash stops the run start, joins the draft and reaches the agent state (SKY-994)", async () => {
+  const state = repoState();
+  state.task.repo = { ...state.task.repo, localPath: "/Users/me/app", secrets: [], envClashes: ["A"], envChoices: { A: "keep" } };
+  const request = repoRunRequest(state, options)!;
+  let submitted = false;
+  let failure: ReturnType<typeof envSubmitFailure> = null;
+  try {
+    await withLocalEnvImport(request, state.task.repo, async () => ({ status: "found" as const, kept: ["A", "LATE"], secrets: [] }));
+    submitted = true;
+  } catch (err) {
+    failure = envSubmitFailure(err);
+  }
+  assert.equal(submitted, false);
+  assert.ok(failure);
+  assert.equal(failure.key, "submit.v2.repo.env.undecided");
+  assert.deepEqual(failure.params, { names: "LATE" });
+  assert.deepEqual(failure.clashes, ["LATE"]);
+  // A setup agent turn changes the draft while the run start waits on the import.
+  const current = { ...state.task.repo, editablePaths: ["lib"], envChoices: { A: "keep" as const, B: "use" as const } };
+  const merged = withEnvClashes(current, failure.clashes!);
+  assert.deepEqual(merged.editablePaths, ["lib"]);
+  assert.deepEqual(merged.envChoices, { A: "keep", B: "use" });
+  assert.deepEqual(merged.envClashes, ["A", "LATE"]);
+  assert.deepEqual(envSecretClashesState(merged), ["LATE"]);
+  assert.equal(taskIssue({ ...state.task, repo: merged }), "submit.v2.repo.issue.env_clash");
+  assert.equal(withEnvClashes(merged, ["LATE"]), merged);
+});
+
+test("a .env that the run start cannot read stops the run, and a missing one does not (SKY-994)", async () => {
+  const state = repoState();
+  state.task.repo = { ...state.task.repo, localPath: "/Users/me/app", secrets: [] };
+  const request = repoRunRequest(state, options)!;
+  // A folder off the desktop app's picked list stops the run too (SKY-1007).
+  for (const status of ["unreadable", "too_large", "unsafe", "not_picked"] as const) {
+    let submitted = false;
+    let failure: ReturnType<typeof envSubmitFailure> = null;
+    try {
+      await withLocalEnvImport(request, state.task.repo, async () => ({ status, kept: [], secrets: [] }));
+      submitted = true;
+    } catch (err) {
+      assert.ok(err instanceof EnvImportFailedError && err.status === status, status);
+      failure = envSubmitFailure(err);
+    }
+    assert.equal(submitted, false, status);
+    assert.deepEqual(failure, { key: `submit.v2.repo.env.${status}`, params: {} });
+  }
+  const missing = await withLocalEnvImport(request, state.task.repo, async () => ({
+    status: "missing" as const,
+    kept: [],
+    secrets: [],
+  }));
+  assert.equal(missing.target.repo!.secrets?.length ?? 0, 0);
+});
+
+test("a run start over the secret limit shows the count (SKY-994)", () => {
+  const failure = envSubmitFailure(new TooManyRunSecretsError(RUN_SECRETS_MAX + 1));
+  assert.deepEqual(failure, {
+    key: "submit.v2.repo.env.too_many",
+    params: { count: RUN_SECRETS_MAX + 1, limit: RUN_SECRETS_MAX },
+  });
+  assert.equal(envSubmitFailure(new Error("network")), null);
+});
+
+test("a local run with an undecided .env clash does not import or submit (SKY-994)", async () => {
+  const state = repoState();
+  state.task.repo = {
+    ...state.task.repo,
+    localPath: "/Users/me/app",
+    secrets: [],
+    envClashes: ["A", "B"],
+    envChoices: { A: "use" },
+  };
+  assert.equal(taskIssue(state.task), "submit.v2.repo.issue.env_clash");
+  const request = repoRunRequest(state, options)!;
+  let called = false;
+  await assert.rejects(
+    withLocalEnvImport(request, state.task.repo, async () => {
+      called = true;
+      return { status: "found" as const, kept: [], secrets: [] };
+    }),
+    (err: unknown) => err instanceof UndecidedEnvClashesError && err.names.join() === "B",
+  );
+  assert.equal(called, false);
+  state.task.repo = { ...state.task.repo, envChoices: { A: "use", B: "keep" } };
+  assert.equal(taskIssue(state.task), null);
+});
+
+test("a clash that the .env got after the preview stops the run with its name (SKY-994)", async () => {
+  const state = repoState();
+  state.task.repo = { ...state.task.repo, localPath: "/Users/me/app", secrets: [], envClashes: ["A"], envChoices: { A: "keep" } };
+  const request = repoRunRequest(state, options)!;
+  await assert.rejects(
+    withLocalEnvImport(request, state.task.repo, async () => ({
+      status: "found" as const,
+      kept: ["A", "LATE"],
+      secrets: [
+        { id: "s-a", name: "A" },
+        { id: "s-late", name: "LATE" },
+      ],
+    })),
+    (err: unknown) => err instanceof UndecidedEnvClashesError && err.names.join() === "LATE",
+  );
 });

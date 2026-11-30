@@ -4,23 +4,31 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import dspy
 import litellm
 import pytest
-from fastapi.routing import APIRoute
+from fastapi import FastAPI
+from fastmcp import Client, FastMCP
+from fastmcp.server.providers.openapi.routing import MCPType, RouteMap
+from mcp.types import CallToolResult, TextContent
 from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from core.api.routers.folders import create_folders_router
+from core.api import mcp_mount
+from core.api.auth import get_authenticated_user
+from core.api.routers import artifacts as artifacts_router
+from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.config import settings
 from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
@@ -28,9 +36,19 @@ from core.service_gateway.agents.code import AgentStoppedError, _agent_error_pay
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
+    _ASK_FOR_BUDGET,
+    _ASK_FOR_PLAN_SHARE,
+    _BRIEF_MEASURE_SAVED,
+    _SCREEN_ORDER,
+    _WIZARD_NO_CHANGE,
     AUTOMATIC_TURN_PREFIX,
     CLONE_FOCUS,
+    CONTINUE_TOOL,
+    DATASET_ROWS_TOOL,
     GENERALIST_SYSTEM_PROMPT,
+    GITHUB_CREATE_REPO_TOOL,
+    GO_BACK_TOOL,
+    REMEMBER_TOOL,
     SCREEN_FOCUS,
     ApprovalRegistry,
     ThinkingSummaries,
@@ -39,13 +57,15 @@ from core.service_gateway.agents.generalist import (
     _clean_summary,
     _history_from_chat,
     _needs_approval,
-    _screen_needs_approval,
+    _never_ask,
+    _screen_complete,
     _screen_problems,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
     approval_key,
     fallback_summary,
     note_sample_language,
+    plan_share_problems,
     plan_tool,
     scope_wizard_tool,
     screen_nav_tools,
@@ -57,6 +77,9 @@ from core.service_gateway.agents.generalist import (
     validate_wizard_patch_order,
     validate_wizard_screen,
 )
+from core.service_gateway.agents.github_mcp import tool_from_mcp
+from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
+from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.storage.models import AgentConversationModel, AgentFeedbackReportModel, AgentMessageModel, Base
 
 from .test_pi_react import _simulated_pi
@@ -194,7 +217,7 @@ def test_screen_refusal_names_each_fields_screen() -> None:
     patch = {"spending_limit_usd": 5, "repository": "acme/bot", "nonsense": 1}
     err = validate_wizard_screen("update_wizard_state", patch, WizardState(wizard_screen="brief"))
     assert err is not None
-    assert "spending_limit_usd is on the plan or budget screen" in err
+    assert "spending_limit_usd is on the budget screen" in err
     assert "repository is on the artifact screen" in err
     assert "nonsense is on no wizard screen" in err
     assert "nothing was saved" in err
@@ -212,18 +235,21 @@ def test_screen_refuses_every_write_after_a_move() -> None:
     assert "task_objective" in err
 
 
-def test_screen_plan_takes_engine_models_and_budget() -> None:
-    """Standard's one plan screen holds the engine, the models and the budget."""
+def test_screen_plan_takes_engine_and_models_but_not_the_budget() -> None:
+    """Standard's plan screen holds the engine and the models; the budget has its own screen."""
     patch = {
         "optimizer_choice": "auto",
         "model_config": {"name": "openai/gpt-4o"},
         "reflection_model_config": {"name": "openai/gpt-4o"},
-        "spending_limit_usd": 5.0,
     }
-    assert validate_wizard_screen("update_wizard_state", patch, WizardState(wizard_screen="plan")) is None
-    err = validate_wizard_screen("update_wizard_state", patch, WizardState(wizard_screen="optimizer"))
+    plan = WizardState(wizard_screen="plan")
+    assert validate_wizard_screen("update_wizard_state", patch, plan) is None
+    err = validate_wizard_screen("update_wizard_state", {**patch, "spending_limit_usd": 5.0}, plan)
     assert err is not None
     assert "spending_limit_usd" in err
+    err = validate_wizard_screen("update_wizard_state", patch, WizardState(wizard_screen="optimizer"))
+    assert err is not None
+    assert "model_config" in err
 
 
 def test_screen_allows_only_screenless_fields_on_a_screen_without_fields() -> None:
@@ -234,7 +260,7 @@ def test_screen_allows_only_screenless_fields_on_a_screen_without_fields() -> No
 
 
 def test_no_screen_writes_code_through_the_wizard_write() -> None:
-    """metric.py goes only through the file tools, which ask in Ask mode; the wizard write never asks."""
+    """metric.py goes only through the file tools, never through the wizard write."""
     for code in ({"run_code": "x"}, {"metric_code": "y"}):
         for screen in ("metric", "check", "brief"):
             assert validate_wizard_screen("update_wizard_state", code, WizardState(wizard_screen=screen)) is not None
@@ -263,6 +289,437 @@ async def test_wrap_reports_previous_values_of_a_wizard_write() -> None:
     assert end["data"]["result"]["wizard_state"] == {"run_code": "new"}
 
 
+def _wizard_write(
+    state: dict[str, Any], flag: _TurnAuthoringFlag | None = None, trust_mode: str = "yolo"
+) -> tuple[dspy.Tool, list[dict], list[dict]]:
+    """Wrap an ``update_wizard_state`` that records each call and echoes it as the wizard patch.
+
+    Args:
+        state: The turn-start wizard snapshot.
+        flag: The turn's shared flag, when another tool of the same turn shares it.
+        trust_mode: The chat's trust mode.
+
+    Returns:
+        The wrapped tool, the kwargs of each call it received, and the emitted events.
+    """
+    calls: list[dict] = []
+    events: list[dict] = []
+
+    async def update_wizard_state(**kwargs: Any) -> dict[str, Any]:
+        """Record the call and echo it.
+
+        Args:
+            **kwargs: The fields sent.
+
+        Returns:
+            The fields as the wizard patch.
+        """
+        calls.append(kwargs)
+        return {"wizard_state": kwargs}
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(update_wizard_state, name="update_wizard_state"),
+        trust_mode=trust_mode,
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, state),
+        authoring_flag=flag,
+    )
+    return tool, calls, events
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_drops_unchanged_fields_before_the_row() -> None:
+    """A field that holds its value already leaves the call, the row and ``previous`` (SKY-758)."""
+    state = {**_READY, "is_private": False}
+    tool, calls, events = _wizard_write(state)
+    await tool.func._async_body(job_name=_READY["job_name"], is_private=False, task_objective="Sort mail")
+    assert calls == [{"task_objective": "Sort mail"}]
+    start = next(e for e in events if e["event"] == "tool_start")
+    assert start["data"]["arguments"] == {"task_objective": "Sort mail"}
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["result"]["previous"] == {"task_objective": _READY["task_objective"]}
+    assert end["data"]["result"]["wizard_state"] == {"task_objective": "Sort mail"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "stale", "value"),
+    [
+        ("model_config", {"model": "openai/model-a"}, {"model": "openai/model-a"}),
+        ("spending_limit_usd", None, 10),
+        # A chat upload keeps the id in the snapshot after the form clears it.
+        ("staged_dataset_id", "stage-A", "stage-A"),
+    ],
+)
+async def test_wizard_write_keeps_a_value_the_form_may_have_changed(field: str, stale: Any, value: Any) -> None:
+    """A field the form does not copy back is compared only with this turn's writes (SKY-758).
+
+    The snapshot keeps the agent's old value after the user changed the
+    form, so a match there is no proof the form holds the value.
+    """
+    state = {**_READY, "max_cost_cents": 1000} if field == "spending_limit_usd" else {**_READY, field: stale}
+    tool, calls, _events = _wizard_write(state)
+    await tool.func._async_body(**{field: value})
+    assert calls == [{field: value}]
+    result = await tool.func._async_body(**{field: value})
+    assert calls == [{field: value}]
+    assert result == _WIZARD_NO_CHANGE
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_with_only_unchanged_fields_writes_nothing() -> None:
+    """A call that changes nothing, also against this turn's earlier write, is a no-op with no row."""
+    tool, calls, events = _wizard_write({**_READY, "is_private": False})
+    await tool.func._async_body(task_objective="Sort mail")
+    events.clear()
+    result = await tool.func._async_body(job_name=_READY["job_name"], is_private=False, task_objective="Sort mail")
+    assert calls == [{"task_objective": "Sort mail"}]
+    assert isinstance(result, str)
+    assert "nothing was saved" in result
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "placeholder"),
+    [
+        ("job_name", "null"),
+        ("job_name", "None"),
+        ("job_name", "undefined"),
+        ("job_name", ""),
+        ("job_name", "   "),
+        ("job_description", "null"),
+        ("job_description", "None"),
+        ("task_background", "undefined"),
+    ],
+)
+async def test_wizard_write_refuses_a_placeholder_string(field: str, placeholder: str) -> None:
+    """A placeholder or empty string is refused with a line that says to leave the field out (SKY-758).
+
+    For a field that an empty string clears, the line also says how to clear it.
+    """
+    tool, calls, events = _wizard_write(dict(_READY))
+    result = await tool.func._async_body(**{field: placeholder}, task_objective="Sort mail")
+    assert calls == []
+    assert isinstance(result, str)
+    assert "\n" not in result
+    assert field in result
+    assert "leave it out" in result
+    assert (f"To clear {field}, send an empty string." in result) == (field != "job_name")
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["job_description", "task_background"])
+@pytest.mark.parametrize("blank", ["", "   "])
+async def test_wizard_write_clears_an_optional_text_field(field: str, blank: str) -> None:
+    """An empty string clears ``job_description`` or ``task_background`` (Gilad's decision, SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, field: "Old text"})
+    result = await tool.func._async_body(**{field: blank})
+    assert calls == [{field: blank}]
+    assert result == {"wizard_state": {field: blank}}
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["status"] != "error"
+    assert end["data"]["result"]["previous"] == {field: "Old text"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["job_description", "task_background"])
+@pytest.mark.parametrize("stored", [None, ""])
+async def test_wizard_write_drops_a_clear_of_an_empty_field(field: str, stored: str | None) -> None:
+    """Clearing a field that is already empty is a no-op with no row (SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, field: stored})
+    result = await tool.func._async_body(**{field: ""})
+    assert calls == []
+    assert result == _WIZARD_NO_CHANGE
+    assert events == []
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_order_check_sees_a_field_this_turn_wrote() -> None:
+    """A resent field that this turn wrote still counts for the step order (SKY-758)."""
+    state = {key: value for key, value in _READY.items() if key != "job_name"}
+    tool, calls, _events = _wizard_write(state)
+    await tool.func._async_body(job_name="Mail sorter")
+    result = await tool.func._async_body(job_name="Mail sorter", task_objective="Sort mail")
+    assert calls == [{"job_name": "Mail sorter"}, {"task_objective": "Sort mail"}]
+    assert result == {"wizard_state": {"task_objective": "Sort mail"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dataset_tool", "field", "changed"),
+    [
+        ("stage_sample_dataset_datasets_samples", "data_mode", "single"),
+        ("set_column_roles_datasets_column_roles_post", "job_name", "Other run"),
+    ],
+)
+async def test_wizard_write_compares_against_a_dataset_tool_patch(dataset_tool: str, field: str, changed: str) -> None:
+    """A field that a dataset tool changed this turn can be set back to its turn-start value (SKY-758).
+
+    The field is one the form copies back, so without the dataset tool's
+    patch the turn-start value would make the write look unchanged.
+    """
+    flag = _TurnAuthoringFlag()
+    dataset = _wrap_tool_with_approval(
+        _make_fake_tool(dataset_tool, return_value={"wizard_state": {field: changed}}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, dict(_READY)),
+        authoring_flag=flag,
+    )
+    await dataset.func._async_body()
+    tool, calls, _events = _wizard_write(dict(_READY), flag)
+    result = await tool.func._async_body(**{field: _READY[field]})
+    assert calls == [{field: _READY[field]}]
+    assert result != _WIZARD_NO_CHANGE
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_ignores_a_staged_sample_metric_code() -> None:
+    """A staged sample's metric_code, which the page skips, does not count as stored (SKY-758)."""
+    flag = _TurnAuthoringFlag()
+    dataset = _wrap_tool_with_approval(
+        _make_fake_tool(
+            "stage_sample_dataset_datasets_samples",
+            return_value={"wizard_state": {"staged_dataset_id": "stage-B", "metric_code": "dspy metric"}},
+        ),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, dict(_READY)),
+        authoring_flag=flag,
+    )
+    await dataset.func._async_body()
+    assert "metric_code" not in flag.wizard_patch
+    tool, calls, events = _wizard_write(dict(_READY), flag)
+    await tool.func._async_body(metric_code="dspy metric")
+    assert calls == [{"metric_code": "dspy metric"}]
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["result"]["previous"] == {"metric_code": _READY["metric_code"]}
+
+
+@pytest.mark.asyncio
+async def test_ask_mode_shows_no_card_for_an_unchanged_wizard_write() -> None:
+    """In Ask mode a write of only stored values returns "No change" with no approval card (SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, "wizard_screen": "brief"}, trust_mode="ask")
+    result = await tool.func._async_body(job_name=_READY["job_name"], task_objective=_READY["task_objective"])
+    assert result == _WIZARD_NO_CHANGE
+    assert calls == []
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dataset_tool", ["stage_sample_dataset_datasets_samples", "set_column_roles_datasets_column_roles_post"]
+)
+async def test_wizard_write_sends_data_mode_after_a_dataset_patch(dataset_tool: str) -> None:
+    """A dataset patch lets the page derive the mode, so the next mode write is sent (SKY-758).
+
+    Once this turn writes the mode itself, a resend of it is dropped again.
+    """
+    flag = _TurnAuthoringFlag()
+    dataset = _wrap_tool_with_approval(
+        _make_fake_tool(dataset_tool, return_value={"wizard_state": {"dataset_columns": ["q", "a"]}}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, dict(_READY)),
+        authoring_flag=flag,
+    )
+    await dataset.func._async_body()
+    tool, calls, _events = _wizard_write(dict(_READY), flag)
+    await tool.func._async_body(data_mode=_READY["data_mode"])
+    assert calls == [{"data_mode": _READY["data_mode"]}]
+    result = await tool.func._async_body(data_mode=_READY["data_mode"])
+    assert result == _WIZARD_NO_CHANGE
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "stored", "sent"),
+    [
+        ("job_name", "My run", "  My run "),
+        ("task_objective", "Sort mail", "Sort mail\n"),
+        ("job_description", "Sorts mail", " Sorts mail"),
+        ("task_background", "Old text", "Old text  "),
+    ],
+)
+async def test_wizard_write_drops_a_resend_that_differs_only_in_outer_spaces(
+    field: str, stored: str, sent: str
+) -> None:
+    """The route strips these text fields, so outer spaces alone are no change (SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, field: stored})
+    result = await tool.func._async_body(**{field: sent})
+    assert calls == []
+    assert result == _WIZARD_NO_CHANGE
+    assert events == []
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_refuses_a_stored_placeholder_sent_again() -> None:
+    """A placeholder already stored is refused, not answered with "No change" (SKY-758)."""
+    tool, calls, events = _wizard_write({**_READY, "job_description": "null"})
+    result = await tool.func._async_body(job_description="null")
+    assert calls == []
+    assert isinstance(result, str)
+    assert result.startswith("Refused")
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_keeps_a_real_change() -> None:
+    """A new value still writes and shows in the row."""
+    tool, calls, events = _wizard_write(dict(_READY))
+    await tool.func._async_body(job_name="Mail sorter")
+    assert calls == [{"job_name": "Mail sorter"}]
+    start = next(e for e in events if e["event"] == "tool_start")
+    assert start["data"]["arguments"] == {"job_name": "Mail sorter"}
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert end["data"]["result"]["previous"] == {"job_name": _READY["job_name"]}
+
+
+def test_screen_prompt_says_the_wizard_write_drops_unchanged_values_and_refuses_placeholders() -> None:
+    """The prompt states the guard in one line, so the model knows why a field left its call."""
+    prompt = " ".join(screen_signature("brief").instructions.split())
+    assert "drops a value that is already stored and refuses" in prompt
+    assert "an empty string clears that field" in prompt
+
+
+@pytest.mark.asyncio
+async def test_wrap_streams_tool_output_between_start_and_end_and_never_after() -> None:
+    """Live output carries the call's id, ends before tool_end, and the model's result is unchanged (SKY-1006)."""
+    events: list[dict] = []
+    kept: list[ToolOutputStream] = []
+
+    async def shell(cmd: str) -> str:
+        """Stream two chunks, as a running command does, and keep the stream for a late write.
+
+        Args:
+            cmd: Not used.
+
+        Returns:
+            The model's result.
+        """
+        stream = tool_stream.get()
+        assert stream is not None
+        kept.append(stream)
+        stream.write("one\n")
+        stream.flush()
+        stream.write("two\n")
+        return "Process exited with code 0\nOutput:\none\ntwo\n"
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(shell, name="exec_command"),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+    )
+    result = await tool.func._async_body(cmd="x")
+    kept[0].write("late\n")
+    kept[0].flush()
+    await asyncio.sleep(0.2)
+
+    assert result == "Process exited with code 0\nOutput:\none\ntwo\n"
+    assert tool_stream.get() is None
+    call_id = events[0]["data"]["id"]
+    assert [(e["event"], e["data"].get("chunk")) for e in events] == [
+        ("tool_start", None),
+        (TOOL_OUTPUT_EVENT, "one\n"),
+        (TOOL_OUTPUT_EVENT, "two\n"),
+        ("tool_end", None),
+    ]
+    assert {e["data"]["id"] for e in events} == {call_id}
+    assert events[-1]["data"]["result"] == result
+
+
+@pytest.mark.asyncio
+async def test_wrap_closes_the_tool_stream_when_the_tool_fails() -> None:
+    """A tool that raises still sends its queued output before its error tool_end."""
+    events: list[dict] = []
+
+    async def broken() -> str:
+        """Write output, then fail.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        stream = tool_stream.get()
+        assert stream is not None
+        stream.write("partial\n")
+        raise RuntimeError("boom")
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(broken, name="exec_command"),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+    )
+    with pytest.raises(RuntimeError):
+        await tool.func._async_body()
+
+    assert [e["event"] for e in events] == ["tool_start", TOOL_OUTPUT_EVENT, "tool_end"]
+    assert events[1]["data"]["chunk"] == "partial\n"
+    assert events[-1]["data"]["status"] == "error"
+    assert tool_stream.get() is None
+
+
+async def test_wrap_sends_no_tool_output_after_the_call_is_cancelled() -> None:
+    """A stopped turn cancels the call; output that comes later never reaches the chat."""
+    events: list[dict] = []
+    started = asyncio.Event()
+    streams: list[ToolOutputStream] = []
+
+    async def slow() -> str:
+        """Write output, then wait until cancelled.
+
+        Returns:
+            Never returns.
+        """
+        stream = tool_stream.get()
+        assert stream is not None
+        streams.append(stream)
+        stream.write("before\n")
+        started.set()
+        await asyncio.Event().wait()
+        return "never"
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(slow, name="exec_command"),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+    )
+    task = asyncio.ensure_future(tool.func._async_body())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    seen = len(events)
+    streams[0].write("late\n")
+    await asyncio.sleep(FLUSH_SECONDS * 3)
+    assert len(events) == seen
+    chunks = [e["data"]["chunk"] for e in events if e["event"] == TOOL_OUTPUT_EVENT]
+    assert chunks == ["before\n"]
+    assert tool_stream.get() is None
+
+
 def test_cloned_setup_snapshot_holds_the_whole_setup() -> None:
     """A cloned run's agent sees every field, not only the screen on view."""
     state = cast(WizardState, {"wizard_screen": "brief", "cloned_run": True, "optimizer_choice": "auto"})
@@ -274,6 +731,136 @@ def test_cloned_setup_signature_waits_for_the_user() -> None:
     """A cloned run's prompt says the setup arrived filled in, so the agent does not refill it."""
     assert CLONE_FOCUS in screen_signature("brief", cloned=True).instructions
     assert CLONE_FOCUS not in screen_signature("brief").instructions
+
+
+_LATER_RULE = "Ask nothing that a later screen settles"
+_SCORING_LATER = "how the run scores each version: the Metric screen settles it"
+
+
+def _flat(text: str) -> str:
+    """Collapse the whitespace in ``text``, so a match ignores line breaks.
+
+    Args:
+        text: The prompt text.
+
+    Returns:
+        The text with each run of whitespace as one space.
+    """
+    return " ".join(text.split())
+
+
+def test_complete_screen_signature_asks_nothing_for_a_later_screen() -> None:
+    """A complete brief's prompt forbids the Metric screen's scoring question, also through ``ask_user`` (SKY-1062)."""
+    complete = _flat(screen_signature("brief", complete=True).instructions)
+    assert _LATER_RULE in complete
+    assert _SCORING_LATER in complete
+    assert "in text or with ``ask_user``" in complete
+    assert "the Continue button is the user's next step" in complete
+    assert _LATER_RULE not in _flat(screen_signature("brief").instructions)
+
+
+def test_complete_brief_takes_the_saved_goal_as_the_measure() -> None:
+    """A complete brief's prompt cancels the brief's own ask for a measure, so the two rules agree."""
+    complete = _flat(screen_signature("brief", complete=True).instructions)
+    assert _BRIEF_MEASURE_SAVED in complete
+    assert _BRIEF_MEASURE_SAVED not in _flat(screen_signature("brief").instructions)
+    assert _BRIEF_MEASURE_SAVED not in _flat(screen_signature("source", complete=True).instructions)
+
+
+def test_complete_screen_rule_keeps_the_opening_turn_continue() -> None:
+    """The rule ends on a statement only when the agent does not move the wizard, so an opening turn still continues."""
+    prompt = _flat(screen_signature("optimizer", complete=True).instructions)
+    assert "When they need nothing more and you do not call ``continue_to_next_screen``, end on a statement" in prompt
+
+
+def test_complete_metric_screen_rule_names_no_scoring_question() -> None:
+    """On the Metric screen scoring is its own question, so the rule leaves out that example."""
+    prompt = _flat(screen_signature("metric", complete=True).instructions)
+    assert _LATER_RULE in prompt
+    assert _SCORING_LATER not in prompt
+
+
+@pytest.mark.parametrize("plan_run", [False, True])
+def test_complete_budget_screen_still_asks_for_the_amount(plan_run: bool) -> None:
+    """A budget screen passes its checks with a filled-in limit, so the rule keeps the screen's own ask.
+
+    Args:
+        plan_run: The run uses the user's CLI plans, so the budget is a share.
+    """
+    prompt = _flat(screen_signature("budget", plan_run=plan_run, complete=True).instructions)
+    assert "Ask only what this screen's own rules above still need from the user" in prompt
+    assert _flat(_ASK_FOR_PLAN_SHARE if plan_run else _ASK_FOR_BUDGET) in prompt
+
+
+@pytest.mark.parametrize(
+    ("state", "complete"),
+    [
+        ({**_READY, "wizard_screen": "brief"}, True),
+        ({"wizard_screen": "brief"}, False),
+        ({**_READY, "wizard_screen": "brief", "screen_issue": "The goal is too vague."}, False),
+        ({**_READY, "wizard_screen": "overview"}, False),
+        ({**_READY, "wizard_screen": "check"}, False),
+        (_READY, False),
+    ],
+)
+def test_screen_complete_matches_the_turn_guard(state: dict[str, Any], complete: bool) -> None:
+    """Only a screen with no problem and no issue counts as complete; Check and Overview never do.
+
+    Args:
+        state: The turn-start wizard snapshot.
+        complete: Whether the screen counts as complete.
+    """
+    assert _screen_complete(cast(WizardState, state)) is complete
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "has_rule"), [({**_READY, "wizard_screen": "brief"}, True), ({"wizard_screen": "brief"}, False)]
+)
+async def test_screen_turn_prompt_carries_the_complete_rule(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], has_rule: bool
+) -> None:
+    """A turn on a complete screen sends the no-question rule; a turn on an open screen does not (SKY-1062).
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        state: The turn-start wizard snapshot.
+        has_rule: Whether the system prompt must carry the rule.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
+        """Yield a fake session with no MCP tools.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+
+        Yields:
+            A fake session with no tools.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    # A question passes the turn check on the open screen too, so one scripted reply ends both turns.
+    lm = _ScriptedLM([("submit", {"assistant_message": "What should the run improve?"})])
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=cast(WizardState, state),
+        chat_history=[],
+        user_message="What does the goal mean?",
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda event: None,
+        lm=lm,
+        reply_language="English",
+    )
+
+    system = _flat(lm.requests[0]["messages"][0]["content"])
+    assert (_LATER_RULE in system) is has_rule
+    assert (_SCORING_LATER in system) is has_rule
 
 
 def test_screen_signature_explains_automatic_check_messages() -> None:
@@ -325,7 +912,7 @@ async def test_scoped_tool_refuses_an_off_screen_field_by_name() -> None:
     # pi_react calls tools from a worker thread; the wrapper waits on the loop.
     result = await asyncio.to_thread(tool, spending_limit_usd=5)
     assert isinstance(result, str)
-    assert "spending_limit_usd is on the plan or budget screen" in result
+    assert "spending_limit_usd is on the budget screen" in result
 
 
 @pytest.mark.asyncio
@@ -414,7 +1001,6 @@ _FULL_SNAPSHOT: dict[str, Any] = {
                 "optimizer_choice",
                 "model_config",
                 "model_configured",
-                "max_cost_cents",
                 "task_objective",
                 "data_mode",
             },
@@ -443,6 +1029,20 @@ def test_screen_snapshot_keeps_screen_fields_and_read_only_extras(screen: str, e
     trimmed = screen_snapshot(cast(WizardState, {**_FULL_SNAPSHOT, "wizard_screen": screen}))
     assert set(trimmed) == expected | {"wizard_screen", "job_name", "editable_fields"}
     assert trimmed["wizard_screen"] == screen
+
+
+def test_the_data_screen_warns_the_agent_about_a_dataset_too_small_to_hold_out() -> None:
+    """Under five pairs the Data screen snapshot carries the warning; five pairs and other screens do not."""
+    small = {"wizard_screen": "source", "data_mode": "pairs", "dataset_case_count": 3}
+    snapshot = screen_snapshot(cast(WizardState, small))
+    assert snapshot["dataset_case_count"] == 3
+    assert "3 cases" in snapshot["dataset_warning"]
+    assert "not a held-out result" in snapshot["dataset_warning"]
+    assert "dataset_warning" in SCREEN_FOCUS["source"]
+    assert "dataset_warning" not in screen_snapshot(cast(WizardState, {**small, "dataset_case_count": 5}))
+    assert "dataset_warning" not in screen_snapshot(cast(WizardState, {**small, "data_mode": "single"}))
+    assert "dataset_warning" not in screen_snapshot(cast(WizardState, {**small, "wizard_screen": "budget"}))
+    assert "dataset_warning" not in screen_snapshot(cast(WizardState, {"wizard_screen": "source"}))
 
 
 def test_screen_snapshot_shows_a_missing_run_name() -> None:
@@ -566,10 +1166,130 @@ def test_prompts_offer_no_dspy_targets_or_optimizers() -> None:
     assert "create_github_repository" in SCREEN_FOCUS["artifact"]
 
 
+def test_a_local_folder_run_completes_the_task_step_with_its_folder_alone() -> None:
+    """A local run needs ``repo_path``, not ``repository``; a git run still needs ``repository``."""
+    local = cast(
+        WizardState,
+        {"job_name": "Bot", "task_objective": "Fix flaky tests", "wizard_screen": "artifact", "repo_provider": "local"},
+    )
+    assert _screen_problems("artifact", local) == ["repo_path must name the local folder; the user picks it in the app"]
+    assert _screen_problems("artifact", cast(WizardState, {**local, "repo_path": "  "})) != []
+    chosen = cast(WizardState, {**local, "repo_path": "/Users/me/shop"})
+    assert _screen_problems("artifact", chosen) == []
+    assert validate_wizard_patch_order({"data_mode": "single"}, chosen) is None
+    assert validate_wizard_patch_order({"data_mode": "single"}, local) is not None
+    git = cast(WizardState, {**chosen, "repo_provider": "github"})
+    assert _screen_problems("artifact", git) == ["repository must be set as owner/name"]
+
+
+def test_a_local_run_refuses_a_repository_write() -> None:
+    """A ``repository`` would turn a local run into a git run, so the write is refused; a git run keeps it."""
+    ready = {"job_name": "Bot", "task_objective": "Fix flaky tests"}
+    local = cast(WizardState, {**ready, "repo_provider": "local", "repo_path": "/Users/me/shop"})
+
+    err = validate_wizard_patch_order({"repository": "o/r"}, local)
+
+    assert err is not None
+    assert "local folder" in err
+    assert validate_wizard_patch_order({"repository": "o/r"}, cast(WizardState, ready)) is None
+    assert (
+        validate_wizard_patch_order({"repository": "o/r"}, cast(WizardState, {**ready, "repo_provider": "github"}))
+        is None
+    )
+
+
+def test_the_order_hint_asks_a_local_run_for_the_folder_not_a_repository() -> None:
+    """A local run's Task hint asks the user for the folder and never asks for ``repository``."""
+    local = cast(WizardState, {"job_name": "Bot", "repo_provider": "local"})
+
+    local_err = validate_wizard_patch_order({"data_mode": "single"}, local)
+    git_err = validate_wizard_patch_order({"data_mode": "single"}, cast(WizardState, {"job_name": "Bot"}))
+
+    assert local_err is not None
+    assert "repo_path" in local_err
+    assert "never set ``repository``" in local_err
+    assert "(owner/name)" not in local_err
+    assert git_err is not None
+    assert "``repository`` (owner/name)" in git_err
+    patched = validate_wizard_patch_order({"repo_provider": "local", "data_mode": "single"}, local)
+    assert patched is not None
+    assert "repo_path" in patched
+
+
+@pytest.mark.parametrize("screen", ["artifact", "metric", "check"])
+def test_a_local_folder_run_offers_no_branch_pull_request_or_host_link(
+    monkeypatch: pytest.MonkeyPatch, screen: str
+) -> None:
+    """In the desktop app the repository screens say a local folder has no host parts and Apply applies it."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    focus = screen_signature(screen).instructions
+    assert "When ``repo_provider`` is ``local``" in focus
+    assert "A local folder has no branch, no pull request and no host link" in focus
+    assert "never ask the user to connect a host" in focus
+    assert "the folder stays unchanged" in focus
+    assert "with Apply in the app" in focus
+    assert "Never set ``repository`` in a local run: it turns the run into a git run." in focus
+
+
+@pytest.mark.parametrize("screen", ["artifact", "metric", "check"])
+def test_a_web_run_prompt_has_no_local_folder_text(monkeypatch: pytest.MonkeyPatch, screen: str) -> None:
+    """Outside the desktop app no run can use a local folder, so the prompt never names one."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    focus = screen_signature(screen).instructions
+    assert "local folder" not in focus
+    assert "``repo_provider`` is ``local``" not in focus
+    assert "Never set ``repository`` in a local run" not in focus
+
+
+@pytest.mark.parametrize("screen", ["artifact", "metric", "check", "overview"])
+def test_the_repository_screens_show_the_local_folder_path(screen: str) -> None:
+    """The agent sees which folder a local run reads, beside its provider."""
+    state = {"wizard_screen": screen, "repo_provider": "local", "repo_path": "/Users/me/shop"}
+    trimmed = screen_snapshot(cast(WizardState, state))
+    assert (trimmed["repo_provider"], trimmed["repo_path"]) == ("local", "/Users/me/shop")
+    assert "repo_path" not in screen_snapshot(cast(WizardState, {**state, "wizard_screen": "budget"}))
+
+
+@pytest.mark.parametrize("screen", ["artifact", "metric", "check", "overview"])
+def test_the_agent_sees_the_env_secret_clashes_until_the_run_starts(screen: str) -> None:
+    """The screens up to the run start show the undecided .env clashes, names only (SKY-994)."""
+    state = {"wizard_screen": screen, "repo_provider": "local", "env_secret_clashes": ["API_KEY"]}
+    assert screen_snapshot(cast(WizardState, state))["env_secret_clashes"] == ["API_KEY"]
+    assert "env_secret_clashes" not in screen_snapshot(cast(WizardState, {**state, "wizard_screen": "budget"}))
+
+
+@pytest.mark.parametrize("screen", ["artifact", "metric", "check", "overview"])
+def test_a_local_run_prompt_asks_about_each_env_secret_clash(monkeypatch: pytest.MonkeyPatch, screen: str) -> None:
+    """In the desktop app the agent asks about each clash before the run starts, and never about a value."""
+    state = cast(WizardState, {"wizard_screen": screen, "repo_provider": "local", "env_secret_clashes": ["API_KEY"]})
+    assert "API_KEY" in str(screen_snapshot(state))
+    monkeypatch.setattr(settings, "local_mode", True)
+    focus = screen_signature(screen).instructions
+    # The prompt names the state field and the two picks the Repository screen shows.
+    assert "env_secret_clashes" in focus
+    assert "Keep saved" in focus
+    assert "Use .env" in focus
+    assert "env_secret_clashes" not in screen_signature("budget").instructions
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert "env_secret_clashes" not in screen_signature(screen).instructions
+
+
+def test_a_local_run_prompt_handles_a_clash_that_stops_the_run_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clash the .env gets after the folder check reaches the overview agent, which asks and restarts."""
+    state = cast(WizardState, {"wizard_screen": "overview", "repo_provider": "local", "env_secret_clashes": ["LATE"]})
+    assert screen_snapshot(state)["env_secret_clashes"] == ["LATE"]
+    monkeypatch.setattr(settings, "local_mode", True)
+    focus = screen_signature("overview").instructions
+    assert "new clashing name" in focus
+    assert "start the run again" in focus
+
+
 def test_screen_prompts_forbid_unconfirmed_claims() -> None:
     """Both prompts tell the agent not to claim writes or screen moves a tool did not confirm."""
     assert "Say only what a tool result confirms." in (GENERALIST_SYSTEM_PROMPT or "")
     assert "Say only what a tool result confirms." in screen_signature("brief").instructions
+    assert "An error result is a failure." in (GENERALIST_SYSTEM_PROMPT or "")
+    assert "An error result is a failure." in screen_signature("brief").instructions
     assert "the only kind new runs take" not in SCREEN_FOCUS["artifact"]
 
 
@@ -612,6 +1332,141 @@ def test_screen_tools_keep_only_the_screens_own_tools(screen: str, kept: set[str
         _SUBMIT,
     }
     assert screen_tools(allowed, WizardState(wizard_screen=screen)) == kept
+
+
+@pytest.mark.parametrize("screen", _SCREEN_ORDER)
+def test_only_the_metric_screen_gets_the_dataset_rows_tool(screen: str) -> None:
+    """The Metric agent reads real rows; no other screen gains a tool, and Metric gets no upload (SKY-752).
+
+    Args:
+        screen: The wizard screen on view.
+    """
+    staged = cast(WizardState, {"staged_dataset_id": "ds_1", "dataset_ready": True, "wizard_screen": screen})
+    with_data = screen_tools(tools_for(staged), staged)
+    without_data = screen_tools(tools_for(WizardState(wizard_screen=screen)), WizardState(wizard_screen=screen))
+    if screen == "metric":
+        expected = {"update_wizard_state", "validate_code_validate_code_post", DATASET_ROWS_TOOL}
+        assert with_data == without_data == expected
+    else:
+        assert DATASET_ROWS_TOOL not in with_data | without_data
+    assert "request_user_dataset_datasets_request_upload_post" not in with_data or screen == "source"
+
+
+def test_the_metric_prompt_reads_rows_of_a_library_dataset_too() -> None:
+    """The rows rule covers a saved library dataset, not only a staged one (SKY-752)."""
+    assert "staged or library dataset" in SCREEN_FOCUS["metric"]
+
+
+def test_the_chat_with_no_screen_does_not_get_the_dataset_rows_tool() -> None:
+    """The rows tool's error names go_back_to_screen, which only a screen chat has (SKY-752)."""
+    staged = cast(WizardState, {"staged_dataset_id": "ds_1", "dataset_ready": True})
+
+    assert DATASET_ROWS_TOOL not in screen_tools(tools_for(staged), staged)
+    assert DATASET_ROWS_TOOL not in tools_for(WizardState())
+
+
+def test_go_back_sends_a_new_file_to_the_data_screen() -> None:
+    """The go-back tool tells the agent a new or different file is a ``source`` request (SKY-752)."""
+    desc = _nav_tools({"wizard_screen": "metric"})["go_back_to_screen"].desc
+
+    assert "new or different file" in desc
+    assert "source" in desc
+
+
+@pytest.mark.parametrize("screen", _SCREEN_ORDER)
+def test_go_back_names_the_data_screen_only_after_it(screen: str) -> None:
+    """The file rule names ``source`` only where go_back_to_screen can reach it (SKY-752, SKY-745)."""
+    desc = _nav_tools({"wizard_screen": screen})["go_back_to_screen"].desc
+
+    after_source = _SCREEN_ORDER.index(screen) > _SCREEN_ORDER.index("source")
+    assert ("new or different file" in desc) is after_source
+
+
+@pytest.mark.asyncio
+async def test_dataset_rows_tool_reads_the_staged_dataset_by_id() -> None:
+    """The rows tool gets the chat's staged id; the agent never passes rows or the id (SKY-752)."""
+    tool, seen = _make_recording_tool(DATASET_ROWS_TOOL)
+    events: list[dict] = []
+    _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        # A copy at emit time: the stream sends the event then, so a later change does not show.
+        emit=lambda event: events.append(json.loads(json.dumps(event))),
+        outer_loop=asyncio.get_running_loop(),
+        staged_dataset_id="ds_123",
+        wizard_state=cast(WizardState, {"source_dataset_id": "lib_9"}),
+    )
+    await tool.func._async_body(staged_dataset_id="guessed")
+    # Both ids go, so the route falls back to the library when the staged rows expired.
+    assert seen == {"staged_dataset_id": "ds_123", "source_dataset_id": "lib_9"}
+    start = next(e for e in events if e["event"] == "tool_start")
+    assert start["data"]["arguments"] == seen
+    assert not _needs_approval(DATASET_ROWS_TOOL, "ask")
+
+
+@pytest.mark.asyncio
+async def test_dataset_rows_tool_reads_the_saved_library_dataset() -> None:
+    """A library dataset with nothing staged is read by its id, not sent back to the Data screen (SKY-752)."""
+    tool, seen = _make_recording_tool(DATASET_ROWS_TOOL)
+    events: list[dict] = []
+    _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda event: events.append(json.loads(json.dumps(event))),
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, {"source_dataset_id": "lib_9", "dataset_ready": True}),
+    )
+    result = await tool.func._async_body(source_dataset_id="guessed")
+    assert result == "ok"
+    assert seen == {"source_dataset_id": "lib_9"}
+    start = next(e for e in events if e["event"] == "tool_start")
+    assert start["data"]["arguments"] == {"source_dataset_id": "lib_9"}
+
+
+@pytest.mark.asyncio
+async def test_dataset_rows_tool_without_data_steers_to_the_data_screen() -> None:
+    """With no staged dataset the rows tool fails and names the Data screen, never an empty list (SKY-752)."""
+    tool, seen = _make_recording_tool(DATASET_ROWS_TOOL)
+    events: list[dict] = []
+    _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, {}),
+    )
+    with pytest.raises(ValueError, match="go_back_to_screen") as error:
+        await tool.func._async_body()
+    assert "source" in str(error.value)
+    assert seen == {}
+    assert next(e for e in events if e["event"] == "tool_end")["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_dataset_rows_tool_steers_to_the_data_screen_on_a_404() -> None:
+    """An expired staged id or a missing library dataset gives the same steer as no dataset (SKY-752)."""
+
+    async def _not_found(**_kwargs: Any) -> Any:
+        """Fail as the MCP tool does on a 404."""
+        raise RuntimeError("Failed to call a MCP tool: HTTP error 404: Not Found - Dataset not found in your library.")
+
+    tool = dspy.Tool(func=_not_found, name=DATASET_ROWS_TOOL)
+    events: list[dict] = []
+    _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        staged_dataset_id="ds_expired",
+        wizard_state=cast(WizardState, {}),
+    )
+    with pytest.raises(ValueError, match="go_back_to_screen with screen_id source"):
+        await tool.func._async_body()
+    assert next(e for e in events if e["event"] == "tool_end")["data"]["status"] == "error"
 
 
 def test_screen_tools_unchanged_without_a_screen() -> None:
@@ -880,14 +1735,24 @@ def test_budget_screen_refuses_a_limit_below_the_estimate(patch: dict[str, Any],
         assert "$3.70" in problems[0]
 
 
-@pytest.mark.parametrize("screen", ["plan", "budget"])
-def test_spending_screens_ask_the_user_for_the_limit(screen: str) -> None:
-    """Both screens that hold the spending limit tell the agent to ask, not pick one."""
-    focus = SCREEN_FOCUS[screen]
+def test_budget_screen_asks_the_user_for_the_limit() -> None:
+    """The one screen that holds the spending limit tells the agent to ask, not pick one."""
+    assert "spending_floor_cents" not in SCREEN_FOCUS["plan"]
+    focus = SCREEN_FOCUS["budget"]
     assert "only the user decides it" in focus
     assert "spending_floor_cents" in focus
     assert "wait for the answer" in focus
     assert "do not ask whether to continue" in focus
+
+
+def test_screen_order_puts_the_plan_before_the_budget() -> None:
+    """Standard walks the plan screen, then the budget screen (SKY-1029)."""
+    assert _SCREEN_ORDER.index("plan") < _SCREEN_ORDER.index("budget")
+
+
+def test_budget_focus_names_no_model_or_optimizer_change() -> None:
+    """The budget screen cannot change models or the optimizer, so its focus does not mention it."""
+    assert "changed models" not in SCREEN_FOCUS["budget"]
 
 
 def _wizard_tool() -> dspy.Tool:
@@ -918,6 +1783,155 @@ def test_scope_wizard_tool_names_only_current_screen_fields() -> None:
     assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description", "is_private"}
     assert "set only spending_limit_usd" in tool.desc
     assert "optimizer_choice" not in tool.desc
+
+
+_PLAN_BUDGET: dict[str, Any] = {
+    **_READY,
+    "wizard_screen": "budget",
+    "max_cost_cents": 500,
+    "spending_floor_cents": 370,
+    "plan_shares": [{"cli": "codex", "limit": "weekly", "percent": 5}],
+    "plan_remainders": [{"cli": "codex", "limit": "weekly", "remaining_percent": 8}],
+}
+
+
+def test_plan_run_budget_screen_takes_plan_shares_not_dollars() -> None:
+    """A This Mac budget screen exposes ``plan_shares`` and hides every dollar value."""
+    state = cast(WizardState, _PLAN_BUDGET)
+    tool = scope_wizard_tool(_wizard_tool(), state)
+    assert set(tool.args) == {"plan_shares", "job_name", "job_description", "is_private"}
+    assert "set only plan_shares" in tool.desc
+    snapshot = screen_snapshot(state)
+    assert "plan_shares" in snapshot["editable_fields"]
+    assert "spending_limit_usd" not in snapshot["editable_fields"]
+    assert snapshot["plan_remainders"] == _PLAN_BUDGET["plan_remainders"]
+    assert "max_cost_cents" not in snapshot
+    assert "spending_floor_cents" not in snapshot
+    assert validate_wizard_screen("update_wizard_state", {"spending_limit_usd": 5}, state)
+    instructions = screen_signature("budget", plan_run=True).instructions
+    assert "never ask for or set a dollar amount" in instructions
+    assert "propose 5%" in instructions
+    assert "other sessions on the same plan" in instructions
+    assert "spending_floor_cents" not in instructions
+
+
+def test_remote_budget_screen_is_unchanged_by_plan_shares() -> None:
+    """Without plan fields the budget screen still takes dollars only."""
+    state = cast(WizardState, {**_READY, "wizard_screen": "budget"})
+    assert "plan_shares" not in screen_snapshot(state)["editable_fields"]
+    assert validate_wizard_screen("update_wizard_state", {"plan_shares": []}, state)
+    assert "spending_floor_cents" in screen_signature("budget").instructions
+
+
+@pytest.mark.parametrize(
+    ("shares", "blocked"),
+    [
+        ([{"cli": "codex", "limit": "weekly", "percent": 8}], False),
+        ([{"cli": "codex", "limit": "weekly", "percent": 9}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": 0}], True),
+        ([{"cli": "claude", "limit": "model:opus", "percent": 100}], False),
+        ([{"cli": "claude", "limit": "model:opus", "percent": 101}], True),
+        ([{"cli": "gemini", "limit": "weekly", "percent": 5}], True),
+        ([{"cli": "codex", "limit": "daily", "percent": 5}], True),
+        ([{"cli": "codex", "limit": "model:", "percent": 5}], True),
+        ([{"cli": "codex", "limit": "model:" + "x" * 194, "percent": 5}], False),
+        ([{"cli": "codex", "limit": "model:" + "x" * 195, "percent": 5}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": "5"}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": float("nan")}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": -1}], True),
+        ([{"cli": "codex", "limit": "weekly", "percent": 2.5}], False),
+        ([{"cli": "claude", "limit": "weekly", "percent": 5}], True),
+        ([{"cli": "codex", "limit": "model:gpt", "percent": 5}], True),
+        ([], False),
+    ],
+)
+def test_plan_run_budget_screen_checks_shares(shares: list[dict[str, Any]], blocked: bool) -> None:
+    """Continue refuses a malformed share, one at or below 0, above 100, above what is left or for an unlisted limit."""
+    remainders = [
+        *_PLAN_BUDGET["plan_remainders"],
+        {"cli": "claude", "limit": "model:opus", "remaining_percent": None},
+        {"cli": "codex", "limit": "model:" + "x" * 194, "remaining_percent": None},
+    ]
+    state = {**_PLAN_BUDGET, "plan_shares": shares, "plan_remainders": remainders}
+    problems = _screen_problems("budget", cast(WizardState, state))
+    assert bool(problems) is blocked
+
+
+def test_plan_run_budget_screen_skips_the_remainder_of_a_limit_with_no_reading() -> None:
+    """A listed limit with no reading takes any share from above 0 to 100; an unlisted one is refused."""
+    state = cast(
+        WizardState,
+        {
+            **_PLAN_BUDGET,
+            "plan_remainders": [
+                {"cli": "codex", "limit": "weekly", "remaining_percent": 8},
+                {"cli": "claude", "limit": "model:opus", "remaining_percent": None},
+            ],
+        },
+    )
+    ok = [{"cli": "codex", "limit": "weekly", "percent": 8}, {"cli": "claude", "limit": "model:opus", "percent": 100}]
+    assert plan_share_problems(ok, state) == []
+    problems = plan_share_problems([{"cli": "claude", "limit": "weekly", "percent": 5}], state)
+    assert len(problems) == 1
+    assert "does not apply to this run" in problems[0]
+    assert "the codex weekly limit" in problems[0]
+    assert "the claude weekly limit for opus" in problems[0]
+
+
+def test_plan_share_problems_refuses_a_blank_model_name_without_remainders() -> None:
+    """With no ``plan_remainders``, a blank model name fails the same rule as ``BlackboxPlanShare.limit``."""
+    state = cast(WizardState, {key: value for key, value in _PLAN_BUDGET.items() if key != "plan_remainders"})
+    problems = plan_share_problems([{"cli": "claude", "limit": "model:   ", "percent": 5}], state)
+    assert len(problems) == 1
+    assert "is not valid" in problems[0]
+    assert plan_share_problems([{"cli": "codex", "limit": "model:gpt-5", "percent": 5}], state) == []
+
+
+@pytest.mark.asyncio
+async def test_wrap_refuses_a_plan_share_above_the_remainder() -> None:
+    """A share above what is left is refused before the wizard route runs."""
+    state = cast(WizardState, _PLAN_BUDGET)
+    tool = _wrap_tool_with_approval(
+        scope_wizard_tool(_make_fake_tool("update_wizard_state", return_value="should not run"), state),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=state,
+    )
+    result = await asyncio.to_thread(tool, plan_shares=[{"cli": "codex", "limit": "weekly", "percent": 12}])
+    assert isinstance(result, str)
+    assert result.startswith("Refused")
+    assert "only 8% of it is left" in result
+
+
+@pytest.mark.asyncio
+async def test_wrap_applies_plan_shares_without_the_wizard_route() -> None:
+    """The route has no plan-share field, so a shares-only write never calls it and still patches the wizard."""
+    events: list[dict] = []
+    calls: list[dict] = []
+
+    async def route(**kwargs: Any) -> dict[str, Any]:
+        """Record the call."""
+        calls.append(kwargs)
+        return {"wizard_state": {}}
+
+    state = cast(WizardState, _PLAN_BUDGET)
+    tool = _wrap_tool_with_approval(
+        scope_wizard_tool(dspy.Tool(func=route, name="update_wizard_state", args={}, arg_types={}), state),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=state,
+    )
+    shares = [{"cli": "codex", "limit": "weekly", "percent": 7}]
+    result = await asyncio.to_thread(tool, plan_shares=shares)
+    assert calls == []
+    assert result["wizard_state"] == {"plan_shares": shares}
+    end = next(event for event in events if event["event"] == "tool_end")
+    assert end["data"]["result"]["wizard_state"] == {"plan_shares": shares}
+    assert end["data"]["result"]["previous"] == {"plan_shares": _PLAN_BUDGET["plan_shares"]}
 
 
 def test_snapshot_drops_the_next_screen() -> None:
@@ -1022,14 +2036,250 @@ def test_auto_safe_gates_only_destructive() -> None:
     assert _needs_approval("submit_unified_run_optimize_post", "auto_safe") is True
 
 
-def test_screen_agent_never_asks() -> None:
-    """A screen agent works without approvals in every trust mode."""
-    for mode in ("ask", "auto_safe", "yolo"):
-        assert _screen_needs_approval("update_wizard_state", mode) is False
-        assert _screen_needs_approval("stage_sample_dataset_datasets_samples", mode) is False
+_SETUP_WRITES = (
+    "update_wizard_state",
+    "stage_sample_dataset_datasets_samples",
+    "set_column_roles_datasets_column_roles_post",
+    # Setup checks and lookups in _SAFE_MUTATIONS ask in Ask mode too (SKY-755).
+    "validate_code_validate_code_post",
+    "profile_datasets_profile_post",
+    "discover_models_models_discover_post",
+    CONTINUE_TOOL,
+    GO_BACK_TOOL,
+)
+_SETUP_READS = (
+    "list_models_for_agent",
+    "list_datasets_for_agent",
+    "get_wallet_for_agent",
+    "optimizer_catalog_optimizers_get",
+    "blackbox_engines_blackbox_engines_get",
+    "list_sample_datasets_datasets_samples_get",
+)
 
 
-def _make_fake_tool(name: str, return_value: str = "ok") -> dspy.Tool:
+@pytest.mark.parametrize(("mode", "asks"), [("ask", True), ("auto_safe", False), ("yolo", False)])
+def test_setup_writes_and_screen_moves_follow_the_trust_mode(mode: str, asks: bool) -> None:
+    """Ask mode asks before each setup write and screen move; reads and the other modes do not (SKY-755)."""
+    for tool in _SETUP_WRITES:
+        assert _needs_approval(tool, mode) is asks, tool
+    for tool in _SETUP_READS:
+        assert _needs_approval(tool, mode) is False, tool
+    assert _needs_approval("change_protected_setting", mode) is True
+    assert _needs_approval("request_secret", mode) is True
+    # Gilad: a screen note is saved in every mode without a card.
+    assert _needs_approval(REMEMBER_TOOL, mode) is False
+    # The Repository screen's create-repository call asks in Ask and Auto mode.
+    assert _needs_approval(GITHUB_CREATE_REPO_TOOL, mode) is (mode != "yolo")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ask", "auto_safe", "yolo"])
+@pytest.mark.parametrize(
+    ("name", "kwargs"),
+    [
+        ("update_wizard_state", {}),
+        (CONTINUE_TOOL, {}),
+        (GO_BACK_TOOL, {"screen_id": "brief", "request": "Change the task"}),
+        ("list_models_for_agent", {}),
+        (REMEMBER_TOOL, {"note": "Keep it cheap"}),
+    ],
+)
+async def test_a_screen_agent_call_pauses_for_approval_only_on_an_ask_mode_write(
+    mode: str, name: str, kwargs: dict[str, Any]
+) -> None:
+    """On a setup screen, a wizard write and a screen move wait for the user in Ask mode; a read never does."""
+    events: list[dict] = []
+    registry = ApprovalRegistry()
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool(name, return_value="done"),
+        trust_mode=mode,
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=cast(WizardState, {**_READY, "wizard_screen": "artifact"}),
+    )
+    call = asyncio.create_task(tool.func._async_body(**kwargs))
+    for _ in range(100):
+        if call.done() or any(event["event"] == "pending_approval" for event in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [event["data"] for event in events if event["event"] == "pending_approval"]
+    if mode == "ask" and name not in ("list_models_for_agent", REMEMBER_TOOL):
+        assert [entry["tool"] for entry in pending] == [name]
+        assert registry.resolve(pending[0]["id"], False)
+        assert await call == "User declined"
+    else:
+        assert pending == []
+        assert await call == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "kwargs", "refusal"),
+    [
+        (CONTINUE_TOOL, {}, "Can't continue yet"),
+        (GO_BACK_TOOL, {"screen_id": "metric", "request": "Change it"}, "Not an earlier screen"),
+        (GO_BACK_TOOL, {"screen_id": "brief", "request": "  "}, "Empty request"),
+    ],
+)
+async def test_ask_mode_shows_no_card_for_a_screen_move_the_tool_refuses(
+    name: str, kwargs: dict[str, Any], refusal: str
+) -> None:
+    """A move that cannot happen returns its refusal before the approval card (SKY-755)."""
+    events: list[dict] = []
+    calls: list[dict] = []
+
+    async def move(**sent: Any) -> str:
+        """Record a call that must not happen.
+
+        Args:
+            **sent: The call's arguments.
+
+        Returns:
+            A marker string.
+        """
+        calls.append(sent)
+        return "moved"
+
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(move, name=name),
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(wizard_screen="source"),
+    )
+    result = await asyncio.wait_for(tool.func._async_body(**kwargs), timeout=5)
+    assert isinstance(result, str)
+    assert result.startswith(refusal)
+    assert calls == []
+    assert [event for event in events if event["event"] == "pending_approval"] == []
+    end = next(event for event in events if event["event"] == "tool_end")
+    assert end["data"]["result"] == result
+
+
+class _CountingReviewer:
+    """Stand in for the paid auto-review and record each tool it reviews."""
+
+    def __init__(self) -> None:
+        """Start with no reviews."""
+        self.reviewed: list[str] = []
+
+    async def review(self, tool: str, arguments: dict[str, Any]) -> None:
+        """Record the tool and give no verdict, which would show a card.
+
+        Args:
+            tool: The tool name.
+            arguments: The call's arguments.
+        """
+        self.reviewed.append(tool)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["update_wizard_state", "stage_sample_dataset_datasets_samples", CONTINUE_TOOL, GO_BACK_TOOL]
+)
+async def test_auto_mode_runs_a_screen_tool_with_no_review_and_no_card(name: str) -> None:
+    """In Auto mode a screen chat's setup write or screen move skips the paid review (SKY-755)."""
+    events: list[dict] = []
+    flag = _TurnAuthoringFlag()
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool(name, return_value="done"),
+        trust_mode="auto_safe",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(wizard_screen="source"),
+        authoring_flag=flag,
+    )
+    # A card would wait for the user, so the call must end on its own.
+    assert await asyncio.wait_for(tool.func._async_body(), timeout=5) == "done"
+    assert reviewer.reviewed == []
+    assert [event for event in events if event["event"] == "pending_approval"] == []
+
+
+@pytest.mark.asyncio
+async def test_auto_mode_still_reviews_a_setup_write_outside_a_screen_chat() -> None:
+    """The chat with no wizard screen keeps the auto-review for a wizard write."""
+    flag = _TurnAuthoringFlag()
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool("update_wizard_state", return_value="done"),
+        trust_mode="auto_safe",
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(),
+        authoring_flag=flag,
+    )
+    call = asyncio.create_task(tool.func._async_body())
+    for _ in range(100):
+        if any(event["event"] == "pending_approval" for event in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [event["data"] for event in events if event["event"] == "pending_approval"]
+    assert reviewer.reviewed == ["update_wizard_state"]
+    assert registry.resolve(pending[0]["id"], False)
+    assert await call == "User declined"
+
+
+async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A screen chat's setup tools get the default trust-mode rule, not a screen-only rule that never asks."""
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    rules: dict[str, Any] = {}
+    real_wrap = generalist_module._wrap_tool_with_approval
+
+    def spy_wrap(tool: dspy.Tool, **kwargs: Any) -> dspy.Tool:
+        """Record each tool's approval rule, then wrap it as usual.
+
+        Args:
+            tool: The tool to wrap.
+            **kwargs: The wrapper's keyword arguments.
+
+        Returns:
+            The wrapped tool.
+        """
+        rules[tool.name] = kwargs.get("needs_approval")
+        return real_wrap(tool, **kwargs)
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    monkeypatch.setattr(generalist_module, "_wrap_tool_with_approval", spy_wrap)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    lm = _ScriptedLM([("submit", {"assistant_message": "What is the task?"})])
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(wizard_screen="brief"),
+        chat_history=[],
+        user_message="hi",
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=lm,
+        reply_language="English",
+    )
+
+    assert "update_wizard_state" in rules
+    assert rules["update_wizard_state"] is None
+    assert rules[CONTINUE_TOOL] is None
+
+
+def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:
     """Build a ``dspy.Tool`` whose async ``func`` returns the given value."""
 
     async def func(**kwargs):
@@ -2384,23 +3634,6 @@ def test_mcp_session_bounds_each_tool_call(monkeypatch: pytest.MonkeyPatch) -> N
     assert seen["read_timeout_seconds"].total_seconds() == generalist_module.MCP_CALL_TIMEOUT_SECONDS
 
 
-def test_every_folder_agent_mutation_has_an_approval_gate() -> None:
-    """Each agent-tagged folder write is gated, so exposing it to the agent later cannot skip the confirm."""
-    router = create_folders_router(job_store=None)
-    writes = {
-        route.operation_id
-        for route in router.routes
-        if isinstance(route, APIRoute) and "agent" in route.tags and route.methods - {"GET"}
-    }
-    assert writes == {"create_folder", "update_folder", "delete_folder", "move_folder", "move_runs_to_folder"}
-    for name in writes:
-        assert _needs_approval(name, "ask") is True
-    # Each of these can change who sees a run: a run inherits its folder's access.
-    for name in ("delete_folder", "move_folder", "move_runs_to_folder", "update_folder"):
-        assert _needs_approval(name, "auto_safe") is True
-    assert _needs_approval("create_folder", "auto_safe") is False
-
-
 def _turn_guard(state: dict[str, Any], message: str = "hi") -> tuple[Any, _TurnAuthoringFlag, list[dict]]:
     """Build a screen turn's end guard with its flag and captured events.
 
@@ -2416,37 +3649,78 @@ def _turn_guard(state: dict[str, Any], message: str = "hi") -> tuple[Any, _TurnA
     return screen_turn_guard(cast(WizardState, state), turn, message, events.append), turn, events
 
 
-def test_turn_guard_refuses_a_statement_once_on_a_done_screen() -> None:
-    """A done screen's statement-only reply is refused once, and the shown text is taken back."""
-    guard, _, events = _turn_guard({**_READY, "wizard_screen": "brief"})
-    refusal = guard({"assistant_message": "I saved the goal."})
-    assert refusal
-    assert "continue_to_next_screen" in refusal
-    assert [event["event"] for event in events] == ["message_reset", "tool_start", "tool_end"]
-    assert events[1]["data"]["tool"] == "turn_check"
-    assert events[1]["data"]["arguments"] == {"reply": "I saved the goal."}
-    assert events[2]["data"]["result"] == {"missing": [], "feedback": refusal}
-    # The panel and the saved chat read any other status as a failed step.
-    assert events[2]["data"]["status"] == "ok"
-    assert guard({"assistant_message": "I saved the goal."}) is None
-
-
-def test_turn_guard_names_what_an_unfinished_screen_needs() -> None:
-    """On an unfinished screen the refusal says what to ask for."""
-    guard, _, _ = _turn_guard({"wizard_screen": "brief"})
+def test_turn_guard_refuses_a_statement_once_on_an_unfinished_screen() -> None:
+    """An unfinished screen's statement-only reply is refused once, and the shown text is taken back."""
+    guard, _, events = _turn_guard({"wizard_screen": "brief"})
     refusal = guard({"assistant_message": "Noted."})
     assert refusal
     assert "task_objective" in refusal
+    assert [event["event"] for event in events] == ["message_reset", "tool_start", "tool_end"]
+    assert events[1]["data"]["tool"] == "turn_check"
+    assert events[1]["data"]["arguments"] == {"reply": "Noted."}
+    assert events[2]["data"]["result"]["feedback"] == refusal
+    assert "task_objective" in " ".join(events[2]["data"]["result"]["missing"])
+    # The panel and the saved chat read any other status as a failed step.
+    assert events[2]["data"]["status"] == "ok"
+    assert guard({"assistant_message": "Noted."}) is None
+
+
+def test_turn_guard_refuses_a_statement_while_the_screen_has_an_issue() -> None:
+    """A screen issue counts as a need, so a done screen with one still refuses a statement."""
+    guard, _, _ = _turn_guard({**_READY, "wizard_screen": "brief", "screen_issue": "The goal is too vague."})
+    refusal = guard({"assistant_message": "Noted."})
+    assert refusal
+    assert "The goal is too vague." in refusal
+
+
+def test_turn_guard_drops_the_screen_issue_after_a_write() -> None:
+    """A write this turn can fix the turn-start issue, so a statement ends the turn (SKY-754).
+
+    The same rule as continue_to_next_screen: a lower spending limit fixes
+    "limit above balance", and the stale issue must not refuse the reply.
+    """
+    guard, turn, events = _turn_guard({"wizard_screen": "budget", "screen_issue": "The limit is above your balance."})
+    turn.wizard_patch["spending_limit_usd"] = 5
+    assert guard({"assistant_message": "I lowered the limit to $5."}) is None
+    assert events == []
+    assert not turn.end_refused
+
+
+def test_turn_guard_keeps_the_screen_issue_after_a_write_off_the_screen() -> None:
+    """A write to a field of no screen cannot fix the issue, so the statement is refused once (SKY-754)."""
+    guard, turn, _ = _turn_guard({"wizard_screen": "budget", "screen_issue": "The limit is above your balance."})
+    turn.wizard_patch["job_description"] = "a run"
+    refusal = guard({"assistant_message": "I saved the description."})
+    assert refusal
+    assert "The limit is above your balance." in refusal
+    assert guard({"assistant_message": "I saved the description."}) is None
+
+
+def test_turn_guard_lets_a_complete_screen_end_on_a_statement() -> None:
+    """On a complete screen a statement ends the turn: no refusal, no turn_check step (SKY-754)."""
+    guard, turn, events = _turn_guard({**_READY, "wizard_screen": "brief"})
+    assert guard({"assistant_message": "I saved the goal."}) is None
+    assert events == []
+    assert not turn.end_refused
+
+
+def test_turn_guard_counts_a_write_that_completes_the_screen() -> None:
+    """A write this turn that fills the last field lets the reply end on a statement."""
+    guard, turn, events = _turn_guard({"wizard_screen": "brief"})
+    turn.wizard_patch.update({key: _READY[key] for key in _READY})
+    assert guard({"assistant_message": "I saved the goal."}) is None
+    assert events == []
 
 
 def test_turn_guard_accepts_a_question_or_a_move() -> None:
-    """A question, in any script's question mark, or a screen move ends the turn."""
-    guard, turn, _ = _turn_guard({**_READY, "wizard_screen": "brief"})
+    """On an unfinished screen, a question, in any script's question mark, or a screen move ends the turn."""
+    guard, turn, events = _turn_guard({"wizard_screen": "brief"})
     assert guard({"assistant_message": "How much may it spend?"}) is None
     assert guard({"assistant_message": "\u0643\u0645\u061f"}) is None
     turn.screen_moved = True
     assert guard({"assistant_message": "Moved on."}) is None
     assert not turn.end_refused
+    assert events == []
 
 
 @pytest.mark.asyncio
@@ -2476,7 +3750,8 @@ async def test_ask_user_shows_one_question_with_choices() -> None:
     }
     assert turn.asked
     assert "already shown" in await ask.acall(question="Again?", options_json=options)
-    guard, guard_turn, _ = _turn_guard({**_READY, "wizard_screen": "brief"})
+    # An unfinished screen, so only the asked question lets the statement end the turn.
+    guard, guard_turn, _ = _turn_guard({"wizard_screen": "brief"})
     guard_turn.asked = True
     assert guard({"assistant_message": "Pick a measure."}) is None
 
@@ -2549,6 +3824,15 @@ async def test_list_repo_folder_without_a_path_lists_the_root() -> None:
     assert await tools["list_repo_folder"].acall() == {"error": "No repository is chosen yet."}
 
 
+def test_repo_screen_prompt_reads_the_root_before_it_describes_the_repository() -> None:
+    """The Repository agent reads the README and manifest first and describes only what it read (SKY-756)."""
+    prompt = " ".join(screen_signature("artifact").instructions.split())
+    assert "``list_repo_folder``" in prompt
+    assert "``read_repo_file``" in prompt
+    assert "README and the manifest" in prompt
+    assert "describe only what you read" in prompt
+
+
 def test_metric_focus_tells_the_setup_agent_to_show_the_ascent_toml() -> None:
     """The setup agent shows the ascent.toml it wrote in full, so the user sees the file (SKY-184)."""
     assert "When you write ascent.toml, show the user the file in full." in SCREEN_FOCUS["metric"]
@@ -2562,3 +3846,491 @@ def test_dataset_prompt_says_the_card_is_a_preview_and_the_run_uses_every_row() 
     assert "only a preview" in prompt
     assert "The run uses every row" in prompt
     assert "never ask the user to paste rows" in prompt
+
+
+async def test_the_folder_shell_tools_never_ask_for_approval() -> None:
+    """The folder shell writes only a private copy, so ask mode runs its tools with no card (SKY-997)."""
+    for name in FOLDER_SHELL_TOOLS:
+        events: list[dict] = []
+        tool = _wrap_tool_with_approval(
+            _make_fake_tool(name, return_value="ran"),
+            trust_mode="ask",
+            registry=ApprovalRegistry(),
+            emit=events.append,
+            outer_loop=asyncio.get_running_loop(),
+            needs_approval=_never_ask,
+        )
+        assert await tool.func._async_body() == "ran"
+        assert [event["event"] for event in events] == ["tool_start", "tool_end"]
+
+
+_ARTIFACT_NAMES = {"create_artifact", "rewrite_artifact", "update_artifact", "get_artifact", "list_artifacts"}
+# The artifact routes the agent does not get in SKY-1047.
+_UNGIVEN_ARTIFACT_NAMES = {"list_artifact_versions", "get_artifact_version", "delete_artifact"}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_artifact_tools_follow_the_switch(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    """The chat gets the five artifact tools only while ``artifacts_enabled`` is on (SKY-1047)."""
+    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+    for state in (WizardState(), cast(WizardState, _READY)):
+        allowed = tools_for(state)
+        assert (allowed >= _ARTIFACT_NAMES) is enabled
+        if not enabled:
+            assert not allowed & _ARTIFACT_NAMES
+        assert not allowed & _UNGIVEN_ARTIFACT_NAMES
+
+
+@pytest.mark.parametrize("screen", _SCREEN_ORDER)
+def test_setup_screens_get_no_artifact_tool(monkeypatch: pytest.MonkeyPatch, screen: str) -> None:
+    """The setup agent on a wizard screen never gets an artifact tool, even with the switch on."""
+    monkeypatch.setattr(settings, "artifacts_enabled", True)
+    state = cast(WizardState, {**_READY, "wizard_screen": screen})
+    assert not screen_tools(tools_for(state), state) & _ARTIFACT_NAMES
+
+
+def test_artifact_rule_is_one_section_and_leaves_without_the_tools() -> None:
+    """The prompt has one artifact section, and it leaves on a turn with no artifact tool (SKY-745)."""
+    base = {"list_models_for_agent", "list_datasets_for_agent", "open_page", "update_wizard_state"}
+    with_tools = generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base | _ARTIFACT_NAMES)
+    without = generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base)
+
+    assert with_tools.count("* Artifacts:") == 1
+    assert "* Artifacts:" not in without
+    assert "``list_artifacts``" not in without
+    section = "* Artifacts:" + with_tools.split("* Artifacts:")[1].split("\n* ")[0] + "\n"
+    assert without == with_tools.replace(section, "")
+
+
+def test_artifact_rule_says_what_the_issue_asks() -> None:
+    """The artifact section names when to make one, how to change it, the kinds, the blocks, RTL and secrets."""
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+
+    assert "longer than about 15 lines" in text
+    assert "Do not make one for a short answer" in text
+    assert "Make at most one artifact for each message, unless the user asks for more." in text
+    assert "``list_artifacts`` returns this chat's artifacts with their newest content" in text
+    assert "call ``get_artifact`` only for an artifact you did not just list" in text
+    assert "Read the newest content before you change it." in text
+    assert "For a small change, call ``update_artifact``" in text
+    assert "For a large change, call ``rewrite_artifact``" in text
+    for kind in ("markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"):
+        assert f"{kind} for" in text
+    assert "only through the bridge API" in text
+    for block in ("bound dataset", "storage"):
+        assert block in text
+    assert "Never call the network from artifact code" in text
+    assert "an app calls only its own server." in text
+    assert "For labeling and data views, write an html or react page." in text
+    assert "Only a dataset with the owner role binds" in text
+    assert "Hebrew and right-to-left" in text
+    assert "Never put a secret" in text
+    # The connector route takes a provider slug, not a display name.
+    assert "connector is the provider slug, for example google_drive" in text
+    assert "the next call asks again" in text
+    # The client gives a connector call 10 minutes, not 30 seconds, for the grant question.
+    assert "except connectors.call, which waits up to 10 minutes for the user's answer" in text
+    # Blocks, not a fixed flow: the section never walks the user through labeling steps.
+    assert "tagger" not in text
+
+
+_BRIDGE_LIB = Path(__file__).parents[4] / "frontend/src/features/artifacts/lib"
+# In the client script a group is ``data:Object.freeze({`` and a call in it is
+# ``read:function(o){...}``, so each call belongs to the group before it.
+_BRIDGE_KEY = re.compile(r"(\w+):(Object\.freeze|function)\(")
+
+
+def test_artifact_rule_names_every_bridge_call() -> None:
+    """The artifact section names each call the bridge client puts on ``window.skynet`` (SKY-1064).
+
+    The names come from the client script itself, so a call added there
+    without a line in the prompt fails this test.
+    """
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    client = (_BRIDGE_LIB / "bridge-client.ts").read_text()
+    calls: set[str] = set()
+    group = ""
+    for name, kind in _BRIDGE_KEY.findall(client):
+        if kind == "function":
+            calls.add(f"window.skynet.{group}.{name}")
+        else:
+            group = name
+    protocol = (_BRIDGE_LIB / "bridge-protocol.ts").read_text()
+    methods = re.findall(r'"(\w+\.\w+)"', protocol.split("BRIDGE_METHODS = [")[1].split("]")[0])
+
+    # A call in a form the pattern misses would leave the prompt unchecked, so the
+    # count must match the protocol's method list.
+    assert len(calls) == len(methods) > 0
+    # The other way too: the prompt names no call the client lacks.
+    assert set(re.findall(r"``(window\.skynet\.\w+\.\w+)\(", section)) == calls
+
+
+def test_old_tagging_tools_and_prompt_stay() -> None:
+    """The tagging tools and their prompt rules stay in this change (SKY-1047)."""
+    allowed = tools_for(WizardState())
+    assert {
+        "list_tagging_sessions_for_agent",
+        "get_tagging_guide_for_agent",
+        "save_tagging_guide_for_agent",
+    } <= allowed
+    assert "* Starting tagging: when the user asks to tag or label a dataset" in GENERALIST_SYSTEM_PROMPT
+    assert "* A tagging session's labeling guide:" in GENERALIST_SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("name", ["create_artifact", "rewrite_artifact", "update_artifact"])
+def test_artifact_writes_ask_only_in_ask_mode(name: str) -> None:
+    """An artifact write asks in Ask mode, like the other safe mutations, and runs in Auto-safe."""
+    assert _needs_approval(name, "ask")
+    assert not _needs_approval(name, "auto_safe")
+    assert not _needs_approval(name, "yolo")
+
+
+@pytest.mark.parametrize("name", ["get_artifact", "list_artifacts"])
+def test_artifact_reads_never_ask(name: str) -> None:
+    """An artifact read runs with no card in every trust mode."""
+    for mode in ("ask", "auto_safe", "yolo"):
+        assert not _needs_approval(name, mode)
+
+
+def _artifact_tool(name: str, args: set[str]) -> tuple[dspy.Tool, dict]:
+    """Build a recording artifact tool with the given argument names.
+
+    Args:
+        name: The tool name.
+        args: The argument names its schema lists.
+
+    Returns:
+        The tool and the dict its ``func`` fills with the arguments it gets.
+    """
+    seen: dict = {}
+
+    async def func(**kwargs: Any) -> dict[str, Any]:
+        """Record the arguments and answer like the route.
+
+        Args:
+            **kwargs: The arguments the route gets.
+
+        Returns:
+            A small artifact record.
+        """
+        seen.update(kwargs)
+        return {"id": "a1", "latest_version": 1}
+
+    tool = dspy.Tool(
+        func=func,
+        name=name,
+        desc="test tool",
+        args={arg: {"type": "string"} for arg in args},
+        arg_types=dict.fromkeys(args, str),
+        arg_desc={arg: arg for arg in args},
+    )
+    return tool, seen
+
+
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_binds_the_chat_and_hides_the_runtime_ids() -> None:
+    """The create call gets the turn's chat id, and the model cannot send a chat or message id."""
+    tool, seen = _artifact_tool("create_artifact", {"conversation_id", "kind", "title", "content", "message_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1")
+    await scoped.func(conversation_id="other", message_id="m9", kind="html", title="t", content="<p>x</p>")
+
+    assert set(scoped.args) == {"kind", "title", "content"}
+    assert set(scoped.arg_types) == set(scoped.arg_desc) == {"kind", "title", "content"}
+    assert seen == {"conversation_id": "c1", "kind": "html", "title": "t", "content": "<p>x</p>"}
+
+
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_sends_no_chat_id_to_a_route_by_artifact_id() -> None:
+    """A rewrite names the artifact, not the chat, so it gets no chat id."""
+    tool, seen = _artifact_tool("rewrite_artifact", {"artifact_id", "content", "message_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1")
+    await scoped.func(artifact_id="a1", content="new", message_id="m9")
+
+    assert set(scoped.args) == {"artifact_id", "content"}
+    assert seen == {"artifact_id": "a1", "content": "new"}
+
+
+def test_scope_artifact_tool_leaves_other_tools() -> None:
+    """A tool that is not an artifact tool keeps its arguments and its call."""
+    tool, _seen = _artifact_tool("list_models_for_agent", {"conversation_id"})
+    func = tool.func
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1")
+
+    assert scoped.func is func
+    assert set(scoped.args) == {"conversation_id"}
+
+
+async def _artifact_turn(
+    monkeypatch: pytest.MonkeyPatch, *, enabled: bool, stored: bool, script: list[tuple[str, dict[str, Any]]]
+) -> tuple[_ScriptedLM, dict, list[dict]]:
+    """Run one chat turn whose MCP session lists the artifact tools.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        enabled: The value of ``artifacts_enabled``.
+        stored: Whether the chat is stored, so the turn has a feedback target.
+        script: The scripted LM calls.
+
+    Returns:
+        The LM, the arguments the create tool got, and the emitted events.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    create, seen = _artifact_tool("create_artifact", {"conversation_id", "kind", "title", "content", "message_id"})
+    tools = {"create_artifact": create}
+    names = [*sorted(_ARTIFACT_NAMES | _UNGIVEN_ARTIFACT_NAMES), "list_models_for_agent"]
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
+        """Yield a fake session that lists the artifact tools.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(names)
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(
+        dspy.Tool,
+        "from_mcp_tool",
+        staticmethod(lambda session, spec: tools.get(spec.name) or _artifact_tool(spec.name, set())[0]),
+    )
+    lm = _ScriptedLM(script)
+    events: list[dict] = []
+    target = FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1) if stored else None
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="show my runs as a page",
+        trust_mode="auto_safe",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=lm,
+        reply_language="English",
+        feedback_target=target,
+    )
+    engine.dispose()
+    return lm, seen, events
+
+
+@pytest.mark.asyncio
+async def test_stored_chat_turn_with_the_switch_on_creates_an_artifact_in_its_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the switch on, the turn lists the artifact tools and the prompt section, and a create lands in this chat."""
+    script = [
+        ("create_artifact", {"kind": "html", "title": "Runs", "content": "<p>runs</p>"}),
+        ("submit", {"assistant_message": "Done."}),
+    ]
+    lm, seen, events = await _artifact_turn(monkeypatch, enabled=True, stored=True, script=script)
+
+    offered = {spec["function"]["name"] for spec in lm.requests[0]["tools"]}
+    assert offered >= _ARTIFACT_NAMES
+    assert not offered & _UNGIVEN_ARTIFACT_NAMES
+    assert "* Artifacts:" in lm.requests[0]["messages"][0]["content"]
+    assert seen == {"conversation_id": "c1", "kind": "html", "title": "Runs", "content": "<p>runs</p>"}
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"]) for e in ends] == [("create_artifact", "ok")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "stored"), [(False, True), (True, False)])
+async def test_turn_without_the_switch_or_a_stored_chat_has_no_artifact_tool(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, stored: bool
+) -> None:
+    """With the switch off, or in a chat that is not stored, the turn has no artifact tool and no artifact rule."""
+    lm, _seen, _events = await _artifact_turn(
+        monkeypatch, enabled=enabled, stored=stored, script=[("submit", {"assistant_message": "Hi."})]
+    )
+
+    offered = {spec["function"]["name"] for spec in lm.requests[0]["tools"]}
+    assert not offered & (_ARTIFACT_NAMES | _UNGIVEN_ARTIFACT_NAMES)
+    assert "list_models_for_agent" in offered
+    assert "* Artifacts:" not in lm.requests[0]["messages"][0]["content"]
+
+
+class _RecordingMCPSession:
+    """An MCP client session that records each tool call and answers with an empty object."""
+
+    def __init__(self) -> None:
+        """Start with no recorded call."""
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None, **_: Any) -> CallToolResult:
+        """Record the call and answer with an empty JSON object.
+
+        Args:
+            name: The tool name.
+            arguments: The arguments the tool sends to the route.
+            **_: Other call options, ignored.
+
+        Returns:
+            A text result that holds ``{}``.
+        """
+        self.calls.append((name, dict(arguments or {})))
+        return CallToolResult(content=[TextContent(type="text", text="{}")])
+
+
+async def _projected_artifact_specs() -> dict[str, Any]:
+    """List the artifact tools as ``/mcp`` projects them, schema trim included.
+
+    Returns:
+        The MCP tool specs by name.
+    """
+    app = FastAPI()
+    app.include_router(create_artifacts_router(job_store=MagicMock()))
+    mcp = FastMCP.from_fastapi(
+        app=app,
+        name="test",
+        route_maps=[RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL), RouteMap(mcp_type=MCPType.EXCLUDE)],
+        mcp_component_fn=mcp_mount._trim_tool_spec,
+    )
+    async with Client(mcp) as client:
+        return {spec.name: spec for spec in await client.list_tools()}
+
+
+@pytest.mark.asyncio
+async def test_projected_create_tool_asks_for_a_title_and_binds_the_chat() -> None:
+    """The real create tool offers the required title, and a model-sent chat or message id never reaches the route."""
+    specs = await _projected_artifact_specs()
+    session = _RecordingMCPSession()
+
+    tool = generalist_module.scope_artifact_tool(tool_from_mcp(session, specs["create_artifact"]), "c1")
+    for runtime_id in ("conversation_id", "message_id"):
+        with pytest.raises(ValueError, match=runtime_id):
+            await tool.acall(kind="html", title="Runs", content="<p>x</p>", **{runtime_id: "other"})
+    await tool.acall(kind="html", title="Runs", content="<p>x</p>")
+
+    assert set(tool.args) == {"kind", "title", "content", "dataset_id"}
+    assert set(tool.format_as_litellm_function_call()["function"]["parameters"]["required"]) == {
+        "kind",
+        "title",
+        "content",
+    }
+    assert session.calls == [
+        ("create_artifact", {"kind": "html", "title": "Runs", "content": "<p>x</p>", "conversation_id": "c1"})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_projected_artifact_tools_keep_their_own_arguments() -> None:
+    """The other artifact tools lose only the runtime ids, and only create and list get the chat id."""
+    specs = await _projected_artifact_specs()
+    session = _RecordingMCPSession()
+    tools = {
+        name: generalist_module.scope_artifact_tool(tool_from_mcp(session, specs[name]), "c1")
+        for name in ("rewrite_artifact", "update_artifact", "get_artifact", "list_artifacts")
+    }
+
+    await tools["rewrite_artifact"].acall(artifact_id="a1", content="new")
+    await tools["update_artifact"].acall(artifact_id="a1", old_string="x", new_string="y")
+    await tools["get_artifact"].acall(artifact_id="a1")
+    await tools["list_artifacts"].acall()
+
+    assert set(tools["rewrite_artifact"].args) == {"artifact_id", "content"}
+    assert set(tools["update_artifact"].args) == {"artifact_id", "old_string", "new_string"}
+    assert set(tools["get_artifact"].args) == {"artifact_id"}
+    assert set(tools["list_artifacts"].args) == set()
+    assert session.calls == [
+        ("rewrite_artifact", {"artifact_id": "a1", "content": "new"}),
+        ("update_artifact", {"artifact_id": "a1", "old_string": "x", "new_string": "y"}),
+        ("get_artifact", {"artifact_id": "a1"}),
+        ("list_artifacts", {"conversation_id": "c1"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_auto_mode_reviews_an_artifact_write_and_asks_without_a_verdict() -> None:
+    """Artifact code can reach data, models and jobs, so Auto-safe keeps the review for a write.
+
+    When the reviewer gives no verdict, for example because the content is
+    too long to show it, the user decides, as for a long ``write_file``.
+    """
+    flag = _TurnAuthoringFlag()
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool("create_artifact", return_value="done"),
+        trust_mode="auto_safe",
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(),
+        authoring_flag=flag,
+    )
+    call = asyncio.create_task(tool.func._async_body())
+    for _ in range(100):
+        if any(event["event"] == "pending_approval" for event in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [event["data"] for event in events if event["event"] == "pending_approval"]
+    assert reviewer.reviewed == ["create_artifact"]
+    assert registry.resolve(pending[0]["id"], False)
+    await asyncio.wait_for(call, timeout=5)
+
+
+def test_restored_title_matches_the_create_route() -> None:
+    """The title the turn puts back states the same limits as ``ArtifactCreateRequest``."""
+    route = ArtifactCreateRequest.model_json_schema()["properties"]["title"]
+    assert {
+        key: route[key] for key in ("type", "minLength", "maxLength", "description")
+    } == generalist_module._ARTIFACT_TITLE_ARG
+
+
+@pytest.mark.asyncio
+async def test_restored_title_reaches_the_create_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A create through the real ``/mcp`` projection sends the title and the bound chat to the route body."""
+    created: list[dict[str, Any]] = []
+
+    class _Store:
+        """An artifact store that records each create."""
+
+        def __init__(self, engine: Any) -> None:
+            """Ignore the engine.
+
+            Args:
+                engine: The job store's engine.
+            """
+
+        def create(self, username: str, **fields: Any) -> Any:
+            """Record the create and refuse it, so the route needs no record.
+
+            Args:
+                username: The caller.
+                **fields: The artifact's fields.
+
+            Raises:
+                ArtifactNotFoundError: Always.
+            """
+            created.append(fields)
+            raise artifacts_router.ArtifactNotFoundError()
+
+    monkeypatch.setattr(artifacts_router, "ArtifactStore", _Store)
+    app = FastAPI()
+    app.include_router(create_artifacts_router(job_store=MagicMock()))
+    app.dependency_overrides[get_authenticated_user] = lambda: MagicMock(username="bob")
+    mcp = FastMCP.from_fastapi(
+        app=app,
+        name="test",
+        route_maps=[RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL), RouteMap(mcp_type=MCPType.EXCLUDE)],
+        mcp_component_fn=mcp_mount._trim_tool_spec,
+    )
+    async with Client(mcp) as client:
+        spec = next(spec for spec in await client.list_tools() if spec.name == "create_artifact")
+        tool = generalist_module.scope_artifact_tool(tool_from_mcp(client.session, spec), "c1")
+        with pytest.raises(RuntimeError):
+            await tool.acall(kind="html", title="Runs", content="<p>x</p>")
+
+    assert len(created) == 1
+    assert created[0]["title"] == "Runs"
+    assert created[0]["conversation_id"] == "c1"

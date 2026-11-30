@@ -100,15 +100,24 @@ type Actions = {
   canPause: boolean;
   headerActionCounts: { wide: number | null; phone: number | null };
 };
-const { CancelRunButton, runHeaderActions } = await jiti.import<{
-  CancelRunButton: React.ComponentType<{ id: string; source: "local"; onCancelled: () => void }>;
-  runHeaderActions: (args: {
-    job: Job;
-    source: "local";
-    isShare: boolean;
-    shareCanInteract: boolean;
-  }) => Actions;
-}>("./OptimizationDetailView");
+const { CancelRunButton, detailTabHref, levelShowsDetailTab, runHeaderActions } =
+  await jiti.import<{
+    detailTabHref: (pathname: string, search: string, tab: string) => string;
+    levelShowsDetailTab: (
+      tab: string,
+      isShare: boolean,
+      levelAllows: boolean,
+      linkedTab: string,
+      currentTab: string,
+    ) => boolean;
+    CancelRunButton: React.ComponentType<{ id: string; source: "local"; onCancelled: () => void }>;
+    runHeaderActions: (args: {
+      job: Job;
+      source: "local";
+      isShare: boolean;
+      shareCanInteract: boolean;
+    }) => Actions;
+  }>("./OptimizationDetailView");
 
 void describe("run page header actions (SKY-827)", () => {
   // wide counts on the owner's local run: share + clone + restart + pause + cancel + delete.
@@ -230,4 +239,65 @@ void it("the header shows Pause exactly when canPause is true off phones (SKY-82
     ),
   ].map((m) => m[1]);
   assert.deepEqual(guards, ["!isPhone && canPause"]);
+});
+
+void describe("the detail tab lives in the URL (SKY-1031)", () => {
+  void it("Overview drops the tab key and keeps the other keys", () => {
+    assert.equal(
+      detailTabHref("/optimizations/r1", "tab=logs&step=3", "overview"),
+      "/optimizations/r1?step=3",
+    );
+    assert.equal(detailTabHref("/optimizations/r1", "tab=logs", "overview"), "/optimizations/r1");
+  });
+
+  void it("another tab sets the tab key and keeps the other keys", () => {
+    assert.equal(
+      detailTabHref("/optimizations/r1", "step=3", "logs"),
+      "/optimizations/r1?step=3&tab=logs",
+    );
+    assert.equal(
+      detailTabHref("/optimizations/r1", "tab=logs&step=3", "config"),
+      "/optimizations/r1?tab=config&step=3",
+    );
+  });
+
+  void it("a gated tab shows only when it is linked, in the URL now, or in a share view", () => {
+    assert.equal(
+      levelShowsDetailTab("config", false, false, "config", "logs"),
+      true,
+      "first linked tab",
+    );
+    assert.equal(
+      levelShowsDetailTab("config", false, false, "overview", "overview"),
+      false,
+      "gated",
+    );
+    assert.equal(
+      levelShowsDetailTab("config", true, false, "overview", "overview"),
+      true,
+      "share view",
+    );
+    assert.equal(
+      levelShowsDetailTab("logs", false, true, "config", "config"),
+      true,
+      "level allows",
+    );
+    // Back after a remount: the page opened on Overview, then Back set ?tab=code.
+    assert.equal(
+      levelShowsDetailTab("code", false, false, "overview", "code"),
+      true,
+      "the URL tab after Back",
+    );
+  });
+
+  void it("captures the first linked tab once, so a later click keeps it", () => {
+    const source = readFileSync(new URL("./OptimizationDetailView.tsx", import.meta.url), "utf8");
+    assert.match(source, /const \[linkedDetailTab\] = useState\(detailTab\);/);
+    assert.ok(!source.includes("const linkedDetailTab ="), "no per-render linked tab");
+    assert.match(
+      source.replace(/\s+/g, " "),
+      /levelShowsDetailTab\(tab, isShare, levelTabGate\(tab\), linkedDetailTab, detailTab\)/,
+      "the view passes the URL tab",
+    );
+  });
 });

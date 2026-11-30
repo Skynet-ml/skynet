@@ -16,19 +16,18 @@ registerHooks({
 
 const {
   CLI_PROVIDERS,
-  byokHintKey,
   runEstimateLabelKey,
   usageChargedKey,
   usageCostNoteKey,
   cliState,
   defaultAgentCli,
   findCli,
-  firstReadyCli,
   hostCliPatch,
   isCliProvider,
   isLocalModelRefusal,
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
+  localCliModels,
   localMenuModels,
   LOCAL_MODEL_REFUSED_CODE,
   menuPickState,
@@ -49,7 +48,6 @@ const {
   subscriptionModelId,
   webAgentModel,
   webMenuModels,
-  withChosenCli,
   withSupportedHostCli,
 } = await import("./subscription-model.ts");const { effortsFor, unpickedEffort } = await import("../../../shared/lib/model-efforts.ts");
 
@@ -489,11 +487,6 @@ test("picking a host CLI clears the server's filled-in mark, so the server keeps
   }
 });
 
-test("the own-key hint names no platform fee in local mode", () => {
-  assert.equal(byokHintKey(false), "billing.mode.byok_hint");
-  assert.equal(byokHintKey(true), "billing.mode.byok_hint_local");
-});
-
 test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey("byok", false), null);
   assert.equal(runEstimateLabelKey("managed", false), "submit.summary.estimate_cost");
@@ -595,7 +588,7 @@ test("a subscription run with an unpriced model shows no partial API-rate amount
   );
 });
 
-test("the API-rate texts say list rates without cache discounts", () => {
+test("the API-rate tooltip applies cache discounts only where the CLI reported the split", () => {
   const ui = (locale: string) =>
     JSON.parse(
       readFileSync(
@@ -605,13 +598,29 @@ test("the API-rate texts say list rates without cache discounts", () => {
     ) as Record<string, string>;
   const en = ui("en");
   assert.match(
-    en["usage_tab.subscription_api_rates_note_local"]!,
-    /list API rates, without cache discounts/,
+    en["tooltip.usage_tab.api_rate"]!,
+    /list API rates\. Where the CLI reported the cache split, cache discounts are applied\./,
   );
-  assert.match(en["tooltip.usage_tab.api_rate"]!, /list API rates, without cache discounts/);
   const he = ui("he");
-  assert.match(he["usage_tab.subscription_api_rates_note_local"]!, /ללא הנחות מטמון/);
-  assert.match(he["tooltip.usage_tab.api_rate"]!, /ללא הנחות מטמון/);
+  assert.match(he["tooltip.usage_tab.api_rate"]!, /כשה-CLI דיווח על פירוט המטמון, הנחות המטמון נכללות/);
+  // Hebrew UI text says "מטמון" for cache, as the rest of the app does, never the English word.
+  for (const key of [
+    "usage_tab.cache.cached",
+    "usage_tab.cache.savings",
+    "tooltip.usage_tab.cache.cached",
+    "tooltip.usage_tab.cache.savings",
+    "tooltip.usage_tab.col.input",
+  ]) {
+    assert.match(he[key]!, /מטמון/, key);
+    assert.doesNotMatch(he[key]!, /cache/i, key);
+  }
+  const tr = ui("tr");
+  const es = ui("es");
+  for (const key of ["usage_tab.cache.cached", "usage_tab.cache.savings"]) {
+    assert.match(tr[key]!, /önbellek/i, key);
+    assert.match(tr[key]!, /^\p{Lu}/u, key);
+    assert.match(es[key]!, /caché/, key);
+  }
   assert.equal("subscription.cli.droid" in en, false);
   assert.equal("subscription.cli.droid" in he, false);
 });
@@ -621,7 +630,6 @@ test("the local English texts name no fee and no Skynet charge", () => {
     readFileSync(new URL("../../../../../i18n/locales/ui/en.json", import.meta.url), "utf8"),
   ) as Record<string, string>;
   for (const key of [
-    "billing.mode.byok_hint_local",
     "usage_tab.charged_local",
     "tooltip.usage_tab.charged_local",
     "usage_tab.api_rates_note_local",
@@ -688,6 +696,28 @@ test("the Local menu lists every signed-in CLI's models, in status order", () =>
   assert.deepEqual(menu(null), []);
   assert.deepEqual(menu(undefined), []);
   assert.deepEqual(menu(status([])), []);
+});
+
+test("the Local model settings list every signed-in CLI's slugs, each with its CLI", () => {
+  const now = new Date("2026-10-21T10:00:00Z");
+  const codex = cli({ id: "codex", models: ["openai/gpt-5", "anthropic/claude-opus-4.1"] });
+  const { models, cliOf } = localCliModels(status([cli(), codex]), [], now);
+  // A slug two CLIs serve runs on the first CLI the status reports.
+  assert.deepEqual(values(models), [
+    "anthropic/claude-sonnet-4.5",
+    "anthropic/claude-opus-4.1",
+    "openai/gpt-5",
+  ]);
+  assert.deepEqual(Object.fromEntries(cliOf), {
+    "anthropic/claude-sonnet-4.5": "claude",
+    "anthropic/claude-opus-4.1": "claude",
+    "openai/gpt-5": "codex",
+  });
+  // A signed-out CLI adds no rows, and no status lists nothing.
+  const out = localCliModels(status([cli({ logged_in: false }), codex]), [], now);
+  assert.deepEqual(values(out.models), ["openai/gpt-5", "anthropic/claude-opus-4.1"]);
+  assert.equal(out.cliOf.get("anthropic/claude-opus-4.1"), "codex");
+  assert.deepEqual(values(localCliModels(null, [], now).models), []);
 });
 
 test("a Local menu row runs on its CLI, even when the catalog lists the model under a key", () => {
@@ -1010,16 +1040,11 @@ test("no UI locale keeps the old My subscription or My OpenRouter key labels", (
   assert.equal(en["agent.model_menu.group_subscription"], undefined);
 });
 
-test("the model dialog never finds or preselects a CLI the app does not offer", () => {
-  const now = new Date("2026-10-21T10:00:00Z");
+test("the model dialog never finds a CLI the app does not offer", () => {
   const droid = { ...cli(), id: "droid" } as unknown as Cli;
   const codex = cli({ id: "codex", models: ["openai/gpt-5"] });
   assert.equal(findCli(status([droid]), "droid" as never), undefined);
   assert.equal(findCli(status([droid, codex]), "codex"), codex);
-  assert.equal(firstReadyCli(status([droid]), now), undefined);
-  assert.equal(firstReadyCli(status([droid, codex]), now), "codex");
-  assert.equal(firstReadyCli(status([cli({ models: [] }), codex]), now), "codex");
-  assert.equal(firstReadyCli(null, now), undefined);
 });
 
 test("a proposer with a CLI the app does not offer sends no host CLI, and off stays null", () => {
@@ -1033,24 +1058,4 @@ test("a proposer with a CLI the app does not offer sends no host CLI, and off st
     withSupportedHostCli({ harness: "codex", host_cli: null, host_permission: "full_access" }),
     { harness: "codex", host_cli: null },
   );
-});
-
-test("choosing a CLI keeps the model only when that CLI serves it", () => {
-  const codex = cli({ id: "codex", models: ["openai/gpt-5"] });
-  const stale = {
-    name: "droid/glm-4.6",
-    token_source: "subscription" as const,
-    cli_provider: null,
-  };
-  assert.deepEqual(withChosenCli(stale, "codex", status([codex])), {
-    ...stale,
-    cli_provider: "codex",
-    name: "",
-  });
-  const served = { ...stale, name: "openai/gpt-5" };
-  assert.deepEqual(withChosenCli(served, "codex", status([codex])), {
-    ...served,
-    cli_provider: "codex",
-  });
-  assert.equal(withChosenCli(served, "claude", null).name, "");
 });

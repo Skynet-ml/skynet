@@ -4,12 +4,10 @@ The agent panel is a chat assistant inside Skynet. It can read your runs, datase
 
 The panel opens at the side of the app. When you minimize it, a pill with the label **Open the agent** stays on the screen. Click the pill to open the panel again.
 
-Click **What I can do** to see a list of the agent's tools.
-
 ### Conversations
 
-- **New conversation** starts an empty chat.
-- **Past conversations** lists your older chats. You can search, pin, rename and delete them.
+- Open **Chats** mode in the sidebar to see your chats. Click **New chat** there to start an empty chat.
+- Each chat row has a three-dots menu with **Pin**, **Rename chat**, **Copy chat** and **Delete**.
 
 ### Send a message
 
@@ -22,7 +20,7 @@ While the agent works, the composer stays available:
 - A message marked **Not confirmed** may already have reached the agent. You can edit or delete it at any time. Other queued messages can continue first.
 - **Stop** pauses the queue and stops the current turn. Unread steers return to the tray. Nothing starts automatically. **Esc** in the composer does the same. It first dismisses a composer suggestion or menu, and does not stop during IME composition.
 - When the queue is paused and no turn runs, **Steer** sends that message. The queue then continues in order. A normal turn completion also starts the next queued message.
-- When signed in, the docs assistant accepts **Enter** as steering after it announces a safe step boundary. It reads the message at the next existing model step. **Tab** always queues. Before that announcement, when signed out, and in protected served chat, Enter and Tab both queue. The docs assistant pauses remaining messages after a rate limit.
+- When signed in, the docs assistant accepts **Enter** as steering after it announces a safe step boundary. It reads the message at the next existing model step. **Tab** always queues. Before that announcement and when signed out, Enter and Tab both queue. The docs assistant pauses remaining messages after a rate limit.
 
 ## What the agent can do
 
@@ -43,13 +41,11 @@ The agent can also act. Safe actions include:
 - Find available models.
 - Update the submit wizard and your preferences.
 - Stage a sample dataset.
-- Create a folder.
 
 Destructive actions include:
 
 - Delete one run or many runs.
 - Submit, cancel, clone, retry, resume or restart a run, and cancel many runs.
-- Delete, move or update a folder, and move runs between folders.
 
 > [!NOTE]
 > Web tools (search, fetch a URL, crawl a site) are available only when the server has a web search key set up. If you do not see them, your Skynet instance does not offer them.

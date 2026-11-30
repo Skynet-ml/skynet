@@ -61,9 +61,11 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
+from ..local.plan_calibration import CalibrationScheduler, recover_stale
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.folder_workspace import sweep_stale_copies
 from ..service_gateway.embedding_pipeline import (
     backfill_missing_conversation_embeddings,
     purge_orphan_conversation_embeddings,
@@ -73,6 +75,7 @@ from ..service_gateway.embedding_pipeline import (
 from ..service_gateway.language_models import install_openrouter_served_model_patch
 from ..service_gateway.service_builder import wire_registry_aliases
 from ..storage import get_job_store
+from ..storage.tree_compactor import start_tree_compactor
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from .directory_client import build_directory_client
@@ -105,6 +108,11 @@ from .routers.agent_ide_completion import create_agent_ide_completion_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
+from .routers.artifact_bridge import create_artifact_bridge_router
+from .routers.artifact_jobs import create_artifact_jobs_router
+from .routers.artifact_library import create_artifact_library_router
+from .routers.artifact_runtime import create_artifact_runtime_router
+from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
 from .routers.chat_media import create_chat_media_router
 from .routers.code_agent import create_code_agent_router
@@ -120,13 +128,13 @@ from .routers.docs_agent import create_docs_agent_router
 from .routers.execution_budgets import create_execution_budgets_router
 from .routers.execution_runtimes import create_execution_runtimes_router
 from .routers.experience import create_experience_router
-from .routers.folders import create_folders_router
 from .routers.generalist_agent import create_generalist_agent_router
 from .routers.hardening import create_hardening_router
 from .routers.local_cli_usage import create_local_cli_usage_router
 from .routers.local_hosted_link import create_local_hosted_link_router
 from .routers.local_hosted_proxy import create_local_hosted_proxy_router
 from .routers.local_notifications import create_local_notifications_router
+from .routers.local_plan_calibration import build_plan_calibrator, create_local_plan_calibration_router
 from .routers.local_runtime import create_local_runtime_router
 from .routers.managed_inference import create_managed_inference_router
 from .routers.mcp_connections import create_mcp_connections_router
@@ -138,11 +146,9 @@ from .routers.notification_preferences import create_notification_preferences_ro
 from .routers.notifications import create_notifications_router
 from .routers.optimizations import create_optimizations_router
 from .routers.optimizations_meta import create_optimizations_meta_router
-from .routers.package_registry import create_package_registry_router
 from .routers.registry import create_registry_router
 from .routers.saved_secrets import create_saved_secrets_router
 from .routers.scorer_dependencies import create_scorer_dependencies_router
-from .routers.serve import create_serve_router
 from .routers.setup_billing import create_setup_billing_router
 from .routers.setup_draft import create_setup_draft_router
 from .routers.share import create_share_router
@@ -169,7 +175,7 @@ _SCALAR_STATIC_DIR = Path(__file__).parent / "static" / "scalar"
 # applied only to the copy served at /openapi.public.json, which is what
 # Scalar fetches. The cut is aimed at developers integrating with Skynet:
 # discover the available optimizers/modules/models, submit a job, poll
-# status, fetch the artifact, run inference. Anything not on this list is
+# status, fetch the artifact. Anything not on this list is
 # treated as internal (dashboard plumbing, SSE streams, analytics
 # aggregations, per-pair readers, admin tooling) and auto-hidden from the
 # docs without any further action.
@@ -200,9 +206,6 @@ _SCALAR_PUBLIC_PATHS = frozenset(
         "/optimizations/{optimization_id}/retry",
         "/optimizations/{optimization_id}/restart",
         "/optimizations/{optimization_id}/resume",
-        # Inference on a finished optimization
-        "/serve/{optimization_id}",
-        "/serve/{optimization_id}/info",
     }
 )
 
@@ -524,7 +527,6 @@ _OPENAPI_TAGS = [
             "Submit, list, inspect, and manage optimization runs. Every run optimizes the code in a repository."
         ),
     },
-    {"name": "Inference", "description": "Run the optimized artifact of a finished run."},
     {"name": "Analytics", "description": "Aggregate stats across jobs, optimizers, and models."},
     {"name": "Models", "description": "Model catalog and provider discovery."},
     {"name": "Registry", "description": "Optimizers and modules you can reference by name in a submission."},
@@ -743,7 +745,10 @@ def create_app(
     embedding_sweeper = None
     notification_hold_sweeper = None
     continuous_sweeper = None
+    tree_compactor = None
     loop_lag_monitor = None
+    calibration_scheduler = None
+    plan_calibrator = build_plan_calibrator(job_store=job_store, get_worker_ref=lambda: worker)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -766,6 +771,8 @@ def create_app(
             embedding_sweeper, \
             notification_hold_sweeper, \
             continuous_sweeper, \
+            tree_compactor, \
+            calibration_scheduler, \
             worker
         # Reclaim jobs whose worker lease has expired. Under multi-pod scaling
         # this only fails rows whose ``lease_expires_at`` is in the past — a
@@ -773,6 +780,13 @@ def create_app(
         # periodic sweeper (below) covers steady-state; this one-shot keeps
         # boot latency low when a single replica restarts.
         job_store.recover_orphaned_jobs()
+        if settings.local_mode:
+            # The Mac setup agent's folder copies (SKY-997) do not outlive the app process that made them.
+            await asyncio.to_thread(sweep_stale_copies)
+            # A calibration that a restart cut off would keep the run gate closed.
+            recover_stale(settings)
+            calibration_scheduler = CalibrationScheduler(settings, plan_calibrator)
+            calibration_scheduler.start()
         for problem in oauth_config_problems():
             logger.warning("Connector OAuth misconfigured: %s", problem)
         # ``recover_pending_jobs`` is no longer required for correctness because
@@ -783,6 +797,9 @@ def create_app(
         if settings.worker_enabled:
             pending_ids = job_store.recover_pending_jobs()
             worker = get_worker(job_store, pending_optimization_ids=pending_ids)
+            # Hosted, worker_main.py runs the compactor; the Mac app has no worker process (SKY-977).
+            if settings.local_mode:
+                tree_compactor = start_tree_compactor(job_store.engine)
         else:
             # Split deployment: this pod serves the API only; job execution
             # runs in dedicated worker replicas (worker_main.py) so request
@@ -907,6 +924,11 @@ def create_app(
                 notification_hold_sweeper.stop()
             if continuous_sweeper:
                 continuous_sweeper.stop()
+            if tree_compactor:
+                tree_compactor.stop()
+            if calibration_scheduler:
+                calibration_scheduler.stop()
+                plan_calibrator.stop()
             if loop_lag_monitor:
                 loop_lag_monitor.stop()
             await close_transcription_http_client()
@@ -1351,6 +1373,14 @@ def create_app(
     app.include_router(create_code_agent_router(job_store=job_store), tags=["Code Validation"])
     app.include_router(create_generalist_agent_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
+    # Off means no route at all (SKY-1046): no OpenAPI entry, no MCP tool, and
+    # 404 for every method.
+    if settings.artifacts_enabled:
+        app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_jobs_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_library_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_runtime_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_ide_completion_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_api_tokens_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_desktop_link_router(job_store=job_store), tags=["Desktop link"])
@@ -1366,6 +1396,7 @@ def create_app(
     app.include_router(create_account_security_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_runtime_router(), tags=["Auth"])
     app.include_router(create_local_cli_usage_router(job_store=job_store), tags=["Auth"])
+    app.include_router(create_local_plan_calibration_router(calibrator=plan_calibrator), tags=["Auth"])
     app.include_router(create_local_hosted_link_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_proxy_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_account_data_router(job_store=job_store), tags=["Settings"])
@@ -1375,13 +1406,11 @@ def create_app(
     app.include_router(create_experience_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_model_privacy_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_setup_billing_router(job_store=job_store), tags=["Settings"])
-    app.include_router(create_package_registry_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_scorer_dependencies_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_datasets_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_library_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_share_router(job_store=job_store), tags=["Datasets"])
-    app.include_router(create_folders_router(job_store=job_store), tags=["Folders"])
-    app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Folders"])
+    app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_connectors_router(job_store=job_store), tags=["Connectors"])
     app.include_router(create_mcp_connections_router(), tags=["Connectors"])
@@ -1409,7 +1438,6 @@ def create_app(
         create_optimizations_router(job_store=job_store, get_worker_ref=lambda: worker),
         tags=["Optimizations"],
     )
-    app.include_router(create_serve_router(job_store=job_store), tags=["Inference"])
     app.include_router(create_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(
         create_dashboard_router(job_store=job_store),

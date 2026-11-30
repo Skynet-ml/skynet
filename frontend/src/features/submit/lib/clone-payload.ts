@@ -8,6 +8,7 @@ import type {
   TaskSlice,
   WorkspaceSlice,
 } from "./wizard-v2";
+import { normalizePlanShares } from "./plan-share";
 import { scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 
 /**
@@ -113,9 +114,16 @@ function engineKnobs(source: Record<string, unknown>): Partial<OptimizerSlice> {
   // A stored proposer keeps no harness the user did not pick, so a clone
   // still lets the repository's [proposer] entry apply (SKY-753). A host CLI
   // the server filled in is not a pick either: the clone drops it with its
-  // mark, so a CLI the user picks later is not sent as filled in.
+  // mark, so a CLI the user picks later is not sent as filled in. A run has
+  // no tool-call cap and no no-score time now, so a clone of an older run
+  // drops both (SKY-1034).
   if (isRecord(source.proposer)) {
-    const { host_cli_auto: hostCliAuto, ...proposer } = source.proposer;
+    const {
+      host_cli_auto: hostCliAuto,
+      max_tool_calls: _maxToolCalls,
+      max_no_eval_seconds: _maxNoEvalSeconds,
+      ...proposer
+    } = source.proposer;
     if (hostCliAuto === true) delete proposer.host_cli;
     knobs.proposer = proposer as unknown as OptimizerSlice["proposer"];
   }
@@ -216,6 +224,9 @@ export function cloneToSlices(payload: ClonePayload, jobName?: string | null): C
   const body = cloneLegacyBlackbox(payload);
   if (typeof payload.max_cost_cents === "number")
     body.optimizer = { ...body.optimizer, maxCostCents: payload.max_cost_cents };
+  const planShares = normalizePlanShares(payload.plan_shares);
+  if (planShares)
+    body.optimizer = { ...body.optimizer, planShares, planShareUncapped: false };
   if (payload.economy_mode === true) runEconomyToModels(body);
   return { ...body, meta: cloneMeta(payload, jobName) };
 }

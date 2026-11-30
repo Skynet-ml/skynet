@@ -1,8 +1,8 @@
 """Tests for the caller's controls on items other users shared with them.
 
-Covers hide and unhide, removing one's own access, refusal when access comes
-from a shared folder, lowering one's own role, isolation between users, and
-that shared items never count toward the grantee's storage.
+Covers hide and unhide, removing one's own access, lowering one's own role,
+isolation between users, and that shared items never count toward the
+grantee's storage.
 """
 
 from __future__ import annotations
@@ -21,16 +21,12 @@ from ...storage.models import (
     DatasetShareGrantModel,
     JobModel,
     OptimizationShareGrantModel,
-    RunFolderItemModel,
-    RunFolderModel,
-    RunFolderShareGrantModel,
     TaggingSessionShareGrantModel,
 )
 from ...storage.remote import RemoteDBJobStore
 from ...storage.usage import compute_user_storage
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import list_grants_for_user_all as dataset_grants_for
-from ..routers.folders import create_folders_router
 from ..routers.shared_with_me import create_shared_with_me_router
 from ..sharing_access import resolve_effective_role
 from ..tagging_session_access import list_grants_for_user_all as session_grants_for
@@ -63,17 +59,16 @@ def _user(name: str) -> AuthenticatedUser:
 
 
 def _client(store: _MemStore, user: str) -> TestClient:
-    """Build a client over the folders and shared-with-me routers.
+    """Build a client over the shared-with-me router.
 
     Args:
-        store: Job store wired into the routers.
+        store: Job store wired into the router.
         user: Username to authenticate as.
 
     Returns:
         A ``TestClient`` authenticated as ``user``.
     """
     app = FastAPI()
-    app.include_router(create_folders_router(job_store=store))
     app.include_router(create_shared_with_me_router(job_store=store))
     identity = _user(user)
     app.dependency_overrides[get_authenticated_user] = lambda: identity
@@ -208,26 +203,6 @@ def test_owner_cannot_remove_themselves() -> None:
     assert _role(store, "run-1", "alice") == "owner"
 
 
-def test_inherited_run_access_is_refused_with_the_folder_name() -> None:
-    """A run reached only through a shared folder must be changed on that folder."""
-    store = _MemStore()
-    _seed_run(store, "run-1")
-    _add(
-        store,
-        RunFolderModel(id="f-1", owner_username="alice", name="Research"),
-        RunFolderItemModel(optimization_id="run-1", folder_id="f-1", added_by="alice"),
-        RunFolderShareGrantModel(folder_id="f-1", grantee_username="bob", role="viewer", created_by="alice"),
-    )
-    bob = _client(store, "bob")
-    for resp in (
-        bob.delete("/shared-with-me/optimizations/run-1"),
-        bob.post("/shared-with-me/optimizations/run-1/hide"),
-        bob.patch("/shared-with-me/optimizations/run-1", json={"role": "viewer"}),
-    ):
-        assert resp.status_code == 409
-        assert "Research" in resp.text
-
-
 def test_lower_role_only() -> None:
     """An editor may become a viewer; a viewer may never become an editor."""
     store = _MemStore()
@@ -240,35 +215,6 @@ def test_lower_role_only() -> None:
     assert bob.patch("/shared-with-me/optimizations/run-1", json={"role": "editor"}).status_code == 403
     assert _role(store, "run-1", "bob") == "viewer"
     assert bob.patch("/shared-with-me/optimizations/run-1", json={"role": "owner"}).status_code == 422
-
-
-def test_folder_hide_remove_and_inherited_subfolder() -> None:
-    """A shared folder hides from my tree; its subfolder points to the parent."""
-    store = _MemStore()
-    alice = _client(store, "alice")
-    root = alice.post("/folders", json={"name": "Team"}).json()["id"]
-    child = alice.post("/folders", json={"name": "Sub", "parent_id": root}).json()["id"]
-    assert alice.post(f"/folders/{root}/sharing/members", json={"username": "bob", "role": "editor"}).status_code == 200
-    bob = _client(store, "bob")
-
-    def bob_folders() -> set[str]:
-        """Return the folder ids bob's tree lists."""
-        return {f["id"] for f in bob.get("/folders").json()["folders"]}
-
-    assert bob_folders() == {root, child}
-    resp = bob.delete(f"/shared-with-me/folders/{child}")
-    assert resp.status_code == 409
-    assert "Team" in resp.text
-
-    assert bob.post(f"/shared-with-me/folders/{root}/hide").status_code == 204
-    assert bob_folders() == set()
-    assert bob.get(f"/folders/{root}/runs").status_code == 200
-    assert bob.delete(f"/shared-with-me/folders/{root}/hide").status_code == 204
-    assert bob_folders() == {root, child}
-
-    assert bob.delete(f"/shared-with-me/folders/{root}").status_code == 204
-    assert bob_folders() == set()
-    assert bob.get(f"/folders/{root}/runs").status_code == 404
 
 
 def test_dataset_and_tagging_session_hide() -> None:
@@ -294,9 +240,11 @@ def test_dataset_and_tagging_session_hide() -> None:
 
 
 def test_unknown_kind_is_rejected() -> None:
-    """Only the four shareable kinds are accepted."""
+    """Only the three shareable kinds are accepted; run folders are gone."""
     store = _MemStore()
-    assert _client(store, "bob").post("/shared-with-me/agents/x/hide").status_code == 422
+    bob = _client(store, "bob")
+    assert bob.post("/shared-with-me/agents/x/hide").status_code == 422
+    assert bob.post("/shared-with-me/folders/x/hide").status_code == 422
 
 
 def test_shared_dataset_costs_only_the_owner() -> None:

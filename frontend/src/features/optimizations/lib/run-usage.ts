@@ -26,6 +26,10 @@ export interface UsageGroup {
   calls: number;
   inputTokens: number;
   outputTokens: number;
+  /** Part of the input read from the prompt cache. */
+  cachedInputTokens: number;
+  /** What the cache saved at API rates, net of the write premium; null when no row has a cache split and a cache price. */
+  cacheSavingsCents: number | null;
   /** Mean response time, or null when no call recorded one. */
   avgLatencyMs: number | null;
   /** Every call in the group lacked a price. */
@@ -70,6 +74,8 @@ function empty(key: string, nonModel: boolean): Accumulator {
     calls: 0,
     inputTokens: 0,
     outputTokens: 0,
+    cachedInputTokens: 0,
+    cacheSavingsCents: null,
     pendingCalls: 0,
     latencyTotal: 0,
     latencyCalls: 0,
@@ -84,6 +90,9 @@ function add(acc: Accumulator, row: RunUsageRow): void {
   acc.calls += row.calls;
   acc.inputTokens += row.input_tokens;
   acc.outputTokens += row.output_tokens;
+  acc.cachedInputTokens += row.cached_input_tokens ?? 0;
+  if (row.cache_savings_cents != null)
+    acc.cacheSavingsCents = (acc.cacheSavingsCents ?? 0) + row.cache_savings_cents;
   acc.pendingCalls += row.pending_calls;
   acc.latencyTotal += row.latency_ms_total;
   acc.latencyCalls += row.latency_calls;
@@ -118,6 +127,22 @@ export function usageTotal(rows: readonly RunUsageRow[]): UsageGroup {
   const acc = empty("total", false);
   for (const row of rows) add(acc, row);
   return finish(acc);
+}
+
+/** Format a group's cached input as a count and its share of all input, in the locale's digits and percent sign. */
+export function formatCachedInput(group: UsageGroup, locale: string): string {
+  const count = new Intl.NumberFormat(locale).format(group.cachedInputTokens);
+  if (group.inputTokens <= 0) return count;
+  const share = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
+  return `${count} · ${share.format(group.cachedInputTokens / group.inputTokens)}`;
+}
+
+/**
+ * True when the table shows the cache columns. Runs recorded before cache
+ * tracking carry no cache data, so they keep the old columns.
+ */
+export function showsCache(total: UsageGroup): boolean {
+  return total.cachedInputTokens > 0 || total.cacheSavingsCents != null;
 }
 
 /** Groupings the run recorded data for. Role is always offered. */

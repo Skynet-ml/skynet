@@ -47,6 +47,17 @@ test("the balance has to fund the same floor, capped or not", () => {
   assert.equal(short(false, null), null);
 });
 
+test("a capped limit above the balance holds, with the limit as the balance it needs", () => {
+  const choice = (uncapped: boolean, balance: number | null) =>
+    budgetShortfall(floor, { uncapped, limit: 500, balance });
+
+  assert.deepEqual(choice(false, 499), { kind: "above_balance", needed: 500 });
+  assert.equal(choice(false, 500), null);
+  assert.equal(choice(true, 499), null);
+  assert.equal(choice(false, null), null);
+  assert.equal(metricStepHeld(floor, { uncapped: false, limit: 500, balance: 499 }, true, false), true);
+});
+
 test("a short limit is named before a short balance", () => {
   assert.deepEqual(budgetShortfall(floor, { uncapped: false, limit: 100, balance: 0 }), {
     kind: "limit",
@@ -71,7 +82,7 @@ test("Continue holds on the limit screens and at the gate, and nowhere else", ()
     );
 
   assert.deepEqual(block("budget", { limit: 100 }), { kind: "limit", needed: floor });
-  assert.deepEqual(block("plan", { limit: 100 }), { kind: "limit", needed: floor });
+  assert.equal(block("plan", { limit: 100 }), null);
   assert.equal(block("budget", { limit: floor }), null);
   assert.equal(block("models", { limit: 100 }), null);
   assert.deepEqual(block("models", { limit: 100 }, true), { kind: "limit", needed: floor });
@@ -98,7 +109,7 @@ test("a Web run is funded by the hosted balance, a Mac run by the Mac wallet", (
 
 test("limitMissing holds only an empty capped limit on a limit screen", () => {
   assert.equal(limitMissing("budget", { uncapped: false, limit: null, balance: null }), true);
-  assert.equal(limitMissing("plan", { uncapped: false, limit: null, balance: null }), true);
+  assert.equal(limitMissing("plan", { uncapped: false, limit: null, balance: null }), false);
   assert.equal(limitMissing("budget", { uncapped: true, limit: null, balance: null }), false);
   assert.equal(limitMissing("budget", { uncapped: false, limit: 500, balance: null }), false);
   assert.equal(limitMissing("models", { uncapped: false, limit: null, balance: null }), false);

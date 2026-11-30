@@ -5,9 +5,14 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import os
+import subprocess
+import sys
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, cast
 
 import dspy
@@ -18,9 +23,15 @@ from core.api.errors import DomainError
 from core.api.routers.generalist_agent import _merge_wizard_patch
 from core.config import settings
 from core.connectors.github_repo import RepoRateLimitError
+from core.local import folder_tree
+from core.local.folder_tree import folder_source_id
+from core.local.picked_folders import PICKED_FOLDERS_FILE
 from core.models.blackbox import DRAFT_FILE_BYTES, DRAFT_FILES_TOTAL_BYTES
+from core.service_gateway.agents import apply_patch as apply_patch_module
+from core.service_gateway.agents import folder_workspace, pi_bridge, pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents import pi_react, repo_browser, workspace_tools
+from core.service_gateway.agents.attachment_sandbox import FILE_TOOLS_PROMPT
+from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
     REPO_COLUMN_MAPPING,
     SCREEN_FOCUS,
@@ -37,10 +48,16 @@ from core.service_gateway.agents.generalist import (
 from core.service_gateway.agents.workspace_tools import (
     ASCENT_TOML_EXAMPLE,
     EDIT_FILE_TOOL,
+    FOLDER_CHANGED,
+    FOLDER_COPY_CLOSED,
+    FOLDER_FILES_PROMPT,
+    FOLDER_SHELL_TOOLS,
     LIST_REPO_TOOL,
     METRIC_GUIDE,
     READ_REPO_TOOL,
     WRITE_FILE_TOOL,
+    has_drafts,
+    open_folder,
     open_repo,
 )
 from core.service_gateway.agents.workspace_tools import (
@@ -276,8 +293,10 @@ def test_an_invalid_ascent_toml_holds_the_metric_screen() -> None:
     bad = WizardState(**_REPO_METRIC, metric_code=_SCORER, ascent_toml="version = 2")
     assert _screen_problems("metric", bad) == [
         "ascent.toml is not valid: ascent.toml: version 2 is not supported; use version = 1. (line 1)",
-        "ascent.toml is not valid: ascent.toml: the metric cannot score a version with no output. Add a [run] "
-        "section or a [target.<name>] stage whose outputs the metric scores.",
+        (
+            "ascent.toml is not valid: ascent.toml: the metric cannot score a version with no output. Add a [run] "
+            "section or a [target.<name>] stage whose outputs the metric scores."
+        ),
     ]
     assert _screen_problems("metric", WizardState(**_REPO_METRIC, metric_code=_SCORER, ascent_toml=_VALID_TOML)) == []
     assert _screen_problems("metric", WizardState(**_REPO_METRIC, metric_code=_SCORER, ascent_toml="  ")) == []
@@ -351,12 +370,235 @@ def test_the_coding_agent_hand_off_is_gone() -> None:
 
 
 def test_workspace_tools_are_offered_on_the_metric_and_check_screens_only() -> None:
-    """The four tools exist on the Metric screen and on the Check screen, which fixes metric.py, and nowhere else."""
+    """The four tools exist on the Metric screen and on the Check screen, which fixes metric.py, and nowhere else.
+
+    The Repository screen gets only the two read tools, so it describes the code it read (SKY-756).
+    """
     turn = _TurnAuthoringFlag()
     tools = [LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL]
     assert list(_tools(_REPO_METRIC, turn)) == tools
     assert list(_tools({**_REPO_METRIC, "wizard_screen": "check"}, turn)) == tools
+    assert list(_tools({**_REPO_METRIC, "wizard_screen": "artifact"}, turn)) == [LIST_REPO_TOOL, READ_REPO_TOOL]
     assert _tools({**_REPO_METRIC, "wizard_screen": "budget"}, turn) == {}
+
+
+async def test_repo_screen_read_tools_without_a_repository_return_the_cannot_open_error() -> None:
+    """With no repository set, the Repository screen's reads return the reason, not a crash (SKY-756)."""
+    tools = _tools({"wizard_screen": "artifact"}, _TurnAuthoringFlag())
+
+    assert await tools[LIST_REPO_TOOL].acall() == {"error": "No repository is chosen yet."}
+    assert await tools[READ_REPO_TOOL].acall(path="README.md") == {"error": "No repository is chosen yet."}
+
+
+def _two_repos(monkeypatch: pytest.MonkeyPatch, refs: dict[str, list[str]]) -> None:
+    """Stand in for GitHub with two repositories that each list their own README.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        refs: Collects each repository's tree refs, by full name.
+    """
+
+    def tree_entries(token: str | None, full_name: str, branch: str) -> dict[str, Any]:
+        """List the README of ``full_name`` and record the ref."""
+        refs.setdefault(full_name, []).append(branch)
+        return {"entries": [{"path": "README.md", "type": "file", "size": 10}], "truncated": False}
+
+    def read_text_file(token: str | None, full_name: str, branch: str, path: str, max_bytes: int) -> tuple[str, bool]:
+        """Return the repository's name as the README text."""
+        return f"readme of {full_name}", False
+
+    monkeypatch.setattr(workspace_tools.github, "tree_entries", tree_entries)
+    monkeypatch.setattr(repo_browser.github, "read_text_file", read_text_file)
+
+
+# The Repository screen once the Basics step is done, so a repository write is in order.
+_REPO_SCREEN: dict[str, Any] = {
+    "wizard_screen": "artifact",
+    "github_connected": True,
+    "job_name": "Faster tests",
+    "task_objective": "Make the test suite pass faster",
+}
+
+
+def _repository_write(state: dict[str, Any], turn: _TurnAuthoringFlag) -> Any:
+    """Gate a stand-in ``update_wizard_state`` the way a screen turn does.
+
+    Args:
+        state: The turn-start wizard state.
+        turn: The turn's shared flag, which the write updates.
+
+    Returns:
+        The gated tool; call ``func._async_body(repository=...)`` to write.
+    """
+
+    async def update_wizard_state(repository: str = "") -> dict[str, Any]:
+        """Echo the write as the wizard route does."""
+        return {"wizard_state": {"repository": repository}}
+
+    return _wrap_tool_with_approval(
+        dspy.Tool(update_wizard_state, name="update_wizard_state"),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _e: None,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(**state),
+        authoring_flag=turn,
+    )
+
+
+@pytest.mark.asyncio
+async def test_repo_screen_reads_the_repository_set_during_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read, then a repository set in the turn, then a read: the second read opens the new one (SKY-756)."""
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    assert await tools[LIST_REPO_TOOL].acall() == {"error": "No repository is chosen yet."}
+    await write.func._async_body(repository="me/first")
+    assert "readme of me/first" in await tools[LIST_REPO_TOOL].acall()
+    await write.func._async_body(repository="me/second")
+    assert "readme of me/second" in await tools[READ_REPO_TOOL].acall(path="README.md")
+    assert list(refs) == ["me/first", "me/second"]
+
+
+_OLD_WITH_DRAFTS: dict[str, Any] = {
+    **_REPO_SCREEN,
+    "repository": "me/old",
+    "repo_branch": "dev",
+    "workspace_files": {"metric.py": "x = 1\n"},
+    "workspace_base": "b" * 40,
+}
+
+
+@pytest.mark.asyncio
+async def test_a_new_repository_is_not_read_at_the_old_drafts_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The old repository's drafts and base commit stay with it; the new one is read at its own branch (SKY-756)."""
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    state = {**_OLD_WITH_DRAFTS, "workspace_deleted": ["README.md"]}
+    tools = _tools(state, turn, lambda: "gh-token")
+    await _repository_write(state, turn).func._async_body(repository="me/new")
+
+    assert "readme of me/new" in await tools[READ_REPO_TOOL].acall(path="README.md")
+    assert refs == {"me/new": [_HEAD]}
+
+
+@pytest.mark.asyncio
+async def test_a_new_repository_is_read_at_its_default_branch_not_the_old_branch(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """The old repository's branch stays with it, so the new one opens at its default branch (SKY-756).
+
+    The form clears the branch on a repository change; the agent's reads do the same.
+    """
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+    await _repository_write(state, turn).func._async_body(repository="me/new")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == ["dev", None]
+
+
+@pytest.mark.asyncio
+async def test_a_repository_picked_again_is_not_read_at_its_old_branch(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A, then B, then A in one turn: A opens at its default branch, as the form cleared the branch (SKY-756)."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    await write.func._async_body(repository="me/new")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+    await write.func._async_body(repository="me/old")
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_repository_picked_again_is_not_read_at_its_old_drafts_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A, then B, then A in one turn: the form cleared A's drafts, so A is read at its head, not the old base (SKY-756)."""
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    tools = _tools(_OLD_WITH_DRAFTS, turn, lambda: "gh-token")
+    write = _repository_write(_OLD_WITH_DRAFTS, turn)
+
+    await write.func._async_body(repository="me/new")
+    assert "readme of me/new" in await tools[READ_REPO_TOOL].acall(path="README.md")
+    await write.func._async_body(repository="me/old")
+    assert "readme of me/old" in await tools[READ_REPO_TOOL].acall(path="README.md")
+
+    assert refs == {"me/new": [_HEAD], "me/old": [_HEAD]}
+
+
+@pytest.mark.asyncio
+async def test_a_repository_picked_again_with_no_read_between_drops_its_branch_and_drafts(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A, then B, then A with no read between: the first read opens A at its default ref (SKY-756).
+
+    The write records the change, so a read that never saw B still drops
+    A's old branch and drafts base, as the form cleared them.
+    """
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    tools = _tools(_OLD_WITH_DRAFTS, turn, lambda: "gh-token")
+    write = _repository_write(_OLD_WITH_DRAFTS, turn)
+
+    await write.func._async_body(repository="me/new")
+    await write.func._async_body(repository="me/old")
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == [None]
+    assert refs == {"me/old": [_HEAD]}
+
+
+@pytest.mark.asyncio
+async def test_writing_the_same_repository_again_keeps_its_branch(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A write of the repository the turn started with is no source change, so its branch stays (SKY-756)."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+
+    await _repository_write(state, turn).func._async_body(repository="me/old")
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == ["dev"]
+
+
+@pytest.mark.asyncio
+async def test_switching_repositories_keeps_one_read_limit_for_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reopen on another repository keeps the turn's read count, so A, B, A cannot read three limits (SKY-756)."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    served = 0
+    for repository in ("me/first", "me/second", "me/first"):
+        await write.func._async_body(repository=repository)
+        for _ in range(repo_browser.READS_PER_TURN):
+            result = await tools[READ_REPO_TOOL].acall(path="README.md")
+            served += "readme of" in str(result)
+
+    assert served == repo_browser.READS_PER_TURN
 
 
 def test_open_repo_reads_the_run_ref_not_the_default_branch(
@@ -1229,6 +1471,7 @@ class _Spec:
             name: The tool's MCP name.
         """
         self.name = name
+        self.inputSchema = {"type": "object", "properties": {}}
 
 
 class _FakeSession:
@@ -1616,12 +1859,12 @@ async def test_a_draft_written_after_a_read_records_the_commit_it_read(monkeypat
 
 
 @pytest.mark.parametrize(("trust_mode", "asks"), [("ask", True), ("auto_safe", False), ("yolo", False)])
-def test_the_file_tools_ask_only_in_ask_mode_and_wizard_writes_never_do(trust_mode: str, asks: bool) -> None:
-    """Ask mode gates the file tools; the screen's wizard writes stay ungated in every mode."""
+def test_the_file_tools_and_wizard_writes_ask_only_in_ask_mode(trust_mode: str, asks: bool) -> None:
+    """Ask mode gates the file tools and the screen's wizard writes (SKY-755); protected settings always ask."""
     assert generalist_module._needs_approval(WRITE_FILE_TOOL, trust_mode) is asks
     assert generalist_module._needs_approval(EDIT_FILE_TOOL, trust_mode) is asks
-    assert generalist_module._screen_needs_approval("update_wizard_state", trust_mode) is False
-    assert generalist_module._screen_needs_approval("change_protected_setting", trust_mode) is True
+    assert generalist_module._needs_approval("update_wizard_state", trust_mode) is asks
+    assert generalist_module._needs_approval("change_protected_setting", trust_mode) is True
 
 
 @pytest.mark.asyncio
@@ -1667,3 +1910,965 @@ def test_the_router_merges_each_written_file_into_the_draft_files() -> None:
     _merge_wizard_patch(state, {"wizard_state": {"workspace_files": {"a.py": "3"}, "job_name": "y"}})
 
     assert state == {"workspace_files": {"a.py": "3", "b.py": "2"}, "job_name": "y"}
+
+
+def _pick(monkeypatch: pytest.MonkeyPatch, state_dir: Path, *folders: Path) -> None:
+    """Point the app's state folder at ``state_dir`` and write its picked-folder list, as the desktop app does.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        state_dir: The app's state folder.
+        folders: The folders the user picked.
+    """
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / PICKED_FOLDERS_FILE).write_text(json.dumps([str(f) for f in folders]), encoding="utf-8")
+    monkeypatch.setattr(settings, "local_state_dir", str(state_dir))
+
+
+def _local_folder(monkeypatch: pytest.MonkeyPatch, root: Path) -> dict[str, Any]:
+    """Make a local folder run in desktop local mode, on a folder the user picked; no host may be asked anything.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        root: The folder the run optimizes; its state folder goes next to it, so the listing stays the same.
+
+    Returns:
+        The Metric screen state of the run.
+    """
+
+    def no_host(*_args: Any, **_kwargs: Any) -> Any:
+        """Fail the test on any host call."""
+        raise AssertionError("a local folder run asked a repository host")
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(workspace_tools.github, "tree_entries", no_host)
+    monkeypatch.setattr(repo_browser.github, "read_text_file", no_host)
+    monkeypatch.setattr(workspace_tools.repo_hosts, "resolve_commit", no_host)
+    (root / "src").mkdir()
+    (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "README.md").write_text("# Shop\n", encoding="utf-8")
+    (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    _pick(monkeypatch, root.with_name(f"{root.name}-state"), root)
+    return {
+        "wizard_screen": "metric",
+        "job_name": "Faster tests",
+        "task_objective": "Make the test suite pass faster",
+        "repo_provider": "local",
+        "repo_path": str(root),
+    }
+
+
+def test_open_repo_picks_the_local_folder_with_no_host_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A local run opens the folder at ``repo_path`` and never asks for a token."""
+    state = _local_folder(monkeypatch, tmp_path)
+
+    def no_token() -> str | None:
+        """Fail the test when the token is asked for."""
+        raise AssertionError("a local folder run asked for a host token")
+
+    browser, reason = open_repo(state, no_token)
+
+    assert isinstance(browser, repo_browser.LocalFolderBrowser)
+    assert reason == ""
+    assert browser.branch == folder_source_id(tmp_path)
+    assert "already read for you" in browser.summary()
+    assert open_repo({**state, "repo_path": ""}, no_token) == (None, "No folder is chosen yet.")
+    assert open_repo({**state, "repo_path": " "}, no_token) == (None, "No folder is chosen yet.")
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert open_repo(state, no_token) == (None, "A local folder can be read only in the desktop app.")
+
+
+def test_open_repo_refuses_a_folder_the_user_did_not_pick_and_reads_no_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A folder off the picked list gives the read tools the not-picked reason, before any file is read (SKY-1013)."""
+    root = tmp_path / "project"
+    root.mkdir()
+    state = _local_folder(monkeypatch, root)
+    (root / "sub").mkdir()
+    (tmp_path / "outside" / "inner").mkdir(parents=True)
+    (tmp_path / "outside" / "inner" / "secret.txt").write_text("outside\n", encoding="utf-8")
+    (root / "link").symlink_to(tmp_path / "outside", target_is_directory=True)
+    digests: list[str] = []
+    monkeypatch.setattr(folder_tree, "file_digest", lambda base, rel: digests.append(rel) or b"")
+
+    assert open_repo({**state, "repo_path": str(tmp_path / "outside")}, None) == (None, folder_workspace.NOT_PICKED)
+    assert open_repo({**state, "repo_path": f"{root}/sub/../../outside"}, None) == (None, folder_workspace.NOT_PICKED)
+    assert open_repo({**state, "repo_path": str(root / "link" / "inner")}, None) == (
+        None,
+        folder_workspace.NOT_PICKED,
+    )
+    assert digests == []
+    browser, reason = open_repo({**state, "repo_path": str(root / "sub")}, None)
+    assert isinstance(browser, repo_browser.LocalFolderBrowser)
+    assert reason == ""
+
+
+def test_the_hosted_app_gives_the_desktop_only_reason_for_a_local_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Outside the desktop app, with no state folder, a local run gets the desktop-only reason, not the picked one."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(settings, "local_state_dir", "")
+    state = {"repo_provider": "local", "repo_path": str(tmp_path)}
+
+    assert open_repo(state, None) == (None, "A local folder can be read only in the desktop app.")
+
+
+@pytest.mark.asyncio
+async def test_the_agent_reads_a_local_folder_and_never_sees_env_content(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The read tools list and read the folder, and a .env file stays out of both."""
+    state = _local_folder(monkeypatch, tmp_path)
+    tools = _tools(state, _TurnAuthoringFlag())
+
+    tree = await tools[LIST_REPO_TOOL].acall()
+    read = await tools[READ_REPO_TOOL].acall(path="src/app.py")
+    env = await tools[READ_REPO_TOOL].acall(path=".env")
+
+    assert "Local folder" in tree
+    assert "app.py" in tree
+    assert ".env" not in tree
+    assert "SECRET" not in tree
+    assert read == "   1 x = 1"
+    assert "error" in env
+    assert "SECRET" not in str(env)
+
+
+@pytest.mark.asyncio
+async def test_a_local_draft_records_the_folder_snapshot_and_leaves_the_folder_unchanged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Draft files after a read pin ``workspace_base`` to the snapshot id, not a commit; the disk keeps its text."""
+    state = _local_folder(monkeypatch, tmp_path)
+    snapshot = folder_source_id(tmp_path)
+    turn = _TurnAuthoringFlag()
+    tools = _tools(state, turn)
+
+    edited = await tools[EDIT_FILE_TOOL].acall(path="src/app.py", old_text="x = 1", new_text="x = 2")
+
+    assert edited == {"wizard_state": {"workspace_base": snapshot, "workspace_files": {"src/app.py": "x = 2\n"}}}
+    assert turn.wizard_patch["workspace_base"] == snapshot != _HEAD
+    assert (tmp_path / "src" / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    again = _tools({**state, **turn.wizard_patch}, _TurnAuthoringFlag())
+    assert await again[READ_REPO_TOOL].acall(path="src/app.py") == "   1 x = 1"
+
+
+@pytest.mark.asyncio
+async def test_a_local_folder_that_changed_after_the_drafts_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Drafts based on an older folder state cannot read the new one, because the run would refuse them."""
+    state = _local_folder(monkeypatch, tmp_path)
+    drafted = {**state, "workspace_base": "b" * 40, "workspace_files": {"src/app.py": "x = 2\n"}}
+
+    result = await _tools(drafted, _TurnAuthoringFlag())[READ_REPO_TOOL].acall(path="README.md")
+
+    assert result == {
+        "error": "The folder changed after the draft files were written, so the run would refuse them. "
+        "Ask the user to discard the changed files in the editor. The editor does not list deleted files: to undo "
+        "them, the user can choose another folder and then this folder again, which drops every draft. "
+        "Then read the folder again."
+    }
+    stale_base_no_drafts = {**state, "workspace_base": "b" * 40}
+    assert isinstance(
+        await _tools(stale_base_no_drafts, _TurnAuthoringFlag())[READ_REPO_TOOL].acall(path="README.md"), str
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_rules_file_guard_reads_the_ascent_toml_of_a_local_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With no draft ascent.toml, a write is checked against the folder's own file, as for a repository."""
+    state = _local_folder(monkeypatch, tmp_path)
+    (tmp_path / "ascent.toml").write_text(ASCENT_TOML_EXAMPLE, encoding="utf-8")
+    turn = _TurnAuthoringFlag()
+
+    result = await _tools(state, turn)[WRITE_FILE_TOOL].acall(path="ascent.toml", text=_NO_RULES_TOML)
+
+    assert list(result) == ["error"]
+    assert "drops instructions = 'docs/intent.md', [proposer] illegal = 'docs/rules.md'" in result["error"]
+    assert turn.wizard_patch == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file with no read permission")
+async def test_an_unreadable_ascent_toml_in_a_local_folder_names_no_host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A local folder has no host, so a refused read of its ``ascent.toml`` names the folder."""
+    state = _local_folder(monkeypatch, tmp_path)
+    toml = tmp_path / "ascent.toml"
+    toml.write_text(ASCENT_TOML_EXAMPLE, encoding="utf-8")
+    toml.chmod(0)
+    try:
+        result = await _tools(state, _TurnAuthoringFlag())[WRITE_FILE_TOOL].acall(
+            path="ascent.toml", text=_NO_RULES_TOML
+        )
+    finally:
+        toml.chmod(0o644)
+
+    assert "host" not in result["error"]
+    assert "the folder refused the read." in result["error"]
+
+
+def test_the_tool_texts_say_folder_for_a_local_source(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A local run's tools describe a folder; a git run's tools still describe a repository."""
+    local = _tools(_local_folder(monkeypatch, tmp_path), _TurnAuthoringFlag())
+    git = _tools(_REPO_METRIC, _TurnAuthoringFlag())
+
+    for name in (LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL):
+        local_desc, git_desc = local[name].desc or "", git[name].desc or ""
+        assert "repository" not in local_desc
+        assert "folder" in local_desc or "folder" in json.dumps(local[name].arg_desc)
+        assert "repository" in git_desc
+    assert (local[READ_REPO_TOOL].arg_desc or {})[
+        "path"
+    ] == "File path inside the folder, exactly as the tree shows it."
+
+
+@pytest.mark.asyncio
+async def test_the_read_tools_strip_a_padded_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The read tools strip spaces like the draft tools, so a padded path reads the file a draft edits."""
+    state = _local_folder(monkeypatch, tmp_path)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "intro.md").write_text("hi\n", encoding="utf-8")
+    tools = _tools(state, _TurnAuthoringFlag())
+
+    assert "intro.md" in await tools[LIST_REPO_TOOL].acall(path=" /docs/ ")
+    assert await tools[READ_REPO_TOOL].acall(path=" docs/intro.md ") == "   1 hi"
+
+
+def test_open_folder_refuses_a_nul_byte_in_the_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A NUL in ``repo_path`` gives the agent a clean reason, not a raised ``ValueError``."""
+    monkeypatch.setattr(settings, "local_mode", True)
+
+    browser, reason = open_folder({"repo_path": "/tmp/a\x00b"})
+
+    assert browser is None
+    assert reason == "The folder path must not hold a NUL character."
+
+
+def test_open_folder_refuses_a_path_the_disk_cannot_encode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lone surrogate in ``repo_path`` gives the agent a clean reason, not a raised ``UnicodeEncodeError``."""
+    monkeypatch.setattr(settings, "local_mode", True)
+
+    browser, reason = open_folder({"repo_path": "/tmp/\ud800x"})
+
+    assert browser is None
+    assert reason == "The folder path is not a valid path on this computer."
+
+
+def test_open_folder_refuses_a_folder_larger_than_the_agent_can_read_before_any_hash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A folder past the agent's raw read limit is refused before the agent hashes every byte of it."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    _pick(monkeypatch, tmp_path.with_name(f"{tmp_path.name}-state"), tmp_path)
+    (tmp_path / "a.py").write_text("x" * 6, encoding="utf-8")
+    (tmp_path / "b.py").write_text("y" * 6, encoding="utf-8")
+    monkeypatch.setattr(repo_browser, "LOCAL_FOLDER_READ_BYTES", 10)
+    digests: list[str] = []
+    monkeypatch.setattr(folder_tree, "file_digest", lambda root, rel: digests.append(rel) or b"")
+
+    browser, reason = open_folder({"repo_path": str(tmp_path)})
+
+    assert browser is None
+    assert "more than the setup agent can read" in reason
+    assert "for a run" not in reason
+    assert digests == []
+
+
+on_mac = pytest.mark.skipif(
+    sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(), reason="needs macOS sandbox-exec"
+)
+
+
+def _shell_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[dict[str, Any], Path]:
+    """Make a local folder run whose folder copies go to a test state folder.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        tmp_path: The test's folder.
+
+    Returns:
+        The Metric screen state and the user's folder, which the user picked in the app.
+    """
+    root = tmp_path / "project"
+    root.mkdir()
+    state = _local_folder(monkeypatch, root)
+    _pick(monkeypatch, tmp_path / "state", root)
+    monkeypatch.setattr(folder_workspace, "_WORKSPACES", {})
+    monkeypatch.setattr(folder_workspace, "_KEY_LOCKS", {})
+    monkeypatch.setattr(folder_workspace, "_ABORTED", set())
+    return state, root
+
+
+def _shell_tools(state: dict[str, Any], turn: _TurnAuthoringFlag, key: str | None = "chat-1") -> dict[str, dspy.Tool]:
+    """Build the workspace tools for one chat, by name.
+
+    Args:
+        state: The wizard state.
+        turn: The turn's shared flag.
+        key: The chat id.
+
+    Returns:
+        The tools by name.
+    """
+    tools = build_workspace_tools(WizardState(**state), turn, github_token=None, session_key=key)
+    return {tool.name: tool for tool in tools}
+
+
+@pytest.fixture
+def close_copies() -> Any:
+    """Delete every folder copy a test opened.
+
+    Yields:
+        Nothing.
+    """
+    yield
+    for key in list(folder_workspace._WORKSPACES):
+        folder_workspace.close_workspace(key)
+
+
+def test_the_shell_tools_show_only_for_a_local_folder_in_the_desktop_app(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Outside local mode, without a chat id, or on a git run, the agent gets no shell tools."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    assert set(_shell_tools(state, _TurnAuthoringFlag())) >= FOLDER_SHELL_TOOLS
+    assert not FOLDER_SHELL_TOOLS & set(_shell_tools(state, _TurnAuthoringFlag(), key=None))
+    assert not FOLDER_SHELL_TOOLS & set(_shell_tools(_REPO_METRIC, _TurnAuthoringFlag()))
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert not FOLDER_SHELL_TOOLS & set(_shell_tools(state, _TurnAuthoringFlag()))
+
+
+@pytest.mark.asyncio
+async def test_an_apply_patch_edit_becomes_a_draft_and_the_folder_stays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A patch edit and a delete reach the turn's draft and the editor; the user's file keeps its text."""
+    state, root = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(state, turn)
+
+    result = await tools["apply_patch"].acall(
+        patch="*** Begin Patch\n*** Update File: src/app.py\n@@\n-x = 1\n+x = 2\n"
+        "*** Delete File: README.md\n*** End Patch"
+    )
+
+    snapshot = folder_source_id(root)
+    assert result == {
+        "output": "M src/app.py\nD README.md",
+        "wizard_state": {
+            "workspace_files": {"src/app.py": "x = 2\n"},
+            "workspace_deleted": ["README.md"],
+            "workspace_base": snapshot,
+        },
+    }
+    assert turn.wizard_patch == {
+        "workspace_files": {"src/app.py": "x = 2\n"},
+        "workspace_deleted": ["README.md"],
+        "workspace_base": snapshot,
+    }
+    assert (root / "src" / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert (root / "README.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_the_shell_tools_refuse_a_folder_the_user_did_not_pick(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A folder the user never picked gives every shell tool a short reason, and no copy opens (SKY-1013)."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    _pick(monkeypatch, tmp_path / "state", tmp_path / "other")
+    calls: list[str] = []
+    monkeypatch.setattr(folder_workspace, "folder_entries", lambda *args, **kwargs: calls.append("list") or ([], False))
+    monkeypatch.setattr(folder_workspace, "copy_folder", lambda *args, **kwargs: calls.append("copy") or {})
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(state, turn)
+
+    patched = await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch")
+    ran = await tools["exec_command"].acall(cmd="ls")
+
+    assert patched == {"error": folder_workspace.NOT_PICKED}
+    assert folder_workspace.NOT_PICKED in str(ran)
+    assert calls == []
+    assert turn.wizard_patch == {}
+    assert folder_workspace.live_workspace("chat-1") is None
+    assert not folder_workspace.session_folder("chat-1").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_bad_patch_returns_the_reason_and_changes_no_draft(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A hunk that does not match gives an error, and the turn's draft stays empty."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+
+    result = await _shell_tools(state, turn)["apply_patch"].acall(
+        patch="*** Begin Patch\n*** Update File: src/app.py\n@@\n-not here\n+x\n*** End Patch"
+    )
+
+    assert list(result) == ["error"]
+    assert turn.wizard_patch == {}
+
+
+@pytest.mark.asyncio
+async def test_a_write_reaches_the_copy_and_a_later_patch_builds_on_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """The copy starts from the drafts, and a write after it opens goes into it too."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+    drafted = {
+        **state,
+        "workspace_base": folder_source_id(tmp_path / "project"),
+        "workspace_files": {"src/app.py": "x = 5\n"},
+    }
+    tools = _shell_tools(drafted, turn)
+
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: notes.txt\n+n\n*** End Patch")
+    await tools[WRITE_FILE_TOOL].acall(path="README.md", text="# Draft\n")
+    result = await tools["apply_patch"].acall(
+        patch="*** Begin Patch\n*** Update File: README.md\n@@\n-# Draft\n+# Draft 2\n"
+        "*** Update File: src/app.py\n@@\n-x = 5\n+x = 6\n*** End Patch"
+    )
+
+    assert result["wizard_state"]["workspace_files"] == {"README.md": "# Draft 2\n", "src/app.py": "x = 6\n"}
+    assert turn.wizard_patch["workspace_files"] == {
+        "src/app.py": "x = 6\n",
+        "notes.txt": "n\n",
+        "README.md": "# Draft 2\n",
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_shell_refuses_drafts_of_an_older_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """Drafts based on another folder state get the same refusal the read tools give."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    drafted = {**state, "workspace_base": "b" * 40, "workspace_files": {"src/app.py": "x = 2\n"}}
+
+    result = await _shell_tools(drafted, _TurnAuthoringFlag())["apply_patch"].acall(
+        patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch"
+    )
+
+    assert result == {"error": FOLDER_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_a_patch_that_drops_a_rules_file_from_ascent_toml_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """The rules-file guard of the write tool holds for shell edits too, and the copy gets its file back."""
+    state, root = _shell_run(monkeypatch, tmp_path)
+    (root / "ascent.toml").write_text(ASCENT_TOML_EXAMPLE, encoding="utf-8")
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(state, turn)
+    removed = [line for line in ASCENT_TOML_EXAMPLE.splitlines() if line.startswith("instructions = ")]
+    assert removed
+
+    result = await tools["apply_patch"].acall(
+        patch=f"*** Begin Patch\n*** Update File: ascent.toml\n@@\n-{removed[0]}\n*** End Patch"
+    )
+
+    assert "drops instructions" in result["skipped_files"]["ascent.toml"]
+    assert "ascent_toml" not in turn.wizard_patch
+    workspace = folder_workspace.live_workspace("chat-1")
+    assert workspace is not None
+    assert (workspace.folder / "ascent.toml").read_text(encoding="utf-8") == ASCENT_TOML_EXAMPLE
+
+
+@on_mac
+@pytest.mark.asyncio
+async def test_a_shell_edit_becomes_a_draft_and_the_folder_stays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A file a command writes reaches the turn's draft, and the command cannot write the user's folder."""
+    state, root = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(state, turn)
+
+    result = await tools["exec_command"].acall(
+        cmd=f"echo 'x = 3' > src/app.py && mkdir -p node_modules/a && echo j > node_modules/a/i.js; "
+        f"echo bad > {root}/README.md; echo done"
+    )
+
+    assert "done" in result["output"]
+    assert result["wizard_state"]["workspace_files"] == {"src/app.py": "x = 3\n"}
+    assert turn.wizard_patch["workspace_files"] == {"src/app.py": "x = 3\n"}
+    assert (root / "src" / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert (root / "README.md").read_text(encoding="utf-8") == "# Shop\n"
+
+
+@pytest.mark.asyncio
+async def test_a_setup_turn_runs_the_folder_shell_in_ask_mode_with_no_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """In ask mode a patch runs at once and reaches the editor; the attachment shell tools are left out."""
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    state, root = _shell_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(generalist_module, "saved_setup_secrets", lambda *_args: [])
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    def attachment_shell(**_kwargs: Any) -> str:
+        """Fail the test when the attachment shell runs."""
+        raise AssertionError("the attachment shell ran in place of the folder shell")
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(_mcp_tool))
+    patch = "*** Begin Patch\n*** Update File: src/app.py\n@@\n-x = 1\n+x = 2\n*** End Patch"
+    lm = _ScriptedLM(
+        [("apply_patch", {"patch": patch}), ("submit", {"assistant_message": "x is 2 now. Run the check?"})]
+    )
+    events: list[dict] = []
+
+    reply = await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(**state),
+        chat_history=[],
+        user_message="Set x to 2.",
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=lm,
+        reply_language="English",
+        feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None),
+        file_tools=[dspy.Tool(attachment_shell, name="exec_command", desc="x", args={}, arg_types={}, arg_desc={})],
+    )
+
+    assert reply == "x is 2 now. Run the check?"
+    names = [t["function"]["name"] for t in lm.requests[0]["tools"]]
+    assert names.count("exec_command") == 1
+    assert {"apply_patch", "write_stdin"} <= set(names)
+    assert not [e for e in events if e["event"].startswith("approval")]
+    end = next(e for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "apply_patch")
+    assert end["data"]["result"]["wizard_state"]["workspace_files"] == {"src/app.py": "x = 2\n"}
+    assert (root / "src" / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    system = next(m["content"] for m in lm.requests[0]["messages"] if m["role"] == "system")
+    assert FOLDER_FILES_PROMPT in system
+
+
+@pytest.mark.asyncio
+async def test_a_folder_copy_that_cannot_open_keeps_the_attachment_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A folder past the copy limit gives no folder shell, so the attached files stay readable (SKY-997)."""
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(generalist_module, "saved_setup_secrets", lambda *_args: [])
+    monkeypatch.setattr(folder_workspace, "COPY_BYTES_MAX", 1)
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    def attachment_shell(**_kwargs: Any) -> str:
+        """Answer like the attachment shell."""
+        return "attachment shell"
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(_mcp_tool))
+    lm = _ScriptedLM([("submit", {"assistant_message": "I read the file. Which test counts?"})])
+
+    reply = await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(**state),
+        chat_history=[],
+        user_message="Read my file.",
+        trust_mode="auto_safe",
+        registry=ApprovalRegistry(),
+        emit=[].append,
+        lm=lm,
+        reply_language="English",
+        feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None),
+        file_tools=[
+            dspy.Tool(attachment_shell, name="exec_command", desc="attachments", args={}, arg_types={}, arg_desc={})
+        ],
+    )
+
+    assert reply == "I read the file. Which test counts?"
+    tools = {t["function"]["name"]: t["function"] for t in lm.requests[0]["tools"]}
+    assert tools["exec_command"]["description"] == "attachments"
+    assert "apply_patch" not in tools
+    assert "write_stdin" not in tools
+    system = next(m["content"] for m in lm.requests[0]["messages"] if m["role"] == "system")
+    assert FILE_TOOLS_PROMPT in system
+    assert FOLDER_FILES_PROMPT not in system
+
+
+@pytest.mark.asyncio
+async def test_a_file_written_again_after_a_delete_shows_in_the_same_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A deleted file that the agent writes again is in the tree and readable again in the same turn."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(state, turn)
+
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Delete File: README.md\n*** End Patch")
+    assert "error" in await tools[READ_REPO_TOOL].acall(path="README.md")
+    assert "README.md" not in await tools[LIST_REPO_TOOL].acall(path="")
+    await tools[WRITE_FILE_TOOL].acall(path="README.md", text="# New\n")
+
+    assert "workspace_deleted" not in turn.wizard_patch or not turn.wizard_patch["workspace_deleted"]
+    assert await tools[READ_REPO_TOOL].acall(path="README.md") == "   1 # Shop"
+    assert "README.md" in await tools[LIST_REPO_TOOL].acall(path="")
+
+
+@on_mac
+@pytest.mark.asyncio
+async def test_a_shell_delete_lasts_into_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A file a command deletes goes into ``workspace_deleted``, and the next turn's copy starts without it."""
+    state, root = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+
+    result = await _shell_tools(state, turn)["exec_command"].acall(cmd="rm README.md && echo done")
+
+    assert result["wizard_state"]["workspace_deleted"] == ["README.md"]
+    assert turn.wizard_patch["workspace_deleted"] == ["README.md"]
+    next_state = {**state, **turn.wizard_patch}
+    next_turn = _TurnAuthoringFlag()
+    again = await _shell_tools(next_state, next_turn)["exec_command"].acall(cmd="ls")
+    assert "README.md" not in again["output"]
+    assert "workspace_deleted" not in again.get("wizard_state", {})
+    workspace = folder_workspace.live_workspace("chat-1")
+    assert workspace is not None
+    assert not (workspace.folder / "README.md").exists()
+    assert (root / "README.md").exists()
+
+
+@on_mac
+@pytest.mark.asyncio
+async def test_a_shell_delete_of_a_new_draft_file_drops_the_draft(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A file apply_patch added and a command then deletes leaves ``workspace_files``."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(state, turn)
+
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: notes.txt\n+n\n*** End Patch")
+    assert turn.wizard_patch["workspace_files"] == {"notes.txt": "n\n"}
+    await tools["exec_command"].acall(cmd="rm notes.txt")
+
+    assert turn.wizard_patch["workspace_files"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_patch_that_deletes_ascent_toml_is_refused_and_the_copy_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """The contract file cannot be deleted, so the copy gets the folder's file back."""
+    state, root = _shell_run(monkeypatch, tmp_path)
+    (root / "ascent.toml").write_text(_VALID_TOML, encoding="utf-8")
+    turn = _TurnAuthoringFlag()
+
+    result = await _shell_tools(state, turn)["apply_patch"].acall(
+        patch="*** Begin Patch\n*** Delete File: ascent.toml\n*** End Patch"
+    )
+
+    assert "cannot be deleted" in result["skipped_files"]["ascent.toml"]
+    assert "workspace_deleted" not in turn.wizard_patch
+    workspace = folder_workspace.live_workspace("chat-1")
+    assert workspace is not None
+    assert (workspace.folder / "ascent.toml").read_text(encoding="utf-8") == _VALID_TOML
+
+
+@pytest.mark.asyncio
+async def test_a_refused_ascent_toml_gets_the_folder_bytes_back_when_they_are_not_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A change to an unreadable folder ascent.toml is refused, and the copy holds the folder's bytes, not an empty file."""
+    state, root = _shell_run(monkeypatch, tmp_path)
+    (root / "ascent.toml").write_bytes(b"\xff\xfe bad")
+    tools = _shell_tools(state, _TurnAuthoringFlag())
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch")
+    workspace = folder_workspace.live_workspace("chat-1")
+    assert workspace is not None
+    (workspace.folder / "ascent.toml").write_text(_VALID_TOML, encoding="utf-8")
+
+    result = await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: b.txt\n+b\n*** End Patch")
+
+    assert "cannot be read" in result["skipped_files"]["ascent.toml"]
+    assert (workspace.folder / "ascent.toml").read_bytes() == b"\xff\xfe bad"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_ascent_toml_gets_the_draft_text_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """When the draft holds an ascent.toml, a refused change puts the draft's text back in the copy."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    removed = next(line for line in ASCENT_TOML_EXAMPLE.splitlines() if line.startswith("instructions = "))
+    turn = _TurnAuthoringFlag()
+
+    result = await _shell_tools({**state, "ascent_toml": ASCENT_TOML_EXAMPLE}, turn)["apply_patch"].acall(
+        patch=f"*** Begin Patch\n*** Update File: ascent.toml\n@@\n-{removed}\n*** End Patch"
+    )
+
+    assert "drops instructions" in result["skipped_files"]["ascent.toml"]
+    workspace = folder_workspace.live_workspace("chat-1")
+    assert workspace is not None
+    assert (workspace.folder / "ascent.toml").read_text(encoding="utf-8") == ASCENT_TOML_EXAMPLE
+
+
+@pytest.mark.asyncio
+async def test_a_patch_write_that_fails_part_way_keeps_the_earlier_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """The second write fails; the call gives a clear error and the first file still becomes a draft."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+    real_write = apply_patch_module.write_inside
+    calls: list[str] = []
+
+    def failing_write(root: Path, rel: str, *args: Any) -> None:
+        """Fail the second write.
+
+        Args:
+            root: The folder.
+            rel: The file path.
+            args: The other :func:`write_inside` arguments.
+
+        Raises:
+            OSError: On the second call.
+        """
+        calls.append(rel)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        real_write(root, rel, *args)
+
+    monkeypatch.setattr(apply_patch_module, "write_inside", failing_write)
+    result = await _shell_tools(state, turn)["apply_patch"].acall(
+        patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** Add File: b.txt\n+b\n*** End Patch"
+    )
+
+    assert result["error"].startswith("The call failed part way:")
+    assert "stay changed" in result["error"]
+    assert result["wizard_state"]["workspace_files"] == {"a.txt": "a\n"}
+    assert turn.wizard_patch["workspace_files"] == {"a.txt": "a\n"}
+
+
+@pytest.mark.asyncio
+async def test_a_closed_copy_gives_a_clear_error_to_every_shell_tool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """After the chat's copy closes, apply_patch and write_stdin say so and change no draft."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(state, turn)
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch")
+    folder_workspace.close_workspace("chat-1")
+    before = dict(turn.wizard_patch)
+
+    patched = await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: b.txt\n+b\n*** End Patch")
+    read = await tools["write_stdin"].acall(session_id=1)
+
+    assert patched == {"error": FOLDER_COPY_CLOSED}
+    assert read == {"error": FOLDER_COPY_CLOSED}
+    assert turn.wizard_patch == before
+
+
+@on_mac
+@pytest.mark.asyncio
+async def test_the_stop_button_ends_a_folder_command_through_the_wrapped_tool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A stopped turn cancels the wrapped exec_command, and the command's process ends."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    marker = f"sleep {500 + os.getpid() % 89}"
+    tool = _wrap_tool_with_approval(
+        _shell_tools(state, _TurnAuthoringFlag())["exec_command"],
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+    )
+    stop = threading.Event()
+    token = pi_bridge._TURN_STOP.set((stop,))
+    try:
+        call = asyncio.ensure_future(asyncio.to_thread(tool.func, cmd=marker, yield_time_ms=30000))
+    finally:
+        pi_bridge._TURN_STOP.reset(token)
+
+    def running() -> bool:
+        """Say whether the marker command runs.
+
+        Returns:
+            True when pgrep finds it.
+        """
+        return subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode == 0
+
+    for _ in range(500):
+        if running():
+            break
+        await asyncio.sleep(0.01)
+    assert running()
+    stop.set()
+    with pytest.raises(RuntimeError, match="turn stopped"):
+        await asyncio.wait_for(call, timeout=10)
+    for _ in range(500):
+        if not running():
+            break
+        await asyncio.sleep(0.01)
+    assert not running()
+
+
+@on_mac
+@pytest.mark.asyncio
+async def test_folder_command_output_streams_while_it_runs_and_the_result_stays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """The folder shell sends each output line to the chat while the command runs, before its tool_end (SKY-1006)."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    events: list[tuple[float, dict[str, Any]]] = []
+    tool = _wrap_tool_with_approval(
+        _shell_tools(state, _TurnAuthoringFlag())["exec_command"],
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda event: events.append((time.monotonic(), event)),
+        outer_loop=asyncio.get_running_loop(),
+    )
+
+    result = await asyncio.to_thread(tool.func, cmd="echo one; sleep 0.6; echo two >&2; sleep 0.2", yield_time_ms=10000)
+
+    names = [event["event"] for _, event in events]
+    assert names[0] == "tool_start"
+    assert names[-1] == "tool_end"
+    call_id = events[0][1]["data"]["id"]
+    outputs = [(at, event["data"]) for at, event in events if event["event"] == "tool_output"]
+    assert {data["id"] for _, data in outputs} == {call_id}
+    assert "".join(data["chunk"] for _, data in outputs) == "one\ntwo\n"
+    assert events[-1][0] - outputs[0][0] > 0.5
+    assert result["output"].endswith("Process exited with code 0\nOutput:\none\ntwo\n")
+    assert events[-1][1]["data"]["result"]["output"] == result["output"]
+
+
+@pytest.mark.asyncio
+async def test_a_truncated_copy_listing_keeps_the_earlier_deletes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A copy with more files than the listing limit cannot see deletes, so the earlier deletes stay."""
+    state, root = _shell_run(monkeypatch, tmp_path)
+    (root / "old.py").write_text("old\n", encoding="utf-8")
+    drafted = {**state, "workspace_base": folder_source_id(root), "workspace_deleted": ["old.py"]}
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(drafted, turn)
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch")
+    monkeypatch.setattr(folder_workspace, "FOLDER_ENTRIES_MAX", 3)
+
+    adds = "".join(f"*** Add File: extra/{n}.txt\n+{n}\n" for n in range(5))
+    result = await tools["apply_patch"].acall(patch=f"*** Begin Patch\n{adds}*** End Patch")
+
+    assert "*" in result["skipped_files"]
+    assert result.get("wizard_state", {}).get("workspace_deleted", ["old.py"]) == ["old.py"]
+    assert turn.wizard_patch.get("workspace_deleted", ["old.py"]) == ["old.py"]
+
+
+@on_mac
+@pytest.mark.asyncio
+async def test_a_file_swapped_with_a_folder_keeps_the_delete_and_a_new_copy_rebuilds_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A file that becomes a folder, and a folder that becomes a file, stay deleted under the new draft."""
+    state, root = _shell_run(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+
+    result = await _shell_tools(state, turn)["exec_command"].acall(
+        cmd="rm README.md && mkdir README.md && echo x > README.md/a.py && rm src/app.py && rmdir src && echo p > src"
+    )
+
+    assert result["wizard_state"]["workspace_deleted"] == ["README.md", "src/app.py"]
+    assert turn.wizard_patch["workspace_files"] == {"README.md/a.py": "x\n", "src": "p\n"}
+    again = await _shell_tools({**state, **turn.wizard_patch}, _TurnAuthoringFlag(), key="chat-2")[
+        "exec_command"
+    ].acall(cmd="cat README.md/a.py src")
+    assert again["output"].count("x\np\n") == 1
+    assert "wizard_state" not in again
+    assert (root / "README.md").is_file()
+    assert (root / "src" / "app.py").is_file()
+
+
+@pytest.mark.asyncio
+async def test_delete_drafts_of_an_older_folder_are_refused_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A draft that only deletes files counts as a draft, so a changed folder refuses it in every tool."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    drafted = {**state, "workspace_base": "b" * 40, "workspace_deleted": ["README.md"]}
+
+    result = await _shell_tools(drafted, _TurnAuthoringFlag())["apply_patch"].acall(
+        patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch"
+    )
+
+    assert has_drafts(drafted)
+    assert result == {"error": FOLDER_CHANGED}
+    assert open_folder(drafted) == (None, FOLDER_CHANGED)
+    assert "choose another folder" in FOLDER_CHANGED
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_file_reads_as_missing_and_an_edit_cannot_bring_it_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The draft deletes README.md, so a read refuses it and an edit cannot start from the folder's old text."""
+    root = tmp_path / "project"
+    root.mkdir()
+    state = {**_local_folder(monkeypatch, root), "workspace_deleted": ["README.md"]}
+    turn = _TurnAuthoringFlag()
+    tools = _shell_tools(state, turn, key=None)
+
+    read = await tools["read_repo_file"].acall(path="README.md")
+    edit = await tools["edit_workspace_file"].acall(path="README.md", old_text="# Shop", new_text="# Store")
+
+    assert "deletes README.md" in read["error"]
+    assert "deletes README.md" in edit["error"]
+    assert turn.wizard_patch == {}
+    assert "x = 1" in await tools["read_repo_file"].acall(path="src/app.py")
+
+
+@pytest.mark.asyncio
+async def test_the_folder_listings_leave_out_the_deleted_files_and_the_folders_they_emptied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The overview and ``list_repo_folder`` show the folder as the run starts: without the draft's deletes."""
+    root = tmp_path / "project"
+    root.mkdir()
+    state = _local_folder(monkeypatch, root)
+    (root / "docs").mkdir()
+    (root / "docs" / "guide.md").write_text("g\n", encoding="utf-8")
+    state["workspace_deleted"] = ["src/app.py", "README.md"]
+    tools = _shell_tools(state, _TurnAuthoringFlag(), key=None)
+
+    overview = await tools["list_repo_folder"].acall(path="")
+    folder = await tools["list_repo_folder"].acall(path="src")
+
+    assert "docs/" in overview
+    assert "guide.md" in overview
+    assert "src/" not in overview
+    assert "app.py" not in overview
+    assert "README.md" not in overview
+    assert "No folder named 'src'" in folder["error"]

@@ -38,6 +38,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Any, Protocol
 
 import uvicorn
@@ -77,6 +78,25 @@ _STOP_GRACE_SECONDS = 3.0
 # The stop signals of the turn whose tool runs the current code and of the
 # turns above it: a coding-agent hand-off runs a nested turn in a tool thread.
 _TURN_STOP: ContextVar[tuple[threading.Event, ...]] = ContextVar("pi_turn_stop", default=())
+# The artifact write tools whose ``content`` argument streams into the pane's
+# draft tab (SKY-1059). ``update_artifact`` finds and replaces, so it has no text to show.
+STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
+_STREAMED_ARG = "content"
+TOOL_ARGS_PATCH_EVENT = "tool_args_patch"
+# The extractor parses its whole buffer on each feed, so feeding every delta of a
+# large artifact costs O(n^2) on the event loop. One feed per interval bounds it.
+ARGS_PATCH_INTERVAL = 0.1
+
+
+@dataclass
+class _StreamedCall:
+    """One artifact write call whose ``content`` argument streams (SKY-1059)."""
+
+    index: int
+    tool: str
+    extractor: _NativeSubmitArgExtractor
+    held: str = ""
+    fed_at: float = float("-inf")
 
 
 class PiBridgeError(RuntimeError):
@@ -439,7 +459,9 @@ class PiEventTranslator:
     The reply reaches the user through a reply tool (``submit``) whose
     argument streams as ``message_patch``; a plain-text final answer streams
     the same way. Text written beside a tool call is taken back with
-    ``message_reset``, as the old loop never showed it.
+    ``message_reset``, as the old loop never showed it. An artifact write
+    tool's ``content`` argument streams as ``tool_args_patch``
+    ``{index, tool, chunk}``, keyed like its ``tool_pending`` row.
     """
 
     def __init__(
@@ -466,6 +488,8 @@ class PiEventTranslator:
         self._text_reply = ""
         self._reply_index: int | None = None
         self._tool_index: dict[int, int] = {}
+        # One extractor per streamed call, keyed by its content index in the message.
+        self._content: dict[int, _StreamedCall] = {}
         self.error: str | None = None
         self.settled = False
 
@@ -501,6 +525,7 @@ class PiEventTranslator:
             self._extractor.reset()
             self._reply_index = None
             self._tool_index = {}
+            self._content = {}
             self._emit({"event": TOOL_PENDING_CLEAR_EVENT, "data": {}})
         elif kind == "message_update":
             self._update(event.get("assistantMessageEvent") or {})
@@ -534,8 +559,36 @@ class PiEventTranslator:
                 self._reply_index = content_index
             elif tool and tool not in self._skip:
                 self._emit({"event": TOOL_PENDING_EVENT, "data": {"index": index, "tool": tool}})
-        elif kind == "toolcall_delta" and update.get("contentIndex") == self._reply_index:
-            self._patch(self._extractor.feed(update.get("delta") or ""))
+                if tool in STREAMED_CONTENT_TOOLS:
+                    self._content[content_index] = _StreamedCall(index, tool, _NativeSubmitArgExtractor(_STREAMED_ARG))
+        elif kind == "toolcall_delta":
+            content_index = update.get("contentIndex")
+            if content_index == self._reply_index:
+                self._patch(self._extractor.feed(update.get("delta") or ""))
+            elif content_index in self._content:
+                self._stream_content(self._content[content_index], update.get("delta") or "", flush=False)
+        elif kind == "toolcall_end" and update.get("contentIndex") in self._content:
+            self._stream_content(self._content[update.get("contentIndex")], "", flush=True)
+
+    def _stream_content(self, call: _StreamedCall, delta: str, *, flush: bool) -> None:
+        """Send the new text of an artifact call's ``content``, at most once per interval.
+
+        Args:
+            call: The streamed call.
+            delta: The next piece of the call's JSON arguments.
+            flush: Whether to send held text now, as the call's arguments are complete.
+        """
+        call.held += delta
+        now = monotonic()
+        if not call.held or (not flush and now - call.fed_at < ARGS_PATCH_INTERVAL):
+            return
+        call.fed_at = now
+        chunk = call.extractor.feed(call.held)
+        call.held = ""
+        if chunk:
+            self._emit(
+                {"event": TOOL_ARGS_PATCH_EVENT, "data": {"index": call.index, "tool": call.tool, "chunk": chunk}}
+            )
 
     def _end(self, message: dict[str, Any]) -> None:
         """Settle one finished message.

@@ -18,10 +18,10 @@
 
 Skynet 就係 Optimize Anything：每次運行都會最佳化一個倉庫。喺兩個選擇入面揀一個：
 
-- **用現有倉庫**：最佳化你已經連接咗嘅 GitHub 倉庫入面嘅程式碼。
-- **建立新倉庫**：Skynet 會喺你個帳戶建立一個新嘅 GitHub 倉庫。助手會根據你嘅任務同資料寫第一個解決方案。呢個解決方案就係起始版本。
+- **用現有倉庫**：最佳化你已經連接咗嘅 GitHub、GitLab 或者 Bitbucket 倉庫入面嘅程式碼。
+- **建立新倉庫**：Skynet 會喺你個 GitHub、GitLab 或者 Bitbucket 帳戶建立一個新倉庫。助手會根據你嘅任務同資料寫第一個解決方案。呢個解決方案就係起始版本。
 
-開始之前，喺 **設定 → 連接器** 連接 GitHub。
+開始之前，喺 **設定 → 連接器** 連接 GitHub、GitLab 或者 Bitbucket。
 
 ### 用現有倉庫
 
@@ -36,10 +36,10 @@ Skynet 就係 Optimize Anything：每次運行都會最佳化一個倉庫。喺�
 
 設定以下欄位：
 
-- **名稱**：新倉庫嘅名稱。你個 GitHub 帳戶唔可以已經有同名嘅倉庫。
-- **私人** 或者 **公開**：邊個可以喺 GitHub 睇到呢個倉庫。
+- **名稱**：新倉庫嘅名稱。你喺託管平台嘅帳戶唔可以已經有同名嘅倉庫。
+- **私人** 或者 **公開**：邊個可以喺託管平台睇到呢個倉庫。
 
-Skynet 會將每個候選版本推去佢自己嘅分支。`skynet/best` 分支指住最佳版本。
+喺 GitHub 上面，Skynet 會將每個候選版本推去佢自己嘅分支。`skynet/best` 分支指住最佳版本。喺 GitLab 同 Bitbucket 上面，當最佳版本贏過起始版本，Skynet 會用佢開一個草稿 merge request（Bitbucket 係 pull request）。
 
 ## 步驟 2：輸入
 
@@ -91,8 +91,6 @@ Skynet 會將每個候選版本推去佢自己嘅分支。`skynet/best` 分支�
 ### 評分器
 
 寫 `scorer.py`。佢定義 `score(repo_path, case, output=None)`，並回傳一個分數同回饋。評分器會讀 `output`，即係 `[run]` 入口為嗰個案例回傳嘅嘢。評分器唔會喺版本嘅資料夾入面運行，亦唔會由儲存庫匯入程式碼。助手可以幫你寫。睇 [指標同評分器](/docs/concepts/scorers)。
-
-個倉庫可以有一個 `serve.py` 檔案，入面有 `def serve(input)`。運行完之後，Skynet 會用佢嚟提供最佳版本。睇 [睇結果](/docs/guides/results)。
 
 ### 密鑰
 

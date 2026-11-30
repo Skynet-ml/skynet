@@ -1,4 +1,4 @@
-import type { ExecutionBudget, JobExecutionBudget } from "./execution-budget";
+import type { JobExecutionBudget } from "./execution-budget";
 import type { ApiSource } from "@/shared/lib/api-route";
 
 export type JobStatus =
@@ -373,7 +373,8 @@ export interface BlackboxScorer {
 }
 
 export interface BlackboxBudget {
-  max_scorer_runs: number;
+  /** ``null`` sets no scorer-run limit; the spending limit stops the run. */
+  max_scorer_runs: number | null;
   max_iterations?: number | null;
 }
 
@@ -407,9 +408,26 @@ interface BlackboxRepoSource {
   environment?: { outcome?: { target?: number | null }; proposer_entry?: string[] } | null;
 }
 
+/**
+ * A folder on this computer, optimized as a whole (desktop local mode only). The run
+ * packs a copy of the folder and never writes the folder itself.
+ */
+interface BlackboxLocalRepoSource {
+  provider: "local";
+  /** The folder's absolute path. */
+  path: string;
+  editable_paths: string[];
+  secrets?: BlackboxRepoSecret[];
+  /** Setup draft files by folder path; the server writes them over the copy before the run. */
+  draft_files?: Record<string, string>;
+  /** Folder files the setup deleted; the server removes them from the copy before the run. */
+  draft_deleted?: string[];
+  environment?: BlackboxRepoSource["environment"];
+}
+
 export interface BlackboxTarget {
   kind: "text" | "agent" | "repo";
-  repo?: BlackboxRepoSource | null;
+  repo?: BlackboxRepoSource | BlackboxLocalRepoSource | null;
   harness?: BlackboxHarness;
   model?: string | null;
   timeout_seconds?: number;
@@ -433,10 +451,6 @@ export interface BlackboxProposer {
   run_command?: string | null;
   max_candidates_per_iter?: number | null;
   ralph?: boolean;
-  max_no_eval_seconds?: number | null;
-  // Caps tool calls per candidate for every coding-agent proposer, and for
-  // ShinkaEvolve's agent editor.
-  max_tool_calls?: number | null;
   // Local desktop build only: run the proposer as this signed-in CLI on the
   // host, confined to the run workspace unless the user grants full access.
   host_cli?: "codex" | "claude" | null;
@@ -503,6 +517,8 @@ export interface BlackboxRunRequest {
   scorer: BlackboxScorer;
   cases?: Array<Record<string, unknown>> | null;
   staged_dataset_id?: string | null;
+  /** A library dataset the server reads by reference; never sent with cases or a staged id. */
+  source_dataset_id?: string | null;
   input_fields?: string[];
   expected_field?: string | null;
   seed?: number | null;
@@ -525,6 +541,9 @@ export interface BlackboxRunRequest {
   // and BYOK calls run normally.
   economy_mode?: boolean;
   max_cost_cents?: number | null;
+  // A This Mac run's budget: the share of each CLI plan limit it may use, as
+  // an absolute percent of that limit. Null for no limit and for a Remote run.
+  plan_shares?: Array<{ cli: "codex" | "claude"; limit: string; percent: number }> | null;
   estimated_cents_low?: number | null;
   estimated_cents_high?: number | null;
 }
@@ -724,31 +743,6 @@ export interface OptimizationPayloadResponse {
   optimization_id: string;
   optimization_type: OptimizationType;
   payload: Record<string, unknown>;
-}
-
-export interface ServeInfoResponse {
-  optimization_id: string;
-  endpoint_url?: string | null;
-  module_name: string;
-  optimizer_name: string;
-  model_name: string;
-  input_fields: string[];
-  output_fields: string[];
-  instructions?: string | null;
-  /** Example input values (from a demo or the dataset) to prefill usage snippets. */
-  sample_inputs?: Record<string, string>;
-  /** Whether the run's owner turned serving on; serve calls refuse while it is off. */
-  serving_enabled?: boolean;
-}
-
-export interface ServeResponse {
-  optimization_id: string;
-  outputs: Record<string, unknown>;
-  input_fields: string[];
-  output_fields: string[];
-  model_used: string;
-  cents_charged?: string | null;
-  budget?: ExecutionBudget | null;
 }
 
 export interface CatalogModel {

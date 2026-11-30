@@ -32,7 +32,6 @@ from sqlalchemy.orm import Session
 
 from .. import run_log
 from ..api.model_catalog import agent_model_id, catalog_snapshot, lowest_effort_from_low
-from ..api.routers.package_registry import package_registry_for
 from ..billing.budgets import BudgetError
 from ..billing.host_agent import HOST_AGENT_TOKEN_KEY, _proposer_model_extra
 from ..billing.model_gateway import EMBEDDING_ROUTE_KEY, MCP_RELAY_ROUTE_KEY, ROUTE_KEY
@@ -118,7 +117,7 @@ from ..service_gateway.optimization.blackbox.repo_constraints import (
 )
 from ..service_gateway.optimization.blackbox.repo_scorer import _SUPERVISOR_BOOT, RepoScorer
 from ..service_gateway.optimization.blackbox.repo_services import box_mcp_config, plan_roles
-from ..service_gateway.optimization.blackbox.repo_setup import infer_setup_command
+from ..service_gateway.optimization.blackbox.repo_setup import SetupPlan, apt_packages, infer_setup_command
 from ..service_gateway.optimization.blackbox.repo_tree import (
     EXPLOITS_DIR,
     REPO_SNAPSHOT_KEY,
@@ -149,6 +148,7 @@ from ..service_gateway.optimization.blackbox.rule_judge import (
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec, UserImage
 from ..service_gateway.optimization.blackbox.sandbox_scorer import RUNNER_SOURCE, ScorerGateway, scorer_gateway
 from ..service_gateway.optimization.blackbox.service import CASE_SPLIT_KEY
+from .local_folder import ensure_runs_here, is_local, snapshot_folder
 from .repo_gate import RepoGateError, check_draft_base, check_hidden, metric_import_warnings, sandbox_place
 from .scoped_relay import McpRelay
 
@@ -277,20 +277,6 @@ def is_repo_payload(payload: dict[str, Any]) -> bool:
     """
     target = payload.get("target")
     return isinstance(target, dict) and target.get("kind") == "repo" and isinstance(target.get("repo"), dict)
-
-
-def saved_index_url(engine: Any, username: str) -> str:
-    """Read the package index the account saved, or the PyPI default.
-
-    Args:
-        engine: SQLAlchemy engine for the account settings.
-        username: Owner of the run.
-
-    Returns:
-        The index URL the proposer's box may install from.
-    """
-    with Session(engine) as session:
-        return package_registry_for(session, username).index_url
 
 
 def hidden_repo_paths(constraints: RepoConstraints | None) -> tuple[str, ...]:
@@ -425,7 +411,9 @@ def stage_repository(
         RepoGateError: When the agent's tree still shows a hidden path from ``hidden_repo_paths``,
             or when the draft files were written on another commit than the one the run starts from.
         RepoFetchError: When the repository cannot be read; without a host
-            connection, the message says to connect the host.
+            connection, the message says to connect the host. A local folder
+            raises :class:`~.local_folder.LocalFolderError` when it cannot be
+            packed, or when the run is not on this computer's Docker box.
     """
     result = copy.deepcopy(payload)
     repo = result["target"]["repo"]
@@ -434,6 +422,7 @@ def stage_repository(
     # a hidden scoring path, so only the parent keeps the drafts.
     drafts = dict(repo.pop("draft_files", None) or {})
     draft_base = repo.pop("draft_base", None)
+    deleted = list(repo.pop("draft_deleted", None) or [])
     # Resolving the secrets empties their list, so read the relay's inputs first.
     secret_bindings = dict(repo.get("secret_bindings") or {})
     secret_allowed_hosts = repo_secret_allowed_hosts(payload)
@@ -444,34 +433,50 @@ def stage_repository(
         vault=ProtectedCredentialVault(engine=engine),
         saved=SavedSecretStore(engine),
     )
-    provider = repo_hosts.provider_of(repo)
-    token = _owner_token(engine, username, provider)
-    try:
-        if provider == repo_hosts.DEFAULT_PROVIDER:
-            commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
-        else:
-            commit = repo.get("commit") or repo_hosts.resolve_commit(
-                provider, token, repo["repository"], repo.get("branch")
-            )
-    except RepoFetchError as error:
-        # A spent rate limit says nothing about whether the repository is public.
-        if token is not None or isinstance(error, RepoRateLimitError):
-            raise
-        raise _anonymous_fetch_error(error, provider) from error
-    if moved := check_draft_base(bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode)):
-        raise RepoGateError(moved)
-    workdir = Path(tempfile.mkdtemp(prefix="app-repo-"))
-    try:
+    local = is_local(repo)
+    # A local source has no host or token, and its commit is known only after packing.
+    provider, token, commit = "", None, ""
+    if local:
+        # A local folder never leaves this computer, so only the local Docker box may run it (SKY-990).
+        ensure_runs_here(result.get("sandbox_provider"))
+    else:
+        provider = repo_hosts.provider_of(repo)
+        token = _owner_token(engine, username, provider)
         try:
-            snapshot = fetch_snapshot(repo["repository"], commit, token, workdir, **repo_hosts.git_kwargs(provider))
+            if provider == repo_hosts.DEFAULT_PROVIDER:
+                commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
+            else:
+                commit = repo.get("commit") or repo_hosts.resolve_commit(
+                    provider, token, repo["repository"], repo.get("branch")
+                )
         except RepoFetchError as error:
-            if token is not None:
+            # A spent rate limit says nothing about whether the repository is public.
+            if token is not None or isinstance(error, RepoRateLimitError):
                 raise
             raise _anonymous_fetch_error(error, provider) from error
+        if moved := check_draft_base(bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode)):
+            raise RepoGateError(moved)
+    workdir = Path(tempfile.mkdtemp(prefix="app-repo-"))
+    try:
+        if local:
+            # The folder's content hash is the commit, so the draft base is checked only after packing.
+            snapshot = snapshot_folder(repo["path"], workdir, repo.get("commit"))
+            commit = snapshot.commit
+            if moved := check_draft_base(
+                bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode), local=True
+            ):
+                raise RepoGateError(moved)
+        else:
+            try:
+                snapshot = fetch_snapshot(repo["repository"], commit, token, workdir, **repo_hosts.git_kwargs(provider))
+            except RepoFetchError as error:
+                if token is not None:
+                    raise
+                raise _anonymous_fetch_error(error, provider) from error
         # The setup draft's files replace the commit's, so every box and the
         # draft's ascent.toml see the tree the user set up.
         try:
-            apply_to_archive(snapshot.archive, drafts, snapshot.readonly_paths)
+            apply_to_archive(snapshot.archive, drafts, snapshot.readonly_paths, deleted=deleted)
         except DraftFileError as error:
             raise ConstraintsError(str(error)) from None
         # A started run passed its first staging under Skynet's older reader, so it re-reads in its forms (SKY-760).
@@ -502,8 +507,7 @@ def stage_repository(
             secret_names=secrets,
         )
         hosts = proposer_hosts(
-            environment.constraints.proposer.network if environment.constraints is not None else None,
-            saved_index_url(engine, username),
+            environment.constraints.proposer.network if environment.constraints is not None else None
         )
         if environment.constraints is not None:
             record["roles"] = plan_roles(environment.constraints, proposer_hosts=hosts)
@@ -592,6 +596,10 @@ def stage_repository(
             "host_cli": None,
         }
         result["proposer"].pop(HOST_CLI_AUTO_KEY, None)
+    elif (result.get("proposer") or {}).get(HOST_CLI_AUTO_KEY):
+        # No engine loop runs a host CLI (SKY-728), so a filled-in one would only bind a host agent that nothing uses.
+        result["proposer"]["host_cli"] = None
+        result["proposer"].pop(HOST_CLI_AUTO_KEY)
     if environment.constraints is not None:
         result["background"] = "\n\n".join(
             part for part in ((result.get("background") or "").strip(), instructions_brief(environment, hidden)) if part
@@ -1149,8 +1157,8 @@ def _rule_judge(
     return judge
 
 
-def infer_repo_setup(payload: dict[str, Any], staged: StagedRepository, gateway: Any) -> str | None:
-    """Fill in the target's setup command from the fetched tree when the client sent none.
+def infer_repo_setup(payload: dict[str, Any], staged: StagedRepository, gateway: Any) -> SetupPlan | None:
+    """Fill in the target's setup command and Debian packages from the fetched tree when the client sent none.
 
     Args:
         payload: Protected payload, updated in place.
@@ -1158,17 +1166,91 @@ def infer_repo_setup(payload: dict[str, Any], staged: StagedRepository, gateway:
         gateway: The run's model gateway, whose optimization model is asked.
 
     Returns:
-        The inferred command, or ``None`` when the client named one or the
-        repository needs no setup.
+        The inferred plan, or ``None`` when the client named a command or the
+        run already recorded its plan.
     """
     target = payload["target"]
-    if (target.get("setup_command") or "").strip():
+    # A resumed run keeps the packages it recorded, also when its command is none (SKY-967).
+    if (target.get("setup_command") or "").strip() or APT_PACKAGES_KEY in target:
         return None
-    command = infer_setup_command(staged.snapshot.archive, ask=_setup_asker(payload, gateway))
-    target["setup_command"] = command
-    return command
+    plan = infer_setup_command(staged.snapshot.archive, ask=_setup_asker(payload, gateway))
+    target["setup_command"] = plan.command
+    if plan.apt_packages:
+        target[APT_PACKAGES_KEY] = list(plan.apt_packages)
+    return plan
 
 
+def apt_dockerfile(base_image: str, packages: tuple[str, ...]) -> str:
+    """Write the Dockerfile that adds Debian packages to Skynet's default image (SKY-967).
+
+    Args:
+        base_image: The default sandbox image.
+        packages: Valid Debian package names.
+
+    Returns:
+        The Dockerfile text, the same for the same base and the same set of names.
+    """
+    names = " ".join(sorted(set(packages)))
+    return (
+        f"FROM {base_image}\n"
+        "USER root\n"
+        "RUN apt-get update \\\n"
+        f" && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends {names} \\\n"
+        " && rm -rf /var/lib/apt/lists/*\n"
+        f"USER {_DEFAULT_IMAGE_USER}\n"
+    )
+
+
+def with_apt_image(staged: StagedRepository, payload: dict[str, Any]) -> StagedRepository:
+    """Give the ``[run]`` box a generated image when setup named Debian packages (SKY-967).
+
+    Args:
+        staged: The staged tree.
+        payload: Protected payload, with the target's packages and the default image.
+
+    Returns:
+        ``staged`` with an ``("apt", dockerfile)`` ``[run]`` source, or ``staged`` unchanged when
+        there are no packages or ascent.toml already names the ``[run]`` image.
+    """
+    packages = apt_packages(payload["target"].get(APT_PACKAGES_KEY) or ())
+    base_image = str((payload.get("_budget_gateway_descriptor") or {}).get("image") or "")
+    if not packages or "run" in staged.box_sources:
+        return staged
+    if not base_image:
+        logger.warning("The run has no default image to build on, so it skips the Debian packages %s", packages)
+        return staged
+    return replace(staged, box_sources={**staged.box_sources, "run": ("apt", apt_dockerfile(base_image, packages))})
+
+
+def prepare_apt_image(staged: StagedRepository, **options: Any) -> StagedRepository:
+    """Build and check only the generated ``[run]`` image, as a setup check does (SKY-967).
+
+    Args:
+        staged: The staged tree, from :func:`with_apt_image`.
+        **options: The keyword arguments of :func:`prepare_box_images`.
+
+    Returns:
+        ``staged`` with the ``[run]`` image, or with the ``[run]`` source removed when this
+        deployment cannot build it; unchanged when the ``[run]`` source is not generated.
+    """
+    source = staged.box_sources.get("run")
+    if source is None or source[0] != "apt":
+        return staged
+    built = prepare_box_images(replace(staged, box_sources={"run": source}), **options)
+    others = {role: value for role, value in staged.box_sources.items() if role != "run"}
+    return replace(
+        staged,
+        box_sources={**others, **built.box_sources},
+        box_images={**staged.box_images, **built.box_images},
+        box_user_images={**staged.box_user_images, **built.box_user_images},
+    )
+
+
+# The payload target key of the Debian packages that setup named (SKY-967).
+APT_PACKAGES_KEY = "apt_packages"
+# backend/Dockerfile ends with ``USER 1001`` (appuser); the generated image must
+# give that user back after its root apt layer, because the image check refuses root.
+_DEFAULT_IMAGE_USER = "1001"
 # The role each box's image check runs as, by the ascent.toml section that names the image.
 _CHECK_ROLES = {"run": "candidate", "metric": "metric"}
 # ``ascent check --image`` ends in about 24 seconds; the rest covers the box start.
@@ -1680,6 +1762,10 @@ for pid in ("self", str(os.getppid())):
     with open(f"/proc/{pid}/maps") as maps:
         for line in maps:
             name = line.rstrip("\n").split(None, 5)[5:]
+            # Docker on Apple silicon maps the host's Rosetta into each amd64 process, but the box cannot see
+            # that path, so the box user cannot change it either (SKY-974). A box that has the path gets checked.
+            if name == ["/run/rosetta/rosetta"] and not os.path.lexists(name[0]):
+                continue
             if name and name[0].startswith("/") and name[0] not in seen:
                 seen.add(name[0])
                 print("file", name[0])
@@ -2341,6 +2427,8 @@ def prepare_box_images(
             fails, or a check fails.
         ImageBuildCancelledError: When ``cancelled`` stopped a build.
     """
+    if not pinned and (staged.box_sources.get("run") or ("",))[0] == "apt":
+        staged = _without_unbuildable_apt(staged, runtime, builder)
     if not staged.box_sources:
         return staged
     # Vercel copies each image into its own registry, keyed by the owner's repository, so it
@@ -2388,6 +2476,7 @@ def prepare_box_images(
                     budget=budget,
                     registry=registry,
                     cancelled=cancelled,
+                    source=kind,
                 )
             if role not in user_images:
                 user_images[role] = _user_image(
@@ -2405,44 +2494,45 @@ def prepare_box_images(
     return replace(staged, box_images=images, box_user_images=user_images, record_facts=facts)
 
 
-def _dockerfile_image(
-    staged: StagedRepository,
-    role: str,
-    dockerfile: str,
-    *,
-    owner_id: str,
-    username: str,
-    builder: ImageBuilder | None,
-    store: Any,
-    budget: Any,
-    registry: ImageRegistry | None,
-    cancelled: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
-    """Reuse or build the image of one box's Dockerfile from the staged start commit.
+def _without_unbuildable_apt(staged: StagedRepository, runtime: Any, builder: ImageBuilder | None) -> StagedRepository:
+    """Drop the generated ``[run]`` image when this deployment cannot build or start it (SKY-967).
+
+    The packages are a setup guess, not the user's choice, so the run keeps
+    today's default image in place of a failure.
+
+    Args:
+        staged: The staged tree, with an ``apt`` ``[run]`` source.
+        runtime: The parent's metered sandbox runtime.
+        builder: The Dockerfile builder, or ``None``.
+
+    Returns:
+        ``staged`` unchanged when the image can be built, or without its ``[run]`` source.
+    """
+    if builder is not None and getattr(runtime, "accepts_user_images", False):
+        return staged
+    reason = DOCKERFILE_UNSUPPORTED.format(role="run") if builder is None else USER_IMAGES_UNSUPPORTED
+    logger.warning("The run skips the image with its setup's Debian packages: %s", reason)
+    sources = {role: value for role, value in staged.box_sources.items() if role != "run"}
+    return replace(staged, box_sources=sources)
+
+
+def _dockerfile_request(
+    staged: StagedRepository, role: str, dockerfile: str, username: str
+) -> tuple[BuildRequest, str]:
+    """Make the build request of a repository Dockerfile from the staged start commit.
 
     Args:
         staged: The staged tree.
         role: ``run`` or ``metric``.
         dockerfile: The Dockerfile's repository path; its folder is the build context.
-        owner_id: Job identity naming the build operation.
         username: The run's owner.
-        builder: The Dockerfile builder, or ``None``.
-        store: The job store.
-        budget: The run's budget runtime, or ``None``.
-        registry: The registry that must still hold a reused build, or ``None``.
-        cancelled: Tells whether the run was cancelled, or ``None``.
 
     Returns:
-        The box's image record: image, digest, source, input hash and build log reference.
+        The build request, and the label that names the Dockerfile in errors.
 
     Raises:
-        BoxImageError: When there is no builder, the context is invalid, or the build fails.
-        ImageBuildCancelledError: When ``cancelled`` stopped the build. If CodeBuild started the
-            build, it keeps only the started record with its CodeBuild id, which account deletion
-            checks (SKY-896).
+        BoxImageError: When a hidden scoring path is or lies inside a link.
     """
-    if builder is None:
-        raise BoxImageError(DOCKERFILE_UNSUPPORTED.format(role=role))
     archive = staged.snapshot.archive
     if role == "run":
         # The candidate image must never hold the hidden scoring files, so its
@@ -2455,14 +2545,66 @@ def _dockerfile_image(
         archive = strip_archive(archive, staged.hidden_paths, staged.workdir / "image-context-run.tgz")
     context = extract_folder(archive, posixpath.dirname(dockerfile) or ".", staged.workdir / f"image-context-{role}")
     request = BuildRequest(context_dir=context, owner=image_owner(username), dockerfile=posixpath.basename(dockerfile))
+    return request, f"[{role}] dockerfile '{dockerfile}'"
+
+
+def _dockerfile_image(
+    staged: StagedRepository,
+    role: str,
+    dockerfile: str,
+    *,
+    owner_id: str,
+    username: str,
+    builder: ImageBuilder | None,
+    store: Any,
+    budget: Any,
+    registry: ImageRegistry | None,
+    cancelled: Callable[[], bool] | None = None,
+    source: str = "dockerfile",
+) -> dict[str, Any]:
+    """Reuse or build the image of one box's Dockerfile from the staged start commit.
+
+    Args:
+        staged: The staged tree.
+        role: ``run`` or ``metric``.
+        dockerfile: The Dockerfile's repository path, whose folder is the build context; for an
+            ``apt`` source, the generated Dockerfile text, built with an empty context (SKY-967).
+        owner_id: Job identity naming the build operation.
+        username: The run's owner.
+        builder: The Dockerfile builder, or ``None``.
+        store: The job store.
+        budget: The run's budget runtime, or ``None``.
+        registry: The registry that must still hold a reused build, or ``None``.
+        cancelled: Tells whether the run was cancelled, or ``None``.
+        source: ``dockerfile`` or ``apt``.
+
+    Returns:
+        The box's image record: image, digest, source, input hash and build log reference.
+
+    Raises:
+        BoxImageError: When there is no builder, the context is invalid, or the build fails.
+        ImageBuildCancelledError: When ``cancelled`` stopped the build. If CodeBuild started the
+            build, it keeps only the started record with its CodeBuild id, which account deletion
+            checks (SKY-896).
+    """
+    if builder is None:
+        raise BoxImageError(DOCKERFILE_UNSUPPORTED.format(role=role))
+    if source == "apt":
+        context = staged.workdir / "image-context-apt"
+        context.mkdir(parents=True, exist_ok=True)
+        (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+        request = BuildRequest(context_dir=context, owner=image_owner(username), dockerfile="Dockerfile")
+        label = "the image with the setup's Debian packages"
+    else:
+        request, label = _dockerfile_request(staged, role, dockerfile, username)
     kind = builder.kind
     try:
         input_hash = compute_input_hash(
             request, builder=kind, platform=CODEBUILD_PLATFORM if kind == CodeBuildImageBuilder.kind else ""
         )
     except ImageBuildError as error:
-        raise BoxImageError(f"[{role}] dockerfile '{dockerfile}': {error}") from error
-    record = {"source": "dockerfile", "input_hash": input_hash}
+        raise BoxImageError(f"{label}: {error}") from error
+    record = {"source": source, "input_hash": input_hash}
     found = store.find_image_build(username, input_hash)
     if found is not None and _still_held(registry, kind, request.owner, found["image"]):
         return {
@@ -2529,10 +2671,7 @@ def _dockerfile_image(
             username, input_hash, builder=kind, image=None, size_bytes=None, log=outcome.log, row_id=row_id
         )
         tail = outcome.log_tail.strip()
-        raise BoxImageError(
-            f"[{role}] dockerfile '{dockerfile}' did not build: {outcome}"
-            + (f"\n\nBuild log tail:\n{tail}" if tail else "")
-        )
+        raise BoxImageError(f"{label} did not build: {outcome}" + (f"\n\nBuild log tail:\n{tail}" if tail else ""))
     build_id = store.save_image_build(
         username,
         input_hash,
@@ -3321,9 +3460,8 @@ def bind_repo_scorer(
         RepoWorkspace(
             runtime=parent_runtime,
             spec=SandboxSpec(
-                # The descriptor's lifetime is the guest's, which a per-run deadline
-                # shortens (SKY-572). This box opens before the guest and must outlive
-                # it, so it asks for the parent profile maximum.
+                # This box serves the whole run, so it asks for the parent profile
+                # maximum. The descriptor gives the guest the same lifetime (SKY-1034).
                 lifetime_seconds=parent_runtime.max_lifetime_seconds,
                 image=descriptor["image"],
                 network_disabled=not hosts,
@@ -3591,7 +3729,7 @@ def _scored_candidate(candidate: Any, hidden_paths: tuple[str, ...]) -> Any:
 def drop_hidden_edits(result: dict[str, Any], hidden_paths: tuple[str, ...]) -> None:
     """Replace every version a finished result records with the change the scorer scored.
 
-    Serving, download and publishing all read these fields, so a version's
+    Download and publishing both read these fields, so a version's
     edit to a hidden path, ``ascent.toml`` included, never leaves the run
     (SKY-353, E62).
 
@@ -4126,9 +4264,12 @@ def publish_improvement(
     Returns:
         What was recorded under ``details.pull_request`` (or
         ``details.candidate_branches`` for a created repository), or ``None``
-        when the run did not improve an existing repository.
+        when the run did not improve an existing repository or ran on a local folder.
     """
     drop_hidden_edits(result, staged.hidden_paths)
+    # A local folder has no host to push to; Apply on this computer takes the version (SKY-990).
+    if is_local(payload["target"]["repo"]):
+        return None
     if payload["target"]["repo"].get("created_by_skynet"):
         return publish_candidates(
             result, payload, staged, username=username, engine=engine, optimization_id=optimization_id

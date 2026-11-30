@@ -1,6 +1,7 @@
 "use client";
 
 import type { OptimizationPayloadResponse, OptimizationStatusResponse } from "@/shared/types/api";
+import type { ApiSource } from "@/shared/lib/api-route";
 import { BlackboxConfigCard } from "./BlackboxConfig";
 
 /**
@@ -10,11 +11,17 @@ import { BlackboxConfigCard } from "./BlackboxConfig";
 export function ConfigTab({
   job,
   payload,
+  source,
 }: {
   job: OptimizationStatusResponse;
   payload: OptimizationPayloadResponse | null;
+  source?: ApiSource;
 }) {
   return (
-    <BlackboxConfigCard job={job} payload={(payload?.payload ?? {}) as Record<string, unknown>} />
+    <BlackboxConfigCard
+      job={job}
+      payload={(payload?.payload ?? {}) as Record<string, unknown>}
+      source={source}
+    />
   );
 }

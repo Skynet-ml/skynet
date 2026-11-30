@@ -49,7 +49,7 @@ Skynet 會喺你嘅 GitHub 帳戶建立呢個倉庫。助手會根據你嘅任�
 
 - 優化器保留 **Auto**。
 - 揀一個 **反思模型**。優化器用佢嚟寫新版本。呢個模型係必填。
-- 喺 **預算** 下面，**評分器最多運行次數** 保留預設嘅 200。
+- 喺 **預算** 下面，**評分器最多運行次數** 留空。咁就由總預算停止運行。
 
 想揀指定引擎，請睇 [引擎](/docs/concepts/engines)。
 
@@ -73,7 +73,7 @@ def score(repo_path, case, output=None):
     return {"score": 0.0, "feedback": f"Expected '{want}', got '{got}'."}
 ```
 
-`case["input"]` 裝住一個案例嘅輸入欄。`case["expected"]` 裝住輸出欄，用欄名做 key。倉庫有一個 `serve.py` 檔案，入面有 `def serve(input)`。`[run]` 入口會呼叫佢，`output` 就係佢嘅回傳值。評分器喺一個只裝住你啲指標檔案、冇版本程式碼嘅獨立沙盒入面運行，所以佢唔可以匯入 `serve.py`。運行完之後，Skynet 會用同一個函數嚟提供最好嗰個版本。
+`case["input"]` 裝住一個案例嘅輸入欄。`case["expected"]` 裝住輸出欄，用欄名做 key。倉庫有一個 `serve.py` 檔案，入面有 `def serve(input)`。`[run]` 入口會呼叫佢，`output` 就係佢嘅回傳值。評分器喺一個只裝住你啲指標檔案、冇版本程式碼嘅獨立沙盒入面運行，所以佢唔可以匯入 `serve.py`。
 
 然後運行檢查。檢查會喺沙盒入面，喺起始版本上運行你嘅安裝步驟、`[run]` 入口同評分器。檢查通過之後，你先可以開始運行。
 

@@ -271,8 +271,8 @@ U+2066 to U+2069), because they can hide what a command does.
   named folder.
 - `entry` and `setup` cannot contain `__ASCENT_MODEL_KEY__` or an older key
   token. The command reads the relay key from `ASCENT_MODEL_KEY`.
-- Limits in this version: `[proposer] mcp` with `entry` fails the setup
-  check, and the run's tool-call limit does not apply to your command.
+- Limit in this version: `[proposer] mcp` with `entry` fails the setup
+  check.
 
 ## Direction: `[metric] direction`
 
@@ -958,6 +958,21 @@ box, and the run budget pays for the copy. The box runs linux/amd64, so an
 index gives only its linux/amd64 image. One limit stays: a hardening run
 does not support a user image yet.
 
+### Debian packages that setup names
+
+When the run infers its setup command, the model can also name Debian
+packages, such as a C library or a compiler. Setup never runs `apt-get` or
+`sudo` itself. When `[run]` sets no `image` or `dockerfile`, the run then
+builds a `[run]` image: Skynet's sandbox image plus one
+`apt-get install -y --no-install-recommends` layer of the sorted package
+names. The run keeps only valid Debian names. The build and its image check
+follow the `dockerfile` rules above, and the build is charged in the same
+way. The same base image and the same names reuse the earlier build. The
+setup check builds the image too, and a resume uses the image that the run
+pinned. With no packages, or with no image builder in the deployment, the
+run uses Skynet's sandbox image. A `[run]` `image` or `dockerfile` always
+wins over the packages.
+
 ## The metric: `[metric] entry`
 
 `[metric] entry` names the metric. It has two forms:
@@ -1386,7 +1401,7 @@ catch the failure in the program, as above, and let the metric score it.
 | --- | --- |
 | `[paths] editable` | The parent checks every version before it is scored or published. A path outside the approved editable paths fails the setup check. |
 | `[paths] protected` | The parent rejects a version that changes a protected path, in its patch or while its code runs. A write that the code undoes before it exits also counts. The rejection names the path and the rule, with secret values hidden. `ascent.toml` itself is always protected and hidden. |
-| `[proposer] network` | The proposer's box reaches the model relay and nothing else, except the hosts below. With no `network` key, it also reaches the package registries: the account's saved Python index (default `pypi.org` and `files.pythonhosted.org`) and `registry.npmjs.org`. A custom index replaces the PyPI hosts with the index's own host. `network = []` gives the relay only. `network = ["docs.python.org"]` gives the relay, the registries and that host. The run record shows the effective hosts under `roles`. |
+| `[proposer] network` | The proposer's box reaches the model relay and nothing else, except the hosts below. With no `network` key, it also reaches the package registries: `pypi.org`, `files.pythonhosted.org` and `registry.npmjs.org`. `network = []` gives the relay only. `network = ["docs.python.org"]` gives the relay, the registries and that host. The run record shows the effective hosts under `roles`. |
 | `[proposer] entry`, `[proposer] setup` | The command runs as the run's proposer, in the proposer's box, in the repository checkout, under the `[proposer]` rules. The repository files that `entry` and `setup` name by exact path are protected. Put the proposer's folder in `[paths] protected` to protect the files that it imports. A proposer that the run names replaces it. Only a single AutoResearch or Meta-Harness run can use it today; every other run refuses it. |
 | `[setup] command` | Runs once on the starting commit, in its own box, with package-registry network and no secrets. No version runs in that box. |
 | `[metric] setup` | Runs once in the metric setup box, in the folder of the metric files, with package-registry network and no secrets. No version file is in that box. A failure stops the run before the first version. |
@@ -1424,20 +1439,28 @@ catch the failure in the program, as above, and let the metric score it.
     `opencode`, `pi` or `aider`), a `run_command`, an `install_command` and
     a `host_cli` in the run request.
   - GEPA, Best-of-N and AutoSaddler make model calls only. They also refuse
-    a `max_tool_calls` other than the default, `[proposer] mcp` and
-    `[proposer] services`. They apply the reasoning effort.
-  - Only AutoResearch applies `ralph` and `max_no_eval_seconds`, and only
-    Meta-Harness applies `max_candidates_per_iter`. Auto applies all three.
-    Every other engine refuses a value other than the default (`ralph =
-    true`, `max_no_eval_seconds = 1800`, `max_candidates_per_iter = 3`).
+    `[proposer] mcp` and `[proposer] services`. They apply the reasoning
+    effort.
+  - Only AutoResearch applies `ralph`, and only Meta-Harness applies
+    `max_candidates_per_iter`. Auto applies both. Every other engine refuses
+    a value other than the default (`ralph = true`,
+    `max_candidates_per_iter = 3`).
   - ShinkaEvolve refuses the same settings as GEPA. With the `agent`
-    editor, it applies `max_tool_calls`, `[proposer] mcp` and the reasoning
-    effort, and it refuses `[proposer] services`. It does not support a
-    `[proposer] mcp` server with `headers` yet, so it refuses one. MCP
-    servers with no headers still work. SKY-840 lifts this limit.
+    editor, it applies `[proposer] mcp` and the reasoning effort, and it
+    refuses `[proposer] services`. It does not support a `[proposer] mcp`
+    server with `headers` yet, so it refuses one. MCP servers with no
+    headers still work. SKY-840 lifts this limit.
   - AutoResearch and Meta-Harness, and Auto, which runs their lanes, apply
-    `max_tool_calls` and `[proposer] services`. They refuse `[proposer] mcp`
-    and a reasoning effort.
+    `[proposer] services`. They refuse `[proposer] mcp` and a reasoning
+    effort.
+  - A run has no tool-call cap, no run deadline and no no-score time
+    setting (SKY-1034). The scorer-run cap and the spending budget stop a
+    run. An older request that holds `max_tool_calls`,
+    `max_no_eval_seconds` or `deadline_seconds` still loads, and the run
+    ignores these keys. One accepted limit (Gilad, 2026-11-28): a run from
+    before SKY-1032 stores a tool-call cap of 100. If one of its sessions
+    ended at that cap, the run cannot recover on the new code. Its replay
+    does not match the recorded steps, and the run fails.
 - A service or MCP server that breaks the secret rules below.
 - An unknown section, or a setting that the format does not define in any
   section. A missing `version`, a `version` that is not `1`, or invalid TOML.
@@ -1532,19 +1555,23 @@ mcp = "eval/.mcp.json"
 - Secrets appear only as `${NAME}` in `headers`. A value that looks like a real key fails with a message that says
   to use a placeholder. The old `secrets = [...]` key fails with a message
   that says to move each name into `headers`.
-- An API that reads its key from the URL query gets a `query` table. Each
-  value must be exactly one `${NAME}`; any other value fails the setup
-  check. For `[run]` and `[metric]` calls, the relay adds the filled
-  parameters to the URL in the parent. It drops any parameter of the same
-  name that the code sends, and it removes the value from the answer, as
-  for headers. Only `[run]` and `[metric]` can list a service with a
-  `query`; the setup check refuses it in `[proposer]` and `[target.<name>]`.
+- A secret goes only in a request header, never in a URL (SKY-1000). A URL
+  goes into logs that Skynet cannot mask. Put the key of an API in
+  `headers`, also when the API can read it from the URL query.
 
   ```toml
   [services.geocode]
   url = "https://maps.googleapis.com/maps/api/geocode"
-  query = { key = "${GOOGLE_MAPS_KEY}" }
+  headers = { X-Goog-Api-Key = "${GOOGLE_MAPS_KEY}" }
   ```
+- A `query` table holds plain values only, such as `{ format = "json" }`.
+  A `${NAME}` in a `query` value fails the setup check. The relay adds the
+  parameters to the URL in the parent, and drops any parameter of the same
+  name that the code sends.
+- The relay refuses a request whose URL or body holds `${NAME}` for a
+  secret of the run, also to the secret's own host. The call fails with
+  "secret NAME can go only in a request header" and the host name. The run
+  record shows the call as `refused`.
 - Each secret goes to one host only: the host of the `url` that uses it. A
   file that sends the same `${NAME}` to two hosts fails.
 - A `[proposer] mcp` server with `headers` owns its host alone. The edge
@@ -1554,14 +1581,14 @@ mcp = "eval/.mcp.json"
   - two servers with `headers` use one host;
   - a server with no `headers` uses the host of a server with `headers`;
   - the proposer's network reaches that host: a `[proposer] network` entry,
-    a package registry or the account's saved package index. A suffix entry
-    such as `*.example.com` counts when it matches the host, and also when
-    the host is `example.com` itself.
+    or a package registry. A suffix entry such as `*.example.com` counts
+    when it matches the host, and also when the host is `example.com`
+    itself.
 
   The check ignores case and a trailing dot, so `MCP.example.com.` is
   `mcp.example.com`. To fix it, give each server with `headers` its own
   host, or remove its `headers`, or remove the host from `[proposer]
-  network` or the saved package index.
+  network`.
 - The run, not the repository, says where each user secret may go. Each
   secret in `target.repo.secrets` has `allowed_hosts`: up to 20 entries, each
   an exact host (`api.example.com`) or a suffix (`*.example.com`, which

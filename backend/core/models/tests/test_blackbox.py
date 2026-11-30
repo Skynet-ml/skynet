@@ -321,6 +321,94 @@ def test_repository_must_be_owner_slash_name(repository: str) -> None:
         BlackboxRepoSource(repository=repository, editable_paths=["src"])
 
 
+def _local_source(path: str, **fields: Any) -> dict[str, Any]:
+    """Build a local folder source.
+
+    Args:
+        path: The folder path.
+        **fields: Extra source fields.
+
+    Returns:
+        The source data.
+    """
+    return {"provider": "local", "path": path, "editable_paths": ["."], **fields}
+
+
+def test_a_local_source_names_itself_after_its_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """The server fills ``repository`` from the folder name and normalizes the path (SKY-990)."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    folder = tmp_path / "my app!"
+    folder.mkdir()
+
+    source = BlackboxRepoSource.model_validate(_local_source(f"{folder}/./", repository="evil/other"))
+
+    assert source.repository == "local/my-app-"
+    assert source.path == str(folder)
+
+
+@pytest.mark.parametrize(
+    ("fields", "local_mode", "message"),
+    [
+        ({"path": "relative/app"}, True, "absolute path"),
+        ({"branch": "main"}, True, "no branch"),
+        ({"path": "/no/such/folder/here"}, True, "does not exist"),
+        ({}, False, "A local folder runs only on this computer."),
+    ],
+    ids=["relative-path", "branch", "missing-folder", "hosted-deployment"],
+)
+def test_a_local_source_is_refused_when_it_cannot_run_here(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, fields: dict[str, Any], local_mode: bool, message: str
+) -> None:
+    """A local source needs local mode and an existing absolute folder, and has no branch."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", local_mode)
+
+    with pytest.raises(ValidationError, match=message):
+        BlackboxRepoSource.model_validate({**_local_source(str(tmp_path)), **fields})
+
+
+def test_a_linked_local_folder_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """Staging never follows a linked root, so the request check refuses one too."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "alias").symlink_to(real)
+
+    with pytest.raises(ValidationError, match="does not exist or is not a folder"):
+        BlackboxRepoSource.model_validate(_local_source(str(tmp_path / "alias")))
+
+
+def test_a_stored_local_run_loads_after_its_folder_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """History still loads on another deployment or after the folder moved."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", False)
+
+    source = BlackboxRepoSource.model_validate(
+        _local_source("/gone/app"), context=blackbox_models.STORED_PAYLOAD_CONTEXT
+    )
+
+    assert source.repository == "local/app"
+
+
+def test_only_a_local_source_takes_a_path() -> None:
+    """A hosted repository never reads a folder on this computer."""
+    with pytest.raises(ValidationError, match="Only a local source takes a path"):
+        BlackboxRepoSource(repository="octo/hello", editable_paths=["src"], path="/tmp")
+
+
+@pytest.mark.parametrize(("provider", "allowed"), [(None, True), ("docker", True), ("vercel", False)])
+def test_a_local_run_refuses_a_remote_sandbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, provider: str | None, allowed: bool
+) -> None:
+    """A local folder never leaves this computer, so only the local Docker box runs it."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    request = _repo_request(target={"kind": "repo", "repo": _local_source(str(tmp_path))}, sandbox_provider=provider)
+
+    if allowed:
+        assert BlackboxRunRequest.model_validate(request).target.repo.provider == "local"  # type: ignore[union-attr]
+    else:
+        with pytest.raises(ValidationError, match=r"A local folder runs only on this computer\."):
+            BlackboxRunRequest.model_validate(request)
+
+
 def test_repo_run_needs_a_python_scorer() -> None:
     """A remote endpoint never sees the checkout, so a repository run is scored by Python code."""
     with pytest.raises(ValidationError, match="scored by Python code"):
@@ -501,3 +589,88 @@ def test_a_command_metric_scorer_needs_no_metric_code() -> None:
     assert request.scorer.metric_code is None
     with pytest.raises(ValidationError, match="needs metric_code"):
         BlackboxRunRequest.model_validate(_repo_request(scorer={"kind": "python"}))
+
+
+def test_only_a_local_source_takes_deleted_draft_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """A local source keeps each clean deleted path once; a hosted one refuses them (SKY-997)."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+
+    source = BlackboxRepoSource.model_validate(_local_source(str(tmp_path), draft_deleted=["a.py", "a.py", "b/c.py"]))
+
+    assert source.draft_deleted == ["a.py", "b/c.py"]
+    with pytest.raises(ValidationError, match="Only a local source"):
+        BlackboxRepoSource(repository="acme/app", editable_paths=["src"], draft_deleted=["a.py"])
+
+
+def test_a_file_swapped_with_a_folder_keeps_its_delete(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """A deleted file under a written path, or above one, is no conflict: the deletes go first (SKY-997)."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+
+    source = BlackboxRepoSource.model_validate(
+        _local_source(
+            str(tmp_path), draft_deleted=["config", "pkg/a.py"], draft_files={"config/a.py": "x\n", "pkg": "p\n"}
+        )
+    )
+
+    assert source.draft_deleted == ["config", "pkg/a.py"]
+
+
+@pytest.mark.parametrize(
+    ("deleted", "drafts", "message"),
+    [
+        (["ascent.toml"], {}, "cannot delete ascent.toml"),
+        (["a.py"], {"a.py": "x\n"}, "both written and deleted"),
+        (["../a.py"], {}, "must stay inside"),
+    ],
+    ids=["ascent-toml", "same-path", "outside"],
+)
+def test_a_deleted_draft_path_that_cannot_be_deleted_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, deleted: list[str], drafts: dict[str, str], message: str
+) -> None:
+    """The contract file, a written path and a path outside the folder cannot be deleted."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+
+    with pytest.raises(ValidationError, match=message):
+        BlackboxRepoSource.model_validate(_local_source(str(tmp_path), draft_deleted=deleted, draft_files=drafts))
+
+
+def test_plan_shares_default_to_no_limit() -> None:
+    """A run without ``plan_shares`` has no plan limit."""
+    assert BlackboxRunRequest.model_validate(_repo_request()).plan_shares is None
+
+
+def test_plan_shares_accept_weekly_and_model_limits() -> None:
+    """A share names its CLI, a weekly or model limit, and a percent."""
+    request = BlackboxRunRequest.model_validate(
+        _repo_request(
+            plan_shares=[
+                {"cli": "codex", "limit": "weekly", "percent": 10},
+                {"cli": "claude", "limit": "model:Sonnet", "percent": 2.5},
+            ]
+        )
+    )
+
+    assert [(share.cli, share.limit, share.percent) for share in request.plan_shares] == [
+        ("codex", "weekly", 10.0),
+        ("claude", "model:Sonnet", 2.5),
+    ]
+
+
+@pytest.mark.parametrize(
+    "share",
+    [
+        {"cli": "droid", "limit": "weekly", "percent": 10},
+        {"cli": "codex", "limit": "daily", "percent": 10},
+        {"cli": "codex", "limit": "model:", "percent": 10},
+        {"cli": "codex", "limit": "weekly", "percent": 0},
+        {"cli": "codex", "limit": "weekly", "percent": 101},
+    ],
+)
+def test_plan_shares_refuse_bad_entries(share: dict[str, Any]) -> None:
+    """An unknown CLI or limit, or a percent outside (0, 100], is refused.
+
+    Args:
+        share: The bad share.
+    """
+    with pytest.raises(ValidationError):
+        BlackboxRunRequest.model_validate(_repo_request(plan_shares=[share]))

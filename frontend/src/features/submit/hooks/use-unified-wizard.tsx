@@ -23,13 +23,15 @@ import {
   useWizardStateOptional,
 } from "@/features/agent-panel";
 import { useConnectors } from "@/features/connectors";
-import { usePricingTerms } from "@/features/billing";
+import { useBalance, usePricingTerms } from "@/features/billing";
 import {
   useExperienceLevel,
   useExperienceOptional,
   type ExperienceLevel,
 } from "@/features/experience";
 import { withSupportedHostCli } from "@/features/local-runtime";
+import { useLocalCliUsage } from "@/features/local-usage";
+import { CALIBRATION_IN_PROGRESS } from "@/features/plan-calibration";
 import { syncPushSubscription } from "@/features/notifications";
 import { readPref, useUserPrefs } from "@/features/settings";
 import {
@@ -41,15 +43,19 @@ import {
   checkAscentToml,
   hostedRunsAvailable,
   webPicked,
+  ApiError,
   isInsufficientFundsError,
   isStorageQuotaError,
   setupDraftApi,
   submitRepoRun,
+  importLocalEnvSecrets,
   listSavedSecrets,
   SAVED_SECRETS_CHANGED_EVENT,
   type SavedSecret,
 } from "@/shared/lib/api";
+import { cliLabel } from "@/features/local-runtime";
 import { runHref, type ApiSource } from "@/shared/lib/api-route";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { requestSandboxProvider, type SandboxProviders } from "@/shared/lib/sandbox-provider";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import {
@@ -57,7 +63,7 @@ import {
   SETUP_SUBMITTED_EVENT,
   clearSetupDraft,
 } from "@/shared/lib/setup-draft";
-import { msg, type MessageKey } from "@/shared/lib/messages";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { getActiveMessages } from "@/shared/lib/runtime-messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
@@ -67,8 +73,27 @@ import type { ColumnRole } from "@/shared/ui/column-role-row";
 import { SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 
 import { emptyModelConfig } from "../constants";
-import { limitCleared as isLimitCleared, restoreSavedLimit } from "../lib/budget-limit";
+import { limitCleared as isLimitCleared, restoreSavedLimit, runBalance } from "../lib/budget-limit";
+import { usePlanBudgetUncapped } from "./use-plan-budget-uncapped";
 import { cloneToSlices } from "../lib/clone-payload";
+import {
+  MODEL_LIMIT_PREFIX,
+  PLAN_SHARE_ABOVE_REMAINDER,
+  PLAN_SHARE_LIMIT_MISSING,
+  WEEKLY_LIMIT,
+  normalizePlanShares,
+  planLimits as computePlanLimits,
+  planReadings,
+  planRemainders as computePlanRemainders,
+  planShareOver as computePlanShareOver,
+  planShareRefused,
+  planSharesRequest,
+  syncPlanShares,
+  type PlanShare,
+  type PlanShareOver,
+} from "../lib/plan-share";
+import { planShareOverMessage } from "../components/PlanShareCard";
+import { shortfallToast } from "../components/v2/shortfall-toast";
 import {
   aggregateTokenSource,
   callHoldKey,
@@ -77,8 +102,8 @@ import {
   storedMetricModel,
   runFloor as computeRunFloor,
   runModels,
+  startingLimitCents,
 } from "../lib/run-floor";
-import { fileNewRun } from "../lib/file-new-run";
 import {
   inputsFromRoles,
   inputsWithRoles,
@@ -89,7 +114,15 @@ import {
   type Row,
 } from "../lib/inputs-mode";
 import { gateReasons, secretHostIssues, withSecretHostIssues } from "../lib/gate-reasons";
-import { contractText, finishedHardeningJobId, repoRunRequest } from "../lib/repo-run";
+import {
+  contractText,
+  envSecretClashesState,
+  envSubmitFailure,
+  withEnvClashes,
+  finishedHardeningJobId,
+  repoRunRequest,
+  withLocalEnvImport,
+} from "../lib/repo-run";
 import {
   WIZARD_HARDENING_KEY,
   WIZARD_SESSION_KEY,
@@ -110,10 +143,13 @@ import { canEnterStep, canMoveForward } from "../lib/wizard-steps";
 import { createStepViewTracker } from "../lib/wizard-telemetry";
 import {
   WIZARD_V2_STEPS,
+  agentRepoFields,
   defaultModels,
   deleteWorkspaceFile,
   initialWizardV2State,
+  isLocalRepo,
   presetEngine,
+  sandboxCatalogForRepo,
   withRepository,
   withTaskPatch,
   type InputsSlice,
@@ -143,6 +179,47 @@ import {
 const ASCENT_TOML = "ascent.toml";
 // The contract check waits this long after the last edit, so typing sends one check.
 const CONTRACT_CHECK_DELAY_MS = 400;
+// The frame's budget toast id, so a plan refusal replaces a held Continue's toast.
+const PLAN_SHARE_TOAST_ID = "submit-budget-shortfall";
+
+/**
+ * The toast text for a server 422 that refuses a plan share. The server
+ * names the CLI and the limit by their ids (`claude`, `model:Opus`), so the
+ * text uses the labels the plan-share card shows.
+ *
+ * Args:
+ *   err: The refusal, with `cli`, `limit` and, when above the remainder,
+ *     `remaining_percent` in its params.
+ *   shares: The shares the run sent, for the refused share's percent.
+ *
+ * Returns:
+ *   The message, or the generic plan-share error when the params are not usable.
+ */
+function planShareRefusalMessage(err: ApiError, shares: readonly PlanShare[]): string {
+  const { cli, limit, remaining_percent: remaining } = err.params ?? {};
+  const known =
+    (cli === "codex" || cli === "claude") &&
+    typeof limit === "string" &&
+    (limit === WEEKLY_LIMIT || limit.startsWith(MODEL_LIMIT_PREFIX));
+  if (known) {
+    const share = shares.find((item) => item.cli === cli && item.limit === limit);
+    if (err.code === PLAN_SHARE_ABOVE_REMAINDER && share && typeof remaining === "number") {
+      return planShareOverMessage({ ...share, remaining });
+    }
+    // The server text has a slot for a model name. The weekly limit has no
+    // translated name for that slot, so it has its own text.
+    if (limit === WEEKLY_LIMIT && err.code === PLAN_SHARE_LIMIT_MISSING) {
+      return formatMsg("submit.budget.plan_share.error.weekly_missing", { cli: cliLabel(cli) });
+    }
+    const text = knownErrorCodeMessage(err.code, {
+      cli: cliLabel(cli),
+      limit: limit.startsWith(MODEL_LIMIT_PREFIX) ? limit.slice(MODEL_LIMIT_PREFIX.length) : limit,
+      remaining_percent: remaining,
+    });
+    if (text) return text;
+  }
+  return userErrorMessage(err, msg("submit.budget.plan_share.error.server"));
+}
 
 /** The draft's repository files other than ascent.toml, or undefined when there are none. */
 function otherFiles(files: Readonly<Record<string, string>>): Record<string, string> | undefined {
@@ -215,7 +292,9 @@ export function hostedRunBlock({
   ].filter((model): model is ModelConfig => Boolean(model));
   if (models.some(isSubscriptionModel)) return "submit.v2.run_on.blocked.cli_model";
   if (request.proposer?.host_cli) return "submit.v2.run_on.blocked.host_cli";
-  if (request.staged_dataset_id) return "submit.v2.run_on.blocked.staged_data";
+  // A library dataset id, like a staged one, names a row on this Mac's server only.
+  if (request.staged_dataset_id || request.source_dataset_id)
+    return "submit.v2.run_on.blocked.staged_data";
   return null;
 }
 
@@ -230,7 +309,8 @@ type Action =
   | { type: "level"; level: ExperienceLevel; optimizerBlocked: boolean }
   | { type: "defaultModels"; models: Record<ModelRole, ModelConfig | null> }
   // Applied to the state it reduces, not a copy from the submit click.
-  | { type: "secretHostIssues"; issues: Record<string, string> };
+  | { type: "secretHostIssues"; issues: Record<string, string> }
+  | { type: "envClashes"; names: string[] };
 
 const stepIndex = (step: WizardStepId) => WIZARD_V2_STEPS.indexOf(step);
 
@@ -259,6 +339,10 @@ function reducer(state: WizardV2State, action: Action): WizardV2State {
     const task = withSecretHostIssues(state.task, action.issues);
     return task === state.task ? state : { ...state, task };
   }
+  if (action.type === "envClashes") {
+    const repo = withEnvClashes(state.task.repo, action.names);
+    return repo === state.task.repo ? state : { ...state, task: { ...state.task, repo } };
+  }
   if (action.slice === "optimizer") {
     return { ...state, optimizer: withOptimizerPatch(state.optimizer, action.patch) };
   }
@@ -284,7 +368,7 @@ const SAMPLE_ROWS = 5;
  * the agent panel decide the inputs and the Output; without an Output every
  * column is an input until inference refines it.
  */
-function inputsFromRows(
+export function inputsFromRows(
   rows: Row[],
   columns: string[],
   label: string | null,
@@ -294,6 +378,7 @@ function inputsFromRows(
   const table = {
     datasetLabel: label,
     stagedDatasetId: stagedId,
+    sourceDatasetId: null,
     columns,
     sampleRows: rows.slice(0, SAMPLE_ROWS),
     rowCount: rows.length,
@@ -310,6 +395,66 @@ function inputsFromRows(
     expectedField: null,
     cases: pairs ? rowsToCases(rows, columns, null) : rows[0] ? [singleInputCase(rows[0])] : [],
   };
+}
+
+/**
+ * Inputs for a library dataset the setup chat picked. The run sends only its
+ * id, so no rows load.
+ *
+ * Args:
+ *   detail: The handoff, with `source_dataset_id`, `name`, `columns`,
+ *     `column_roles` and `row_count`.
+ *
+ * Returns:
+ *   The inputs, or null when the handoff names no library dataset.
+ */
+export function libraryPickInputs(detail: Record<string, unknown>): Partial<InputsSlice> | null {
+  const id = detail.source_dataset_id;
+  if (typeof id !== "string" || !id) return null;
+  const columns = Array.isArray(detail.columns)
+    ? detail.columns.filter((c): c is string => typeof c === "string")
+    : [];
+  const saved = (detail.column_roles ?? {}) as Record<string, unknown>;
+  // As in the agent panel: saved roles count only with an input and an
+  // Output; else no column has a role until the agent sets them.
+  const complete =
+    columns.some((c) => saved[c] === "input") && columns.some((c) => saved[c] === "output");
+  const roles: Record<string, ColumnRole> = {};
+  for (const c of columns) {
+    const role = saved[c];
+    roles[c] = complete && (role === "input" || role === "output") ? role : "ignore";
+  }
+  return {
+    sourceDatasetId: id,
+    stagedDatasetId: null,
+    datasetLabel: typeof detail.name === "string" ? detail.name : null,
+    columns,
+    sampleRows: [],
+    rowCount: typeof detail.row_count === "number" ? detail.row_count : 0,
+    rationale: "",
+    ...inputsFromRoles(columns, roles, []),
+  };
+}
+
+/**
+ * Take a library pick that the setup chat handed over. The wizard's own state
+ * holds the pick from now on, so the session key goes: kept, it would put the
+ * pick into a later setup that the user never gave it.
+ *
+ * Args:
+ *   detail: The handoff detail.
+ *
+ * Returns:
+ *   The inputs, or null when the handoff names no library dataset.
+ */
+export function takeLibraryPick(detail: Record<string, unknown>): Partial<InputsSlice> | null {
+  const picked = libraryPickInputs(detail);
+  if (picked) {
+    try {
+      window.sessionStorage.removeItem(STAGED_HANDOFF_KEY);
+    } catch {}
+  }
+  return picked;
 }
 
 function readWizardSession(): string | null {
@@ -360,11 +505,9 @@ const Ctx = createContext<WizardV2Shell | null>(null);
 /** Holds the one wizard's state, its navigation rules and the submit flow. */
 export function WizardV2Provider({
   accountId,
-  folderId = null,
   children,
 }: {
   accountId: string;
-  folderId?: string | null;
   children: ReactNode;
 }) {
   const level = useExperienceLevel();
@@ -385,8 +528,7 @@ export function WizardV2Provider({
   });
   const [state, dispatch] = useReducer(reducer, undefined, () => {
     if (restored) return restored;
-    const initial = initialWizardV2State(level, readPref("optimizerMaxRuns"));
-    return { ...initial, meta: { ...initial.meta, folderId } };
+    return initialWizardV2State(level, readPref("optimizerMaxRuns"));
   });
   const router = useRouter();
   const { data: session } = useSession();
@@ -432,7 +574,15 @@ export function WizardV2Provider({
   const [runOn, setRunOn] = useState<ApiSource>(() => (webPicked() ? "hosted" : "local"));
   const runSource: ApiSource = hostedChoice && runOn === "hosted" ? "hosted" : "local";
   const modelCatalog = useModelCatalog(runSource);
-  const sandboxProviders = useSandboxProviders(runSource);
+  const serverSandboxes = useSandboxProviders(runSource);
+  // A local folder hides the remote boxes, so the picker and the request keep only the local one.
+  const sandboxProviders: SandboxProviders = useMemo(
+    () =>
+      serverSandboxes.catalog
+        ? { status: "ready", catalog: sandboxCatalogForRepo(serverSandboxes.catalog, state.task.repo) }
+        : serverSandboxes,
+    [serverSandboxes, state.task.repo],
+  );
   // Names and ids only. A repository run sends the saved secrets its
   // ascent.toml names, so a secret saved once serves every run (SKY-641).
   const [savedSecrets, setSavedSecrets] = useState<SavedSecret[]>([]);
@@ -651,6 +801,62 @@ export function WizardV2Provider({
     },
     [budget, patchOptimizer],
   );
+  // The balance that funds the run: the hosted account's for a Web run, the Mac's own otherwise.
+  const { totalCents, available: balanceKnown, shown: shownBalance } = useBalance();
+  const balanceCents = runBalance(
+    runOn,
+    { available: balanceKnown, totalCents },
+    { available: shownBalance.available, totalCents: shownBalance.totalCents },
+  );
+
+  // A This Mac run's budget is a share of each CLI plan limit it uses.
+  const planBudget = runSource === "local" && isLocalMode();
+  usePlanBudgetUncapped(
+    planBudget,
+    state.optimizer.budgetUncapped,
+    state.optimizer.budgetUncappedForced ?? false,
+    setBudgetUncapped,
+    patchOptimizer,
+    state.optimizer.maxCostCents,
+    startingLimitCents(runFloor?.floorCents ?? 0, budget.minimumTotalCents),
+    setMaxCostCents,
+    limitSeen,
+    state.optimizer.limitSet ?? false,
+  );
+  const { report: cliUsage } = useLocalCliUsage();
+  const usageReport = planBudget ? cliUsage : null;
+  const planLimitsKey = JSON.stringify(computePlanLimits(submittedModels, usageReport));
+  const planLimits = useMemo(
+    () => JSON.parse(planLimitsKey) as ReturnType<typeof computePlanLimits>,
+    [planLimitsKey],
+  );
+  const planShares = useMemo(
+    () => state.optimizer.planShares ?? [],
+    [state.optimizer.planShares],
+  );
+  const planShareUncapped = state.optimizer.planShareUncapped ?? false;
+  const setPlanShares = useCallback(
+    (shares: readonly PlanShare[]) => patchOptimizer({ planShares: [...shares] }),
+    [patchOptimizer],
+  );
+  const setPlanShareUncapped = useCallback(
+    (value: boolean) => patchOptimizer({ planShareUncapped: value }),
+    [patchOptimizer],
+  );
+  // New limits start at the default share and dropped ones leave; until the
+  // CLI's reading is ok, a saved model-limit share stays (`syncPlanShares`).
+  useEffect(() => {
+    if (!planBudget) return;
+    const next = syncPlanShares(planShares, planLimits, usageReport);
+    if (next !== planShares) setPlanShares(next);
+  }, [planBudget, planShares, planLimits, usageReport, setPlanShares]);
+  const planRemainders = useMemo(
+    () => computePlanRemainders(usageReport, planLimits),
+    [usageReport, planLimits],
+  );
+  const planShareOver: PlanShareOver | null =
+    planBudget && !planShareUncapped ? computePlanShareOver(planShares, planRemainders) : null;
+
   // The server budget is per page load, so a restored limit is set on it again.
   // A layout effect, so the limit is in place before any screen's own effect runs.
   useLayoutEffect(() => {
@@ -676,6 +882,7 @@ export function WizardV2Provider({
         username,
         tokenSource,
         maxCostCents: budgetUncapped ? null : maxCostCents,
+        planShares: planSharesRequest(planBudget, planShareUncapped, planShares),
         // The ids belong to this app's server; a web run from the Mac cannot resolve them.
         savedSecrets: runSource === "local" ? savedSecrets : [],
         metricCommand,
@@ -687,6 +894,9 @@ export function WizardV2Provider({
     tokenSource,
     budgetUncapped,
     maxCostCents,
+    planBudget,
+    planShareUncapped,
+    planShares,
     sandboxProviders,
     runSource,
     savedSecrets,
@@ -695,7 +905,9 @@ export function WizardV2Provider({
   const exposedCatalog = optimizerCatalog && optimizerCatalog.data_mode === mode ? optimizerCatalog : null;
   const hostedBlock =
     runOn === "hosted"
-      ? hostedRunBlock({
+      ? isLocalRepo(state.task.repo)
+        ? "submit.v2.run_on.blocked.local_folder"
+        : hostedRunBlock({
           request: repoRequest,
           linked: hostedChoice,
           catalog:
@@ -737,8 +949,10 @@ export function WizardV2Provider({
     submittedRef.current = true;
     void deleteSetupDraft(accountId, setupDraftApi);
     forgetWizardSession();
-    // Folders live on the Mac and hold only its own runs.
-    if (source === "local") await fileNewRun(optimizationId, state.meta.folderId);
+    // The sidebar otherwise only refetches on its 30s poll (its live stream
+    // is off while no run is active), so it kept showing "No runs here yet"
+    // after the very first submit.
+    if (source === "local") window.dispatchEvent(new Event("optimizations-changed"));
     const jobUrl = runHref(optimizationId, source);
     setSubmitPhase("splash");
     window.dispatchEvent(new Event("sidebar:collapse"));
@@ -750,6 +964,31 @@ export function WizardV2Provider({
   };
 
   const submitFailed = (err: unknown) => {
+    const envFailure = envSubmitFailure(err);
+    if (envFailure) {
+      if (envFailure.clashes) dispatch({ type: "envClashes", names: envFailure.clashes });
+      toast.error(msg(envFailure.key, envFailure.params));
+      submittingRef.current = false;
+      setSubmitPhase("idle");
+      return;
+    }
+    // The server read the plan limits again and found a share above what is
+    // left, or a share whose limit the plan does not show.
+    if (err instanceof ApiError && planShareRefused(err.code)) {
+      toast.error(shortfallToast(planShareRefusalMessage(err, planShares), null), {
+        toastId: PLAN_SHARE_TOAST_ID,
+      });
+      submittingRef.current = false;
+      setSubmitPhase("idle");
+      return;
+    }
+    // A plan calibration holds every run on this Mac until it ends (SKY-1035).
+    if (err instanceof ApiError && err.code === CALIBRATION_IN_PROGRESS) {
+      toast.error(msg("planCalibration.inProgressToast"));
+      submittingRef.current = false;
+      setSubmitPhase("idle");
+      return;
+    }
     // The storage 409 and the balance 402 each open their own shared modal.
     if (!isStorageQuotaError(err) && !isInsufficientFundsError(err)) {
       // A refused setup check names what to change, such as an unknown connector.
@@ -790,9 +1029,12 @@ export function WizardV2Provider({
         metricCommand,
       );
       const conversationId = runSetupChatId(readSessionValue(SETUP_CHAT_KEY), runOn);
+      // Every local run start imports the folder's .env, so the run gets its
+      // current values (SKY-994).
+      const runRequest = await withLocalEnvImport(request, state.task.repo, importLocalEnvSecrets);
       const result = await submitRepoRun(
         {
-          ...request,
+          ...runRequest,
           ...(hardeningJobId ? { hardening_job_id: hardeningJobId } : {}),
           ...(conversationId ? { conversation_id: conversationId } : {}),
         },
@@ -815,6 +1057,12 @@ export function WizardV2Provider({
     if (submittingRef.current || busy) return;
     if (hostedBlock) {
       toast.error(msg(hostedBlock));
+      return;
+    }
+    if (planShareOver) {
+      toast.error(shortfallToast(planShareOverMessage(planShareOver), null), {
+        toastId: PLAN_SHARE_TOAST_ID,
+      });
       return;
     }
     const blocked = firstBlockedStep();
@@ -978,6 +1226,11 @@ export function WizardV2Provider({
     const adopt = (detail: unknown, fromSession = false) => {
       if (!detail || typeof detail !== "object") return;
       const d = detail as Record<string, unknown>;
+      const picked = takeLibraryPick(d);
+      if (picked) {
+        patchInputs(picked);
+        return;
+      }
       if (!Array.isArray(d.dataset) || d.dataset.length === 0) return;
       const rows = d.dataset as Row[];
       const ws = (d.wizard_state ?? {}) as Record<string, unknown>;
@@ -1041,7 +1294,8 @@ export function WizardV2Provider({
             patchTask({ background: shared.task_background });
           break;
         case "repository": {
-          if (typeof shared.repository !== "string" || !shared.repository) break;
+          // The user picked a folder; the agent cannot swap it for a repository.
+          if (typeof shared.repository !== "string" || !shared.repository || isLocalRepo(repo)) break;
           repo = withRepository(repo, shared.repository);
           patchTask({ repo });
           break;
@@ -1086,6 +1340,15 @@ export function WizardV2Provider({
         case "max_cost_cents":
           if (shared.max_cost_cents !== undefined) setMaxCostCents(shared.max_cost_cents);
           break;
+        case "plan_shares": {
+          const shares = normalizePlanShares(shared.plan_shares);
+          // The agent's contract reads an empty list as "no limit".
+          if (shares) {
+            if (shares.length > 0) setPlanShares(shares);
+            setPlanShareUncapped(shares.length === 0);
+          }
+          break;
+        }
         case "run_code":
           if (typeof shared.run_code === "string") patchWorkspace({ runCode: shared.run_code });
           break;
@@ -1105,6 +1368,15 @@ export function WizardV2Provider({
           for (const [path, text] of Object.entries(shared.workspace_files ?? {}))
             if (typeof text === "string" && state.workspace.files[path] !== text)
               setWorkspaceFile(path, text);
+          break;
+        case "workspace_deleted":
+          // The list comes whole; a file it names leaves the drafts. The list
+          // goes in first, so the last draft's delete keeps the draft commit.
+          if (Array.isArray(shared.workspace_deleted)) {
+            patchWorkspace({ deleted: shared.workspace_deleted });
+            for (const path of shared.workspace_deleted)
+              if (path in state.workspace.files) setWorkspaceFile(path, null);
+          }
           break;
         case "workspace_base":
           if (typeof shared.workspace_base === "string")
@@ -1159,35 +1431,46 @@ export function WizardV2Provider({
       is_private: meta.isPrivate,
       task_objective: task.objective || undefined,
       task_background: task.background || undefined,
-      repository: task.repo.repository.trim() || undefined,
-      repo_provider: task.repo.provider ?? "github",
-      // The agent reads the tree the run starts from: the pinned commit, else the branch.
-      repo_branch: task.repo.commit.trim() || task.repo.branch.trim() || undefined,
+      ...agentRepoFields(task.repo),
       github_connected: githubConnected,
       data_mode: inputs.mode ?? undefined,
       staged_dataset_id: inputs.stagedDatasetId ?? undefined,
+      source_dataset_id: inputs.sourceDatasetId ?? undefined,
       optimizer_choice: optimizer.choice,
       run_code: workspace.runCode || undefined,
       metric_code: workspace.metricCode || undefined,
       ascent_toml: workspace.files[ASCENT_TOML] || undefined,
       // ascent.toml has its own field; the agent sees the other repo files here.
       workspace_files: otherFiles(workspace.files),
+      workspace_deleted: workspace.deleted?.length ? workspace.deleted : undefined,
+      env_secret_clashes: envSecretClashesState(task.repo),
       // Only while drafts exist: the agent pins the first new draft to the commit it reads then.
       workspace_base:
-        Object.keys(workspace.files).length > 0 ? workspace.filesBase || undefined : undefined,
+        Object.keys(workspace.files).length > 0 || workspace.deleted?.length
+          ? workspace.filesBase || undefined
+          : undefined,
       dataset_columns: inputs.columns.length > 0 ? inputs.columns : undefined,
+      dataset_case_count:
+        inputs.mode === "pairs" && inputs.cases.length > 0 ? inputs.cases.length : undefined,
       input_fields: inputs.inputFields.length > 0 ? inputs.inputFields : undefined,
       expected_field: inputs.expectedField ?? undefined,
       spending_floor_cents: runFloor?.floorCents,
+      plan_shares: planBudget && !planShareUncapped ? planShares : undefined,
+      // Every limit a share may name, so the agent never sets one the wizard drops.
+      plan_remainders: planBudget ? planReadings(planLimits, planShares, planRemainders) : undefined,
       cloned_run: cloning || undefined,
     } as const;
     for (const key of Object.keys(outgoing) as Array<keyof typeof outgoing>) {
       const value = outgoing[key];
       const held = s[key];
       // A list is rebuilt on every render; only a changed one is a new value.
+      // Plan shares and remainders are object lists, so they compare by content.
       const same =
         Array.isArray(value) && Array.isArray(held)
-          ? value.length === held.length && value.every((v, i) => v === held[i])
+          ? value.length === held.length &&
+            value.every((v, i) =>
+              typeof v === "object" ? JSON.stringify(v) === JSON.stringify(held[i]) : v === held[i],
+            )
           : isTextMap(value) && isTextMap(held)
             ? sameTextMap(value, held)
             : held === value;
@@ -1206,7 +1489,18 @@ export function WizardV2Provider({
       handDataFlagRef.current = false;
       if (s.dataset_ready) wizardCtx.clearField("dataset_ready");
     }
-  }, [wizardCtx, state, runFloor, cloning, githubConnected]);
+  }, [
+    wizardCtx,
+    state,
+    runFloor,
+    cloning,
+    githubConnected,
+    planBudget,
+    planShareUncapped,
+    planShares,
+    planLimits,
+    planRemainders,
+  ]);
 
   const value: WizardV2Shell = {
     restored: restored !== null,
@@ -1240,6 +1534,15 @@ export function WizardV2Provider({
     setMaxCostCents,
     budgetUncapped,
     setBudgetUncapped,
+    balanceCents,
+    planBudget,
+    planLimits,
+    planShares,
+    setPlanShares,
+    planRemainders,
+    planShareUncapped,
+    setPlanShareUncapped,
+    planShareOver,
     guided,
     submitPhase,
     hostedChoice,

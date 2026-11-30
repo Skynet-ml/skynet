@@ -39,6 +39,7 @@ from sqlalchemy.engine import Engine
 
 from ..billing.budgets import CHUNK_CENTS, BudgetService
 from ..billing.byok_upstreams import resolve_upstream
+from ..billing.cli_dispatch import CLI_EFFORT_KEY, CliDispatcher
 from ..billing.data_policy import DEFAULT_DATA_POLICY, DataPolicy, apply_data_policy
 from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_dispatch import (
@@ -52,8 +53,9 @@ from ..billing.model_dispatch import (
 from ..billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ..config import settings
-from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
+from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
 from ..exceptions import InfrastructureInterruptionError, ServiceError
+from ..local.cli_catalog import parse_subscription_model_id
 from ..sandbox.grants import Grant, resolve_grants
 from ..sandbox.trees import tar_to_tree, tree_to_tar
 from ..service_gateway.optimization.blackbox.protocol import (
@@ -79,7 +81,7 @@ from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResu
 from ..service_gateway.optimization.blackbox.tree_sandbox import RuntimeBoxSource
 from ..storage import get_job_store
 from ..storage.base import ObjectStore
-from ..storage.object_store import S3ObjectStore
+from ..storage.object_store import pack_store
 from ..storage.tree_store import TreeStore
 from .actors import User
 from .engine_loop import EngineLoop, ModelCall, ModelCallBilledError, Prompt
@@ -153,12 +155,28 @@ class LeaseModelClient:
             client: The HTTP client of managed calls; tests give a fake transport.
 
         Raises:
-            ValueError: When the source is not managed or BYOK, the model has no key, a BYOK call would owe a
-                Skynet fee, which this client cannot measure, the BYOK provider is not supported, or a custom
-                endpoint is not a public HTTPS address.
+            ValueError: When the source is not managed, BYOK or subscription, the model has no key, a BYOK call
+                would owe a Skynet fee, which this client cannot measure, the BYOK provider is not supported, or a
+                custom endpoint is not a public HTTPS address.
+            UnpricedOperationError: When a subscription model runs outside local mode, or its CLI cannot run it.
         """
         source = config.get("token_source") or payload_token_source or TOKEN_SOURCE_MANAGED
         extra = dict(config.get("extra") or {})
+        self._source = source
+        self._cli: CliDispatcher | None = None
+        self._owns_client = False
+        if source == TOKEN_SOURCE_SUBSCRIPTION:
+            # A local-mode run: the user's own CLI answers each call, and the wallet records it at zero cents.
+            name = str(config.get("name") or extra.get("model") or "").strip("/").removeprefix("openrouter/")
+            cli, slug = parse_subscription_model_id(name) or (config.get("cli_provider"), name)
+            self._cli = CliDispatcher(None, cli, slug, "optimization", settings)
+            self._model = slug
+            self._options = {
+                field: config[field] for field in ("temperature", "max_tokens") if config.get(field) is not None
+            }
+            if extra.get("reasoning_effort"):
+                self._options[CLI_EFFORT_KEY] = extra["reasoning_effort"]
+            return
         if source == TOKEN_SOURCE_MANAGED:
             key = managed_key
         elif source == TOKEN_SOURCE_BYOK:
@@ -170,7 +188,6 @@ class LeaseModelClient:
             raise ValueError(f"The engine loop cannot call a {source!r} model.")
         if not key:
             raise ValueError("The engine loop's model has no provider credential.")
-        self._source = source
         self._key = key
         self._data_policy = data_policy
         self._owns_client = client is None
@@ -243,6 +260,8 @@ class LeaseModelClient:
         request: dict[str, Any] = {"model": self._model, "messages": messages, **self._options}
         if tools:
             request["tools"] = openai_tools(tools)
+        if self._cli is not None:
+            return self._subscription(request)
         if self._source == TOKEN_SOURCE_BYOK:
             return self._byok(request)
         try:
@@ -281,6 +300,33 @@ class LeaseModelClient:
         except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
             # The provider billed the call, so the lease pays its cost even with no reply to read.
             raise ModelCallBilledError(cents) from error
+
+    def _subscription(self, request: dict[str, Any]) -> ModelReply:
+        """Answer one call from the user's CLI subscription.
+
+        Args:
+            request: The OpenAI chat request.
+
+        Returns:
+            The reply at 0 cents: the subscription pays, not the run's budget.
+
+        Raises:
+            ServiceError: When the CLI call fails or its answer cannot be read.
+        """
+        assert self._cli is not None
+        answer = self._cli.dispatch("/chat/completions", request)
+        try:
+            body = json.loads(answer.body)
+        except ValueError as error:
+            raise ServiceError(f"The subscription model call failed (HTTP {answer.status}).") from error
+        if answer.status != 200:
+            detail = str((body.get("error") or {}).get("message") or "")[:_PROVIDER_MESSAGE_CHARS]
+            raise ServiceError(f"The subscription model call failed (HTTP {answer.status}): {detail}")
+        try:
+            message = body["choices"][0]["message"]
+            return ModelReply(str(message.get("content") or ""), Decimal(0), tool_calls_from_openai(message))
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
+            raise ServiceError("The subscription model reply has no message.") from error
 
     def _looked_up_charge(self, identity: Any) -> tuple[Decimal | None, str]:
         """Look up the confirmed bill of a managed reply that gave no complete cost.
@@ -897,7 +943,9 @@ def run_loop_job(payload: dict[str, Any], artifact_id: str, event_queue: Any, _s
                 data_policy=host.get("data_policy", DEFAULT_DATA_POLICY),
             )
             engine = get_job_store().engine
-            objects = S3ObjectStore()
+            objects = pack_store()
+            if objects is None:
+                raise ValueError("SKYNET_TREE_BUCKET is not set")
         except BaseException as error:
             safe_queue_put(event_queue, failure_event(error, traceback_text=traceback.format_exc()))
             return

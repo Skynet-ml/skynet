@@ -49,7 +49,7 @@ Kuralların tamamı için [Veri kümeleri ve bölmeler](/docs/concepts/datasets)
 
 - Optimize ediciyi **Auto** olarak bırakın.
 - Bir **Yansıtma modeli** seçin. Optimize edici yeni sürümleri yazmak için bu modeli kullanır. Bu model zorunludur.
-- **Bütçe** altında **Maksimum puanlayıcı çalıştırması** değerini varsayılan 200'de bırakın.
+- **Bütçe** altında **Maksimum puanlayıcı çalıştırması** alanını boş bırakın. Böylece çalıştırmayı toplam bütçe durdurur.
 
 Belirli bir motor seçmek için [Motorlar](/docs/concepts/engines) sayfasını okuyun.
 
@@ -73,7 +73,7 @@ def score(repo_path, case, output=None):
     return {"score": 0.0, "feedback": f"Expected '{want}', got '{got}'."}
 ```
 
-`case["input"]` bir vakanın Girdi sütunlarını tutar. `case["expected"]` Çıktı sütununu, sütun adıyla anahtarlanmış olarak tutar. Depoda `def serve(input)` içeren bir `serve.py` dosyası vardır. `[run]` giriş noktası onu çağırır ve `output` onun döndürdüğü değerdir. Puanlayıcı, yalnızca metrik dosyalarınızı tutan ve sürüm kodu olmayan ayrı bir sandbox içinde çalışır, bu yüzden `serve.py` dosyasını içe aktaramaz. Skynet, çalıştırmadan sonra en iyi sürümü sunmak için aynı fonksiyonu kullanır.
+`case["input"]` bir vakanın Girdi sütunlarını tutar. `case["expected"]` Çıktı sütununu, sütun adıyla anahtarlanmış olarak tutar. Depoda `def serve(input)` içeren bir `serve.py` dosyası vardır. `[run]` giriş noktası onu çağırır ve `output` onun döndürdüğü değerdir. Puanlayıcı, yalnızca metrik dosyalarınızı tutan ve sürüm kodu olmayan ayrı bir sandbox içinde çalışır, bu yüzden `serve.py` dosyasını içe aktaramaz.
 
 Ardından kontrolü çalıştırın. Kontrol, kurulumunuzu, `[run]` giriş noktasını ve puanlayıcınızı sandbox içinde başlangıç sürümü üzerinde çalıştırır. Çalıştırmayı ancak kontrol geçtikten sonra başlatabilirsiniz.
 

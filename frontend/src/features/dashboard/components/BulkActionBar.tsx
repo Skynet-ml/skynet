@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import * as React from "react";
 import {
   Copy,
@@ -52,7 +52,7 @@ function SelectionAction({
   children: React.ReactNode;
 }) {
   return (
-    <TooltipButton tooltip={label} side="top" delayDuration={150}>
+    <TooltipButton tooltip={label} side="top">
       <button
         type="button"
         onClick={onClick}

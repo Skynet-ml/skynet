@@ -5,6 +5,7 @@ import {
   Coins,
   Cpu,
   Desktop,
+  FolderOpen,
   GitBranch,
   Gauge,
   Globe,
@@ -19,14 +20,14 @@ import {
   Wallet,
   Warning,
 } from "@/shared/ui/icons";
-import { byokHintKey } from "@/features/local-runtime";
 import {
   SummaryTabs,
   SummaryRow as Row,
   SummaryTextRow as TextRow,
   SummaryModel as ReadOnlyModel,
 } from "@/shared/ui/run-summary";
-import { msg, type MessageKey } from "@/shared/lib/messages";
+import { cliLabel } from "@/features/local-runtime";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { tip } from "@/shared/lib/tooltips";
@@ -35,14 +36,31 @@ import type { ModelConfig } from "@/shared/types/api";
 import { HARDENING_SURVIVED, hardeningSurvived, type HardeningJob } from "@/shared/types/hardening";
 import { useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
 import { economyEligible } from "../../lib/model-config";
+import { MODEL_LIMIT_PREFIX, type PlanShare } from "../../lib/plan-share";
 import { aggregateTokenSource, runModels, storedMetricModel } from "../../lib/run-floor";
 import { scorerCallsModel } from "../../lib/scorer-dependencies";
-import type { WizardV2State } from "../../lib/wizard-v2";
+import { isLocalRepo, type WizardV2State } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { optimizerLabel } from "./OptimizerPicker";
 
 const DASH = "—";
 const ICON = "size-3.5 shrink-0";
+
+/**
+ * A This Mac run's budget in one line, for example "Codex 5% · Claude 5% of
+ * weekly limits", or "No limit" when the run has none.
+ */
+export function planShareSummary(shares: readonly PlanShare[], uncapped: boolean): string {
+  if (uncapped) return msg("submit.budget.plan_share.mode.uncapped");
+  if (shares.length === 0) return DASH;
+  const parts = shares.map(({ cli, limit, percent }) => {
+    const name = limit.startsWith(MODEL_LIMIT_PREFIX)
+      ? `${cliLabel(cli)} ${limit.slice(MODEL_LIMIT_PREFIX.length)}`
+      : cliLabel(cli);
+    return formatMsg("submit.budget.plan_share.part", { name, percent });
+  });
+  return formatMsg("submit.budget.plan_share.summary", { shares: parts.join(" · ") });
+}
 
 const TAB_ICONS: Record<OverviewTab, ReactNode> = {
   general: <User className={ICON} aria-hidden />,
@@ -62,9 +80,12 @@ export function RunOverview({
   state,
   guided,
   hardening = null,
+  planBudget,
 }: {
   state: WizardV2State;
   guided: boolean;
+  /** The run's budget is a share of CLI plan limits (a This Mac run); the wizard's when absent. */
+  planBudget?: boolean;
   /** The setup's hardening job; a job that ended well adds its line under the title. */
   hardening?: HardeningJob | null;
 }) {
@@ -72,6 +93,8 @@ export function RunOverview({
   const locale = getActiveIntlLocale();
   const fmt = (n: number) => new Intl.NumberFormat(locale).format(n);
   const { task, optimizer, workspace, meta } = state;
+  const shellPlanBudget = useWizardV2ShellOptional()?.planBudget ?? false;
+  const planRun = planBudget ?? shellPlanBudget;
   // A repository run reads its own files, so it has no data tab.
   const tabs: readonly OverviewTab[] = ["general", "models", "budget"];
   const reflectionModels = [optimizer.reflectionModel, ...optimizer.extraReflectionModels].filter(
@@ -174,19 +197,30 @@ export function RunOverview({
                     <span dir="auto">{meta.name}</span>
                   </Row>
                 )}
-                <Row
-                  icon={<GitBranch className={ICON} aria-hidden />}
-                  label={t("submit.v2.repo.repository_label")}
-                >
-                  <span className="break-all font-mono" dir="ltr">
-                    {task.repo.repository}
-                    {task.repo.commit.trim()
-                      ? ` @ ${task.repo.commit.trim().slice(0, 7)}`
-                      : task.repo.branch.trim()
-                        ? ` @ ${task.repo.branch.trim()}`
-                        : ""}
-                  </span>
-                </Row>
+                {isLocalRepo(task.repo) ? (
+                  <Row
+                    icon={<FolderOpen className={ICON} aria-hidden />}
+                    label={t("submit.v2.repo.folder.label")}
+                  >
+                    <span className="break-all font-mono" dir="ltr">
+                      {task.repo.localPath?.trim()}
+                    </span>
+                  </Row>
+                ) : (
+                  <Row
+                    icon={<GitBranch className={ICON} aria-hidden />}
+                    label={t("submit.v2.repo.repository_label")}
+                  >
+                    <span className="break-all font-mono" dir="ltr">
+                      {task.repo.repository}
+                      {task.repo.commit.trim()
+                        ? ` @ ${task.repo.commit.trim().slice(0, 7)}`
+                        : task.repo.branch.trim()
+                          ? ` @ ${task.repo.branch.trim()}`
+                          : ""}
+                    </span>
+                  </Row>
+                )}
                 <Row
                   icon={<Target className={ICON} aria-hidden />}
                   label={msg("submit.v2.stage.optimizer" as MessageKey)}
@@ -229,7 +263,7 @@ export function RunOverview({
                       )
                     }
                     label={msg("submit.budget.billing_source")}
-                    help={msg(byok ? byokHintKey(isLocalMode()) : "billing.mode.managed_hint")}
+                    help={msg(byok ? "billing.mode.byok_hint" : "billing.mode.managed_hint")}
                   >
                     {msg(byok ? "billing.mode.byok" : "billing.mode.managed")}
                   </Row>
@@ -260,19 +294,32 @@ export function RunOverview({
             )}
             {current === "budget" && (
               <>
-                <Row
-                  icon={<Wallet className={ICON} aria-hidden />}
-                  label={msg("submit.budget.label" as MessageKey)}
-                  help={tip("submit.cost_ceiling")}
-                >
-                  <bdi className="tabular-nums">{limit}</bdi>
-                </Row>
+                {planRun ? (
+                  <Row
+                    icon={<Wallet className={ICON} aria-hidden />}
+                    label={msg("submit.budget.plan_share.title")}
+                  >
+                    <bdi className="tabular-nums">
+                      {planShareSummary(optimizer.planShares ?? [], !!optimizer.planShareUncapped)}
+                    </bdi>
+                  </Row>
+                ) : (
+                  <Row
+                    icon={<Wallet className={ICON} aria-hidden />}
+                    label={msg("submit.budget.label" as MessageKey)}
+                    help={tip("submit.cost_ceiling")}
+                  >
+                    <bdi className="tabular-nums">{limit}</bdi>
+                  </Row>
+                )}
                 <Row
                   icon={<Gauge className={ICON} aria-hidden />}
                   label={t("submit.v2.optimizer.budget.max_runs")}
                 >
                   <bdi className="font-mono tabular-nums">
-                    {fmt(optimizer.budget.max_scorer_runs)}
+                    {optimizer.budget.max_scorer_runs == null
+                      ? t("submit.v2.optimizer.budget.no_limit")
+                      : fmt(optimizer.budget.max_scorer_runs)}
                   </bdi>
                 </Row>
                 {optimizer.budget.max_iterations != null && (

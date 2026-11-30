@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import logging
 import math
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Literal
 
@@ -35,17 +37,22 @@ from ..config import settings
 from ..constants import OPTIMIZATION_TYPE_BLACKBOX, TOKEN_SOURCE_MANAGED
 from ..exceptions import ServiceError
 from ..models import BlackboxRunRequest
+from ..sandbox.image_registry import image_registry
 from ..service_gateway.optimization.blackbox.native_runtime import check_native_runtime
 from ..service_gateway.optimization.blackbox.preflight import judge_lifetime_seconds, preflight_lifetime_seconds
+from ..storage import get_job_store
 from ..storage.preflights import PreflightStore
 from ..worker.loop_host import provider_message
 from ..worker.repo_gate import RepoGateError, check_repository, sandbox_place
 from ..worker.repo_staging import (
     StagedRepository,
     bind_repo_scorer,
+    image_builder,
     infer_repo_setup,
     is_repo_payload,
+    prepare_apt_image,
     stage_repository,
+    with_apt_image,
 )
 from ..worker.unified_aliases import alias_blackbox_metric_model
 from ..worker.vercel_dspy import run_vercel_dspy
@@ -240,19 +247,32 @@ def _provider_refusal(response: ModelHTTPResult, token: str) -> str:
     return f"HTTP {response.status}: {detail}" if detail else f"HTTP {response.status}"
 
 
-def _verify_model_routes(gateway: ModelGateway, *, native: bool) -> list[dict[str, Any]]:
+def _verify_model_routes(
+    gateway: ModelGateway,
+    *,
+    native: bool,
+    record_refusal: bool = True,
+    checks: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Verify each configured role through its real metered provider path.
 
     Args:
         gateway: Trusted setup authority retaining provider credentials.
         native: Whether the optimization model uses the native Anthropic protocol.
+        record_refusal: Whether a budget refusal goes into the gateway's ``budget_refusal``.
+        checks: Checks of an earlier pass. The pass skips their routes and appends each new check here,
+            so a pass that a budget refusal stops still shows which routes it finished.
 
     Returns:
         Actual successful or failed connection checks for each distinct role route.
     """
     report_preflight_phase("models")
-    checks = []
+    checks = [] if checks is None else checks
+    done = {check["key"] for check in checks}
     for route in gateway.model_routes():
+        # Each call is a new paid operation, so a route an earlier pass finished is never called again.
+        if f"model.{route['role']}" in done:
+            continue
         anthropic = native and route["role"] == "optimization"
         body = {"model": route["model"], "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 16}
         response = gateway.dispatch_guest(
@@ -260,6 +280,7 @@ def _verify_model_routes(gateway: ModelGateway, *, native: bool) -> list[dict[st
             "/v1/messages" if anthropic else "/v1/chat/completions",
             body,
             {"anthropic-version": "2023-06-01"} if anthropic else {},
+            record_refusal=record_refusal,
         )
         ok = 200 <= response.status < 300
         detail = None
@@ -299,17 +320,43 @@ def _verify_anything(
         "_optimization_type": OPTIMIZATION_TYPE_BLACKBOX,
         "_preflight": {"scope": scope, "identity": identity, **({"unchecked": list(unchecked)} if unchecked else {})},
     }
-    run_vercel_dspy(protected, f"preflight-{identity}", events, "spawn")
-    result = events.evidence(gateway)
+    # The model checks need nothing from the setup box, so they run beside it:
+    # each one is a provider round trip of several seconds on the submit path.
+    # Their refusal is not recorded, so it never replaces the box's own error.
+    # When the box fails, leaving the block joins the thread and drops its
+    # outcome: the box's error wins, and each finished call settled its own usage.
+    # The worker fills it; it is read only after leaving the block joins the worker.
+    finished: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        models = (
+            pool.submit(
+                contextvars.copy_context().run,
+                _verify_model_routes,
+                gateway,
+                native=True,
+                record_refusal=False,
+                checks=finished,
+            )
+            if scope == "execution"
+            else None
+        )
+        run_vercel_dspy(protected, f"preflight-{identity}", events, "spawn")
+        result = events.evidence(gateway)
     optimizer_ready = any(check.get("key") == "optimizer" for check in result["checks"])
-    if scope == "execution" and optimizer_ready:
+    if models is not None and optimizer_ready:
         public = {key: value for key, value in payload.items() if not key.startswith("_")}
         # The request accepts only a repository run (SKY-834), and every
         # repository run calls its models through a native harness.
         typed = BlackboxRunRequest.model_validate(public)
         optimizer_index = next(index for index, check in enumerate(result["checks"]) if check.get("key") == "optimizer")
         result["checks"][optimizer_index] = _engine_readiness(typed)
-        result["checks"][optimizer_index:optimizer_index] = _verify_model_routes(gateway, native=True)
+        # The box's budget hold and the model holds overlapped, so a balance that
+        # covers them one after the other can refuse here; check the unfinished routes again alone.
+        if isinstance(models.exception(), BudgetInsufficientError):
+            model_checks = _verify_model_routes(gateway, native=True, checks=finished)
+        else:
+            model_checks = models.result()
+        result["checks"][optimizer_index:optimizer_index] = model_checks
     return result
 
 
@@ -623,7 +670,16 @@ def _perform_preflight(
             if gate_failures:
                 raise RepoGateError(gate_failures)
             infer_repo_setup(protected, staged, gateway)
-            unchecked = tuple(role for role in SETUP_NOT_CHECKED if role in staged.box_sources)
+            # The check builds and pays for the generated [run] image as the run does, so it
+            # checks setup in the image the run uses (SKY-967).
+            staged = _with_setup_image(
+                staged, protected, owner_id=f"preflight-{identity}", username=user.username, gateway=gateway
+            )
+            unchecked = tuple(
+                role
+                for role in SETUP_NOT_CHECKED
+                if role in staged.box_sources and staged.box_sources[role][0] != "apt"
+            )
             bind_repo_scorer(
                 protected,
                 staged,
@@ -698,6 +754,37 @@ def _perform_preflight(
                 status = "failed"
                 result.setdefault("checks", []).append(_check("runtime", "failed", str(error)))
     return status, result
+
+
+def _with_setup_image(
+    staged: StagedRepository, protected: dict[str, Any], *, owner_id: str, username: str, gateway: ModelGateway
+) -> StagedRepository:
+    """Build or reuse the generated ``[run]`` image with the Debian packages that setup named (SKY-967).
+
+    Args:
+        staged: The staged repository.
+        protected: The protected payload, with the target's packages.
+        owner_id: Identity that names the paid build and check.
+        username: Account that pays and owns the image.
+        gateway: The metered gateway, whose runtime pays for the build.
+
+    Returns:
+        ``staged`` with the ``[run]`` image, or unchanged when setup named no packages,
+        ascent.toml names the ``[run]`` image, or this deployment cannot build it.
+    """
+    staged = with_apt_image(staged, protected)
+    if staged.box_sources.get("run", ("",))[0] != "apt":
+        return staged
+    return prepare_apt_image(
+        staged,
+        owner_id=owner_id,
+        username=username,
+        runtime=gateway.parent_sandbox_runtime(),
+        builder=image_builder(settings),
+        store=get_job_store(),
+        budget=gateway.runtime,
+        registry=image_registry(settings),
+    )
 
 
 @contextmanager
@@ -803,6 +890,9 @@ def judge_scorer(
         if before_scoring is not None:
             before_scoring(protected, staged)
         infer_repo_setup(protected, staged, gateway)
+        # Each version runs the repository setup, so it needs the run's Debian packages; the
+        # run's build is reused by its input hash (SKY-967).
+        staged = _with_setup_image(staged, protected, owner_id=owner_id, username=username, gateway=gateway)
         bind_repo_scorer(protected, staged, gateway, owner_id=owner_id, managed_key=managed_key)
         yield protected, staged, gateway
     finally:

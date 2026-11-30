@@ -21,8 +21,10 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onPlan: record("plan"),
       onToolPending: record("toolPending"),
       onToolPendingClear: record("toolPendingClear"),
+      onToolArgsPatch: record("toolArgsPatch"),
       onToolStart: record("toolStart"),
       onToolEnd: record("toolEnd"),
+      onToolOutput: record("toolOutput"),
       onPendingApproval: record("pendingApproval"),
       onApprovalResolved: record("approvalResolved"),
       onMessagePatch: record("message"),
@@ -190,7 +192,22 @@ test("a pending tool call reaches its handler, a nameless one never", () => {
     ["tool_pending", { index: 0, tool: "update_wizard_state" }],
     ["tool_pending", { index: 1 }],
   ]);
-  assert.deepEqual(calls, [["toolPending", { tool: "update_wizard_state" }]]);
+  assert.deepEqual(calls, [["toolPending", { tool: "update_wizard_state", index: 0 }]]);
+});
+
+test("an artifact call's streamed content reaches its handler with the pending row's index", () => {
+  const calls = dispatch([
+    ["tool_pending", { index: 2, tool: "create_artifact" }],
+    ["tool_args_patch", { index: 2, tool: "create_artifact", chunk: "<p>שלום" }],
+    ["tool_args_patch", { index: 2, tool: "create_artifact", chunk: "" }],
+    ["tool_args_patch", { tool: "create_artifact", chunk: "no index" }],
+    ["tool_args_patch", { index: 2, tool: "create_artifact", chunk: "</p>" }],
+  ]);
+  assert.deepEqual(calls, [
+    ["toolPending", { tool: "create_artifact", index: 2 }],
+    ["toolArgsPatch", { index: 2, tool: "create_artifact", chunk: "<p>שלום" }],
+    ["toolArgsPatch", { index: 2, tool: "create_artifact", chunk: "</p>" }],
+  ]);
 });
 
 test("a step start clears the pending tool rows", () => {
@@ -198,7 +215,7 @@ test("a step start clears the pending tool rows", () => {
     ["tool_pending", { index: 0, tool: "list_models" }],
     ["tool_pending_clear", {}],
   ]);
-  assert.deepEqual(calls, [["toolPending", { tool: "list_models" }], ["toolPendingClear"]]);
+  assert.deepEqual(calls, [["toolPending", { tool: "list_models", index: 0 }], ["toolPendingClear"]]);
 });
 
 test("compaction events reach their handlers in order", () => {
@@ -226,4 +243,21 @@ test("a media notice passes the reference ids, and an empty one is dropped", () 
     ["media_notice", {}],
   ]);
   assert.deepEqual(calls, [["mediaNotice", ["a", "b"]]]);
+});
+
+test("live command output reaches its tool row between tool_start and tool_end", () => {
+  const calls = dispatch([
+    ["tool_start", { id: "c1", tool: "exec_command", arguments: { cmd: "make" } }],
+    ["tool_output", { id: "c1", chunk: "building\n" }],
+    ["tool_output", { id: "c1", chunk: "tail\n", skipped: true }],
+    ["tool_output", { id: "c1", chunk: "" }],
+    ["tool_output", { chunk: "no id" }],
+    ["tool_end", { id: "c1", tool: "exec_command", status: "ok", result: "Output:\nbuilding\ntail\n" }],
+  ]);
+  assert.deepEqual(calls, [
+    ["toolStart", { id: "c1", tool: "exec_command", reason: "", arguments: { cmd: "make" } }],
+    ["toolOutput", { id: "c1", chunk: "building\n", skipped: false }],
+    ["toolOutput", { id: "c1", chunk: "tail\n", skipped: true }],
+    ["toolEnd", { id: "c1", tool: "exec_command", status: "ok", result: "Output:\nbuilding\ntail\n" }],
+  ]);
 });

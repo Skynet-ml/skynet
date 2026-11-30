@@ -4,12 +4,10 @@ Aracı paneli, Skynet içindeki bir sohbet asistanıdır. Çalıştırmalarını
 
 Panel uygulamanın yan tarafında açılır. Paneli küçülttüğünüzde ekranda **Ajanı aç** etiketli bir hap düğmesi kalır. Paneli yeniden açmak için bu düğmeye tıklayın.
 
-Ajanın araçlarının listesini görmek için **Neler yapabilirim** düğmesine tıklayın.
-
 ### Konuşmalar
 
-- **Yeni konuşma**, boş bir sohbet başlatır.
-- **Geçmiş konuşmalar**, eski sohbetlerinizi listeler. Bunları arayabilir, sabitleyebilir, yeniden adlandırabilir ve silebilirsiniz.
+- Sohbetlerinizi görmek için kenar çubuğunda **Sohbetler** modunu açın. Boş bir sohbet başlatmak için orada **Yeni sohbet** düğmesine tıklayın.
+- Her sohbet satırında **Sabitle**, **Sohbeti yeniden adlandır**, **Sohbeti kopyala** ve **Sil** seçeneklerini içeren üç noktalı bir menü vardır.
 
 ### Mesaj gönderin
 
@@ -22,7 +20,7 @@ Ajan çalışırken mesaj alanını kullanmaya devam edebilirsiniz:
 - **Onaylanmadı** olarak işaretlenen mesaj aracıya zaten ulaşmış olabilir. İstediğiniz zaman düzenleyebilir veya silebilirsiniz. Kuyruktaki diğer mesajlar önce devam edebilir.
 - **Durdur** mevcut turu durdurur ve kuyruğu duraklatır. Okunmamış yönlendirmeler listeye döner. Hiçbir şey otomatik başlamaz. Mesaj alanındaki **Esc** de aynı işi yapar; ancak açık menü veya IME ile metin oluşturma sırasında durdurmaz. Esc önce bu mesaj alanının önerisini veya menüsünü kapatır.
 - Kuyruk duraklatılmışken ve etkin tur yokken **Yönlendir** o mesajı gönderir. Ardından kuyruk sırayla devam eder. Normal tur bitişi de sonraki mesajı başlatır.
-- Oturum açıldığında, güvenli bir adım sınırı duyurulduktan sonra **Enter** belge asistanını yönlendirir. İleti, modelin zaten planlanan sonraki adımında okunur. **Tab** her zaman kuyruğa ekler. Duyurudan önce, oturum kapalıyken ve sunulan programların korumalı sohbetinde Enter ve Tab kuyruğa ekler. Belge asistanı istek sınırına ulaşınca kalan mesajları duraklatır.
+- Oturum açıldığında, güvenli bir adım sınırı duyurulduktan sonra **Enter** belge asistanını yönlendirir. İleti, modelin zaten planlanan sonraki adımında okunur. **Tab** her zaman kuyruğa ekler. Duyurudan önce ve oturum kapalıyken Enter ve Tab kuyruğa ekler. Belge asistanı istek sınırına ulaşınca kalan mesajları duraklatır.
 
 ## Ajan neler yapabilir
 
@@ -43,13 +41,11 @@ Ajan işlem de yapabilir. Güvenli işlemler şunlardır:
 - Kullanılabilir modelleri bulmak.
 - Gönderme sihirbazını ve tercihlerinizi güncellemek.
 - Bir örnek veri kümesini hazırlamak.
-- Bir klasör oluşturmak.
 
 Yıkıcı işlemler şunlardır:
 
 - Bir veya birçok çalıştırmayı silmek.
 - Bir çalıştırmayı göndermek, iptal etmek, klonlamak, yeniden denemek, devam ettirmek veya baştan başlatmak ve birçok çalıştırmayı iptal etmek.
-- Bir klasörü silmek, taşımak veya güncellemek ve çalıştırmaları klasörler arasında taşımak.
 
 > [!NOTE]
 > Web araçları (arama, bir URL getirme, bir siteyi tarama) yalnızca sunucuda bir web arama anahtarı kuruluysa kullanılabilir. Bunları görmüyorsanız Skynet örneğiniz bu araçları sunmuyordur.

@@ -11,8 +11,6 @@ import type {
   QueueStatusResponse,
   RepositoryFileResponse,
   RepositoryTreeResponse,
-  ServeInfoResponse,
-  ServeResponse,
 } from "@/shared/types/api";
 import type { DataMode, OptimizerCatalogResponse } from "@/shared/types/unified-run";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -742,17 +740,11 @@ interface NorthStarLiftedUsersWeek {
   returning_lifted: number;
 }
 
-interface NorthStarInUseWeek {
-  week: string;
-  users_in_use: number;
-}
-
 /** Every series holds exactly `weeks` rows, newest first, zero-filled. */
 export interface NorthStarMetricsResponse {
   weeks: number;
   first_lifts: NorthStarFirstLiftsWeek[];
   lifted_users: NorthStarLiftedUsersWeek[];
-  lifted_in_use: NorthStarInUseWeek[];
 }
 
 /** Admin-only; non-admins get a 403. */
@@ -769,8 +761,6 @@ export interface AdminDashboardTotals {
   runs_failed: number;
   revenue_cents: number;
   usage_cents: number;
-  serve_calls: number;
-  serve_errors: number;
 }
 
 export interface AdminDashboardDay {
@@ -790,14 +780,6 @@ export interface AdminFailureReason {
   count: number;
 }
 
-export interface AdminTopProgram {
-  optimization_id: string;
-  name: string | null;
-  owner: string | null;
-  calls: number;
-  errors: number;
-}
-
 interface AdminEventCount {
   name: string;
   count: number;
@@ -810,7 +792,6 @@ export interface AdminDashboardResponse {
   totals: AdminDashboardTotals;
   daily: AdminDashboardDay[];
   failure_reasons: AdminFailureReason[];
-  top_programs: AdminTopProgram[];
   top_events: AdminEventCount[];
 }
 
@@ -1111,37 +1092,6 @@ export function checkAscentToml(text: string, signal?: AbortSignal) {
   }>("/wizard/ascent-toml/check", { method: "POST", body: JSON.stringify({ text }), signal });
 }
 
-export interface PackageRegistryPreference {
-  index_url: string;
-}
-
-export function getPackageRegistry() {
-  return request<PackageRegistryPreference>("/account/package-registry");
-}
-
-export function updatePackageRegistry(indexUrl: string) {
-  return request<PackageRegistryPreference>("/account/package-registry", {
-    method: "PUT",
-    body: JSON.stringify({ index_url: indexUrl }),
-  });
-}
-
-export interface PackageRegistryCheckResult {
-  ok: boolean;
-  /** Stable outcome slug the UI maps to a message (e.g. "healthy", "not_an_index"). */
-  reason: string;
-  /** HTTP status of the probe, when a response arrived — names the exact failure. */
-  status_code: number | null;
-}
-
-/** Probe a candidate index for reachability without persisting it. */
-export function checkPackageRegistry(indexUrl: string) {
-  return request<PackageRegistryCheckResult>("/account/package-registry/check", {
-    method: "POST",
-    body: JSON.stringify({ index_url: indexUrl }),
-  });
-}
-
 export type NotificationEventType =
   | "budget_near"
   | "failed"
@@ -1264,6 +1214,16 @@ export function getLocalHostedWallet() {
 /** Unlink the Mac app from its hosted account. Local runs and settings stay. */
 export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
+}
+
+/**
+ * Copy the linked hosted account's OAuth connection of one provider into the
+ * Mac app. ``connected`` is false when the provider is not connected on hosted.
+ */
+export function connectLocalRelay(provider: ConnectorProvider) {
+  return request<{ connected: boolean }>(`/local/hosted-link/connectors/${provider}`, {
+    method: "POST",
+  });
 }
 
 /**
@@ -1756,6 +1716,10 @@ export interface ProviderKeyResponse {
   api_base?: string | null;
   status: "verified" | "unverified" | "invalid";
   added_at: string;
+  /** True when the key is turned off; runs never use it. Absent from older backends. */
+  disabled?: boolean;
+  /** Place in the account's key order; runs use the first enabled key of a provider. */
+  sort_order?: number;
 }
 
 /** Optional connection metadata sent alongside a saved key. */
@@ -1829,8 +1793,8 @@ export function retryHardeningJob(jobId: string) {
   });
 }
 
-export function getByokModels() {
-  return request<ModelCatalogResponse>("/billing/byok/models");
+export function getByokModels(source?: ApiSource) {
+  return request<ModelCatalogResponse>("/billing/byok/models", undefined, source);
 }
 
 /**
@@ -1852,9 +1816,60 @@ export function saveProviderKey(provider: string, secret: string, opts?: SavePro
   });
 }
 
-/** Re-run the verify probe against a stored BYOK key and return the fresh verdict. */
-export function verifyProviderKey(provider: string) {
-  return request<ProviderKeyResponse>(`/billing/byok/keys/${provider}/verify`, { method: "POST" });
+/**
+ * Add one more BYOK key. Unlike {@link saveProviderKey} it never replaces a
+ * saved key, so an account can keep many keys for one provider.
+ */
+export function addProviderKey(provider: string, secret: string, opts?: SaveProviderKeyOptions) {
+  return request<ProviderKeyResponse>("/billing/byok/keys", {
+    method: "POST",
+    body: JSON.stringify({
+      provider,
+      secret,
+      label: opts?.label ?? null,
+      api_base: opts?.apiBase ?? null,
+      params: opts?.params ?? {},
+    }),
+  });
+}
+
+/** Fields of one stored key to change; omitted fields stay as they are. */
+export interface UpdateProviderKeyChanges {
+  /** New name; an empty string removes it. */
+  label?: string;
+  disabled?: boolean;
+  /** New plaintext secret; it is verified again. */
+  secret?: string;
+  /** Endpoint for the new secret; only sent with `secret`. */
+  apiBase?: string | null;
+}
+
+/** Change one stored BYOK key by id: its label, on or off, or a new secret. */
+export function updateProviderKey(id: string, changes: UpdateProviderKeyChanges) {
+  const body: Record<string, unknown> = {};
+  if (changes.label !== undefined) body.label = changes.label;
+  if (changes.disabled !== undefined) body.disabled = changes.disabled;
+  if (changes.secret !== undefined) {
+    body.secret = changes.secret;
+    body.api_base = changes.apiBase ?? null;
+  }
+  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Put the caller's BYOK keys in a new order; returns the keys in that order. */
+export function reorderProviderKeys(ids: string[]) {
+  return request<ProviderKeysResponse>("/billing/byok/keys/reorder", {
+    method: "POST",
+    body: JSON.stringify({ ids }),
+  });
+}
+
+/** Re-run the verify probe against one stored BYOK key (by id) and return the fresh verdict. */
+export function verifyProviderKey(id: string) {
+  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}/verify`, { method: "POST" });
 }
 
 /**
@@ -1868,9 +1883,9 @@ export function startOpenRouterOAuth() {
   });
 }
 
-/** Forget a stored BYOK provider key; returns the remaining masked keys. */
-export function removeProviderKey(provider: string) {
-  return request<ProviderKeysResponse>(`/billing/byok/keys/${provider}`, { method: "DELETE" });
+/** Forget one stored BYOK key (by id); returns the remaining masked keys. */
+export function removeProviderKey(id: string) {
+  return request<ProviderKeysResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 /** One outside-service account link (a "connector") for the caller, never carrying the secret. */
@@ -1879,9 +1894,11 @@ export interface ConnectorStatus {
   connected: boolean;
   status: "connected" | "invalid" | null;
   account_label: string | null;
-  auth_method: "oauth" | "token" | "service_account" | "credentials" | null;
+  auth_method: "oauth" | "oauth_relay" | "token" | "service_account" | "credentials" | null;
   /** Whether the deployment can offer "Continue with <provider>" (OAuth app configured). */
   oauth_available: boolean;
+  /** Whether the Mac app can copy this OAuth link from the linked hosted account. */
+  relay_available: boolean;
   /** Whether the Google Picker can choose the files this OAuth link may read. */
   picker_available: boolean;
   connected_at: string | null;
@@ -1971,6 +1988,52 @@ export async function deleteSavedSecret(id: string): Promise<void> {
     );
   }
   announceSavedSecretsChange();
+}
+
+/** How reading a local folder's root `.env` file went; only `found` carries names. */
+export type LocalEnvStatus = "found" | "missing" | "unsafe" | "too_large" | "unreadable" | "not_picked";
+
+/** A `.env` line the import does not use; `name` is null when it could be part of a value. */
+export interface LocalEnvSkipped {
+  line: number;
+  name: string | null;
+  reason: string;
+}
+
+/** The names in a local folder's `.env` file, never values. `clash` is true when the name is saved with another value. */
+export interface LocalEnvPreview {
+  status: LocalEnvStatus;
+  entries: Array<{ name: string; clash: boolean }>;
+  skipped: LocalEnvSkipped[];
+}
+
+/** What a `.env` import saved; `secrets` holds every `.env` name that is saved now. */
+export interface LocalEnvImport {
+  status: LocalEnvStatus;
+  imported: string[];
+  replaced: string[];
+  kept: string[];
+  secrets: SavedSecret[];
+  skipped: LocalEnvSkipped[];
+}
+
+/** List the names in a local folder's root `.env` file (desktop app only, SKY-994). */
+export function previewLocalEnvSecrets(path: string, signal?: AbortSignal) {
+  return request<LocalEnvPreview>(`/secrets/local-env?path=${encodeURIComponent(path)}`, { signal });
+}
+
+/**
+ * Save a local folder's `.env` pairs as saved secrets (desktop app only, SKY-994).
+ * The server reads the file, so no value passes through the browser. A name
+ * saved with another value changes only when `replace` names it.
+ */
+export async function importLocalEnvSecrets(path: string, replace: string[]) {
+  const result = await request<LocalEnvImport>("/secrets/local-env/import", {
+    method: "POST",
+    body: JSON.stringify({ path, replace }),
+  });
+  if (result.imported.length + result.replaced.length > 0) announceSavedSecretsChange();
+  return result;
 }
 
 /**
@@ -2151,9 +2214,9 @@ export interface CreatedGithubRepository {
   commit: string;
 }
 
-/** Create a repository in the linked GitHub account and push its first commit. */
-export function createGithubRepository(body: CreateGithubRepositoryRequest) {
-  return request<CreatedGithubRepository>("/connectors/github/repos", {
+/** Create a repository in the linked host account and push its first commit. */
+export function createGithubRepository(body: CreateGithubRepositoryRequest, host: RepoHost = "github") {
+  return request<CreatedGithubRepository>(`/connectors/${host}/repos`, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -2212,6 +2275,18 @@ export function githubRepoTree(repo: string, ref: string, host: RepoHost = "gith
 export function githubRepoFile(repo: string, ref: string, path: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ repo, ref, path });
   return request<GithubFileResponse>(`/connectors/${host}/file?${params}`);
+}
+
+/** A local folder's tree with the run's filter (desktop app only), in the host tree's shape. */
+export function localFolderTree(folder: string) {
+  const params = new URLSearchParams({ path: folder });
+  return request<GithubTreeResponse>(`/connectors/local/tree?${params}`);
+}
+
+/** One file of a local folder (desktop app only), read when it is opened; `.env*` files are never served. */
+export function localFolderFile(folder: string, path: string) {
+  const params = new URLSearchParams({ path: folder, file: path });
+  return request<GithubFileResponse>(`/connectors/local/file?${params}`);
 }
 
 /** A short-lived token, API key and app id for opening the Google Picker as the caller. */
@@ -2330,7 +2405,6 @@ export interface DashboardAnalytics {
   single_run_count: number;
   improvement_histogram: DashboardAnalyticsRangeBucket[];
   runtime_histogram: DashboardAnalyticsRangeBucket[];
-  dataset_size_buckets: DashboardAnalyticsRangeBucket[];
   optimizer_stats: DashboardAnalyticsOptimizerStat[];
   model_stats: DashboardAnalyticsModelStat[];
   top_jobs_by_improvement: DashboardAnalyticsJob[];
@@ -2359,8 +2433,6 @@ export function getDashboardAnalytics(params?: {
   improvement_max?: number | null;
   runtime_min?: number | null;
   runtime_max?: number | null;
-  dataset_min?: number | null;
-  dataset_max?: number | null;
 }) {
   const q = new URLSearchParams();
   // The web account scopes its rows by the linked token, not by the Mac's username.
@@ -2381,8 +2453,6 @@ export function getDashboardAnalytics(params?: {
     "improvement_max",
     "runtime_min",
     "runtime_max",
-    "dataset_min",
-    "dataset_max",
   ] as const) {
     const value = params?.[key];
     if (value != null) q.set(key, String(value));
@@ -2560,6 +2630,9 @@ export interface ReplayStep {
   command: string | null;
   output: string | null;
   response: string | null;
+  /** The tool the agent called through the relay, such as `evaluate`; null for a shell command. */
+  call: string | null;
+  exit_code: number | null;
   truncated: boolean;
 }
 
@@ -2575,14 +2648,46 @@ export interface ReplayStepPage {
 /** One page of a run's step log for one agent; no agent picks the first one. */
 export function getReplaySteps(
   optimizationId: string,
-  options: { agentId?: string | null; afterSeq?: number; limit?: number } = {},
+  options: { agentId?: string | null; afterSeq?: number; since?: string; limit?: number } = {},
   source?: ApiSource,
 ) {
   const q = new URLSearchParams({ after_seq: String(options.afterSeq ?? -1) });
   if (options.agentId) q.set("agent_id", options.agentId);
+  if (options.since) q.set("since", options.since);
   if (options.limit) q.set("limit", String(options.limit));
   return request<ReplayStepPage>(
     `/optimizations/${encodeURIComponent(optimizationId)}/steps?${q.toString()}`,
+    undefined,
+    source,
+  );
+}
+
+/** One file that differs between two trees of a run. Text is null when the side has no file or no text. */
+export interface ReplayFileChange {
+  path: string;
+  status: "added" | "removed" | "modified";
+  before: string | null;
+  after: string | null;
+  binary: boolean;
+}
+
+/** The files that differ between two trees of a run. */
+export interface ReplayTreeDiff {
+  files: ReplayFileChange[];
+  files_omitted: number;
+  partial: boolean;
+}
+
+/** The file changes between two trees of a run's step log. */
+export function getReplayTreeDiff(
+  optimizationId: string,
+  base: string,
+  head: string,
+  source?: ApiSource,
+) {
+  const q = new URLSearchParams({ base, head });
+  return request<ReplayTreeDiff>(
+    `/optimizations/${encodeURIComponent(optimizationId)}/steps/diff?${q.toString()}`,
     undefined,
     source,
   );
@@ -2621,6 +2726,41 @@ export async function downloadRepositoryArchive(
   a.download = fileName;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/** Whether a local folder run's best version is in its folder, and when it was first applied. */
+export interface LocalApplyState {
+  applied: boolean;
+  applied_at: string | null;
+  /** A failed Apply left part of the version in the folder, so the page offers Undo. */
+  undo_needed?: boolean;
+}
+
+/**
+ * Write a local folder run's best version into the folder on this computer.
+ * Nothing is written when a file to change changed since the run started.
+ */
+export function applyLocalVersion(
+  optimizationId: string,
+  source?: ApiSource,
+): Promise<LocalApplyState> {
+  return request<LocalApplyState>(
+    `/optimizations/${encodeURIComponent(optimizationId)}/repository/apply`,
+    { method: "POST" },
+    source,
+  );
+}
+
+/** Put a local folder run's folder back as it was before Apply. */
+export function undoLocalVersion(
+  optimizationId: string,
+  source?: ApiSource,
+): Promise<LocalApplyState> {
+  return request<LocalApplyState>(
+    `/optimizations/${encodeURIComponent(optimizationId)}/repository/undo`,
+    { method: "POST" },
+    source,
+  );
 }
 
 /**
@@ -2677,9 +2817,7 @@ export interface UserSearchResponse {
  *
  * `role` is the caller's effective access (`viewer`/`editor`/`owner`); the read
  * is login-gated, so the floor is `viewer` (real owner shown). Cloning is
- * viewer+; serving/chat is editor+ (it spends the owner's key). `serve_info`
- * (the field schema behind the inference panel) is only populated for editor+;
- * it is `null` for viewers.
+ * viewer+.
  */
 export interface SharedOptimizationData {
   optimization_id: string;
@@ -2687,7 +2825,6 @@ export interface SharedOptimizationData {
   owner: string | null;
   status: OptimizationStatusResponse;
   payload: Record<string, unknown>;
-  serve_info: ServeInfoResponse | null;
 }
 
 /** Fetch the current sharing config (general access + members) for an optimization. */
@@ -2756,7 +2893,7 @@ export function removeShareMember(optimizationId: string, username: string) {
 /**
  * Transfer ownership to an existing member (owner-only). Single-owner model:
  * the new owner must already be a member, the previous owner is demoted to an
- * editor, and the new owner's member grant is dropped. The serving key stays
+ * editor, and the new owner's member grant is dropped. The model key stays
  * with the optimization, so this moves control, not billing. Returns the
  * refreshed sharing state (`owner` is now the new owner).
  */
@@ -3682,12 +3819,16 @@ export interface SidebarJobItem {
   pausable?: boolean;
   /** Caller's share role on a "shared with me" item; absent on own optimizations. */
   role?: ShareRole | null;
-  /** Folder this run is filed in; absent when unfiled. */
-  folder_id?: string | null;
   /** True when the run belongs to a continuous plan (an automation). */
   automated?: boolean;
   /** Set by the Mac app's merged lists: which backend owns the run. */
   source?: ApiSource;
+  /** Where the run's repository lives; "local" is a folder on this computer. */
+  repo_provider?: "github" | "gitlab" | "bitbucket" | "local" | null;
+  /** `owner/name` on a hosted provider; null for a local folder. */
+  repository?: string | null;
+  /** The folder path for provider "local"; null otherwise. */
+  repo_path?: string | null;
 }
 
 export function listJobsSidebar(params?: {
@@ -3725,92 +3866,11 @@ export function listJobsSharedWithMe(params?: {
   );
 }
 
-/** One run folder as the sidebar tree sees it. */
-export interface RunFolder {
-  id: string;
-  name: string;
-  /** Parent folder, or null at the top level (also when the parent is not visible). */
-  parent_id: string | null;
-  owner: string;
-  role: ShareRole;
-  shared: boolean;
-  editors_can_share: boolean;
-  run_count: number;
-  created_at?: string | null;
-  updated_at?: string | null;
-}
-
-/** Access a member holds through a parent folder, shown read-only. */
-interface InheritedFolderMember {
-  username: string;
-  role: MemberRole;
-  folder_id: string;
-  folder_name: string;
-}
-
-/** Sharing config for one folder. */
-export interface FolderSharingState extends DatasetSharingState {
-  role: ShareRole;
-  can_manage: boolean;
-  editors_can_share: boolean;
-  inherited: InheritedFolderMember[];
-}
-
-/** Result of filing runs into a folder. */
-export interface MoveRunsResult {
-  updated: string[];
-  skipped: Array<{ optimization_id: string; reason: "not_found" | "forbidden" }>;
-}
-
-function invalidateFolders() {
-  invalidateCache("/folders", "/optimizations/sidebar", "/optimizations/shared-with-me");
-}
-
-/** List every folder the caller can reach (owned, shared, and nested). */
-export function listFolders() {
-  return cachedGet<{ folders: RunFolder[] }>("/folders", SIDEBAR_CACHE_MS);
-}
-
-/** List the runs filed directly in a folder. */
-export function listFolderRuns(folderId: string) {
-  return cachedGet<{ items: SidebarJobItem[] }>(`/folders/${folderId}/runs`, SIDEBAR_CACHE_MS);
-}
-
-/** Create a folder, optionally inside another. */
-export async function createFolder(body: { name: string; parent_id?: string | null }) {
-  const folder = await request<RunFolder>("/folders", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-  invalidateFolders();
-  return folder;
-}
-
-/** Rename a folder or change whether editors can share it. */
-export async function updateFolder(
-  folderId: string,
-  body: { name?: string; editors_can_share?: boolean },
-) {
-  const folder = await request<RunFolder>(`/folders/${folderId}`, {
-    method: "PATCH",
-    body: JSON.stringify(body),
-  });
-  invalidateFolders();
-  return folder;
-}
-
-/** Delete a folder and its subfolders. Runs inside are kept and become unfiled. */
-export async function deleteFolder(folderId: string) {
-  const result = await request<{ deleted: string[] }>(`/folders/${folderId}`, { method: "DELETE" });
-  invalidateFolders();
-  return result;
-}
-
 /** A kind of item another user can share with the caller. */
-export type SharedItemKind = "optimizations" | "datasets" | "tagging-sessions" | "folders";
+export type SharedItemKind = "optimizations" | "datasets" | "tagging-sessions";
 
 function invalidateSharedLists() {
-  invalidateCache("/folders", "/optimizations", "/datasets/library", "/tagging-sessions");
+  invalidateCache("/optimizations", "/datasets/library", "/tagging-sessions");
 }
 
 /** Hide a shared item from the caller's own lists. Access does not change. */
@@ -3842,129 +3902,6 @@ export async function lowerSharedRole(kind: SharedItemKind, id: string, role: Me
 export async function removeSharedAccess(kind: SharedItemKind, id: string) {
   await request<void>(`/shared-with-me/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" });
   invalidateSharedLists();
-}
-
-/** Move a folder under another folder, or to the top level with null. */
-export async function moveFolder(folderId: string, parentId: string | null) {
-  const folder = await request<RunFolder>(`/folders/${folderId}/move`, {
-    method: "POST",
-    body: JSON.stringify({ parent_id: parentId }),
-  });
-  invalidateFolders();
-  return folder;
-}
-
-/** File runs into a folder, or unfile them with null. */
-export async function moveRunsToFolder(optimizationIds: string[], folderId: string | null) {
-  const result = await request<MoveRunsResult>("/folders/items", {
-    method: "POST",
-    body: JSON.stringify({ optimization_ids: optimizationIds, folder_id: folderId }),
-  });
-  invalidateFolders();
-  return result;
-}
-
-/** Fetch a folder's sharing config. */
-export function getFolderSharing(folderId: string) {
-  return request<FolderSharingState>(`/folders/${folderId}/sharing`);
-}
-
-/** Set the folder link policy. */
-export async function putFolderSharing(
-  folderId: string,
-  body: { general_access: GeneralAccess; general_role?: LinkRole },
-) {
-  const state = await request<FolderSharingState>(`/folders/${folderId}/sharing`, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
-  invalidateFolders();
-  return state;
-}
-
-/** Invite a user to a folder. */
-export async function addFolderShareMember(
-  folderId: string,
-  body: { username: string; role: MemberRole },
-) {
-  const state = await request<FolderSharingState>(`/folders/${folderId}/sharing/members`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-  invalidateFolders();
-  return state;
-}
-
-/** Change a folder member's role. */
-export function updateFolderShareMember(
-  folderId: string,
-  username: string,
-  body: { role: MemberRole },
-) {
-  return request<FolderSharingState>(
-    `/folders/${folderId}/sharing/members/${encodeURIComponent(username)}`,
-    { method: "PATCH", body: JSON.stringify(body) },
-  );
-}
-
-/** Remove a member's grant from a folder. */
-export async function removeFolderShareMember(folderId: string, username: string) {
-  const state = await request<FolderSharingState>(
-    `/folders/${folderId}/sharing/members/${encodeURIComponent(username)}`,
-    { method: "DELETE" },
-  );
-  invalidateFolders();
-  return state;
-}
-
-/** Transfer folder ownership to an existing member. */
-export async function transferFolderOwnership(folderId: string, username: string) {
-  const state = await request<FolderSharingState>(`/folders/${folderId}/sharing/transfer`, {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
-  invalidateFolders();
-  return state;
-}
-
-/** Redeem a folder share link so it lists in the caller's sidebar. */
-export async function claimSharedFolder(token: string) {
-  const result = await request<{ folder_id: string; role: ShareRole }>(
-    `/folders/share/${encodeURIComponent(token)}/claim`,
-    { method: "POST" },
-  );
-  invalidateFolders();
-  return result;
-}
-
-export function getServeInfo(optimizationId: string, source?: ApiSource) {
-  return request<ServeInfoResponse>(`/serve/${optimizationId}/info`, undefined, source);
-}
-
-/** Turn serving on or off for a finished repository run (owner only). */
-export function setServingEnabled(optimizationId: string, enabled: boolean, source?: ApiSource) {
-  return request<{ optimization_id: string; serving_enabled: boolean }>(
-    `/serve/${optimizationId}/enabled`,
-    { method: "PUT", body: JSON.stringify({ enabled }) },
-    source,
-  );
-}
-
-export function serveProgram(
-  optimizationId: string,
-  inputs: Record<string, unknown>,
-  idempotencyKey: string,
-  source?: ApiSource,
-) {
-  return request<ServeResponse>(
-    `/serve/${optimizationId}`,
-    {
-      method: "POST",
-      headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({ inputs }),
-    },
-    source,
-  );
 }
 
 /** Deliver a message into the running turn opened with `steerKey`; resolves

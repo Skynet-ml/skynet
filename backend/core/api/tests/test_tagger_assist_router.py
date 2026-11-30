@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
+import pytest
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -1098,3 +1099,17 @@ def test_tagging_guide_save_keeps_a_chosen_freetext_mode() -> None:
         row = db.get(TaggingSessionModel, session_id)
         assert row.assist["taskOverride"]["mode"] == "freetext"
         assert "modeProvisional" not in _effective_config(row)
+
+
+def test_require_known_model_checks_a_cli_pick_against_its_cli(monkeypatch) -> None:
+    """Accept a model the chosen CLI runs and reject one it does not.
+
+    Args:
+        monkeypatch: Turns local mode on.
+    """
+    monkeypatch.setattr(tagging.settings, "local_mode", True)
+    params = {"token_source": "subscription", "cli_provider": "claude"}
+    tagger_assist._require_known_model({"model": "anthropic/claude-sonnet-5.5", "modelParams": params})
+    with pytest.raises(DomainError) as caught:
+        tagger_assist._require_known_model({"model": "openai/gpt-6-sol", "modelParams": params})
+    assert (caught.value.status_code, caught.value.code) == (422, "tagger.assist.unknown_model")

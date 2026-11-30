@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 from collections.abc import AsyncIterator, Iterable
@@ -24,7 +25,7 @@ from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Us
 
 from core.config import settings
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents import pi_react
+from core.service_gateway.agents import pi_react, web_tools
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError
 from core.service_gateway.agents.generalist import (
@@ -137,6 +138,20 @@ def _merge(chunks: list[dict[str, Any]]) -> dict[str, Any]:
     return message
 
 
+def _call_parts(chunk: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the tool-call deltas of one relayed chunk.
+
+    Args:
+        chunk: The parsed chunk.
+
+    Returns:
+        Its tool-call deltas, in order.
+    """
+    return [
+        part for choice in chunk.get("choices") or [] for part in (choice.get("delta") or {}).get("tool_calls") or []
+    ]
+
+
 async def _simulated_pi(
     *, binary: str, handlers: ReactOnPi, translator: PiEventTranslator, prompt: str, **_: Any
 ) -> None:
@@ -153,14 +168,22 @@ async def _simulated_pi(
     messages: list[dict[str, Any]] = [{"role": "system", "content": "pi"}, {"role": "user", "content": prompt}]
     while True:
         translator.feed({"type": "turn_start"})
-        chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": messages, "tools": tools})]
+        chunks: list[dict[str, Any]] = []
+        async for raw in handlers.complete({"messages": messages, "tools": tools}):
+            chunks.append(json.loads(raw))
+            for part in _call_parts(chunks[-1]):
+                index = part.get("index", 0)
+                if part.get("id"):
+                    update = {"type": "toolcall_start", "contentIndex": index, "toolName": part["function"]["name"]}
+                    translator.feed({"type": "message_update", "assistantMessageEvent": update})
+                if arguments := (part.get("function") or {}).get("arguments"):
+                    delta = {"type": "toolcall_delta", "contentIndex": index, "delta": arguments}
+                    translator.feed({"type": "message_update", "assistantMessageEvent": delta})
         message = _merge(chunks)
         calls = message.get("tool_calls") or []
-        for index, call in enumerate(calls):
-            update = {"type": "toolcall_start", "contentIndex": index, "toolName": call["function"]["name"]}
-            translator.feed({"type": "message_update", "assistantMessageEvent": update})
-            delta = {"type": "toolcall_delta", "contentIndex": index, "delta": call["function"]["arguments"]}
-            translator.feed({"type": "message_update", "assistantMessageEvent": delta})
+        for index in range(len(calls)):
+            end = {"type": "toolcall_end", "contentIndex": index}
+            translator.feed({"type": "message_update", "assistantMessageEvent": end})
         if not calls:
             if message["content"]:
                 update = {"type": "text_delta", "contentIndex": 0, "delta": message["content"]}
@@ -321,7 +344,188 @@ async def test_tool_results_errors_and_unknown_tools() -> None:
     assert failed.is_error
     assert failed.text.startswith("Execution error in _explode:")
     assert "no such thing" in failed.text
-    assert unknown == ToolOutcome("Unknown tool: nope", is_error=True)
+    assert unknown == ToolOutcome(
+        "Unknown tool: nope. You can call: _lookup, _explode, _as_dict, submit.", is_error=True
+    )
+
+
+_ARTIFACT_HTML = '<section><h1>דוח</h1><p>Line "one"</p></section>\n' * 40
+
+
+async def _artifact_turn(tool: str, lm: dspy.BaseLM) -> tuple[int, str]:
+    """Run a turn whose model writes one artifact, then submits.
+
+    Args:
+        tool: The artifact tool the model calls.
+        lm: The turn's LM.
+
+    Returns:
+        How many ``tool_args_patch`` events came before the tool ran, and
+        the text of all the patches.
+    """
+    events: list[dict] = []
+    patches_at_run: list[int] = []
+
+    def artifact_tool(artifact_id: str, content: str) -> str:
+        """Count the patches the pane got before the tool ran.
+
+        Args:
+            artifact_id: Ignored.
+            content: Ignored.
+
+        Returns:
+            A fixed result.
+        """
+        patches_at_run.append(sum(event["event"] == "tool_args_patch" for event in events))
+        return "saved"
+
+    artifact_tool.__name__ = tool
+    signature = dspy.Signature(f"user_message: str -> {_REPLY}: str", "Be helpful.")
+    program = AgentProgram(signature, tools=[artifact_tool], max_iters=5)
+    translator = PiEventTranslator(events.append, reply_tool="submit", reply_arg=_REPLY, pending_skip=frozenset())
+    handlers = ReactOnPi(program, {"user_message": "hi"}, lm, translator=translator, output_field=_REPLY)
+    await _simulated_pi(binary="pi", handlers=handlers, translator=translator, prompt="hi")
+    return patches_at_run[0], "".join(event["data"]["chunk"] for event in events if event["event"] == "tool_args_patch")
+
+
+@pytest.mark.parametrize("tool", ["create_artifact", "rewrite_artifact"])
+async def test_artifact_content_from_a_whole_lm_output_reaches_the_pane_in_many_patches(tool: str) -> None:
+    """An LM call that streams nothing still gives many ``tool_args_patch`` events before the tool runs."""
+    lm = _ScriptedLM([(tool, {"artifact_id": "a1", "content": _ARTIFACT_HTML}), ("submit", {_REPLY: "done"})])
+
+    patches, text = await _artifact_turn(tool, lm)
+
+    assert patches >= 3
+    assert text == _ARTIFACT_HTML
+
+
+@pytest.mark.parametrize("tool", ["create_artifact", "rewrite_artifact"])
+async def test_artifact_content_from_one_provider_chunk_reaches_the_pane_in_many_patches(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """A provider that streams the whole call in one chunk still gives many patches before the tool runs."""
+    script = [
+        _stream_chunks(tool, {"artifact_id": "a1", "content": _ARTIFACT_HTML}),
+        _stream_chunks("submit", {_REPLY: "done"}),
+    ]
+
+    async def fake_acompletion(**request: Any) -> AsyncIterator[ModelResponseStream]:
+        """Stream the next scripted response.
+
+        Args:
+            **request: The provider request.
+
+        Returns:
+            An async chunk iterator.
+        """
+        chunks = script.pop(0)
+
+        async def stream() -> AsyncIterator[ModelResponseStream]:
+            """Yield the chunks.
+
+            Yields:
+                Stream chunks.
+            """
+            for chunk in chunks:
+                yield chunk
+
+        return stream()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    patches, text = await _artifact_turn(tool, MeteredLM(model="openai/gpt-4o-mini", cache=False))
+
+    assert patches >= 3
+    assert text == _ARTIFACT_HTML
+
+
+@pytest.mark.parametrize("tool", ["create_artifact", "rewrite_artifact"])
+async def test_artifact_content_from_the_text_protocol_reaches_the_pane_in_many_patches(tool: str) -> None:
+    """A model without native tool calls still gives many patches before the tool runs."""
+    lm = _TextLM(
+        [
+            _text_calls((tool, {"artifact_id": "a1", "content": _ARTIFACT_HTML})),
+            _text_calls(("submit", {_REPLY: "done"})),
+        ]
+    )
+
+    patches, text = await _artifact_turn(tool, lm)
+
+    assert patches >= 3
+    assert text == _ARTIFACT_HTML
+
+
+def test_long_tool_call_chunk_is_sliced_with_its_fields_kept_once() -> None:
+    """Slices rebuild the same call; the text and ids come first, the finish reason and usage last."""
+    arguments = json.dumps({"content": "א" * 2000}, ensure_ascii=False)
+    call = {"index": 0, "id": "c1", "type": "function", "function": {"name": "create_artifact", "arguments": arguments}}
+    delta = {"role": "assistant", "content": "", "tool_calls": [call]}
+    chunk = {"id": "r", "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}], "usage": {"n": 1}}
+
+    pieces = pi_react._sliced(chunk, {})
+
+    assert len(pieces) >= 3
+    assert _merge(pieces)["tool_calls"] == [{key: value for key, value in call.items() if key != "index"}]
+    assert pieces[0]["choices"][0]["delta"]["role"] == "assistant"
+    assert all("id" not in piece["choices"][0]["delta"]["tool_calls"][0] for piece in pieces[1:])
+    assert [piece["choices"][0]["finish_reason"] for piece in pieces] == [None] * (len(pieces) - 1) + ["tool_calls"]
+    assert ["usage" in piece for piece in pieces] == [False] * (len(pieces) - 1) + [True]
+
+
+def test_short_or_huge_tool_call_chunks_keep_a_bounded_count() -> None:
+    """Short and mid-size calls stay one chunk; a huge one gets larger slices, not thousands of chunks."""
+    short = {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}}]}
+    mid_call = {"index": 0, "function": {"name": "create_artifact", "arguments": "m" * pi_react._SLICE_ABOVE}}
+    mid = {"choices": [{"index": 0, "delta": {"tool_calls": [mid_call]}}]}
+    huge_call = {"index": 0, "id": "c1", "function": {"name": "create_artifact", "arguments": "x" * 1_000_000}}
+    huge = {"choices": [{"index": 0, "delta": {"tool_calls": [huge_call]}}]}
+
+    assert pi_react._sliced(short, {}) == [short]
+    assert pi_react._sliced(mid, {}) == [mid]
+    assert len(pi_react._sliced(huge, {})) == pi_react._MAX_SLICES
+    assert _merge(pi_react._sliced(huge, {}))["tool_calls"][0]["function"]["arguments"] == "x" * 1_000_000
+
+
+def test_only_long_artifact_calls_are_sliced_and_each_keeps_its_index() -> None:
+    """A long call to another tool stays whole; a later artifact chunk uses the name seen earlier."""
+    lookup = {"index": 0, "id": "c0", "function": {"name": "_lookup", "arguments": "y" * 5000}}
+    other = {"choices": [{"index": 0, "delta": {"tool_calls": [lookup]}}]}
+    artifact = {"id": "c1", "function": {"name": "create_artifact", "arguments": "a" * 2000}}
+    both = {"choices": [{"index": 0, "delta": {"tool_calls": [lookup, artifact]}}]}
+    later = {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "b" * 2000}}]}}]}
+
+    pieces = pi_react._sliced(both, {})
+
+    assert pi_react._sliced(other, {}) == [other]
+    assert pieces[0]["choices"][0]["delta"]["tool_calls"] == [lookup]
+    assert {part["index"] for piece in pieces[1:] for part in piece["choices"][0]["delta"]["tool_calls"]} == {1}
+    assert len(pieces) >= 4
+    assert [call["function"]["arguments"] for call in _merge(pieces)["tool_calls"]] == ["y" * 5000, "a" * 2000]
+    assert len(pi_react._sliced(later, {1: "create_artifact"})) >= 3
+    assert pi_react._sliced(later, {1: "_lookup"}) == [later]
+
+
+async def test_slice_waits_stop_when_the_budget_of_a_model_call_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many long chunks in one model call add at most one budget of waits."""
+    waits: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        """Record a wait without waiting.
+
+        Args:
+            seconds: The wait.
+        """
+        waits.append(seconds)
+
+    monkeypatch.setattr(pi_react.asyncio, "sleep", fake_sleep)
+    call = {"index": 0, "id": "c1", "function": {"name": "create_artifact", "arguments": "x" * 5000}}
+    chunk_json = json.dumps({"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]})
+    budget = pi_react._PaceBudget()
+
+    sent = [piece for _ in range(3) async for piece in pi_react._paced(chunk_json, {}, budget)]
+
+    assert len(sent) == 3 * pi_react._MAX_SLICES
+    assert waits == [pi_react._SLICE_GAP_SECONDS] * pi_react._MAX_SLICES
 
 
 async def test_refused_submit_is_taken_back_and_the_turn_goes_on() -> None:
@@ -959,7 +1163,9 @@ def _mcp_roster() -> list[str]:
     Returns:
         The tool names.
     """
-    return sorted(screen_tools(tools_for(cast(WizardState, _READY)), cast(WizardState, _READY)))
+    tools = screen_tools(tools_for(cast(WizardState, _READY)), cast(WizardState, _READY))
+    # A turn with no stored chat gets no artifact tool (SKY-1047), and ``_setup_turn`` stores none.
+    return sorted(tools - generalist_module._ARTIFACT_TOOLS)
 
 
 @pytest.mark.parametrize("tool", _mcp_roster())
@@ -1182,3 +1388,151 @@ async def test_native_model_does_not_take_the_text_path() -> None:
     assert _merge(chunks)["tool_calls"][0]["function"]["name"] == "_lookup"
     assert lm.requests[0]["tools"]
     assert "[[ ## tool_calls ## ]]" not in json.dumps(lm.requests[0]["messages"][-1])
+
+
+# Backticked words in the setup prompts that name a field, a screen, an engine or a value, not a tool.
+_NOT_TOOLS = frozenset(
+    {
+        "artifact",
+        "ascent_toml",
+        "assistant_message",
+        "auto",
+        "autoresearch",
+        "autosaddler",
+        "autotag_running",
+        "best_of_n",
+        "bitbucket",
+        "brief",
+        "budget",
+        "cases",
+        "changed_repository_files",
+        "check",
+        "column_mapping",
+        "command",
+        "compose",
+        "continue_blocked_by",
+        "data_mode",
+        "dataset_columns",
+        "dataset_spec",
+        "dataset_warning",
+        "direction",
+        "dockerfile",
+        "editable",
+        "entry",
+        "expected",
+        "expected_field",
+        "exploits",
+        "feedback",
+        "files",
+        "fractions",
+        "full_name",
+        "gepa",
+        "github",
+        "github_connected",
+        "gitlab",
+        "headers",
+        "href",
+        "illegal",
+        "image",
+        "input",
+        "input_fields",
+        "is_private",
+        "job_description",
+        "job_name",
+        "locale",
+        "manual",
+        "mcp",
+        "meta_harness",
+        "metric",
+        "metric_code",
+        "mode",
+        "model_config",
+        "model_name",
+        "models",
+        "name",
+        "needs_dataset_spec",
+        "network",
+        "notes_from_earlier_screens",
+        "objective",
+        "optimizer_choice",
+        "output",
+        "overview",
+        "page_only",
+        "pairs",
+        "patch",
+        "path",
+        "plan",
+        "plan_remainders",
+        "plan_shares",
+        "preview",
+        "prompt",
+        "protected",
+        "provider",
+        "query",
+        "reference",
+        "reflection_model_config",
+        "reply_language",
+        "repo_provider",
+        "repository",
+        "require",
+        "row_count",
+        "run_code",
+        "saved",
+        "score",
+        "scores",
+        "screen_nav",
+        "services",
+        "setup",
+        "shinka_evolve",
+        "single",
+        "skipped",
+        "source",
+        "spending_floor_cents",
+        "spending_limit_usd",
+        "split",
+        "split_fractions",
+        "staged_dataset_id",
+        "tab",
+        "tagger_assist",
+        "target",
+        "task",
+        "task_background",
+        "task_objective",
+        "timeout",
+        "to",
+        "tools",
+        "url",
+        "user_message",
+        "vcpus",
+        "wizard_code_assist",
+        "wizard_screen",
+        "wizard_split_mode",
+        "wizard_state",
+    }
+)
+
+
+@pytest.mark.parametrize("screen", [*generalist_module._SCREEN_ORDER, None])
+async def test_setup_prompt_names_only_tools_of_the_turn(monkeypatch: pytest.MonkeyPatch, screen: str | None) -> None:
+    """Every backticked tool name in a setup prompt is a tool the turn offers (SKY-745).
+
+    A short name such as ``clone_job`` counts when a tool of the turn starts with it.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        screen: The wizard screen, or ``None`` for the chat with no screen.
+    """
+    monkeypatch.setattr(web_tools, "web_tools_enabled", lambda: True)
+    state = _READY if screen is None else {**_READY, "wizard_screen": screen}
+    _, _, lm = await _setup_turn(monkeypatch, state, "share_plan", {"plan": "Look."})
+    prompt = lm.requests[0]["messages"][0]["content"]
+    tools = {spec["function"]["name"] for spec in lm.requests[0]["tools"]}
+
+    unknown = {
+        name
+        for name in re.findall(r"``([a-z_][a-z0-9_]*)``", prompt)
+        if name not in tools and name not in _NOT_TOOLS and not any(tool.startswith(f"{name}_") for tool in tools)
+    }
+
+    assert not unknown
+    assert _NOT_TOOLS.isdisjoint(generalist_module._TURN_TOOL_RULES | tools)

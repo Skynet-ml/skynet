@@ -16,6 +16,8 @@ class JobRecord(TypedDict, total=False):
 
     Matches the shape produced by the PostgreSQL backend's ``_job_to_dict``.
     ``progress_count`` and ``log_count`` are only populated by ``list_jobs``.
+    ``repo`` (the run's ``target.repo`` provider, repository and path) is only
+    set on list rows, which omit ``payload``.
     """
 
     optimization_id: str
@@ -29,6 +31,7 @@ class JobRecord(TypedDict, total=False):
     result: dict[str, Any] | None
     payload_overview: dict[str, Any]
     payload: dict[str, Any] | None
+    repo: dict[str, Any] | None
     username: str | None
     optimization_type: str | None
     attempts: int

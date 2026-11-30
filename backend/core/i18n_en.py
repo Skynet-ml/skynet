@@ -73,7 +73,9 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "submission.byok_embeddings_unsupported": "The provider does not support embeddings on this route.",
     "billing.byok_unknown_provider": "Unknown provider '{provider}'.",
     "billing.byok_empty_secret": "A provider key can't be empty.",
-    "billing.byok_key_not_found": "No saved key for provider '{provider}'.",
+    "billing.byok_endpoint_needs_secret": "A new endpoint needs a new key to go with it.",
+    "billing.byok_too_many_keys": "You can keep at most {limit} provider keys. Remove one to add another.",
+    "billing.byok_key_not_found": "No saved key matches '{provider}'.",
     "billing.byok_key_undecryptable": "The stored key for '{provider}' can't be decrypted; re-enter it.",
     "billing.byok_missing_connection": "No saved key for {provider}. Add a connection in Settings → Providers to run with your own key.",
     "billing.openrouter_oauth_failed": "OpenRouter sign-in didn't complete. Try again.",
@@ -91,7 +93,6 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "budget.below_minimum": "The spending limit is below the minimum this run needs. Enter a higher limit.",
     "budget.not_found": "This budget is unavailable for your account. Start a new setup budget.",
     "budget.pending": "Usage is still being settled. Wait for work in progress to finish before continuing.",
-    "budget.idempotency_required": "Send a unique Idempotency-Key for this request.",
     "dataset.column_roles_invalid": "Invalid role values (must be 'input', 'output', or 'ignore'): {bad}",
     "dataset.column_roles_need_input": "At least one column must have role 'input'.",
     "dataset.column_roles_need_output": "At least one column must have role 'output'.",
@@ -169,19 +170,8 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "dataset.share.cannot_modify_self": "You cannot change or remove your own access.",
     "dataset.share.member_not_found": "No member grant for '{username}' on this dataset.",
     "dataset.share.not_found": "Shared dataset not found or the link was revoked.",
-    "folder.not_found": "Project not found.",
-    "folder.forbidden": "You do not have permission to do that in this project.",
-    "sharing.access_inherited": "Your access comes from the shared folder {folder}. Change it on that folder.",
     "sharing.grant_not_found": "You do not have your own access to this item.",
     "sharing.role_raise_forbidden": "You can only lower your own permission. Ask the owner for more access.",
-    "folder.invalid_name": "Project names cannot be blank.",
-    "folder.invalid_move": "A project cannot be moved into itself or one of its sub-projects.",
-    "folder.share.forbidden": "Only the owner can change who has access to this project.",
-    "folder.share.cannot_grant_self": "That person already owns this project.",
-    "folder.share.cannot_modify_self": "You cannot change or remove your own access.",
-    "folder.share.member_not_found": "No member grant for '{username}' on this project.",
-    "folder.share.below_inherited": "'{username}' already has {role} access through a parent project. Give them at least that much here.",
-    "folder.share.not_found": "Shared project not found or the link was revoked.",
     "dataset.split.rationale.best_of_n.capped": "This is a large dataset ({total} examples). Best-of-N scores every proposal on the val set, so it is capped at {val_count} examples to keep each proposal affordable; {test_count} are held out as test, and the remaining {train_count} stay in train, which Best-of-N doesn't use.",
     "dataset.split.rationale.best_of_n.holdout": "Best-of-N never trains — it scores every proposal on the val set — so {val_count} examples go to val and {test_count} are held out as test to check the winner.",
     "dataset.split.rationale.best_of_n.pooled": "This dataset is very small ({total} examples). Best-of-N never trains — it scores every proposal on a single set — so all examples go into that set, which also serves as the holdout.",
@@ -229,23 +219,15 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "optimization.insufficient_role": "Your access level ('{role}') is not high enough for this action — '{required}' or higher is required.",
     "optimization.no_result_pending": "Optimization has no result yet.",
     "optimization.not_found": "Optimization not found: '{optimization_id}'.",
-    "optimization.not_success_status_for_serve": "Optimization is in state '{status}' — only successfully completed optimizations can be served.",
-    "serve.caller_tool_connection_required": "This optimization uses an owner-bound tool connection. Connect the tool to your account before invoking it.",
-    "serve.protected_interaction_failed": "The sandboxed request failed: {error}",
-    "serve.not_enabled": "Serving is off for this run. Turn it on in the run's Serve tab first.",
     "repo_gate.unenforced_local": "ascent.toml sets {key}. The local Docker sandbox cannot enforce this setting yet. Remove it to run.",
     "repo_gate.unenforced_cloud": "ascent.toml sets {key}. The cloud sandbox cannot enforce this setting yet. Remove it to run.",
     "repo_gate.missing_secret": "The service {service} in ascent.toml needs the secret {secret}, but this run has no secret with that name. Add the secret to the run or remove the name from the file.",
     "repo_gate.draft_base_moved": "The setup agent changed files on commit {base}, but the run would start from commit {commit}. The branch moved, and the changed files would undo its new commits. Set up the run again so the agent changes the files on the new commit.",
+    "repo_gate.draft_folder_changed": "The setup agent changed files in an older state of the folder. The folder changed after that, and the changed files would undo its new changes. Set up the run again so the agent changes the files in the current folder.",
     "repo_gate.missing_mcp_secret": "The MCP server {server} in {path} needs the secret {secret}, but this run has no secret with that name. Add the secret to the run.",
     "repo_gate.secret_host_not_allowed": "The secret {secret} may go only to {allowed}, but the repository sends it to {host}. Add {host} to the allowed hosts of {secret} in the run, or change the url.",
     "repo_gate.secret_host_unlisted": "The secret {secret} has no allowed hosts, but the repository sends it to {host}. Add {host} to the allowed hosts of {secret} in the run.",
     "repo_gate.managed_secret_unavailable": f"The secret {{secret}} is bound to a {APP_NAME} key, but {APP_NAME} has no key for {{host}}. Bind the secret to user, or use one of these hosts, which have a {APP_NAME} key: {{known}}.",
-    "serve.subscription_model_hosted": (
-        f"This run used a local subscription model. Serve it in the {APP_NAME} Mac app, "
-        "or start a new optimization with a managed model or your own provider key."
-    ),
-    "serve.request_budget_required": "Set max_cost_cents for this one request.",
     "optimization.pairs_label": "{count} pairs",
     "optimization.payload_unavailable": "Optimization payload is unavailable.",
     "optimization.retry_no_payload": "Source optimization has no saved payload to retry.",
@@ -263,12 +245,9 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "quota.concurrent_reached": "You already have {limit} optimizations in progress. Wait for one to finish before starting another.",
     "quota.reached": "Per-user limit of {quota} optimizations reached. Delete old optimizations to create new ones.",
     "rate_limit.exceeded": "Too many requests. Please wait {retry_after} seconds and try again.",
-    "serve.chat_not_react": "Live chat is available only for ReAct-module optimizations.",
-    "serve.chat_requires_live_mcp": "Live chat requires a live-MCP tool source; this optimization used a dataset snapshot.",
     "serve.missing_inputs": "Missing required input fields: {missing}. Expected: {input_fields}",
     "share.cannot_grant_self": "You cannot invite yourself to an optimization you own.",
     "share.cannot_modify_self": "You cannot change or remove your own access.",
-    "share.inference_forbidden": "This share link is view-only; running inference requires being invited.",
     "share.invalid_general_access": "general_access must be one of: {allowed}.",
     "share.invalid_role": "Invalid share role '{role}'. Allowed roles: {allowed}.",
     "share.member_not_found": "No member grant for '{username}' on this optimization.",
@@ -340,6 +319,37 @@ ENGLISH_MESSAGES: dict[str, str] = {
         "Skynet now optimizes repositories only. DSPy program runs can no longer be started, resumed, cloned, "
         "served or scheduled. Start a new repository optimization instead."
     ),
+    "artifacts.not_found": "This artifact does not exist or is not yours.",
+    "artifacts.content_too_large": "The artifact content is above the 1 MB limit.",
+    "artifacts.text_unstorable": "The text holds a character that cannot be stored.",
+    "artifacts.update.no_match": "The text to replace is not in the artifact.",
+    "artifacts.update.multiple_matches": (
+        "The text to replace occurs {count} times in the artifact. Give a longer, unique text."
+    ),
+    "artifacts.bridge.no_dataset": (
+        "This artifact has no dataset. Choose a dataset in the chat, then use the artifact again."
+    ),
+    "artifacts.bridge.busy": "The dataset is busy with another change. Try again.",
+    "artifacts.bridge.too_many_columns": "The change adds too many new columns. The limit is {max}.",
+    "artifacts.bridge.conflict": "Row {row_id} changed after the artifact read it. Read it again, then retry.",
+    "artifacts.bridge.storage_key_too_large": "The storage value is above the limit for one key.",
+    "artifacts.bridge.storage_full": "The artifact storage is full.",
+    "artifacts.bridge.model_unavailable": "Model calls are not available on this server.",
+    "artifacts.bridge.budget_needed": (
+        "This artifact has no budget. Set a cap in the chat, then use the artifact again."
+    ),
+    "artifacts.bridge.cap_reached": (
+        "This artifact spent {spent_cents} cents of its {cap_cents}-cent cap. "
+        "Raise the cap in the chat, then use the artifact again."
+    ),
+    "artifacts.bridge.model_unpriced": "This model has no price, so the artifact cannot call it.",
+    "artifacts.bridge.model_failed": "The model call failed. Try again.",
+    "artifacts.bridge.model_pending": "The cost of an earlier model call is not settled yet. Try again in a moment.",
+    "artifacts.bridge.model_refused": "The model provider refused the call.",
+    "artifacts.bridge.connector_grant_needed": (
+        "Allow this artifact to use {connector_name} in the chat, then use the artifact again."
+    ),
+    "artifacts.bridge.connector_bad_args": "The arguments do not fit the {tool} tool.",
 }
 
 

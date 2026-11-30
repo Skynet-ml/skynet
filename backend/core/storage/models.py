@@ -615,15 +615,6 @@ class AgentEnginePreferenceModel(Base):
     )
 
 
-class PackageRegistryPreferenceModel(Base):
-    """Store a caller's package index independently of local password accounts."""
-
-    __tablename__ = "package_registry_preferences"
-
-    username: Mapped[str] = mapped_column(String(255), primary_key=True)
-    index_url: Mapped[str] = mapped_column(String(2048), nullable=False)
-
-
 class WebAuthnCredentialModel(Base):
     """A registered passkey (WebAuthn credential) owned by one identity.
 
@@ -840,7 +831,7 @@ class WalletLedgerModel(Base):
     # alike. None on grants/runs/adjustments and on top-ups predating this column.
     stripe_payment_intent_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # The job a ``run`` row charged, so cost per run is a sum over this table.
-    # None on interactive debits (serve, agent chat), non-run rows, and rows
+    # None on interactive debits (agent chat), non-run rows, and rows
     # written before run attribution landed.
     optimization_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     # Cents of a ``run`` row's charge drawn from the grant; the paid part
@@ -998,6 +989,12 @@ class BillingProviderKeyModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+    # SKY-958: a disabled key stays listed but is never used; the run path takes
+    # the first enabled key of a provider by ``sort_order``. A deleted key keeps
+    # its row (``deleted_at`` set, secret wiped) and is never listed or used.
+    disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (Index("ix_billing_provider_keys_username_provider", "username", "provider"),)
 
@@ -1895,6 +1892,9 @@ class AgentConversationModel(Base):
     One row per user-owned thread. ``title`` is auto-derived from the first
     user message and may be edited via PATCH. ``pinned`` and ``archived_at``
     are mutually independent — an archived row may still be pinned.
+    ``repo_provider`` binds the chat to a repository (``repository``) or,
+    when it is ``local``, to a local folder (``repo_path``); ``None`` is an
+    unbound chat. The binding only names the source; it gives no file access.
     """
 
     __tablename__ = "agent_conversations"
@@ -1904,6 +1904,9 @@ class AgentConversationModel(Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    repo_provider: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    repository: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    repo_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2357,96 +2360,6 @@ class TaggingSessionShareGrantModel(Base):
     __table_args__ = (Index("ix_tagging_session_share_grants_grantee", "grantee_username"),)
 
 
-class RunFolderModel(Base):
-    """A user-owned folder that groups optimizations in the sidebar.
-
-    Folders follow Google Drive's "My Drive" model: one owner, an optional
-    ``parent_id`` for nesting, and access that subfolders and runs filed inside
-    inherit from every ancestor. ``editors_can_share`` mirrors Drive's
-    ``writersCanShare``: when False only the owner may change who has access.
-    Deleting a folder deletes its subfolders but never the runs filed in them.
-    """
-
-    __tablename__ = "run_folders"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    owner_username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
-    editors_can_share: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-
-class RunFolderShareLinkModel(Base):
-    """Per-folder link-sharing config keyed by a public link token.
-
-    Same semantics as :class:`DatasetShareLinkModel`; rows are removed with the
-    folder.
-    """
-
-    __tablename__ = "run_folder_share_links"
-
-    token: Mapped[str] = mapped_column(String(48), primary_key=True)
-    folder_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    general_access: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="restricted", server_default="restricted"
-    )
-    general_role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer", server_default="viewer")
-
-
-class RunFolderShareGrantModel(Base):
-    """A single per-user access grant on a run folder.
-
-    Mirrors :class:`DatasetShareGrantModel`. A grant reaches every subfolder and
-    run beneath the folder; rows are removed with the folder.
-    """
-
-    __tablename__ = "run_folder_share_grants"
-
-    folder_id: Mapped[str] = mapped_column(String(36), primary_key=True, index=True)
-    grantee_username: Mapped[str] = mapped_column(String(255), primary_key=True)
-    role: Mapped[str] = mapped_column(String(16), nullable=False)
-    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-    # Set when the grantee removes the item from their own "Shared with me"
-    # view. Access is unchanged; listings skip the row until it is cleared.
-    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-    # The composite PK leads with folder_id, so "list everything shared with
-    # this user" (filtering on grantee_username alone) could not use it.
-    __table_args__ = (Index("ix_run_folder_share_grants_grantee", "grantee_username"),)
-
-
-class RunFolderItemModel(Base):
-    """Files one optimization into one folder.
-
-    ``optimization_id`` is the primary key, which enforces Drive's single-parent
-    rule: a run lives in at most one folder.
-    """
-
-    __tablename__ = "run_folder_items"
-
-    optimization_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    folder_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    added_by: Mapped[str] = mapped_column(String(255), nullable=False)
-    added_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-
 class ContinuousPlanModel(Base):
     """A schedule that keeps one successful run improving with fresh, linked runs.
 
@@ -2555,3 +2468,143 @@ class McpServerConnectionModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("username", "name", name="uq_mcp_server_connections_owner_name"),)
+
+
+# An artifact is a page the agent builds next to one chat (SKY-1046). It has
+# one owner and one chat; deleting the chat deletes it. ``latest_version`` is
+# the number of its newest row in ``artifact_versions``. ``dataset_id`` is the
+# dataset it binds to (SKY-1049), ``budget_id`` its execution budget and
+# ``budget_cap_cents`` the cap the user set (SKY-1050, null until set).
+# ``first_label_write_at`` is the first label write from the artifact; the
+# label-to-run rate reads it (SKY-1051).
+class ArtifactModel(Base):
+    __tablename__ = "artifacts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    latest_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    dataset_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    budget_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    budget_cap_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    first_label_write_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# One immutable full copy of an artifact's content. ``message_id`` names the
+# chat message that made it. It has no foreign key on purpose: an edit or a
+# regenerate deletes that message, and the version must stay.
+class ArtifactVersionModel(Base):
+    __tablename__ = "artifact_versions"
+
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
+    )
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# The key-value store an artifact page reads and writes (SKY-1049).
+class ArtifactStorageModel(Base):
+    __tablename__ = "artifact_storage"
+
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
+    )
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON_STORE, nullable=True)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# An artifact one account saved to its library, at one version or the newest
+# one when ``version_number`` is null.
+class ArtifactLibraryEntryModel(Base):
+    __tablename__ = "artifact_library_entries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("username", "artifact_id", name="uq_artifact_library_entries_owner_artifact"),)
+
+
+# A link that shows an artifact to others. ``token`` is the public identifier
+# in the link, as for the dataset share links. The active row has no
+# ``revoked_at``.
+class ArtifactShareModel(Base):
+    __tablename__ = "artifact_shares"
+
+    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# A background model call an artifact page started (SKY-1050). The worker
+# picks up ``queued`` rows; ``cost_cents`` is the settled charge.
+class ArtifactJobModel(Base):
+    __tablename__ = "artifact_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", server_default="queued")
+    request: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cost_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (Index("ix_artifact_jobs_status_created", "status", "created_at"),)
+
+
+# The user's answer, given once, that lets an artifact use one of their
+# connectors (SKY-1052).
+class ArtifactConnectorGrantModel(Base):
+    __tablename__ = "artifact_connector_grants"
+
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
+    )
+    connector: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )

@@ -96,6 +96,45 @@ def test_public_addresses_refuse_a_name_that_does_not_resolve(monkeypatch: pytes
     assert proxy.public_addresses("pypi.org", 443) is None
 
 
+@pytest.fixture(autouse=True)
+def _handlers_end_within_their_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Wait at teardown for every ``handle`` call the test started.
+
+    ``serve`` runs ``handle`` on a thread that logs after its answer, so on a
+    slow runner the line printed into a later test's capture (SKY-1044).
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Yields:
+        Nothing; the test runs while the calls are counted.
+    """
+    real_handle = proxy.handle
+    running = [0]
+    done = threading.Condition()
+
+    def counted(client: socket.socket, allowed: frozenset[str] | None) -> None:
+        """Run the real ``handle`` and count it while it runs.
+
+        Args:
+            client: The accepted connection.
+            allowed: The allowlist, or ``None`` for record-only mode.
+        """
+        with done:
+            running[0] += 1
+        try:
+            real_handle(client, allowed)
+        finally:
+            with done:
+                running[0] -= 1
+                done.notify_all()
+
+    monkeypatch.setattr(proxy, "handle", counted)
+    yield
+    with done:
+        assert done.wait_for(lambda: running[0] == 0, timeout=5), "a proxy handler outlived its test"
+
+
 @pytest.fixture
 def running_proxy() -> Iterator[int]:
     """Serve the proxy on a loopback port for one test.

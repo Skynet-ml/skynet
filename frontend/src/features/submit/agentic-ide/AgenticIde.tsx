@@ -2,7 +2,13 @@
 
 import * as React from "react";
 
-import { turnState, useWizardStateOptional, type DraftFiles } from "@/features/agent-panel";
+import {
+  queueAgentPrompt,
+  turnState,
+  useWizardStateOptional,
+  type DraftFiles,
+} from "@/features/agent-panel";
+import { PaneHost, useArtifactsEnabled } from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
@@ -22,6 +28,8 @@ const ASCENT_TOML = "ascent.toml";
 const DRAFT_ONLY = new Set([RUN_FILE, METRIC_FILE]);
 // Below this width the chat and the Changes pane become two tabs.
 const TABS_BELOW_PX = 1024;
+// Below this width an artifact opens full screen, over the chat.
+const PHONE_BELOW_PX = 640;
 
 type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" };
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
@@ -143,20 +151,26 @@ function useWidth(): [(el: HTMLElement | null) => void, number] {
 export function AgenticIde({
   chat,
   texts,
+  deleted,
   repo,
   busy,
   onWrite,
+  onRestore,
   host,
 }: {
   /** The setup agent's chat, docked here. */
   chat: React.ReactNode;
   /** The draft's files, by path. */
   texts: Readonly<Record<string, string>>;
+  /** The repository files the agent deleted in the draft; the run removes them. */
+  deleted?: readonly string[];
   repo: RepoSource | null;
   /** The agent is on a turn; edits wait for it. */
   busy: boolean;
   /** Write a draft file, or drop it with null. */
   onWrite: (path: string, text: string | null) => void;
+  /** Take back the delete of a file, so the run keeps it. */
+  onRestore?: (path: string) => void;
   /** The repository's page on its host, or null when the run has none. */
   host?: RepoHostLink | null;
 }) {
@@ -176,6 +190,8 @@ export function AgenticIde({
   const [setRoot, width] = useWidth();
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const tabs = width > 0 && width < TABS_BELOW_PX;
+  const phone = width > 0 && width < PHONE_BELOW_PX;
+  const artifactsEnabled = useArtifactsEnabled();
   const [tab, setTab] = React.useState<"chat" | "changes">("chat");
   const [paneOpen, setPaneOpen] = React.useState(false);
   const [chatShare, setChatShare] = React.useState(0.45);
@@ -287,7 +303,7 @@ export function AgenticIde({
       });
     return [...draft, ...rest];
   }, [allFiles, base, treePaths, texts, reads]);
-  const anyChange = allFiles.some((f) => base.has(f.path) && isChanged(f));
+  const anyChange = !!deleted?.length || allFiles.some((f) => base.has(f.path) && isChanged(f));
 
   // The pane opens by itself once, on the first change; after that the user decides.
   const autoOpened = React.useRef(false);
@@ -396,6 +412,13 @@ export function AgenticIde({
     },
     [busy, onWrite],
   );
+  const restoreFile = React.useCallback(
+    (path: string) => {
+      if (busy) return;
+      onRestore?.(path);
+    },
+    [busy, onRestore],
+  );
   const openFile = React.useCallback(
     (path: string) => {
       if (reads.get(path) === null) retry();
@@ -449,13 +472,31 @@ export function AgenticIde({
     else setPaneOpen(false);
   }, [tabs, setTab]);
 
-  const pane = (
+  // An artifact the agent opens shows the pane; at phone width it opens over the chat.
+  const revealArtifact = React.useCallback(() => {
+    if (phone) return;
+    if (tabs) setTab("changes");
+    else setPaneOpen(true);
+  }, [phone, tabs, setTab]);
+  const chatTab = React.useRef<HTMLButtonElement>(null);
+  const showChat = React.useCallback(() => {
+    // A minimized floating chat hides its messages, so the card or the sent message shows only when it opens.
+    setChatExpanded(true);
+    if (!tabs || tab === "chat") return;
+    setTab("chat");
+    // The switch hides the pane that held the focus. A scroll to a card then moves the focus on.
+    requestAnimationFrame(() => chatTab.current?.focus());
+  }, [tabs, tab, setTab]);
+
+  const review = (
     <ReviewPane
       files={paneFiles}
       request={focus}
       readOnly={busy}
       onEdit={editFile}
       onOpenFile={openFile}
+      deleted={deleted}
+      onRestore={onRestore ? restoreFile : undefined}
       comments={comments}
       onComment={comment}
       onRemoveComment={removeComment}
@@ -465,6 +506,18 @@ export function AgenticIde({
       full={full}
       onFull={tabs ? undefined : () => setFull((f) => !f)}
       turn={turn}
+    />
+  );
+  // The host renders with the switch off too, so the Changes pane does not
+  // mount again when the deployment's artifacts setting loads.
+  const pane = (
+    <PaneHost
+      changes={review}
+      enabled={artifactsEnabled}
+      phone={phone}
+      onOpen={revealArtifact}
+      onSendError={queueAgentPrompt}
+      onShowChat={showChat}
     />
   );
 
@@ -586,6 +639,7 @@ export function AgenticIde({
           role="tablist"
         >
           <button
+            ref={chatTab}
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
