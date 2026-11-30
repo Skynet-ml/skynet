@@ -17,6 +17,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -24,6 +25,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .models import DatasetBlobModel, DatasetModel
@@ -234,6 +236,102 @@ def _column_count(rows: list[dict[str, Any]], column_schema: dict[str, Any]) -> 
     return len(rows[0]) if rows else 0
 
 
+@dataclass(frozen=True)
+class RowWrite:
+    """New values for some columns of one row, with the revision the writer read."""
+
+    row_id: int
+    rev: str
+    values: dict[str, Any]
+
+
+# PostgreSQL's lock_not_available: a NOWAIT lock found the row held by another transaction.
+_LOCK_NOT_AVAILABLE = "55P03"
+
+
+class DatasetBusyError(Exception):
+    """Another write holds the dataset's lock."""
+
+
+class DatasetColumnLimitError(Exception):
+    """A write adds more new columns than its limit allows."""
+
+
+class DatasetRowConflictError(Exception):
+    """A row changed after the writer read it, or it does not exist."""
+
+    def __init__(self, row_id: int, current: dict[str, Any] | None) -> None:
+        """Keep the row and its current values.
+
+        Args:
+            row_id: The row index the write named.
+            current: The row as it is now, or ``None`` when the row does not exist.
+        """
+        super().__init__(f"row {row_id} changed")
+        self.row_id = row_id
+        self.current = current
+        self.rev = row_revision(current) if current is not None else None
+
+
+def _lock_dataset(session: Session, dataset_id: str) -> DatasetModel | None:
+    """Lock a dataset row for a column write, without waiting for another writer.
+
+    Args:
+        session: The session of the write.
+        dataset_id: The dataset to lock.
+
+    Returns:
+        The locked row, or ``None`` when the dataset is unknown.
+
+    Raises:
+        DatasetBusyError: When another transaction holds the lock.
+    """
+    # FOR NO KEY UPDATE serializes two writers of one dataset but still lets the blob
+    # upsert, on another connection, check its foreign key. The writer that holds the
+    # lock takes more pool connections, so a writer that waited would hold a connection
+    # the holder may need; NOWAIT refuses at once instead.
+    try:
+        return session.scalars(
+            select(DatasetModel).where(DatasetModel.id == dataset_id).with_for_update(key_share=True, nowait=True)
+        ).one_or_none()
+    except OperationalError as error:
+        if getattr(error.orig, "pgcode", None) != _LOCK_NOT_AVAILABLE:
+            raise
+        raise DatasetBusyError from None
+
+
+def row_revision(row: dict[str, Any]) -> str:
+    """Return a short revision that changes when any value of the row changes.
+
+    Args:
+        row: One dataset row.
+
+    Returns:
+        16 hex characters of the SHA-256 of the row's canonical JSON, nulls left out.
+    """
+    # A null reads the same as a missing key. So a write that adds a column, and puts a
+    # null in every other row, does not change those rows' revisions (SKY-1049).
+    present = {key: value for key, value in row.items() if value is not None}
+    raw = json.dumps(present, ensure_ascii=False, sort_keys=True, separators=_JSON_SEPARATORS, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def dataset_columns(rows: list[dict[str, Any]], column_schema: dict[str, Any]) -> list[str]:
+    """Return the dataset's column names in display order.
+
+    Args:
+        rows: The dataset rows.
+        column_schema: Saved column schema; its ``column_order`` wins when present.
+
+    Returns:
+        The column names.
+    """
+    order = column_schema.get("column_order")
+    if isinstance(order, list) and order:
+        return [str(name) for name in order]
+    return list(rows[0].keys()) if rows else []
+
+
 class DatasetLibraryStore:
     """Metadata CRUD plus blob lifecycle for the personal dataset library."""
 
@@ -435,6 +533,94 @@ class DatasetLibraryStore:
             DatasetBlob(content_type=_CONTENT_TYPE_JSON, compression=_COMPRESSION_GZIP, data=compressed),
         )
         return result
+
+    def write_columns(
+        self,
+        dataset_id: str,
+        writes: list[RowWrite],
+        gate: Callable[[DatasetRecord, int, int], None] | None = None,
+        max_new_columns: int | None = None,
+    ) -> tuple[DatasetRecord, list[str], list[str], dict[int, str]] | None:
+        """Set some columns of some rows, all or nothing (SKY-1049).
+
+        A column that does not exist yet is added to every row as null and to
+        ``column_order`` when the schema has one. No row or column is ever
+        removed.
+
+        Args:
+            dataset_id: Dataset to write.
+            writes: The rows to change, each with the revision the writer read.
+            gate: Called with the current record, the new raw size and the new
+                stored size before any byte is written; it raises to refuse a
+                write that grows the dataset too much.
+            max_new_columns: The most columns the write may add, or ``None``
+                for no limit.
+
+        Returns:
+            The updated record, the columns in display order, the names of the
+            new columns and the new revision of each written row, or ``None``
+            when the dataset or its rows are unknown.
+
+        Raises:
+            DatasetRowConflictError: When a row changed after the read or does
+                not exist; nothing is written.
+            DatasetColumnLimitError: When the write adds more than
+                ``max_new_columns`` columns; nothing is written.
+            DatasetBusyError: When another write holds the dataset; nothing
+                is written.
+        """
+        with Session(self._engine) as session:
+            row = _lock_dataset(session, dataset_id)
+            if row is None:
+                return None
+            rows = self.get_rows(dataset_id)
+            if rows is None:
+                return None
+            for write in writes:
+                current = rows[write.row_id] if 0 <= write.row_id < len(rows) else None
+                if current is None or row_revision(current) != write.rev:
+                    raise DatasetRowConflictError(write.row_id, current)
+            schema = dict(row.column_schema or {})
+            columns = set(dataset_columns(rows, schema))
+            created: list[str] = []
+            # The limit stops the count at once, before the work for each row and column.
+            for write in writes:
+                for name in write.values:
+                    if name not in columns:
+                        columns.add(name)
+                        created.append(name)
+                        if max_new_columns is not None and len(created) > max_new_columns:
+                            raise DatasetColumnLimitError
+            for write in writes:
+                rows[write.row_id].update(write.values)
+            if created:
+                for item in rows:
+                    for name in created:
+                        item.setdefault(name, None)
+                order = schema.get("column_order")
+                if isinstance(order, list) and order:
+                    schema["column_order"] = [*order, *created]
+            raw = serialize_rows(rows)
+            compressed = gzip.compress(raw)
+            if gate is not None:
+                gate(_to_record(row), len(raw), len(compressed))
+            self._blobs.put(
+                dataset_id,
+                DatasetBlob(content_type=_CONTENT_TYPE_JSON, compression=_COMPRESSION_GZIP, data=compressed),
+            )
+            row.row_count = len(rows)
+            row.column_count = _column_count(rows, schema)
+            row.byte_size = len(raw)
+            row.stored_bytes = len(compressed)
+            row.content_hash = content_hash(raw)
+            row.column_schema = schema
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+            session.refresh(row)
+            # The revisions come from the rows this write saved, not from a later read
+            # that another writer could change.
+            revs = {write.row_id: row_revision(rows[write.row_id]) for write in writes}
+            return _to_record(row), dataset_columns(rows, schema), created, revs
 
     def rename_dataset(self, dataset_id: str, name: str) -> DatasetRecord | None:
         """Rename a dataset's library entry.

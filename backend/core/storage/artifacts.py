@@ -8,12 +8,15 @@ artifact of another account: the store answers as if it did not exist.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -30,6 +33,12 @@ from .models import (
 
 ArtifactKind = Literal["markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"]
 MAX_CONTENT_BYTES = 1024 * 1024
+MAX_STORAGE_KEY_CHARS = 200
+MAX_STORAGE_VALUE_BYTES = 256 * 1024
+MAX_STORAGE_ARTIFACT_BYTES = 5 * 1024 * 1024
+# The bridge's own limit. The response serializer fails far deeper, so a deeper value
+# would save and then break every read of it.
+MAX_JSON_DEPTH = 64
 
 # The tables that hang off one artifact. Postgres cascades them from the
 # artifact row; they are deleted explicitly too, because SQLite runs with
@@ -54,6 +63,19 @@ class ArtifactContentTooLargeError(ValueError):
 
 class ArtifactTextUnstorableError(ValueError):
     """A text field holds a NUL or a lone surrogate, which PostgreSQL text cannot store."""
+
+
+class ArtifactStorageLimitError(ValueError):
+    """A storage write goes above the limit for one key or for the whole artifact."""
+
+    def __init__(self, limit: Literal["key", "artifact"]) -> None:
+        """Keep which limit the write broke.
+
+        Args:
+            limit: ``"key"`` for one value above 256 KB, ``"artifact"`` above 5 MB in total.
+        """
+        super().__init__(f"storage {limit} limit")
+        self.limit = limit
 
 
 class ArtifactEditMatchError(ValueError):
@@ -141,6 +163,54 @@ def _check_storable(*values: str | None) -> None:
     """
     if not all(is_storable(value) for value in values):
         raise ArtifactTextUnstorableError
+
+
+def is_json_storable(value: Any) -> bool:
+    """Tell whether a JSON value is storable: its strings, keys included, and its numbers.
+
+    Args:
+        value: A decoded JSON value.
+
+    Returns:
+        False when any string holds a NUL or a lone surrogate, any number is
+        NaN or infinite, which Postgres JSON cannot hold, or the value nests
+        deeper than :data:`MAX_JSON_DEPTH`.
+    """
+    # A loop, not recursion: a deeply nested value must give False, not a RecursionError.
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            return False
+        if isinstance(item, str):
+            if not is_storable(item):
+                return False
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                return False
+        elif isinstance(item, dict):
+            if not all(is_storable(str(key)) for key in item):
+                return False
+            stack.extend((child, depth + 1) for child in item.values())
+        elif isinstance(item, list):
+            stack.extend((child, depth + 1) for child in item)
+    return True
+
+
+def _storage_key(username: str, key: str) -> str:
+    """Build the stored key that keeps one user's values apart from another's.
+
+    ``artifact_storage`` has no user column, so the user goes into the key.
+    A hash keeps the key short and the address out of the row.
+
+    Args:
+        username: The user who owns the value.
+        key: The key the page chose.
+
+    Returns:
+        The stored key.
+    """
+    return f"{hashlib.sha256(username.encode('utf-8')).hexdigest()[:16]}/{key}"
 
 
 def _match_count(content: str, old_string: str) -> int:
@@ -527,6 +597,129 @@ class ArtifactStore:
             if row is None:
                 raise ArtifactNotFoundError
             return _to_version(row)
+
+    def bind_dataset(self, username: str, artifact_id: str, dataset_id: str) -> ArtifactRecord:
+        """Bind the artifact to a dataset; the caller checks that the owner owns the dataset.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+            dataset_id: The dataset the Data block reads and writes.
+
+        Returns:
+            The artifact after the change.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactTextUnstorableError: When the dataset id holds a NUL or a lone surrogate.
+        """
+        _check_storable(dataset_id)
+        with Session(self._engine) as session:
+            row = self._owned(session, username, artifact_id, lock=True)
+            row.dataset_id = dataset_id
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+            session.refresh(row)
+            return _to_record(row, self._content(session, row.id, row.latest_version))
+
+    def mark_label_write(self, username: str, artifact_id: str) -> None:
+        """Record the first data write of the artifact, for the label-to-run rate.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            row = self._owned(session, username, artifact_id)
+            if row.first_label_write_at is None:
+                row.first_label_write_at = datetime.now(UTC)
+                session.commit()
+
+    def storage_get(self, username: str, artifact_id: str, key: str) -> tuple[bool, Any]:
+        """Read one stored value of the artifact for this user.
+
+        Args:
+            username: The owner, who is also the user the value belongs to.
+            artifact_id: The artifact.
+            key: The key.
+
+        Returns:
+            Whether the key exists, and its value (``None`` when it does not).
+
+        Raises:
+            ArtifactNotFoundError: When the artifact does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            self._owned(session, username, artifact_id)
+            if not is_storable(key):
+                return False, None
+            row = session.get(ArtifactStorageModel, (artifact_id, _storage_key(username, key)))
+            return (True, row.value) if row is not None else (False, None)
+
+    def storage_set(self, username: str, artifact_id: str, key: str, value: Any) -> int:
+        """Store one JSON value of the artifact for this user; ``None`` deletes the key.
+
+        Args:
+            username: The owner, who is also the user the value belongs to.
+            artifact_id: The artifact.
+            key: The key, at most :data:`MAX_STORAGE_KEY_CHARS` characters.
+            value: Any JSON value, or ``None`` to delete the key.
+
+        Returns:
+            The bytes that the artifact's storage uses after the write.
+
+        Raises:
+            ArtifactNotFoundError: When the artifact does not exist for this owner.
+            ArtifactTextUnstorableError: When the key or a string in the value holds a NUL or a lone surrogate.
+            ArtifactStorageLimitError: When the value or the artifact's total goes above its limit.
+        """
+        if not (is_storable(key) and is_json_storable(value)):
+            raise ArtifactTextUnstorableError
+        size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if value is not None and size > MAX_STORAGE_VALUE_BYTES:
+            raise ArtifactStorageLimitError("key")
+        # The artifact's total counts the key too, so many small values with long keys
+        # cannot pass the 5 MB limit.
+        size += len(key.encode("utf-8"))
+        stored_key = _storage_key(username, key)
+        with Session(self._engine) as session:
+            # The artifact row lock serializes writers, so two keys cannot pass
+            # the 5 MB check together.
+            self._owned(session, username, artifact_id, lock=True)
+            existing = session.get(ArtifactStorageModel, (artifact_id, stored_key))
+            if value is None:
+                if existing is not None:
+                    session.delete(existing)
+            else:
+                others = session.scalar(
+                    select(func.coalesce(func.sum(ArtifactStorageModel.byte_size), 0)).where(
+                        ArtifactStorageModel.artifact_id == artifact_id, ArtifactStorageModel.key != stored_key
+                    )
+                )
+                if int(others) + size > MAX_STORAGE_ARTIFACT_BYTES:
+                    raise ArtifactStorageLimitError("artifact")
+                now = datetime.now(UTC)
+                if existing is None:
+                    session.add(
+                        ArtifactStorageModel(
+                            artifact_id=artifact_id, key=stored_key, value=value, byte_size=size, updated_at=now
+                        )
+                    )
+                else:
+                    existing.value = value
+                    existing.byte_size = size
+                    existing.updated_at = now
+            session.flush()
+            used = session.scalar(
+                select(func.coalesce(func.sum(ArtifactStorageModel.byte_size), 0)).where(
+                    ArtifactStorageModel.artifact_id == artifact_id
+                )
+            )
+            session.commit()
+            return int(used)
 
     def delete(self, username: str, artifact_id: str) -> None:
         """Delete an artifact and every row that hangs off it.

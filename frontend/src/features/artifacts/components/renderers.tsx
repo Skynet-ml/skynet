@@ -112,11 +112,14 @@ export function ArtifactPreview({
   kind,
   title,
   onError,
+  artifactId = null,
 }: {
   content: string;
   kind: ArtifactKind;
   title: string;
   onError: (message: string) => void;
+  /** The saved artifact the frame shows, so its bridge can call the artifact's routes. */
+  artifactId?: string | null;
 }) {
   const svg = React.useMemo(() => (kind === "svg" ? sanitizeSvg(content) : ""), [kind, content]);
   switch (kind) {
@@ -133,7 +136,7 @@ export function ArtifactPreview({
     case "html":
     case "diagram":
     case "react":
-      return <ArtifactFrame kind={kind} content={content} title={title} onError={onError} />;
+      return <ArtifactFrame kind={kind} content={content} title={title} onError={onError} artifactId={artifactId} />;
     default:
       return (
         <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.no_preview")}</p>

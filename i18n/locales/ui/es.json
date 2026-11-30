@@ -4744,5 +4744,10 @@
   "artifacts.card_failed": "El artefacto no se guardó.",
   "artifacts.tool.create": "Crear artefacto",
   "artifacts.tool.rewrite": "Reescribir artefacto",
-  "artifacts.tool.update": "Editar artefacto"
+  "artifacts.tool.update": "Editar artefacto",
+  "artifacts.question.dataset.title": "Elige un conjunto de datos para este artefacto",
+  "artifacts.question.dataset.text": "El artefacto lee y escribe un conjunto de datos. Elige uno de tus conjuntos de datos y vuelve a usar el artefacto.",
+  "artifacts.question.dataset.empty": "El artefacto lee y escribe un conjunto de datos, pero no tienes conjuntos de datos propios. Sube uno y vuelve a usar el artefacto.",
+  "artifacts.question.dismiss": "Ahora no",
+  "artifacts.question.failed": "No se guardó la elección. Inténtalo de nuevo."
 }

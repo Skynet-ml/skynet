@@ -14,6 +14,7 @@ import {
   parseFrameError,
   scriptJson,
 } from "./frame-document.ts";
+import { BRIDGE_REQUEST } from "./bridge-protocol.ts";
 
 test("embedded JSON cannot close the script tag", () => {
   const json = scriptJson("</script><script>alert(1)</script>");
@@ -62,6 +63,20 @@ test("every CDN script is pinned and carries its integrity hash", () => {
     assert.match(tag, /integrity="sha384-[A-Za-z0-9+/]{64}"/);
     assert.match(tag, /crossorigin="anonymous"/);
   }
+});
+
+test("frames with scripts get the bridge client, with no token, cookie or API origin", () => {
+  for (const kind of ["html", "diagram", "react"] as const) {
+    const doc = frameDocument(kind, "x", "t9")?.doc ?? "";
+    assert.ok(doc.includes("window.skynet"), kind);
+    assert.ok(doc.includes(BRIDGE_REQUEST), kind);
+    assert.doesNotMatch(doc, /Authorization|Bearer|document\.cookie|localStorage|skynetml\.com|localhost|\/artifacts\//);
+    assert.doesNotMatch(doc, /connect-src/);
+  }
+  // The client comes before the artifact's own code, so the page can use it at once.
+  const html = frameDocument("html", "<p>x</p>", "t9")?.doc ?? "";
+  assert.ok(html.indexOf("window.skynet") < html.indexOf("<p>x</p>"));
+  assert.doesNotMatch(frameDocument("svg", "<svg></svg>", "t9")?.doc ?? "", /window\.skynet/);
 });
 
 test("markdown and code do not draw in a frame", () => {
@@ -257,6 +272,39 @@ test("the artifact cannot read the frame's token", () => {
   // A page the frame moves to could say it is ready if it knew the token.
   assert.doesNotMatch(window.document.documentElement.outerHTML, /secret-token/);
   assert.doesNotMatch(String((window as unknown as { __skynetError: unknown }).__skynetError), /secret-token/);
+  window.close();
+});
+
+test("the bridge client posts through the parent it kept, so the artifact cannot catch the token", () => {
+  const dom = new JSDOM(frameDocument("html", "<p>x</p>", "secret-token")?.doc ?? "", { runScripts: "dangerously" });
+  const window = dom.window as unknown as {
+    parent: unknown;
+    skynet: { storage: { get: (key: string) => Promise<unknown> } };
+    close: () => void;
+  };
+  const stolen: unknown[] = [];
+  window.parent = { postMessage: (message: unknown) => stolen.push(message) };
+  void window.skynet.storage.get("k").catch(() => undefined);
+  assert.deepEqual(stolen, []);
+  window.close();
+});
+
+test("an artifact that replaces Promise or setTimeout gets no source with the bridge token", () => {
+  const dom = new JSDOM(frameDocument("html", "<p>x</p>", "secret-token")?.doc ?? "", { runScripts: "dangerously" });
+  const window = dom.window as unknown as {
+    eval: (code: string) => string;
+    close: () => void;
+  };
+  const seen = window.eval(`
+    var seen = [], RealPromise = Promise, realSetTimeout = setTimeout;
+    Promise = function (f) { seen.push(String(f)); return new RealPromise(function () {}); };
+    setTimeout = function (f, ms) { seen.push(String(f)); return realSetTimeout(f, ms); };
+    skynet.storage.get("k").catch(function () {});
+    Promise = RealPromise;
+    setTimeout = realSetTimeout;
+    seen.join("|") + document.documentElement.outerHTML;
+  `);
+  assert.doesNotMatch(seen, /secret-token/);
   window.close();
 });
 

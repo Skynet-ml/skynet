@@ -1648,3 +1648,37 @@ void it("a new document gets a new token, so a late error from the old one is ig
   assert.deepEqual(errors, ["new error"]);
   await view.unmount();
 });
+
+void it("the pane's frame gets the artifact's id, so a bridge call reaches that artifact's routes", async () => {
+  const urls: string[] = [];
+  respond = (url) => {
+    urls.push(url);
+    if (url.includes("/bridge/")) return Promise.resolve(Response.json({ key: "k", value: null }));
+    if (url.endsWith("/versions")) return Promise.resolve(Response.json([]));
+    if (url.includes("/artifacts/a1"))
+      return Promise.resolve(Response.json({ id: "a1", title: "Page", kind: "html", content: "<p>Hi", latest_version: 1 }));
+    return RESPOND(url);
+  };
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", version: 1 }));
+  await flush();
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe, "the html artifact draws in a frame");
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  assert.ok(token);
+  await act(async () => {
+    window.dispatchEvent(
+      new dom.window.MessageEvent("message", {
+        data: { type: "skynet-bridge-request", token, id: "c1", method: "storage.get", params: { key: "k" } },
+        source: iframe.contentWindow,
+      }),
+    );
+  });
+  await flush();
+  assert.ok(
+    urls.some((url) => url.includes("/artifacts/a1/bridge/storage?key=k")),
+    `the bridge called the artifact's route: ${urls.join(", ")}`,
+  );
+  respond = RESPOND;
+  await view.unmount();
+});
