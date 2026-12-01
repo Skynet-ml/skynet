@@ -3,7 +3,7 @@
 /**
  * The rows of an artifact's dataset for the kit (SKY-1054), through the
  * bridge's Data block (`data.read`, `data.write_columns`, SKY-1049). Each
- * save goes out at once, one at a time for each row, with the row's latest
+ * save goes out at once, one at a time for the dataset, with the row's latest
  * revision. A failed save keeps the user's values for a retry. The rows read
  * again when the window gets focus and on each data notification, so a write
  * by the agent or a job shows with no page reload.
@@ -17,7 +17,7 @@ import * as React from "react";
 
 import { bridgeApi } from "../lib/api";
 import { bridgeError, type BridgeApi } from "../lib/bridge-host";
-import type { BridgeErrorCode } from "../lib/bridge-protocol";
+import type { BridgeErrorCode, BridgeRowWrite } from "../lib/bridge-protocol";
 import type { BridgeDataPage, BridgeWriteResult } from "../lib/types";
 
 /**
@@ -30,6 +30,8 @@ export const ARTIFACT_DATA_EVENT = "skynet:artifact-data-changed";
 // The bridge reads at most 500 rows in one call. A larger dataset shows its first rows only.
 const PAGE_ROWS = 500;
 export const MAX_ROWS = 5_000;
+// The dataset lock refuses a second writer at once (NOWAIT, SKY-1072); another tab or a job can hold it.
+const BUSY_RETRY_MS = [250, 500, 1_000];
 
 export interface DatasetRow {
   id: number;
@@ -90,7 +92,8 @@ interface Store {
   codes: Map<number, BridgeErrorCode>;
   // The user's conflict values that wait for a choice while a new edit on the row saves.
   held: Map<number, Record<string, unknown>>;
-  chains: Map<number, Promise<void>>;
+  // One write at a time for the dataset: the lock refuses a second writer (SKY-1072).
+  chain: Promise<void>;
   // Row ids are positions, so a read can put another record under the row the user types on.
   // The typed text saves with the revision the user saw; a changed row then gives a conflict.
   bases: Map<number, string>;
@@ -135,7 +138,7 @@ function storeFor(api: DataApi, artifactId: string): Store {
       pending: new Map(),
       codes: new Map(),
       held: new Map(),
-      chains: new Map(),
+      chain: Promise.resolve(),
       bases: new Map(),
       writeRevs: new Map(),
       drafts: {},
@@ -215,6 +218,29 @@ async function readAll(api: DataApi, artifactId: string): Promise<{ rows: Datase
 }
 
 /**
+ * Write rows, and try again a few times while another writer holds the dataset.
+ *
+ * Args:
+ *   api: The bridge routes.
+ *   store: The artifact's store.
+ *   writes: The rows to write.
+ *
+ * Returns:
+ *   The write result.
+ */
+async function writeRows(api: DataApi, store: Store, writes: BridgeRowWrite[]): Promise<BridgeWriteResult> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return (await api.writeColumns(store.key, writes)) as BridgeWriteResult;
+    } catch (error) {
+      const wait = BUSY_RETRY_MS[attempt];
+      if (wait === undefined || bridgeError(error).code !== "rate_limited") throw error;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+/**
  * Send a row's unsaved values, unless an earlier save of the row failed.
  *
  * Args:
@@ -237,7 +263,7 @@ async function flush(api: DataApi, store: Store, rowId: number): Promise<void> {
     return showSave(store, rowId);
   }
   try {
-    const result = (await api.writeColumns(store.key, [{ id: rowId, rev, values: sent }])) as BridgeWriteResult;
+    const result = await writeRows(api, store, [{ id: rowId, rev, values: sent }]);
     store.writes += 1;
     store.written.set(rowId, store.writes);
     const next = result.revs[String(rowId)];
@@ -304,8 +330,7 @@ function enqueue(api: DataApi, store: Store, rowId: number): void {
     keepOrDrop(store);
   };
   // No check for unmount: a save queued before the view closed still goes out.
-  const next = (store.chains.get(rowId) ?? Promise.resolve()).then(() => flush(api, store, rowId)).then(done, done);
-  store.chains.set(rowId, next);
+  store.chain = store.chain.then(() => flush(api, store, rowId)).then(done, done);
 }
 
 /**

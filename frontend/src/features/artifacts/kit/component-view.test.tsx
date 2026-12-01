@@ -1610,3 +1610,66 @@ void it("the model prompt names a number control's single limit", () => {
   assert.match(atLeast, /a number of at least 0/);
   assert.match(atMost, /a number of at most 5/);
 });
+
+// SKY-1072: the dataset lock takes one writer at a time (NOWAIT), so a second write
+// at the same time gets 409 artifacts.bridge.busy.
+const BUSY = { status: 409, code: "artifacts.bridge.busy" };
+
+/** Make the fake bridge reject a write that starts while another write runs. */
+function oneWriterAtATime(api: ReturnType<typeof fakeApi>) {
+  const write = api.writeColumns;
+  const state = { active: 0, overlaps: 0, release: () => {} };
+  let gate = new Promise<void>((resolve) => (state.release = resolve));
+  api.writeColumns = async (id, writes) => {
+    if (state.active > 0) {
+      state.overlaps += 1;
+      throw BUSY;
+    }
+    state.active += 1;
+    try {
+      await gate;
+      return await write(id, writes);
+    } finally {
+      state.active -= 1;
+    }
+  };
+  return {
+    state,
+    open: () => {
+      state.release();
+      gate = Promise.resolve();
+    },
+  };
+}
+
+void it("two quick labels on adjacent rows both save, one write at a time", async () => {
+  const api = fakeApi(ROWS);
+  const lock = oneWriterAtATime(api);
+  const view = await mount(api);
+  await press(view.host, "1");
+  await press(view.host, "j");
+  await press(view.host, "2");
+  lock.open();
+  await settle();
+  assert.equal(lock.state.overlaps, 0, "a write never starts while another write runs");
+  assert.equal(api.rows[0]!.values.label, "spam");
+  assert.equal(api.rows[1]!.values.label, "ham");
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.save.failed")), "no save failed");
+  assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })), "no save failed");
+  view.unmount();
+});
+
+void it("a save that finds the dataset busy tries again and saves", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = BUSY;
+  await press(view.host, "1");
+  for (let i = 0; i < 40 && api.rows[0]!.values.label !== "spam"; i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  }
+  assert.equal(api.writes.length, 2, "the busy write went out again");
+  assert.equal(api.rows[0]!.values.label, "spam");
+  view.unmount();
+});
