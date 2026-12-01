@@ -364,6 +364,60 @@ def test_agent_models_in_hosted_mode_are_the_catalog(models_client: TestClient) 
     assert [row["name"] for row in body["models"]] == ["openai/gpt-4o-mini"]
 
 
+def _flagged_catalog(*, strongest: bool) -> ModelCatalogResponse:
+    """Build a catalog whose first model is the default pick and, if asked, whose second is the strongest.
+
+    Args:
+        strongest: Whether the catalog names a strongest model.
+
+    Returns:
+        A three-model catalog with the wizard's default flags set.
+    """
+    catalog = _make_catalog("openai/gpt-4o-mini", "anthropic/claude-opus-5", "openai/gpt-4o")
+    default, best, plain = catalog.models
+    return catalog.model_copy(
+        update={
+            "models": [
+                default.model_copy(update={"is_default": True}),
+                best.model_copy(update={"is_strongest": strongest}),
+                plain,
+            ]
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("strongest", "expected"),
+    [
+        (True, [["model_config"], ["reflection_model_config"], []]),
+        (False, [["model_config", "reflection_model_config"], [], []]),
+    ],
+)
+def test_agent_models_mark_the_wizard_default_for_each_role(
+    models_client: TestClient, strongest: bool, expected: list[list[str]]
+) -> None:
+    """Mark the wizard defaults: the default pick for the task model, the strongest (else the default) for reflection."""
+    with patch("core.api.routers.models.get_catalog_cached", return_value=_flagged_catalog(strongest=strongest)):
+        body = models_client.get("/models/for-agent").json()
+    assert [row["recommended_for"] for row in body["models"]] == expected
+
+
+def test_agent_models_keep_the_recommended_rows_under_a_query(models_client: TestClient) -> None:
+    """Keep every recommended row and its mark when the query matches other names only."""
+    catalog = _flagged_catalog(strongest=True)
+    default, best, plain = catalog.models
+    catalog = catalog.model_copy(
+        update={"models": [default.model_copy(update={"value": "google/gemini-3-flash"}), best, plain]}
+    )
+    with patch("core.api.routers.models.get_catalog_cached", return_value=catalog):
+        body = models_client.get("/models/for-agent", params={"query": "gpt"}).json()
+    assert [(row["name"], row["recommended_for"]) for row in body["models"]] == [
+        ("google/gemini-3-flash", ["model_config"]),
+        ("anthropic/claude-opus-5", ["reflection_model_config"]),
+        ("openai/gpt-4o", []),
+    ]
+
+
 @pytest.mark.parametrize("sent_source", [{}, {"token_source": "managed"}])
 def test_listed_agent_model_submits_as_a_subscription_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent_source: dict[str, str]

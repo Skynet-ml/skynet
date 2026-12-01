@@ -116,8 +116,23 @@ resource "aws_ecr_lifecycle_policy" "this" {
         }
         action = { type = "expire" }
       },
+      # deploy.sh adds production-<sha> to each image it deploys to production.
+      # An image that matches this rule's tags cannot be expired by a
+      # lower-priority rule, so staging builds never push the running
+      # production images (and the rollback images) out of the repository.
       {
         rulePriority = 2
+        description  = "Keep the images of the newest 10 production deploys"
+        selection = {
+          tagStatus     = "tagged"
+          tagPrefixList = ["production-"]
+          countType     = "imageCountMoreThan"
+          countNumber   = 10
+        }
+        action = { type = "expire" }
+      },
+      {
+        rulePriority = 3
         description  = "Keep the newest 100 tagged images"
         selection = {
           tagStatus      = "tagged"

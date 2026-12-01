@@ -50,9 +50,12 @@ skip-check:
   # costs per GB. The Log4j rule set does not apply (no Java services).
   - CKV2_AWS_31
   - CKV2_AWS_76
-  # Container Insights and ECS Exec logging are on (OVERRIDE to a log group);
-  # the check also wants a KMS key for exec sessions (see the KMS note above).
+  # ECS Exec logging is on (OVERRIDE to a log group); the check also wants a
+  # KMS key for exec sessions (see the KMS note above).
   - CKV_AWS_224
+  # Container Insights is off (SKY-1074): it cost about $38 per month per
+  # environment. The task alarms read free AWS/ECS metrics and ECS events.
+  - CKV_AWS_65
   # Log retention is 14-30 days (90 for ECS Exec) by choice; one year costs more than the logs
   # are worth here. Database backups keep 35 days in production.
   - CKV_AWS_338
