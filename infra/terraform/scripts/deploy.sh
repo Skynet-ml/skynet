@@ -8,6 +8,7 @@
 #   infra/terraform/scripts/deploy.sh <staging|production> <git-sha> [--migrate-only|--skip-migrate]
 #
 # Build and push the images first (scripts/build-push.sh).
+# Production also gets the tag production-<sha> on each image it deploys.
 # Rollback: run this script again with the previous SHA. Migrations do not
 # roll back; write them so the previous release still runs on the new schema.
 #
@@ -18,6 +19,7 @@
 # New revisions carry the tag Environment=<env>; the deploy role must send it.
 
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/image-key.sh"
 need aws jq
 
 env="${1:-}"
@@ -52,6 +54,16 @@ for repo_tag in "${repo_tags[@]}"; do
   aws ecr describe-images --repository-name "skynet/${repo_tag%%:*}" --image-ids "imageTag=${repo_tag#*:}" >/dev/null 2>&1 ||
     die "image skynet/$repo_tag is not in ECR. Run scripts/build-push.sh first."
 done
+
+# The ECR lifecycle policy (global stack) keeps the newest production-* images
+# apart from the staging build churn, so a production task restart can always
+# pull its image. Tag before any change, so a failed tag stops the deploy.
+if [[ "$env" == production && "$mode" != --migrate-only ]]; then
+  for repo_tag in "${repo_tags[@]}"; do
+    retag "skynet/${repo_tag%%:*}" "${repo_tag#*:}" "production-$sha" ||
+      die "cannot add the tag production-$sha to skynet/$repo_tag"
+  done
+fi
 
 account="$(aws sts get-caller-identity --query Account --output text)"
 
