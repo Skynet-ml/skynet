@@ -1673,3 +1673,46 @@ void it("a save that finds the dataset busy tries again and saves", async () => 
   assert.equal(api.rows[0]!.values.label, "spam");
   view.unmount();
 });
+
+void it("a save that stays busy stops after three retries, and the next row still saves", async () => {
+  const api = fakeApi(ROWS);
+  const write = api.writeColumns;
+  api.writeColumns = async (id, writes) => {
+    if (writes.some((w) => w.id === 1)) {
+      api.writes.push(writes);
+      throw BUSY;
+    }
+    return write(id, writes);
+  };
+  // Run the retry waits at once, and keep them to check the back-off.
+  const realSetTimeout = globalThis.setTimeout;
+  const waits: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms && ms >= 250) {
+      waits.push(ms);
+      return realSetTimeout(fn, 0);
+    }
+    return realSetTimeout(fn, ms);
+  }) as typeof setTimeout;
+  try {
+    const view = await mount(api);
+    await press(view.host, "1");
+    await press(view.host, "j");
+    await press(view.host, "2");
+    for (let i = 0; i < 20 && api.rows[1]!.values.label !== "ham"; i++) await settle();
+    await settle();
+    const firstRow = api.writes.filter((w) => w.some((r) => r.id === 1));
+    assert.equal(firstRow.length, 4, "the first write and three retries, then no more");
+    assert.deepEqual(waits, [250, 500, 1_000]);
+    assert.equal(api.rows[0]!.values.label, null);
+    assert.equal(api.rows[1]!.values.label, "ham", "the next row saves after the failed one");
+    const banner = view.host.querySelector('[role="alert"]');
+    assert.ok(banner?.textContent?.includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })));
+    await press(view.host, "k");
+    assert.equal(shownRow(view.host), "first row");
+    assert.ok(text(view.host).includes(msg("artifacts.kit.save.busy")), "the row says the dataset is busy");
+    view.unmount();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
