@@ -1,7 +1,7 @@
 """Shared streaming and model helpers for Skynet's ReAct agents.
 
-The generalist agent, the Pi bridge, the interviews and the tagger build
-on these pieces: the reasoning stream listener
+The generalist agent, the Pi bridge and the interviews build on these
+pieces: the reasoning stream listener
 (:class:`ReasoningStreamListener`), the native ``submit`` argument
 extractor, the error formatting for a failed turn, the reply-language
 lookup and :func:`_build_agent_lm`.

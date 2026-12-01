@@ -230,7 +230,7 @@ export interface HardeningJob {
   noise?: HardeningNoise | null;
   /** True when the metric treats a lower score as better. Set after staging; jobs from before SKY-867 lack it. */
   minimize?: boolean;
-  /** Set at create only while artifacts are on (SKY-1056); null or absent shows today's cards. */
+  /** Set at create (SKY-1056); a job stored before SKY-1056 has none and shows today's cards. */
   artifact?: HardeningArtifact | null;
 }
 

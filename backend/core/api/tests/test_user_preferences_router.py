@@ -27,12 +27,12 @@ def test_supported_preferences_come_back_as_the_patch() -> None:
     """The route echoes only the fields the caller set."""
     response = _client().post(
         "/settings/user-preferences",
-        json={"wizard_code_assist": "manual", "tagger_assist": False},
+        json={"wizard_code_assist": "manual", "wizard_split_mode": "auto"},
     )
     assert response.status_code == 200
     assert response.json() == {
-        "updates": {"wizard_code_assist": "manual", "tagger_assist": False},
-        "changed": ["wizard_code_assist", "tagger_assist"],
+        "updates": {"wizard_code_assist": "manual", "wizard_split_mode": "auto"},
+        "changed": ["wizard_code_assist", "wizard_split_mode"],
     }
 
 
@@ -40,7 +40,7 @@ def test_removed_dictation_preference_is_ignored() -> None:
     """An old agent call with ``dictation_enabled`` still succeeds and drops the key (SKY-300 follow-up)."""
     response = _client().post(
         "/settings/user-preferences",
-        json={"dictation_enabled": False, "tagger_assist": True},
+        json={"dictation_enabled": False, "wizard_split_mode": "manual"},
     )
     assert response.status_code == 200
-    assert response.json() == {"updates": {"tagger_assist": True}, "changed": ["tagger_assist"]}
+    assert response.json() == {"updates": {"wizard_split_mode": "manual"}, "changed": ["wizard_split_mode"]}

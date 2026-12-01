@@ -123,7 +123,7 @@ void describe("shareLinkUrl", () => {
       appVersion: "1",
       localMode: true,
     });
-    for (const p of ["/share/t", "/datasets/share/t", "/tagger/share/t"]) {
+    for (const p of ["/share/t", "/datasets/share/t"]) {
       const url = shareLinkUrl(p);
       assert.equal(url, null);
       assert.doesNotMatch(String(url), LOOPBACK);

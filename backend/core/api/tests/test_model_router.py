@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from ...config import DEFAULT_AGENT_MODEL_ID
@@ -29,7 +31,9 @@ def _catalog_with(*model_ids: str, default: str | None = None) -> ModelCatalogRe
     )
 
 
-@pytest.mark.parametrize("model", [None, "", "  ", "auto:intelligent"], ids=["none", "empty", "whitespace", "retired_sentinel"])
+@pytest.mark.parametrize(
+    "model", [None, "", "  ", "auto:intelligent"], ids=["none", "empty", "whitespace", "retired_sentinel"]
+)
 def test_no_pick_runs_catalog_default(monkeypatch: pytest.MonkeyPatch, model: str | None) -> None:
     """No pick, and the retired Auto sentinel, run the catalog's flagged default."""
     monkeypatch.setattr(
@@ -63,9 +67,7 @@ def test_route_survives_catalog_failure(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_route_menu_model_passes_catalog_id_through(monkeypatch: pytest.MonkeyPatch) -> None:
     """An explicit catalog id is validated and returned as-is."""
-    monkeypatch.setattr(
-        model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5")
-    )
+    monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5"))
     assert route_menu_model("openai/gpt-5.5") == "openai/gpt-5.5"
     assert route_agent_model("openai/gpt-5.5").name == "openai/gpt-5.5"
 
@@ -73,15 +75,15 @@ def test_route_menu_model_passes_catalog_id_through(monkeypatch: pytest.MonkeyPa
 def test_route_menu_model_routes_removed_model_to_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """A withdrawn model id from a stale pref runs the default instead of raising."""
     monkeypatch.setattr(mr, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID))
-    monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID))
+    monkeypatch.setattr(
+        model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID)
+    )
     assert route_menu_model("openrouter/x-ai/grok-build") == _DEFAULT_ID
 
 
 def test_route_menu_model_rejects_unknown_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """A non-catalog id is refused before any LLM spend."""
-    monkeypatch.setattr(
-        model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5")
-    )
+    monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5"))
     with pytest.raises(DomainError) as err:
         route_menu_model("openai/not-a-model")
     assert err.value.status_code == 422
@@ -200,3 +202,46 @@ def test_a_stored_removed_cli_model_routes_to_the_cli_default(monkeypatch: pytes
     with pytest.raises(DomainError) as caught:
         route_menu_model("subscription/claude/anthropic/claude-unknown-1")
     assert caught.value.code == "billing.subscription_unmapped_model"
+
+
+@pytest.mark.parametrize(
+    ("key_left", "code"),
+    [(True, "billing.byok_model_not_allowed"), (False, "billing.byok_missing_connection")],
+    ids=["model_not_allowed", "key_gone"],
+)
+def test_local_byok_names_a_model_the_key_does_not_allow(
+    monkeypatch: pytest.MonkeyPatch, key_left: bool, code: str
+) -> None:
+    """A saved key whose allowed models exclude the pick gets its own error, not a missing key (SKY-960).
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        key_left: Whether a verified key still exists when the model check fails.
+        code: The expected error code.
+    """
+    checks: list[str | None] = []
+
+    def has_verified_connection(username: str, provider: str, model: str | None = None) -> bool:
+        """Report a key for any model, and none for the picked model.
+
+        Args:
+            username: The caller.
+            provider: The provider slug.
+            model: The model the key must allow, or None for any model.
+
+        Returns:
+            Whether a verified key matches.
+        """
+        checks.append(model)
+        return model is None and (key_left or len(checks) == 1)
+
+    monkeypatch.setattr(mr.settings, "local_mode", True)
+    monkeypatch.setattr(
+        mr, "ProviderKeyVault", lambda **kwargs: SimpleNamespace(has_verified_connection=has_verified_connection)
+    )
+
+    with pytest.raises(DomainError) as raised:
+        mr.route_local_byok_model("openrouter/acme/thinker", job_store=SimpleNamespace(engine=object()), username="u")
+
+    assert raised.value.code == code
+    assert raised.value.status_code == 400

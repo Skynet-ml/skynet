@@ -60,6 +60,10 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 # Default usage window when the dashboard omits an explicit range.
 USAGE_DEFAULT_WINDOW_DAYS = 30
 
+# The agent's wallet tool sends only the newest ledger rows: the full list
+# fills the agent's context, and the chat card shows a short list (SKY-798).
+AGENT_WALLET_USAGE_ROWS = 3
+
 
 def _parse_instant(value: str | None, default: datetime) -> datetime:
     """Parse an ISO-8601 query value into a UTC-aware instant, or fall back.
@@ -612,26 +616,22 @@ def create_billing_router(*, job_store) -> APIRouter:
     vault = ProviderKeyVault(engine=job_store.engine)
     # The Mac app's wallet holds the local run credit, which the wizard's budget
     # check needs but which is not money. Its agent reads the linked hosted
-    # balance from /billing/wallet/agent instead.
+    # balance from /billing/wallet/agent instead. On the web, the agent also
+    # reads /billing/wallet/agent, which returns only the newest ledger rows,
+    # so the web wallet page keeps the full list on /billing/wallet (SKY-798).
     local = settings.local_mode
 
-    @router.get(
-        "/billing/wallet",
-        response_model=WalletResponse,
-        operation_id="get_local_wallet" if local else "get_wallet_for_agent",
-        summary="Return the caller's wallet",
-        tags=[] if local else ["agent"],
-    )
-    def get_wallet(user: AuthenticatedUserDep) -> WalletResponse:
-        """Return the caller's spendable balance and recent ledger.
+    def wallet_response(username: str, usage_rows: int | None = None) -> WalletResponse:
+        """Build the caller's wallet: one balance and the newest ledger rows.
 
         Args:
-            user: Authenticated caller whose wallet is read.
+            username: Caller whose wallet is read.
+            usage_rows: Most ledger rows to return, or ``None`` for all of them.
 
         Returns:
             The wallet snapshot; zeros when the caller has no billing row.
         """
-        snapshot = service.get_wallet(user.username)
+        snapshot = service.get_wallet(username)
         return WalletResponse(
             balance_cents=snapshot.grant_remaining + snapshot.paid_balance_cents,
             usage=[
@@ -643,11 +643,48 @@ def create_billing_router(*, job_store) -> APIRouter:
                     cents=row.cents,
                     kind=row.kind,
                 )
-                for row in snapshot.usage
+                for row in snapshot.usage[:usage_rows]
             ],
         )
 
-    if local:
+    @router.get(
+        "/billing/wallet",
+        response_model=WalletResponse,
+        operation_id="get_local_wallet" if local else "get_wallet",
+        summary="Return the caller's wallet",
+    )
+    def get_wallet(user: AuthenticatedUserDep) -> WalletResponse:
+        """Return the caller's spendable balance and recent ledger.
+
+        Args:
+            user: Authenticated caller whose wallet is read.
+
+        Returns:
+            The wallet snapshot; zeros when the caller has no billing row.
+        """
+        return wallet_response(user.username)
+
+    if not local:
+
+        @router.get(
+            "/billing/wallet/agent",
+            response_model=WalletResponse,
+            operation_id="get_wallet_for_agent",
+            summary="Return the caller's balance and newest usage rows",
+            tags=["agent"],
+        )
+        def get_agent_wallet(user: AuthenticatedUserDep) -> WalletResponse:
+            """Return the caller's spendable balance and its three newest ledger rows.
+
+            Args:
+                user: Authenticated caller whose wallet is read.
+
+            Returns:
+                The wallet snapshot with at most ``AGENT_WALLET_USAGE_ROWS`` rows.
+            """
+            return wallet_response(user.username, AGENT_WALLET_USAGE_ROWS)
+
+    else:
 
         @router.get(
             "/billing/wallet/agent",

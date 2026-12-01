@@ -266,7 +266,8 @@ def route_local_byok_model(
         DomainError: 422 ``models.unknown_model`` when an explicit id is not
             an OpenRouter model id; 400 ``billing.byok_missing_connection``
             when the key is deleted after the verified-key check; 400
-            ``billing.byok_model_not_served`` when the saved connection cannot
+            ``billing.byok_model_not_allowed`` when no saved key allows the
+            model; 400 ``billing.byok_model_not_served`` when the saved connection cannot
             route the model; 409 ``billing.byok_key_undecryptable`` when the
             saved key cannot be decrypted; 503 ``billing.byok_not_configured``
             when the vault key is unconfigured.
@@ -296,6 +297,13 @@ def route_local_byok_model(
     try:
         resolved = resolve_byok_model_config(config, username=username, vault=vault)
     except ValueError as exc:
+        if not vault.has_verified_connection(
+            username, _LOCAL_BYOK_PROVIDER, config.normalized_identifier()
+        ) and vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER):
+            # A key exists, but its allowed models exclude this one (SKY-960).
+            raise DomainError(
+                "billing.byok_model_not_allowed", status=400, provider=_LOCAL_BYOK_PROVIDER, model=name
+            ) from exc
         # The key was deleted or failed a new check after the check above.
         raise DomainError("billing.byok_missing_connection", status=400, provider=_LOCAL_BYOK_PROVIDER) from exc
     known = get_byok_catalog_cached().models

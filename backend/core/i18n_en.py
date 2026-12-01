@@ -82,6 +82,11 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "billing.openrouter_oauth_state_invalid": "The OpenRouter sign-in link is invalid or expired. Start again.",
     "billing.openrouter_unreachable": "OpenRouter could not be reached. Try again in a moment.",
     "billing.byok_model_not_served": "{model} is not served through your saved {provider} key. Pick a model listed under that provider.",
+    "billing.byok_allowed_models_invalid": "The allowed models list is not valid. Enter 1 to 100 model ids, each up to 255 characters.",
+    "billing.byok_fallback_mode_conflict": "A fallback key cannot be BYOK only or exclusive. Turn off the fallback first.",
+    "billing.byok_model_not_allowed": "No saved {provider} key may serve {model}. Add the model to a key's allowed models, or pick another model.",
+    "billing.byok_novelty_model_not_allowed": "The novelty check runs {model} on the same {provider} key as the reflection model, but that key's allowed models exclude it. Add {model} to the key's allowed models, or turn off \"Reject duplicates\".",
+    "billing.byok_only_managed_model": f"BYOK only is on for this account, so {APP_NAME} cannot pay for {{model}}. Use your own key for it, or turn off BYOK only.",
     "billing.already_subscribed": f"You're already on {APP_NAME} Pro. Manage your plan from Billing.",
     "billing.not_configured": "Billing is not configured on this deployment.",
     "billing.plan_unavailable": f"{APP_NAME} Pro isn't available on this deployment yet.",
@@ -350,6 +355,27 @@ ENGLISH_MESSAGES: dict[str, str] = {
         "Allow this artifact to use {connector_name} in the chat, then use the artifact again."
     ),
     "artifacts.bridge.connector_bad_args": "The arguments do not fit the {tool} tool.",
+    "artifacts.jobs.not_found": "The job does not exist.",
+    "artifacts.jobs.max_runtime": "A job can run for {max} seconds at most.",
+    "artifacts.jobs.bad_request": "A script job needs a command. An agent job needs a prompt and a model.",
+    "artifacts.jobs.bad_files": "The job files are not valid. Use relative paths and text content.",
+    "artifacts.jobs.limit_artifact": "This artifact already has {max} active jobs. Stop one, or wait for one to end.",
+    "artifacts.jobs.limit_user": "You already have {max} active jobs. Stop one, or wait for one to end.",
+    "artifacts.jobs.not_messageable": "Only a running agent job can get messages.",
+    "artifacts.jobs.token_invalid": "The job token is not valid, or the job ended.",
+    "artifacts.jobs.token_scope": "The job token is for a different artifact.",
+    "artifacts.runtime.not_app": "This artifact is not an app.",
+    "artifacts.runtime.invalid_manifest": "The app manifest is not valid: {reason}",
+    "artifacts.runtime.budget_needed": "This app has no budget. Set a cap, then open the app again.",
+    "artifacts.runtime.cap_reached": (
+        "This app spent {spent_cents} cents of its {cap_cents}-cent cap. Raise the cap in the chat, then open the app again."
+    ),
+    "artifacts.runtime.unavailable": "The app is not available now. Try again.",
+    "artifacts.runtime.ticket": "The app link expired. Open the app again.",
+    "artifacts.runtime.build_failed": "The app build failed. Send the log to the agent to fix it.",
+    "artifacts.runtime.image_build_failed": "The app image build failed. Send the log to the agent to fix it.",
+    "artifacts.runtime.image_unsupported": "This server cannot build a custom image for the app.",
+    "artifacts.runtime.network_unsupported": "This server cannot give the app network access.",
 }
 
 

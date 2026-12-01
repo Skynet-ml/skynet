@@ -1113,7 +1113,13 @@ def _rule_watch_setting(payload: dict[str, Any]) -> tuple[bool, str, float]:
 
 
 def _rule_judge(
-    payload: dict[str, Any], staged: StagedRepository, gateway: Any, *, owner_id: str, managed_key: str
+    payload: dict[str, Any],
+    staged: StagedRepository,
+    gateway: Any,
+    *,
+    owner_id: str,
+    managed_key: str,
+    byok_only: Callable[[], bool] | None = None,
 ) -> RuleJudge | None:
     """Build the constraints-file enforcement, with the watch hook when the run turned it on.
 
@@ -1127,13 +1133,15 @@ def _rule_judge(
         gateway: The run's model gateway.
         owner_id: Job identity that owns the rule events.
         managed_key: The platform's OpenRouter key, or ``""`` when not configured.
+        byok_only: Reads whether the account turned on BYOK only, which forbids
+            the managed key (SKY-960). It runs only when the hook is on.
 
     Returns:
         The enforcement, or ``None`` when the repository has no ``ascent.toml``.
 
     Raises:
         ConstraintsError: When the watch hook setting is invalid, or the hook
-            is on but its model cannot be reached.
+            is on but its model cannot be reached or the account allows only its own keys.
     """
     if not staged.constrained:
         return None
@@ -1141,6 +1149,11 @@ def _rule_judge(
     emit = run_log_emitter(owner_id)
     if not enabled or not (staged.rules or staged.intent):
         return RuleJudge(staged.rules, intent=staged.intent, ask=None, emit=emit)
+    if byok_only is not None and byok_only():
+        raise ConstraintsError(
+            f"The run turned the rule watch on, but its model {model} uses Skynet's managed key "
+            "and this account allows only its own keys (BYOK only)."
+        )
     if not managed_key:
         raise ConstraintsError("The run turned the rule watch on, but its model is not configured on this server.")
     route = gateway.register(
@@ -2606,7 +2619,7 @@ def _dockerfile_image(
         raise BoxImageError(f"{label}: {error}") from error
     record = {"source": source, "input_hash": input_hash}
     found = store.find_image_build(username, input_hash)
-    if found is not None and _still_held(registry, kind, request.owner, found["image"]):
+    if found is not None and still_held(registry, kind, request.owner, found["image"]):
         return {
             "image": found["image"],
             "digest": _digest(found["image"]),
@@ -2684,7 +2697,7 @@ def _dockerfile_image(
     return {"image": outcome.image, "digest": outcome.digest, **record, "build_log": f"image-build:{build_id}"}
 
 
-def _still_held(registry: ImageRegistry | None, builder: str, owner: str, image: str) -> bool:
+def still_held(registry: ImageRegistry | None, builder: str, owner: str, image: str) -> bool:
     """Check that a reused build's image still exists where the builder puts it.
 
     Args:
@@ -3419,6 +3432,7 @@ def bind_repo_scorer(
     owner_id: str,
     managed_key: str = "",
     skip_setup: tuple[str, ...] = (),
+    byok_only: Callable[[], bool] | None = None,
 ) -> None:
     """Score the run's versions in a parent-owned box and hand the guest only its route.
 
@@ -3443,6 +3457,8 @@ def bind_repo_scorer(
         skip_setup: Roles (``run``, ``metric``) whose setup box does not open. A setup
             check skips each role with a user image; the payload then gets no
             evaluator route (SKY-893).
+        byok_only: Reads whether the account turned on BYOK only; a watch hook
+            on the managed key then stops the run (SKY-960).
 
     Raises:
         ConstraintsError: When the run turned the watch hook on but it cannot run.
@@ -3450,7 +3466,7 @@ def bind_repo_scorer(
             parent, or the proposer has MCP servers or services but no model route.
     """
     model_gateway = _repo_model_gateway(payload["scorer"])
-    rule_judge = _rule_judge(payload, staged, gateway, owner_id=owner_id, managed_key=managed_key)
+    rule_judge = _rule_judge(payload, staged, gateway, owner_id=owner_id, managed_key=managed_key, byok_only=byok_only)
     descriptor = payload["_budget_gateway_descriptor"]
     target = payload["target"]
     scorer_spec = payload["scorer"]

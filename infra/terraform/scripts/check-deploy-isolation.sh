@@ -88,6 +88,13 @@ for env in staging production; do
     expect "$policy" denied "read the $other build cache with $action" "$action" \
       "arn:aws:ecr:$region:$account:repository/skynet/buildcache-$other"
   done
+  # deploy.sh adds production-<sha> to the images in the shared repositories.
+  for repo in backend frontend litellm; do
+    for action in ecr:BatchGetImage ecr:PutImage; do
+      expect "$policy" allowed "tag a shared skynet/$repo image with $action" "$action" \
+        "arn:aws:ecr:$region:$account:repository/skynet/$repo"
+    done
+  done
 done
 
 if ((fails > 0)); then

@@ -259,7 +259,7 @@ def _infer_target_kind(values: list[Any]) -> str:
     numeric_count = sum(1 for v in values if isinstance(v, (int, float)) and not isinstance(v, bool))
     if numeric_count == n:
         # Two distinct numeric values are a binary class column (1/0 labels,
-        # e.g. from the tagger's exports), not a regression target.
+        # e.g. from a labeling view), not a regression target.
         if len({_stringify(v) for v in values}) <= 2:
             return "categorical"
         return "numeric"

@@ -26,7 +26,7 @@ from ...models.hardening import (
     HardeningJobModel,
     HardeningRound,
 )
-from ...storage.models import Base, BillingCustomerModel
+from ...storage.models import Base, BillingCustomerModel, ModelPrivacyPreferenceModel
 from ...worker.hardening_runner import HardeningBudget
 from .. import model_catalog
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -262,6 +262,23 @@ def test_create_refuses_an_unknown_model(field: str) -> None:
 
     assert response.status_code == 422
     assert response.json()["detail"] == "models.unknown_model"
+    with Session(engine) as session:
+        assert session.query(HardeningJobModel).count() == 0
+
+
+def test_create_refuses_managed_models_under_byok_only() -> None:
+    """With BYOK only on, the managed attacker and judge get a 400 and no job is stored (SKY-960)."""
+    client, engine, _caller = _harness()
+    with Session(engine) as session:
+        session.add(ModelPrivacyPreferenceModel(username="alice", byok_only=True))
+        session.commit()
+
+    response = client.post("/hardening/jobs", json=_BODY)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == ENGLISH_MESSAGES["billing.byok_only_managed_model"].format(
+        model="openai/attacker, openai/judge"
+    )
     with Session(engine) as session:
         assert session.query(HardeningJobModel).count() == 0
 
@@ -524,14 +541,12 @@ def test_create_keeps_the_session_count_and_defaults_to_three() -> None:
         assert response.status_code == 422
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_create_keeps_one_artifact_only_while_artifacts_are_on(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
-    """With ``artifacts_enabled`` on the job gets one empty html artifact; off, it gets none (SKY-1056)."""
-    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+def test_create_keeps_one_artifact() -> None:
+    """A new job gets one empty html artifact (SKY-1056)."""
     client, _engine, _caller = _harness()
     body = client.post("/hardening/jobs", json=_BODY).json()
 
-    assert body["artifact"] == ({"kind": "html", "views": []} if enabled else None)
+    assert body["artifact"] == {"kind": "html", "views": []}
     assert client.get(f"/hardening/jobs/{body['id']}").json()["artifact"] == body["artifact"]
 
 

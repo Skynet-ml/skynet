@@ -38,7 +38,7 @@ from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_probe import CliStatus
 from ...local.vault_key import VAULT_KEY_FILE
 from ...models import ModelConfig
-from ...service_gateway import language_models, tagging
+from ...service_gateway import language_models
 from ...service_gateway.agents import code as code_agent
 from ...service_gateway.agents import generalist
 from ...service_gateway.language_models import build_language_model
@@ -159,7 +159,6 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[obje
         model_router,
         language_models,
         byok_vault,
-        tagging,
         code_agent,
     ):
         monkeypatch.setattr(module, "settings", current)
@@ -411,7 +410,9 @@ def test_key_deleted_between_reads_gives_one_clean_message(
     """
     store = SimpleNamespace(engine=_engine())
     _save(_client(store))
-    monkeypatch.setattr(byok_vault.ProviderKeyVault, "resolve_connection", lambda self, username, provider, **_: None)
+    monkeypatch.setattr(
+        byok_vault.ProviderKeyVault, "resolve_connection", lambda self, username, provider, *_, **__: None
+    )
 
     with pytest.raises(DomainError) as caught:
         model_router.route_local_byok_model("", job_store=store, username=_USER)
@@ -430,13 +431,11 @@ def test_byok_configs_skip_the_managed_gateway_base_url(local: list[object]) -> 
     config_ = ModelConfig(
         name=_MODEL, token_source=TOKEN_SOURCE_BYOK, byok_provider="openrouter", extra={"api_key": _FAKE_KEY}
     )
-    agent_lm = code_agent._build_agent_lm(None, "low", 512, model_config=config_)
-    assist_lm = tagging._build_assist_lm(None, model_config=config_)
-    for lm in (agent_lm, assist_lm):
-        assert lm.model == _MODEL
-        assert lm.kwargs.get("api_key") == _FAKE_KEY
-        assert "base_url" not in lm.kwargs
-        assert "api_base" not in lm.kwargs
+    lm = code_agent._build_agent_lm(None, "low", 512, model_config=config_)
+    assert lm.model == _MODEL
+    assert lm.kwargs.get("api_key") == _FAKE_KEY
+    assert "base_url" not in lm.kwargs
+    assert "api_base" not in lm.kwargs
 
 
 def test_local_chat_turn_runs_on_the_saved_key(

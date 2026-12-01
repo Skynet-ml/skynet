@@ -93,10 +93,6 @@ A configuração **Executar o proponente na minha CLI** controla onde o agente p
 > [!WARNING]
 > Com **Acesso total**, a CLI pode ler, alterar e excluir qualquer arquivo que você pode, e acessar a rede. O modo acceptEdits do Claude não isola a rede, mesmo com **Apenas área de trabalho**.
 
-### Rotulagem no app
-
-A rotulagem com IA no app para Mac precisa da sua própria chave de provedor. Escolha um modelo em **A sua própria chave**. Veja [Rotular dados com o rotulador](/docs/guides/tagger).
-
 ## Vincular à sua conta Skynet
 
 Você pode usar o app sem uma conta. Para isso, clique em **Use without signing in**. Para sincronizar com a sua conta hospedada, vincule o app.

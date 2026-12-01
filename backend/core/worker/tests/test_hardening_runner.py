@@ -17,6 +17,7 @@ from threading import Barrier
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
 from core.billing.budgets import BudgetService
+from core.billing.model_gateway import ROUTE_KEY, ModelGateway
 from core.billing.operation_pricing import ChargePolicy, operation_quote
 from core.billing.runtime import PaidResult, generation_operation_key
 from core.config import settings
@@ -34,7 +36,7 @@ from core.service_gateway.optimization.blackbox.repo_constraints import Constrai
 from core.service_gateway.optimization.blackbox.repo_scorer import RUN_FAILED, RepoScorer
 from core.service_gateway.optimization.blackbox.repo_workspace import WORK_DIR
 from core.service_gateway.optimization.blackbox.sandbox import LocalSubprocessRuntime, LocalSubprocessSession
-from core.storage.models import Base, BillingCustomerModel
+from core.storage.models import Base, BillingCustomerModel, ModelPrivacyPreferenceModel
 from core.worker import hardening_runner, hardening_sessions
 from core.worker.hardening_job import HardeningWorkspace
 from core.worker.hardening_runner import (
@@ -907,6 +909,59 @@ def test_the_meter_accepts_the_box_tags_that_the_dispatcher_passes(engine: Engin
     assert value == "ok"
 
 
+@pytest.mark.parametrize("cloud", [True, False], ids=["job-hold", "budget-runtime"])
+def test_a_gateway_model_call_goes_through_the_meter(engine: Engine, cloud: bool) -> None:
+    """The gateway passes every runtime argument to the meter, so a scorer model call answers (SKY-647, SKY-959)."""
+    budget_id = _budget(engine)
+    job = _seed(engine, binding_id=budget_id)
+    service = BudgetService(engine=engine)
+    held = HardeningBudget(service, username=_USER, budget_id=budget_id).reserve(job, 2.0) if cloud else None
+    meter = HardeningMeter(
+        service,
+        operation_id=held,
+        username=_USER,
+        budget_id=budget_id,
+        generation=service.get(budget_id, _USER).generation,
+        phase="setup",
+    )
+    catalog = {
+        "id": "openai/fixture/text",
+        "endpoints": [
+            {
+                "tag": "fixture",
+                "provider_name": "Fixture",
+                "context_length": 1000,
+                "max_completion_tokens": 4096,
+                "pricing": {"prompt": "0.00001", "completion": "0.00002"},
+            }
+        ],
+    }
+    sent: list[httpx.Request] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Answer the catalog read and record each model call."""
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": catalog})
+        sent.append(request)
+        return httpx.Response(
+            200, json={"id": "gen-1", "usage": {"cost": "0.001"}, "choices": [{"message": {"content": "OK"}}]}
+        )
+
+    gateway = ModelGateway(meter)
+    try:
+        gateway._client.close()
+        gateway._client = httpx.Client(transport=httpx.MockTransport(provider))
+        protected = gateway.protect_payload(
+            {"model_config": {"name": "openai/fixture/text"}}, managed_key="test-managed-key", allow_batch=False
+        )
+        route = protected["model_config"]["extra"][ROUTE_KEY]
+        body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10}
+        assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
+    finally:
+        gateway.close()
+    assert len(sent) == 1
+
+
 def test_a_spent_hold_sets_exhausted_before_it_refuses_a_call(engine: Engine) -> None:
     """A call whose maximum passes the hold sets exhausted, raises, and never dispatches."""
     budget_id = _budget(engine)
@@ -1205,12 +1260,13 @@ def test_a_byok_scorer_without_a_usable_key_ends_with_a_stable_key(
     )
     calls: list[str] = []
 
-    def resolve_connection(username: str, provider: str) -> None:
+    def resolve_connection(username: str, provider: str, model: str | None = None) -> None:
         """Find no key, or refuse as the vault or the route check does.
 
         Args:
             username: The owner.
             provider: The provider slug.
+            model: The model the key must serve.
 
         Raises:
             DomainError: The case's refusal, when it has one.
@@ -1228,6 +1284,24 @@ def test_a_byok_scorer_without_a_usable_key_ends_with_a_stable_key(
     assert calls == []
     assert row.status == "failed"
     assert row.job["error"] == error
+    assert BudgetService(engine=engine).get(budget_id, _USER).reserved_cents == 0
+
+
+def test_a_job_queued_before_byok_only_ends_before_any_hold(engine: Engine) -> None:
+    """A job claimed after the owner turns on BYOK only spends no managed tokens and holds nothing (SKY-960)."""
+    budget_id = _budget(engine)
+    job = _seed(engine, binding_id=budget_id)
+    with Session(engine) as session:
+        session.add(ModelPrivacyPreferenceModel(username=_USER, byok_only=True))
+        session.commit()
+    calls: list[str] = []
+
+    assert _process(engine, lambda job, **kwargs: calls.append(job.id))
+
+    row = _row(engine, job.id)
+    assert calls == []
+    assert row.status == "failed"
+    assert row.job["error"] == "hardening.byok_only"
     assert BudgetService(engine=engine).get(budget_id, _USER).reserved_cents == 0
 
 
@@ -1368,12 +1442,13 @@ def test_the_runner_resolves_a_byok_key_and_keys_each_scorer_box(
     class FakeVault:
         """Returns one saved OpenAI connection."""
 
-        def resolve_connection(self, username: str, provider: str) -> SimpleNamespace | None:
+        def resolve_connection(self, username: str, provider: str, model: str | None = None) -> SimpleNamespace | None:
             """Return the saved connection.
 
             Args:
                 username: The owner.
                 provider: The provider slug.
+                model: The model the key must serve.
 
             Returns:
                 The connection for OpenAI, else None.

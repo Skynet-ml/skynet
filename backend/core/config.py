@@ -761,14 +761,6 @@ class Settings(BaseSettings):
         ),
         alias="TELEMETRY_ENABLED",
     )
-    # A temporary switch for the artifacts rollout (SKY-1046). Staging turns it
-    # on by default; production stays off. SKY-1058 removes it.
-    artifacts_enabled: bool = Field(
-        default=False,
-        description="Serve the artifact routes. When off, every artifact route answers 404. "
-        "Unset, it is on when APP_ENVIRONMENT is staging and off everywhere else.",
-        alias="ARTIFACTS_ENABLED",
-    )
     sentry_dsn: SecretStr | None = Field(
         default=None,
         alias="SENTRY_DSN",
@@ -1127,7 +1119,7 @@ class Settings(BaseSettings):
         default="",
         description=(
             "LiteLLM model id every agent interview runs when the user picks "
-            "none (onboarding, code interview, tagger dataset interview). Empty "
+            "none (onboarding and code interview). Empty "
             "follows the catalog's measured fastest small featured model."
         ),
     )
@@ -1156,20 +1148,6 @@ class Settings(BaseSettings):
         ),
     )
 
-    tagger_assist_model: str = Field(
-        default="",
-        description=(
-            "LiteLLM model id used by the tagger's AI co-tagging assist "
-            "(interview, calibration predictions, auto-tagging). Empty falls "
-            "back to generalist_agent_model."
-        ),
-    )
-    tagger_assist_base_url: str = Field(
-        default="",
-        description=(
-            "Optional custom base URL for the tagging-assist LM. Empty falls back to generalist_agent_base_url."
-        ),
-    )
     # The backend sends POST {base_url}/embeddings with {model, input}; no model
     # weights are bundled in this repo.
     embeddings_base_url: str = Field(
@@ -1354,7 +1332,7 @@ class Settings(BaseSettings):
         ge=0,
         description=(
             "Minimum spendable balance, in cents, an account must hold before an interactive LLM turn "
-            "(agent chat, interview, tagging) starts. A turn is billed after it finishes, so a "
+            "(agent chat or interview) starts. A turn is billed after it finishes, so a "
             "1-cent balance would otherwise buy an arbitrarily expensive turn. Values below 1 "
             "still require a positive balance."
         ),
@@ -1643,20 +1621,6 @@ class Settings(BaseSettings):
         """
         if self.local_mode and not self.mcp_resource_url.strip() and self.local_state_dir:
             self.mcp_resource_url = f"http://{self.api_host}:{self.port}/remote-mcp"
-        return self
-
-    @model_validator(mode="after")
-    def _staging_artifacts_default(self) -> Settings:
-        """Turn the artifact routes on by default on staging.
-
-        An explicit ``ARTIFACTS_ENABLED`` wins, so staging can still turn them off.
-
-        Returns:
-            The settings instance, with ``artifacts_enabled`` on when the
-            environment is staging and no value was given.
-        """
-        if "artifacts_enabled" not in self.model_fields_set and self.app_environment == "staging":
-            self.artifacts_enabled = True
         return self
 
     @property

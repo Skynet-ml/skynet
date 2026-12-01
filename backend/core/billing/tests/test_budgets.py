@@ -521,6 +521,21 @@ def test_setup_spend_bills_the_wallet_and_leaves_the_limit_to_the_run(engine: En
     assert [text.startswith("Optimization setup") for text in descriptions] == [True]
 
 
+def test_a_settle_on_an_artifact_budget_labels_the_wallet_charge(engine: Engine) -> None:
+    """Every settle on an artifact's budget shows "Artifact: AI help" in the wallet (SKY-1073)."""
+    with Session(engine) as session:
+        session.get(BillingCustomerModel, "alice").balance_cents = 500
+        session.commit()
+    service = BudgetService(engine=engine)
+    budget = service.create("alice", 100, idempotency_key="artifact:a1", setup_in_total=True)
+    setup = _reserve(service, budget.id, "labeled-call", max_cents=10)
+    service.mark_dispatched(setup.id, "alice")
+    service.settle(setup.id, "alice", evidence_key="usage", actual_cents=5, evidence={"usage": "x"})
+    with Session(engine) as session:
+        descriptions = session.scalars(select(WalletLedgerModel.description)).all()
+    assert descriptions == ["Artifact: AI help"]
+
+
 def test_setup_admission_is_bounded_by_the_wallet_not_the_limit(engine: Engine) -> None:
     """Admit setup work above the limit while the balance funds it (SKY-925)."""
     service = BudgetService(engine=engine)

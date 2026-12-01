@@ -7,9 +7,10 @@ import { msg } from "@/shared/lib/messages";
 import type { CodeToken } from "@/shared/ui/agent/markdown-highlight";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 
+import { ComponentView } from "../kit/ComponentView";
 import { codeLanguage } from "../lib/frame-document";
 import type { ArtifactKind } from "../lib/types";
-import { ArtifactFrame } from "./ArtifactFrame";
+import { AppFrame, ArtifactFrame } from "./ArtifactFrame";
 
 /**
  * Colour code with the chat's code grammars, loaded on first use.
@@ -104,8 +105,9 @@ function sanitizeSvg(content: string): string {
 
 /**
  * Draw an artifact by kind. Markdown renders in the app with no raw HTML,
- * SVG is sanitized and drawn in a frame with no scripts, and HTML, diagrams
- * and React run in the sandboxed frame.
+ * SVG is sanitized and drawn in a frame with no scripts, HTML, diagrams
+ * and React run in the sandboxed frame, and a component view draws its
+ * checked JSON tree with the app's own kit (SKY-1054).
  */
 export function ArtifactPreview({
   content,
@@ -137,6 +139,11 @@ export function ArtifactPreview({
     case "diagram":
     case "react":
       return <ArtifactFrame kind={kind} content={content} title={title} onError={onError} artifactId={artifactId} />;
+    case "app":
+      // A new version gets a new frame, so its state starts fresh.
+      return <AppFrame key={content} artifactId={artifactId} content={content} title={title} onError={onError} />;
+    case "component_view":
+      return <ComponentView content={content} title={title} onError={onError} artifactId={artifactId} />;
     default:
       return (
         <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.no_preview")}</p>

@@ -51,7 +51,6 @@ La bibliothèque liste vos jeux de données. Utilisez **Rechercher par nom** pou
 
 Quand vous sélectionnez un jeu de données, ces actions apparaissent :
 
-- **Étiqueter ce jeu de données** ouvre l'[outil d'annotation](/docs/guides/tagger) avec ce jeu de données.
 - **Modifier les données** ouvre l'éditeur de jeu de données.
 - **Partager** ouvre la boîte de dialogue de partage.
 - **Renommer** change le nom du jeu de données.
@@ -88,9 +87,9 @@ Cliquez sur **Retour à la bibliothèque** quand vous avez terminé.
 
 Si vous avez le rôle Lecteur sur un jeu de données partagé, l'éditeur s'ouvre en lecture seule. Pour modifier les données, demandez le rôle Éditeur au propriétaire, ou utilisez **Enregistrer une copie**.
 
-### Étiqueter avec l'IA
+### Étiqueter avec l'agent
 
-L'éditeur propose une action **Étiqueter avec l'IA**. Elle ouvre l'outil d'annotation, où un modèle d'IA vous aide à ajouter des étiquettes. Voir [Annoter des données avec l'outil d'annotation](/docs/guides/tagger).
+Pour ajouter des étiquettes, demandez à l'agent dans le [panneau de l'agent](/docs/guides/agent-panel) d'étiqueter le jeu de données. L'agent crée une vue d'étiquetage pour ce jeu de données.
 
 ## Définir les rôles des colonnes
 
@@ -153,5 +152,5 @@ Utilisez **Transférer la propriété** pour donner le jeu de données à une au
 ## Étapes suivantes
 
 - [Lancez une exécution](/docs/guides/submit) avec votre jeu de données.
-- [Annotez des données avec l'outil d'annotation](/docs/guides/tagger) si vos lignes n'ont pas encore d'étiquettes.
+- [Demandez à l'agent d'étiqueter vos données](/docs/guides/agent-panel) si vos lignes n'ont pas encore d'étiquettes.
 - Lisez la page sur les [évaluateurs](/docs/concepts/scorers) pour choisir comment Skynet compare les sorties.

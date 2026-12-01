@@ -172,8 +172,8 @@ class HardeningJob(BaseModel):
     # ``[metric] direction = "minimize"`` (SKY-867). The worker sets it after
     # staging, so the page picks the lowest score as the best one.
     minimize: bool = False
-    # SKY-1056: set at create only while ``artifacts_enabled`` is on, so a job
-    # from before the switch, or with it off, never pays for generated views.
+    # SKY-1056: every new job gets one. A job stored before SKY-1056, or while
+    # the artifacts rollout switch was off, has none and never pays for views.
     artifact: HardeningArtifact | None = None
 
 

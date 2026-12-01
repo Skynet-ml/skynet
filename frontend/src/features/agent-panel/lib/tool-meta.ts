@@ -274,13 +274,6 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: Wallet,
   },
-  list_tagging_sessions_for_agent: {
-    title: () => msg("auto.features.agent.panel.components.taggingsessionscard.title"),
-    description: () => msg("auto.features.agent.panel.lib.tool.meta.literal.81"),
-    confirmLabel: () => msg("auto.features.agent.panel.lib.tool.meta.literal.62"),
-    severity: "info",
-    icon: Tag,
-  },
   list_datasets_for_agent: {
     title: () => msg("auto.features.agent.panel.lib.tool.meta.literal.79"),
     description: () => msg("auto.features.agent.panel.lib.tool.meta.literal.82"),
@@ -306,6 +299,13 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     title: () => formatMsg("agent.tool.resume_job.title", { p1: TERMS.optimization }),
     description: () => msg("agent.tool.resume_job.description"),
     confirmLabel: () => msg("agent.tool.resume_job.confirm"),
+    severity: "warning",
+    icon: Play,
+  },
+  job_start: {
+    title: () => msg("agent.tool.job_start.title"),
+    description: () => msg("agent.tool.job_start.description"),
+    confirmLabel: () => msg("agent.tool.job_start.confirm"),
     severity: "warning",
     icon: Play,
   },
@@ -464,9 +464,12 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   list_releases: () => msg("agent.tool.github.list_releases.title"),
   get_latest_release: () => msg("agent.tool.github.get_latest_release.title"),
   get_release_by_tag: () => msg("agent.tool.github.get_release_by_tag.title"),
-  get_tagging_guide_for_agent: () => msg("agent.tool.tagging_guide.get.title"),
-  save_tagging_guide_for_agent: () => msg("agent.tool.tagging_guide.save.title"),
   send_feedback: () => msg("agent.tool.send_feedback.title"),
+  job_stop: () => msg("agent.tool.job_stop.title"),
+  job_list: () => msg("agent.tool.job_list.title"),
+  job_output: () => msg("agent.tool.job_output.title"),
+  job_message: () => msg("agent.tool.job_message.title"),
+  artifact_job_notice: () => msg("artifacts.job.notice_title"),
 };
 
 // Icons for the tools that have only a title above, so every tool row and the
@@ -514,9 +517,12 @@ export const TOOL_ICONS: Record<string, Icon> = {
   list_releases: RocketLaunch,
   get_latest_release: RocketLaunch,
   get_release_by_tag: RocketLaunch,
-  get_tagging_guide_for_agent: ListChecks,
-  save_tagging_guide_for_agent: FloppyDisk,
   send_feedback: Megaphone,
+  job_stop: Square,
+  job_list: ListBullets,
+  job_output: Scroll,
+  job_message: ChatCenteredDots,
+  artifact_job_notice: CheckCircle,
 };
 
 function prettifyToolName(tool: string): string {

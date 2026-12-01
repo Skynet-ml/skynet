@@ -1,11 +1,10 @@
 /**
  * Client-side table export — turn the rows any data table already holds into a
- * downloadable file, in the same formats the tagger offers (CSV/JSON/XLSX)
- * plus the columnar analytics formats a data platform is expected to speak:
+ * downloadable file as CSV, JSON or XLSX, plus the columnar analytics formats a data platform is expected to speak:
  * Parquet and Feather (Arrow IPC).
  *
  * Everything runs in the browser off the rows currently on screen — no server
- * round-trip — mirroring the tagger's export path. The heavy writers
+ * round-trip. The heavy writers
  * (`xlsx`, `apache-arrow`, `hyparquet-writer`) are pulled in with dynamic
  * `import()` so they never touch a route's initial chunk; only the format the
  * user actually picks is downloaded.

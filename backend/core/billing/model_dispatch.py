@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 
+from .budgets import BudgetInsufficientError
 from .byok_upstreams import OPENROUTER, ProviderUpstream
 from .data_policy import DataPolicy, apply_data_policy
 from .model_batch import BatchCollector
@@ -35,13 +36,18 @@ from .operation_pricing import (
     operation_quote,
 )
 from .responses_adapter import price_responses_request, responses_failure, responses_receipt
-from .runtime import BudgetRuntime, PaidResult, UsagePendingError
+from .runtime import AdmissionPendingError, BudgetRuntime, PaidResult, UsagePendingError
 from .usage_tags import BOX_KEY, FOR_BOX_KEY, header_tags
 
 MODEL_ATTEMPT_HEADER = "x-app-model-attempt-id"
 
 logger = logging.getLogger(__name__)
 _BYOK_DEFAULT_MAX_TOKENS = 4000
+
+# Provider answers that move a call to the route's next candidate (SKY-959):
+# the key was refused (auth), is out of quota, or is rate limited. Any other
+# answer, including a stream that broke midway (502), is the call's answer.
+SWITCH_STATUSES = frozenset({401, 402, 403, 429})
 
 # How long a route answers a funds refusal locally instead of asking OpenRouter
 # again. The SDK retries every failure, and a drained account refuses each
@@ -430,6 +436,42 @@ def batch_rates(quote: OperationQuote) -> tuple[Decimal, Decimal]:
     return exact_nonnegative(pricing.get("prompt", "0")), exact_nonnegative(pricing.get("completion", "0"))
 
 
+def _fallback_output_limit(request: Mapping[str, Any], catalog: Mapping[str, Any]) -> int:
+    """Return the output limit for a managed route candidate whose call has none.
+
+    A BYOK guest may send a chat call with no output limit, which a BYOK route
+    accepts. The managed route prices an upper bound and refuses such a call,
+    so its candidate would never answer (SKY-959). A small fixed limit would
+    cut a long or reasoning answer short. The largest limit would pin the call
+    to the endpoints that allow it, and the owner's data policy or routing
+    can refuse those. So the candidate gets the smallest verified maximum of
+    the selected endpoints: every endpoint stays eligible, and the hold
+    covers that limit. Only a catalog with no verified maximum gets the BYOK
+    Messages default.
+
+    Args:
+        request: The candidate's body, with its provider routing.
+        catalog: The model's verified endpoint prices and limits.
+
+    Returns:
+        The output limit.
+    """
+    routing = request.get("provider") or {}
+    if not isinstance(routing, Mapping):
+        return _BYOK_DEFAULT_MAX_TOKENS
+    selected, ignored = set(routing.get("only") or []), set(routing.get("ignore") or [])
+    limits = []
+    for endpoint in catalog.get("endpoints") or []:
+        tag = endpoint.get("tag")
+        names = {tag, endpoint.get("provider_name"), str(tag).split("/")[0]}
+        if (selected and not selected.intersection(names)) or ignored.intersection(names):
+            continue
+        maximum = endpoint.get("max_completion_tokens")
+        if isinstance(maximum, int) and not isinstance(maximum, bool) and maximum > 0:
+            limits.append(maximum)
+    return min(limits, default=_BYOK_DEFAULT_MAX_TOKENS)
+
+
 class ProviderDispatcher:
     """Keep credentials and the spending ledger outside optimizer-controlled code."""
 
@@ -446,6 +488,7 @@ class ProviderDispatcher:
         data_policy: DataPolicy | None = None,
         embeddings: bool = False,
         upstream: ProviderUpstream = OPENROUTER,
+        provider_routing: Mapping[str, Any] | None = None,
     ) -> None:
         """Bind one model role to a trusted transport and pricing policy.
 
@@ -463,10 +506,16 @@ class ProviderDispatcher:
             embeddings: Serve only ``/embeddings`` for an embeddings model,
                 instead of the chat protocols.
             upstream: Fixed provider endpoint and permitted protocols.
+            provider_routing: The owner's OpenRouter ``provider`` body for this
+                model, forced onto every chat request (SKY-961).
         """
         self.runtime = runtime
         if upstream != OPENROUTER and policy.kind != "byok_model":
             raise UnpricedOperationError("Only BYOK routes can use a non-OpenRouter provider.")
+        if provider_routing and (upstream != OPENROUTER or embeddings):
+            raise UnpricedOperationError(
+                "Provider routing works only on OpenRouter chat routes.", code="submission.byok_route_unsupported"
+            )
         self._api_key = api_key
         self.model = model
         self.role = role
@@ -478,6 +527,10 @@ class ProviderDispatcher:
         self._data_policy = data_policy if upstream == OPENROUTER else None
         self.embeddings = embeddings
         self.upstream = upstream
+        self._provider_routing = dict(provider_routing) if provider_routing else None
+        # The role's next candidates, in order: other BYOK keys or the managed
+        # route. ModelGateway.register sets them once every candidate is built.
+        self.fallbacks: tuple[ProviderDispatcher, ...] = ()
 
     def dispatch(
         self,
@@ -488,7 +541,10 @@ class ProviderDispatcher:
         attempt: int = 0,
         protocol_headers: Mapping[str, str] | None = None,
     ) -> ModelHTTPResult:
-        """Send one final request only after its physical attempt is fully reserved.
+        """Send one request, moving to the next candidate while a candidate refuses it.
+
+        Each candidate is its own paid attempt: a refused attempt releases its
+        hold, and the attempt that answers is charged at its own route's price.
 
         Args:
             path: Chat completions, Anthropic messages, Responses, embeddings, or managed decisions path.
@@ -498,18 +554,155 @@ class ProviderDispatcher:
             protocol_headers: Non-secret Anthropic protocol version or beta headers.
 
         Returns:
-            Provider response after its actual charge is settled or held for reconciliation.
+            The first answer that is not a switch status, or the last refusal.
+
+        Raises:
+            ValueError: An error on any candidate that is not a refusal, also
+                after earlier candidates refused; or the first refusal when no
+                candidate answered.
+            httpx.HTTPError: A transport error on any candidate.
+            BudgetReached: In a run, when a candidate refused on the budget or
+                the funds and no candidate answered, or every answer was a
+                401, 402 or 403.
+            UsagePendingError: When covered work did not settle in time and no
+                candidate answered.
+        """
+        routes = (self, *self.fallbacks)
+        if len(routes) > 1:
+            # The scope check runs before any candidate, so a request that this
+            # route cannot serve never moves to a candidate that could.
+            self._check_scope(path, request)
+        result: ModelHTTPResult | None = None
+        first_error: Exception | None = None
+        budget_error: BudgetInsufficientError | None = None
+        statuses: list[int] = []
+        # One deadline for all candidates, so covered work holds the call once.
+        deadline = time.monotonic() + self.runtime.wait_timeout if len(routes) > 1 else None
+        for index, candidate in enumerate(routes):
+            if result is not None and result.status not in SWITCH_STATUSES:
+                break
+            routed = request if index == 0 else {**request, "model": candidate.model}
+            try:
+                answer = candidate._dispatch_once(
+                    path,
+                    routed,
+                    operation_key=(
+                        f"{operation_key}:fallback:{index - 1}"
+                        if index and operation_key is not None
+                        else operation_key
+                    ),
+                    attempt=attempt,
+                    protocol_headers=protocol_headers,
+                    latch=len(routes) == 1,
+                    default_output=len(routes) > 1,
+                    deadline=deadline,
+                )
+            except AdmissionPendingError:
+                # Nothing was sent, so an earlier answer stays the guest's answer.
+                if result is not None:
+                    break
+                raise
+            except (ValueError, httpx.HTTPError) as error:
+                # One rule (SKY-959): a refusal moves the call on, like a 402
+                # from the provider, and a real error ends it. A refusal is a
+                # budget hold that does not fit (funds or limit, also after
+                # covered work settles), or a later candidate that cannot price the call.
+                # A key's pricing error on route 0 means the request itself is
+                # bad. A managed route 0 (every key is a fallback key) can refuse
+                # what a key serves, such as a slug with no managed twin or a call
+                # with no output limit, so its pricing error is a refusal too.
+                # A transport or ledger error always reaches the guest, so an
+                # earlier refusal never hides it. The code after the loop
+                # decides between the last refusal answer, the first refusal
+                # and a stop of the run.
+                refusal = isinstance(error, BudgetInsufficientError) or (
+                    isinstance(error, UnpricedOperationError)
+                    and (index > 0 or candidate.policy.kind == "managed_model")
+                )
+                if len(routes) == 1 or not refusal:
+                    raise
+                logger.warning("Skipping a %s route candidate for %s: %s", self.role, self.model, error)
+                first_error = first_error or error
+                if isinstance(error, BudgetInsufficientError):
+                    budget_error = budget_error or error
+                continue
+            result = answer
+            statuses.append(answer.status)
+        # A run stops on a budget refusal unless a candidate gave an answer
+        # that may change: a 429 clears, but a 401, 402 or 403 repeats on
+        # every call, so returning it would only loop until the run times out.
+        if result is not None and (
+            result.status not in SWITCH_STATUSES
+            or budget_error is None
+            or 429 in statuses
+            or self.runtime.phase == "setup"
+        ):
+            return result
+        if budget_error is not None:
+            stop = self.runtime.latch_refusal(budget_error)
+            if stop is budget_error:
+                raise stop
+            raise stop from budget_error
+        raise first_error or UnpricedOperationError("No route candidate answered this request.")
+
+    def _paths(self) -> set[str]:
+        """Return the API paths this route serves.
+
+        Returns:
+            The permitted paths for this route's upstream, policy and kind.
         """
         paths = {"/embeddings"} if self.embeddings and self.upstream.embeddings else set(self.upstream.paths)
         if self.embeddings and not self.upstream.embeddings:
             paths = set()
         if not self.embeddings and self.policy.kind == "managed_model" and self.upstream == OPENROUTER:
             paths.update({"/messages", "/decisions"})
-        if path not in paths or request.get("model") != self.model:
+        return paths
+
+    def _check_scope(self, path: str, request: Mapping[str, Any]) -> None:
+        """Refuse a request for another model or an API path this route does not serve.
+
+        Args:
+            path: The requested API path.
+            request: The request body.
+
+        Raises:
+            UnpricedOperationError: When the path or model is outside this route.
+        """
+        if path not in self._paths() or request.get("model") != self.model:
             raise UnpricedOperationError(
                 "This scoped route cannot dispatch a different model or API operation.",
                 code="submission.byok_route_unsupported",
             )
+
+    def _dispatch_once(
+        self,
+        path: str,
+        request: Mapping[str, Any],
+        *,
+        operation_key: str | None = None,
+        attempt: int = 0,
+        protocol_headers: Mapping[str, str] | None = None,
+        latch: bool = True,
+        default_output: bool = False,
+        deadline: float | None = None,
+    ) -> ModelHTTPResult:
+        """Send one request on this route only, after its attempt is fully reserved.
+
+        Args:
+            path: Chat completions, Anthropic messages, Responses, embeddings, or managed decisions path.
+            request: Fully resolved SDK body including final token and tool settings.
+            operation_key: Optional stable physical-attempt identity for a transport replay.
+            attempt: Physical retry number within a stable logical operation.
+            protocol_headers: Non-secret Anthropic protocol version or beta headers.
+            latch: Let a budget refusal stop the run; see ``BudgetRuntime.reserve``.
+            default_output: Give a managed chat or Messages call with no output
+                limit one, as a route candidate needs (SKY-959).
+            deadline: When waiting for covered work stops; see ``BudgetRuntime.reserve``.
+
+        Returns:
+            Provider response after its actual charge is settled or held for reconciliation.
+        """
+        self._check_scope(path, request)
         if self.policy.kind == "managed_model" and excluded_from_managed(self.model):
             return ModelHTTPResult(403, "application/json", managed_model_refusal(self.model))
         if self._refusal is not None:
@@ -525,11 +718,32 @@ class ProviderDispatcher:
                 raise UnpricedOperationError("A model attempt identity cannot be reused for a different request.")
             priced = cached[1]
         else:
-            routed = dict(request) if self._data_policy is None else apply_data_policy(request, self._data_policy)
+            routed = dict(request)
+            if self._provider_routing is not None:
+                # Guest code (proposer CLIs, scorers) builds its own bodies, so the owner's
+                # routing replaces any guest provider field here, before the quote (SKY-961).
+                routed["provider"] = dict(self._provider_routing)
+            if self._data_policy is not None:
+                routed = apply_data_policy(routed, self._data_policy)
             if self.upstream.slug == "openrouter":
                 routed = mark_prompt_cache(path, routed)
             if self.policy.kind != "byok_model":
-                catalog = fetch_endpoint_prices(self.model, client=self._client)
+                try:
+                    catalog = fetch_endpoint_prices(self.model, client=self._client)
+                except httpx.HTTPStatusError as error:
+                    # OpenRouter answers 404 for a slug it does not list, such as a
+                    # BYOK name with no managed twin. That is a pricing refusal, so
+                    # a later route candidate moves on (SKY-959).
+                    if error.response.status_code != 404:
+                        raise
+                    raise UnpricedOperationError("OpenRouter lists no prices for this model.") from error
+                if (
+                    default_output
+                    and path in {"/chat/completions", "/messages"}
+                    and "max_tokens" not in routed
+                    and "max_completion_tokens" not in routed
+                ):
+                    routed["max_tokens"] = _fallback_output_limit(routed, catalog)
                 pricer = {
                     "/responses": price_responses_request,
                     "/embeddings": price_embedding_request,
@@ -782,12 +996,16 @@ class ProviderDispatcher:
             attempt=attempt,
             box=tags.get(BOX_KEY),
             for_box=tags.get(FOR_BOX_KEY),
+            latch=latch,
+            deadline=deadline,
         )
 
     def stop_batch(self) -> None:
         """Release callers waiting on an economy batch when the run closes."""
         if self._batch is not None:
             self._batch.stop()
+        for candidate in self.fallbacks:
+            candidate.stop_batch()
 
     def reconcile(self, generation_id: str) -> tuple[Decimal, dict[str, Any]] | None:
         """Read provider billing evidence without launching or repeating inference.

@@ -302,8 +302,8 @@ def open_session(
     configs, by_model = normalize_model_token_sources(payload)
     fill_proposer_host_cli(job_store, username, payload)
     enforce_local_mode_sources(payload, requested_source, configs)
-    if not settings.local_mode:
-        _enforce_balance(job_store, username, payload.token_source)
+    # The BYOK gate runs first, so a BYOK-only account that picks a managed
+    # model gets the BYOK refusal, not an insufficient-funds one (SKY-960).
     _admit_byok_models(
         job_store,
         username,
@@ -311,6 +311,8 @@ def open_session(
         payload.reflection_model_settings,
         bool(payload.shinka and payload.shinka.novelty),
     )
+    if not settings.local_mode:
+        _enforce_balance(job_store, username, payload.token_source)
     repo = payload.target.repo
     if repo is None:
         raise DomainError("submission.validation_failed", status=400)

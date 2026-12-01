@@ -163,7 +163,8 @@ def create_transcription_router(job_store: Any) -> APIRouter:
             The transcript and which provider produced it.
 
         Raises:
-            DomainError: 413 when the clip exceeds the size cap, 429 when
+            DomainError: 400 when BYOK only is on and no own key serves
+                the dictation model, 413 when the clip exceeds the size cap, 429 when
                 the caller is over the hourly clip cap, 503 when no OpenRouter key is
                 configured or the monthly budget is spent, 502 when the
                 provider call failed.
@@ -172,7 +173,7 @@ def create_transcription_router(job_store: Any) -> APIRouter:
         data = await audio.read()
         if len(data) > _MAX_AUDIO_BYTES:
             raise DomainError("transcription.too_large", status=413, max_mb=_MAX_AUDIO_MB)
-        own_key = own_openrouter_key(getattr(job_store, "engine", None), user.username)
+        own_key = own_openrouter_key(getattr(job_store, "engine", None), user.username, f"openrouter/{_MODEL}")
         if own_key is None and not settings.transcription_api_key:
             raise DomainError("transcription.unconfigured", status=503)
         RateLimiter(shared_redis_client()).enforce(

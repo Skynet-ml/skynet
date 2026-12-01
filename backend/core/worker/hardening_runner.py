@@ -41,7 +41,7 @@ from ..api.errors import DomainError
 from ..api.model_catalog import agent_model_id
 from ..billing.budgets import BudgetService
 from ..billing.byok_bridge import inject_byok_connections, payload_uses_token_source
-from ..billing.byok_vault import ProviderKeyVault
+from ..billing.byok_vault import ProviderKeyVault, account_byok_only
 from ..billing.model_gateway import ModelGateway
 from ..billing.operation_pricing import ChargePolicy, OperationQuote, json_fingerprint
 from ..billing.protected_execution import bind_protected_sandbox
@@ -209,6 +209,8 @@ class HardeningMeter(BudgetRuntime):
         attempt: int = 0,
         box: str | None = None,
         for_box: str | None = None,
+        latch: bool = True,
+        deadline: float | None = None,
     ) -> T:
         """Dispatch one call and settle its cost into the job's hold.
 
@@ -222,6 +224,11 @@ class HardeningMeter(BudgetRuntime):
             attempt: Physical retry number.
             box: Box id of the sandbox that makes the call, if any.
             for_box: Box id of the sandbox that waits for that box, if any.
+            latch: Stop the run on a budget refusal; see :meth:`BudgetRuntime.reserve`.
+                The job's hold ignores it: a model call over the hold always
+                stops the job.
+            deadline: When waiting for covered work stops; see
+                :meth:`BudgetRuntime.reserve`. The job's hold does not wait.
 
         Returns:
             The provider result.
@@ -244,6 +251,8 @@ class HardeningMeter(BudgetRuntime):
                 attempt=attempt,
                 box=box,
                 for_box=for_box,
+                latch=latch,
+                deadline=deadline,
             )
         if quote.price_snapshot.get("policy") != policy.snapshot():
             raise ValueError("Settlement policy must match the admitted quote.")
@@ -1316,7 +1325,7 @@ def process_next_hardening_job(
     job_id, username, job, operation_id, claim = claimed
     state: dict[str, Any] = {"operation": operation_id, "commit": None}
     vault = ProviderKeyVault(engine=engine)
-    failure = _start_failure(job, settings, username=username, vault=vault)
+    failure = _start_failure(job, settings, username=username, vault=vault, engine=engine)
     if failure is not None:
         result = _ended(job, failure)
     else:
@@ -1400,7 +1409,9 @@ def process_next_hardening_job(
     return True
 
 
-def _start_failure(job: HardeningJob, settings: Settings, *, username: str, vault: ProviderKeyVault) -> str | None:
+def _start_failure(
+    job: HardeningJob, settings: Settings, *, username: str, vault: ProviderKeyVault, engine: Engine
+) -> str | None:
     """Return the stable error key of a job that cannot start, before any paid work.
 
     The page shows these keys, so a known failure never surfaces as a Python
@@ -1411,6 +1422,7 @@ def _start_failure(job: HardeningJob, settings: Settings, *, username: str, vaul
         settings: The deployment settings.
         username: The job's owner, whose saved keys a BYOK scorer uses.
         vault: The provider-key vault.
+        engine: SQLAlchemy engine of the billing tables.
 
     Returns:
         The error key, or None when the job can start.
@@ -1427,6 +1439,11 @@ def _start_failure(job: HardeningJob, settings: Settings, *, username: str, vaul
         return "hardening.no_python_metric"
     if settings.openrouter_api_key is None:
         return "hardening.no_managed_models"
+    # The attacker and judge always use the managed key. The router refuses a
+    # new job under BYOK only; this check stops a job queued before the switch
+    # turned on (SKY-960).
+    if account_byok_only(engine, username):
+        return "hardening.byok_only"
     scorer = {"scorer": copy.deepcopy(job.scorer)}
     if payload_uses_token_source(scorer, TOKEN_SOURCE_BYOK, default_token_source=TOKEN_SOURCE_MANAGED):
         try:

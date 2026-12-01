@@ -65,8 +65,8 @@ test("every CDN script is pinned and carries its integrity hash", () => {
   }
 });
 
-test("frames with scripts get the bridge client, with no token, cookie or API origin", () => {
-  for (const kind of ["html", "diagram", "react"] as const) {
+test("html and react frames get the bridge client, with no token, cookie or API origin", () => {
+  for (const kind of ["html", "react"] as const) {
     const doc = frameDocument(kind, "x", "t9")?.doc ?? "";
     assert.ok(doc.includes("window.skynet"), kind);
     assert.ok(doc.includes(BRIDGE_REQUEST), kind);
@@ -77,6 +77,15 @@ test("frames with scripts get the bridge client, with no token, cookie or API or
   const html = frameDocument("html", "<p>x</p>", "t9")?.doc ?? "";
   assert.ok(html.indexOf("window.skynet") < html.indexOf("<p>x</p>"));
   assert.doesNotMatch(frameDocument("svg", "<svg></svg>", "t9")?.doc ?? "", /window\.skynet/);
+});
+
+test("the diagram frame keeps its error hook and gets no bridge client, since a diagram never calls the bridge", () => {
+  const doc = frameDocument("diagram", "graph TD", "t9")?.doc ?? "";
+  assert.doesNotMatch(doc, /window\.skynet/);
+  assert.ok(!doc.includes(BRIDGE_REQUEST));
+  assert.ok(doc.includes("window.__skynetError=send"));
+  // The hook comes before the mermaid script, so a render error reaches the pane.
+  assert.ok(doc.indexOf("window.__skynetError=send") < doc.indexOf("mermaid.render"));
 });
 
 test("markdown and code do not draw in a frame", () => {
@@ -305,6 +314,28 @@ test("an artifact that replaces Promise or setTimeout gets no source with the br
     seen.join("|") + document.documentElement.outerHTML;
   `);
   assert.doesNotMatch(seen, /secret-token/);
+  window.close();
+});
+
+test("a job start waits as long as a connector call, so the user has time to answer the start question", () => {
+  const waits: number[] = [];
+  const dom = new JSDOM(frameDocument("html", "<p>x</p>", "t1")?.doc ?? "", {
+    runScripts: "dangerously",
+    beforeParse(window) {
+      const real = window.setTimeout.bind(window);
+      window.setTimeout = ((handler: () => void, ms?: number) => {
+        waits.push(ms ?? 0);
+        return real(handler, ms);
+      }) as typeof window.setTimeout;
+    },
+  });
+  const window = dom.window as unknown as {
+    skynet: { jobs: { start: (spec: unknown) => Promise<unknown> }; storage: { get: (key: string) => Promise<unknown> } };
+    close: () => void;
+  };
+  void window.skynet.jobs.start({ kind: "script", command: "ls" }).catch(() => undefined);
+  void window.skynet.storage.get("k").catch(() => undefined);
+  assert.deepEqual(waits.slice(-2), [600_000, 30_000]);
   window.close();
 });
 

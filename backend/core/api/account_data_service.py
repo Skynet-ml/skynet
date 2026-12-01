@@ -56,7 +56,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, select, update
+from sqlalchemy import case, delete, inspect, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
@@ -77,6 +77,7 @@ from ..storage.models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
     ArtifactVersionModel,
@@ -107,9 +108,6 @@ from ..storage.models import (
     SetupBillingPreferenceModel,
     SetupDraftModel,
     SlackConnectionModel,
-    TaggingSessionModel,
-    TaggingSessionShareGrantModel,
-    TaggingSessionShareLinkModel,
     TelemetryEventModel,
     TwoFactorEmailCodeModel,
     UserConnectorModel,
@@ -191,6 +189,94 @@ def _deletion_tombstone(username: str) -> str:
         A ``deleted-user-<hash>-<random>`` token with no personal data.
     """
     return f"{_anonymized_username(username)}-{secrets.token_hex(4)}"
+
+
+# SKY-1058 removed the tagger models, but its migration keeps the three tagging
+# tables while old pods still read them. Until SKY-1079 drops the tables (and
+# this code), export and delete reach them with raw SQL, and only if they exist.
+_TAGGING_SESSIONS = "tagging_sessions"
+_TAGGING_LINKS = "tagging_session_share_links"
+_TAGGING_GRANTS = "tagging_session_share_grants"
+_OWNED_TAGGING_SESSIONS = "SELECT id FROM tagging_sessions WHERE username = :username"
+
+
+def _tagging_tables(session: Session) -> set[str]:
+    """Return the legacy tagging tables that still exist.
+
+    Args:
+        session: An open session.
+
+    Returns:
+        The names of the tagging tables in the database.
+    """
+    inspector = inspect(session.connection())
+    return {table for table in (_TAGGING_SESSIONS, _TAGGING_LINKS, _TAGGING_GRANTS) if inspector.has_table(table)}
+
+
+def _export_tagging_sessions(session: Session, username: str) -> list[dict[str, Any]]:
+    """Read the account's legacy tagging sessions as plain dicts.
+
+    Args:
+        session: An open session.
+        username: The account's lowercased-email identity.
+
+    Returns:
+        One dict for each session, oldest first, or an empty list without the table.
+    """
+    if _TAGGING_SESSIONS not in _tagging_tables(session):
+        return []
+    rows = session.execute(
+        text(
+            "SELECT id, name, phase, row_count, tagged_count, config, annotations, created_at, updated_at "
+            "FROM tagging_sessions WHERE username = :username ORDER BY created_at"
+        ),
+        {"username": username},
+    ).mappings()
+    # Raw SQL skips the ORM types: SQLite returns JSON and timestamps as text.
+    return [
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "phase": row["phase"],
+            "row_count": row["row_count"],
+            "tagged_count": row["tagged_count"],
+            "config": json.loads(row["config"]) if isinstance(row["config"], str) else row["config"],
+            "annotations": json.loads(row["annotations"])
+            if isinstance(row["annotations"], str)
+            else row["annotations"],
+            "created_at": _iso(row["created_at"]) if isinstance(row["created_at"], datetime) else row["created_at"],
+            "updated_at": _iso(row["updated_at"]) if isinstance(row["updated_at"], datetime) else row["updated_at"],
+        }
+        for row in rows
+    ]
+
+
+def _delete_tagging_rows(session: Session, username: str) -> int:
+    """Delete the account's rows in the legacy tagging tables that still exist.
+
+    Args:
+        session: An open session in the caller's transaction.
+        username: The account's lowercased-email identity.
+
+    Returns:
+        The number of deleted rows.
+    """
+    tables = _tagging_tables(session)
+    statements: list[str] = []
+    if _TAGGING_SESSIONS in tables:
+        statements += [
+            f"DELETE FROM {table} WHERE session_id IN ({_OWNED_TAGGING_SESSIONS})"
+            for table in (_TAGGING_LINKS, _TAGGING_GRANTS)
+            if table in tables
+        ]
+        statements.append("DELETE FROM tagging_sessions WHERE username = :username")
+    if _TAGGING_LINKS in tables:
+        statements.append("DELETE FROM tagging_session_share_links WHERE created_by = :username")
+    if _TAGGING_GRANTS in tables:
+        statements.append(
+            "DELETE FROM tagging_session_share_grants WHERE grantee_username = :username OR created_by = :username"
+        )
+    return sum(session.execute(text(sql), {"username": username}).rowcount or 0 for sql in statements)
 
 
 def export_account(session: Session, username: str) -> dict[str, Any]:
@@ -277,25 +363,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         for dataset in datasets
     ]
 
-    tagging_sessions = session.scalars(
-        select(TaggingSessionModel)
-        .where(TaggingSessionModel.username == username)
-        .order_by(TaggingSessionModel.created_at)
-    ).all()
-    tagging_out = [
-        {
-            "id": tagging.id,
-            "name": tagging.name,
-            "phase": tagging.phase,
-            "row_count": tagging.row_count,
-            "tagged_count": tagging.tagged_count,
-            "config": tagging.config,
-            "annotations": tagging.annotations,
-            "created_at": _iso(tagging.created_at),
-            "updated_at": _iso(tagging.updated_at),
-        }
-        for tagging in tagging_sessions
-    ]
+    tagging_out = _export_tagging_sessions(session, username)
 
     conversations = session.scalars(
         select(AgentConversationModel)
@@ -387,6 +455,89 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
                 ],
             }
         )
+
+    library_entries = session.scalars(
+        select(ArtifactLibraryEntryModel)
+        .where(ArtifactLibraryEntryModel.username == username)
+        .order_by(ArtifactLibraryEntryModel.created_at, ArtifactLibraryEntryModel.id)
+    ).all()
+    library_out = []
+    for entry in library_entries:
+        library_versions = session.scalars(
+            select(ArtifactLibraryVersionModel)
+            .where(ArtifactLibraryVersionModel.entry_id == entry.id)
+            .order_by(ArtifactLibraryVersionModel.number)
+        ).all()
+        library_out.append(
+            {
+                "id": entry.id,
+                "kind": entry.kind,
+                "title": entry.title,
+                "shared_by": entry.shared_by,
+                "latest_version": entry.latest_version,
+                "created_at": _iso(entry.created_at),
+                "updated_at": _iso(entry.updated_at),
+                "versions": [
+                    {
+                        "number": version.number,
+                        "content": version.content,
+                        "manifest": version.manifest,
+                        "created_at": _iso(version.created_at),
+                    }
+                    for version in library_versions
+                ],
+            }
+        )
+
+    # The sender sees a decline as a share that waits, as in the app, so the
+    # export does not tell that the receiver's account exists (SKY-1057).
+    sent_shares = session.scalars(
+        select(ArtifactShareModel)
+        .where(ArtifactShareModel.created_by == username)
+        .order_by(ArtifactShareModel.created_at, ArtifactShareModel.id)
+    ).all()
+    # Match the in-app inbox: only shares that reached this account, and no
+    # stopped share. A share to the email before the account existed, or one
+    # that the owner stopped, never reached the receiver (SKY-1057).
+    received_shares = session.scalars(
+        select(ArtifactShareModel)
+        .where(ArtifactShareModel.recipient_username == username, ArtifactShareModel.status != "stopped")
+        .order_by(ArtifactShareModel.created_at, ArtifactShareModel.id)
+    ).all()
+    shares_out = {
+        "sent": [
+            {
+                "id": share.id,
+                "artifact_id": share.artifact_id,
+                "version_number": share.version_number,
+                "recipient_email": share.recipient_email,
+                "kind": share.kind,
+                "title": share.title,
+                "content": share.content,
+                "manifest": share.manifest,
+                "status": "pending" if share.status == "declined" else share.status,
+                "created_at": _iso(share.created_at),
+                "responded_at": None if share.status == "declined" else _iso(share.responded_at),
+            }
+            for share in sent_shares
+        ],
+        "received": [
+            {
+                "id": share.id,
+                "shared_by": share.created_by,
+                "version_number": share.version_number,
+                "kind": share.kind,
+                "title": share.title,
+                # A declined share keeps no code for the receiver, as in the app.
+                "content": share.content if share.status != "declined" else None,
+                "manifest": share.manifest if share.status != "declined" else None,
+                "status": share.status,
+                "created_at": _iso(share.created_at),
+                "responded_at": _iso(share.responded_at),
+            }
+            for share in received_shares
+        ],
+    }
 
     customer = session.get(BillingCustomerModel, username)
     ledger = session.scalars(
@@ -584,6 +735,8 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "tagging_sessions": tagging_out,
         "agent_conversations": conversations_out,
         "artifacts": artifacts_out,
+        "artifact_library": library_out,
+        "artifact_shares": shares_out,
         "setup_draft": setup_draft,
         "chat_media": chat_media,
         "billing": billing,
@@ -744,26 +897,29 @@ def delete_account(
     _run_delete(delete(DatasetShareLinkModel).where(DatasetShareLinkModel.created_by == username))
     _run_delete(delete(DatasetShareGrantModel).where(DatasetShareGrantModel.grantee_username == username))
     _run_delete(delete(DatasetShareGrantModel).where(DatasetShareGrantModel.created_by == username))
-
-    session_ids = list(session.scalars(select(TaggingSessionModel.id).where(TaggingSessionModel.username == username)))
-    if session_ids:
-        _run_delete(
-            delete(TaggingSessionShareLinkModel).where(TaggingSessionShareLinkModel.session_id.in_(session_ids))
-        )
-        _run_delete(
-            delete(TaggingSessionShareGrantModel).where(TaggingSessionShareGrantModel.session_id.in_(session_ids))
-        )
-        _run_delete(delete(TaggingSessionModel).where(TaggingSessionModel.id.in_(session_ids)))
-    _run_delete(delete(TaggingSessionShareLinkModel).where(TaggingSessionShareLinkModel.created_by == username))
-    _run_delete(delete(TaggingSessionShareGrantModel).where(TaggingSessionShareGrantModel.grantee_username == username))
-    _run_delete(delete(TaggingSessionShareGrantModel).where(TaggingSessionShareGrantModel.created_by == username))
+    deleted += _delete_tagging_rows(session, username)
 
     # Artifacts go before the chats they belong to. The account's rows on
     # artifacts of other accounts (library entries, shares, jobs, grants) go too.
     artifact_ids = list(session.scalars(select(ArtifactModel.id).where(ArtifactModel.username == username)))
     deleted += delete_artifact_rows(session, artifact_ids)
+    # Versions cascade from their entry in Postgres; SQLite runs with foreign keys off.
+    entry_ids = select(ArtifactLibraryEntryModel.id).where(ArtifactLibraryEntryModel.username == username)
+    _run_delete(delete(ArtifactLibraryVersionModel).where(ArtifactLibraryVersionModel.entry_id.in_(entry_ids)))
     _run_delete(delete(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.username == username))
     _run_delete(delete(ArtifactShareModel).where(ArtifactShareModel.created_by == username))
+    # A share to this address holds the address even when no account matched it.
+    _run_delete(
+        delete(ArtifactShareModel).where(
+            or_(ArtifactShareModel.recipient_username == username, ArtifactShareModel.recipient_email == username)
+        )
+    )
+    # Receivers keep the UIs this account shared, but not its address. An empty
+    # sender still opens the setup stage, which keys on a non-null sender, and the
+    # library shows no sender line for it (SKY-1057).
+    _run_anonymize(
+        update(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.shared_by == username).values(shared_by="")
+    )
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 

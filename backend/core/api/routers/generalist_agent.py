@@ -35,6 +35,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
+from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...billing.cli_dispatch import CHAT_TITLE_ROLE, NEXT_PROMPT_ROLE
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
@@ -49,6 +50,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     attachment_path,
     charge_chat_sandbox,
     chat_command_tools,
+    chat_runner,
     rewrite_paths,
 )
 from ...service_gateway.agents.auto_review import send_protected_review
@@ -60,6 +62,7 @@ from ...service_gateway.agents.generalist import (
     ThinkingTrail,
     TrustMode,
     WizardState,
+    _repo_checkout,
     approval_key,
     build_hosted_suggest_lm,
     build_local_suggest_lm,
@@ -470,10 +473,13 @@ def _next_prompt_lm(
         ``(lm, token_source)``; ``lm`` is ``None`` when no model can run it.
 
     Raises:
-        DomainError: When the Mac app's pick cannot be routed.
+        DomainError: When the Mac app's pick cannot be routed, or the hosted
+            model needs the managed key and the account turned on BYOK only.
     """
     if not settings.local_mode:
         picked = hosted_suggest_model()
+        # The hosted suggestion model runs only on the managed key (SKY-960).
+        refuse_managed_under_byok_only(getattr(job_store, "engine", None), username, [picked] if picked else [])
         lm = build_hosted_suggest_lm(picked, _SUGGEST_TIMEOUT_SECONDS) if picked else None
         return lm, TOKEN_SOURCE_MANAGED
     picked = engine_agent_model(job_store, username, model)
@@ -1721,6 +1727,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
         Returns:
             The routed model config, with effort and fast mode applied.
+
+        Raises:
+            DomainError: When the turn needs the managed route and the account
+                turned on BYOK only.
         """
         picked = await asyncio.to_thread(engine_agent_model, job_store, username, model)
         # A cold model catalog builds on the calling thread, so the catalog
@@ -1728,6 +1738,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         model_config = await asyncio.to_thread(
             route_local_byok_model, picked, job_store=job_store, username=username
         ) or await asyncio.to_thread(route_agent_model, picked)
+        if model_config.token_source in (None, TOKEN_SOURCE_MANAGED) and model_config.cli_provider is None:
+            # A hosted turn has no route through the user's own key, so BYOK only refuses it (SKY-960).
+            await asyncio.to_thread(
+                refuse_managed_under_byok_only, getattr(job_store, "engine", None), username, [model_config.name]
+            )
         # A CLI takes its own effort ladder, not the catalog's, and with no
         # pick it runs its own default. The CLI dispatcher drops a level or
         # fast mode the model does not take.
@@ -1931,6 +1946,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         file_runner, file_tools = await asyncio.to_thread(
             chat_command_tools, engine, current_user.username, conversation_id
         )
+        if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
+            # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
+            # same cached runner here, so its shown cost holds the box time it debits.
+            file_runner = chat_runner(engine, current_user.username, conversation_id)
         agent_message = _with_media_references(
             rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
         )
@@ -2357,7 +2376,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         """Suggest what the user would likely send next, for the composer's Tab-to-accept hint.
 
         Works for every agent composer: the generalist agent, the screen
-        interviews, the tagger interview and the code assistants. Runs on the
+        interviews and the code assistants. Runs on the
         small model that labels thinking, metered like it, and returns an
         empty suggestion instead of an error when anything blocks it.
 

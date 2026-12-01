@@ -563,6 +563,7 @@ def test_embed_finished_job_meters_the_summary_to_the_owner() -> None:
     with (
         patch.object(pipeline.settings, "embeddings_enabled", True),
         patch.object(pipeline, "get_embedder", return_value=_FakeEmbedder()),
+        patch.object(pipeline, "account_byok_only", return_value=False),
         patch.object(pipeline, "StripeBillingService", billing),
         patch.object(pipeline, "summarize_task", side_effect=_summarize),
         patch.object(pipeline, "meter_llm_run") as meter,
@@ -590,6 +591,28 @@ def test_embed_finished_job_uses_free_summary_when_owner_has_no_balance() -> Non
         assert pipeline.embed_finished_job("job-1", job_store=store) is True
 
     assert summarize.call_args.kwargs["use_llm"] is False
+    meter.assert_not_called()
+
+
+def test_embed_finished_job_uses_free_summary_under_byok_only() -> None:
+    """A funded owner with BYOK only on gets the free summary and no managed charge (SKY-960)."""
+    store = _FakeJobStore({"job-1": _success_job()})
+    billing = MagicMock()
+    billing.return_value.spendable_cents.return_value = 5000
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=_FakeEmbedder()),
+        patch.object(pipeline, "account_byok_only", return_value=True) as byok_only,
+        patch.object(pipeline, "StripeBillingService", billing),
+        patch.object(pipeline, "summarize_task", return_value="Sentiment task") as summarize,
+        patch.object(pipeline, "meter_llm_run") as meter,
+        patch.object(pipeline, "Session", return_value=_summary_session()),
+    ):
+        assert pipeline.embed_finished_job("job-1", job_store=store) is True
+
+    byok_only.assert_called_once_with(store.engine, "alice")
+    assert summarize.call_args.kwargs["use_llm"] is False
+    billing.return_value.spendable_cents.assert_not_called()
     meter.assert_not_called()
 
 

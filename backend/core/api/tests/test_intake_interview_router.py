@@ -19,6 +19,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...billing.byok_vault import ProviderKeyVault
 from ...storage.models import Base, UserModel
 from .. import model_catalog, model_router
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -285,3 +286,47 @@ def test_zero_credit_account_at_the_daily_cap_is_refused(monkeypatch) -> None:
     store = SimpleNamespace(engine=_engine_with_user(completed=False))
     resp = _client(store).post("/account/intake-interview", json=_BODY)
     assert resp.status_code == 429
+
+
+def _byok_only_store(*, completed: bool) -> SimpleNamespace:
+    """Build a store whose account turned on BYOK only (SKY-960)."""
+    engine = _engine_with_user(completed=completed)
+    ProviderKeyVault(engine=engine).set_account_byok_only(_ALICE.username, True)
+    return SimpleNamespace(engine=engine)
+
+
+def test_byok_only_refuses_a_billed_managed_turn(monkeypatch) -> None:
+    """A billed turn with no key route never reaches the managed model under BYOK only (SKY-960)."""
+    seen: dict[str, Any] = {}
+    _record_stream(monkeypatch, seen)
+    monkeypatch.setattr(code_agent_router, "enforce_llm_balance", lambda *_: None)
+    resp = _client(_byok_only_store(completed=True)).post(
+        "/account/intake-interview", json={**_BODY, "model": "openai/pricey"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["code"] == "billing.byok_only_managed_model"
+    assert seen == {}
+
+
+def test_byok_only_keeps_the_platform_paid_intake(monkeypatch) -> None:
+    """The platform pays for an unfinished intake, so BYOK only does not refuse it."""
+    monkeypatch.setattr(model_router, "interview_model_id", lambda: "openai/cheap")
+    seen: dict[str, Any] = {}
+    _record_stream(monkeypatch, seen)
+    monkeypatch.setattr(code_agent_router, "enforce_llm_balance", _broke)
+    monkeypatch.setattr(code_agent_router, "consume_wizard_agent_turn", lambda *_: None)
+    resp = _client(_byok_only_store(completed=False)).post("/account/intake-interview", json=_BODY)
+    assert resp.status_code == 200
+    assert "event: interview_done" in resp.text
+    assert seen["model"] == "openai/cheap"
+
+
+def test_billed_turn_runs_when_byok_only_is_off(monkeypatch) -> None:
+    """Without BYOK only, a billed turn runs on the managed model."""
+    seen: dict[str, Any] = {}
+    _record_stream(monkeypatch, seen)
+    monkeypatch.setattr(code_agent_router, "enforce_llm_balance", lambda *_: None)
+    store = SimpleNamespace(engine=_engine_with_user(completed=True))
+    resp = _client(store).post("/account/intake-interview", json={**_BODY, "model": "openai/pricey"})
+    assert resp.status_code == 200
+    assert seen["model"] == "openai/pricey"

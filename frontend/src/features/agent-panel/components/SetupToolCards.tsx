@@ -210,7 +210,7 @@ export function OptimizerCatalogCard({ call }: { call: AgentToolCall }) {
                       {o.id === view.defaultId && o.available && (
                         <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-primary-fill/15 px-1 py-px text-[0.625rem] font-medium text-primary">
                           <Crown className="size-2.5" aria-hidden />
-                          {msg("tagger.assist.setup.recommended")}
+                          {msg("agent.tool.optimizers.recommended")}
                         </span>
                       )}
                     </div>

@@ -592,7 +592,7 @@ def is_effortless_model(name: str) -> bool:
     """Return whether a model id is a real catalog model without an effort control.
 
     The menus offer only models with an effort control. Saved prefs, stored
-    conversations, tagging sessions and hardening jobs may still name one of
+    conversations and hardening jobs may still name one of
     the others; they must not fail validation on every turn.
 
     Args:

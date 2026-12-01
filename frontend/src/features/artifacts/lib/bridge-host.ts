@@ -13,12 +13,20 @@
  * the user. The chat keeps an allow, and the host runs the call again; a deny fails
  * to the frame with `connector_denied` and keeps nothing, so the next call
  * asks again. The frame has no method that grants a connector.
+ *
+ * A frame can start, stop and list the background jobs of its own artifact
+ * (SKY-1053). Each start from a frame waits for the user's allow in the chat
+ * first, because a job runs code or an agent on the user's data and budget;
+ * a deny fails with `job_denied`, and nothing is kept. A job start that needs
+ * a first cap asks the chat, as a model call does.
  */
 
 import {
   ARTIFACT_BUDGET_EVENT,
+  ARTIFACT_QUESTION_CLOSE_EVENT,
   ARTIFACT_QUESTION_EVENT,
   BRIDGE_RESPONSE,
+  JOB_TOOLS,
   MAX_PARAMS_CHARS,
   bridgeRequestId,
   createRateLimiter,
@@ -45,6 +53,9 @@ export interface BridgeApi {
   modelCall(artifactId: string, params: BridgeParams["model.call"]): Promise<unknown>;
   modelEstimate(artifactId: string, params: BridgeParams["model.estimate"]): Promise<unknown>;
   connectorCall(artifactId: string, params: BridgeParams["connectors.call"]): Promise<unknown>;
+  jobStart(artifactId: string, spec: BridgeParams["jobs.start"]): Promise<unknown>;
+  jobStop(artifactId: string, jobId: string): Promise<unknown>;
+  jobList(artifactId: string): Promise<unknown>;
 }
 
 /** A connector call that needs the user's allow before it runs (SKY-1052). */
@@ -55,6 +66,15 @@ export interface ConnectorGrantRequest {
   /** The connector's display name. */
   connectorName: string;
   tool: string;
+}
+
+/** A job start of a frame that needs the user's allow before it runs (SKY-1053). */
+export interface JobStartRequest {
+  artifactId: string;
+  /** The exact spec the host runs after an allow; the question shows all of it. */
+  spec: BridgeParams["jobs.start"];
+  /** Aborts when the frame's host goes away; the open question then denies. */
+  signal?: AbortSignal;
 }
 
 // The calls of one frame that may wait for the same grant question.
@@ -82,6 +102,15 @@ export interface BridgeHostOptions {
    * the allow is kept. Without it, the host denies every grant.
    */
   onGrant?: (request: ConnectorGrantRequest) => Promise<boolean>;
+  /**
+   * Ask the user to allow one job start of the frame. Resolves to true for an
+   * allow. Without it, the host denies every job start.
+   */
+  onJobStart?: (request: JobStartRequest) => Promise<boolean>;
+  /** Aborts when the frame's document is gone, so a late allow starts no job. */
+  signal?: AbortSignal;
+  /** The signal of the frame's current page; it aborts when that page leaves. */
+  pageSignal?: () => AbortSignal;
   now?: () => number;
 }
 
@@ -119,6 +148,8 @@ export interface GrantQuestionDeps {
   text: (key: MessageKey, params?: Record<string, string>) => string;
   /** Show the question in the chat. The default sends the chat's question event. */
   dispatch?: (question: ArtifactQuestion) => void;
+  /** Close a question that nobody may answer any more. The default sends the close event. */
+  withdraw?: (id: string) => void;
   waitMs?: number;
 }
 
@@ -138,8 +169,13 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
   const dispatch =
     deps.dispatch ??
     ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
+  const withdraw =
+    deps.withdraw ?? ((id: string) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_CLOSE_EVENT, { detail: id })));
   const id = `connector:${artifactId}:${connector}`;
   let open = openGrants.get(id);
+  // The chat shows one card of an artifact; a grant card hidden behind a job card would
+  // take its place on the user's click and could get the next click (SKY-1053).
+  if (!open && openJobQuestions.has(artifactId)) return Promise.resolve(false);
   if (!open) {
     let resolve: (allowed: boolean) => void = () => {};
     const answer = new Promise<boolean>((done) => {
@@ -152,7 +188,11 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
       if (openGrants.get(id) === entry) openGrants.delete(id);
       resolve(allowed);
     };
-    const timer = setTimeout(() => finish(false), deps.waitMs ?? GRANT_WAIT_MS);
+    // A card left open after its timeout would hide a job question of the same artifact (SKY-1053).
+    const timer = setTimeout(() => {
+      finish(false);
+      withdraw(id);
+    }, deps.waitMs ?? GRANT_WAIT_MS);
     const question: ArtifactQuestion = {
       id,
       artifactId,
@@ -192,6 +232,202 @@ export function askChatForGrant(request: ConnectorGrantRequest, deps: GrantQuest
   return open.answer;
 }
 
+/** What `askChatForJobStart` needs from the app. */
+export interface JobQuestionDeps {
+  /** The translated text of a UI message. */
+  text: (key: MessageKey, params?: Record<string, string>) => string;
+  /** Show the question in the chat. The default sends the chat's question event. */
+  dispatch?: (question: ArtifactQuestion) => void;
+  /** Close a question that nobody may answer any more. The default sends the close event. */
+  withdraw?: (id: string) => void;
+  waitMs?: number;
+}
+
+// One open job question per artifact, and none beside a grant question: a new start
+// waits for no card swap, so a click always answers the request its card shows (SKY-1053).
+const openJobQuestions = new Set<string>();
+let jobQuestions = 0;
+
+// Bidi controls could make the shown text read unlike the text that runs, and
+// blank-looking characters could push the real text out of view (SKY-1053).
+// Unassigned and private-use characters draw as nothing or as any glyph a font picks.
+const HIDDEN_CHARS =
+  /(?![ \t\n])[\p{Cc}\p{Cf}\p{Z}\p{Cn}\p{Co}\p{Default_Ignorable_Code_Point}\u115f\u1160\u2800\u3164\uffa0]/gu;
+// A letter with many marks draws its ink over the lines around it; real text, such as
+// pointed Hebrew, needs four at most.
+const STACKED_MARKS = /\p{M}{5,}/gu;
+// Every break the card's <pre> can show as a new line.
+const LINE_BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+// Outside ASCII, a letter can look like another one, such as a Cyrillic "р" in a path or a host.
+const NON_ASCII = /[^\x00-\x7f]/;
+// A control character shows as the non-ASCII U+FFFD, so the warning covers it too.
+const CONTROL = /(?![\t\n])\p{Cc}/u;
+// The worker's defaults, shown when the frame leaves a field out.
+const DEFAULT_JOB_SECONDS = 3600;
+// The most rows a start question may show; nobody reads more before a click.
+const MAX_JOB_QUESTION_LINES = 10_000;
+
+/**
+ * Write a one-line field, so its value cannot start a line of its own.
+ *
+ * Args:
+ *   value: The field's value.
+ *
+ * Returns:
+ *   The value with each line break shown as a return sign.
+ */
+function oneLine(value: string): string {
+  return value.split(LINE_BREAKS).join("\u23ce");
+}
+
+/**
+ * Write a multi-line value under a mark, so no line of it looks like a field.
+ *
+ * Args:
+ *   value: The value.
+ *   indent: The spaces before the mark.
+ *
+ * Returns:
+ *   Each line of the value after the indent and the mark.
+ */
+function marked(value: string, indent: string): string {
+  // The shell starts a new line only at a line feed; any other break shows as U+FFFD, or
+  // "a\v# ; curl x" would look like a comment on a line of its own.
+  return value
+    .split("\n")
+    .map((line) => `${indent}\u2502 ${line}`)
+    .join("\n");
+}
+
+/**
+ * Write the full job spec for the start question.
+ *
+ * The code and the task come first. Every line of a value starts with a mark,
+ * so a value cannot fake a field line. Hidden characters, and marks after the
+ * fourth on one letter, show as U+FFFD.
+ *
+ * Args:
+ *   spec: The job the frame asks to start.
+ *
+ * Returns:
+ *   The task, the files with their contents, and every other field the job gets.
+ */
+function jobSpecText(spec: BridgeParams["jobs.start"]): string {
+  const lines: string[] = [];
+  if (spec.command !== undefined) lines.push(`command:\n${marked(spec.command, "  ")}`);
+  if (spec.prompt !== undefined) lines.push(`prompt:\n${marked(spec.prompt, "  ")}`);
+  const files = Object.entries(spec.files ?? {});
+  if (files.length > 0) {
+    const encoder = new TextEncoder();
+    lines.push("files:");
+    for (const [path, body] of files) {
+      lines.push(`  - ${oneLine(path)} (${encoder.encode(body).length} B)`);
+      if (body) lines.push(marked(body, "    "));
+    }
+  }
+  if (spec.kind === "agent") {
+    if (spec.model !== undefined) lines.push(`model: ${oneLine(spec.model)}`);
+    lines.push(`tools: ${spec.tools === undefined ? `${JOB_TOOLS.join(", ")} (default)` : spec.tools.join(", ") || "-"}`);
+  }
+  lines.push(`network: ${spec.network === true}`);
+  lines.push(`max_seconds: ${spec.max_seconds ?? `${DEFAULT_JOB_SECONDS} (default)`}`);
+  if (spec.title) lines.push(`title: ${oneLine(spec.title)}`);
+  return lines
+    .join("\n")
+    .replace(HIDDEN_CHARS, "\ufffd")
+    .replace(STACKED_MARKS, (run) => {
+      const marks = Array.from(run);
+      return marks.slice(0, 4).join("") + "\ufffd".repeat(marks.length - 4);
+    });
+}
+
+/**
+ * Write the start question's text, with a warning when the request has non-ASCII or control characters.
+ *
+ * The page writes the prompt too, so it gets the warning like the code. The title
+ * only names the job, so it gets no warning; the card marks the other rows.
+ *
+ * Args:
+ *   spec: The job the frame asks to start.
+ *   text: The translated text of a UI message.
+ *
+ * Returns:
+ *   The question's text.
+ */
+function jobQuestionText(spec: BridgeParams["jobs.start"], text: JobQuestionDeps["text"]): string {
+  const base = text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text");
+  const code = [spec.command ?? "", spec.prompt ?? "", spec.model ?? "", ...Object.entries(spec.files ?? {}).flat()];
+  // The base text ends with a colon before the request, so the warning goes first.
+  return code.some((part) => NON_ASCII.test(part) || CONTROL.test(part)) ? `${text("artifacts.question.job.non_ascii")} ${base}` : base;
+}
+
+/**
+ * Ask in the chat whether the artifact may start one background job (SKY-1053).
+ *
+ * The question shows the whole spec that runs, and the allow is for this
+ * start only: each start asks again, because each job runs new code or a new
+ * prompt. While one job question of the artifact is open, another start gets
+ * no question and is denied.
+ *
+ * Args:
+ *   request: The artifact and the job it asks to start.
+ *   deps: The translations and the chat.
+ *
+ * Returns:
+ *   True for an allow; false for a deny, a dismiss, an abort, a question
+ *   that is already open, or no answer in time.
+ */
+export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDeps): Promise<boolean> {
+  const { artifactId, spec, signal } = request;
+  const { text } = deps;
+  const grantOpen = [...openGrants.values()].some((grant) => grant.question.artifactId === artifactId);
+  if (openJobQuestions.has(artifactId) || grantOpen || signal?.aborted) return Promise.resolve(false);
+  const dispatch =
+    deps.dispatch ??
+    ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
+  const withdraw =
+    deps.withdraw ?? ((id: string) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_CLOSE_EVENT, { detail: id })));
+  const detail = jobSpecText(spec);
+  // Each line is a row in the chat; a request far too long to read would freeze the page.
+  if (detail.split("\n").length > MAX_JOB_QUESTION_LINES) return Promise.resolve(false);
+  const id = `job:${artifactId}:${++jobQuestions}`;
+  openJobQuestions.add(artifactId);
+  return new Promise<boolean>((resolve) => {
+    let answered = false;
+    const finish = (allowed: boolean) => {
+      if (answered) return;
+      answered = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      openJobQuestions.delete(artifactId);
+      resolve(allowed);
+    };
+    // A card that outlives its request would look like a start the user can still allow.
+    const abort = () => {
+      if (answered) return;
+      finish(false);
+      withdraw(id);
+    };
+    const timer = setTimeout(abort, deps.waitMs ?? GRANT_WAIT_MS);
+    signal?.addEventListener("abort", abort);
+    dispatch({
+      id,
+      artifactId,
+      title: text(spec.kind === "agent" ? "artifacts.question.job.title_agent" : "artifacts.question.job.title_script"),
+      text: jobQuestionText(spec, text),
+      detail,
+      choices: [
+        { id: "allow", label: text("artifacts.question.job.allow") },
+        { id: "deny", label: text("artifacts.question.job.deny") },
+      ],
+      choose: async (choiceId) => {
+        finish(choiceId === "allow");
+        return true;
+      },
+    });
+  });
+}
+
 // The route error codes that have their own bridge code. Other errors map by status.
 const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "artifacts.bridge.no_dataset": "no_dataset",
@@ -210,6 +446,8 @@ const ROUTE_CODES: Record<string, BridgeErrorCode> = {
   "connectors.expired": "reconnect_required",
   "connectors.reconnect_required": "reconnect_required",
   "connectors.invalid_ref": "invalid_message",
+  "artifacts.jobs.limit_artifact": "job_limit",
+  "artifacts.jobs.limit_user": "job_limit",
 };
 
 function paramsOf(error: unknown): Record<string, unknown> {
@@ -254,6 +492,7 @@ export function bridgeError(error: unknown): BridgeError {
   if (mapped === "not_connected" || mapped === "reconnect_required") {
     return { code: mapped, connector: typeof params.provider === "string" ? params.provider : undefined };
   }
+  if (mapped === "job_limit") return { code: mapped, max: cents(params.max) };
   if (mapped) return { code: mapped };
   if (e.status === 403) return { code: "forbidden" };
   if (e.status === 404) return { code: "not_found" };
@@ -277,6 +516,12 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
       return api.modelEstimate(artifactId, request.params);
     case "connectors.call":
       return api.connectorCall(artifactId, { ...request.params, args: request.params.args ?? {} });
+    case "jobs.start":
+      return api.jobStart(artifactId, request.params);
+    case "jobs.stop":
+      return api.jobStop(artifactId, request.params.job_id);
+    case "jobs.list":
+      return api.jobList(artifactId);
   }
 }
 
@@ -291,7 +536,7 @@ function run(api: BridgeApi, artifactId: string, request: BridgeRequest): Promis
  *   that is not from this frame, and answers the others on the frame's window.
  */
 export function createBridgeHost(options: BridgeHostOptions): (event: { source: unknown; data: unknown }) => Promise<void> {
-  const { token, artifactId, frame, api, onNoDataset, onGrant } = options;
+  const { token, artifactId, frame, api, onNoDataset, onGrant, onJobStart, signal, pageSignal } = options;
   const onBudget = options.onBudget ?? askChatForBudget;
   const now = options.now ?? Date.now;
   const leaves = options.leaves ?? (() => 0);
@@ -299,6 +544,8 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
   let asked = false;
   // One budget question at a time; a raise can later hit the cap again, so it asks again.
   let budgetOpen = false;
+  // One job question at a time, so a frame cannot fill the chat with them.
+  let jobOpen = false;
 
   const askBudget = (id: string, error: unknown, mapped: BridgeError) => {
     if (budgetOpen) return;
@@ -372,6 +619,26 @@ export function createBridgeHost(options: BridgeHostOptions): (event: { source: 
     if (parsed.kind === "reject") return fail({ code: parsed.code });
     if (!artifactId) return fail({ code: "unavailable" });
     if (JSON.stringify(parsed.request.params).length > MAX_PARAMS_CHARS) return fail({ code: "invalid_message" });
+    if (parsed.request.method === "jobs.start") {
+      if (!onJobStart) return fail({ code: "job_denied" });
+      if (jobOpen) return fail({ code: "rate_limited" });
+      jobOpen = true;
+      // The question ends when the host goes or the page that asked leaves, so its card closes.
+      const ended = new AbortController();
+      const end = () => ended.abort();
+      const ends = [signal, pageSignal?.()].filter((item): item is AbortSignal => item !== undefined);
+      for (const item of ends) item.addEventListener("abort", end);
+      if (ends.some((item) => item.aborted)) end();
+      const allowed = await onJobStart({ artifactId, spec: parsed.request.params, signal: ended.signal })
+        .catch(() => false)
+        .finally(() => {
+          jobOpen = false;
+          for (const item of ends) item.removeEventListener("abort", end);
+        });
+      // The page that made the call left, or its host is gone, so nobody would get the job.
+      if (leaves() !== left || ended.signal.aborted) return;
+      if (!allowed) return fail({ code: "job_denied" });
+    }
     try {
       const result = await run(api, artifactId, parsed.request);
       reply({ type: BRIDGE_RESPONSE, id, ok: true, result });

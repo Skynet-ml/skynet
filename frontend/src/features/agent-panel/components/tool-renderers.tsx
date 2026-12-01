@@ -12,6 +12,7 @@ import { hostOf } from "../lib/tool-results";
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
 import { listenForBudgetQuestions } from "./ArtifactBudgetCard";
 import { ArtifactCard } from "./ArtifactCard";
+import { ArtifactJobCard } from "./ArtifactJobCard";
 import { ArtifactQuestionSlot } from "./ArtifactQuestionCard";
 import { GithubReposCard } from "./GithubReposCard";
 import { JobSummaryCard } from "./JobSummaryCard";
@@ -29,7 +30,6 @@ import {
   ValidateDatasetCard,
 } from "./SetupToolCards";
 import { SubmitSummaryCard } from "./SubmitSummaryCard";
-import { TaggingSessionsCard } from "./TaggingSessionsCard";
 import {
   CreatedRepoCard,
   GithubToolCard,
@@ -45,7 +45,6 @@ import {
   SettingValuesCard,
   SetupCheckCard,
   StatusCountsCard,
-  TaggingGuideCard,
   ToolCardBoundary,
   UsageStatsCard,
   WebPagesCard,
@@ -101,6 +100,11 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   pause_job_optimizations: "act",
   resume_job_optimizations: "act",
   restart_job_optimizations: "act",
+  job_start: "act",
+  job_stop: "act",
+  job_message: "act",
+  job_list: "read",
+  job_output: "read",
   submit_unified_run_optimize_post: "act",
   update_user_preferences: "act",
   update_wizard_state: "act",
@@ -126,7 +130,6 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   list_repo_folder: "read",
   write_workspace_file: "act",
   edit_workspace_file: "act",
-  save_tagging_guide_for_agent: "act",
   create_github_repository_connectors_github_repos_post: "act",
   search_repositories: "search",
   search_code: "search",
@@ -540,10 +543,6 @@ const RENDERERS: Record<string, ToolRenderer> = {
     card: (call) => <WalletCard call={call} />,
   },
 
-  list_tagging_sessions_for_agent: {
-    card: (call) => <TaggingSessionsCard call={call} />,
-  },
-
   update_wizard_state: {
     card: (call) => <WizardWriteCard call={call} />,
   },
@@ -673,12 +672,15 @@ const RENDERERS: Record<string, ToolRenderer> = {
     summary: (call) => argStr(call, "tab", "path") || null,
   },
 
-  get_tagging_guide_for_agent: { card: (call) => <TaggingGuideCard call={call} /> },
-  save_tagging_guide_for_agent: { card: (call) => <TaggingGuideCard call={call} /> },
   create_github_repository_connectors_github_repos_post: {
     card: (call) => <CreatedRepoCard call={call} />,
     summary: (call) => argStr(call, "name") || null,
   },
+  job_start: {
+    card: (call) => <ArtifactJobCard call={call} />,
+    summary: (call) => argStr(call, "title") || null,
+  },
+  artifact_job_notice: { card: (call) => <ArtifactJobCard call={call} /> },
 };
 
 const GUARDED = new Map<string, ToolRenderer>();

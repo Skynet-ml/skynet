@@ -64,7 +64,6 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
     "/settings/user-preferences",
     "/share",
     "/shared-with-me",
-    "/tagging-sessions",
     "/transcribe",
     "/usage",
     "/users/search",
@@ -75,6 +74,7 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
 # ones that return or write a stored credential, move money, or export or
 # delete the account. A stolen Mac token must not reach them.
 _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "/account/byok-routing",
     "/account/delete",
     "/account/export",
     "/agent/protected-settings",

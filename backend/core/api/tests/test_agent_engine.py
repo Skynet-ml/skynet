@@ -24,7 +24,6 @@ from ...billing import cli_dispatch
 from ...billing.tests.test_cli_runners import CODEX_TURN, emitting, fake_app_server, local_settings, requests
 from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_probe import CliStatus
-from ...models import ModelConfig
 from ...service_gateway import language_models
 from ...service_gateway.agents import code as code_agent_engine
 from ...service_gateway.language_models import build_language_model
@@ -37,10 +36,8 @@ from ..errors import DomainError
 from ..model_catalog import CatalogModel, ModelCatalogResponse
 from ..routers import code_agent as code_agent_mod
 from ..routers import generalist_agent as agent_mod
-from ..routers import tagger_assist as tagger_mod
 from ..routers.code_agent import create_code_agent_router
 from ..routers.generalist_agent import create_generalist_agent_router
-from ..routers.tagger_assist import create_tagger_assist_router
 from .test_generalist_persistence import _SECRET, _fund, _session_token
 
 _USER = "alice@example.com"
@@ -408,8 +405,6 @@ def test_hosted_chat_turn_maps_retired_effort_and_applies_supported_fast_mode(
 # Each route, its routing function and its module, with a minimal valid body.
 _AGENT_ROUTES = [
     ("/account/intake-interview", code_agent_mod, "route_interview_model", {"phase": "billing"}),
-    ("/tagging-sessions/s1/assist/interview", tagger_mod, "route_interview_model", {}),
-    ("/tagging-sessions/s1/assist/interview/stream", tagger_mod, "route_interview_model", {}),
 ]
 
 
@@ -417,11 +412,7 @@ _AGENT_ROUTES = [
 @pytest.mark.parametrize(
     ("path", "module", "router_fn", "body"),
     _AGENT_ROUTES,
-    ids=[
-        "intake_interview",
-        "tagger_interview",
-        "tagger_interview_stream",
-    ],
+    ids=["intake_interview"],
 )
 def test_agent_route_with_no_model_routes_the_engine_model(
     path: str, module: Any, router_fn: str, body: dict[str, Any], monkeypatch: pytest.MonkeyPatch
@@ -448,12 +439,8 @@ def test_agent_route_with_no_model_routes_the_engine_model(
         raise DomainError("test.routed", status=418)
 
     monkeypatch.setattr(module, router_fn, record)
-    monkeypatch.setattr(tagger_mod, "fits_kickoff_budget", lambda _size: True)
     monkeypatch.setattr(code_agent_mod, "gate_intake_turn", lambda *_args: (None, False))
     monkeypatch.setattr(code_agent_mod, "_intake_catalog", lambda: ([], []))
-    monkeypatch.setattr(tagger_mod, "enforce_llm_balance", lambda *_args: None)
-    monkeypatch.setattr(tagger_mod, "_load_for_role", lambda *_args: SimpleNamespace(columns=[], data=[]))
-    monkeypatch.setattr(tagger_mod, "_interview_config", lambda _row: {})
     store = SimpleNamespace(engine=engine)
     app = FastAPI()
 
@@ -463,103 +450,10 @@ def test_agent_route_with_no_model_routes_the_engine_model(
         return JSONResponse(status_code=exc.status_code, content={"code": exc.code})
 
     app.include_router(create_code_agent_router(job_store=store))
-    app.include_router(create_tagger_assist_router(job_store=store, get_worker_ref=lambda: None))
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
     response = TestClient(app).post(path, json=body)
     assert (response.status_code, response.json()) == (418, {"code": "test.routed"})
     assert routed == [_CODEX_ID]
-
-
-# Each composer route that runs a turn on the picked model, the engine call it
-# makes, and a minimal valid body.
-_COMPOSER_ROUTES = [
-    ("/tagging-sessions/s1/assist/interview", tagger_mod.tagging, "interview_turn", {}),
-    ("/tagging-sessions/s1/assist/interview/stream", tagger_mod.tagging, "interview_turn_stream", {}),
-]
-
-
-@pytest.mark.usefixtures("local")
-@pytest.mark.parametrize(
-    ("path", "module", "engine_fn", "body"),
-    _COMPOSER_ROUTES,
-    ids=["tagger_interview", "tagger_interview_stream"],
-)
-@pytest.mark.parametrize("fast", [True, False])
-@pytest.mark.parametrize("openrouter", [False, True])
-def test_composer_route_passes_effort_and_fast_mode_to_the_engine(
-    path: str,
-    module: Any,
-    engine_fn: str,
-    body: dict[str, Any],
-    fast: bool,
-    openrouter: bool,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Pass effort and fast mode through each composer route for CLI and OpenRouter BYOK.
-
-    The gates and the session load are stubbed, and the engine call records
-    its arguments and stops the turn, so no model runs and nothing is charged.
-
-    Args:
-        path: The composer route.
-        module: The module whose engine call is recorded.
-        engine_fn: The engine call the route makes.
-        body: A valid request body with no model.
-        fast: Whether the turn asks for fast mode.
-        openrouter: Whether the local engine uses its OpenRouter key instead of a CLI.
-        monkeypatch: Stubs the gates and records the engine call.
-    """
-    engine = _engine()
-    seen: dict[str, Any] = {}
-
-    def record(*_args: Any, **kwargs: Any) -> Any:
-        """Record the engine call and stop the turn before any model runs."""
-        seen.update(kwargs)
-        raise DomainError("test.routed", status=418)
-
-    monkeypatch.setattr(module, engine_fn, record)
-    monkeypatch.setattr(tagger_mod, "fits_kickoff_budget", lambda _size: True)
-    monkeypatch.setattr(tagger_mod, "enforce_llm_balance", lambda *_args: None)
-    monkeypatch.setattr(tagger_mod, "_load_for_role", lambda *_args: SimpleNamespace(columns=[], data=[]))
-    monkeypatch.setattr(tagger_mod, "_interview_config", lambda _row: {})
-    if openrouter:
-        byok = ModelConfig(
-            name="openrouter/anthropic/claude-opus-5.5",
-            token_source="byok",
-            byok_provider="openrouter",
-            extra={"api_key": "synthetic"},
-        )
-        monkeypatch.setattr(tagger_mod, "route_local_byok_model", lambda *args, **kwargs: byok)
-        monkeypatch.setattr(tagger_mod, "effective_reasoning_effort", lambda model, effort: effort)
-        monkeypatch.setattr(model_fast_mode, "fast_providers", lambda model: ("anthropic/fast",))
-    store = SimpleNamespace(engine=engine)
-    app = FastAPI()
-
-    @app.exception_handler(DomainError)
-    async def _domain_error(request: Request, exc: DomainError) -> JSONResponse:
-        """Render a domain error with its i18n code."""
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code})
-
-    app.include_router(create_code_agent_router(job_store=store))
-    app.include_router(create_tagger_assist_router(job_store=store, get_worker_ref=lambda: None))
-    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
-    TestClient(app).post(path, json={**body, "model": _CODEX_ID, "reasoning_effort": "max", "fast_mode": fast})
-    assert seen["model"] == (byok.name if openrouter else _CODEX_ID)
-    assert seen["reasoning_effort"] == "max"
-    config_ = seen["model_config"]
-    if openrouter:
-        assert config_.token_source == "byok"
-        assert config_.extra["api_key"] == "synthetic"
-        if fast:
-            assert config_.extra["extra_body"]["provider"]["only"] == ["anthropic/fast"]
-        else:
-            assert "extra_body" not in config_.extra
-        return
-    if not fast:
-        assert config_ is None
-        return
-    assert (config_.token_source, config_.cli_provider, config_.name) == ("subscription", "codex", _CODEX_SLUG)
-    assert config_.extra["extra_body"] == {cli_dispatch.CLI_FAST_KEY: True}
 
 
 @pytest.mark.usefixtures("local")

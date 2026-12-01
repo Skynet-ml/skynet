@@ -19,9 +19,12 @@ db_multi_az       = false
 
 cache_node_count = 1
 
+# AWS peaks (Oct 23 - Nov 30, 2026, hourly maximum): backend 56% of 3 GB,
+# worker 52%, litellm 32% (about 1 GB), frontend 45%. litellm runs with 2 GB
+# (SKY-1075); backend and worker keep 3 GB for their peaks.
 services = {
   backend  = { cpu = 512, memory = 3072, desired_count = 1, spot = false }
   worker   = { cpu = 512, memory = 3072, desired_count = 1, spot = false }
   frontend = { cpu = 256, memory = 512, desired_count = 1, spot = false }
-  litellm  = { cpu = 512, memory = 3072, desired_count = 1, spot = false }
+  litellm  = { cpu = 512, memory = 2048, desired_count = 1, spot = false }
 }

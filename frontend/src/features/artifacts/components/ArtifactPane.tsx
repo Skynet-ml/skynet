@@ -8,17 +8,20 @@ import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 import type { PaneTab } from "../hooks/use-artifacts";
-import { ArtifactApiError, getArtifact, listArtifactVersions } from "../lib/api";
+import { ArtifactApiError, getArtifact, getArtifactSetup, listArtifactVersions } from "../lib/api";
 import type { BridgeApi } from "../lib/bridge-host";
-import type { Artifact, ArtifactVersion } from "../lib/types";
+import type { Artifact, ArtifactSetup, ArtifactVersion } from "../lib/types";
 import { ArtifactHeader, type ArtifactView } from "./ArtifactHeader";
 import { ArtifactFrame, FrameLoading } from "./ArtifactFrame";
+import { SaveToLibraryButton } from "./LibraryList";
 import { ArtifactCode, ArtifactPreview } from "./renderers";
+import { SetupStage } from "./SetupStage";
+import { ShareUiButton } from "./ShareUiDialog";
 import { showInChat, VersionSwitcher } from "./VersionSwitcher";
 
 type Load =
   | { status: "loading" }
-  | { status: "ready"; artifact: Artifact; versions: readonly ArtifactVersion[] }
+  | { status: "ready"; artifact: Artifact; versions: readonly ArtifactVersion[]; setup: ArtifactSetup | null }
   | { status: "error" }
   | { status: "deleted" };
 
@@ -42,9 +45,11 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
     if (!id) return;
     let live = true;
     // A failed versions read is a failed load: an old version needs the list to show.
-    Promise.all([getArtifact(id), listArtifactVersions(id)]).then(
-      ([artifact, versions]) => {
-        if (live) setLoad({ id, key, reload, load: { status: "ready", artifact, versions } });
+    // A failed setup read is one too, so a shared UI never renders before its setup (SKY-1057).
+    Promise.all([getArtifact(id), listArtifactVersions(id), getArtifactSetup(id)]).then(
+      ([artifact, versions, setup]) => {
+        const stage = setup?.state ? setup : null;
+        if (live) setLoad({ id, key, reload, load: { status: "ready", artifact, versions, setup: stage } });
       },
       (error: unknown) => {
         if (!live) return;
@@ -102,6 +107,7 @@ export function ArtifactPane({
 
   const artifact = load.status === "ready" ? load.artifact : null;
   const versions = load.status === "ready" ? load.versions : [];
+  const setup = load.status === "ready" ? load.setup : null;
   const latest = artifact?.latest_version ?? 0;
   // Only a loaded artifact knows its latest version, so no notice shows while it loads or fails.
   // A version that the list does not have shows the latest.
@@ -161,6 +167,9 @@ export function ArtifactPane({
     body = <FrameLoading label={msg("artifacts.loading")} />;
   } else if (view === "code") {
     body = <ArtifactCode content={content} kind={kind} title={title} />;
+  } else if (setup?.state === "pending") {
+    // The code view stays open, so the receiver can read the code before it runs.
+    body = <SetupStage setup={setup} onConfirmed={retry} />;
   } else {
     body = (
       <ArtifactPreview content={content} kind={kind} title={title} onError={reportError} artifactId={tab.id} />
@@ -180,6 +189,15 @@ export function ArtifactPane({
           setView(next);
         }}
         onBack={onBack}
+        actions={
+          // A shared UI waiting for its setup stage is not the receiver's yet, so it has no Save or Share.
+          artifact && !tab.writing && setup?.state !== "pending" ? (
+            <>
+              <SaveToLibraryButton artifactId={artifact.id} title={artifact.title} />
+              <ShareUiButton artifactId={artifact.id} kind={artifact.kind} />
+            </>
+          ) : null
+        }
         versions={
           artifact && versions.length > 0 && !tab.writing ? (
             <VersionSwitcher
@@ -282,6 +300,9 @@ export function hardeningBridgeApi(nodes: readonly EdgeCaseNode[] | null): Bridg
     modelCall: refuse,
     modelEstimate: refuse,
     connectorCall: refuse,
+    jobStart: refuse,
+    jobStop: refuse,
+    jobList: refuse,
   };
 }
 

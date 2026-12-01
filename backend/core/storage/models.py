@@ -569,6 +569,9 @@ class ModelPrivacyPreferenceModel(Base):
 
     username: Mapped[str] = mapped_column(String(255), primary_key=True)
     data_policy: Mapped[str] = mapped_column(String(16), nullable=False, default="deny")
+    # SKY-960: the account's BYOK only switch. When on, no model call uses
+    # Skynet's managed route, and fallback keys act like the other keys.
+    byok_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -995,8 +998,26 @@ class BillingProviderKeyModel(Base):
     disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # SKY-959 routing modes. With every flag off (prefer), a run tries the
+    # provider's keys first and then the managed route. ``is_required``,
+    # ``is_byok_only`` and ``is_exclusive`` forbid the managed route; a
+    # fallback key is tried only after the managed route, so it cannot also
+    # be BYOK only or exclusive.
+    is_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    is_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    is_byok_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    is_exclusive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # SKY-960: the model ids this key serves. ``None`` means every model; a
+    # run never sends a model that is not in the list through this key.
+    allowed_models: Mapped[list[str] | None] = mapped_column(JSON_STORE, nullable=True)
 
-    __table_args__ = (Index("ix_billing_provider_keys_username_provider", "username", "provider"),)
+    __table_args__ = (
+        Index("ix_billing_provider_keys_username_provider", "username", "provider"),
+        CheckConstraint(
+            "NOT (is_fallback AND (is_byok_only OR is_exclusive))",
+            name="ck_billing_provider_keys_fallback_mode",
+        ),
+    )
 
 
 class UserConnectorModel(Base):
@@ -2118,52 +2139,6 @@ class McpRunDraftModel(Base):
     )
 
 
-class TaggingSessionModel(Base):
-    """Persisted text-labeling (tagger) session — one row per saved session.
-
-    Mirrors the in-memory ``useTagger`` hook so a user can resume annotating
-    across refreshes and devices, the way optimizations persist. ``config``,
-    ``columns`` and ``data`` are captured once when annotating begins and are
-    immutable thereafter; ``annotations``, ``current_index`` and ``phase`` (with
-    the denormalized ``tagged_count``) advance as rows are labeled and are the
-    only columns the autosave PUT rewrites, so the large ``data`` TOAST is not
-    re-written on every keystroke. ``row_count``/``tagged_count`` are
-    denormalized so the sidebar list never loads the heavy JSON columns.
-    Ownership is by ``username`` (compared in application code, not a DB FK).
-    """
-
-    __tablename__ = "tagging_sessions"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
-    phase: Mapped[str] = mapped_column(String(20), nullable=False, default="annotating")
-    config: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
-    columns: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
-    data: Mapped[list[dict[str, Any]]] = mapped_column(JSON_STORE, nullable=False, default=list)
-    annotations: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
-    # AI co-tagging state (assist mode, interview, rubric, predictions with
-    # provenance/confidence, review rounds, auto-tag job bookkeeping). NULL for
-    # plain manual sessions; ``annotations`` stays the single source of truth
-    # for final labels regardless of who produced them.
-    assist: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True, default=None)
-    current_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    tagged_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-    __table_args__ = (
-        Index("ix_tagging_sessions_user_updated", "username", "updated_at"),
-        Index("ix_tagging_sessions_user_pinned", "username", "pinned"),
-    )
-
-
 class DatasetModel(Base):
     """One saved dataset in a user's personal library — a single file reference.
 
@@ -2176,7 +2151,7 @@ class DatasetModel(Base):
     dedupe instead of storing a second copy. ``column_schema`` carries the saved
     column roles/kinds/order so picking the dataset in the submit wizard
     pre-fills the column step. ``source`` records the producing surface
-    (``'upload'`` / ``'tagger'`` / ``'optimization'``).
+    (``'upload'`` / ``'optimization'``); old rows may still hold ``'tagger'``.
     """
 
     __tablename__ = "datasets"
@@ -2291,73 +2266,6 @@ class DatasetShareGrantModel(Base):
     # The composite PK leads with dataset_id, so "list everything shared with
     # this user" (filtering on grantee_username alone) could not use it.
     __table_args__ = (Index("ix_dataset_share_grants_grantee", "grantee_username"),)
-
-
-class TaggingSessionShareLinkModel(Base):
-    """Per-session sharing config keyed by a public link token.
-
-    Mirrors :class:`DatasetShareLinkModel` for saved tagger sessions: the
-    ``token`` is the unguessable capability embedded in the public
-    ``/tagger/share/<token>`` URL, stored in plaintext because it IS the public
-    identifier, not a credential hash. The active (``revoked_at IS NULL``) row
-    per session holds the config; ``general_access`` and ``general_role`` carry
-    the same semantics as the dataset variant. The ``session_id`` foreign key
-    cascades, so deleting a session removes its link rows automatically.
-    """
-
-    __tablename__ = "tagging_session_share_links"
-
-    token: Mapped[str] = mapped_column(String(48), primary_key=True)
-    session_id: Mapped[str] = mapped_column(
-        String(36),
-        ForeignKey("tagging_sessions.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    general_access: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="restricted", server_default="restricted"
-    )
-    general_role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer", server_default="viewer")
-
-
-class TaggingSessionShareGrantModel(Base):
-    """A single per-user access grant on a shared tagger session.
-
-    Mirrors :class:`DatasetShareGrantModel`: each row invites one
-    ``grantee_username`` to a session with a tier ``role`` (``'viewer'`` /
-    ``'editor'`` / ``'owner'``). The pair ``(session_id, grantee_username)`` is
-    the primary key, so re-inviting a user replaces their grant. The
-    ``session_id`` foreign key cascades, removing grants when the session is
-    deleted.
-    """
-
-    __tablename__ = "tagging_session_share_grants"
-
-    session_id: Mapped[str] = mapped_column(
-        String(36),
-        ForeignKey("tagging_sessions.id", ondelete="CASCADE"),
-        primary_key=True,
-        index=True,
-    )
-    grantee_username: Mapped[str] = mapped_column(String(255), primary_key=True)
-    role: Mapped[str] = mapped_column(String(16), nullable=False)
-    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-    # Set when the grantee removes the item from their own "Shared with me"
-    # view. Access is unchanged; listings skip the row until it is cleared.
-    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-    # The composite PK leads with session_id, so "list everything shared with
-    # this user" (filtering on grantee_username alone) could not use it.
-    __table_args__ = (Index("ix_tagging_session_share_grants_grantee", "grantee_username"),)
 
 
 class ContinuousPlanModel(Base):
@@ -2492,6 +2400,15 @@ class ArtifactModel(Base):
     budget_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     budget_cap_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     first_label_write_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The library entry the artifact opened from or saved to (SKY-1057). No
+    # foreign key: deleting the entry keeps the artifact.
+    library_entry_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # ``pending`` while a shared UI waits for its setup stage, ``confirmed``
+    # after it; null for the owner's own artifacts (SKY-1057).
+    setup_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # The receiver's network choice at the setup stage. Jobs of a set-up
+    # artifact run with no network until it is true.
+    network_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2532,41 +2449,70 @@ class ArtifactStorageModel(Base):
     )
 
 
-# An artifact one account saved to its library, at one version or the newest
-# one when ``version_number`` is null.
+# A UI in one account's library (SKY-1057). It keeps its own content in
+# ``artifact_library_versions``, so it outlives the chat and the artifact it
+# came from: ``source_artifact_id`` has no foreign key. ``shared_by`` names the
+# owner of an accepted share; such an entry opens with the setup stage.
 class ArtifactLibraryEntryModel(Base):
     __tablename__ = "artifact_library_entries"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    artifact_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_artifact_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    shared_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    latest_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# One immutable version of a library entry: the UI code and its manifest
+# (the dataset columns the UI expects).
+class ArtifactLibraryVersionModel(Base):
+    __tablename__ = "artifact_library_versions"
+
+    entry_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifact_library_entries.id", ondelete="CASCADE"), primary_key=True
+    )
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
 
-    __table_args__ = (UniqueConstraint("username", "artifact_id", name="uq_artifact_library_entries_owner_artifact"),)
 
-
-# A link that shows an artifact to others. ``token`` is the public identifier
-# in the link, as for the dataset share links. The active row has no
-# ``revoked_at``.
+# A UI one account sends to another Skynet account by email (SKY-1057). It
+# copies the code and the manifest at one version, nothing else. A share to
+# an unknown email has no ``recipient_username`` and reaches nobody.
+# ``status`` is pending, accepted, declined or stopped; ``entry_id`` is the
+# receiver's library entry after an accept.
 class ArtifactShareModel(Base):
     __tablename__ = "artifact_shares"
 
-    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     artifact_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     created_by: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    recipient_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    recipient_username: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    entry_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # A background model call an artifact page started (SKY-1050). The worker

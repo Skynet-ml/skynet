@@ -9,6 +9,7 @@ import math
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, field_validator, model_serializer
@@ -21,6 +22,8 @@ from ..billing.budgets import (
     BudgetInsufficientError,
     BudgetService,
 )
+from ..billing.byok_bridge import attach_byok_routes
+from ..billing.byok_vault import account_byok_only
 from ..billing.model_dispatch import ModelHTTPResult
 from ..billing.model_gateway import ModelGateway
 from ..billing.protected_credentials import (
@@ -525,10 +528,18 @@ def _run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) -
                     binding_id=request.execution_budget_id,
                     vault=credential_vault,
                 )
+                key_vault = ProviderKeyVault(engine=job_store.engine)
                 parent_payload = prepare_protected_credentials(
                     parent_payload,
                     username=user.username,
-                    vault=ProviderKeyVault(engine=job_store.engine),
+                    vault=key_vault,
+                    default_token_source=str(parent_payload.get("token_source") or "managed"),
+                )
+                # The check runs the same route candidates as the run (SKY-959).
+                attach_byok_routes(
+                    parent_payload,
+                    username=user.username,
+                    vault=key_vault,
                     default_token_source=str(parent_payload.get("token_source") or "managed"),
                 )
             except (TypeError, ValueError) as error:
@@ -687,6 +698,7 @@ def _perform_preflight(
                 owner_id=f"preflight-{identity}",
                 managed_key=settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key else "",
                 skip_setup=unchecked,
+                byok_only=partial(account_byok_only, engine, user.username),
             )
         result = _verify_anything(gateway, protected, scope=request.scope, identity=identity, unchecked=unchecked)
         result["checks"][:0] = [_check("setup", "skipped", SETUP_NOT_CHECKED[role]) for role in unchecked]
@@ -830,10 +842,17 @@ def judge_scorer(
     source = resolve_execution_credentials(
         source, username=username, binding_id=budget_id, vault=ProtectedCredentialVault(engine=engine)
     )
+    key_vault = ProviderKeyVault(engine=engine)
     source = prepare_protected_credentials(
         source,
         username=username,
-        vault=ProviderKeyVault(engine=engine),
+        vault=key_vault,
+        default_token_source=str(source.get("token_source") or TOKEN_SOURCE_MANAGED),
+    )
+    attach_byok_routes(
+        source,
+        username=username,
+        vault=key_vault,
         default_token_source=str(source.get("token_source") or TOKEN_SOURCE_MANAGED),
     )
     uses_managed_models = payload_uses_token_source(
@@ -893,7 +912,14 @@ def judge_scorer(
         # Each version runs the repository setup, so it needs the run's Debian packages; the
         # run's build is reused by its input hash (SKY-967).
         staged = _with_setup_image(staged, protected, owner_id=owner_id, username=username, gateway=gateway)
-        bind_repo_scorer(protected, staged, gateway, owner_id=owner_id, managed_key=managed_key)
+        bind_repo_scorer(
+            protected,
+            staged,
+            gateway,
+            owner_id=owner_id,
+            managed_key=managed_key,
+            byok_only=partial(account_byok_only, engine, username),
+        )
         yield protected, staged, gateway
     finally:
         if staged is not None:

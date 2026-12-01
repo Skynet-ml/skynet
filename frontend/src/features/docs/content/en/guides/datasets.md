@@ -51,7 +51,6 @@ The library lists your datasets. Use **Search by name** to filter the list. Data
 
 When you select one dataset, these actions appear:
 
-- **Tag this dataset** opens the [tagger](/docs/guides/tagger) with this dataset.
 - **Edit data** opens the dataset editor.
 - **Share** opens the share dialog.
 - **Rename** changes the dataset name.
@@ -88,9 +87,9 @@ Click **Back to the library** when you finish.
 
 If you have the Viewer role on a shared dataset, the editor opens in read-only mode. To change the data, ask the owner for the Editor role, or use **Save a copy**.
 
-### Tag with AI
+### Label with the agent
 
-The editor has a **Tag with AI** action. It opens the tagger, where an AI model helps you add labels. See [Label data with the tagger](/docs/guides/tagger).
+To add labels, ask the agent in the [agent panel](/docs/guides/agent-panel) to label the dataset. The agent makes a labeling view for it.
 
 ## Set column roles
 
@@ -153,5 +152,5 @@ Use **Transfer ownership** to give the dataset to another person. Skynet asks yo
 ## Next steps
 
 - [Submit a run](/docs/guides/submit) with your dataset.
-- [Label data with the tagger](/docs/guides/tagger) if your rows have no labels yet.
+- [Ask the agent to label your data](/docs/guides/agent-panel) if your rows have no labels yet.
 - Read about [scorers](/docs/concepts/scorers) to choose how Skynet compares outputs.
