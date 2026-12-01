@@ -3346,7 +3346,8 @@ Capabilities worth knowing about:
   and max are valid only on number. Limits: version, when set, is 1.
   Each text (title, label_column, column, label, model, option,
   data_table column) is not blank and has at most 255 characters;
-  ai_help instructions and the judge prompt have at most 20000. Each
+  ai_help instructions and the judge prompt are not blank and have at
+  most 20000. Each
   list (children, controls, fields, columns, options) has 1 to 200
   items. options has at most 50 items. The options of a control, and
   the columns of a data_table, are all different. No two controls in
@@ -3447,9 +3448,9 @@ Capabilities worth knowing about:
   "label_column": "label", "children": [{"type": "filter_bar"},
   {"type": "progress"}, {"type": "row_viewer"}, {"type":
   "label_controls", "controls": [{"column": "label", "control":
-  "single", "options": ["<label>", "<label>"]}]}]}``, with the user's
-  labels as options. When the user names no labels, ask for them in one
-  short question first. To have a model suggest and check labels, add
+  "single", "options": ["<label 1>", "<label 2>"]}]}]}``, with the
+  user's distinct labels as options. When the user names no labels,
+  ask for them in one short question first. To have a model suggest and check labels, add
   ai_help and judge children with an exact model slug. To bind the
   data, send the dataset's id from ``list_datasets_for_agent`` as
   dataset_id; when no saved dataset fits, create the view with no

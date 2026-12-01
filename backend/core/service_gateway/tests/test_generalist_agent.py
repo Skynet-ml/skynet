@@ -4068,7 +4068,7 @@ def test_artifact_rule_states_every_component_view_limit() -> None:
     phrases = {
         "VIEW_VERSION": "version, when set, is {}.",
         "MAX_TEXT": "is not blank and has at most {} characters",
-        "MAX_INSTRUCTIONS": "the judge prompt have at most {}.",
+        "MAX_INSTRUCTIONS": "ai_help instructions and the judge prompt are not blank and have at most {}.",
         "MAX_LIST": "options) has 1 to {} items.",
         "MAX_OPTIONS": "options has at most {} items.",
         "MAX_DEPTH": "at most {} levels deep",
@@ -4091,6 +4091,9 @@ def test_artifact_rule_states_every_component_view_limit() -> None:
     assert "Each row_viewer field shows a different column." in text
     assert "seen.has(value)" in schema
     assert "the columns of a data_table, are all different." in text
+    assert 'text(value, "instructions", path, false, MAX_INSTRUCTIONS)' in schema
+    assert 'text(value, "prompt", path, false, MAX_INSTRUCTIONS)' in schema
+    assert "!value.trim()" in schema.split("max = MAX_TEXT): string | undefined {")[1].split("\n}")[0]
     assert 'min > max) fail("bad_prop"' in schema
     assert "min is at most max." in text
     assert 'if (options && !choice) fail("unknown_prop"' in schema
@@ -4195,16 +4198,37 @@ def test_label_request_opens_the_labeling_view_when_artifacts_are_on() -> None:
 
 
 def test_labeling_rule_gives_a_valid_default_view() -> None:
-    """The labeling view in the prompt is the kit's default view and uses only kit components (SKY-1071)."""
+    """The labeling view in the prompt is the kit's default view and uses only kit components (SKY-1071).
+
+    The child types, the control and the label column come from
+    ``defaultLabelingView``, so a change there without a change in the
+    prompt fails this test.
+    """
     section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
     text = " ".join(section.split())
     view = json.loads(text.split("the default labeling view ``")[1].split("``")[0])
+    source = (_KIT_SCHEMA.parent / "default-labeling-view.ts").read_text()
+    body = source.split("export function defaultLabelingView(")[1]
 
-    assert view["version"] == 1
-    assert [child["type"] for child in view["children"]] == ["filter_bar", "progress", "row_viewer", "label_controls"]
-    assert set(_kit_names("COMPONENT_TYPES")) >= {child["type"] for child in view["children"]}
-    controls = view["children"][3]["controls"]
-    assert controls == [{"column": view["label_column"], "control": "single", "options": controls[0]["options"]}]
+    column = re.search(r'const column = options\.column \?\? "(\w+)";', body)
+    assert column is not None
+    assert "return { version: 1, label_column: column, children };" in body
+    assert view == {"version": 1, "label_column": column.group(1), "children": view["children"]}
+
+    defaults = body.split("const children: Array<Record<string, unknown>> = [")[1].split("];")[0]
+    types = re.findall(r'type: "(\w+)"', defaults)
+    assert [child["type"] for child in view["children"]] == types
+    assert set(_kit_names("COMPONENT_TYPES")) >= set(types)
+    assert '{ type: "label_controls", controls }' in defaults
+    assert all(set(child) == {"type"} for child in view["children"][:-1])
+
+    assert 'const controls: LabelControl[] = [{ column, control: "single", options: options.labels }];' in body
+    controls = view["children"][-1]["controls"]
+    assert controls == [{"column": column.group(1), "control": "single", "options": controls[0]["options"]}]
+    options = controls[0]["options"]
+    assert len(options) >= 2
+    assert len(set(options)) == len(options)
+    assert "with the user's distinct labels as options." in text
     assert "add ai_help and judge children" in text
 
 
