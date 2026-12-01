@@ -4352,6 +4352,7 @@
   "agent.tool.counts.total": "{count, plural, other {कुल #}}",
   "agent.tool.file.empty": "खाली फ़ाइल",
   "agent.tool.file.lines": "{count, plural, one {# पंक्ति} other {# पंक्तियाँ}}",
+  "agent.tool.file.repeat": "इसी जवाब में पहले ही पढ़ी जा चुकी है",
   "agent.tool.folder.editable": "बदला जा सकता है",
   "agent.tool.folder.empty": "खाली फ़ोल्डर",
   "agent.tool.folder.files": "{count, plural, one {# फ़ाइल} other {# फ़ाइलें}}",

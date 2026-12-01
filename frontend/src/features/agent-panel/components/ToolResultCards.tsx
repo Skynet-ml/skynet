@@ -369,7 +369,7 @@ export function RepoFileCard({ call }: { call: AgentToolCall }) {
   return (
     <ResultStep
       call={call}
-      ok={file !== null || view?.kind === "none"}
+      ok={file !== null || view?.kind === "none" || view?.kind === "repeat"}
       failText={view?.kind === "note" ? view.text : undefined}
       detail={
         <Detail
@@ -380,6 +380,7 @@ export function RepoFileCard({ call }: { call: AgentToolCall }) {
                 ? countText("agent.tool.file.lines", file.lines.length)
                 : msg("agent.tool.file.empty")),
             file?.cut && msg("agent.tool.content.cut"),
+            view?.kind === "repeat" && msg("agent.tool.file.repeat"),
           ]}
         />
       }
