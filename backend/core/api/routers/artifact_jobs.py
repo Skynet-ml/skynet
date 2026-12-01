@@ -109,7 +109,8 @@ class ArtifactJobResponse(BaseModel):
     max_seconds: int
     progress: ArtifactJobProgress | None
     summary: str | None
-    cost_cents: int | None = Field(description="The job's spend on the artifact's budget, in cents.")
+    cost_cents: int | None = Field(description="The job's own spend on the artifact's budget, in cents.")
+    cost_final: bool = Field(description="True when the job ended and billing settled its spend; poll until then.")
     created_at: str
     updated_at: str
 

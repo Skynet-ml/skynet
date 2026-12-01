@@ -13,10 +13,12 @@ agent job runs its model loop here in the worker, on the same budget, and
 uses the box through its tools.
 
 A monitor thread writes a heartbeat about every five seconds with the cost so
-far. When the row is stopped or deleted, the monitor closes the box, which
-ends the command that runs in it. A worker that dies writes no heartbeat; the
-sweeper thread of a live worker fails its job with ``worker_lost`` and never
-runs it again.
+far. The cost is the job's own usage records, which its budget runtime keeps on
+the row, so other work on the same budget never counts. When the row is
+stopped or deleted, the monitor closes the box, which ends the command that
+runs in it. A worker that dies writes no heartbeat; the sweeper thread of a
+live worker fails its job with ``worker_lost``, stops its box and never runs it
+again. A worker that shuts down ends its own jobs and closes their boxes.
 """
 
 from __future__ import annotations
@@ -29,7 +31,6 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -39,16 +40,17 @@ from sqlalchemy import Engine
 from ..api.errors import DomainError
 from ..api.routers.artifact_jobs import model_route
 from ..billing.artifact_budget import ModelRoute
-from ..billing.budgets import AccountFundsError, BudgetInsufficientError, BudgetService
+from ..billing.budgets import AccountFundsError, BudgetInsufficientError, BudgetService, OperationSnapshot
 from ..billing.model_dispatch import OpenRouterDispatcher
 from ..billing.model_gateway import ModelGateway
-from ..billing.operation_pricing import UnpricedOperationError
+from ..billing.operation_pricing import OperationQuote, UnpricedOperationError
 from ..billing.protected_execution import bind_protected_sandbox
 from ..billing.runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
 from ..billing.signals import BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import HOSTED_TARGET_URLS, Settings
 from ..exceptions import ServiceError
+from ..sandbox.sweep import stop_job_sandboxes
 from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSession, SandboxSpec
 from ..storage.artifacts import ArtifactJobRecord, ArtifactJobStore, ArtifactStore
@@ -74,6 +76,9 @@ BUDGET_WAIT_SECONDS = 10.0
 # A refused reservation is the cap: the box's lifetime or the next model call
 # does not fit in the rest of the artifact's budget.
 CAP_ERRORS: tuple[type[BaseException], ...] = (BudgetReached, BudgetInsufficientError)
+# The jobs that run in this process, so a worker shutdown can end them and close their boxes.
+_RUNNING: dict[str, Monitor] = {}
+_RUNNING_LOCK = threading.Lock()
 
 AGENT_SYSTEM = (
     "You run as a background job of a Skynet artifact, in a Linux sandbox. "
@@ -305,6 +310,16 @@ class Monitor:
             with suppress(Exception):
                 box.session.close()
 
+    def end(self) -> None:
+        """Mark the job ended and close its box; a box that opens later closes in ``attach``."""
+        # The lock pairs with ``attach``: a box that opens after this check is closed there.
+        with self._lock:
+            self.ended.set()
+            box = self._box
+        if box is not None:
+            with suppress(Exception):
+                box.session.close()
+
     def _loop(self) -> None:
         """Beat until the job ends; close the box when the row is no longer running."""
         while not self._done.wait(self._interval):
@@ -322,13 +337,7 @@ class Monitor:
                 logger.warning("Artifact job %s heartbeat failed", self._job_id, exc_info=True)
                 continue
             if status != "running":
-                # The lock pairs with ``attach``: a box that opens after this check is closed there.
-                with self._lock:
-                    self.ended.set()
-                    box = self._box
-                if box is not None:
-                    with suppress(Exception):
-                        box.session.close()
+                self.end()
                 return
 
 
@@ -501,6 +510,8 @@ def run_claimed_job(
     try:
         # The heartbeat starts before the box opens, so a slow open does not look like a lost job.
         monitor = Monitor(jobs, record.id, heartbeat_seconds)
+        with _RUNNING_LOCK:
+            _RUNNING[record.id] = monitor
         monitor.start()
         # A stop right after the claim must not open, and bill, a box; ``finish`` keeps the stop.
         if jobs.heartbeat(record.id) == "running":
@@ -544,8 +555,50 @@ def run_claimed_job(
             logger.exception("Artifact job %s box failed to close", record.id)
         with suppress(Exception):
             cost = box.spent_cents()
-    # A stop or a delete already ended the row; ``finish`` keeps that state.
-    return jobs.finish(record.id, status, reason=reason, summary=summary, cost_cents=cost)  # type: ignore[arg-type]
+    try:
+        # A stop, a delete or a shutdown already ended the row; ``finish`` keeps that state.
+        return jobs.finish(record.id, status, reason=reason, summary=summary, cost_cents=cost)  # type: ignore[arg-type]
+    finally:
+        with _RUNNING_LOCK:
+            _RUNNING.pop(record.id, None)
+
+
+class JobRuntime(BudgetRuntime):
+    """A budget runtime that keeps each usage record it reserves on the job.
+
+    The artifact's budget pays for other work too, such as a second job, so
+    the job's cost is the sum of its own records and not the budget's spend.
+    """
+
+    def __init__(self, service: BudgetService, *, jobs: ArtifactJobStore, job_id: str, **kwargs: Any) -> None:
+        """Bind the runtime to the job.
+
+        Args:
+            service: The budget ledger.
+            jobs: The job store that keeps the job's usage records.
+            job_id: The job.
+            **kwargs: The arguments of :class:`BudgetRuntime`.
+        """
+        super().__init__(service, **kwargs)
+        self._jobs = jobs
+        self._job_id = job_id
+
+    def reserve(self, quote: OperationQuote, **kwargs: Any) -> OperationSnapshot:
+        """Reserve one operation and keep its record on the job.
+
+        Args:
+            quote: The operation's bound.
+            **kwargs: The arguments of :meth:`BudgetRuntime.reserve`.
+
+        Returns:
+            The reserved operation.
+        """
+        operation = super().reserve(quote, **kwargs)
+        try:
+            self._jobs.record_operation(self._job_id, operation.id)
+        except Exception:  # isolation boundary: a missed record only lowers the shown cost; the work is paid
+            logger.warning("Artifact job %s could not keep usage record %s", self._job_id, operation.id, exc_info=True)
+        return operation
 
 
 def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, token: str) -> JobBox:
@@ -571,13 +624,14 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
     if artifact.budget_id is None:
         raise DomainError("artifacts.bridge.budget_needed", status=409)
     budget_id = artifact.budget_id
-    service = BudgetService(engine=engine)
-    start = Decimal(str(service.get(budget_id, record.username).limit_spent_cents))
+    jobs = ArtifactJobStore(engine)
     slug, route = (
         model_route(engine, record.username, str(record.request["model"])) if record.kind == "agent" else ("", None)
     )
-    runtime = BudgetRuntime(
-        service,
+    runtime = JobRuntime(
+        BudgetService(engine=engine),
+        jobs=jobs,
+        job_id=record.id,
         username=record.username,
         budget_id=budget_id,
         generation=0,
@@ -588,9 +642,8 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
     client = httpx.Client(timeout=MODEL_TIMEOUT_SECONDS, trust_env=False)
 
     def spent_cents() -> int:
-        """Return the budget's spend since the job opened its box, rounded up to a cent."""
-        now = Decimal(str(service.get(budget_id, record.username).limit_spent_cents))
-        return max(0, math.ceil(now - start))
+        """Return the job's own spend so far, rounded up to a cent."""
+        return jobs.cost(record.id)
 
     def close() -> None:
         """Close the box and the model transport, and settle their usage."""
@@ -682,19 +735,51 @@ def _job_chat(
     return chat
 
 
-def sweep_lost_artifact_jobs(engine: Engine) -> list[str]:
-    """Fail the running jobs whose worker died.
+def sweep_lost_artifact_jobs(engine: Engine, settings: Settings) -> list[str]:
+    """End the jobs whose worker died, stop their boxes, and write settled job costs.
+
+    Args:
+        engine: The database.
+        settings: The deployment settings, which name the sandbox provider.
+
+    Returns:
+        The ids of the lost jobs.
+    """
+    jobs = ArtifactJobStore(engine)
+    lost = jobs.sweep_stale()
+    for job_id in lost:
+        logger.warning("Artifact job %s lost its worker", job_id)
+        # The dead worker cannot close the box, and the box would bill until its lifetime ends.
+        try:
+            stop_job_sandboxes(f"artifact-job:{job_id}", local_mode=settings.local_mode, docker_bin=settings.docker_bin)
+        except Exception:  # isolation boundary: one failed stop must not skip the other lost jobs
+            logger.warning("Artifact job %s box failed to stop", job_id, exc_info=True)
+    jobs.settle_costs()
+    return lost
+
+
+def stop_artifact_jobs(engine: Engine) -> list[str]:
+    """Fail the jobs that run in this process and close their boxes, for a worker shutdown.
+
+    The job threads are daemon threads, so the process can exit before they
+    end; without this, each box would run, and bill, until its lifetime ends.
 
     Args:
         engine: The database.
 
     Returns:
-        The ids of the failed jobs.
+        The ids of the ended jobs.
     """
-    lost = ArtifactJobStore(engine).sweep_stale()
-    for job_id in lost:
-        logger.warning("Artifact job %s lost its worker", job_id)
-    return lost
+    with _RUNNING_LOCK:
+        running = dict(_RUNNING)
+    jobs = ArtifactJobStore(engine)
+    for job_id, monitor in running.items():
+        try:
+            jobs.finish(job_id, "failed", reason="worker_lost")
+        except Exception:  # isolation boundary: the box still closes when the row write fails
+            logger.warning("Artifact job %s could not end at shutdown", job_id, exc_info=True)
+        monitor.end()
+    return list(running)
 
 
 def run_next_artifact_job(

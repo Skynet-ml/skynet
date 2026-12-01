@@ -177,6 +177,13 @@ describe("parseBridgeMessage", () => {
       ["jobs.start", { kind: "agent", prompt: "p", tools: Object.assign([], { 1: "read_file" }) }],
       ["jobs.start", { kind: "script", command: "sh 0", files: Object("ab") }],
       ["jobs.start", { kind: "script", command: "sh x", files: { "a\\b": "a" } }],
+      // The backend refuses these with 422, so the user must not see an approval card for them.
+      ["jobs.start", { kind: "script" }],
+      ["jobs.start", { kind: "script", command: "" }],
+      ["jobs.start", { kind: "script", command: " \n\t" }],
+      ["jobs.start", { kind: "agent", model: "m" }],
+      ["jobs.start", { kind: "agent", prompt: " ", model: "m" }],
+      ["jobs.start", { kind: "agent", prompt: "p" }],
       ["jobs.stop", {}],
       ["jobs.stop", { job_id: "" }],
       // Dots are not encoded in a URL path, so ".." would move the call to another route.
@@ -549,7 +556,7 @@ describe("createBridgeHost", () => {
       source: frame,
       data: request("1", "jobs.start", { kind: "script", command: "python a.py", files: { "a.py": "print(1)" } }),
     });
-    await handle({ source: frame, data: request("2", "jobs.start", { kind: "agent", prompt: "p", network: true }) });
+    await handle({ source: frame, data: request("2", "jobs.start", { kind: "agent", prompt: "p", model: "m", network: true }) });
     await handle({ source: frame, data: request("3", "jobs.stop", { job_id: "j1" }) });
     await handle({ source: frame, data: request("4", "jobs.list") });
     assert.deepEqual(calls.calls, ["job-start:a1:script:false", "job-start:a1:agent:true", "job-stop:a1:j1", "job-list:a1"]);
@@ -610,7 +617,7 @@ describe("createBridgeHost", () => {
       const frame = fakeFrame();
       const calls = api();
       const { handle } = host(frame, { api: calls, onJobStart });
-      await handle({ source: frame, data: request("1", "jobs.start", { kind: "agent", prompt: "p", network: true }) });
+      await handle({ source: frame, data: request("1", "jobs.start", { kind: "agent", prompt: "p", model: "m", network: true }) });
       assert.deepEqual(calls.calls, []);
       const reply = frame.posted[0]?.data;
       assert.equal(reply && !reply.ok && reply.error.code, "job_denied");

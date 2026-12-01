@@ -52,6 +52,7 @@ from ..models import (
     ArtifactStorageModel,
     ArtifactVersionModel,
     Base,
+    ExecutionOperationModel,
 )
 
 _OWNER = "owner@example.test"
@@ -665,6 +666,128 @@ def test_heartbeat_loss_fails_the_job_as_worker_lost(engine: Engine) -> None:
     assert (after.status, after.reason) == ("failed", "worker_lost")
     assert jobs.claim() is None
     assert len(_notices(engine)) == 1
+
+
+def _operation(engine: Engine, operation_id: str, cents: int, state: str = "settled") -> None:
+    """Write one usage record on the shared budget.
+
+    Args:
+        engine: The engine.
+        operation_id: The record id.
+        cents: The record's actual spend.
+        state: The billing state.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.merge(
+            ExecutionOperationModel(
+                id=operation_id,
+                budget_id="budget-1",
+                operation_key=operation_id,
+                attempt=0,
+                generation=0,
+                phase="setup",
+                cost_kind="sandbox",
+                request_fingerprint="f",
+                admission_fingerprint="f",
+                price_snapshot={},
+                state=state,
+                max_units=10 * 10**9,
+                max_wallet_units=10 * 10**9,
+                actual_units=cents * 10**9,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+
+
+def test_two_jobs_on_one_budget_each_show_only_their_own_cost(engine: Engine) -> None:
+    """Each job's cost is the sum of its own usage records, not the budget's spend."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    first = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    second = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.claim()
+    jobs.claim()
+    _operation(engine, "op-a", 3)
+    _operation(engine, "op-b", 5)
+    jobs.record_operation(first.id, "op-a")
+    jobs.record_operation(first.id, "op-a")
+    jobs.record_operation(second.id, "op-b")
+    assert (jobs.cost(first.id), jobs.cost(second.id)) == (3, 5)
+    # The worker passes the budget-wide spend; the job's own records replace it.
+    jobs.finish(first.id, "completed", cost_cents=8)
+    jobs.finish(second.id, "completed", cost_cents=8)
+    assert (jobs.get(_OWNER, first.id).cost_cents, jobs.get(_OWNER, second.id).cost_cents) == (3, 5)
+
+
+def test_a_stop_then_the_workers_end_writes_the_final_cost_into_the_one_notice(engine: Engine) -> None:
+    """The stop's notice shows a cost that can still change; the worker's end writes the final cost into it."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 2, state="dispatched")
+    jobs.record_operation(job.id, "op-a")
+    stopped = jobs.stop(_OWNER, job.id)
+    assert (stopped.cost_cents, stopped.cost_final) == (2, False)
+    [notice] = _notices(engine)
+    assert notice.tool_calls[0]["payload"]["result"]["cost_final"] is False
+    _operation(engine, "op-a", 6)
+    jobs.finish(job.id, "completed")
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.cost_cents, after.cost_final) == ("stopped", 6, True)
+    [notice] = _notices(engine)
+    view = notice.tool_calls[0]["payload"]["result"]
+    assert (view["status"], view["cost_cents"], view["cost_final"]) == ("stopped", 6, True)
+
+
+def test_a_lost_job_gets_its_settled_cost_after_the_sweep(engine: Engine) -> None:
+    """Usage still open at the sweep keeps the cost open; the next cost pass writes the final cost."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 1, state="dispatched")
+    jobs.record_operation(job.id, "op-a")
+    late = datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)
+    assert jobs.sweep_stale(late) == [job.id]
+    assert (jobs.get(_OWNER, job.id).cost_cents, jobs.get(_OWNER, job.id).cost_final) == (1, False)
+    assert jobs.settle_costs(late) == []
+    _operation(engine, "op-a", 9)
+    assert jobs.settle_costs(late) == [job.id]
+    after = jobs.get(_OWNER, job.id)
+    assert (after.cost_cents, after.cost_final) == (9, True)
+    [notice] = _notices(engine)
+    assert notice.tool_calls[0]["payload"]["result"]["cost_cents"] == 9
+    assert notice.tool_calls[0]["payload"]["result"]["cost_final"] is True
+    assert jobs.settle_costs(late) == []
+
+
+def test_a_stopped_job_whose_worker_died_is_swept_and_its_cost_ends(engine: Engine) -> None:
+    """A job stopped while it ran, with no worker end, is swept so its box closes and its cost ends."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    jobs.stop(_OWNER, job.id)
+    late = datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)
+    assert jobs.sweep_stale(late) == [job.id]
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.reason, after.cost_final) == ("stopped", "stopped_by_user", True)
+    assert jobs.sweep_stale(late) == []
+    assert len(_notices(engine)) == 1
+
+
+def test_usage_that_billing_never_settles_counts_as_final_after_an_hour(engine: Engine) -> None:
+    """The cards stop asking for a cost that billing does not settle within an hour of the job's end."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 1, state="pending")
+    jobs.record_operation(job.id, "op-a")
+    jobs.finish(job.id, "completed")
+    assert jobs.get(_OWNER, job.id).cost_final is False
+    assert jobs.settle_costs(datetime.now(UTC) + timedelta(hours=2)) == [job.id]
+    assert jobs.get(_OWNER, job.id).cost_final is True
 
 
 def test_output_keeps_the_tail_with_absolute_offsets(engine: Engine) -> None:

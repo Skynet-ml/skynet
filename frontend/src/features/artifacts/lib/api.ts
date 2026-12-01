@@ -113,6 +113,7 @@ export interface ArtifactJob {
   progress: { text: string; done?: number | null; total?: number | null } | null;
   summary: string | null;
   cost_cents: number | null;
+  cost_final: boolean;
   created_at: string;
   updated_at: string;
 }
