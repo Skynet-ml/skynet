@@ -969,12 +969,3 @@ class ArtifactRuntime:
             while len(self._bundles) > _KEPT_BUNDLES:
                 self._bundles.popitem(last=False)
         return files
-        row = find_runtime_job(self._engine, artifact_id, "build", version, with_result=True)
-        if row is None or row.status != "built":
-            return None
-        files = (row.result or {}).get("files", {})
-        with self._lock:
-            self._bundles[key] = files
-            while len(self._bundles) > _KEPT_BUNDLES:
-                self._bundles.popitem(last=False)
-        return files
