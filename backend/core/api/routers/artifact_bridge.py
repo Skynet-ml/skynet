@@ -410,7 +410,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
     vault = ConnectorVault(job_store.engine)
 
     def _artifact(user: AuthenticatedUser, artifact_id: str) -> ArtifactRecord:
-        """Load the caller's artifact.
+        """Load the caller's artifact once its setup stage, if any, is confirmed.
 
         Args:
             user: The caller.
@@ -420,9 +420,11 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             The artifact.
 
         Raises:
-            DomainError: 404 when it does not exist for the caller.
+            DomainError: 404 when it does not exist for the caller, or while
+                the setup stage of a shared UI is pending.
         """
         try:
+            artifacts.require_setup_done(user.username, artifact_id)
             return artifacts.get(user.username, artifact_id)
         except ArtifactNotFoundError:
             raise _not_found() from None
@@ -594,9 +596,11 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             Whether the key exists, and its value.
 
         Raises:
-            DomainError: 404 when the artifact is not the caller's.
+            DomainError: 404 when the artifact is not the caller's, or while
+                its setup stage is pending.
         """
         try:
+            artifacts.require_setup_done(user.username, artifact_id)
             found, value = artifacts.storage_get(user.username, artifact_id, key)
         except ArtifactNotFoundError:
             raise _not_found() from None
@@ -620,12 +624,14 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             The key and the bytes that the artifact's storage uses.
 
         Raises:
-            DomainError: 404 when the artifact is not the caller's; 413
+            DomainError: 404 when the artifact is not the caller's, or while
+                its setup stage is pending; 413
                 ``artifacts.bridge.storage_key_too_large`` above 256 KB or
                 ``artifacts.bridge.storage_full`` above 5 MB; 422 for
                 unstorable text.
         """
         try:
+            artifacts.require_setup_done(user.username, artifact_id)
             used = artifacts.storage_set(user.username, artifact_id, body.key, body.value)
         except ArtifactNotFoundError:
             raise _not_found() from None

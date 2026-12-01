@@ -28,8 +28,8 @@ from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
 from ...service_gateway.artifacts.runtime import ArtifactRuntime
 from ...service_gateway.artifacts.tests.test_runtime import BUNDLE, MemStore, Opener, app_content
-from ...storage.artifacts import ArtifactHead, ArtifactStore
-from ...storage.models import AgentConversationModel, BillingCustomerModel
+from ...storage.artifacts import SETUP_PENDING, ArtifactHead, ArtifactStore
+from ...storage.models import AgentConversationModel, ArtifactModel, BillingCustomerModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import artifact_runtime
@@ -163,6 +163,28 @@ def test_the_frame_path_for_another_users_artifact_is_404(harness: _Harness) -> 
     for route in ("open", "status"):
         method = harness.client.post if route == "open" else harness.client.get
         assert method(f"/artifacts/{artifact_id}/runtime/{route}").status_code == 404
+
+
+def test_a_shared_app_waiting_for_its_setup_stage_does_not_open(harness: _Harness) -> None:
+    """Open and status answer 404 like the bridge while the receiver's setup is pending (SKY-1057)."""
+    artifact_id = harness.app_artifact(BUNDLE)
+    with Session(harness.store.engine) as session:
+        session.get(ArtifactModel, artifact_id).setup_state = SETUP_PENDING
+        session.commit()
+    opened = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={})
+    assert (opened.status_code, opened.json()["code"]) == (404, "artifacts.not_found")
+    assert harness.client.get(f"/artifacts/{artifact_id}/runtime/status").status_code == 404
+    assert harness.opener.specs == []
+
+
+def test_the_frame_of_a_shared_app_waiting_for_its_setup_stage_is_404(harness: _Harness) -> None:
+    """The owner's session gets no file of a shared app before the setup stage is confirmed (SKY-1057)."""
+    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
+    with Session(harness.store.engine) as session:
+        session.get(ArtifactModel, artifact_id).setup_state = SETUP_PENDING
+        session.commit()
+    response = harness.client.get(f"/artifacts/{artifact_id}/runtime/frame/none/")
+    assert (response.status_code, response.json()["code"]) == (404, "artifacts.not_found")
 
 
 def test_the_owner_session_loads_the_frame_with_no_ticket(harness: _Harness) -> None:
