@@ -546,7 +546,7 @@ def create_models_router(
     def list_models_for_agent(
         current_user: AuthenticatedUserDep, query: str | None = None
     ) -> AgentModelCatalogResponse:
-        """List models; copy each entry's ``name`` verbatim into ``model_name`` when submitting. Pass ``query`` to filter by name substring (case-insensitive, e.g. ``query="gpt-5.4"``) — the unfiltered catalog is ~18KB across 130 models, so always pass ``query`` when the user named a model.
+        """List models; copy each entry's ``name`` verbatim into ``model_name`` when submitting. Pass ``query`` to filter by name substring (case-insensitive, e.g. ``query="gpt-5.4"``) — the unfiltered catalog is ~18KB across 130 models, so always pass ``query`` when the user named a model. A filtered list still includes the recommended models (``recommended_for`` not empty).
 
         Args:
             current_user: The authenticated caller (required).
@@ -554,9 +554,10 @@ def create_models_router(
                 Common patterns: a provider slug (``"openai"``), a family
                 (``"gpt-5"``), or an exact-ish model name
                 (``"gpt-5.4-nano"``). Omit to fetch the full catalog.
+                The recommended models stay in the list whatever the query.
 
         Returns:
-            The (optionally filtered) catalog projected to
+            The (optionally filtered) catalog, plus the recommended rows, projected to
             ``{name, provider, …}`` rows. In local mode, the
             ``subscription/<cli>/<slug>`` models of the signed-in CLIs.
         """
@@ -566,7 +567,9 @@ def create_models_router(
             entries = _catalog_agent_entries(get_catalog_cached().models)
         if query:
             needle = query.lower()
-            entries = [entry for entry in entries if needle in entry.name.lower()]
+            # The agent always passes a query (SKY-791), so the recommended
+            # rows stay in or the agent never sees the wizard defaults.
+            entries = [entry for entry in entries if needle in entry.name.lower() or entry.recommended_for]
         return AgentModelCatalogResponse(models=entries)
 
     @router.post(

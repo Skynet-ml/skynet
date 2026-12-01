@@ -402,12 +402,19 @@ def test_agent_models_mark_the_wizard_default_for_each_role(
     assert [row["recommended_for"] for row in body["models"]] == expected
 
 
-def test_agent_models_keep_the_recommended_mark_under_a_query(models_client: TestClient) -> None:
-    """Keep the mark on a recommended model when a name filter leaves only it."""
-    with patch("core.api.routers.models.get_catalog_cached", return_value=_flagged_catalog(strongest=True)):
-        body = models_client.get("/models/for-agent", params={"query": "opus"}).json()
+def test_agent_models_keep_the_recommended_rows_under_a_query(models_client: TestClient) -> None:
+    """Keep every recommended row and its mark when the query matches other names only."""
+    catalog = _flagged_catalog(strongest=True)
+    default, best, plain = catalog.models
+    catalog = catalog.model_copy(
+        update={"models": [default.model_copy(update={"value": "google/gemini-3-flash"}), best, plain]}
+    )
+    with patch("core.api.routers.models.get_catalog_cached", return_value=catalog):
+        body = models_client.get("/models/for-agent", params={"query": "gpt"}).json()
     assert [(row["name"], row["recommended_for"]) for row in body["models"]] == [
-        ("anthropic/claude-opus-5", ["reflection_model_config"])
+        ("google/gemini-3-flash", ["model_config"]),
+        ("anthropic/claude-opus-5", ["reflection_model_config"]),
+        ("openai/gpt-4o", []),
     ]
 
 
