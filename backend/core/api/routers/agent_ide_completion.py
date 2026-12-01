@@ -177,15 +177,19 @@ def create_agent_ide_completion_router(*, job_store: Any) -> APIRouter:
             HTTPException: 503 with no usable model or key, 402 or 409 when the
                 wallet cannot fund the call, 422 when the call cannot be priced,
                 424 while usage awaits settlement, 502 on a provider failure.
-            DomainError: 429 when the caller is over the rate limit.
+            DomainError: 429 when the caller is over the rate limit, 400 when
+                BYOK only is on and no own key serves the model.
         """
         RateLimiter(shared_redis_client()).enforce(
             f"agent-ide-complete:{user.username}", limit=RATE_LIMIT_PER_MINUTE, window_seconds=60
         )
         engine = getattr(job_store, "engine", None)
-        own_key = own_openrouter_key(engine, user.username)
+        own_model = byok_suggest_model()
+        # With no own-key model, the lookup checks the hosted model, which the
+        # platform key would otherwise pay for under BYOK only.
+        own_key = own_openrouter_key(engine, user.username, own_model or hosted_suggest_model() or "")
         if own_key is not None:
-            picked, api_key, policy, data_policy = byok_suggest_model(), own_key, ChargePolicy("byok_model"), None
+            picked, api_key, policy, data_policy = own_model, own_key, ChargePolicy("byok_model"), None
         else:
             if settings.local_mode or settings.openrouter_api_key is None:
                 raise HTTPException(503, "Editor completions are unavailable on this server.")

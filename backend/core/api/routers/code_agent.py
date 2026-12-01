@@ -19,13 +19,14 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
+from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...service_gateway.agents.intake_interview import MAX_REQUEST_TURNS, intake_turn_stream
 from ...storage.models import UserModel
 from ..agent_engine import engine_agent_model
 from ..agent_turns import AgentTurnRegistry
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
-from ..model_catalog import ReasoningEffort, get_catalog_cached
+from ..model_catalog import ReasoningEffort, agent_model_id, get_catalog_cached
 from ..model_router import (
     effective_reasoning_effort,
     metering_token_source,
@@ -263,6 +264,10 @@ def create_code_agent_router(*, job_store=None) -> APIRouter:
 
         Returns:
             A :class:`StreamingResponse` of Server-Sent Events.
+
+        Raises:
+            DomainError: When a billed turn needs the managed route and the
+                account turned on BYOK only.
         """
         billed_store, platform_paid = await asyncio.to_thread(gate_intake_turn, job_store, current_user.username)
         catalog_models, provider_slugs = await asyncio.to_thread(_intake_catalog)
@@ -273,6 +278,12 @@ def create_code_agent_router(*, job_store=None) -> APIRouter:
             route_local_byok_model, picked, job_store=job_store, username=current_user.username, interview=True
         )
         model = byok_config.name if byok_config is not None else await asyncio.to_thread(route_interview_model, picked)
+        if not platform_paid and byok_config is None:
+            # A billed turn with no route through the user's key runs on the managed key (SKY-960).
+            # With no catalog default the engine's configured agent model runs, which is managed too.
+            await asyncio.to_thread(
+                refuse_managed_under_byok_only, engine, current_user.username, [model or agent_model_id()]
+            )
         if req.reasoning_effort and not platform_paid:
             effort = effective_reasoning_effort(model, req.reasoning_effort)
         else:

@@ -20,6 +20,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...billing.byok_vault import ProviderKeyVault
 from ...config import Settings
 from ...models.common import ModelConfig
 from ...service_gateway.optimization.blackbox import service as _bb_service
@@ -96,6 +97,91 @@ def test_byok_submission_ignores_caller_endpoint_override(monkeypatch: pytest.Mo
         extra={"api_base": "https://x.example.com"},
     )
     assert _sub_mod._enforce_byok_connections(SimpleNamespace(engine=object()), "user", [config]) == {"anthropic": None}
+
+
+def test_byok_only_refuses_a_managed_model_before_any_charge() -> None:
+    """With the account's BYOK only switch on, the submit gate refuses a managed model (SKY-960)."""
+    engine = _billing_engine()
+    ProviderKeyVault(engine=engine).set_account_byok_only("alice", True)
+    store = SimpleNamespace(engine=engine)
+    managed = ModelConfig(name="openai/gpt-4o", token_source="managed")
+    with pytest.raises(DomainError) as error:
+        _sub_mod._admit_byok_models(store, "alice", [managed], None, False)
+    assert (error.value.code, error.value.status_code) == ("billing.byok_only_managed_model", 400)
+    assert error.value.params["model"] == "openai/gpt-4o"
+    with Session(engine) as session:
+        assert session.query(WalletLedgerModel).count() == 0
+    ProviderKeyVault(engine=engine).set_account_byok_only("alice", False)
+    assert _sub_mod._admit_byok_models(store, "alice", [managed], None, False) == {}
+
+
+@pytest.mark.parametrize(
+    ("byok_only", "status", "code"),
+    [(True, 400, "billing.byok_only_managed_model"), (False, 402, "billing.insufficient_funds")],
+)
+def test_byok_only_refusal_wins_over_an_empty_wallet(
+    monkeypatch: pytest.MonkeyPatch, byok_only: bool, status: int, code: str
+) -> None:
+    """A BYOK-only account with no balance learns that its managed model is the problem (SKY-960)."""
+    store = _FakeJobStore()
+    client = make_client(store, monkeypatch=monkeypatch, balance_cents=0)
+    ProviderKeyVault(engine=store.engine).set_account_byok_only("alice", byok_only)
+    body = {
+        "name": "repo-run",
+        "objective": "Make the tests pass.",
+        "recipe": "repo",
+        "scorer": {"kind": "python", "metric_code": "def score(repo_path, case=None):\n    return 1.0"},
+        "strategy": {"mode": "single", "engine": "gepa"},
+        "target": {
+            "kind": "repo",
+            "repo": {
+                "provider": "github",
+                "repository": "example/site",
+                "branch": "main",
+                "commit": "0" * 40,
+                "editable_paths": ["src"],
+            },
+        },
+        "reflection_model_config": {"name": "openai/gpt-4o"},
+    }
+
+    resp = client.post("/blackbox/run", json=body)
+
+    assert resp.status_code == status, resp.text
+    assert resp.json()["code"] == code
+    assert store.created_ids() == []
+
+
+def test_byok_submission_refuses_a_model_that_no_key_serves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model outside the allowed models of every verified key fails at submit."""
+    vault = SimpleNamespace(
+        has_verified_connection=lambda *_: True,
+        run_keys=lambda *_, model=None, **__: (
+            [] if model == "openai/o3" else [SimpleNamespace(provider="openai", api_base=None)]
+        ),
+    )
+    monkeypatch.setattr(_sub_mod, "ProviderKeyVault", lambda **kwargs: vault)
+    store = SimpleNamespace(engine=object())
+    allowed = ModelConfig(name="openai/gpt-4o", token_source="byok")
+    assert _sub_mod._enforce_byok_connections(store, "user", [allowed]) == {"openai": None}
+    with pytest.raises(DomainError) as error:
+        _sub_mod._enforce_byok_connections(store, "user", [ModelConfig(name="openai/o3", token_source="byok")])
+    assert error.value.code == "billing.byok_model_not_allowed"
+
+
+def test_byok_submission_asks_to_verify_the_only_key_that_serves_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When only an unverified key serves the model, the error asks to verify it, not to allow the model."""
+    unverified = SimpleNamespace(provider="openai", api_base=None)
+    vault = SimpleNamespace(
+        has_verified_connection=lambda *_: True,
+        run_keys=lambda *_, verified_only=False, model=None: [] if verified_only else [unverified],
+    )
+    monkeypatch.setattr(_sub_mod, "ProviderKeyVault", lambda **kwargs: vault)
+    with pytest.raises(DomainError) as error:
+        _sub_mod._enforce_byok_connections(
+            SimpleNamespace(engine=object()), "user", [ModelConfig(name="openai/o3", token_source="byok")]
+        )
+    assert (error.value.code, error.value.params["provider"]) == ("billing.byok_missing_connection", "openai")
 
 
 class _FakeJobStore:

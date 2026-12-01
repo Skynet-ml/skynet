@@ -15,7 +15,17 @@ import {
   X,
 } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
-import { finishOAuth, startOpenRouterOAuth } from "@/shared/lib/api";
+import {
+  finishOAuth,
+  getByokRouting,
+  startOpenRouterOAuth,
+  updateByokKeyRouting,
+  updateByokOnly,
+  type ByokKeyMode,
+  type ByokKeyRouting,
+  type ByokKeyRoutingChanges,
+  type ByokRouting,
+} from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { msg, formatMsg } from "@/shared/lib/messages";
@@ -23,12 +33,21 @@ import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/shared/ui/primitives/select";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { useByokKeys, type ByokKey } from "../providers/byok-provider";
 import { formatResetDate } from "../lib/wallet";
 import {
   BYOK_PROVIDERS,
+  allowedModelsPlaceholderKey,
+  parseAllowedModels,
   swapWithNeighbour,
   type ByokProviderInfo,
   type KeyStatus,
@@ -104,6 +123,213 @@ function useOpenRouterFinishFragment(): boolean {
     void reload().finally(() => setFinishing(false));
   }, [finished, loading, reload]);
   return finishing;
+}
+
+const KEY_MODES: ByokKeyMode[] = ["prefer", "required", "byok_only", "exclusive"];
+
+/** True when the mode forbids the managed route, so the key cannot be a fallback. */
+function blocksFallback(mode: ByokKeyMode): boolean {
+  return mode === "byok_only" || mode === "exclusive";
+}
+
+interface ByokRoutingValue {
+  routing: ByokRouting | null;
+  setByokOnly: (on: boolean) => Promise<void>;
+  changeKey: (id: string, changes: ByokKeyRoutingChanges) => Promise<void>;
+}
+
+const ByokRoutingContext = React.createContext<ByokRoutingValue | null>(null);
+
+/** Load the account's BYOK routing again each time the set of saved keys changes. */
+function useByokRoutingState(): ByokRoutingValue {
+  const { keys } = useByokKeys();
+  const [routing, setRouting] = React.useState<ByokRouting | null>(null);
+  const keyIds = keys.map((key) => key.id).join(",");
+  React.useEffect(() => {
+    let live = true;
+    getByokRouting()
+      .then((next) => {
+        if (live) setRouting(next);
+      })
+      // The key list still works without routing; the routing controls stay hidden.
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [keyIds]);
+  const setByokOnly = React.useCallback(async (on: boolean) => {
+    setRouting(await updateByokOnly(on));
+  }, []);
+  const changeKey = React.useCallback(async (id: string, changes: ByokKeyRoutingChanges) => {
+    const next = await updateByokKeyRouting(id, changes);
+    setRouting(
+      (prev) => prev && { ...prev, keys: prev.keys.map((key) => (key.id === id ? next : key)) },
+    );
+  }, []);
+  return { routing, setByokOnly, changeKey };
+}
+
+/** The account's BYOK only switch: no run of the account uses the managed route. */
+function AccountByokOnlySwitch() {
+  const value = React.useContext(ByokRoutingContext);
+  const [busy, setBusy] = React.useState(false);
+  const hintId = React.useId();
+  if (!value?.routing) return null;
+  const { routing, setByokOnly } = value;
+
+  const handleChange = async (on: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await setByokOnly(on);
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("settings.keys.update_failed_toast")));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex items-start justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-sm font-medium text-foreground">
+          {msg("settings.keys.byok_only")}
+        </span>
+        <span id={hintId} className="text-[0.6875rem] text-muted-foreground/70">
+          {msg("settings.keys.byok_only_hint")}
+        </span>
+      </div>
+      <Switch
+        checked={routing.byok_only}
+        aria-disabled={busy}
+        onCheckedChange={(on) => void handleChange(on)}
+        aria-label={msg("settings.keys.byok_only")}
+        aria-describedby={hintId}
+        className="mt-0.5 shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      />
+    </div>
+  );
+}
+
+/** One key's routing: its mode, fallback flag and allowed models. */
+function KeyRoutingControls({
+  keyRouting,
+  nameId,
+  providerSlug,
+}: {
+  keyRouting: ByokKeyRouting;
+  nameId: string;
+  providerSlug: string;
+}) {
+  const { routing, changeKey } = React.useContext(ByokRoutingContext)!;
+  const [busy, setBusy] = React.useState(false);
+  const saved = (keyRouting.allowed_models ?? []).join(", ");
+  const [models, setModels] = React.useState(saved);
+  React.useEffect(() => setModels(saved), [saved]);
+  const modelsId = React.useId();
+  const fallbackHintId = React.useId();
+  const parsed = parseAllowedModels(models);
+  const accountByokOnly = routing?.byok_only === true;
+  const fallbackBlocked = accountByokOnly || blocksFallback(keyRouting.mode);
+
+  const save = async (changes: ByokKeyRoutingChanges, toastSuccess = false) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await changeKey(keyRouting.id, changes);
+      if (toastSuccess) toast.success(msg("settings.keys.routing_saved_toast"));
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("settings.keys.update_failed_toast")));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMode = (mode: ByokKeyMode) => {
+    // A fallback key cannot also be BYOK only or exclusive, so the switch to
+    // such a mode turns the fallback off in the same change.
+    const changes: ByokKeyRoutingChanges = { mode };
+    if (blocksFallback(mode) && keyRouting.is_fallback) changes.is_fallback = false;
+    void save(changes);
+  };
+
+  const saveModels = () => {
+    if (parsed === undefined || (parsed ?? []).join(", ") === saved) return;
+    void save({ allowed_models: parsed }, true);
+  };
+
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Select
+          value={keyRouting.mode}
+          onValueChange={(v) => handleMode(v as ByokKeyMode)}
+          disabled={busy}
+        >
+          <SelectTrigger
+            size="sm"
+            className={cn(TOUCH_FIELD_SM, "min-w-0 text-xs")}
+            aria-label={msg("settings.keys.routing")}
+            aria-describedby={nameId}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {KEY_MODES.map((mode) => (
+              <SelectItem key={mode} value={mode}>
+                {msg(`settings.keys.mode.${mode}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Switch
+            checked={keyRouting.is_fallback && !fallbackBlocked}
+            disabled={busy || fallbackBlocked}
+            onCheckedChange={(on) => void save({ is_fallback: on })}
+            aria-describedby={fallbackBlocked ? fallbackHintId : nameId}
+          />
+          {msg("settings.keys.fallback")}
+        </label>
+      </div>
+      {fallbackBlocked && (
+        <span id={fallbackHintId} className="text-[0.6875rem] text-muted-foreground/70">
+          {msg(
+            accountByokOnly
+              ? "settings.keys.fallback_blocked_account"
+              : "settings.keys.fallback_blocked",
+          )}
+        </span>
+      )}
+      <div className="flex flex-col gap-1">
+        <label htmlFor={modelsId} className="text-[0.6875rem] text-muted-foreground">
+          {msg("settings.keys.allowed_models")}
+        </label>
+        <Input
+          id={modelsId}
+          dir="ltr"
+          autoComplete="off"
+          placeholder={msg(allowedModelsPlaceholderKey(providerSlug))}
+          value={models}
+          disabled={busy}
+          aria-invalid={parsed === undefined}
+          aria-describedby={nameId}
+          onChange={(e) => setModels(e.target.value)}
+          onBlur={saveModels}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") saveModels();
+            if (e.key === "Escape") setModels(saved);
+          }}
+          className={cn(TOUCH_FIELD_SM, "text-xs")}
+        />
+        {parsed === undefined && (
+          <span role="alert" className="text-[0.6875rem] text-destructive">
+            {msg("settings.keys.allowed_models_invalid")}
+          </span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** Toast the verdict of a key that was just saved or re-verified. */
@@ -205,6 +431,9 @@ function SavedKeyItem({
   onRemoved: () => void;
 }) {
   const { updateKey, verifyKey, removeKey, reordering } = useByokKeys();
+  const keyRouting = React.useContext(ByokRoutingContext)?.routing?.keys.find(
+    (key) => key.id === saved.id,
+  );
   const { locale } = useLocale();
   const [editing, setEditing] = React.useState(false);
   const [verifying, setVerifying] = React.useState(false);
@@ -414,6 +643,10 @@ function SavedKeyItem({
         )}
       </div>
 
+      {!editing && keyRouting && (
+        <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} providerSlug={provider.slug} />
+      )}
+
       {editing && (
         <KeyForm
           placeholder={provider.placeholder}
@@ -569,24 +802,29 @@ function ProviderKeyRow({
 export function ByokKeysSection() {
   useByokErrorParam();
   const finishingOpenRouter = useOpenRouterFinishFragment();
+  const routing = useByokRoutingState();
   return (
-    <div data-setup="model-keys" className="space-y-3">
-      <p className="text-xs text-muted-foreground">
-        {/* The local backend runs models only on a saved OpenRouter key and bills no Skynet balance for them. */}
-        {msg(isLocalMode() ? "settings.keys.description_local" : "settings.keys.description")}
-      </p>
+    <ByokRoutingContext.Provider value={routing}>
+      <div data-setup="model-keys" className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          {/* The local backend runs models only on a saved OpenRouter key and bills no Skynet balance for them. */}
+          {msg(isLocalMode() ? "settings.keys.description_local" : "settings.keys.description")}
+        </p>
 
-      <div className="flex flex-col gap-2">
-        {BYOK_PROVIDERS.map((p) => (
-          <ProviderKeyRow
-            key={p.slug}
-            provider={p}
-            finishingOAuth={p.slug === "openrouter" && finishingOpenRouter}
-          />
-        ))}
+        <AccountByokOnlySwitch />
+
+        <div className="flex flex-col gap-2">
+          {BYOK_PROVIDERS.map((p) => (
+            <ProviderKeyRow
+              key={p.slug}
+              provider={p}
+              finishingOAuth={p.slug === "openrouter" && finishingOpenRouter}
+            />
+          ))}
+        </div>
+
+        <ByokJsonImport />
       </div>
-
-      <ByokJsonImport />
-    </div>
+    </ByokRoutingContext.Provider>
   );
 }

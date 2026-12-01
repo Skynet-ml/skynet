@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
 from core.billing import byok_vault
+from core.billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY, resolve_byok_model_config
 from core.billing.byok_upstreams import UPSTREAMS, resolve_upstream
 from core.billing.byok_vault import (
     _PROVIDER_PROBES,
@@ -40,6 +41,7 @@ from core.billing.byok_vault import (
 )
 from core.billing.mcp_broker import _pinned_address
 from core.config import app_env, settings
+from core.models.common import ModelConfig
 from core.storage.models import Base, BillingProviderKeyModel
 
 
@@ -968,3 +970,124 @@ def test_migration_backfill_keeps_the_key_that_runs_today_first() -> None:
         with admin.begin() as teardown:
             teardown.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         admin.dispose()
+
+
+@pytest.fixture
+def verified_probe(vault_key: str) -> Iterator[None]:
+    """Make every key probe succeed, so new keys are verified."""
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
+        yield
+
+
+def test_a_key_with_allowed_models_serves_only_those_models(engine: object, verified_probe: None) -> None:
+    """A key limited to one model is never the run key, nor in the plan, for another model (SKY-960)."""
+    vault = ProviderKeyVault(engine=engine)
+    vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
+    vault.add_key("u", "openai", "sk-test-bbbb2222")
+    for_a = vault.resolve_connection("u", "openai", model="openai/gpt-4o")
+    assert for_a is not None
+    assert for_a.secret == "sk-test-aaaa1111"
+    assert [key.secret for key in for_a.plan.keys] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
+    for_b = vault.resolve_connection("u", "openai", model="openai/gpt-4o-mini")
+    assert for_b is not None
+    assert for_b.secret == "sk-test-bbbb2222"
+    assert [key.secret for key in for_b.plan.keys] == ["sk-test-bbbb2222"]
+    assert vault.has_verified_connection("u", "openai", model="/openai/gpt-4o-mini/") is True
+
+
+def test_resolved_config_carries_its_key_allowed_models(engine: object, verified_probe: None) -> None:
+    """An in-process config lists its own key's allowed models, so side calls can check them (SKY-960)."""
+    vault = ProviderKeyVault(engine=engine)
+    vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
+    vault.add_key("u", "openai", "sk-test-bbbb2222")
+    limited = resolve_byok_model_config(
+        ModelConfig(name="openai/gpt-4o", token_source="byok"), username="u", vault=vault
+    )
+    open_key = resolve_byok_model_config(ModelConfig(name="openai/o3", token_source="byok"), username="u", vault=vault)
+    assert limited.extra["api_key"] == "sk-test-aaaa1111"
+    assert limited.extra[BYOK_ALLOWED_MODELS_KEY] == ["openai/gpt-4o"]
+    assert open_key.extra["api_key"] == "sk-test-bbbb2222"
+    assert BYOK_ALLOWED_MODELS_KEY not in open_key.extra
+
+
+def test_no_key_for_the_model_resolves_to_none(engine: object, verified_probe: None) -> None:
+    """When every key is limited to other models, the model has no connection."""
+    vault = ProviderKeyVault(engine=engine)
+    vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
+    assert vault.resolve_connection("u", "openai", model="openai/o3") is None
+    assert vault.has_verified_connection("u", "openai", model="openai/o3") is False
+    assert vault.run_keys("u", model="openai/o3", verified_only=True) == []
+    assert [view.last4 for view in vault.run_keys("u", model="openai/gpt-4o", verified_only=True)] == ["1111"]
+    assert vault.has_verified_connection("u", "openai") is True
+
+
+def test_a_required_key_for_other_models_keeps_the_managed_route(engine: object, verified_probe: None) -> None:
+    """Required and exclusive apply to the key's own models; BYOK only applies to the whole provider."""
+    vault = ProviderKeyVault(engine=engine)
+    vault.add_key("u", "openai", "sk-test-aaaa1111")
+    strict = vault.add_key("u", "openai", "sk-test-bbbb2222", is_required=True, allowed_models=["openai/gpt-4o"])
+    assert vault.resolve_connection("u", "openai", model="openai/o3").plan.managed is True
+    assert vault.resolve_connection("u", "openai", model="openai/gpt-4o").plan.managed is False
+    vault.update_key("u", strict.id, is_required=False, is_byok_only=True)
+    assert vault.resolve_connection("u", "openai", model="openai/o3").plan.managed is False
+
+
+def test_allowed_models_are_cleaned_and_limited(engine: object, verified_probe: None) -> None:
+    """Ids are trimmed and deduplicated; an empty list, an empty id or more than 100 ids are refused."""
+    vault = ProviderKeyVault(engine=engine)
+    view = vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=[" openai/gpt-4o ", "openai/gpt-4o"])
+    assert view.allowed_models == ["openai/gpt-4o"]
+    for bad in ([], [" "], [f"openai/m{i}" for i in range(101)]):
+        with pytest.raises(ValueError, match="allowed models"):
+            vault.add_key("u", "openai", "sk-test-bbbb2222", allowed_models=bad)
+        with pytest.raises(ValueError, match="allowed models"):
+            vault.update_key("u", view.id, allowed_models=bad)
+    assert vault.update_key("u", view.id, clear_allowed_models=True).allowed_models is None
+    assert len(vault.update_key("u", view.id, allowed_models=[f"m{i}" for i in range(100)]).allowed_models) == 100
+
+
+def test_an_allowed_models_change_makes_a_saved_preflight_stale(engine: object, verified_probe: None) -> None:
+    """A new allowed models list changes which key a run uses, so ``updated_at`` moves."""
+    vault = ProviderKeyVault(engine=engine)
+    view = vault.add_key("u", "openai", "sk-test-aaaa1111")
+    with Session(engine) as session:
+        before = session.get(BillingProviderKeyModel, view.id).updated_at
+    vault.update_key("u", view.id, allowed_models=["openai/gpt-4o"])
+    with Session(engine) as session:
+        assert session.get(BillingProviderKeyModel, view.id).updated_at > before
+
+
+def test_account_byok_only_forbids_the_managed_route_and_promotes_fallback_keys(
+    engine: object, verified_probe: None
+) -> None:
+    """With BYOK only on, the plan has no managed route and fallback keys keep their key order."""
+    vault = ProviderKeyVault(engine=engine)
+    vault.add_key("u", "openai", "sk-test-ffff0000", is_fallback=True)
+    vault.add_key("u", "openai", "sk-test-aaaa1111")
+    assert vault.account_byok_only("u") is False
+    assert vault.resolve_connection("u", "openai").plan.managed is True
+    vault.set_account_byok_only("u", True)
+    assert vault.account_byok_only("u") is True
+    resolved = vault.resolve_connection("u", "openai")
+    assert resolved.secret == "sk-test-ffff0000"
+    assert [key.secret for key in resolved.plan.keys] == ["sk-test-ffff0000", "sk-test-aaaa1111"]
+    assert resolved.plan.fallbacks == ()
+    assert resolved.plan.managed is False
+    assert vault.account_byok_only("other") is False
+
+
+def test_the_byok_only_switch_makes_a_saved_preflight_stale(engine: object, verified_probe: None) -> None:
+    """The switch changes every route, so it moves ``updated_at`` on the account's keys, but only on a change."""
+    vault = ProviderKeyVault(engine=engine)
+    view = vault.add_key("u", "openai", "sk-test-aaaa1111")
+
+    def stamp() -> datetime:
+        """Return the key's ``updated_at``."""
+        with Session(engine) as session:
+            return session.get(BillingProviderKeyModel, view.id).updated_at
+
+    before = stamp()
+    vault.set_account_byok_only("u", False)
+    assert stamp() == before
+    vault.set_account_byok_only("u", True)
+    assert stamp() > before

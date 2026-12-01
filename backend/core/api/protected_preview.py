@@ -21,6 +21,8 @@ from ..billing.budgets import (
     BudgetService,
     OperationSnapshot,
 )
+from ..billing.byok_bridge import managed_model_names
+from ..billing.byok_vault import refuse_managed_under_byok_only
 from ..billing.dependency_lock import sign_dependency_lock
 from ..billing.model_gateway import ModelGateway
 from ..billing.operation_pricing import OperationQuote, json_fingerprint
@@ -301,6 +303,12 @@ def run_protected_preview(
     engine = getattr(job_store, "engine", None)
     if engine is None:
         raise DomainError("budget.invalid", status=503)
+    if kind != "dependencies":
+        # Refuse before any budget or box exists, so BYOK only never pays a managed call (SKY-960).
+        default_source = str(payload.get("token_source") or TOKEN_SOURCE_MANAGED)
+        refuse_managed_under_byok_only(
+            engine, user.username, managed_model_names(payload, default_token_source=default_source)
+        )
     service = BudgetService(engine=engine)
     store = PreflightStore(engine)
     key = (idempotency_key or "").strip() or str(uuid4())

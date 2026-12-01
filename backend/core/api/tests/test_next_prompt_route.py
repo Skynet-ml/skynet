@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
 
+from ...billing.byok_vault import ProviderKeyVault
 from ...billing.cli_dispatch import NEXT_PROMPT_ROLE
 from ...models import ModelConfig
+from ...storage.models import Base
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
@@ -251,3 +256,22 @@ def test_hosted_never_uses_the_interview_or_agent_model(
 def test_suggestion_timeout_outlasts_a_cli_start() -> None:
     """A suggestion waits longer than a thinking label, as a CLI start alone takes 3-7 s."""
     assert agent_mod._SUGGEST_TIMEOUT_SECONDS > 25.0
+
+
+def test_byok_only_account_gets_no_hosted_suggestion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metered: list[dict[str, Any]]
+) -> None:
+    """BYOK only forbids the managed suggestion model, so no model is built, called or metered (SKY-960)."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'suggest.db'}")
+    Base.metadata.create_all(engine)
+    ProviderKeyVault(engine=engine).set_account_byok_only(_USER, True)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", False)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    lm = _FakeLM("never")
+    built: list[tuple[str, float]] = []
+    _hosted(monkeypatch, lm, built)
+    req = agent_mod.NextPromptRequest(turns=_TURNS)
+    assert agent_mod.next_prompt_suggestion(SimpleNamespace(engine=engine), _USER, req) == ""
+    assert built == []
+    assert lm.calls == []
+    assert metered == []

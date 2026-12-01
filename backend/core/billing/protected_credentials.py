@@ -862,7 +862,7 @@ def prepare_protected_credentials(
             provider = byok_provider_for_litellm(prefix) if prefix else ""
         if not provider:
             raise ValueError("A BYOK model must identify its saved provider connection.")
-        connection = vault.resolve_connection(username, provider, verified_only=True)
+        connection = vault.resolve_connection(username, provider, config.get("name") or None, verified_only=True)
         if connection is None:
             raise ValueError(f"No verified {provider} connection exists for this account.")
         endpoint = connection.api_base
