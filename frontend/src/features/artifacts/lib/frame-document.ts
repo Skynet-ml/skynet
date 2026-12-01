@@ -154,7 +154,8 @@ function attr(value: string): string {
 }
 
 function head(token: string | null, style = "", policy = CSP, base = ""): string {
-  // SVG passes no token: it runs no scripts, so it gets no error hook and no bridge client.
+  // A null token adds no error hook and no bridge client. SVG runs no scripts; a diagram
+  // passes null too and adds the error hook itself, since it never calls the bridge.
   return (
     `<!doctype html><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${attr(policy)}">` +
