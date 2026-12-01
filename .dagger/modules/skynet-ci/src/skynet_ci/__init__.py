@@ -289,6 +289,12 @@ class SkynetCi:
             .with_exec(
                 ["bash", "../infra/terraform/scripts/tests/test-lane-failures.sh"]
             )
+            .with_exec(
+                [
+                    "bash",
+                    "../infra/terraform/scripts/tests/test-deploy-production-tag.sh",
+                ]
+            )
             .with_exec(["bash", "-c", requirements_sync])
             .with_service_binding("postgres", postgres)
             .with_env_variable(

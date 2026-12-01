@@ -52,6 +52,13 @@ export interface BridgeWriteResult {
   revs: Record<string, string>;
 }
 
+/** The answer of the bridge's `model.call` and the budget after it (SKY-1050). */
+export interface BridgeModelCallResult {
+  text: string;
+  spent_cents: number;
+  cap_cents: number;
+}
+
 export interface BridgeStorageValue {
   key: string;
   found: boolean;

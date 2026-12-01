@@ -10,6 +10,7 @@ from urllib.parse import quote
 import httpx
 
 from ..billing.cli_dispatch import CLI_FAST_KEY
+from ..billing.provider_routing import narrow_provider, provider_body
 from ..models import ModelConfig
 
 _MODEL_ID = re.compile(r"openrouter/[A-Za-z0-9_-]+/[A-Za-z0-9_.:-]+")
@@ -72,6 +73,10 @@ def with_fast_mode(config: ModelConfig, enabled: bool) -> ModelConfig:
 
     Returns:
         A copied config for supported models, otherwise the original config.
+
+    Raises:
+        ProviderRoutingError: When the model's provider routing excludes every
+            priority endpoint, before any call is made or charged.
     """
     if not enabled:
         return config
@@ -82,17 +87,7 @@ def with_fast_mode(config: ModelConfig, enabled: bool) -> ModelConfig:
         tags = fast_providers(config.name)
         if not tags:
             return config
-        provider = dict(body.get("provider") or {})
-        selected, ignored = set(provider.get("only") or []), set(provider.get("ignore") or [])
-        tags = tuple(
-            tag
-            for tag in tags
-            if (not selected or selected.intersection({tag, tag.split("/")[0]}))
-            and not ignored.intersection({tag, tag.split("/")[0]})
-        )
-        if not tags:
-            return config
+        provider = {**(body.get("provider") or {}), **provider_body(config.provider_routing)}
         # Explicit tier tags let the existing billing quote reserve their actual prices.
-        provider.update(only=list(tags), allow_fallbacks=False)
-        body["provider"] = provider
+        body["provider"] = narrow_provider(provider, tags, label="fast mode")
     return config.model_copy(update={"extra": {**config.extra, "extra_body": body}})
