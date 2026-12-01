@@ -116,6 +116,10 @@ void test("marks the non-ASCII characters of the code and the prompt, but not of
   await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
   const marked = [...container.querySelectorAll("[data-non-ascii]")].map((mark) => mark.textContent);
   assert.deepEqual(marked, ["\u0456", "\u03b1\u03b2\u03b3", "\u0440"]);
+  // A right-to-left title keeps its own letter order: it sits in an isolate, out of the forced order.
+  const title = container.querySelector("bdi");
+  assert.equal(title?.textContent, "\u03b1\u03b2\u03b3");
+  assert.equal((title?.parentElement as HTMLElement).style.unicodeBidi, "");
   await React.act(async () => root.unmount());
 });
 

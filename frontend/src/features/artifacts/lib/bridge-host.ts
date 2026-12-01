@@ -262,6 +262,8 @@ const LINE_BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 const NON_ASCII = /[^\x00-\x7f]/;
 // The worker's defaults, shown when the frame leaves a field out.
 const DEFAULT_JOB_SECONDS = 3600;
+// The most rows a start question may show; nobody reads more before a click.
+const MAX_JOB_QUESTION_LINES = 10_000;
 
 /**
  * Write a one-line field, so its value cannot start a line of its own.
@@ -381,6 +383,9 @@ export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDe
     ((question: ArtifactQuestion) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_EVENT, { detail: question })));
   const withdraw =
     deps.withdraw ?? ((id: string) => window.dispatchEvent(new CustomEvent(ARTIFACT_QUESTION_CLOSE_EVENT, { detail: id })));
+  const detail = jobSpecText(spec);
+  // Each line is a row in the chat; a request far too long to read would freeze the page.
+  if (detail.split("\n").length > MAX_JOB_QUESTION_LINES) return Promise.resolve(false);
   const id = `job:${artifactId}:${++jobQuestions}`;
   openJobQuestions.add(artifactId);
   return new Promise<boolean>((resolve) => {
@@ -406,7 +411,7 @@ export function askChatForJobStart(request: JobStartRequest, deps: JobQuestionDe
       artifactId,
       title: text(spec.kind === "agent" ? "artifacts.question.job.title_agent" : "artifacts.question.job.title_script"),
       text: jobQuestionText(spec, text),
-      detail: jobSpecText(spec),
+      detail,
       choices: [
         { id: "allow", label: text("artifacts.question.job.allow") },
         { id: "deny", label: text("artifacts.question.job.deny") },

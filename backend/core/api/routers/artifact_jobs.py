@@ -227,6 +227,11 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
     """
     if body.max_seconds > MAX_JOB_SECONDS:
         raise DomainError("artifacts.jobs.max_runtime", status=422, max=MAX_JOB_SECONDS)
+    # Before the model route: a call on another user's artifact must not read the caller's model key.
+    try:
+        record = ArtifactStore(engine).get(user.username, body.artifact_id)
+    except ArtifactNotFoundError:
+        raise _artifact_not_found() from None
     request: dict[str, Any] = {
         "kind": body.kind,
         "title": body.title,
@@ -245,10 +250,6 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
         slug, _route = model_route(engine, user.username, body.model)
         tools = JOB_TOOLS if body.tools is None else body.tools
         request |= {"prompt": body.prompt, "model": slug, "tools": list(dict.fromkeys(tools))}
-    try:
-        record = ArtifactStore(engine).get(user.username, body.artifact_id)
-    except ArtifactNotFoundError:
-        raise _artifact_not_found() from None
     if record.budget_id is None:
         if not has_funds(engine, user.username):
             raise DomainError("billing.insufficient_funds", status=402)

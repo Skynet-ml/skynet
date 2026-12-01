@@ -288,6 +288,34 @@ def test_a_message_goes_only_to_an_agent_job(harness: _Harness, monkeypatch: pyt
     assert ArtifactJobStore(harness.store.engine).take_messages(agent_id) == ["hi"]
 
 
+def test_an_agent_start_on_another_users_artifact_reads_no_model_key(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner check runs first: a foreign artifact gets 404 before the caller's model key is read."""
+    routed: list[str] = []
+
+    def route(_engine: object, user: str, model: str) -> tuple[str, ModelRoute]:
+        """Record the read and route the model.
+
+        Args:
+            _engine: The database.
+            user: The caller.
+            model: The model.
+
+        Returns:
+            The slug and a route.
+        """
+        routed.append(user)
+        return model, ModelRoute(api_key="k", policy=ChargePolicy("byok_model"), data_policy=None)
+
+    monkeypatch.setattr(artifact_jobs, "model_route", route)
+    artifact_id = harness.artifact()
+    harness.user = _BOB
+    response = harness.start(artifact_id, kind="agent", prompt="p", model="m")
+    assert (response.status_code, response.json()["code"]) == (404, "artifacts.not_found")
+    assert routed == []
+
+
 def test_another_user_cannot_see_start_or_stop_a_job(harness: _Harness) -> None:
     """Bob gets 404 on Alice's artifact and job, and his list is empty."""
     artifact_id = harness.artifact()

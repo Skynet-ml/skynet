@@ -127,6 +127,9 @@ def get_bridge_user(
         raise DomainError("artifacts.jobs.token_scope", status=403)
     # A job outlives the sign-in that started it; a deleted account must lose its jobs' access too.
     require_account(request, job.username)
+    # No monthly-active-user check: the owner passed it to start the job, and a job
+    # lives at most MAX_JOB_SECONDS, so a full month must not stop it halfway.
+    request.state.auth_channel = "artifact_job"
     return AuthenticatedUser(username=job.username, role="user", groups=())
 
 

@@ -8,10 +8,11 @@ the Postgres cascade.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import Engine, create_engine, func, select
+from sqlalchemy import Engine, create_engine, event, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -703,6 +704,53 @@ def test_notices_reach_the_agent_once(engine: Engine) -> None:
     assert [job.id for job in jobs.take_notices(_OWNER, "chat-owner")] == [ended.id]
     assert jobs.take_notices(_OWNER, "chat-owner") == []
     assert jobs.take_notices(_OTHER, "chat-owner") == []
+
+
+@contextmanager
+def _loaded_outputs(rows: list[bool]) -> Iterator[None]:
+    """Record, for each job row the store loads, whether it loaded the output too.
+
+    Args:
+        rows: The list that gets one entry for each loaded row.
+
+    Yields:
+        Nothing; the listener runs until the block ends.
+    """
+
+    def on_load(target: ArtifactJobModel, _context: object) -> None:
+        """Record one loaded row.
+
+        Args:
+            target: The loaded row.
+            _context: The query context.
+        """
+        rows.append("result" in target.__dict__)
+
+    event.listen(ArtifactJobModel, "load", on_load)
+    try:
+        yield
+    finally:
+        event.remove(ArtifactJobModel, "load", on_load)
+
+
+def test_job_lists_and_notices_read_no_output(engine: Engine) -> None:
+    """A list, a read and a notice pass load no output, and a delivered notice loads no row."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    job = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    assert jobs.claim() is not None
+    jobs.append_output(job.id, "x" * 1000)
+    jobs.progress(job.id, "half", 1, 2)
+    jobs.finish(job.id, "completed", summary="ok")
+    assert [record.id for record in jobs.take_notices(_OWNER, "chat-owner")] == [job.id]
+    rows: list[bool] = []
+    with _loaded_outputs(rows):
+        listed = jobs.list_jobs(_OWNER, artifact_id)
+        read = jobs.get(_OWNER, job.id)
+        assert jobs.take_notices(_OWNER, "chat-owner") == []
+    assert rows == [False, False]
+    assert (listed[0].progress, listed[0].summary) == ({"text": "half", "done": 1, "total": 2}, "ok")
+    assert (read.progress, read.summary) == ({"text": "half", "done": 1, "total": 2}, "ok")
 
 
 def test_deleting_the_artifact_deletes_its_jobs(engine: Engine) -> None:

@@ -15,7 +15,8 @@ uses the box through its tools.
 A monitor thread writes a heartbeat about every five seconds with the cost so
 far. When the row is stopped or deleted, the monitor closes the box, which
 ends the command that runs in it. A worker that dies writes no heartbeat; the
-next claim pass fails its job with ``worker_lost`` and never runs it again.
+sweeper thread of a live worker fails its job with ``worker_lost`` and never
+runs it again.
 """
 
 from __future__ import annotations

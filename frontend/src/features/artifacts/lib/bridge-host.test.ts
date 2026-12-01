@@ -165,6 +165,15 @@ describe("parseBridgeMessage", () => {
       ["jobs.start", { kind: "script", command: "sh run.sh", files: { "run.sh": "a", "\uff52un.sh": "b" } }],
       ["jobs.start", { kind: "script", command: "sh x", files: { "caf\u00e9": "a", "cafe\u0301": "b" } }],
       ["jobs.start", { kind: "script", command: "sh x", files: { "Run.sh": "a", "run.sh": "b" } }],
+      // The job routes' file limits: a request they refuse must not reach the user's question.
+      ["jobs.start", { kind: "script", command: "sh x", files: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`f${i}`, ""])) }],
+      ["jobs.start", { kind: "script", command: "sh x", files: { a: "x".repeat(256 * 1024 + 1) } }],
+      ["jobs.start", { kind: "script", command: "sh x", files: Object.fromEntries([0, 1, 2, 3, 4].map((i) => [`f${i}`, "x".repeat(250_000)])) }],
+      ["jobs.start", { kind: "script", command: "sh x", files: { "/abs": "a" } }],
+      ["jobs.start", { kind: "script", command: "sh x", files: { "a//b": "a" } }],
+      ["jobs.start", { kind: "script", command: "sh x", files: { "./a": "a" } }],
+      ["jobs.start", { kind: "script", command: "sh x", files: { "a/../b": "a" } }],
+      ["jobs.start", { kind: "script", command: "sh x", files: { "a\\b": "a" } }],
       ["jobs.stop", {}],
       ["jobs.stop", { job_id: "" }],
       // Dots are not encoded in a URL path, so ".." would move the call to another route.
@@ -1024,6 +1033,17 @@ describe("askChatForJobStart", () => {
       },
     };
   }
+
+  it("asks no question for a request too long to read, so the chat does not freeze", async () => {
+    const { shown, deps } = chat();
+    const spec = { kind: "script" as const, command: "cat a.txt", files: { "a.txt": "\n".repeat(200_000) } };
+    assert.equal(await askChatForJobStart({ artifactId: "big", spec }, deps), false);
+    assert.equal(shown.length, 0);
+    const { shown: fits, deps: fitDeps } = chat();
+    void askChatForJobStart({ artifactId: "big", spec: { ...spec, files: { "a.txt": "\n".repeat(1000) } } }, fitDeps);
+    assert.equal(fits.length, 1);
+    await fits[0]!.choose(null);
+  });
 
   it("opens no job question beside a connector question of its artifact, and no connector question beside a job question", async () => {
     // One card of an artifact shows at a time; a hidden second card would take the place of the

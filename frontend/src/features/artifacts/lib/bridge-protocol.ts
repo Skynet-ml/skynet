@@ -57,6 +57,9 @@ const MAX_JOB_TITLE_CHARS = 200;
 const MAX_JOB_COMMAND_CHARS = 4000;
 const MAX_JOB_PROMPT_CHARS = 20_000;
 const MAX_JOB_PATH_CHARS = 255;
+const MAX_JOB_FILES = 50;
+const MAX_JOB_FILE_CHARS = 256 * 1024;
+const MAX_JOB_FILES_CHARS = 1024 * 1024;
 const MIN_JOB_SECONDS = 10;
 const MAX_JOB_SECONDS = 21_600;
 /** The sandbox tools an agent job may get (SKY-1053). */
@@ -317,14 +320,26 @@ function isConnectorArgs(tool: ConnectorTool, args: unknown): boolean {
 
 function isJobFiles(files: unknown, budget: Budget): boolean {
   if (!isObj(files)) return false;
+  const entries = Object.entries(files);
+  if (entries.length > MAX_JOB_FILES) return false;
   // Two paths that differ only in case, width or composed accents look the same in the
   // start question, so the user could not tell which file the command runs (SKY-1053).
   const seen = new Set<string>();
-  return Object.entries(files).every(([path, text]) => {
+  let total = 0;
+  return entries.every(([path, text]) => {
     const look = path.normalize("NFKC").toLowerCase();
     if (seen.has(look)) return false;
     seen.add(look);
-    return isText(path, 1, MAX_JOB_PATH_CHARS) && typeof text === "string" && (budget.chars -= text.length) >= 0;
+    // The paths the job routes refuse; a request they refuse must not reach the user's question.
+    const badPath = path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..");
+    return (
+      isText(path, 1, MAX_JOB_PATH_CHARS) &&
+      !badPath &&
+      typeof text === "string" &&
+      text.length <= MAX_JOB_FILE_CHARS &&
+      (total += text.length) <= MAX_JOB_FILES_CHARS &&
+      (budget.chars -= text.length) >= 0
+    );
   });
 }
 

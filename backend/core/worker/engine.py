@@ -1788,7 +1788,7 @@ class BackgroundWorker:
         ).start()
         if settings.artifacts_enabled and getattr(self._job_store, "engine", None) is not None:
             # Daemon threads: a job cut off by shutdown writes no heartbeat, and
-            # the next claim pass fails it as worker_lost (SKY-1053).
+            # a live worker's sweeper thread fails it as worker_lost (SKY-1053).
             for i in range(ARTIFACT_JOB_SLOTS):
                 threading.Thread(
                     target=self._artifact_job_loop, args=(self._sweep_stop,), name=f"artifact-job-{i}", daemon=True

@@ -128,6 +128,8 @@ function markNonAscii(text: string): React.ReactNode {
 // RTL letters reorder the digits and signs around them; code and paths must show in
 // the order that runs. The overflow clip keeps each row's ink inside its own row.
 const LOGICAL_ORDER: React.CSSProperties = { unicodeBidi: "bidi-override", direction: "ltr" };
+// The spec field of the title, as jobSpecText writes it.
+const TITLE_FIELD = "title: ";
 
 /**
  * The exact data of a question. Each line of a value sits in a bordered block
@@ -179,10 +181,18 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
           <div
             key={index}
             className="overflow-hidden whitespace-pre-wrap break-all ps-[6ch] -indent-[6ch]"
-            style={LOGICAL_ORDER}
+            style={row.text.startsWith(TITLE_FIELD) ? undefined : LOGICAL_ORDER}
           >
-            {/* The title is only the card's name, maybe in the user's own script. */}
-            {row.text.startsWith("title: ") ? row.text : markNonAscii(row.text)}
+            {/* The title is only the card's name, maybe in the user's own script; the
+                isolate keeps its letters in their own order. */}
+            {row.text.startsWith(TITLE_FIELD) ? (
+              <>
+                {TITLE_FIELD}
+                <bdi>{row.text.slice(TITLE_FIELD.length)}</bdi>
+              </>
+            ) : (
+              markNonAscii(row.text)
+            )}
           </div>
         ),
       )}

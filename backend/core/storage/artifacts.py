@@ -12,14 +12,15 @@ import hashlib
 import json
 import math
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import Select, delete, false, func, or_, select, text, update
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from .models import (
     AgentConversationModel,
@@ -906,17 +907,19 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-def _job_record(row: ArtifactJobModel) -> ArtifactJobRecord:
+def _job_record(row: ArtifactJobModel, result: Mapping[str, Any] | None = None) -> ArtifactJobRecord:
     """Project a job row into a record.
 
     Args:
         row: The job row.
+        result: The row's progress and summary, read apart from a row loaded
+            without its result; None reads the row's result.
 
     Returns:
         The record.
     """
     request = dict(row.request or {})
-    result = row.result or {}
+    result = (row.result or {}) if result is None else result
     return ArtifactJobRecord(
         id=row.id,
         artifact_id=row.artifact_id,
@@ -933,6 +936,20 @@ def _job_record(row: ArtifactJobModel) -> ArtifactJobRecord:
         request=request,
         created_at=_as_utc(row.created_at),
         updated_at=_as_utc(row.updated_at),
+    )
+
+
+def _job_rows(query: Select[tuple[ArtifactJobModel]]) -> Select[tuple[ArtifactJobModel, Any, Any]]:
+    """Load job rows without their output, which can be 64K characters each.
+
+    Args:
+        query: A select of job rows.
+
+    Returns:
+        The select of each row, without its result, with the progress and the summary.
+    """
+    return query.add_columns(ArtifactJobModel.result["progress"], ArtifactJobModel.result["summary"]).options(
+        defer(ArtifactJobModel.result)
     )
 
 
@@ -1121,8 +1138,8 @@ class ArtifactJobStore:
             if artifact_id is not None:
                 self._artifacts._owned(session, username, artifact_id)
                 query = query.where(ArtifactJobModel.artifact_id == artifact_id)
-            rows = session.scalars(query.order_by(ArtifactJobModel.created_at.desc()).limit(limit))
-            return [_job_record(row) for row in rows]
+            rows = session.execute(_job_rows(query.order_by(ArtifactJobModel.created_at.desc()).limit(limit)))
+            return [_job_record(row, {"progress": progress, "summary": summary}) for row, progress, summary in rows]
 
     def get(self, username: str, job_id: str, artifact_id: str | None = None) -> ArtifactJobRecord:
         """Read one job of the owner.
@@ -1138,8 +1155,17 @@ class ArtifactJobStore:
         Raises:
             ArtifactJobNotFoundError: When the job does not exist for this owner or artifact.
         """
+        if not is_storable(job_id) or (artifact_id is not None and not is_storable(artifact_id)):
+            raise ArtifactJobNotFoundError
+        query = select(ArtifactJobModel).where(ArtifactJobModel.id == job_id, ArtifactJobModel.username == username)
+        if artifact_id is not None:
+            query = query.where(ArtifactJobModel.artifact_id == artifact_id)
         with Session(self._engine) as session:
-            return _job_record(self._owned_job(session, username, job_id, artifact_id))
+            found = session.execute(_job_rows(query)).first()
+            if found is None:
+                raise ArtifactJobNotFoundError
+            row, progress, summary = found
+            return _job_record(row, {"progress": progress, "summary": summary})
 
     def stop(self, username: str, job_id: str, artifact_id: str | None = None) -> ArtifactJobRecord:
         """Stop a queued or running job of the owner; a job that ended stays as it is.
@@ -1469,6 +1495,12 @@ class ArtifactJobStore:
                     ArtifactModel.conversation_id == conversation_id,
                     ArtifactJobModel.username == username,
                     ArtifactJobModel.status.in_(TERMINAL_JOB_STATES),
+                    ArtifactJobModel.result["noticed"].as_boolean(),
+                    # A long chat keeps every delivered job; only the new ones may load.
+                    or_(
+                        ArtifactJobModel.result["delivered"].as_boolean().is_(None),
+                        ArtifactJobModel.result["delivered"].as_boolean() == false(),
+                    ),
                 )
                 .order_by(ArtifactJobModel.updated_at)
                 # Lock only the job rows; the chat's artifacts stay free for other writers.
@@ -1477,8 +1509,6 @@ class ArtifactJobStore:
             taken: list[ArtifactJobRecord] = []
             for row in rows:
                 result = dict(row.result or {})
-                if not result.get("noticed") or result.get("delivered"):
-                    continue
                 result["delivered"] = True
                 row.result = result
                 taken.append(_job_record(row))

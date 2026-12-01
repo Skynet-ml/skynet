@@ -1083,6 +1083,29 @@ def test_a_job_token_of_a_deleted_account_is_401(harness: _Harness) -> None:
     assert (response.status_code, response.json()["code"]) == (401, "auth.account_not_found")
 
 
+def test_a_job_token_cannot_reach_the_signed_in_only_routes(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job token is no sign-in: it cannot start or stop jobs, use connectors, or set a budget or dataset."""
+    artifact_id = harness.artifact()
+    job_id, token = _job_token(harness, artifact_id)
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr("test-secret"))
+    del harness.app.dependency_overrides[get_authenticated_user]
+    headers = {"Authorization": f"Bearer {token}"}
+    base = f"/artifacts/{artifact_id}/bridge"
+    for response in (
+        harness.client.post(f"{base}/jobs", json={"kind": "script", "command": "echo"}, headers=headers),
+        harness.client.get(f"{base}/jobs", headers=headers),
+        harness.client.post(f"{base}/jobs/{job_id}/stop", headers=headers),
+        harness.client.post(
+            f"{base}/connectors/call", json={"connector": "github", "tool": "t", "arguments": {}}, headers=headers
+        ),
+        harness.client.put(f"{base}/connectors/grant", json={"connector": "github", "allowed": True}, headers=headers),
+        harness.client.put(f"{base}/budget", json={"budget_id": "b"}, headers=headers),
+        harness.client.put(f"{base}/dataset", json={"dataset_id": "d"}, headers=headers),
+    ):
+        assert response.status_code == 401, response.text
+    assert ArtifactJobStore(harness.store.engine).get("alice", job_id).status == "running"
+
+
 def test_the_page_starts_lists_and_stops_only_its_own_jobs(harness: _Harness) -> None:
     """The bridge's jobs calls start a job at once and see only this artifact's jobs."""
     first = harness.artifact()
