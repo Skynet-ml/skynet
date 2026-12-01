@@ -1,6 +1,6 @@
 // Client for the artifact routes (SKY-1046), the bridge routes (SKY-1049),
 // the Model block's budget route (SKY-1050), the Connectors block's grant route (SKY-1052)
-// and the job routes (SKY-1053).
+// the job routes (SKY-1053) and the UI library and share routes (SKY-1057).
 // Every artifact call and type of the frontend goes through this module.
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
@@ -10,11 +10,17 @@ import type { BridgeRowWrite, ModelEstimate } from "./bridge-protocol";
 import type {
   Artifact,
   ArtifactRuntimeState,
+  ArtifactSetup,
   ArtifactVersion,
   BridgeDataPage,
   BridgeStorageValue,
   BridgeStorageWrite,
   BridgeWriteResult,
+  LibraryEntry,
+  LibraryOpenResult,
+  LibrarySaveResult,
+  ReceivedShare,
+  SentShare,
 } from "./types";
 
 /**
@@ -42,10 +48,11 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     const params = body?.params && typeof body.params === "object" ? (body.params as Record<string, unknown>) : undefined;
     throw new ArtifactApiError(res.status, typeof body?.code === "string" ? body.code : undefined, params);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
-function send(method: "POST" | "PUT", body: unknown): RequestInit {
+function send(method: "POST" | "PUT" | "PATCH", body: unknown): RequestInit {
   return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 
@@ -129,6 +136,113 @@ export function getArtifactJob(jobId: string): Promise<ArtifactJob> {
 /** Stop one of the user's jobs from the chat's job card. */
 export function stopArtifactJob(jobId: string): Promise<ArtifactJob> {
   return call(`${jobPath(jobId)}/stop`, { method: "POST" });
+}
+
+/** One optimization run that a chat started, for the pane's Background tab (SKY-1069). */
+export interface ChatRun {
+  id: string;
+  name: string;
+  status: string;
+  message: string | null;
+  created_at: string;
+}
+
+/** A piece of a job's output. `offset` is later than asked when the kept tail dropped that part. */
+export interface ArtifactJobOutput {
+  job_id: string;
+  status: string;
+  text: string;
+  offset: number;
+  next_offset: number;
+  total: number;
+}
+
+const chatQuery = (conversationId: string) => `conversation_id=${encodeURIComponent(conversationId)}`;
+
+/** List the caller's jobs of one chat, newest first. Ended jobs stay in the list. */
+export function listChatJobs(conversationId: string): Promise<ArtifactJob[]> {
+  return call(`/artifact-jobs?${chatQuery(conversationId)}`);
+}
+
+/** List the caller's optimization runs that one chat started, newest first. */
+export function listChatRuns(conversationId: string): Promise<ChatRun[]> {
+  return call(`/artifact-jobs/runs?${chatQuery(conversationId)}`);
+}
+
+/** Read a job's output from `offset`. */
+export function readArtifactJobOutput(jobId: string, offset: number, limit = 16 * 1024): Promise<ArtifactJobOutput> {
+  return call(`${jobPath(jobId)}/output?offset=${offset}&limit=${limit}`);
+}
+
+/** Send a message to a running agent job; a 409 `artifacts.jobs.not_messageable` refuses it. */
+export function messageArtifactJob(jobId: string, text: string): Promise<ArtifactJob> {
+  return call(`${jobPath(jobId)}/messages`, send("POST", { text }));
+}
+
+const libraryPath = (entryId: string) => `/artifact-library/${encodeURIComponent(entryId)}`;
+const sharePath = (shareId: string) => `/artifact-library/shares/${encodeURIComponent(shareId)}`;
+
+/** List the caller's UI library, the newest change first. */
+export function listLibrary(): Promise<LibraryEntry[]> {
+  return call("/artifact-library");
+}
+
+/**
+ * Save an artifact's newest version; a later save of the same artifact adds a version.
+ * A title names the entry; without one, an existing entry keeps its name.
+ */
+export function saveToLibrary(artifactId: string, title?: string): Promise<LibrarySaveResult> {
+  return call("/artifact-library", send("POST", { artifact_id: artifactId, title }));
+}
+
+export function renameLibraryEntry(entryId: string, title: string): Promise<LibraryEntry> {
+  return call(libraryPath(entryId), send("PATCH", { title }));
+}
+
+export function deleteLibraryEntry(entryId: string): Promise<void> {
+  return call(libraryPath(entryId), { method: "DELETE" });
+}
+
+/** Open a saved UI as a new artifact of one chat, with empty storage and no budget. */
+export function openLibraryEntry(entryId: string, conversationId: string): Promise<LibraryOpenResult> {
+  return call(`${libraryPath(entryId)}/open`, send("POST", { conversation_id: conversationId }));
+}
+
+/** Share an artifact's newest version by email. The answer is the same for an unknown email. */
+export function shareArtifact(artifactId: string, email: string): Promise<{ result: "sent" }> {
+  return call("/artifact-library/shares", send("POST", { artifact_id: artifactId, email }));
+}
+
+export function listSentShares(artifactId: string): Promise<SentShare[]> {
+  return call(`/artifact-library/shares/sent?artifact_id=${encodeURIComponent(artifactId)}`);
+}
+
+/** Stop a share that the receiver did not answer yet. */
+export function stopShare(shareId: string): Promise<SentShare> {
+  return call(`${sharePath(shareId)}/stop`, { method: "POST" });
+}
+
+export function listReceivedShares(): Promise<ReceivedShare[]> {
+  return call("/artifact-library/shares/received");
+}
+
+/** Accept a share: it becomes a library entry, or the next version of one. It makes no chat. */
+export function acceptShare(shareId: string): Promise<LibrarySaveResult> {
+  return call(`${sharePath(shareId)}/accept`, { method: "POST" });
+}
+
+export function declineShare(shareId: string): Promise<void> {
+  return call(`${sharePath(shareId)}/decline`, { method: "POST" });
+}
+
+/** Read an artifact's setup stage. A `null` state means the artifact did not come from a share. */
+export function getArtifactSetup(artifactId: string): Promise<ArtifactSetup> {
+  return call(`${one(artifactId)}/setup`);
+}
+
+/** Confirm a shared UI's setup stage with the receiver's network choice. */
+export function confirmArtifactSetup(artifactId: string, network: boolean): Promise<ArtifactSetup> {
+  return call(`${one(artifactId)}/setup/confirm`, send("POST", { network }));
 }
 
 /**

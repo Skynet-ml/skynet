@@ -5,10 +5,12 @@ import * as React from "react";
 import {
   queueAgentPrompt,
   turnState,
+  useGeneralistPanelStateOptional,
   useWizardStateOptional,
   type DraftFiles,
 } from "@/features/agent-panel";
 import { PaneHost } from "@/features/artifacts";
+import { parseSourceKey } from "@/shared/lib/api-route";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
@@ -175,6 +177,10 @@ export function AgenticIde({
   host?: RepoHostLink | null;
 }) {
   const agent = useWizardStateOptional();
+  const chatKey = useGeneralistPanelStateOptional()?.activeChatId ?? null;
+  // The Background tab reads the local backend, so a hosted chat has no jobs there.
+  const chatSource = chatKey ? parseSourceKey(chatKey) : null;
+  const conversationId = chatSource?.source === "local" ? chatSource.id : null;
   const setViewChanges = agent?.setViewChanges;
   const setRepoBase = agent?.setRepoBase;
   const setDraftFiles = agent?.setDraftFiles;
@@ -514,6 +520,7 @@ export function AgenticIde({
       onOpen={revealArtifact}
       onSendError={queueAgentPrompt}
       onShowChat={showChat}
+      conversationId={conversationId}
     />
   );
 

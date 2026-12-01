@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -417,6 +418,52 @@ def test_the_build_network_is_off_unless_the_manifest_asks(world: World) -> None
     world.open(record)
     state = world.runtime.state(record, 1, record.content)
     assert (state.state, state.error_code) == ("build_failed", "artifacts.runtime.network_unsupported")
+
+
+def test_a_shared_app_builds_offline_until_its_receiver_turns_the_network_on(world: World) -> None:
+    """A received app's manifest cannot turn the network on; the receiver's setup choice does (SKY-1057)."""
+    record = world.app({**BUNDLE, "network": True})
+    received = replace(record, setup_state="confirmed", network_enabled=False)
+    assert world.open(received).network is False
+    allowed = world.app({**BUNDLE, "network": True})
+    world.open(replace(allowed, setup_state="confirmed", network_enabled=True))
+    assert [spec.network_disabled for spec in world.opener.specs] == [True, False]
+
+
+def test_a_build_that_failed_offline_builds_again_once_the_receiver_turns_the_network_on(world: World) -> None:
+    """A kept offline failure is not the result after the receiver turns the network on (SKY-1057)."""
+    works = world.opener.answer
+    world.opener.answer = lambda _box, command: (
+        CommandResult(2, "", "fetch failed") if "npm" in command else CommandResult(0)
+    )
+    record = world.app({**BUNDLE, "network": True})
+    offline = replace(record, setup_state="confirmed", network_enabled=False)
+    world.open(offline)
+    assert world.open(offline).state == "build_failed"
+    assert len(world.opener.boxes) == 1
+    online = replace(record, setup_state="confirmed", network_enabled=True)
+    assert world.runtime.state(online, 1, online.content).state == "stopped"
+    world.opener.answer = works
+    assert world.open(online).state == "building"
+    assert world.runtime.state(online, 1, online.content).state == "built"
+    assert [spec.network_disabled for spec in world.opener.specs] == [True, False]
+
+
+def test_a_failed_build_from_before_the_network_key_stays_kept(world: World) -> None:
+    """A failed row with no network key stays the result of a network app and starts no box (SKY-1057)."""
+    record = world.app({**BUNDLE, "network": True})
+    request = {"runtime": "build", "version": 1}
+    save_runtime_job(
+        world.engine,
+        artifact_id=record.id,
+        username="alice",
+        request=request,
+        status="build_failed",
+        error_code="artifacts.runtime.build_failed",
+    )
+    assert world.runtime.state(record, 1, record.content).state == "build_failed"
+    assert world.open(record).state == "build_failed"
+    assert world.opener.boxes == []
 
 
 def test_an_untyped_network_error_stays_transient(world: World) -> None:

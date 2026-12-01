@@ -3,8 +3,9 @@
 The routes run on in-memory SQLite with foreign keys on, as in Postgres. The
 tests cover the owner check, schema rejection, paging,
 column create, a write by a non-owner of the dataset, a write conflict, the
-storage limits and the dataset bind. The Model block tests (SKY-1050) run
-the real budget ledger and dispatch; only the provider is a mock transport.
+storage limits, the dataset bind and the setup gate of a shared UI
+(SKY-1057). The Model block tests (SKY-1050) run the real budget ledger and
+dispatch; only the provider is a mock transport.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from ...connectors.base import Entry
 from ...connectors.vault import ConnectorVault
 from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
-from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES, ArtifactJobStore
+from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES, SETUP_PENDING, ArtifactJobStore, ArtifactLibraryStore
 from ...storage.dataset_library import DatasetBusyError, DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
 from ...storage.models import (
     AgentConversationModel,
@@ -551,6 +552,36 @@ def model(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Provider:
 
 
 _CALL = {"model": "fixture/text", "prompt": "label this", "max_tokens": 100}
+
+
+def test_a_shared_ui_uses_the_bridge_only_after_its_setup_stage(harness: _Harness, model: _Provider) -> None:
+    """While the setup stage is pending, data, storage and model calls get the artifact 404; the confirm opens them."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    with Session(harness.store.engine) as session:
+        session.get(ArtifactModel, artifact_id).setup_state = SETUP_PENDING
+        session.commit()
+    base = f"/artifacts/{artifact_id}/bridge"
+
+    def calls() -> list[httpx.Response]:
+        """Call each gated route once.
+
+        Returns:
+            The responses: data read, storage set, storage get, budget, model call.
+        """
+        return [
+            harness.client.post(f"{base}/data/read", json={}),
+            harness.client.put(f"{base}/storage", json={"key": "k", "value": 1}),
+            harness.client.get(f"{base}/storage", params={"key": "k"}),
+            harness.client.put(f"{base}/budget", json={"cap_cents": 500}),
+            harness.client.post(f"{base}/model/call", json=_CALL),
+        ]
+
+    assert [(r.status_code, r.json()["code"]) for r in calls()] == [(404, "artifacts.not_found")] * 5
+    assert model.posts == []
+    ArtifactLibraryStore(harness.store.engine).confirm_setup("alice", artifact_id, network=False)
+    read, stored, got, cap, call = calls()
+    assert [r.status_code for r in (read, stored, got, cap, call)] == [200] * 5
+    assert (got.json()["value"], call.json()["text"]) == (1, "spam")
 
 
 def test_the_first_call_asks_for_a_budget_with_a_default_and_an_estimate(harness: _Harness, model: _Provider) -> None:

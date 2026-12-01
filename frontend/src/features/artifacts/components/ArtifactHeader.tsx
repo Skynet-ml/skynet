@@ -42,7 +42,7 @@ export function kindLabel(kind: ArtifactKind | null): string {
   }
 }
 
-/** The artifact's header: title, version menu, Preview and Code, copy and download. */
+/** The artifact's header: title, version menu, Preview and Code, the library and share actions, copy and download. */
 export function ArtifactHeader({
   title,
   kind,
@@ -50,6 +50,7 @@ export function ArtifactHeader({
   view,
   onView,
   versions,
+  actions,
   onBack,
 }: {
   title: string;
@@ -60,6 +61,8 @@ export function ArtifactHeader({
   onView: (view: ArtifactView) => void;
   /** The version menu, once the versions loaded. */
   versions?: React.ReactNode;
+  /** "Save to library" and Share (SKY-1057); absent while nothing saved shows. */
+  actions?: React.ReactNode;
   /** The phone view's way back to the chat. */
   onBack?: () => void;
 }) {
@@ -139,6 +142,7 @@ export function ArtifactHeader({
               {msg("artifacts.code")}
             </button>
           </div>
+          {actions}
           <Button
             variant="ghost"
             size="icon-sm"
