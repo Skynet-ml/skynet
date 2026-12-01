@@ -1177,7 +1177,51 @@ def test_the_mac_workspace_gets_the_checkout_at_repo(tmp_path: Path, github: dic
     assert not (workspace / "repo").is_symlink()
     assert sorted(p.name for p in (workspace / "repo").rglob("*")) == ["app.py", "src"]
     assert (outside / "keep.txt").read_text() == "keep"
-    assert not [p.name for p in workspace.iterdir() if p.name.startswith(".skynet-repo")]
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
+    runner.close()
+
+
+def test_the_mac_checkout_unpacks_outside_the_workspace_and_never_follows_a_raced_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, github: dict[str, Any]
+) -> None:
+    """Check that the unpack folder is private and outside the workspace, and a link raced in at repo/ is never followed."""
+    workspace = tmp_path / "ws"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    unpacked: list[tuple[Path, int]] = []
+    extract = tarfile.TarFile.extractall
+
+    def spy_extract(tar: tarfile.TarFile, path: str | Path, *args: Any, **kwargs: Any) -> None:
+        """Record where the checkout unpacks, then unpack it."""
+        unpacked.append((Path(path), Path(path).stat().st_mode & 0o777))
+        extract(tar, path, *args, **kwargs)
+
+    remove = module._remove_repo_at
+
+    def race_a_link(fd: int) -> None:
+        """Remove repo/, then plant a link there, as a command could between the removal and the move."""
+        remove(fd)
+        (workspace / "repo").symlink_to(outside)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", spy_extract)
+    monkeypatch.setattr(module, "_remove_repo_at", race_a_link)
+    _set_repo(runner, "main")
+    result = runner.exec_command("true")
+    [(folder, mode)] = unpacked
+    assert folder.parent == tmp_path
+    assert mode == 0o700
+    # The move refuses to put a folder over the link, so the copy fails safe and the next turn tries again.
+    assert "the repository checkout is not in the workspace" in result
+    # The cleanup removal races a link in again; the link stays a link, and nothing goes into its target.
+    assert (workspace / "repo").is_symlink()
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
+    monkeypatch.setattr(module, "_remove_repo_at", remove)
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert (workspace / "repo" / "README.md").read_bytes() == b"hello"
     runner.close()
 
 
@@ -1194,7 +1238,8 @@ def test_an_oversize_repository_leaves_no_mac_checkout(
     _set_repo(runner, "big")
     result = runner.exec_command("true")
     assert "too large for the chat workspace" in result
-    assert not [p.name for p in workspace.iterdir() if p.name.startswith(("repo", ".skynet-repo"))]
+    assert not [p.name for p in workspace.iterdir() if p.name == "repo"]
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
     runner.close()
 
 

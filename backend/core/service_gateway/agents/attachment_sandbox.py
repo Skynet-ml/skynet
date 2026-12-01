@@ -28,6 +28,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import tarfile
 import tempfile
 import threading
@@ -760,36 +761,71 @@ def _write_inside(root: Path, relative: str, data: bytes) -> None:
         os.close(fd)
 
 
+def _remove_repo_at(workspace_fd: int) -> None:
+    """Remove ``repo/`` relative to an open workspace folder, and never follow a link that a command put there.
+
+    Args:
+        workspace_fd: The open workspace folder.
+    """
+    try:
+        info = os.stat(REPO_FOLDER, dir_fd=workspace_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(info.st_mode):
+        shutil.rmtree(REPO_FOLDER, dir_fd=workspace_fd)
+    else:
+        os.unlink(REPO_FOLDER, dir_fd=workspace_fd)
+
+
+def _open_workspace(workspace: Path) -> int:
+    """Open the workspace folder without following a link.
+
+    Args:
+        workspace: The chat's folder.
+
+    Returns:
+        The open folder's descriptor; the caller closes it.
+    """
+    return os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
 def _remove_local_repo(workspace: Path) -> None:
     """Remove the Mac workspace's ``repo/``, and never follow a link that a command put there.
 
     Args:
         workspace: The chat's folder.
     """
-    target = workspace / REPO_FOLDER
-    if target.is_symlink() or target.is_file():
-        target.unlink()
-    elif target.is_dir():
-        shutil.rmtree(target)
+    fd = _open_workspace(workspace)
+    try:
+        _remove_repo_at(fd)
+    finally:
+        os.close(fd)
 
 
 def _put_local_repo(workspace: Path, archive: bytes) -> None:
     """Unpack a checkout's archive into the Mac workspace at ``repo/``, in place of any older checkout.
 
-    The files unpack into a new temp folder first, so a failed copy leaves no
-    part of the checkout. The ``data`` filter refuses links and paths that
+    The files unpack into a new private folder next to the workspace, where a
+    sandboxed command cannot write, so a command cannot plant a link in the
+    unpack path. One rename then moves the folder in, so a failed copy leaves
+    no part of the checkout. The ``data`` filter refuses links and paths that
     leave the folder, as a second guard after :func:`.repo_browser.checkout_tarball`.
 
     Args:
         workspace: The chat's folder.
         archive: The gzip tar archive from :func:`.repo_browser.checkout_tarball`.
     """
-    temp = Path(tempfile.mkdtemp(prefix=f"{_REPO_TEMP}.", dir=workspace))
+    temp = Path(tempfile.mkdtemp(prefix=f"{_REPO_TEMP}.", dir=workspace.parent))
     try:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
             tar.extractall(temp, filter="data")
-        _remove_local_repo(workspace)
-        temp.replace(workspace / REPO_FOLDER)
+        fd = _open_workspace(workspace)
+        try:
+            _remove_repo_at(fd)
+            # A link a command puts at repo/ after the removal is replaced by the rename, never followed.
+            os.rename(temp, REPO_FOLDER, dst_dir_fd=fd)
+        finally:
+            os.close(fd)
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise

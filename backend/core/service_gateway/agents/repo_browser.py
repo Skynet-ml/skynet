@@ -778,16 +778,32 @@ def checkout_tarball(data: bytes) -> bytes:
         A gzip tar archive of the kept folders and files.
 
     Raises:
-        RepoCheckoutError: The archive is not readable, or its files sum above :data:`REPO_CHECKOUT_BYTES`.
+        RepoCheckoutError: The archive is not readable, holds more than
+            :data:`FOLDER_ENTRIES_MAX` entries, or its unpacked stream passes
+            :data:`REPO_CHECKOUT_BYTES`.
     """
     out = io.BytesIO()
-    total = 0
+    entries = 0
     try:
         with (
-            tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as source,
+            tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as source,
             tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as target,
         ):
-            for member in source:
+            while (member := source.next()) is not None:
+                # A stream read keeps every member it read; a hostile archive of empty entries would fill memory.
+                source.members.clear()
+                entries += 1
+                if entries > FOLDER_ENTRIES_MAX:
+                    raise RepoCheckoutError(
+                        f"The repository has more than {FOLDER_ENTRIES_MAX} entries, "
+                        "so it is too large for the chat workspace."
+                    )
+                # The offset counts headers, folders and dropped members too, not only the kept files.
+                if source.offset > REPO_CHECKOUT_BYTES:
+                    raise RepoCheckoutError(
+                        f"The repository holds more than {REPO_CHECKOUT_BYTES / 1024**3:g} GB of files, "
+                        "so it is too large for the chat workspace."
+                    )
                 parts = PurePosixPath(member.name).parts
                 if len(parts) < 2 or member.name.startswith("/") or ".." in parts:
                     continue
@@ -799,12 +815,6 @@ def checkout_tarball(data: bytes) -> bytes:
                     info.type, info.mode = tarfile.DIRTYPE, 0o755
                     target.addfile(info)
                     continue
-                total += member.size
-                if total > REPO_CHECKOUT_BYTES:
-                    raise RepoCheckoutError(
-                        f"The repository holds more than {REPO_CHECKOUT_BYTES / 1024**3:g} GB of files, "
-                        "so it is too large for the chat workspace."
-                    )
                 info.size, info.mode = member.size, 0o755 if member.mode & 0o111 else 0o644
                 target.addfile(info, source.extractfile(member))
     except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:

@@ -699,14 +699,66 @@ def test_a_checkout_keeps_only_folders_and_files_inside_the_top_folder() -> None
     }
 
 
+def _stream_bytes(archive: bytes) -> int:
+    """Return the unpacked bytes that a tar read uses up to the end of its last member.
+
+    Args:
+        archive: A gzip tar archive.
+
+    Returns:
+        The offset after the last member's data.
+    """
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        tar.getmembers()
+        return tar.offset
+
+
 def test_a_checkout_above_the_workspace_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that files that sum above the cap give a clear error, and files at the cap pass."""
+    """Check that an archive whose unpacked stream passes the cap gives a clear error, and one at the cap passes."""
     archive = _tarball([_member("top/a.bin"), _member("top/b.bin")], {"top/a.bin": b"a" * 600, "top/b.bin": b"b" * 400})
-    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 1000)
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", _stream_bytes(archive))
     assert set(_unpacked(checkout_tarball(archive))) == {"a.bin", "b.bin"}
-    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 999)
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", _stream_bytes(archive) - 1)
     with pytest.raises(RepoCheckoutError, match="too large for the chat workspace"):
         checkout_tarball(archive)
+
+
+def test_a_checkout_of_empty_entries_counts_their_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that folders and dropped links with no file bytes still count against the size cap."""
+    members = [_member(f"top/d{i}/", tarfile.DIRTYPE) for i in range(50)]
+    members += [_member(f"top/l{i}", tarfile.SYMTYPE, link="/etc/passwd") for i in range(50)]
+    archive = _tarball(members, {})
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 10_000)
+    with pytest.raises(RepoCheckoutError, match="too large for the chat workspace"):
+        checkout_tarball(archive)
+
+
+def test_a_checkout_above_the_entry_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that an archive with more entries than the cap gives a clear error, and one at the cap passes."""
+    archive = _tarball([_member("top/", tarfile.DIRTYPE), _member("top/a"), _member("top/b")], {"top/a": b"a"})
+    monkeypatch.setattr(repo_browser, "FOLDER_ENTRIES_MAX", 3)
+    assert set(_unpacked(checkout_tarball(archive))) == {"a", "b"}
+    monkeypatch.setattr(repo_browser, "FOLDER_ENTRIES_MAX", 2)
+    with pytest.raises(RepoCheckoutError, match="more than 2 entries"):
+        checkout_tarball(archive)
+
+
+def test_a_checkout_read_keeps_no_member_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the read clears each member it reads, so a long archive does not fill memory."""
+    archive = _tarball([_member(f"top/f{i}") for i in range(20)], {})
+    sizes: list[int] = []
+    read = tarfile.TarFile.next
+
+    def spy_next(tar: tarfile.TarFile) -> tarfile.TarInfo | None:
+        """Record how many members the read holds, then read the next one."""
+        if isinstance(tar.fileobj, tarfile._Stream):
+            sizes.append(len(tar.members))
+        return read(tar)
+
+    monkeypatch.setattr(tarfile.TarFile, "next", spy_next)
+    assert len(_unpacked(checkout_tarball(archive))) == 20
+    assert sizes
+    assert max(sizes) <= 1
 
 
 def test_a_checkout_that_is_not_an_archive_is_refused() -> None:
