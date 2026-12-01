@@ -51,7 +51,6 @@ La biblioteca muestra tus conjuntos de datos. Usa **Buscar por nombre** para fil
 
 Cuando seleccionas un conjunto de datos, aparecen estas acciones:
 
-- **Etiquetar este conjunto de datos** abre el [etiquetador](/docs/guides/tagger) con este conjunto de datos.
 - **Editar datos** abre el editor de conjuntos de datos.
 - **Compartir** abre el cuadro de diálogo para compartir.
 - **Cambiar nombre** cambia el nombre del conjunto de datos.
@@ -88,9 +87,9 @@ Haz clic en **Volver a la biblioteca** cuando termines.
 
 Si tienes el rol de Lector en un conjunto de datos compartido, el editor se abre en modo de solo lectura. Para cambiar los datos, pide al propietario el rol de Editor, o usa **Guardar una copia**.
 
-### Etiquetar con IA
+### Etiquetar con el agente
 
-El editor tiene la acción **Etiquetar con IA**. Abre el etiquetador, donde un modelo de IA te ayuda a añadir etiquetas. Consulta [Etiquetar datos con el etiquetador](/docs/guides/tagger).
+Para añadir etiquetas, pide al agente en el [panel del agente](/docs/guides/agent-panel) que etiquete el conjunto de datos. El agente crea una vista de etiquetado para él.
 
 ## Fijar los roles de columna
 
@@ -153,5 +152,5 @@ Usa **Transferir la propiedad** para dar el conjunto de datos a otra persona. Sk
 ## Próximos pasos
 
 - [Inicia una ejecución con el asistente](/docs/guides/submit) con tu conjunto de datos.
-- [Etiqueta datos con el etiquetador](/docs/guides/tagger) si tus filas aún no tienen etiquetas.
+- [Pide al agente que etiquete tus datos](/docs/guides/agent-panel) si tus filas aún no tienen etiquetas.
 - Lee sobre los [evaluadores](/docs/concepts/scorers) para elegir cómo compara Skynet las salidas.

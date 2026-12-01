@@ -64,7 +64,6 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
     "/settings/user-preferences",
     "/share",
     "/shared-with-me",
-    "/tagging-sessions",
     "/transcribe",
     "/usage",
     "/users/search",

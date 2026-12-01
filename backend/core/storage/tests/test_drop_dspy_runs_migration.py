@@ -51,7 +51,7 @@ def _load_migration() -> ModuleType:
 migration = _load_migration()
 
 _DEAD = ("dspy-run", "grid-parent", "grid-pair", "unified-run")
-_LIVE = ("repo-run", "tagging-run", "untyped-run")
+_LIVE = ("repo-run", "other-run", "untyped-run")
 
 
 @pytest.fixture
@@ -127,7 +127,7 @@ def _seed(connection: Connection) -> None:
         {"optimization_id": "grid-pair", "optimization_type": "run", "payload": {}},
         {"optimization_id": "unified-run", "optimization_type": "blackbox", "payload": {"payload_kind": "unified_v1"}},
         {"optimization_id": "repo-run", "optimization_type": "blackbox", "payload": {"objective": "x"}},
-        {"optimization_id": "tagging-run", "optimization_type": "tagging_autotag", "payload": {}},
+        {"optimization_id": "other-run", "optimization_type": "other", "payload": {}},
         {"optimization_id": "untyped-run", "optimization_type": None, "payload": None},
     ]
     connection.execute(tables["jobs"].insert(), jobs)

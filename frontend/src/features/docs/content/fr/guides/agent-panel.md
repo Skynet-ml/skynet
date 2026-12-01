@@ -29,7 +29,6 @@ L'agent peut lire :
 - Vos exécutions, leurs journaux et leurs résultats de test.
 - Les statistiques et le solde de votre portefeuille.
 - Les jeux de données de votre bibliothèque et les résultats de recherche publics.
-- Vos sessions d'étiquetage (en lecture seule).
 - Les jeux de données d'exemple, le catalogue des moteurs et le catalogue des optimiseurs.
 
 L'agent peut aussi agir. Les actions sûres comprennent :

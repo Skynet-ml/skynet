@@ -1,12 +1,11 @@
 import type { StorageItem } from "@/shared/lib/api";
 import { msg, type MessageKey } from "@/shared/lib/messages";
-import { ChatText, Database, FileText, Sparkle, Tag, type Icon } from "@/shared/ui/icons";
+import { ChatText, Database, FileText, Sparkle, type Icon } from "@/shared/ui/icons";
 
 /** Storage categories, mirroring the backend ``STORAGE_CATEGORIES``. */
 export type StorageCategory =
   | "optimizations"
   | "datasets"
-  | "tagging_sessions"
   | "agent_chats"
   | "staged_uploads";
 
@@ -35,13 +34,6 @@ export const CATEGORY_META: Record<StorageCategory, StorageCategoryMeta> = {
     itemType: "dataset",
     icon: Database,
     swatch: "bg-chart-2",
-  },
-  tagging_sessions: {
-    label: "storage.category.tagging_sessions",
-    description: "storage.category.desc.tagging_sessions",
-    itemType: "tagging_session",
-    icon: Tag,
-    swatch: "bg-chart-4",
   },
   agent_chats: {
     label: "storage.category.agent_chats",

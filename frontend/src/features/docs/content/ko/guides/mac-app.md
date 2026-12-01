@@ -93,10 +93,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 > [!WARNING]
 > **전체 액세스**에서는 CLI가 내가 접근할 수 있는 모든 파일을 읽고, 바꾸고, 삭제할 수 있으며 네트워크에도 접근할 수 있습니다. Claude의 acceptEdits 모드는 **작업 공간만**에서도 네트워크를 격리하지 않습니다.
 
-### 앱에서 태깅하기
-
-Mac 앱에서 AI 태깅을 하려면 자신의 제공업체 키가 필요합니다. **내 키 사용**에서 모델을 선택하세요. [태거로 데이터 라벨링](/docs/guides/tagger)을 참고하세요.
-
 ## Skynet 계정에 연결하기
 
 계정 없이도 앱을 사용할 수 있습니다. 그러려면 **Use without signing in**을 클릭합니다. 호스팅된 계정과 동기화하려면 앱을 연결하세요.

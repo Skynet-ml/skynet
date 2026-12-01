@@ -1,15 +1,14 @@
 /**
- * Tracks the session/run the user was most recently looking at, per kind, so the
- * sidebar's "Text tagging" and "Optimize" nav buttons can resume it on click —
+ * Tracks the run the user was most recently looking at, per kind, so the
+ * sidebar's "Optimize" nav button can resume it on click —
  * but only within a short window after the user left it. Past that window the
  * button falls back to starting something new. State lives in localStorage so it
  * survives a reload and is read at click time (the window is measured live).
  */
 
-type RecentKind = "tagger" | "optimization";
+type RecentKind = "optimization";
 
 const STORAGE_KEY: Record<RecentKind, string> = {
-  tagger: "app.recent.tagger",
   optimization: "app.recent.optimization",
 };
 

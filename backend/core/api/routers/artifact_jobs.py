@@ -9,7 +9,6 @@ The ``agent``-tagged routes are the generalist's job tools: ``job_start``,
 card polls the untagged ``GET /artifact-jobs/{id}``. The artifact page starts
 and stops jobs through the bridge, which shares :func:`start_job`.
 
-The router has no routes while ``artifacts_enabled`` is off.
 Hidden from the public Scalar reference.
 """
 
@@ -310,7 +309,7 @@ def list_jobs(engine: Engine, user: AuthenticatedUser, artifact_id: str | None) 
 
 
 def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
-    """Build the artifact job routes, or an empty router while ``artifacts_enabled`` is off.
+    """Build the artifact job routes.
 
     Args:
         job_store: Storage backend whose ``engine`` holds the artifact tables.
@@ -319,8 +318,6 @@ def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
         The router.
     """
     router = APIRouter()
-    if not settings.artifacts_enabled:
-        return router
     engine = job_store.engine
     jobs = ArtifactJobStore(engine)
 

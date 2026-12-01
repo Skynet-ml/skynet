@@ -17,7 +17,6 @@ PREFERENCE_KEYS = (
     "lite_mode",
     "wizard_code_assist",
     "wizard_split_mode",
-    "tagger_assist",
 )
 
 

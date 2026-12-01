@@ -77,11 +77,11 @@ test("old keys are copied to their new names and kept for rollback", () => {
 test("prefixed keys keep their suffix", () => {
   const session = memoryStorage({
     "skynet-layout:runs": '{"groups":[2]}',
-    "skynet.tagger.interview.locale-reset:s1": "1",
+    "skynet-run-kind:s1": "1",
   });
   migrateLegacyNames({ sessionStorage: session }, LEGACY_NAMES_PLAN);
   assert.equal(session.getItem("app-layout:runs"), '{"groups":[2]}');
-  assert.equal(session.getItem("app.tagger.interview.locale-reset:s1"), "1");
+  assert.equal(session.getItem("app-run-kind:s1"), "1");
 });
 
 test("a value already saved under the new name wins", () => {

@@ -94,7 +94,7 @@ class _Harness:
 
 @pytest.fixture
 def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Harness]:
-    """Build a harness with the switch on and a ticket secret.
+    """Build a harness with a ticket secret.
 
     Args:
         monkeypatch: Pytest monkeypatch.
@@ -102,15 +102,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Harness]:
     Yields:
         The harness.
     """
-    monkeypatch.setattr(settings, "artifacts_enabled", True)
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr("synthetic-test-secret"))
     return _Harness()
-
-
-def test_the_routes_are_absent_when_the_switch_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With ``artifacts_enabled`` off the router has no routes."""
-    monkeypatch.setattr(settings, "artifacts_enabled", False)
-    assert create_artifact_runtime_router(job_store=MemStore()).routes == []
 
 
 def test_open_builds_the_bundle_and_the_frame_path_serves_its_files(harness: _Harness) -> None:

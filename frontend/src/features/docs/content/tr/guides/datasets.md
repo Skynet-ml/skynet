@@ -51,7 +51,6 @@ Kitaplık veri kümelerinizi listeler. Listeyi filtrelemek için **Ada göre ara
 
 Bir veri kümesini seçtiğinizde şu eylemler görünür:
 
-- **Bu veri kümesini etiketle**, [etiketleyiciyi](/docs/guides/tagger) bu veri kümesiyle açar.
 - **Veriyi düzenle**, veri kümesi düzenleyicisini açar.
 - **Paylaş**, paylaşım iletişim kutusunu açar.
 - **Yeniden adlandır**, veri kümesinin adını değiştirir.
@@ -88,9 +87,9 @@ Düzenleyici değişikliklerinizi her düzenlemeden kısa bir süre sonra otomat
 
 Paylaşılan bir veri kümesinde Görüntüleyici rolünüz varsa düzenleyici salt okunur modda açılır. Verileri değiştirmek için sahipten Düzenleyici rolünü isteyin veya **Kopyasını kaydet** seçeneğini kullanın.
 
-### Yapay zekâ ile etiketleyin
+### Aracı ile etiketleyin
 
-Düzenleyicide bir **Yapay zekâ ile etiketle** eylemi vardır. Bu eylem etiketleyiciyi açar; orada bir yapay zekâ modeli etiket eklemenize yardım eder. Bkz. [Etiketleyiciyle veri etiketleyin](/docs/guides/tagger).
+Etiket eklemek için [aracı panelinde](/docs/guides/agent-panel) aracıdan veri kümesini etiketlemesini isteyin. Aracı, veri kümesi için bir etiketleme görünümü oluşturur.
 
 ## Sütun rollerini belirleyin
 
@@ -153,5 +152,5 @@ Veri kümesini başka bir kişiye vermek için **Sahipliği devret** seçeneğin
 ## Sonraki adımlar
 
 - Veri kümenizle [çalıştırma gönderin](/docs/guides/submit).
-- Satırlarınızın henüz etiketi yoksa [etiketleyiciyle veri etiketleyin](/docs/guides/tagger).
+- Satırlarınızın henüz etiketi yoksa [aracıdan verilerinizi etiketlemesini isteyin](/docs/guides/agent-panel).
 - Skynet'in çıktıları nasıl karşılaştıracağını seçmek için [puanlayıcılar](/docs/concepts/scorers) hakkında okuyun.

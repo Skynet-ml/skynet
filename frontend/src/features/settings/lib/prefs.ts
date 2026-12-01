@@ -9,18 +9,12 @@ export interface UserPrefs {
   wizardCodeAssist: CodeAssistDefault;
   wizardSplitMode: SplitModeDefault;
   agentTrustMode: TrustModeDefault;
-  // AI co-tagging in the tagger: the master toggle (off = today's fully
-  // manual tagger).
-  taggerAssist: boolean;
-  // The Mac app's last composer pick that a message used (agent panel,
-  // tagger interview): a model id, or null for the catalog's default. New
+  // The Mac app's last composer pick that a message used (agent panel):
+  // a model id, or null for the catalog's default. New
   // conversations start on it; see composerSeed.
   composerModel: string | null;
   // Companion thinking level for composerModel; null runs the model default.
   composerEffort: string | null;
-  // Seed for the assist model in new tagging sessions; empty name = the
-  // server's default tagging model.
-  taggerAssistModel: ModelConfig;
   // Seeds for the Optimizer step of a new optimization. The engine applies
   // only when it fits the task (else Auto); an empty model name means the
   // catalog's default model; null runs means the wizard's own default.
@@ -31,13 +25,12 @@ export interface UserPrefs {
 }
 
 export type AgentPreferencePatch = Partial<
-  Pick<UserPrefs, "wizardCodeAssist" | "wizardSplitMode" | "taggerAssist">
+  Pick<UserPrefs, "wizardCodeAssist" | "wizardSplitMode">
 >;
 
 const AGENT_PREFERENCE_FIELDS: Record<string, keyof AgentPreferencePatch> = {
   wizard_code_assist: "wizardCodeAssist",
   wizard_split_mode: "wizardSplitMode",
-  tagger_assist: "taggerAssist",
 };
 
 function parsePreferenceResult(value: unknown): Record<string, unknown> | null {
@@ -69,8 +62,6 @@ export function parseAgentPreferencePatch(value: unknown): AgentPreferencePatch 
       Object.assign(patch, { [localKey]: rawValue });
     } else if (localKey === "wizardSplitMode" && (rawValue === "auto" || rawValue === "manual")) {
       Object.assign(patch, { [localKey]: rawValue });
-    } else if (typeof rawValue === "boolean") {
-      Object.assign(patch, { [localKey]: rawValue });
     }
   }
   return patch;
@@ -80,10 +71,8 @@ export const PREF_KEYS: Record<keyof UserPrefs, string> = {
   wizardCodeAssist: "app.prefs.wizard.code-assist",
   wizardSplitMode: "app.prefs.wizard.split-mode",
   agentTrustMode: "app.prefs.agent.trust-mode",
-  taggerAssist: "app.prefs.tagger.assist",
   composerModel: "app.prefs.composer.model",
   composerEffort: "app.prefs.composer.effort",
-  taggerAssistModel: "app.prefs.tagger.assist-model",
   optimizerEngine: "app.prefs.optimizer.engine",
   optimizerTaskModel: "app.prefs.optimizer.task-model",
   optimizerReflectionModel: "app.prefs.optimizer.reflection-model",
@@ -94,12 +83,10 @@ export const DEFAULT_PREFS: UserPrefs = {
   wizardCodeAssist: "auto",
   wizardSplitMode: "auto",
   agentTrustMode: "ask",
-  taggerAssist: true,
   // The backend runs the catalog's best-value default, which moves with
   // live prices and benchmarks.
   composerModel: null,
   composerEffort: null,
-  taggerAssistModel: { name: "" },
   optimizerEngine: "auto",
   optimizerTaskModel: { name: "" },
   optimizerReflectionModel: { name: "" },

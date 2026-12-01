@@ -73,7 +73,6 @@ Reference facts for coding agents. The always-on rules are in `AGENTS.md`.
 │       │   ├── optimizations/    Job detail route
 │       │   ├── share/            Shared optimization route
 │       │   ├── submit/           Optimization submission route
-│       │   ├── tagger/           Tagging session and share routes
 │       │   ├── explore/          Public dataset discovery
 │       │   ├── storage/          Account storage management
 │       │   ├── login/            Sign-in and account recovery UI
@@ -84,7 +83,6 @@ Reference facts for coding agents. The always-on rules are in `AGENTS.md`.
 │       │   ├── optimizations/    Results, logs, compare, and export UI
 │       │   ├── dashboard/        Job list, analytics, and bulk actions
 │       │   ├── datasets/         Dataset library and editor
-│       │   ├── tagger/           Assisted tagging sessions
 │       │   ├── storage/          Storage usage and quota controls
 │       │   ├── explore/          Dataset discovery experience
 │       │   ├── auth/ billing/ settings/

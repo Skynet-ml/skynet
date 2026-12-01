@@ -93,10 +93,6 @@ Uygulamadaki CLI adları **Claude Code** ve **Codex**'tir.
 > [!WARNING]
 > **Tam erişim** ile CLI, sizin erişebildiğiniz her dosyayı okuyabilir, değiştirebilir ve silebilir, ayrıca ağa erişebilir. Claude'un acceptEdits modu, **Yalnızca çalışma alanı** seçiliyken bile ağı yalıtmaz.
 
-### Uygulamada etiketleme
-
-Mac uygulamasında yapay zekâ ile etiketleme kendi sağlayıcı anahtarınızı gerektirir. **Kendi anahtarınız** altında bir model seçin. Bkz. [Etiketleyiciyle veri etiketleyin](/docs/guides/tagger).
-
 ## Skynet hesabınıza bağlayın
 
 Uygulamayı bir hesap olmadan kullanabilirsiniz. Bunun için **Use without signing in** düğmesine tıklayın. Barındırılan hesabınızla eşitlemek için uygulamayı bağlayın.

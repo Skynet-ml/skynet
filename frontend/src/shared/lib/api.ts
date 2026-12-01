@@ -3043,211 +3043,6 @@ export function cloneDataset(datasetId: string) {
 }
 
 /**
- * Sidebar/list projection of a saved text-labeling (tagger) session — the
- * lightweight row, without the heavy dataset/annotation payload.
- */
-export interface TaggerSessionSummary {
-  id: string;
-  name: string;
-  phase: string;
-  row_count: number;
-  tagged_count: number;
-  pinned: boolean;
-  created_at: string;
-  updated_at: string;
-  /** Assist level ("manual" | "copilot" | "autopilot"); null on old sessions. */
-  mode?: string | null;
-  /** Display name of the dataset the session was created from. */
-  source_name?: string | null;
-  /** Caller's tier on the session — "owner" for their own, else the grant. */
-  role: ShareRole;
-}
-
-/** Full tagger session — everything needed to rehydrate the annotator. */
-export interface TaggerSessionDetail extends TaggerSessionSummary {
-  config: Record<string, unknown>;
-  columns: string[];
-  data: Array<Record<string, unknown>>;
-  annotations: Record<string, unknown>;
-  assist?: Record<string, unknown> | null;
-  current_index: number;
-}
-
-/** List the caller's saved tagger sessions (pinned first, then newest). */
-export function listTaggerSessions(params?: { limit?: number; offset?: number }) {
-  const q = new URLSearchParams();
-  if (params?.limit) q.set("limit", String(params.limit));
-  if (params?.offset) q.set("offset", String(params.offset));
-  const qs = q.toString();
-  return cachedGet<{ items: TaggerSessionSummary[]; total: number }>(
-    `/tagging-sessions${qs ? `?${qs}` : ""}`,
-    SIDEBAR_CACHE_MS,
-  );
-}
-
-/** Fetch one saved session's full state to resume annotating. */
-export function getTaggerSession(sessionId: string) {
-  return request<TaggerSessionDetail>(`/tagging-sessions/${sessionId}`);
-}
-
-// Same-tab handoff from the setup wizard to the /tagger/[id] gate. The wizard
-// creates a session then navigates to its URL; stashing the freshest local
-// state here lets the gate resume instantly without a refetch (and without
-// racing the autosave). A genuine reload finds an empty map and falls back to
-// getTaggerSession.
-const taggerHandoff = new Map<string, TaggerSessionDetail>();
-
-/** Stash a just-created session so the gate can resume it after navigation. */
-export function stashTaggerSession(detail: TaggerSessionDetail) {
-  taggerHandoff.set(detail.id, detail);
-}
-
-/** Consume a stashed session (one-shot); null when nothing was handed off. */
-export function takeTaggerSession(sessionId: string): TaggerSessionDetail | null {
-  const detail = taggerHandoff.get(sessionId) ?? null;
-  taggerHandoff.delete(sessionId);
-  return detail;
-}
-
-/** Persist a new session (uploads the dataset once); returns it with its new id. */
-export async function createTaggerSession(body: {
-  name: string;
-  phase?: string;
-  config: Record<string, unknown>;
-  columns: string[];
-  data: Array<Record<string, unknown>>;
-  annotations?: Record<string, unknown>;
-  assist?: Record<string, unknown> | null;
-  current_index?: number;
-}) {
-  const res = await request<TaggerSessionDetail>("/tagging-sessions", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-  invalidateCache("/tagging-sessions");
-  return res;
-}
-
-/**
- * Autosave annotation progress (annotations + cursor + phase) without
- * re-shipping the dataset. The 3s sidebar cache is intentionally left intact —
- * the heavy list invalidation only fires for create / rename / pin / delete.
- */
-export function updateTaggerSession(
-  sessionId: string,
-  body: {
-    annotations: Record<string, unknown>;
-    assist?: Record<string, unknown>;
-    current_index: number;
-    phase?: string;
-  },
-) {
-  return request<TaggerSessionSummary>(`/tagging-sessions/${sessionId}`, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
-}
-
-/** Rename a saved session. */
-export async function renameTaggerSession(sessionId: string, name: string) {
-  const res = await request<TaggerSessionSummary>(`/tagging-sessions/${sessionId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ name }),
-  });
-  invalidateCache("/tagging-sessions");
-  return res;
-}
-
-/** Delete a saved session. */
-export async function deleteTaggerSession(sessionId: string) {
-  const res = await request<{ id: string; deleted: boolean }>(`/tagging-sessions/${sessionId}`, {
-    method: "DELETE",
-  });
-  invalidateCache("/tagging-sessions", "/usage/storage");
-  return res;
-}
-
-/**
- * Move a finished session into the dataset library: save its labeled rows as a
- * new owned dataset, carry the session's sharing onto it, and delete the
- * session. Owner-only. On a byte-identical dedupe the existing dataset is
- * returned unchanged (its sharing left intact) and the session is still removed.
- */
-export async function moveTaggerSessionToLibrary(
-  sessionId: string,
-  body: {
-    name: string;
-    dataset: Array<Record<string, unknown>>;
-    column_schema?: DatasetColumnSchema;
-  },
-) {
-  const res = await changesStorage(
-    request<SaveDatasetResponse>(`/datasets/library/from-tagging-session/${sessionId}`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  );
-  invalidateCache("/tagging-sessions");
-  return res;
-}
-
-/** Cost estimate for auto-tagging every currently-unlabeled row. */
-export function taggerAssistEstimate(sessionId: string) {
-  return request<{ rows: number; model: string; cents_low: number; cents_high: number }>(
-    `/tagging-sessions/${sessionId}/assist/estimate`,
-    { method: "POST" },
-  );
-}
-
-/** Start (or resume) the bulk auto-tag job. */
-export function taggerAssistAutotagStart(sessionId: string) {
-  return request<{ total: number }>(`/tagging-sessions/${sessionId}/assist/autotag`, {
-    method: "POST",
-  });
-}
-
-/** Poll the bulk auto-tag job's progress. */
-export function taggerAssistAutotagStatus(sessionId: string) {
-  return request<{
-    status: string;
-    total: number;
-    done: number;
-    cents_spent: number;
-    live: boolean;
-  }>(`/tagging-sessions/${sessionId}/assist/autotag`);
-}
-
-/** Cancel the running bulk auto-tag job (labels written so far are kept). */
-export function taggerAssistAutotagCancel(sessionId: string) {
-  return request<{ cancelled: boolean }>(`/tagging-sessions/${sessionId}/assist/autotag`, {
-    method: "DELETE",
-  });
-}
-
-/**
- * Generate a synthetic session's dataset from the specification the
- * interview derived. The server writes the rows with the session's tagging
- * model and persists them on the session; the returned rows are what it
- * stored.
- */
-export function synthesizeTaggerDataset(
-  sessionId: string,
-  body: { brief: string; rows: number; columns: string[] },
-) {
-  return changesStorage(
-    request<{
-      columns: string[];
-      rows: Array<Record<string, unknown>>;
-      cents: number;
-      model: string;
-    }>(`/tagging-sessions/${sessionId}/assist/synthesize`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  );
-}
-
-/**
  * The caller's account-wide storage usage against their budget. ``breakdown``
  * maps each storage category to its byte contribution; ``used_bytes`` is their
  * sum and the same total the save/run gate enforces.
@@ -3274,7 +3069,7 @@ export function getStorageUsage(source?: ApiSource) {
  */
 export interface StorageItem {
   id: string;
-  type: "optimization" | "dataset" | "tagging_session" | "chat" | "staged_upload";
+  type: "optimization" | "dataset" | "chat" | "staged_upload";
   name: string;
   bytes: number;
 }
@@ -3287,7 +3082,7 @@ export interface StorageItemsResponse {
 /**
  * List every deletable item in one storage category for that category's cleanup
  * drawer. ``category`` must be a deletable category (optimizations, datasets,
- * tagging_sessions, agent_chats, staged_uploads); byproduct categories 404.
+ * agent_chats, staged_uploads); byproduct categories 404.
  */
 export function getStorageCategoryItems(category: string) {
   return request<StorageItemsResponse>(`/usage/storage/categories/${encodeURIComponent(category)}`);
@@ -3515,90 +3310,6 @@ export async function bulkDeleteDatasets(ids: string[]): Promise<BulkDeleteResul
   return res;
 }
 
-/** Bulk-delete the caller's tagging sessions. */
-export async function bulkDeleteTaggerSessions(ids: string[]): Promise<BulkDeleteResult> {
-  const res = await request<BulkDeleteResult>("/tagging-sessions/bulk-delete", {
-    method: "POST",
-    body: JSON.stringify({ ids }),
-  });
-  invalidateCache("/tagging-sessions");
-  return res;
-}
-
-/** Sharing config for one saved labeling session — same wire shape as datasets. */
-export type TaggerSessionSharingState = DatasetSharingState;
-
-/** Fetch the current sharing config (general access + members) for a session. */
-export function getTaggerSessionSharing(sessionId: string) {
-  return request<TaggerSessionSharingState>(`/tagging-sessions/${sessionId}/sharing`);
-}
-
-/** Set the session link policy (general access + optional anyone-link role). */
-export function putTaggerSessionSharing(
-  sessionId: string,
-  body: { general_access: GeneralAccess; general_role?: LinkRole },
-) {
-  return request<TaggerSessionSharingState>(`/tagging-sessions/${sessionId}/sharing`, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
-}
-
-/** Invite a user to a labeling session (add or replace a member grant). */
-export function addTaggerSessionShareMember(
-  sessionId: string,
-  body: { username: string; role: MemberRole },
-) {
-  return request<TaggerSessionSharingState>(`/tagging-sessions/${sessionId}/sharing/members`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
-
-/** Change an existing session member's tier role. */
-export function updateTaggerSessionShareMember(
-  sessionId: string,
-  username: string,
-  body: { role: MemberRole },
-) {
-  return request<TaggerSessionSharingState>(
-    `/tagging-sessions/${sessionId}/sharing/members/${encodeURIComponent(username)}`,
-    { method: "PATCH", body: JSON.stringify(body) },
-  );
-}
-
-/** Remove a member's grant from a labeling session. */
-export function removeTaggerSessionShareMember(sessionId: string, username: string) {
-  return request<TaggerSessionSharingState>(
-    `/tagging-sessions/${sessionId}/sharing/members/${encodeURIComponent(username)}`,
-    { method: "DELETE" },
-  );
-}
-
-/** Transfer session ownership to an existing member (owner-only). */
-export function transferTaggerSessionOwnership(sessionId: string, username: string) {
-  return request<TaggerSessionSharingState>(`/tagging-sessions/${sessionId}/sharing/transfer`, {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
-}
-
-/** Result of redeeming a session share link — the target id and granted tier. */
-export interface ClaimTaggerSessionResult {
-  session_id: string;
-  role: ShareRole;
-}
-
-/** Redeem an ``anyone`` session link, durably granting its tier to the caller. */
-export async function claimSharedTaggerSession(token: string) {
-  const res = await request<ClaimTaggerSessionResult>(
-    `/tagging-sessions/share/${encodeURIComponent(token)}/claim`,
-    { method: "POST" },
-  );
-  invalidateCache("/tagging-sessions");
-  return res;
-}
-
 /** Transcript of one dictated clip plus which STT provider produced it. */
 export interface TranscriptionResult {
   text: string;
@@ -3661,11 +3372,6 @@ export async function bulkDeleteStorageItems(
     };
   }
   if (type === "dataset") return bulkDeleteDatasets(ids);
-  if (type === "tagging_session") {
-    const res = await bulkDeleteTaggerSessions(ids);
-    invalidateCache("/usage/storage");
-    return res;
-  }
   if (type === "staged_upload") return bulkDeleteStagedUploads(ids);
   return bulkDeleteConversations(ids);
 }
@@ -3867,10 +3573,10 @@ export function listJobsSharedWithMe(params?: {
 }
 
 /** A kind of item another user can share with the caller. */
-export type SharedItemKind = "optimizations" | "datasets" | "tagging-sessions";
+export type SharedItemKind = "optimizations" | "datasets";
 
 function invalidateSharedLists() {
-  invalidateCache("/optimizations", "/datasets/library", "/tagging-sessions");
+  invalidateCache("/optimizations", "/datasets/library");
 }
 
 /** Hide a shared item from the caller's own lists. Access does not change. */

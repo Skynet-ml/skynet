@@ -850,7 +850,7 @@ def create_share_router(*, job_store) -> APIRouter:
         optimization id and gated on the Explore-corpus ``is_private`` flag rather
         than a share token: a public, successful user optimization grants every caller the
         ``viewer`` tier (read + clone) — the owner is shown for attribution,
-        secrets (API keys, base URLs) are stripped from the payload. Internal tagger jobs, non-successful jobs, and private
+        secrets (API keys, base URLs) are stripped from the payload. Non-successful jobs and private
         optimizations 404, exactly as if they were unlisted.
         This backs the Explore "public" tab so that a *listed* run is also
         *openable* and *forkable* — public discoverability and view access stay in

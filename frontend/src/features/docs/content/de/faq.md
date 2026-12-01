@@ -30,7 +30,7 @@ Sie können CSV-, JSON-, `.xlsx`- und `.xls`-Dateien hochladen. Bei Excel-Dateie
 
 ### Meine Daten haben keine Labels. Was kann ich tun?
 
-Verwenden Sie den Tagger. Sie können Zeilen selbst labeln oder ein KI-Modell labeln lassen, während Sie seine Arbeit prüfen. Siehe [Daten mit dem Tagger labeln](/docs/guides/tagger).
+Bitten Sie den Agenten, den Datensatz zu labeln. Der Agent erstellt dafür eine Label-Ansicht. Dort labeln Sie Zeilen selbst oder lassen ein KI-Modell Labels vorschlagen, die Sie prüfen. Siehe [Agentenbereich](/docs/guides/agent-panel).
 
 ### Wer kann meine Durchläufe und Datensätze sehen?
 

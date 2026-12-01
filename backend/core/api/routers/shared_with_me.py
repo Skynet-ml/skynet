@@ -1,8 +1,8 @@
 """Grantee controls for items another user shared with the caller.
 
 Google Drive lets a person manage what others share with them without touching
-the owner's copy. These routes do the same for runs, datasets and tagging
-sessions. Each one acts only on the caller's own grant row:
+the owner's copy. These routes do the same for runs and datasets.
+Each one acts only on the caller's own grant row:
 
 * ``POST   /shared-with-me/{kind}/{item_id}/hide`` — remove the item from the
   caller's "Shared with me" view. Access does not change.
@@ -27,7 +27,6 @@ from sqlalchemy.orm import Session
 from ...storage.models import (
     DatasetShareGrantModel,
     OptimizationShareGrantModel,
-    TaggingSessionShareGrantModel,
 )
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -35,12 +34,11 @@ from ..sharing_access import _normalize_username, role_rank
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-SharedKind = Literal["optimizations", "datasets", "tagging-sessions"]
+SharedKind = Literal["optimizations", "datasets"]
 
 _GRANT_TABLES: dict[str, tuple[Any, str]] = {
     "optimizations": (OptimizationShareGrantModel, "optimization_id"),
     "datasets": (DatasetShareGrantModel, "dataset_id"),
-    "tagging-sessions": (TaggingSessionShareGrantModel, "session_id"),
 }
 
 

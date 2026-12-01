@@ -154,9 +154,6 @@ from .routers.setup_draft import create_setup_draft_router
 from .routers.share import create_share_router
 from .routers.shared_with_me import create_shared_with_me_router
 from .routers.submissions import create_submissions_router
-from .routers.tagger_assist import create_tagger_assist_router
-from .routers.tagging_session_share import create_tagging_session_share_router
-from .routers.tagging_sessions import create_tagging_session_router
 from .routers.telemetry import create_telemetry_router
 from .routers.transcription import close_http_client as close_transcription_http_client
 from .routers.transcription import create_transcription_router
@@ -1375,10 +1372,7 @@ def create_app(
     app.include_router(create_code_agent_router(job_store=job_store), tags=["Code Validation"])
     app.include_router(create_generalist_agent_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
-    # Off means no route at all (SKY-1046): no OpenAPI entry, no MCP tool, and
-    # 404 for every method.
-    if settings.artifacts_enabled:
-        app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_jobs_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_library_router(job_store=job_store), tags=["Optimizations"])
@@ -1417,12 +1411,6 @@ def create_app(
     app.include_router(create_connectors_router(job_store=job_store), tags=["Connectors"])
     app.include_router(create_mcp_connections_router(), tags=["Connectors"])
     app.include_router(create_saved_secrets_router(job_store=job_store), tags=["Settings"])
-    app.include_router(create_tagging_session_router(job_store=job_store), tags=["Optimizations"])
-    app.include_router(create_tagging_session_share_router(job_store=job_store), tags=["Optimizations"])
-    app.include_router(
-        create_tagger_assist_router(job_store=job_store, get_worker_ref=lambda: worker),
-        tags=["Optimizations"],
-    )
     app.include_router(create_usage_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])

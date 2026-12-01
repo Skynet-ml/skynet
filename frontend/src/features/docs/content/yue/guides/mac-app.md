@@ -93,10 +93,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 > [!WARNING]
 > 用 **完全存取** 嘅時候，CLI 可以讀取、修改同刪除任何你可以處理嘅檔案，亦可以連上網絡。Claude 嘅 acceptEdits 模式唔會隔離網絡，就算用 **只限工作區** 都係。
 
-### 喺應用程式入面標註
-
-喺 Mac 應用程式用 AI 標註，需要你自己嘅供應商金鑰。喺 **自備金鑰** 下面揀一個模型。睇 [用標註工具標註數據](/docs/guides/tagger)。
-
 ## 連結到你嘅 Skynet 帳戶
 
 你唔使帳戶都可以用應用程式。撳 **Use without signing in** 就得。想同你嘅雲端帳戶同步，就要連結應用程式。

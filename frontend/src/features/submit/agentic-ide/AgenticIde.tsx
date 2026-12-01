@@ -8,7 +8,7 @@ import {
   useWizardStateOptional,
   type DraftFiles,
 } from "@/features/agent-panel";
-import { PaneHost, useArtifactsEnabled } from "@/features/artifacts";
+import { PaneHost } from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
@@ -191,7 +191,6 @@ export function AgenticIde({
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const tabs = width > 0 && width < TABS_BELOW_PX;
   const phone = width > 0 && width < PHONE_BELOW_PX;
-  const artifactsEnabled = useArtifactsEnabled();
   const [tab, setTab] = React.useState<"chat" | "changes">("chat");
   const [paneOpen, setPaneOpen] = React.useState(false);
   const [chatShare, setChatShare] = React.useState(0.45);
@@ -508,12 +507,9 @@ export function AgenticIde({
       turn={turn}
     />
   );
-  // The host renders with the switch off too, so the Changes pane does not
-  // mount again when the deployment's artifacts setting loads.
   const pane = (
     <PaneHost
       changes={review}
-      enabled={artifactsEnabled}
       phone={phone}
       onOpen={revealArtifact}
       onSendError={queueAgentPrompt}

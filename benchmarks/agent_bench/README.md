@@ -5,7 +5,7 @@ harnesses running the same model over the same tools.
 
 ## How it works
 
-* `tools.json` holds the 45 tool schemas the production generalist agent can
+* `tools.json` holds the 44 tool schemas the production generalist agent can
   reach, dumped from the real FastMCP mount. Every harness sees exactly these.
 * `bench/handlers/` implements those tools over an in-memory "world"
   (`bench/fixtures.py` is the starting state). Nothing touches the real backend,

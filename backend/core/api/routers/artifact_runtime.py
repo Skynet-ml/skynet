@@ -182,7 +182,7 @@ def _app_path(request: Request, path: str) -> str:
 
 
 def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime | None = None) -> APIRouter:
-    """Build the artifact runtime routes, or an empty router while ``artifacts_enabled`` is off.
+    """Build the artifact runtime routes.
 
     Args:
         job_store: Storage backend whose ``engine`` holds the artifact tables.
@@ -192,8 +192,6 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
         The router.
     """
     router = APIRouter()
-    if not settings.artifacts_enabled:
-        return router
     artifacts = ArtifactStore(job_store.engine)
     apps = runtime or ArtifactRuntime(job_store, settings)
     shas: OrderedDict[tuple[str, str], int] = OrderedDict()

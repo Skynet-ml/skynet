@@ -29,7 +29,6 @@ L'agente può leggere:
 - Le tue esecuzioni, i loro log e i risultati dei test.
 - Le analisi e il saldo del tuo portafoglio.
 - I dataset della tua libreria e i risultati della ricerca pubblica.
-- Le tue sessioni di etichettatura (in sola lettura).
 - I dataset di esempio, il catalogo dei motori e il catalogo degli ottimizzatori.
 
 L'agente può anche agire. Le azioni sicure includono:

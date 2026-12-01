@@ -60,7 +60,6 @@ const PAGE_SECTIONS = {
   "guides/submit": "guides",
   "guides/results": "guides",
   "guides/sharing": "guides",
-  "guides/tagger": "guides",
   "guides/mac-app": "guides",
   "guides/agent-panel": "guides",
   mcp: "integrations",
@@ -242,10 +241,6 @@ const PAGE_TEXT: Record<
       "Share and publish",
       "Run visibility, share links, roles, and the Explore gallery.",
     ],
-    "guides/tagger": [
-      "Label data with the tagger",
-      "Manual, Co-pilot and Autopilot labeling, review rounds, and export.",
-    ],
     "guides/mac-app": ["Mac app", "Run Skynet on your Mac with your own coding agent and Docker."],
     "guides/agent-panel": [
       "Agent panel",
@@ -294,10 +289,6 @@ const PAGE_TEXT: Record<
       "לשוניות דף הריצה, הציונים, ואיך לייצא את הגרסה המנצחת.",
     ],
     "guides/sharing": ["שיתוף ופרסום", "נראות ריצות, קישורי שיתוף, תפקידים וגלריית Explore."],
-    "guides/tagger": [
-      "תיוג נתונים עם כלי התיוג",
-      "תיוג ידני, Co-pilot ו-Autopilot, סבבי בדיקה וייצוא.",
-    ],
     "guides/mac-app": ["אפליקציית Mac", "הרץ/י את Skynet על ה-Mac שלך עם סוכן הקוד שלך ו-Docker."],
     "guides/agent-panel": [
       "פאנל הסוכן",
@@ -351,10 +342,6 @@ const PAGE_TEXT: Record<
     "guides/sharing": [
       "المشاركة والنشر",
       "إمكانية رؤية عمليات التشغيل، وروابط المشاركة، والأدوار، ومعرض «استكشاف».",
-    ],
-    "guides/tagger": [
-      "وسم البيانات بأداة الوسم",
-      "الوسم اليدوي والطيّار المساعد والطيّار الآلي، وجولات المراجعة، والتصدير.",
     ],
     "guides/mac-app": [
       "تطبيق Mac",
@@ -418,10 +405,6 @@ const PAGE_TEXT: Record<
     "guides/sharing": [
       "Teilen und veröffentlichen",
       "Sichtbarkeit von Durchläufen, Freigabelinks, Rollen und die Galerie „Erkunden“.",
-    ],
-    "guides/tagger": [
-      "Daten mit dem Tagger labeln",
-      "Manuelles Labeln, Co-Pilot und Autopilot, Prüfrunden und Export.",
     ],
     "guides/mac-app": [
       "Mac-App",
@@ -495,10 +478,6 @@ const PAGE_TEXT: Record<
       "Compartir y publicar",
       "Visibilidad de las ejecuciones, enlaces para compartir, roles y la galería Explorar.",
     ],
-    "guides/tagger": [
-      "Etiquetar datos con el etiquetador",
-      "Etiquetado manual, Copiloto y Piloto automático, rondas de revisión y exportación.",
-    ],
     "guides/mac-app": [
       "App para Mac",
       "Ejecuta Skynet en tu Mac con tu propio agente de programación y Docker.",
@@ -564,10 +543,6 @@ const PAGE_TEXT: Record<
     "guides/sharing": [
       "اشتراک‌گذاری و انتشار",
       "نمایان‌بودن اجراها، پیوندهای اشتراک‌گذاری، نقش‌ها و گالری «جستجوی عمومی».",
-    ],
-    "guides/tagger": [
-      "برچسب‌گذاری داده با ابزار برچسب‌گذاری",
-      "برچسب‌گذاری دستی، همیار و خلبان خودکار، دورهای بازبینی و خروجی گرفتن.",
     ],
     "guides/mac-app": [
       "برنامهٔ Mac",
@@ -638,10 +613,6 @@ const PAGE_TEXT: Record<
       "Partager et publier",
       "Visibilité des exécutions, liens de partage, rôles et la galerie Explorer.",
     ],
-    "guides/tagger": [
-      "Annoter des données avec l'outil d'annotation",
-      "Annotation manuelle, Copilote et Pilote automatique, cycles de relecture et export.",
-    ],
     "guides/mac-app": [
       "App Mac",
       "Exécutez Skynet sur votre Mac avec votre propre agent de code et Docker.",
@@ -708,10 +679,6 @@ const PAGE_TEXT: Record<
       "साझा करें और प्रकाशित करें",
       "रन की दृश्यता, शेयर लिंक, भूमिकाएँ, और एक्सप्लोर गैलरी।",
     ],
-    "guides/tagger": [
-      "टैगर से डेटा लेबल करें",
-      "मैन्युअल, को-पायलट और ऑटोपायलट लेबलिंग, समीक्षा राउंड, और एक्सपोर्ट।",
-    ],
     "guides/mac-app": ["Mac ऐप", "अपने कोडिंग एजेंट और Docker के साथ अपने Mac पर Skynet चलाएँ।"],
     "guides/agent-panel": [
       "एजेंट पैनल",
@@ -775,10 +742,6 @@ const PAGE_TEXT: Record<
       "Condividere e pubblicare",
       "Visibilità delle esecuzioni, link di condivisione, ruoli e la galleria Esplora.",
     ],
-    "guides/tagger": [
-      "Etichettare i dati con il tagger",
-      "Etichettatura manuale, Co-pilota e Pilota automatico, cicli di revisione ed esportazione.",
-    ],
     "guides/mac-app": [
       "App per Mac",
       "Esegui Skynet sul tuo Mac con il tuo agente di programmazione e Docker.",
@@ -833,10 +796,6 @@ const PAGE_TEXT: Record<
       "実行ページのタブ、スコア、最良の結果をエクスポートする方法。",
     ],
     "guides/sharing": ["共有と公開", "実行の公開範囲、共有リンク、ロール、探索ギャラリー。"],
-    "guides/tagger": [
-      "タガーでデータにラベルを付ける",
-      "手動、コパイロット、オートパイロットによるラベル付け、レビューラウンド、エクスポート。",
-    ],
     "guides/mac-app": [
       "Mac アプリ",
       "自分のコーディングエージェントと Docker を使って Mac で Skynet を実行します。",
@@ -882,10 +841,6 @@ const PAGE_TEXT: Record<
     "guides/submit": ["마법사로 실행 시작", "작업부터 계약 검사까지 제출 마법사의 각 단계."],
     "guides/results": ["결과 읽기", "실행 페이지 탭, 점수, 최고 버전을 내보내는 방법."],
     "guides/sharing": ["공유 및 게시", "실행 공개 범위, 공유 링크, 역할, 탐색 갤러리."],
-    "guides/tagger": [
-      "태거로 데이터 라벨링",
-      "수동, 코파일럿, 오토파일럿 라벨링, 검토 라운드, 내보내기.",
-    ],
     "guides/mac-app": ["Mac 앱", "내 코딩 에이전트와 Docker로 Mac에서 Skynet을 실행합니다."],
     "guides/agent-panel": [
       "에이전트 패널",
@@ -945,10 +900,6 @@ const PAGE_TEXT: Record<
     "guides/sharing": [
       "Compartilhar e publicar",
       "Visibilidade das execuções, links de compartilhamento, funções e a galeria Explorar.",
-    ],
-    "guides/tagger": [
-      "Rotular dados com o rotulador",
-      "Rotulagem manual, Co-piloto e Piloto automático, rodadas de revisão e exportação.",
     ],
     "guides/mac-app": [
       "App para Mac",
@@ -1015,10 +966,6 @@ const PAGE_TEXT: Record<
     "guides/sharing": [
       "Общий доступ и публикация",
       "Видимость запусков, ссылки для доступа, роли и галерея «Обзор».",
-    ],
-    "guides/tagger": [
-      "Разметка данных в разметчике",
-      "Ручная разметка, «Второй пилот» и «Автопилот», раунды проверки и экспорт.",
     ],
     "guides/mac-app": [
       "Приложение для Mac",
@@ -1089,10 +1036,6 @@ const PAGE_TEXT: Record<
       "Paylaşma ve yayınlama",
       "Çalıştırma görünürlüğü, paylaşım bağlantıları, roller ve Keşfet galerisi.",
     ],
-    "guides/tagger": [
-      "Etiketleyiciyle veri etiketleme",
-      "Manuel, Yardımcı pilot ve Otomatik pilot etiketleme, inceleme turları ve dışa aktarma.",
-    ],
     "guides/mac-app": [
       "Mac uygulaması",
       "Skynet'i kendi kodlama aracınız ve Docker ile Mac'inizde çalıştırın.",
@@ -1159,10 +1102,6 @@ const PAGE_TEXT: Record<
       "Спільний доступ і публікація",
       "Видимість запусків, посилання для доступу, ролі та галерея «Огляд».",
     ],
-    "guides/tagger": [
-      "Розмітка даних у розмітнику",
-      "Ручна розмітка, «Другий пілот» і «Автопілот», раунди перевірки та експорт.",
-    ],
     "guides/mac-app": [
       "Застосунок для Mac",
       "Запускайте Skynet на своєму Mac із власним агентом для програмування та Docker.",
@@ -1205,10 +1144,6 @@ const PAGE_TEXT: Record<
     "guides/submit": ["用精靈開始運行", "提交精靈嘅每一步，由任務到合約檢查。"],
     "guides/results": ["睇結果", "運行頁面嘅分頁、分數，同埋點樣匯出最佳版本。"],
     "guides/sharing": ["分享同發佈", "運行嘅瀏覽權限、分享連結、角色，同埋探索圖庫。"],
-    "guides/tagger": [
-      "用標註工具標註數據",
-      "手動、Co-pilot 同 Autopilot 標註、審核輪次，同埋匯出。",
-    ],
     "guides/mac-app": ["Mac 應用程式", "喺你部 Mac 用你自己嘅編程 agent 同 Docker 運行 Skynet。"],
     "guides/agent-panel": ["Agent 面板", "叫助手設定、開始同解釋運行，再控制佢可以做啲乜。"],
     mcp: ["MCP 伺服器", "將 Claude、ChatGPT、Codex、Cursor、VS Code 同其他用戶端連接到 Skynet。"],
@@ -1239,10 +1174,6 @@ const PAGE_TEXT: Record<
     "guides/submit": ["使用向导启动运行", "提交向导的每一步，从任务到契约检查。"],
     "guides/results": ["查看结果", "运行页面的各个标签页、分数，以及如何导出最佳版本。"],
     "guides/sharing": ["分享与发布", "运行可见性、分享链接、角色，以及探索画廊。"],
-    "guides/tagger": [
-      "使用标注工具标注数据",
-      "手动、副驾和自动驾驶标注、审核轮次，以及导出。",
-    ],
     "guides/mac-app": ["Mac 应用", "在你的 Mac 上使用你自己的编程智能体和 Docker 运行 Skynet。"],
     "guides/agent-panel": ["智能体面板", "让助手设置、启动和解释运行，并控制它可以做什么。"],
     mcp: ["MCP 服务器", "将 Claude、ChatGPT、Codex、Cursor、VS Code 和其他客户端连接到 Skynet。"],

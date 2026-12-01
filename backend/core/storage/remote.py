@@ -35,7 +35,6 @@ from ..billing.budgets import (
 )
 from ..config import settings
 from ..constants import (
-    OPTIMIZATION_TYPE_TAGGING,
     PAYLOAD_OVERVIEW_DATASET_ROWS,
     PAYLOAD_OVERVIEW_MODEL_NAME,
     PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
@@ -609,24 +608,6 @@ def _assemble_analytics_row(row: Any) -> JobRecord:
         "payload_overview": {key: value for key, value in overview_pairs if value is not None},
         "result": _assemble_result_summary(row[6:]),
     }
-
-
-def _user_facing_jobs():
-    """SQL filter keeping only user-facing job rows.
-
-    Tagger bulk auto-tag jobs share the jobs table so the worker fleet can
-    claim them, but they are not optimization runs: every listing and count
-    surface skips them unless a caller filters for the type explicitly. The
-    NULL branch is kept because ``optimization_type`` is nullable (legacy
-    rows) and a bare ``!=`` would silently drop those rows too.
-
-    Returns:
-        A SQLAlchemy boolean clause for ``query.filter``.
-    """
-    return or_(
-        JobModel.optimization_type.is_(None),
-        JobModel.optimization_type != OPTIMIZATION_TYPE_TAGGING,
-    )
 
 
 # Must match PG_CONTAINER in desktop/src/main/postgres.ts.
@@ -4131,7 +4112,6 @@ class RemoteDBJobStore:
                 overview[PAYLOAD_OVERVIEW_DATASET_ROWS].as_string(),
                 *_result_summary_columns(),
             ).order_by(JobModel.created_at.desc())
-            q = q.filter(_user_facing_jobs())
             if status:
                 q = q.filter(JobModel.status == status)
             if username:
@@ -4192,8 +4172,7 @@ class RemoteDBJobStore:
 
         Progress and log counts are folded in via two aggregate
         queries so each returned row includes ``progress_count`` and
-        ``log_count`` without N extra round trips. Internal tagger bulk-job
-        rows are excluded unless ``optimization_type`` requests them.
+        ``log_count`` without N extra round trips.
 
         Args:
             status: Restrict to jobs with this status when set.
@@ -4222,8 +4201,6 @@ class RemoteDBJobStore:
                 q = q.filter(JobModel.username == username)
             if optimization_type:
                 q = q.filter(JobModel.optimization_type == optimization_type)
-            else:
-                q = q.filter(_user_facing_jobs())
             records = [self._list_row_to_dict(row) for row in q.offset(offset).limit(limit).all()]
             if not with_counts:
                 return records
@@ -4323,7 +4300,6 @@ class RemoteDBJobStore:
                 )
                 .filter(OptimizationShareGrantModel.grantee_username == normalized)
                 .filter(OptimizationShareGrantModel.hidden_at.is_(None))
-                .filter(_user_facing_jobs())
                 .order_by(JobModel.created_at.desc())
                 .offset(offset)
                 .limit(limit)
@@ -4353,7 +4329,6 @@ class RemoteDBJobStore:
                 )
                 .filter(OptimizationShareGrantModel.grantee_username == normalized)
                 .filter(OptimizationShareGrantModel.hidden_at.is_(None))
-                .filter(_user_facing_jobs())
                 .scalar()
                 or 0
             )
@@ -4409,8 +4384,6 @@ class RemoteDBJobStore:
                 q = q.filter(JobModel.status == status)
             if optimization_type:
                 q = q.filter(JobModel.optimization_type == optimization_type)
-            else:
-                q = q.filter(_user_facing_jobs())
             rows = q.order_by(JobModel.created_at.desc()).offset(offset).limit(limit).all()
             records = [self._list_row_to_dict(row) for row in rows]
             if not with_counts:
@@ -4449,8 +4422,6 @@ class RemoteDBJobStore:
                 q = q.filter(JobModel.status == status)
             if optimization_type:
                 q = q.filter(JobModel.optimization_type == optimization_type)
-            else:
-                q = q.filter(_user_facing_jobs())
             return q.scalar() or 0
         finally:
             session.close()
@@ -4547,7 +4518,7 @@ class RemoteDBJobStore:
         """
         session = self._get_session()
         try:
-            q = session.query(JobModel.status, func.count(JobModel.optimization_id)).filter(_user_facing_jobs())
+            q = session.query(JobModel.status, func.count(JobModel.optimization_id))
             if username:
                 q = q.filter(JobModel.username == username)
             return dict(q.group_by(JobModel.status).all())
@@ -4575,7 +4546,6 @@ class RemoteDBJobStore:
             )
             q = session.query(JobModel.status, func.count(JobModel.optimization_id)).filter(
                 or_(JobModel.username == username, JobModel.optimization_id.in_(grant_ids)),
-                _user_facing_jobs(),
             )
             return dict(q.group_by(JobModel.status).all())
         finally:
@@ -4603,8 +4573,6 @@ class RemoteDBJobStore:
                 q = q.filter(JobModel.username == username)
             if optimization_type:
                 q = q.filter(JobModel.optimization_type == optimization_type)
-            else:
-                q = q.filter(_user_facing_jobs())
             return q.scalar() or 0
         finally:
             session.close()
