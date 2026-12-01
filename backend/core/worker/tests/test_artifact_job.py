@@ -515,6 +515,18 @@ def test_a_refused_tool_call_goes_back_to_the_agent_and_the_job_goes_on(engine: 
     assert results["a"] == "The tool failed: Sandbox paths must be relative."
 
 
+def test_tool_arguments_that_come_as_an_object_still_reach_the_tool(engine: Engine) -> None:
+    """A provider that sends the arguments already parsed does not end the job as an internal error."""
+    jobs, job_id = _job(engine, _AGENT)
+    reply = {
+        "role": "assistant",
+        "tool_calls": [{"id": "a", "function": {"name": "finish", "arguments": {"summary": "done"}}}],
+    }
+    _run(engine, make_box(FakeSession(), lambda _body: reply))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason, job.summary) == ("completed", None, "done")
+
+
 def test_a_short_box_limits_the_run_so_the_job_ends_with_time_limit(engine: Engine) -> None:
     """When the broker gives a box shorter than the job's limit, the run stops before the box dies."""
     _job(engine, _SCRIPT)

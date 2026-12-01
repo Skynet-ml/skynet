@@ -458,9 +458,11 @@ def _run_agent(
         for call in calls:
             function = call.get("function") or {}
             name = str(function.get("name") or "")
+            raw = function.get("arguments") or "{}"
+            # Some providers send the arguments already parsed, not as a JSON string.
             try:
-                args = json.loads(function.get("arguments") or "{}")
-            except ValueError:
+                args = raw if isinstance(raw, dict) else json.loads(raw)
+            except (TypeError, ValueError):
                 args = {}
             if not isinstance(args, dict):
                 args = {}

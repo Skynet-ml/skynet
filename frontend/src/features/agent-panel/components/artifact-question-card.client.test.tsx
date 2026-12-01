@@ -22,7 +22,12 @@ registerHooks({
 // jsdom lays out nothing, so every box measures 0, like a box in a hidden chat.
 // The test calls the observers by hand when the box "shows".
 const observers: Array<() => void> = [];
-const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+// jsdom has no IntersectionObserver; the test says by hand when a box is in view.
+const inView: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+let visibility: DocumentVisibilityState = "visible";
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+});
 const matchMedia = () => ({
   matches: false,
   addEventListener() {},
@@ -48,16 +53,46 @@ Object.assign(globalThis, {
     unobserve() {}
     disconnect() {}
   },
+  IntersectionObserver: class {
+    constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      inView.push(callback);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+Object.defineProperty(dom.window.document, "visibilityState", {
+  configurable: true,
+  get: () => visibility,
+});
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
-(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = buildActiveCatalog("en");
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
 after(() => dom.window.close());
 
 const { createRoot } = await import("react-dom/client");
 const { ArtifactQuestionCard } = await import("./ArtifactQuestionCard");
 const { msg } = await import("@/shared/lib/messages");
-const { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT } = await import("@/features/artifacts");
+const { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT } = await import(
+  "@/features/artifacts"
+);
+
+/** Lay out the request box with a size, so it shows, and tell its observers. */
+async function layOut(box: HTMLElement, isIntersecting = true) {
+  Object.defineProperty(box, "clientHeight", { configurable: true, value: 40 });
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 40 });
+  await React.act(async () => {
+    inView.forEach((callback) => callback([{ isIntersecting }]));
+    observers.forEach((observer) => observer());
+  });
+}
+
+/** Let the show delay of a request box pass. */
+async function waitPastDelay() {
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
+}
 
 void test("a question in a hidden chat keeps its choices off until the user can see the end of the request", async () => {
   const container = document.createElement("div");
@@ -70,8 +105,12 @@ void test("a question in a hidden chat keeps its choices off until the user can 
     choices: [{ id: "allow", label: "Allow" }],
     choose: async () => true,
   };
-  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
-  const allow = [...container.querySelectorAll("button")].find((button) => button.textContent === "Allow")!;
+  await React.act(async () =>
+    root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />),
+  );
+  const allow = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Allow",
+  )!;
   assert.equal(allow.disabled, true);
 
   const box = container.querySelector<HTMLElement>(".overflow-auto")!;
@@ -81,10 +120,8 @@ void test("a question in a hidden chat keeps its choices off until the user can 
   assert.equal(box.getAttribute("aria-label"), question.title);
   const hint = document.getElementById(box.getAttribute("aria-describedby") ?? "");
   assert.equal(hint?.textContent, msg("artifacts.question.read_all"));
-  Object.defineProperty(box, "clientHeight", { configurable: true, value: 40 });
-  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 40 });
-  await React.act(async () => observers.forEach((observer) => observer()));
-  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
+  await layOut(box);
+  await waitPastDelay();
   assert.equal(allow.disabled, false);
   await React.act(async () => root.unmount());
 });
@@ -103,14 +140,61 @@ void test("a short request that shows at once keeps its choices off for a moment
     choose: async () => true,
   };
   observers.length = 0;
-  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
-  const allow = [...container.querySelectorAll("button")].find((button) => button.textContent === "Allow")!;
+  inView.length = 0;
+  await React.act(async () =>
+    root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />),
+  );
+  const allow = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Allow",
+  )!;
   const box = container.querySelector<HTMLElement>(".overflow-auto")!;
-  Object.defineProperty(box, "clientHeight", { configurable: true, value: 40 });
-  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 40 });
-  await React.act(async () => observers.forEach((observer) => observer()));
+  await layOut(box);
   assert.equal(allow.disabled, true);
-  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
+  await waitPastDelay();
+  assert.equal(allow.disabled, false);
+  await React.act(async () => root.unmount());
+});
+
+void test("the wait counts only while the tab shows and the box is in view", async () => {
+  // A page can reload itself while the user looks at another tab, or while its card is
+  // scrolled away; the new card must not turn on before the user can see it.
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const question = {
+    title: "Start a job?",
+    text: "The page asks to run a script.",
+    detail: "command:\n  │ ls",
+    choices: [{ id: "allow", label: "Allow" }],
+    choose: async () => true,
+  };
+  observers.length = 0;
+  inView.length = 0;
+  visibility = "hidden";
+  await React.act(async () =>
+    root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />),
+  );
+  const allow = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Allow",
+  )!;
+  const box = container.querySelector<HTMLElement>(".overflow-auto")!;
+  await layOut(box);
+  await waitPastDelay();
+  assert.equal(allow.disabled, true);
+
+  visibility = "visible";
+  await layOut(box, false);
+  await React.act(async () => document.dispatchEvent(new dom.window.Event("visibilitychange")));
+  await waitPastDelay();
+  assert.equal(allow.disabled, true);
+
+  await layOut(box);
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 500)));
+  await layOut(box, false);
+  await layOut(box);
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
+  assert.equal(allow.disabled, true);
+  await waitPastDelay();
   assert.equal(allow.disabled, false);
   await React.act(async () => root.unmount());
 });
@@ -127,7 +211,9 @@ void test("numbers each line of a value, and a line that wraps keeps one number"
     choices: [],
     choose: async () => true,
   };
-  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
+  await React.act(async () =>
+    root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />),
+  );
   const numbers = [...container.querySelectorAll("[data-line]")].map((cell) => cell.textContent);
   assert.deepEqual(numbers, ["1", "2"]);
   await React.act(async () => root.unmount());
@@ -147,8 +233,12 @@ void test("marks the non-ASCII characters of the code and the prompt, but not of
     choices: [],
     choose: async () => true,
   };
-  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
-  const marked = [...container.querySelectorAll("[data-non-ascii]")].map((mark) => mark.textContent);
+  await React.act(async () =>
+    root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />),
+  );
+  const marked = [...container.querySelectorAll("[data-non-ascii]")].map(
+    (mark) => mark.textContent,
+  );
   assert.deepEqual(marked, ["\u0456", "\u03b1\u03b2\u03b3", "\u0440"]);
   // A right-to-left title keeps its own letter order: it sits in an isolate, out of the forced order.
   const title = container.querySelector("bdi");
@@ -165,11 +255,14 @@ void test("a prompt line with left-to-right letters shows its phrases in the ord
   const question = {
     title: "Start a job?",
     text: "The page asks to run an agent.",
-    detail: "prompt:\n  \u2502 \u0627 delete every row. \u0627 Do not\n  \u2502 \u0627\u0628 1\nnetwork: false",
+    detail:
+      "prompt:\n  \u2502 \u0627 delete every row. \u0627 Do not\n  \u2502 \u0627\u0628 1\nnetwork: false",
     choices: [],
     choose: async () => true,
   };
-  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
+  await React.act(async () =>
+    root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />),
+  );
   const lines = [...container.querySelectorAll<HTMLElement>("[data-line] + div > div")];
   assert.deepEqual(
     lines.map((line) => line.getAttribute("dir")),

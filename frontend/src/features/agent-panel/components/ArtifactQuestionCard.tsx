@@ -154,17 +154,45 @@ function QuestionDetail({
 }) {
   const ref = React.useRef<HTMLDivElement | null>(null);
   const timer = React.useRef<number | undefined>(undefined);
+  const inView = React.useRef(false);
   const [armed, setArmed] = React.useState(false);
+  // A page that reloads can close its question and open another in the same place.
+  // The wait stops a click meant for the old card from approving the new one. It counts
+  // only while the user can see the box: a card that swaps in a background tab, or out
+  // of view, must not be ready when the user comes back.
+  const arm = React.useCallback(() => {
+    const box = ref.current;
+    const shown = !!box && box.clientHeight > 0 && inView.current && document.visibilityState === "visible";
+    if (!shown) {
+      window.clearTimeout(timer.current);
+      timer.current = undefined;
+      setArmed(false);
+      return;
+    }
+    if (timer.current === undefined) timer.current = window.setTimeout(() => setArmed(true), SHOW_DELAY_MS);
+  }, []);
   const check = React.useCallback(() => {
     const box = ref.current;
+    arm();
     // A box in a hidden chat measures 0, which would count as read before the user saw it.
     if (!box || box.clientHeight === 0) return;
-    // A page that reloads can close its question and open another in the same place.
-    // The wait stops a click meant for the old card from approving the new one.
-    if (timer.current === undefined) timer.current = window.setTimeout(() => setArmed(true), SHOW_DELAY_MS);
     if (armed && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) onSeen();
-  }, [onSeen, armed]);
-  React.useEffect(() => () => window.clearTimeout(timer.current), []);
+  }, [onSeen, armed, arm]);
+  React.useEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const observer = new IntersectionObserver((entries) => {
+      inView.current = entries.at(-1)?.isIntersecting ?? inView.current;
+      arm();
+    });
+    observer.observe(box);
+    document.addEventListener("visibilitychange", arm);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", arm);
+      window.clearTimeout(timer.current);
+    };
+  }, [arm]);
   React.useLayoutEffect(() => {
     check();
     const box = ref.current;

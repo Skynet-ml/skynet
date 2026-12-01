@@ -7,6 +7,7 @@ the Postgres cascade.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -769,6 +770,42 @@ def test_job_lists_and_notices_read_no_files(engine: Engine) -> None:
     assert rows == [False, False, False]
     for record in (*listed, read, *taken):
         assert (record.kind, record.title, record.network, record.max_seconds) == ("script", "t", True, 60)
+
+
+def test_job_calls_of_a_running_job_read_no_files(engine: Engine) -> None:
+    """The token check, the heartbeat, output, progress and messages never read the request's files."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), {**_AGENT, "tools": ["read_file"]})
+    claimed = jobs.claim()
+    assert claimed is not None
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
+        """Keep one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL.
+            *_args: The parameters, the context and the many flag.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        record = jobs.for_token(claimed[1])
+        jobs.heartbeat(job.id)
+        jobs.append_output(job.id, "x")
+        jobs.progress(job.id, "half")
+        jobs.queue_message(_OWNER, job.id, "hi")
+        jobs.take_messages(job.id)
+        jobs.output(_OWNER, job.id, 0, 10)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    # A whole-column read names the column alone; a key read passes it to a JSON function.
+    assert [s for s in statements if re.search(r"artifact_jobs\.request(?!, \?)", s)] == []
+    assert record is not None
+    assert (record.kind, record.title, record.network, record.max_seconds) == ("agent", "t", False, 60)
 
 
 def test_deleting_the_artifact_deletes_its_jobs(engine: Engine) -> None:

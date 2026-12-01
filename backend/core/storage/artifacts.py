@@ -997,6 +997,22 @@ def _row_record(found: Row[Any]) -> ArtifactJobRecord:
     )
 
 
+def _view_keys(session: Session, job_id: str) -> dict[str, Any]:
+    """Read the request keys of the public view of one job, without its files.
+
+    Args:
+        session: An open session.
+        job_id: The job.
+
+    Returns:
+        The request keys of the public view.
+    """
+    keys = session.execute(
+        select(*(ArtifactJobModel.request[key] for key in _VIEW_REQUEST_KEYS)).where(ArtifactJobModel.id == job_id)
+    ).one()
+    return dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True))
+
+
 def _token_hash(secret: str) -> str:
     """Hash the secret part of a job token for storage.
 
@@ -1114,7 +1130,8 @@ class ArtifactJobStore:
             query = query.where(ArtifactJobModel.artifact_id == artifact_id)
         if lock:
             query = query.with_for_update()
-        row = session.scalar(query)
+        # The request can hold 1 MB of files; a caller that needs it loads it on use.
+        row = session.scalar(query.options(defer(ArtifactJobModel.request)))
         if row is None:
             raise ArtifactJobNotFoundError
         return row
@@ -1281,16 +1298,18 @@ class ArtifactJobStore:
         _check_storable(text)
         with Session(self._engine) as session:
             row = self._owned_job(session, username, job_id, lock=True)
+            request = _view_keys(session, job_id)
             result = dict(row.result or {})
             messages = list(result.get("messages") or [])
-            if (row.request or {}).get("kind") != "agent" or row.status not in ACTIVE_JOB_STATES:
+            if request.get("kind") != "agent" or row.status not in ACTIVE_JOB_STATES:
                 raise ArtifactJobStateError
             if len(messages) >= MAX_JOB_MESSAGES:
                 raise ArtifactJobStateError
             result["messages"] = [*messages, text]
             row.result = result
+            record = _job_record(row, request=request)
             session.commit()
-            return _job_record(row)
+            return record
 
     def for_token(self, token: str) -> ArtifactJobRecord | None:
         """Find the running job that a scoped job token belongs to.
@@ -1306,13 +1325,13 @@ class ArtifactJobStore:
         if not (token.startswith(JOB_TOKEN_PREFIX) and job_id and secret and is_storable(token)):
             return None
         with Session(self._engine) as session:
-            row = session.get(ArtifactJobModel, job_id)
+            row = session.get(ArtifactJobModel, job_id, options=[defer(ArtifactJobModel.request)])
             if row is None or row.status != "running":
                 return None
             expected = str((row.result or {}).get("token_sha256") or "")
             if not expected or not secrets.compare_digest(expected, _token_hash(secret)):
                 return None
-            return _job_record(row)
+            return _job_record(row, request=_view_keys(session, job_id))
 
     def claim(self) -> tuple[ArtifactJobRecord, str] | None:
         """Claim the oldest queued job for this worker and give it a fresh scoped token.
@@ -1360,15 +1379,17 @@ class ArtifactJobStore:
             The job's status, or None when the row is gone (its artifact was deleted).
         """
         with Session(self._engine) as session:
-            row = session.get(ArtifactJobModel, job_id, with_for_update=True)
+            row = session.get(ArtifactJobModel, job_id, with_for_update=True, options=[defer(ArtifactJobModel.request)])
             if row is None:
                 return None
-            if row.status == "running":
+            status = row.status
+            if status == "running":
                 row.updated_at = datetime.now(UTC)
                 if cost_cents is not None:
                     row.cost_cents = cost_cents
+                # A read after the commit would load the row again, with its files.
                 session.commit()
-            return row.status
+            return status
 
     def progress(self, job_id: str, text: str, done: int | None = None, total: int | None = None) -> None:
         """Keep the job's last progress line and its optional counts.
@@ -1383,7 +1404,7 @@ class ArtifactJobStore:
         if not is_storable(line):
             return
         with Session(self._engine) as session:
-            row = session.get(ArtifactJobModel, job_id, with_for_update=True)
+            row = session.get(ArtifactJobModel, job_id, with_for_update=True, options=[defer(ArtifactJobModel.request)])
             if row is None or row.status != "running":
                 return
             result = dict(row.result or {})
@@ -1403,7 +1424,7 @@ class ArtifactJobStore:
         if not clean:
             return
         with Session(self._engine) as session:
-            row = session.get(ArtifactJobModel, job_id, with_for_update=True)
+            row = session.get(ArtifactJobModel, job_id, with_for_update=True, options=[defer(ArtifactJobModel.request)])
             if row is None:
                 return
             result = dict(row.result or {})
@@ -1428,7 +1449,7 @@ class ArtifactJobStore:
             The messages, oldest first.
         """
         with Session(self._engine) as session:
-            row = session.get(ArtifactJobModel, job_id, with_for_update=True)
+            row = session.get(ArtifactJobModel, job_id, with_for_update=True, options=[defer(ArtifactJobModel.request)])
             if row is None:
                 return []
             result = dict(row.result or {})
@@ -1461,7 +1482,7 @@ class ArtifactJobStore:
             The job after the call, or None when the row is gone.
         """
         with Session(self._engine) as session:
-            row = session.get(ArtifactJobModel, job_id, with_for_update=True)
+            row = session.get(ArtifactJobModel, job_id, with_for_update=True, options=[defer(ArtifactJobModel.request)])
             if row is None:
                 return None
             if cost_cents is not None:
