@@ -584,7 +584,10 @@ async def test_writing_the_same_repository_again_keeps_its_branch(
 
 @pytest.mark.asyncio
 async def test_switching_repositories_keeps_one_read_limit_for_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A reopen on another repository keeps the turn's read count, so A, B, A cannot read three limits (SKY-756)."""
+    """A reopen on another repository keeps the turn's read count, so A, B, A cannot read three limits (SKY-756).
+
+    The root listing fills the limit: a repeat file read in one turn uses no read (SKY-796).
+    """
     _two_repos(monkeypatch, {})
     turn = _TurnAuthoringFlag()
     state = {**_REPO_SCREEN}
@@ -595,8 +598,8 @@ async def test_switching_repositories_keeps_one_read_limit_for_the_turn(monkeypa
     for repository in ("me/first", "me/second", "me/first"):
         await write.func._async_body(repository=repository)
         for _ in range(repo_browser.READS_PER_TURN):
-            result = await tools[READ_REPO_TOOL].acall(path="README.md")
-            served += "readme of" in str(result)
+            result = await tools[LIST_REPO_TOOL].acall(path="")
+            served += "error" not in result
 
     assert served == repo_browser.READS_PER_TURN
 
@@ -801,12 +804,16 @@ async def test_read_tools_keep_the_read_limit_of_a_turn(monkeypatch: pytest.Monk
     _fake_github(monkeypatch, reads)
     tools = _tools(_REPO_METRIC, _TurnAuthoringFlag(), lambda: "gh-token")
 
-    for _ in range(repo_browser.READS_PER_TURN):
-        await tools[READ_REPO_TOOL].acall(path="tests/test_app.py")
+    await tools[READ_REPO_TOOL].acall(path="README.md")
+    # A repeat file read in one turn uses no read (SKY-796), so folder listings fill the limit.
+    for _ in range(repo_browser.READS_PER_TURN - 1):
+        await tools[LIST_REPO_TOOL].acall(path="tests")
+    before = list(reads)
     over = await tools[READ_REPO_TOOL].acall(path="tests/test_app.py")
 
     assert over["error"].startswith("Read limit for this turn reached.")
-    assert reads.count("tests/test_app.py") == repo_browser.READS_PER_TURN
+    assert "README.md" in before
+    assert reads == before
 
 
 @pytest.mark.asyncio
@@ -816,8 +823,10 @@ async def test_folder_listing_keeps_the_read_limit_of_a_turn(monkeypatch: pytest
     _fake_github(monkeypatch, reads)
     tools = _tools(_REPO_METRIC, _TurnAuthoringFlag(), lambda: "gh-token")
 
-    for _ in range(repo_browser.READS_PER_TURN):
-        await tools[READ_REPO_TOOL].acall(path="tests/test_app.py")
+    await tools[READ_REPO_TOOL].acall(path="tests/test_app.py")
+    # A repeat file read in one turn uses no read (SKY-796), so folder listings fill the limit.
+    for _ in range(repo_browser.READS_PER_TURN - 1):
+        await tools[LIST_REPO_TOOL].acall(path="tests")
     before = list(reads)
     over = await tools[LIST_REPO_TOOL].acall(path="")
 
@@ -1226,9 +1235,11 @@ async def test_the_guard_checks_the_repository_file_after_the_read_limit(monkeyp
     _fake_repo_with_toml(monkeypatch, [])
     turn = _TurnAuthoringFlag()
     tools = _tools(_REPO_METRIC, turn, token=lambda: "gh-token")
-    for _ in range(repo_browser.READS_PER_TURN):
-        await tools[READ_REPO_TOOL].acall(path="src/app.py")
-    assert "Read limit" in (await tools[READ_REPO_TOOL].acall(path="src/app.py"))["error"]
+    await tools[READ_REPO_TOOL].acall(path="src/app.py")
+    # A repeat file read in one turn uses no read (SKY-796), so folder listings fill the limit.
+    for _ in range(repo_browser.READS_PER_TURN - 1):
+        await tools[LIST_REPO_TOOL].acall(path="src")
+    assert "Read limit" in (await tools[LIST_REPO_TOOL].acall(path=""))["error"]
 
     refused = await tools[WRITE_FILE_TOOL].acall(path="ascent.toml", text=_NO_RULES_TOML)
     kept = await tools[WRITE_FILE_TOOL].acall(path="ascent.toml", text=ASCENT_TOML_EXAMPLE)

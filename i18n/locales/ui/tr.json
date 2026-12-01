@@ -4352,6 +4352,7 @@
   "agent.tool.counts.total": "{count, plural, other {Toplam #}}",
   "agent.tool.file.empty": "Boş dosya",
   "agent.tool.file.lines": "{count, plural, one {# satır} other {# satır}}",
+  "agent.tool.file.repeat": "Bu yanıtta daha önce okundu",
   "agent.tool.folder.editable": "değiştirilebilir",
   "agent.tool.folder.empty": "Boş klasör",
   "agent.tool.folder.files": "{count, plural, one {# dosya} other {# dosya}}",

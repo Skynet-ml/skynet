@@ -167,7 +167,7 @@ def test_a_repeat_read_in_one_turn_returns_a_note_and_uses_no_read(monkeypatch) 
     assert browser.read_repo_file("evaluation/README.md") == "   1 contents of evaluation/README.md"
     spent = browser._reads
     repeat = browser.read_repo_file("/evaluation/README.md ")
-    assert repeat == "evaluation/README.md was already read in this turn. Use the text from that read."
+    assert repeat == {"note": "evaluation/README.md was already read in this turn. Use the text from that read."}
     assert browser._reads == spent
     assert reads == ["evaluation/README.md"]
 

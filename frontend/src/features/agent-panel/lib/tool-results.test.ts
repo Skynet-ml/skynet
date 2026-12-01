@@ -117,6 +117,10 @@ void test("a numbered file reads its lines and the cut mark; a note stays a note
   assert.deepEqual(numberedFile(""), { kind: "file", lines: [], cut: false });
   assert.equal(numberedFile({ a: 1 }), null);
   assert.equal(numberedFile({ error: "No file named 'a.py' in the repository." }), null);
+  // A second read of one file in a turn comes back as a note, not the file again (SKY-796).
+  assert.deepEqual(numberedFile({ note: "a.py was already read in this turn." }), {
+    kind: "repeat",
+  });
 });
 
 void test("plain lines count from one and drop the last newline", () => {

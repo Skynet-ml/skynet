@@ -4352,6 +4352,7 @@
   "agent.tool.counts.total": "{count, plural, other {Всего: #}}",
   "agent.tool.file.empty": "Пустой файл",
   "agent.tool.file.lines": "{count, plural, one {# строка} few {# строки} many {# строк} other {# строки}}",
+  "agent.tool.file.repeat": "Уже прочитан ранее в этом ответе",
   "agent.tool.folder.editable": "можно менять",
   "agent.tool.folder.empty": "Пустая папка",
   "agent.tool.folder.files": "{count, plural, one {# файл} few {# файла} many {# файлов} other {# файла}}",

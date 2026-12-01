@@ -64,7 +64,7 @@ REPO_CHECKOUT_BYTES = LOCAL_FOLDER_READ_BYTES
 REPO_TARBALL_BYTES = MAX_ARCHIVE_BYTES
 
 # A read's result: the text, ``{"error": ...}`` when the read failed, or
-# ``{"note": ...}`` for an empty folder. The chat card reads the key, never the wording.
+# ``{"note": ...}`` for an empty folder or a file this turn already read. The chat card reads the key, never the wording.
 RepoRead = str | dict[str, str]
 
 # What an opening look at a repository reads: what the project says it is,
@@ -502,12 +502,12 @@ class RepoBrowser:
             path: File path inside the repository, exactly as the tree shows it.
 
         Returns:
-            The file's text with line numbers, a short note when this turn
-            already read it, or ``{"error": ...}`` when it does not exist.
+            The file's text with line numbers, ``{"note": ...}`` when this
+            turn already read it, or ``{"error": ...}`` when it does not exist.
         """
         clean = path.strip().strip("/")
         if clean in self._shown and clean in self._files:
-            return f"{clean} was already read in this turn. Use the text from that read."
+            return {"note": f"{clean} was already read in this turn. Use the text from that read."}
 
         def run() -> RepoRead:
             """Fetch the file."""
