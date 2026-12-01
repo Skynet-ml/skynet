@@ -337,6 +337,8 @@ classmethod-decorators = [
 ]
 
 
+# The baseline matches a venv with only the dev extra, as in CI. Other extras change
+# which imports resolve, so ty can report diagnostics that are not in the baseline.
 [tool.ty]
 baseline = "ty-baseline.json"
 
