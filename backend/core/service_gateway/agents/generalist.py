@@ -1566,6 +1566,15 @@ _RUNTIME_ARTIFACT_ARGS = frozenset({"conversation_id", "message_id"})
 # ``title``, so the create tool loses its required title argument on the way
 # to the agent. The turn puts it back, as ``ArtifactCreateRequest`` states it.
 _ARTIFACT_TITLE_ARG = {"type": "string", "minLength": 1, "maxLength": 200, "description": "The title."}
+# The library save tool loses its optional ``title`` the same way (SKY-1057).
+_LIBRARY_TITLE_ARG = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 200,
+    "description": "The name of a new entry. The artifact title if empty.",
+}
+# The tools whose ``title`` argument the turn puts back.
+_RESTORED_TITLE_ARGS = {"create_artifact": _ARTIFACT_TITLE_ARG, "ui_library_save": _LIBRARY_TITLE_ARG}
 
 
 def _name_set(state: WizardState) -> bool:
@@ -2884,8 +2893,9 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.To
 
     The agent cannot know the chat id or the id of the message it writes, so
     both leave the arguments. The create and list calls get this chat's id,
-    and the tool refuses an id the model sends anyway. The create tool also gets
-    back the ``title`` argument that the MCP schema trim removes.
+    and the tool refuses an id the model sends anyway. The create and library
+    save tools also get back the ``title`` argument that the MCP schema trim
+    removes.
 
     Args:
         tool: An MCP tool about to be offered to the agent.
@@ -2901,10 +2911,11 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.To
     tool.args = {key: value for key, value in tool.args.items() if key not in _RUNTIME_ARTIFACT_ARGS}
     tool.arg_types = {key: value for key, value in (tool.arg_types or {}).items() if key not in _RUNTIME_ARTIFACT_ARGS}
     tool.arg_desc = {key: value for key, value in (tool.arg_desc or {}).items() if key not in _RUNTIME_ARTIFACT_ARGS}
-    if tool.name == "create_artifact" and "title" not in tool.args:
-        tool.args["title"] = dict(_ARTIFACT_TITLE_ARG)
+    restored = _RESTORED_TITLE_ARGS.get(tool.name)
+    if restored is not None and "title" not in tool.args:
+        tool.args["title"] = dict(restored)
         tool.arg_types["title"] = str
-        tool.arg_desc["title"] = _ARTIFACT_TITLE_ARG["description"]
+        tool.arg_desc["title"] = restored["description"]
     # dspy then refuses a chat or message id from the model before the
     # approval card and the auto-review show it as the call's arguments.
     tool.has_kwargs = False

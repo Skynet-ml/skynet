@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "O código pede acesso à rede.",
   "artifacts.setup.connectors": "Chama estes conectores: {connectors}",
   "artifacts.setup.nothing": "Só mostra conteúdo. Não lê nem escreve nada.",
+  "artifacts.setup.dynamic": "O código monta chamadas enquanto roda. Pode usar qualquer recurso.",
+  "artifacts.setup.scan_note": "Esta lista vem de uma verificação rápida do código. Pode deixar coisas de fora.",
   "artifacts.setup.own_account": "Usa seus próprios conectores e seu próprio orçamento. Defina um orçamento antes que ela chame modelos.",
   "artifacts.setup.network_switch": "Permitir que suas tarefas usem a rede",
   "artifacts.setup.confirm": "Confirmar e mostrar",

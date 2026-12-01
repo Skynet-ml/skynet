@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "Ihr Code fordert Netzwerkzugriff an.",
   "artifacts.setup.connectors": "Sie ruft diese Konnektoren auf: {connectors}",
   "artifacts.setup.nothing": "Sie zeigt nur Inhalte. Sie liest und schreibt nichts.",
+  "artifacts.setup.dynamic": "Ihr Code baut Aufrufe zur Laufzeit. Sie kann jede Fähigkeit nutzen.",
+  "artifacts.setup.scan_note": "Diese Liste stammt aus einer schnellen Prüfung des Codes. Sie kann Dinge übersehen.",
   "artifacts.setup.own_account": "Sie nutzt deine eigenen Konnektoren und dein eigenes Budget. Lege ein Budget fest, bevor sie Modelle aufruft.",
   "artifacts.setup.network_switch": "Ihren Jobs das Netzwerk erlauben",
   "artifacts.setup.confirm": "Bestätigen und anzeigen",

@@ -51,6 +51,11 @@ _SHARE_WINDOW_SECONDS = 3600
 _QUOTED = re.compile(r"""["'`]([^"'`\n]{1,200})["'`]""")
 _CONNECTOR = re.compile(r"""connector\s*:\s*["'`]([A-Za-z0-9_.-]{1,64})["'`]""")
 _NETWORK = re.compile(r"\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|https?://")
+# Code that builds its calls at run time hides them from the scan: eval, the
+# Function constructor, a dynamic import, or a computed name on the bridge object.
+_DYNAMIC = re.compile(
+    r"""\beval\s*\(|\bFunction\s*\(|\bimport\s*\(|\bskynet(?:\s*\.\s*\w+)*\s*\[|\[\s*["'`]skynet["'`]\s*\]"""
+)
 
 
 # One entry of the UI library.
@@ -116,6 +121,7 @@ class SetupReport(BaseModel):
     jobs: bool = Field(description="It starts background jobs, which spend the budget.")
     network: bool = Field(description="Its code names network access.")
     connectors: list[str] = Field(description="The connectors it calls.")
+    dynamic: bool = Field(description="Its code builds calls at run time, so it may use any capability.")
 
 
 # The setup stage of one artifact. ``state`` is null when it has none.
@@ -184,8 +190,10 @@ class SetupConfirmRequest(BaseModel):
 def setup_report(content: str, columns: list[str]) -> SetupReport:
     """Read what a UI's code does, for the receiver's setup stage.
 
-    The read is static and errs toward reporting: code that names a call
-    reports it, even when it never runs.
+    The read is a best-effort static scan and errs toward reporting: code
+    that names a call reports it, even when it never runs. It is not a
+    consent boundary. Code that builds its calls at run time reports
+    ``dynamic``.
 
     Args:
         content: The UI code.
@@ -203,6 +211,7 @@ def setup_report(content: str, columns: list[str]) -> SetupReport:
         jobs="jobs.start" in content,
         network=_NETWORK.search(content) is not None,
         connectors=sorted(set(_CONNECTOR.findall(content))),
+        dynamic=_DYNAMIC.search(content) is not None,
     )
 
 

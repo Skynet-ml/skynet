@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "इसका कोड नेटवर्क एक्सेस माँगता है।",
   "artifacts.setup.connectors": "यह इन कनेक्टरों को कॉल करता है: {connectors}",
   "artifacts.setup.nothing": "यह केवल सामग्री दिखाता है। यह कुछ नहीं पढ़ता या लिखता।",
+  "artifacts.setup.dynamic": "इसका कोड चलते समय कॉल बनाता है। यह कोई भी क्षमता उपयोग कर सकता है।",
+  "artifacts.setup.scan_note": "यह सूची कोड की एक त्वरित जाँच से आती है। इसमें चीज़ें छूट सकती हैं।",
   "artifacts.setup.own_account": "यह आपके अपने कनेक्टर और आपका अपना बजट उपयोग करता है। मॉडल कॉल से पहले बजट तय करें।",
   "artifacts.setup.network_switch": "इसके जॉब को नेटवर्क उपयोग करने दें",
   "artifacts.setup.confirm": "पुष्टि करें और दिखाएँ",

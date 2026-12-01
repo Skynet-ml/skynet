@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "Его код запрашивает доступ к сети.",
   "artifacts.setup.connectors": "Вызывает эти коннекторы: {connectors}",
   "artifacts.setup.nothing": "Только показывает содержимое. Ничего не читает и не записывает.",
+  "artifacts.setup.dynamic": "Её код собирает вызовы во время работы. Она может использовать любую возможность.",
+  "artifacts.setup.scan_note": "Этот список получен быстрой проверкой кода. Он может что-то пропустить.",
   "artifacts.setup.own_account": "Использует ваши коннекторы и ваш бюджет. Задайте бюджет до вызова моделей.",
   "artifacts.setup.network_switch": "Разрешить его задачам доступ к сети",
   "artifacts.setup.confirm": "Подтвердить и показать",

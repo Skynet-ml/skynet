@@ -14,6 +14,7 @@ import { libraryErrorText } from "./LibraryList";
 /** The report's lines, in the order a reader checks them. */
 export function setupLines(report: SetupReport): string[] {
   const lines: string[] = [];
+  if (report.dynamic) lines.push(msg("artifacts.setup.dynamic"));
   if (report.reads_data) lines.push(msg("artifacts.setup.reads_data"));
   if (report.writes_data) lines.push(msg("artifacts.setup.writes_data"));
   if (report.columns.length > 0)
@@ -65,6 +66,7 @@ export function SetupStage({ setup, onConfirmed }: { setup: ArtifactSetup; onCon
           <li key={line}>{line}</li>
         ))}
       </ul>
+      <p className="text-xs text-muted-foreground">{msg("artifacts.setup.scan_note")}</p>
       <p className="text-muted-foreground">{msg("artifacts.setup.own_account")}</p>
       <label className="flex items-center gap-2 text-foreground">
         <Switch checked={network} onCheckedChange={setNetwork} />

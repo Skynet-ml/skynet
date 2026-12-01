@@ -1065,8 +1065,45 @@ def test_stop_and_decline_end_a_pending_share(engine: Engine) -> None:
     assert library.received(_OTHER) == []
     with pytest.raises(ArtifactNotFoundError):
         library.accept(_OTHER, first.id)
+    assert library.stop(_OWNER, second.id).status == "stopped"
     with pytest.raises(ArtifactNotFoundError):
         library.stop(_OWNER, second.id)
+
+
+def test_the_owner_sees_a_decline_as_an_unknown_email(engine: Engine) -> None:
+    """A declined share and a share to an unknown email both show as pending to the owner."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="x")
+    library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    library.share(_OWNER, page.id, email="nobody@example.test", columns=[])
+    library.decline(_OTHER, library.received(_OTHER)[0].id)
+    assert [share.status for share in library.sent(_OWNER, page.id)] == ["pending", "pending"]
+
+
+def test_a_save_of_shared_code_keeps_its_sharer(engine: Engine) -> None:
+    """Shared code saves only after its setup, and every entry it reaches opens with the setup stage."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="x")
+    library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    shared = library.accept(_OTHER, library.received(_OTHER)[0].id)
+    opened, _ = library.open(_OTHER, shared.id, conversation_id="chat-other", dataset_id=None)
+    with pytest.raises(ArtifactSetupPendingError):
+        library.save(_OTHER, opened.id, columns=[])
+    library.confirm_setup(_OTHER, opened.id, network=False)
+    own = artifacts.create(_OTHER, conversation_id="chat-other", kind="html", title="mine", content="y")
+    own_entry = library.save(_OTHER, own.id, columns=[])
+    assert own_entry.shared_by is None
+    assert library.save(_OTHER, opened.id, columns=[], entry_id=own_entry.id).shared_by == _OWNER
+    reopened, _ = library.open(_OTHER, own_entry.id, conversation_id="chat-other", dataset_id=None)
+    assert library.setup(_OTHER, reopened.id).state == "pending"
+    library.delete(_OTHER, shared.id)
+    library.delete(_OTHER, own_entry.id)
+    with pytest.raises(ArtifactNotFoundError):
+        library.save(_OTHER, opened.id, columns=[])
 
 
 def test_a_pending_setup_starts_no_job_and_the_network_stays_off(engine: Engine) -> None:

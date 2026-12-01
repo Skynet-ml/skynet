@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "佢嘅程式碼要求網絡存取。",
   "artifacts.setup.connectors": "佢會調用呢啲連接器：{connectors}",
   "artifacts.setup.nothing": "佢只係顯示內容。乜都唔讀唔寫。",
+  "artifacts.setup.dynamic": "佢嘅程式碼喺運行時先砌出調用。佢可能用任何功能。",
+  "artifacts.setup.scan_note": "呢個清單嚟自程式碼嘅快速掃描。可能會漏咗嘢。",
   "artifacts.setup.own_account": "佢用你自己嘅連接器同你自己嘅預算。調用模型之前設定預算。",
   "artifacts.setup.network_switch": "畀佢嘅工作用網絡",
   "artifacts.setup.confirm": "確認並顯示",

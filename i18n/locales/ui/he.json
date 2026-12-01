@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "הקוד שלו מבקש גישה לרשת.",
   "artifacts.setup.connectors": "הוא קורא למחברים האלה: {connectors}",
   "artifacts.setup.nothing": "הוא רק מציג תוכן. הוא לא קורא ולא כותב דבר.",
+  "artifacts.setup.dynamic": "הקוד שלו בונה קריאות בזמן הריצה. הוא עשוי להשתמש בכל יכולת.",
+  "artifacts.setup.scan_note": "הרשימה הזו מגיעה מסריקה מהירה של הקוד. היא עלולה לפספס דברים.",
   "artifacts.setup.own_account": "הוא משתמש במחברים שלך ובתקציב שלך. הגדירו תקציב לפני שהוא קורא למודלים.",
   "artifacts.setup.network_switch": "לאפשר למשימות שלו להשתמש ברשת",
   "artifacts.setup.confirm": "אישור והצגה",

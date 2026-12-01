@@ -383,6 +383,7 @@ const report = {
   jobs: false,
   network: true,
   connectors: ["github"],
+  dynamic: false,
 };
 
 void it("lists what the shared code does, or that it does nothing", () => {
@@ -396,6 +397,7 @@ void it("lists what the shared code does, or that it does nothing", () => {
   ]);
   const none = { ...report, reads_data: false, writes_data: false, columns: [], model_calls: false, network: false, connectors: [] };
   assert.deepEqual(setupLines(none), [msg("artifacts.setup.nothing")]);
+  assert.deepEqual(setupLines({ ...none, dynamic: true }), [msg("artifacts.setup.dynamic")]);
 });
 
 void it("keeps the network off until the receiver turns it on, then confirms", async () => {
@@ -405,6 +407,7 @@ void it("keeps the network off until the receiver turns it on, then confirms", a
   const setup = { artifact_id: "a1", state: "pending" as const, network_enabled: false, report };
   const view = await mount(<SetupStage setup={setup} onConfirmed={() => confirmed++} />);
   assert.ok(view.host.textContent?.includes(msg("artifacts.setup.own_account")));
+  assert.ok(view.host.textContent?.includes(msg("artifacts.setup.scan_note")));
   const toggle = view.host.querySelector<HTMLButtonElement>('[role="switch"]');
   assert.equal(toggle?.getAttribute("aria-checked"), "false");
   await act(async () => toggle!.click());

@@ -294,6 +294,20 @@ def test_unknown_email_gets_the_same_answer(harness: _Harness) -> None:
     assert {row["status"] for row in sent} == {"pending"}
 
 
+def test_a_decline_looks_like_an_unknown_email_to_the_owner(harness: _Harness) -> None:
+    """The owner sees a declined share as pending, as a share to an unknown email, and can stop both."""
+    artifact_id = harness.artifact()
+    declined_id = harness.share_to_bob(artifact_id)
+    assert harness.client.post(f"/artifact-library/shares/{declined_id}/decline").status_code == 204
+    harness.as_user(_ALICE)
+    harness.client.post("/artifact-library/shares", json={"artifact_id": artifact_id, "email": "nobody@example.test"})
+    sent = harness.client.get("/artifact-library/shares/sent", params={"artifact_id": artifact_id}).json()
+    assert [row["status"] for row in sent] == ["pending", "pending"]
+    for row in sent:
+        stopped = harness.client.post(f"/artifact-library/shares/{row['id']}/stop")
+        assert (stopped.status_code, stopped.json()["status"]) == (200, "stopped")
+
+
 @pytest.mark.parametrize("kind", ["markdown", "code", "svg", "diagram"])
 def test_only_ui_kinds_can_be_shared(harness: _Harness, kind: str) -> None:
     """A kind that is not a labeling UI cannot be shared."""
@@ -377,6 +391,7 @@ def test_accept_makes_an_entry_and_the_first_open_runs_the_setup_stage(harness: 
         "jobs": False,
         "network": True,
         "connectors": ["github"],
+        "dynamic": False,
     }
     artifact_id = opened["artifact"]["id"]
     assert harness.client.get(f"/artifacts/{artifact_id}/setup").json() == setup
@@ -418,3 +433,24 @@ def test_the_setup_report_reads_each_capability() -> None:
     assert (report.storage, report.model_calls, report.jobs, report.network) == (True, True, True, True)
     assert (report.reads_data, report.writes_data, report.connectors, report.columns) == (False, False, [], ["a"])
     assert setup_report("<p>hello</p>", []).network is False
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "eval(source)",
+        "new Function('return 1')()",
+        "await import(url)",
+        "window.skynet[name]({})",
+        "skynet.data [method]()",
+        "window['skynet'].data.read()",
+    ],
+)
+def test_the_setup_report_marks_code_that_builds_its_calls(code: str) -> None:
+    """Code the scan cannot read through is marked as one that may use any capability."""
+    assert setup_report(code, []).dynamic is True
+
+
+def test_the_setup_report_does_not_mark_plain_bridge_calls() -> None:
+    """Plain bridge calls and words that only contain a marker leave the flag off."""
+    assert setup_report("await window.skynet.data.read({}); retrieval(x); const items = [1]", []).dynamic is False

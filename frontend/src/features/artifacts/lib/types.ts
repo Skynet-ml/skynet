@@ -122,6 +122,8 @@ export interface SetupReport {
   jobs: boolean;
   network: boolean;
   connectors: string[];
+  /** The code builds calls at run time, so it may use any capability. */
+  dynamic: boolean;
 }
 
 /** The setup stage of an artifact. `state` is null when the artifact did not come from a share. */

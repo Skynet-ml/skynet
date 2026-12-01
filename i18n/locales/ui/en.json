@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "Its code asks for network access.",
   "artifacts.setup.connectors": "It calls these connectors: {connectors}",
   "artifacts.setup.nothing": "It only shows content. It reads and writes nothing.",
+  "artifacts.setup.dynamic": "Its code builds calls while it runs. It may use any capability.",
+  "artifacts.setup.scan_note": "This list comes from a quick scan of the code. It can miss things.",
   "artifacts.setup.own_account": "It uses your own connectors and your own budget. Set a budget before it calls models.",
   "artifacts.setup.network_switch": "Let its jobs use the network",
   "artifacts.setup.confirm": "Confirm and show",

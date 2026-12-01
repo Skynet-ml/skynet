@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "코드가 네트워크 접근을 요청합니다.",
   "artifacts.setup.connectors": "다음 커넥터를 호출합니다: {connectors}",
   "artifacts.setup.nothing": "콘텐츠만 보여 줍니다. 아무것도 읽거나 쓰지 않습니다.",
+  "artifacts.setup.dynamic": "코드가 실행 중에 호출을 만듭니다. 어떤 기능이든 사용할 수 있습니다.",
+  "artifacts.setup.scan_note": "이 목록은 코드를 빠르게 검사한 결과입니다. 빠진 항목이 있을 수 있습니다.",
   "artifacts.setup.own_account": "내 커넥터와 내 예산을 사용합니다. 모델을 호출하기 전에 예산을 설정하세요.",
   "artifacts.setup.network_switch": "작업의 네트워크 사용 허용",
   "artifacts.setup.confirm": "확인하고 표시",

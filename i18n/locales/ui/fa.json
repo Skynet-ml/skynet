@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "کدش دسترسی به شبکه می‌خواهد.",
   "artifacts.setup.connectors": "این رابط‌ها را فرا می‌خواند: {connectors}",
   "artifacts.setup.nothing": "فقط محتوا نشان می‌دهد. چیزی نمی‌خواند و نمی‌نویسد.",
+  "artifacts.setup.dynamic": "کدش فراخوانی‌ها را هنگام اجرا می‌سازد. ممکن است از هر قابلیتی استفاده کند.",
+  "artifacts.setup.scan_note": "این فهرست از یک بررسی سریع کد می‌آید. ممکن است چیزهایی را از قلم بیندازد.",
   "artifacts.setup.own_account": "از رابط‌ها و بودجه خود شما استفاده می‌کند. پیش از فراخوانی مدل‌ها بودجه تعیین کنید.",
   "artifacts.setup.network_switch": "اجازه استفاده کارهایش از شبکه",
   "artifacts.setup.confirm": "تأیید و نمایش",

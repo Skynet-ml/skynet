@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "تطلب شيفرتها الوصول إلى الشبكة.",
   "artifacts.setup.connectors": "تستدعي هذه الموصلات: {connectors}",
   "artifacts.setup.nothing": "تعرض المحتوى فقط. لا تقرأ ولا تكتب شيئًا.",
+  "artifacts.setup.dynamic": "تبني شيفرتها الاستدعاءات أثناء التشغيل. قد تستخدم أي قدرة.",
+  "artifacts.setup.scan_note": "تأتي هذه القائمة من فحص سريع للشيفرة. قد تفوتها أشياء.",
   "artifacts.setup.own_account": "تستخدم موصلاتك وميزانيتك. حدد ميزانية قبل أن تستدعي النماذج.",
   "artifacts.setup.network_switch": "السماح لمهامها باستخدام الشبكة",
   "artifacts.setup.confirm": "تأكيد وعرض",

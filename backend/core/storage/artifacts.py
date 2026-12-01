@@ -1133,7 +1133,9 @@ class ArtifactLibraryStore:
         """Save the artifact's newest version to the library.
 
         The version goes to ``entry_id`` when given; else to the entry the
-        artifact opened from or saved to before; else to a new entry.
+        artifact opened from or saved to before; else to a new entry. Code
+        from an accepted share marks the entry with its sharer, so every open
+        of that entry runs the setup stage.
 
         Args:
             username: The owner of the artifact and the entry.
@@ -1146,26 +1148,36 @@ class ArtifactLibraryStore:
             The entry after the save.
 
         Raises:
-            ArtifactNotFoundError: When the artifact or the entry does not exist for this owner.
+            ArtifactNotFoundError: When the artifact or the entry does not exist for this owner,
+                when the artifact holds shared code whose entry is gone, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
             ArtifactLibraryFullError: When a new entry goes above the limit.
             ArtifactTextUnstorableError: When the title holds a NUL or a lone surrogate.
         """
         _check_storable(title, *columns)
         with Session(self._engine) as session:
             artifact = self._artifacts._owned(session, username, artifact_id, lock=True)
+            if artifact.setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
             content = ArtifactStore._content(session, artifact.id, artifact.latest_version)
+            source = None
+            if artifact.library_entry_id is not None:
+                source = session.scalar(
+                    select(ArtifactLibraryEntryModel).where(
+                        ArtifactLibraryEntryModel.id == artifact.library_entry_id,
+                        ArtifactLibraryEntryModel.username == username,
+                    )
+                )
+            shared_by = source.shared_by if source is not None else None
+            # Shared code keeps its sharer in every entry it reaches, so each open
+            # runs the setup stage again. With its entry gone, nothing names the sharer.
+            if artifact.setup_state is not None and shared_by is None:
+                raise ArtifactNotFoundError
             row: ArtifactLibraryEntryModel | None
             if entry_id is not None:
                 row = self._owned_entry(session, username, entry_id)
             else:
-                row = None
-                if artifact.library_entry_id is not None:
-                    row = session.scalar(
-                        select(ArtifactLibraryEntryModel).where(
-                            ArtifactLibraryEntryModel.id == artifact.library_entry_id,
-                            ArtifactLibraryEntryModel.username == username,
-                        )
-                    )
+                row = source
                 if row is None:
                     row = self._new_entry(
                         session,
@@ -1175,6 +1187,8 @@ class ArtifactLibraryStore:
                         source_artifact_id=artifact.id,
                         shared_by=None,
                     )
+            if row.shared_by is None:
+                row.shared_by = shared_by
             self._add_version(session, row, content, _manifest(columns))
             artifact.library_entry_id = row.id
             session.commit()
@@ -1295,7 +1309,9 @@ class ArtifactLibraryStore:
             kind=row.kind,
             title=row.title,
             columns=_manifest_columns(row.manifest),
-            status=row.status,
+            # The owner sees a decline as a share that waits, the same as a share
+            # to an unknown email, so a status never tells that an account exists.
+            status="pending" if receiver is None and row.status == "declined" else row.status,
             update=receiver is not None
             and row.status == "pending"
             and self._update_target(session, row, receiver) is not None,
@@ -1401,12 +1417,15 @@ class ArtifactLibraryStore:
             return [self._share_record(session, row, username) for row in rows]
 
     @staticmethod
-    def _pending_share(session: Session, share_id: str, **owner: str) -> ArtifactShareModel:
+    def _pending_share(
+        session: Session, share_id: str, *, states: tuple[str, ...] = ("pending",), **owner: str
+    ) -> ArtifactShareModel:
         """Load one pending share of the receiver or the owner, locked.
 
         Args:
             session: An open session.
             share_id: The share.
+            states: The stored states that count as pending.
             **owner: ``recipient_username`` or ``created_by``, with the account.
 
         Returns:
@@ -1418,7 +1437,7 @@ class ArtifactLibraryStore:
         if not is_storable(share_id):
             raise ArtifactNotFoundError
         query = select(ArtifactShareModel).where(
-            ArtifactShareModel.id == share_id, ArtifactShareModel.status == "pending"
+            ArtifactShareModel.id == share_id, ArtifactShareModel.status.in_(states)
         )
         for column, account in owner.items():
             query = query.where(getattr(ArtifactShareModel, column) == account)
@@ -1482,6 +1501,8 @@ class ArtifactLibraryStore:
     def stop(self, username: str, share_id: str) -> ShareRecord:
         """Stop a share that the receiver did not accept yet. An accepted copy stays.
 
+        A declined share stops too, because its owner sees it as pending.
+
         Args:
             username: The owner.
             share_id: The share.
@@ -1493,7 +1514,7 @@ class ArtifactLibraryStore:
             ArtifactNotFoundError: When no pending share of this owner matches.
         """
         with Session(self._engine) as session:
-            share = self._pending_share(session, share_id, created_by=username)
+            share = self._pending_share(session, share_id, states=("pending", "declined"), created_by=username)
             share.status = "stopped"
             share.responded_at = datetime.now(UTC)
             session.commit()

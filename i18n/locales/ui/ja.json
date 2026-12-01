@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "コードがネットワークアクセスを求めています。",
   "artifacts.setup.connectors": "次のコネクタを呼び出します: {connectors}",
   "artifacts.setup.nothing": "コンテンツを表示するだけです。何も読み書きしません。",
+  "artifacts.setup.dynamic": "コードが実行中に呼び出しを組み立てます。どの機能でも使う可能性があります。",
+  "artifacts.setup.scan_note": "この一覧はコードの簡易スキャンによるものです。見落としがある場合があります。",
   "artifacts.setup.own_account": "あなた自身のコネクタと予算を使います。モデルを呼び出す前に予算を設定してください。",
   "artifacts.setup.network_switch": "ジョブにネットワークの使用を許可",
   "artifacts.setup.confirm": "確認して表示",

@@ -4935,6 +4935,8 @@
   "artifacts.setup.network": "Kodu ağ erişimi ister.",
   "artifacts.setup.connectors": "Şu bağlayıcıları çağırır: {connectors}",
   "artifacts.setup.nothing": "Yalnızca içerik gösterir. Hiçbir şey okumaz ve yazmaz.",
+  "artifacts.setup.dynamic": "Kodu çağrıları çalışırken oluşturur. Herhangi bir yeteneği kullanabilir.",
+  "artifacts.setup.scan_note": "Bu liste kodun hızlı bir taramasından gelir. Bazı şeyleri kaçırabilir.",
   "artifacts.setup.own_account": "Kendi bağlayıcılarınızı ve kendi bütçenizi kullanır. Model çağırmadan önce bir bütçe belirleyin.",
   "artifacts.setup.network_switch": "İşlerinin ağı kullanmasına izin ver",
   "artifacts.setup.confirm": "Onayla ve göster",

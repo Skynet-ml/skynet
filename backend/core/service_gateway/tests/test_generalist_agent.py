@@ -28,9 +28,10 @@ from sqlalchemy.pool import StaticPool
 
 from core.api import mcp_mount
 from core.api.auth import get_authenticated_user
+from core.api.routers import artifact_library as library_router
 from core.api.routers import artifacts as artifacts_router
 from core.api.routers.artifact_jobs import create_artifact_jobs_router
-from core.api.routers.artifact_library import create_artifact_library_router
+from core.api.routers.artifact_library import LibrarySaveRequest, create_artifact_library_router
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.config import settings
 from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
@@ -4287,6 +4288,70 @@ async def test_projected_library_tools_reach_the_mcp_list(monkeypatch: pytest.Mo
     async with Client(mcp) as client:
         names = {spec.name for spec in await client.list_tools()}
     assert names == _LIBRARY_NAMES
+
+
+def test_restored_library_title_matches_the_save_route() -> None:
+    """The library save title that the turn puts back states the limits of ``LibrarySaveRequest`` (SKY-1057)."""
+    route = LibrarySaveRequest.model_json_schema()["properties"]["title"]
+    string = next(option for option in route["anyOf"] if option.get("type") == "string")
+    assert {
+        "type": string["type"],
+        "minLength": string["minLength"],
+        "maxLength": string["maxLength"],
+        "description": route["description"],
+    } == generalist_module._LIBRARY_TITLE_ARG
+
+
+@pytest.mark.asyncio
+async def test_library_save_title_reaches_the_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A library save through the real ``/mcp`` projection can name the entry; with no name it sends none (SKY-1057)."""
+    monkeypatch.setattr(settings, "artifacts_enabled", True)
+    saved: list[dict[str, Any]] = []
+
+    class _Library:
+        """A library store that records each save."""
+
+        def __init__(self, engine: Any) -> None:
+            """Ignore the engine.
+
+            Args:
+                engine: The job store's engine.
+            """
+
+        def save(self, username: str, artifact_id: str, **fields: Any) -> Any:
+            """Record the save and refuse it, so the route needs no record.
+
+            Args:
+                username: The caller.
+                artifact_id: The artifact.
+                **fields: The save's fields.
+
+            Raises:
+                ArtifactNotFoundError: Always.
+            """
+            saved.append(fields)
+            raise library_router.ArtifactNotFoundError()
+
+    monkeypatch.setattr(library_router, "ArtifactLibraryStore", _Library)
+    app = FastAPI()
+    app.include_router(create_artifact_library_router(job_store=MagicMock()))
+    app.dependency_overrides[get_authenticated_user] = lambda: MagicMock(username="bob")
+    mcp = FastMCP.from_fastapi(
+        app=app,
+        name="test",
+        route_maps=[RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL), RouteMap(mcp_type=MCPType.EXCLUDE)],
+        mcp_component_fn=mcp_mount._trim_tool_spec,
+    )
+    async with Client(mcp) as client:
+        spec = next(spec for spec in await client.list_tools() if spec.name == "ui_library_save")
+        assert "title" not in spec.inputSchema["properties"], "the trim still drops the title"
+        tool = generalist_module.scope_artifact_tool(tool_from_mcp(client.session, spec), "c1")
+        assert "title" in tool.args
+        for call in ({"title": "Labeler"}, {}):
+            with pytest.raises(RuntimeError):
+                await tool.acall(artifact_id="a1", columns=[], **call)
+
+    assert [entry.get("title") for entry in saved] == ["Labeler", None]
 
 
 def _ended_job(engine: Any, username: str = "bob", chat: str = "c1", title: str = "Count") -> str:
