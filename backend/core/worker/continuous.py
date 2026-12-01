@@ -180,13 +180,27 @@ def better_model(
     """
     if current.get("token_source") == "byok":
         vault = ProviderKeyVault(engine=job_store.engine)
+
         # Submission clears a model's own base_url, so the saved connection is the only record of a custom endpoint.
         # Only the key the run uses counts; a disabled or later key's endpoint does not (SKY-958).
-        custom = {view.provider for view in vault.run_keys(username) if view.api_base}
-        prefix = provider_slug_for_model(str(current.get("name") or ""))
+        # A key may serve only some models (SKY-960), so each model reads its own key.
+        def on_custom_endpoint(name: str, provider: str | None) -> bool:
+            """Return whether the key that serves this model has a saved custom endpoint.
+
+            Args:
+                name: Model id.
+                provider: Vault provider slug of the model.
+
+            Returns:
+                True when the provider's run key for the model has an ``api_base``.
+            """
+            return any(view.provider == provider and view.api_base for view in vault.run_keys(username, model=name))
+
+        name = str(current.get("name") or "")
+        prefix = provider_slug_for_model(name)
         # Submission reads an unnamed provider from the model prefix, so this check does too.
         provider = current.get("byok_provider") or (byok_provider_for_litellm(prefix) if prefix else None)
-        if provider in custom:
+        if on_custom_endpoint(name, provider):
             return None
         # The BYOK registry carries no ratings, so each model borrows the
         # rating of its hosted twin (same id, or the same model under another
@@ -203,7 +217,6 @@ def better_model(
                 update={"intelligence_index": ratings.get(model.value, ratings.get(_reasoning_match_key(model.value)))}
             )
             for model in _byok_catalog_for_user(vault, username).models
-            if model.byok_provider not in custom
         ]
     else:
         models = [model for model in get_catalog_cached().models if model.available]
@@ -225,7 +238,8 @@ def better_model(
         better = [
             model
             for model in better
-            if any(
+            if not on_custom_endpoint(model.value, model.byok_provider)
+            and any(
                 view.provider == model.byok_provider
                 for view in vault.run_keys(username, verified_only=True, model=model.value)
             )

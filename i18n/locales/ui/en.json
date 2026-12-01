@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "Use after managed",
   "settings.keys.fallback_blocked": "A BYOK only or exclusive key cannot be a fallback.",
   "settings.keys.allowed_models": "Allowed models",
-  "settings.keys.allowed_models_placeholder": "Empty = all models. Separate model ids with commas.",
+  "settings.keys.allowed_models_placeholder": "Empty = all models. Use full model ids, separated by commas, for example openai/gpt-5.",
   "settings.keys.allowed_models_invalid": "Enter at most 100 model ids, each up to 255 characters.",
   "settings.keys.routing_saved_toast": "Routing saved.",
   "agent.tool.job_start.title": "Start a background job",

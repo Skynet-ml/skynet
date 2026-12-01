@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "Usar depois do gerenciado",
   "settings.keys.fallback_blocked": "Uma chave Apenas BYOK ou exclusiva não pode ser reserva.",
   "settings.keys.allowed_models": "Modelos permitidos",
-  "settings.keys.allowed_models_placeholder": "Vazio = todos os modelos. Separe os IDs de modelo com vírgulas.",
+  "settings.keys.allowed_models_placeholder": "Vazio = todos os modelos. Use os IDs de modelo completos, separados por vírgulas, por exemplo openai/gpt-5.",
   "settings.keys.allowed_models_invalid": "Insira no máximo 100 IDs de modelo, cada um com até 255 caracteres.",
   "settings.keys.routing_saved_toast": "Roteamento salvo.",
   "agent.tool.job_start.title": "Iniciar uma tarefa em segundo plano",

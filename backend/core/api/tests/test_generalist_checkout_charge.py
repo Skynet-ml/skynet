@@ -15,6 +15,7 @@ from sqlalchemy.engine import Engine
 
 from ...billing.byok_vault import ProviderKeyVault
 from ...config import settings
+from ...i18n_en import ENGLISH_MESSAGES
 from ...models import ModelConfig
 from ...storage.models import Base
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -209,6 +210,8 @@ def test_a_byok_only_account_cannot_start_a_managed_chat_turn(
         json={"user_message": "look", "chat_history": [], "wizard_state": {"repository": "acme/shop"}},
     )
     assert res.status_code == 400, res.text
-    assert res.json()["detail"] == "billing.byok_only_managed_model"
+    assert res.json()["detail"] == ENGLISH_MESSAGES["billing.byok_only_managed_model"].format(
+        model="openrouter/acme/agent"
+    )
     assert turn["opened"] == []
     assert turn["charged"] == []

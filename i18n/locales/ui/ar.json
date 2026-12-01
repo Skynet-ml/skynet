@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "استخدام بعد المُدار",
   "settings.keys.fallback_blocked": "لا يمكن أن يكون مفتاح BYOK فقط أو المفتاح الحصري مفتاحًا احتياطيًا.",
   "settings.keys.allowed_models": "النماذج المسموح بها",
-  "settings.keys.allowed_models_placeholder": "فارغ = كل النماذج. افصل معرّفات النماذج بفواصل.",
+  "settings.keys.allowed_models_placeholder": "فارغ = كل النماذج. استخدم معرّفات النماذج الكاملة مفصولة بفواصل، مثل openai/gpt-5.",
   "settings.keys.allowed_models_invalid": "أدخل 100 معرّف نموذج كحد أقصى، وكل معرّف حتى 255 حرفًا.",
   "settings.keys.routing_saved_toast": "تم حفظ التوجيه.",
   "agent.tool.job_start.title": "بدء مهمة في الخلفية",

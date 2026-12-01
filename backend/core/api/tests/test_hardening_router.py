@@ -276,7 +276,9 @@ def test_create_refuses_managed_models_under_byok_only() -> None:
     response = client.post("/hardening/jobs", json=_BODY)
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "billing.byok_only_managed_model"
+    assert response.json()["detail"] == ENGLISH_MESSAGES["billing.byok_only_managed_model"].format(
+        model="openai/attacker, openai/judge"
+    )
     with Session(engine) as session:
         assert session.query(HardeningJobModel).count() == 0
 

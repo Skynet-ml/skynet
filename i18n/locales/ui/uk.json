@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "Використовувати після керованого",
   "settings.keys.fallback_blocked": "Ключ «Лише BYOK» або ексклюзивний ключ не може бути резервним.",
   "settings.keys.allowed_models": "Дозволені моделі",
-  "settings.keys.allowed_models_placeholder": "Порожньо = усі моделі. Розділяйте ID моделей комами.",
+  "settings.keys.allowed_models_placeholder": "Порожньо = усі моделі. Вказуйте повні ID моделей через кому, наприклад openai/gpt-5.",
   "settings.keys.allowed_models_invalid": "Введіть не більше 100 ID моделей, кожен не довший за 255 символів.",
   "settings.keys.routing_saved_toast": "Маршрутизацію збережено.",
   "agent.tool.job_start.title": "Запустити фонове завдання",

@@ -2040,6 +2040,28 @@ def test_a_model_no_verified_key_serves_is_never_a_replacement(tmp_path: Path, m
     assert better == {"name": "openrouter/better", "byok_provider": "openrouter"}
 
 
+def test_the_custom_endpoint_check_reads_the_key_of_each_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the key that serves a model decides whether that model is on a custom endpoint (SKY-960).
+
+    The provider's first key has a custom endpoint and serves only ``openrouter/best``;
+    a native key serves the other models.
+    """
+    _byok(monkeypatch, {}, {"openrouter/now": 40.0, "openrouter/best": 90.0, "openrouter/better": 60.0})
+    custom = SimpleNamespace(provider="openrouter", api_base="https://llm.test/v1")
+    native = SimpleNamespace(provider="openrouter", api_base=None)
+    vault = SimpleNamespace(
+        run_keys=lambda username, verified_only=False, model=None: [
+            custom if model in (None, "openrouter/best") else native
+        ]
+    )
+    monkeypatch.setattr(continuous, "ProviderKeyVault", lambda engine: vault)
+    current = {"name": "openrouter/now", "token_source": "byok", "byok_provider": "openrouter"}
+
+    better = continuous.better_model(SimpleNamespace(engine=None), "alice", current)
+
+    assert better == {"name": "openrouter/better", "byok_provider": "openrouter"}
+
+
 def _picks(*ranked: str) -> continuous.ModelPicker:
     """Pick the best model in ``ranked`` the plan has not skipped.
 

@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "Usa dopo il gestito",
   "settings.keys.fallback_blocked": "Una chiave Solo BYOK o esclusiva non può essere di riserva.",
   "settings.keys.allowed_models": "Modelli consentiti",
-  "settings.keys.allowed_models_placeholder": "Vuoto = tutti i modelli. Separa gli ID dei modelli con virgole.",
+  "settings.keys.allowed_models_placeholder": "Vuoto = tutti i modelli. Usa gli ID completi dei modelli, separati da virgole, ad esempio openai/gpt-5.",
   "settings.keys.allowed_models_invalid": "Inserisci al massimo 100 ID di modello, ciascuno di massimo 255 caratteri.",
   "settings.keys.routing_saved_toast": "Instradamento salvato.",
   "agent.tool.job_start.title": "Avvia un job in background",

@@ -19,6 +19,7 @@ from core.api.routers import managed_inference
 from core.billing import metering
 from core.billing.byok_vault import ProviderKeyVault
 from core.billing.tests.test_protected_dispatch import CATALOG, REQUEST
+from core.i18n_en import ENGLISH_MESSAGES
 from core.local import managed_models
 from core.models import ModelConfig
 from core.service_gateway import language_models
@@ -147,7 +148,9 @@ def test_byok_only_account_cannot_spend_managed_inference(inference: tuple) -> N
     ProviderKeyVault(engine=engine).set_account_byok_only("alice", True)
     response = client.post("/models/inference/v1/chat/completions", json=REQUEST)
     assert response.status_code == 400
-    assert response.json()["detail"] == "billing.byok_only_managed_model"
+    assert response.json()["detail"] == ENGLISH_MESSAGES["billing.byok_only_managed_model"].format(
+        model="openrouter/fixture/text"
+    )
     assert requests == []
     with Session(engine) as session:
         assert session.scalar(select(ExecutionBudgetModel)) is None

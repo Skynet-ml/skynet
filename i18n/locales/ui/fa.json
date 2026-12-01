@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "استفاده پس از مدیریت‌شده",
   "settings.keys.fallback_blocked": "کلید «فقط BYOK» یا انحصاری نمی‌تواند کلید پشتیبان باشد.",
   "settings.keys.allowed_models": "مدل‌های مجاز",
-  "settings.keys.allowed_models_placeholder": "خالی = همهٔ مدل‌ها. شناسه‌های مدل را با کاما جدا کنید.",
+  "settings.keys.allowed_models_placeholder": "خالی = همهٔ مدل‌ها. شناسهٔ کامل مدل‌ها را با کاما جدا کنید، برای نمونه openai/gpt-5.",
   "settings.keys.allowed_models_invalid": "حداکثر ۱۰۰ شناسهٔ مدل وارد کنید، هر کدام تا ۲۵۵ نویسه.",
   "settings.keys.routing_saved_toast": "مسیریابی ذخیره شد.",
   "agent.tool.job_start.title": "شروع یک کار پس‌زمینه",

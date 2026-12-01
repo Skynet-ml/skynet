@@ -695,6 +695,9 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
             view.provider: view.api_base for view in vault.run_keys(username, verified_only=True, model=name)
         }
         if provider not in model_bases:
+            # An unverified key that serves the model needs a verify step, not another key.
+            if any(view.provider == provider for view in vault.run_keys(username, model=name)):
+                raise DomainError("billing.byok_missing_connection", status=400, provider=provider)
             raise DomainError("billing.byok_model_not_allowed", status=400, model=name, provider=provider)
         try:
             upstream = resolve_upstream(

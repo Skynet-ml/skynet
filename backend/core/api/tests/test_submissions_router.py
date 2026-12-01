@@ -132,6 +132,21 @@ def test_byok_submission_refuses_a_model_that_no_key_serves(monkeypatch: pytest.
     assert error.value.code == "billing.byok_model_not_allowed"
 
 
+def test_byok_submission_asks_to_verify_the_only_key_that_serves_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When only an unverified key serves the model, the error asks to verify it, not to allow the model."""
+    unverified = SimpleNamespace(provider="openai", api_base=None)
+    vault = SimpleNamespace(
+        has_verified_connection=lambda *_: True,
+        run_keys=lambda *_, verified_only=False, model=None: [] if verified_only else [unverified],
+    )
+    monkeypatch.setattr(_sub_mod, "ProviderKeyVault", lambda **kwargs: vault)
+    with pytest.raises(DomainError) as error:
+        _sub_mod._enforce_byok_connections(
+            SimpleNamespace(engine=object()), "user", [ModelConfig(name="openai/o3", token_source="byok")]
+        )
+    assert (error.value.code, error.value.params["provider"]) == ("billing.byok_missing_connection", "openai")
+
+
 class _FakeJobStore:
     """Keep inspectable rows while exercising real budget and job attachment storage."""
 

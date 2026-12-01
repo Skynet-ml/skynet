@@ -13,6 +13,7 @@ from core.api.routers.workflows import create_workflows_router
 from core.billing.byok_vault import ProviderKeyVault
 from core.billing.operation_pricing import ChargePolicy, operation_quote
 from core.billing.runtime import PaidResult, UsagePendingError
+from core.i18n_en import ENGLISH_MESSAGES
 from core.storage.models import BillingCustomerModel, ExecutionBudgetModel, ExecutionOperationModel, JobModel
 
 from .test_protected_submissions import _Gateway, _Harness
@@ -269,6 +270,8 @@ def test_byok_only_account_refuses_managed_preview_before_dispatch(previews) -> 
     ProviderKeyVault(engine=harness.store.engine).set_account_byok_only("alice", True)
     response = harness.client.post("/workflows/dry-run", json=_workflow_payload())
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "billing.byok_only_managed_model"
+    assert response.json()["detail"] == ENGLISH_MESSAGES["billing.byok_only_managed_model"].format(
+        model="fixture/model"
+    )
     assert not state["calls"]
     assert harness.count(ExecutionOperationModel) == 0

@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "Nach dem verwalteten Weg verwenden",
   "settings.keys.fallback_blocked": "Ein Schlüssel mit „Nur BYOK“ oder „Exklusiv“ kann kein Ersatzschlüssel sein.",
   "settings.keys.allowed_models": "Erlaubte Modelle",
-  "settings.keys.allowed_models_placeholder": "Leer = alle Modelle. Trenne Modell-IDs mit Kommas.",
+  "settings.keys.allowed_models_placeholder": "Leer = alle Modelle. Nutze vollständige Modell-IDs, getrennt durch Kommas, zum Beispiel openai/gpt-5.",
   "settings.keys.allowed_models_invalid": "Gib höchstens 100 Modell-IDs mit je höchstens 255 Zeichen ein.",
   "settings.keys.routing_saved_toast": "Routing gespeichert.",
   "agent.tool.job_start.title": "Hintergrundjob starten",

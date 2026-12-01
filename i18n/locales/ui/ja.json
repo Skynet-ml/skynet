@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "マネージドの後に使用",
   "settings.keys.fallback_blocked": "BYOK のみまたは専用のキーはフォールバックにできません。",
   "settings.keys.allowed_models": "許可するモデル",
-  "settings.keys.allowed_models_placeholder": "空欄 = すべてのモデル。モデル ID はカンマで区切ってください。",
+  "settings.keys.allowed_models_placeholder": "空欄 = すべてのモデル。完全なモデル ID をカンマで区切って入力してください（例: openai/gpt-5）。",
   "settings.keys.allowed_models_invalid": "モデル ID は 100 個まで、各 255 文字以内で入力してください。",
   "settings.keys.routing_saved_toast": "ルーティングを保存しました。",
   "agent.tool.job_start.title": "バックグラウンドジョブを開始",

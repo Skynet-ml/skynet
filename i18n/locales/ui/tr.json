@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "Yönetilenden sonra kullan",
   "settings.keys.fallback_blocked": "Yalnızca BYOK veya özel bir anahtar yedek olamaz.",
   "settings.keys.allowed_models": "İzin verilen modeller",
-  "settings.keys.allowed_models_placeholder": "Boş = tüm modeller. Model kimliklerini virgülle ayırın.",
+  "settings.keys.allowed_models_placeholder": "Boş = tüm modeller. Tam model kimliklerini virgülle ayırarak girin, örneğin openai/gpt-5.",
   "settings.keys.allowed_models_invalid": "En fazla 100 model kimliği girin, her biri en fazla 255 karakter olsun.",
   "settings.keys.routing_saved_toast": "Yönlendirme kaydedildi.",
   "agent.tool.job_start.title": "Arka plan işi başlat",

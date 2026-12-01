@@ -4637,7 +4637,7 @@
   "settings.keys.fallback": "प्रबंधित के बाद उपयोग करें",
   "settings.keys.fallback_blocked": "केवल BYOK या विशिष्ट कुंजी फ़ॉलबैक नहीं हो सकती।",
   "settings.keys.allowed_models": "अनुमत मॉडल",
-  "settings.keys.allowed_models_placeholder": "खाली = सभी मॉडल। मॉडल ID को अल्पविराम से अलग करें।",
+  "settings.keys.allowed_models_placeholder": "खाली = सभी मॉडल। पूरे मॉडल ID अल्पविराम से अलग करके लिखें, जैसे openai/gpt-5।",
   "settings.keys.allowed_models_invalid": "अधिकतम 100 मॉडल ID दर्ज करें, हर एक अधिकतम 255 वर्णों का।",
   "settings.keys.routing_saved_toast": "रूटिंग सहेजी गई।",
   "agent.tool.job_start.title": "बैकग्राउंड जॉब शुरू करें",
