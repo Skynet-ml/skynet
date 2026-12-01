@@ -1,7 +1,7 @@
 """Add the account BYOK only switch and per-key allowed models (SKY-960).
 
 Revision ID: d5a9b3e7f1c4
-Revises: d8513deb266f
+Revises: b3f7d2a9c4e1
 Create Date: 2026-11-30 21:00:00.000000
 
 Adds ``byok_only`` to ``model_privacy_preferences``: every existing account
@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "d5a9b3e7f1c4"
-down_revision: str | Sequence[str] | None = "d8513deb266f"
+down_revision: str | Sequence[str] | None = "b3f7d2a9c4e1"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
