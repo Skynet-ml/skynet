@@ -9,11 +9,11 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -26,6 +26,7 @@ from ..local.cli_catalog import CliProvider, parse_subscription_model_id
 from ..models.common import ProviderRouting
 from ..storage.run_call_store import call_candidate_key
 from .budgets import BudgetError, BudgetInsufficientError, settled_charges
+from .byok_bridge import BYOK_ROUTES_KEY, ByokRoutes
 from .byok_upstreams import (
     OPENROUTER,
     ProviderUpstream,
@@ -133,12 +134,17 @@ def _call_cost(route: OpenRouterDispatcher | CliDispatcher | None, charges: Mapp
 
     Returns:
         The settled total, or None for a tool or evaluator call, a BYOK call
-        (the provider bills the user's own key) and a call that settled nothing.
+        that only the user's key answered (the provider bills that key) and a
+        call that settled nothing.
     """
     # A tool or evaluator call settles the nested model calls it makes, which have records of their own.
-    if route is None or not charges or route.policy.kind == "byok_model":
+    if route is None or not charges:
         return None
-    return float(sum(charges.values(), Decimal(0)) / 100)
+    total = sum(charges.values(), Decimal(0))
+    # A BYOK route's managed candidate (SKY-959) settles a real charge.
+    if route.policy.kind == "byok_model" and total == 0:
+        return None
+    return float(total / 100)
 
 
 def _unbound_capability(path: str, capabilities: Mapping[str, Any]) -> bool:
@@ -200,6 +206,15 @@ def _model_attempt_key(headers: Mapping[str, str]) -> str | None:
     if _MODEL_ATTEMPT_ID.fullmatch(identity) is None:
         raise UnpricedOperationError("The model attempt identity is invalid.")
     return f"model-attempt:{identity}"
+
+
+class RouteCandidate(NamedTuple):
+    """One later candidate of a model route (SKY-959): a BYOK key or the managed route."""
+
+    model: str
+    api_key: str
+    policy: ChargePolicy
+    upstream: ProviderUpstream
 
 
 class EvaluatorEndpoint(Protocol):
@@ -333,7 +348,9 @@ class ModelGateway:
         self.heartbeat: Callable[[], None] | None = None
         # Set by the run's sandbox bind; setup work keeps it None and writes no run calls (E28).
         self.recorder: CallRecorder | None = None
-        self._route_keys: dict[str, str] = {}
+        # Every credential a route may send, so a run-call record redacts the
+        # fallback keys too (SKY-959).
+        self._route_keys: dict[str, tuple[str, ...]] = {}
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -665,6 +682,7 @@ class ModelGateway:
         embeddings: bool = False,
         parent_only: bool = False,
         upstream: ProviderUpstream = OPENROUTER,
+        fallbacks: Sequence[RouteCandidate] = (),
         provider_routing: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         """Register one fixed role without exposing its provider credential.
@@ -678,10 +696,76 @@ class ModelGateway:
             embeddings: Serve only ``/embeddings`` for an embeddings model instead of chat.
             parent_only: Only the parent calls this route, so readiness probes skip it.
             upstream: Fixed provider endpoint and permitted protocols.
-            provider_routing: The owner's OpenRouter ``provider`` body for this model.
+            fallbacks: The role's next candidates, tried in order when this
+                route refuses a call (SKY-959). A candidate that cannot be
+                built is left out.
+            provider_routing: The owner's OpenRouter ``provider`` body for this
+                model. Each OpenRouter candidate gets it, the managed fallback
+                too; a direct-provider fallback never does.
 
         Returns:
             Scoped guest route containing no upstream credential.
+        """
+        dispatcher = self._dispatcher(
+            model=model,
+            api_key=api_key,
+            role=role,
+            policy=policy,
+            batch=batch,
+            embeddings=embeddings,
+            upstream=upstream,
+            provider_routing=provider_routing,
+        )
+        candidates = []
+        for candidate in fallbacks:
+            try:
+                candidates.append(
+                    self._dispatcher(
+                        role=role,
+                        embeddings=embeddings,
+                        provider_routing=provider_routing if candidate.upstream == OPENROUTER else None,
+                        **candidate._asdict(),
+                    )
+                )
+            except UnpricedOperationError as error:
+                logger.warning("Leaving a %s route candidate out of the %s route: %s", role, model, error)
+        dispatcher.fallbacks = tuple(candidates)
+        token = secrets.token_urlsafe(32)
+        self._routes[token] = dispatcher
+        if parent_only:
+            self._parent_only.add(token)
+        self._route_keys[token] = (api_key, *(candidate.api_key for candidate in fallbacks))
+        return {"url": self.url, "token": token, "model": dispatcher.model, "role": role}
+
+    def _dispatcher(
+        self,
+        *,
+        model: str,
+        api_key: str,
+        role: str,
+        policy: ChargePolicy,
+        upstream: ProviderUpstream,
+        batch: bool = False,
+        embeddings: bool = False,
+        provider_routing: dict[str, Any] | None = None,
+    ) -> OpenRouterDispatcher:
+        """Build the dispatcher for one route candidate.
+
+        Args:
+            model: Exact permitted model slug.
+            api_key: Provider credential retained only in the trusted parent.
+            role: Task, judge, or optimization usage attribution.
+            policy: Approved conversion policy for this model source.
+            upstream: Fixed provider endpoint and permitted protocols.
+            batch: Send chat calls through half-price OpenRouter batches.
+            embeddings: Serve only ``/embeddings`` instead of chat.
+            provider_routing: The owner's OpenRouter ``provider`` body (SKY-961).
+
+        Returns:
+            The dispatcher, not yet registered under a token.
+
+        Raises:
+            UnpricedOperationError: When the provider or endpoint cannot serve the route.
         """
         if embeddings and not upstream.embeddings:
             raise UnpricedOperationError(
@@ -706,14 +790,13 @@ class ModelGateway:
                 trust_env=False,
             )
             self._provider_clients.append(client)
-        token = secrets.token_urlsafe(32)
         # BYOK traffic follows the selected provider's own data policy.
         data_policy = (
             data_policy_for(self.runtime.username)
             if policy.kind == "managed_model" and upstream == OPENROUTER
             else None
         )
-        self._routes[token] = OpenRouterDispatcher(
+        return OpenRouterDispatcher(
             self.runtime,
             api_key=api_key,
             model=model,
@@ -730,10 +813,6 @@ class ModelGateway:
             upstream=upstream,
             provider_routing=provider_routing,
         )
-        if parent_only:
-            self._parent_only.add(token)
-        self._route_keys[token] = api_key
-        return {"url": self.url, "token": token, "model": model, "role": role}
 
     def register_subscription(self, model: str, cli: CliProvider, role: str) -> dict[str, str]:
         """Register one fixed role answered by a local CLI subscription.
@@ -1177,7 +1256,7 @@ class ModelGateway:
         candidate = tags.get("candidate")
         if candidate:
             recorder = recorder.bind(candidate_id=call_candidate_key(candidate, tags.get(LANE_KEY)))
-        secret_values = [token, self._route_keys.get(token, "")]
+        secret_values = [token, *self._route_keys.get(token, ())]
         if route is not None:
             kind, target, recorder = "model", route.model, recorder.bind(role=route.role)
         elif tools is not None:
@@ -1469,6 +1548,9 @@ class ModelGateway:
             # request shape stays fixed. Batching is decided here, so the flag
             # never reaches the guest, whose model calls pass ``extra`` on.
             economy_model = bool(extra.pop(ECONOMY_KEY, False))
+            # Popped before the scrub: the candidates carry keys the guest must
+            # never see, and the scrub would leave the list's other fields.
+            routes = extra.pop(BYOK_ROUTES_KEY, None)
             routing = config.get("provider_routing")
             # The route forces the routing onto every call; guest bodies never carry it (SKY-961).
             provider = provider_body(ProviderRouting.model_validate(routing)) if isinstance(routing, dict) else {}
@@ -1490,18 +1572,26 @@ class ModelGateway:
             if source == "managed" and endpoint and urlsplit(str(endpoint)).hostname != "openrouter.ai":
                 raise UnpricedOperationError("An explicit custom endpoint cannot be silently rerouted.")
             model = str(extra.get("model") or config.get("name", "")).removeprefix("openrouter/")
-            key = extra.get("api_key") if source == "byok" else managed_key
-            if not key:
+            policy = ChargePolicy("byok_model" if source == "byok" else "managed_model")
+            if source == "byok" and isinstance(routes, ByokRoutes):
+                candidates = self._route_candidates(config, model, routes, managed_key=managed_key)
+            else:
+                key = extra.get("api_key") if source == "byok" else managed_key
+                candidates = [RouteCandidate(model, str(key), policy, upstream)] if key else []
+            if not candidates:
                 raise UnpricedOperationError("This model role has no available provider credential.")
+            primary = candidates[0]
+            model, key, policy, upstream = primary
             # The run-level flag is the older form and still means every model.
             batched = allow_batch and (economy or economy_model) and source == "managed"
             route = self.register(
                 model=model,
-                api_key=str(key),
+                api_key=key,
                 role=role,
-                policy=ChargePolicy("byok_model" if source == "byok" else "managed_model"),
+                policy=policy,
                 batch=batched,
                 upstream=upstream,
+                fallbacks=candidates[1:],
                 provider_routing=provider,
             )
             if upstream.slug == "custom":
@@ -1515,9 +1605,9 @@ class ModelGateway:
                     **route,
                     EMBEDDING_ROUTE_KEY: self.register(
                         model=SHINKA_EMBEDDING_MODEL,
-                        api_key=str(key),
+                        api_key=key,
                         role=role,
-                        policy=ChargePolicy("byok_model" if source == "byok" else "managed_model"),
+                        policy=policy,
                         embeddings=True,
                         upstream=upstream,
                     ),
@@ -1529,6 +1619,45 @@ class ModelGateway:
                 config["extra"]["timeout"] = VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS
             config.pop("base_url", None)
         return result
+
+    @staticmethod
+    def _route_candidates(
+        config: Mapping[str, Any], model: str, routes: ByokRoutes, *, managed_key: str
+    ) -> list[RouteCandidate]:
+        """Turn the bridge's candidate list into the route's candidates, in order.
+
+        Args:
+            config: The BYOK model config the list came with.
+            model: The config's model slug.
+            routes: The bridge's list: key entries and one managed entry.
+            managed_key: Skynet's managed credential; empty leaves the managed
+                entry out.
+
+        Returns:
+            The usable candidates. A key whose endpoint the gateway cannot
+            serve is left out.
+        """
+        extra = config.get("extra") or {}
+        model_extra = {"model": extra["model"]} if extra.get("model") else {}
+        candidates = []
+        for entry in routes:
+            if not isinstance(entry, Mapping):
+                continue
+            if entry.get("managed"):
+                if managed_key and entry.get("model"):
+                    candidates.append(
+                        RouteCandidate(str(entry["model"]), managed_key, ChargePolicy("managed_model"), OPENROUTER)
+                    )
+                continue
+            if not entry.get("api_key"):
+                continue
+            try:
+                upstream = resolve_upstream({**config, "extra": model_extra, "base_url": entry.get("base_url")})
+            except UnpricedOperationError as error:
+                logger.warning("Leaving a BYOK key out of the %s route: %s", model, error)
+                continue
+            candidates.append(RouteCandidate(model, str(entry["api_key"]), ChargePolicy("byok_model"), upstream))
+        return candidates
 
     def _register_subscription_config(self, config: Mapping[str, Any], role: str) -> dict[str, str]:
         """Register the subscription route a ``token_source: subscription`` model config names.

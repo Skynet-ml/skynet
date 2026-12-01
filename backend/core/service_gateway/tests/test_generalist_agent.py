@@ -83,6 +83,7 @@ from core.service_gateway.agents.generalist import (
 from core.service_gateway.agents.github_mcp import tool_from_mcp
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
+from core.service_gateway.artifacts import runtime as artifact_runtime
 from core.storage.artifacts import ArtifactJobStore, ArtifactStore
 from core.storage.models import (
     AgentConversationModel,
@@ -3987,6 +3988,89 @@ def test_artifact_rule_describes_the_component_view_format() -> None:
     assert "No other type or key is valid." in text
 
 
+def test_artifact_rule_states_the_component_view_checks() -> None:
+    """The prompt states the kit's control checks, so a valid-looking view is not rejected (SKY-1067).
+
+    ``parseComponentView`` rejects a view whose progress, ai_help or judge
+    child has no label_controls control (``no_controls``), and a
+    label_column that is not a control's column (``bad_prop``).
+    """
+    schema = _KIT_SCHEMA.read_text()
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+
+    needs = schema.split("function needsControls(")[1].split("\n}")[0]
+    kinds = set(re.findall(r'n\.type === "(\w+)"', needs)) - {"group"}
+    assert kinds == {"progress", "ai_help", "judge"}
+    assert 'fail("no_controls"' in schema
+    assert "A view with a progress, ai_help or judge child needs at least one label_controls control." in text
+
+    assert "walk.paths.set(out.column" in schema
+    assert '!walk.paths.has(labelColumn)) fail("bad_prop", "$.label_column")' in schema
+    assert "when you set it, it must be the column of one of the view's controls." in text
+    assert "the column that marks a row as labeled" not in text
+
+
+def test_artifact_rule_states_every_component_view_limit() -> None:
+    """The prompt states each limit, required key and error code of ``parseComponentView`` (SKY-1067).
+
+    The limits, the integer ranges, the required keys and the error codes
+    come from the kit's schema file, so a check changed there without a
+    word in the prompt fails this test.
+    """
+    schema = _KIT_SCHEMA.read_text()
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+
+    values = {
+        name: int(value.replace("_", ""))
+        for name, value in re.findall(r"^(?:export )?const ([A-Z_]+) = ([\d_]+);$", schema, re.MULTILINE)
+    }
+    ranges = re.findall(r'int\(value, "(\w+)", path, (\d+), (\w+), (\w+)\)', schema)
+    assert {key for key, *_ in ranges} == {"page_size", "sample_size"}
+    for key, low, high, default in ranges:
+        assert f"{key} is an integer {low} to {values[high]} (default {values[default]})." in text, key
+    phrases = {
+        "VIEW_VERSION": "version, when set, is {}.",
+        "MAX_TEXT": "is not blank and has at most {} characters",
+        "MAX_INSTRUCTIONS": "ai_help instructions and the judge prompt are not blank and have at most {}.",
+        "MAX_LIST": "options) has 1 to {} items.",
+        "MAX_OPTIONS": "options has at most {} items.",
+        "MAX_DEPTH": "at most {} levels deep",
+        "MAX_NODES": "has at most {} nodes",
+    }
+    assert set(values) == set(phrases) | {name for _, _, high, default in ranges for name in (high, default)}
+    for name, phrase in phrases.items():
+        assert phrase.format(values[name]) in text, name
+
+    required = set(re.findall(r'(?:text|list)\((?:value|raw), "(\w+)", [^,]+, true', schema))
+    required |= set(re.findall(r'oneOf\(value, "(\w+)", path, \w+\)', schema))
+    assert required == {"column", "control", "model", "children", "controls"}
+    stated = text.split("Required: ")[1].split(". ")[0]
+    for key in [*required, "type"]:
+        assert re.search(rf"\b{key}\b", stated), key
+
+    assert 'fail("duplicate_column"' in schema
+    assert "No two controls in the view write the same column." in text
+    assert 'if (seen.has(out.column)) fail("bad_prop"' in schema
+    assert "Each row_viewer field shows a different column." in text
+    assert "seen.has(value)" in schema
+    assert "the columns of a data_table, are all different." in text
+    assert 'text(value, "instructions", path, false, MAX_INSTRUCTIONS)' in schema
+    assert 'text(value, "prompt", path, false, MAX_INSTRUCTIONS)' in schema
+    assert "!value.trim()" in schema.split("max = MAX_TEXT): string | undefined {")[1].split("\n}")[0]
+    assert 'min > max) fail("bad_prop"' in schema
+    assert "min is at most max." in text
+    assert 'if (options && !choice) fail("unknown_prop"' in schema
+    assert "options is required for single and multi and not valid on other controls" in text
+
+    codes = re.findall(r'"(\w+)"', schema.split("export type ViewErrorCode =")[1].split(";")[0])
+    assert set(re.findall(r'fail\("(\w+)"', schema)) | {"json"} == set(codes)
+    assert 'code: "json"' in schema
+    listed = text.split("one code: ")[1].split(".")[0]
+    assert set(re.findall(r"\w+", listed)) - {"or"} == set(codes)
+
+
 def test_artifact_rule_describes_the_app_as_a_static_bundle() -> None:
     """An app is a static bundle with no server and no port; data goes through the bridge (SKY-1067, SKY-1055)."""
     section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
@@ -3999,6 +4083,58 @@ def test_artifact_rule_describes_the_app_as_a_static_bundle() -> None:
     assert "Its page gets data only through the bridge" in text
     assert "its assets use relative paths" in text
     assert "Only html, react and app pages can call it." in text
+
+
+def test_artifact_rule_states_every_app_manifest_check() -> None:
+    """The prompt states each manifest key and each check of ``parse_app`` (SKY-1067, SKY-1055).
+
+    Each ``ManifestError`` reason in the runtime maps to one prompt phrase,
+    so a new check there without a word in the prompt fails this test.
+    """
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+    source = Path(cast(str, artifact_runtime.__file__)).read_text()
+
+    stated = text.split("The manifest keys are ")[1].split(";")[0]
+    assert set(re.findall(r"\w+", stated)) - {"and"} == set(artifact_runtime._MANIFEST_KEYS)
+    assert "any other key is rejected." in text
+    with pytest.raises(artifact_runtime.ManifestError, match="unknown keys: port"):
+        artifact_runtime.parse_app(json.dumps({"manifest": {"port": 3000}, "files": {"index.html": ""}}))
+
+    assert "network_disabled=not manifest.network" in source
+    assert (
+        artifact_runtime.parse_app(json.dumps({"manifest": {}, "files": {"index.html": ""}})).manifest.network is False
+    )
+    assert 'the build runs with no network unless the manifest sets "network": true.' in text
+
+    assert f"at most {artifact_runtime.MAX_TREE_BYTES // 2**20} MB in total" in text
+    assert f"for at most {artifact_runtime.BUILD_TIMEOUT_SECONDS // 60} minutes" in text
+    assert f"at most {artifact_runtime.MAX_OUTPUT_BYTES // 2**20} MB, which needs an index.html" in text
+
+    phrases = {
+        "{what} must be a relative path in the tree": "Each path and output_dir is relative and stays in the tree",
+        "{what} must be a non-empty command": "build is a shell command.",
+        "the content must be JSON with a manifest and files": '``{"manifest": {...}, "files": {"<path>": "<text>"}}``',
+        "the content must be JSON with only a manifest and files": "with no other top-level key.",
+        "the manifest must be an object": '``{"manifest": {...},',
+        "the manifest has unknown keys: {', '.join(unknown)}": "any other key is rejected.",
+        "files must be an object of paths to text": "files holds at least one path to text",
+        "the file {path} must be text": "files holds at least one path to text",
+        "the file tree is larger than 50 MB": "at most 50 MB in total",
+        "the file {both[0]} is also a folder in the tree": "no path is both a file and a folder.",
+        "an app is a static bundle; mode must be bundle": "mode is bundle (the default).",
+        "network must be true or false": "network is true or false (default false)",
+        'image must be "basic" or {"dockerfile": "<path>"}': "image is basic (the default) or",
+        "the Dockerfile {dockerfile} is not in the tree": "with that Dockerfile in files",
+        "an app with a Dockerfile needs a build command": "a Dockerfile needs a build command.",
+        "an app with no build command needs {_ENTRY} in output_dir": (
+            "With no build command, the files are the bundle, and output_dir (default .) needs an index.html."
+        ),
+    }
+    reasons = {reason for _, _, reason in re.findall(r"raise ManifestError\(f?(([\"'])(.*?)\2)\)", source)}
+    assert reasons == set(phrases)
+    for reason, phrase in phrases.items():
+        assert phrase in text, reason
 
 
 def test_artifact_rule_states_the_new_column_cap() -> None:
@@ -4023,16 +4159,37 @@ def test_label_request_opens_the_labeling_view_when_artifacts_are_on() -> None:
 
 
 def test_labeling_rule_gives_a_valid_default_view() -> None:
-    """The labeling view in the prompt is the kit's default view and uses only kit components (SKY-1071)."""
+    """The labeling view in the prompt is the kit's default view and uses only kit components (SKY-1071).
+
+    The child types, the control and the label column come from
+    ``defaultLabelingView``, so a change there without a change in the
+    prompt fails this test.
+    """
     section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
     text = " ".join(section.split())
     view = json.loads(text.split("the default labeling view ``")[1].split("``")[0])
+    source = (_KIT_SCHEMA.parent / "default-labeling-view.ts").read_text()
+    body = source.split("export function defaultLabelingView(")[1]
 
-    assert view["version"] == 1
-    assert [child["type"] for child in view["children"]] == ["filter_bar", "progress", "row_viewer", "label_controls"]
-    assert set(_kit_names("COMPONENT_TYPES")) >= {child["type"] for child in view["children"]}
-    controls = view["children"][3]["controls"]
-    assert controls == [{"column": view["label_column"], "control": "single", "options": controls[0]["options"]}]
+    column = re.search(r'const column = options\.column \?\? "(\w+)";', body)
+    assert column is not None
+    assert "return { version: 1, label_column: column, children };" in body
+    assert view == {"version": 1, "label_column": column.group(1), "children": view["children"]}
+
+    defaults = body.split("const children: Array<Record<string, unknown>> = [")[1].split("];")[0]
+    types = re.findall(r'type: "(\w+)"', defaults)
+    assert [child["type"] for child in view["children"]] == types
+    assert set(_kit_names("COMPONENT_TYPES")) >= set(types)
+    assert '{ type: "label_controls", controls }' in defaults
+    assert all(set(child) == {"type"} for child in view["children"][:-1])
+
+    assert 'const controls: LabelControl[] = [{ column, control: "single", options: options.labels }];' in body
+    controls = view["children"][-1]["controls"]
+    assert controls == [{"column": column.group(1), "control": "single", "options": controls[0]["options"]}]
+    options = controls[0]["options"]
+    assert len(options) >= 2
+    assert len(set(options)) == len(options)
+    assert "with the user's distinct labels as options." in text
     assert "add ai_help and judge children" in text
 
 

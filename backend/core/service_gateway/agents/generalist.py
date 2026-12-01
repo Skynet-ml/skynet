@@ -3304,12 +3304,45 @@ Capabilities worth knowing about:
   for number), progress, filter_bar, data_table (columns, page_size),
   ai_help (model, instructions) or judge (model, prompt, sample_size).
   No other type or key is valid. The view reads the bound dataset and
-  writes each control's column itself; label_column is the column that
-  marks a row as labeled.
-  An app is JSON ``{"manifest": {...}, "files": {"<path>": "<text>"}}``.
-  The sandbox runs the manifest's build command once for each version
-  and keeps output_dir (default dist); with no build command, the files
-  are the bundle and need an index.html. An app has no server and opens
+  writes each control's column itself. A view with a progress, ai_help
+  or judge child needs at least one label_controls control. label_column
+  is optional; when you set it, it must be the column of one of the
+  view's controls. With no label_column, the first control's column
+  marks a row as labeled. Required: type, children (top level and
+  group), controls, model, each control's column and control, and each
+  field's column. Defaults: direction column, format text. options is
+  required for single and multi and not valid on other controls; min
+  and max are valid only on number. Limits: version, when set, is 1.
+  Each text (title, label_column, column, label, model, option,
+  data_table column) is not blank and has at most 255 characters;
+  ai_help instructions and the judge prompt are not blank and have at
+  most 20000. Each
+  list (children, controls, fields, columns, options) has 1 to 200
+  items. options has at most 50 items. The options of a control, and
+  the columns of a data_table, are all different. No two controls in
+  the view write the same column. Each row_viewer field shows a
+  different column. page_size is an integer 1 to 200 (default 25).
+  sample_size is an integer 1 to 100 (default 20). min and max are
+  finite numbers, and min is at most max. The tree is at most 8 levels
+  deep and has at most 200 nodes (fields and columns do not count). The
+  pane reports the first error with its path and one code: json,
+  not_object, version, unknown_component, unknown_prop, missing_prop,
+  bad_prop, duplicate_column, no_controls or too_large.
+  An app is JSON ``{"manifest": {...}, "files": {"<path>": "<text>"}}``
+  with no other top-level key. The manifest keys are mode, build,
+  output_dir, image and network; any other key is rejected. mode is
+  bundle (the default). build is a shell command. network is true or
+  false (default false); the build runs with no network unless the
+  manifest sets "network": true. image is basic (the default) or
+  ``{"dockerfile": "<path>"}`` with that Dockerfile in files, and a
+  Dockerfile needs a build command. files holds at least one path to
+  text, at most 50 MB in total, and no path is both a file and a
+  folder. Each path and output_dir is relative and stays in the tree:
+  no leading /, no .., no backslash. The sandbox runs the build command
+  once for each version, for at most 15 minutes, and keeps output_dir
+  (default dist), at most 10 MB, which needs an index.html. With no
+  build command, the files are the bundle, and output_dir (default .)
+  needs an index.html. An app has no server and opens
   no port. Its page gets data only through the bridge, and its assets
   use relative paths (./app.js, never /app.js).
   A page gets Skynet data only through the bridge API on
@@ -3384,9 +3417,9 @@ Capabilities worth knowing about:
   "label_column": "label", "children": [{"type": "filter_bar"},
   {"type": "progress"}, {"type": "row_viewer"}, {"type":
   "label_controls", "controls": [{"column": "label", "control":
-  "single", "options": ["<label>", "<label>"]}]}]}``, with the user's
-  labels as options. When the user names no labels, ask for them in one
-  short question first. To have a model suggest and check labels, add
+  "single", "options": ["<label 1>", "<label 2>"]}]}]}``, with the
+  user's distinct labels as options. When the user names no labels,
+  ask for them in one short question first. To have a model suggest and check labels, add
   ai_help and judge children with an exact model slug. To bind the
   data, send the dataset's id from ``list_datasets_for_agent`` as
   dataset_id; when no saved dataset fits, create the view with no

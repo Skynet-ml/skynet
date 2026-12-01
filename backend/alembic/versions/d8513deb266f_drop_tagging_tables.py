@@ -1,7 +1,7 @@
 """Delete the tagger's jobs and drop its tables (SKY-1058).
 
 Revision ID: d8513deb266f
-Revises: a9e5c3d1b7f2
+Revises: c4f8a2d6e0b3
 
 The tagger and its auto-tag worker are gone. This revision deletes every
 ``tagging_autotag`` job and the rows that name one of those jobs in the
@@ -32,7 +32,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d8513deb266f"
-down_revision: str | Sequence[str] | None = "a9e5c3d1b7f2"
+down_revision: str | Sequence[str] | None = "c4f8a2d6e0b3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

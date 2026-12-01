@@ -499,6 +499,16 @@
     "artifacts.jobs.limit_user": "Hai già {max} job attivi. Fermane uno, o attendi che uno finisca.",
     "artifacts.jobs.not_messageable": "Solo un job dell’agente in esecuzione può ricevere messaggi.",
     "artifacts.jobs.token_invalid": "Il token del job non è valido, oppure il job è terminato.",
-    "artifacts.jobs.token_scope": "Il token del job appartiene a un altro artefatto."
+    "artifacts.jobs.token_scope": "Il token del job appartiene a un altro artefatto.",
+    "artifacts.runtime.not_app": "Questo artefatto non è un’app.",
+    "artifacts.runtime.invalid_manifest": "Il manifesto dell’app non è valido: {reason}",
+    "artifacts.runtime.budget_needed": "Questa app non ha un budget. Imposta un limite nella chat, poi riapri l’app.",
+    "artifacts.runtime.cap_reached": "Questa app ha speso {spent_cents} centesimi del suo limite di {cap_cents} centesimi. Alza il limite nella chat, poi riapri l’app.",
+    "artifacts.runtime.unavailable": "L’app non è disponibile ora. Riprova.",
+    "artifacts.runtime.ticket": "Il link dell’app è scaduto. Riapri l’app.",
+    "artifacts.runtime.build_failed": "La build dell’app non è riuscita. Invia il log all’agente per correggerla.",
+    "artifacts.runtime.image_build_failed": "La build dell’immagine dell’app non è riuscita. Invia il log all’agente per correggerla.",
+    "artifacts.runtime.image_unsupported": "Questo server non può creare un’immagine personalizzata per l’app.",
+    "artifacts.runtime.network_unsupported": "Questo server non può dare all’app l’accesso alla rete."
   }
 }

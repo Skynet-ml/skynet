@@ -499,6 +499,16 @@
     "artifacts.jobs.limit_user": "Você já tem {max} tarefas ativas. Pare uma ou espere uma terminar.",
     "artifacts.jobs.not_messageable": "Só uma tarefa de agente em execução pode receber mensagens.",
     "artifacts.jobs.token_invalid": "O token da tarefa não é válido, ou a tarefa terminou.",
-    "artifacts.jobs.token_scope": "O token da tarefa é de outro artefato."
+    "artifacts.jobs.token_scope": "O token da tarefa é de outro artefato.",
+    "artifacts.runtime.not_app": "Este artefato não é um aplicativo.",
+    "artifacts.runtime.invalid_manifest": "O manifesto do aplicativo não é válido: {reason}",
+    "artifacts.runtime.budget_needed": "Este aplicativo não tem orçamento. Defina um limite no chat e depois abra o aplicativo de novo.",
+    "artifacts.runtime.cap_reached": "Este aplicativo gastou {spent_cents} centavos do seu limite de {cap_cents} centavos. Aumente o limite no chat e depois abra o aplicativo de novo.",
+    "artifacts.runtime.unavailable": "O aplicativo não está disponível agora. Tente de novo.",
+    "artifacts.runtime.ticket": "O link do aplicativo expirou. Abra o aplicativo de novo.",
+    "artifacts.runtime.build_failed": "O build do aplicativo falhou. Envie o log ao agente para corrigi-lo.",
+    "artifacts.runtime.image_build_failed": "O build da imagem do aplicativo falhou. Envie o log ao agente para corrigi-lo.",
+    "artifacts.runtime.image_unsupported": "Este servidor não consegue criar uma imagem personalizada para o aplicativo.",
+    "artifacts.runtime.network_unsupported": "Este servidor não consegue dar acesso à rede ao aplicativo."
   }
 }

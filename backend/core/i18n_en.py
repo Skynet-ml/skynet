@@ -359,6 +359,18 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "artifacts.jobs.not_messageable": "Only a running agent job can get messages.",
     "artifacts.jobs.token_invalid": "The job token is not valid, or the job ended.",
     "artifacts.jobs.token_scope": "The job token is for a different artifact.",
+    "artifacts.runtime.not_app": "This artifact is not an app.",
+    "artifacts.runtime.invalid_manifest": "The app manifest is not valid: {reason}",
+    "artifacts.runtime.budget_needed": "This app has no budget. Set a cap, then open the app again.",
+    "artifacts.runtime.cap_reached": (
+        "This app spent {spent_cents} cents of its {cap_cents}-cent cap. Raise the cap in the chat, then open the app again."
+    ),
+    "artifacts.runtime.unavailable": "The app is not available now. Try again.",
+    "artifacts.runtime.ticket": "The app link expired. Open the app again.",
+    "artifacts.runtime.build_failed": "The app build failed. Send the log to the agent to fix it.",
+    "artifacts.runtime.image_build_failed": "The app image build failed. Send the log to the agent to fix it.",
+    "artifacts.runtime.image_unsupported": "This server cannot build a custom image for the app.",
+    "artifacts.runtime.network_unsupported": "This server cannot give the app network access.",
 }
 
 

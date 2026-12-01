@@ -55,12 +55,13 @@ const {
   "../hooks/use-artifacts"
 );
 const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { apiUrl } = await import("@/shared/lib/api");
 const { PaneHost } = await import("./PaneHost");
 const CHANGES_TEXT = "changes-pane";
 // The tab row's select buttons; each close button carries an aria-label.
 const TAB = '[role="group"] button:not([aria-label])';
 const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
-const { ArtifactFrame } = await import("./ArtifactFrame");
+const { AppFrame, ArtifactFrame } = await import("./ArtifactFrame");
 const { FRAME_ERROR, FRAME_LEFT, FRAME_READY } = await import("../lib/frame-document");
 const { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT, BRIDGE_REQUEST } = await import("../lib/bridge-protocol");
 const { ArtifactCode, ArtifactPreview } = await import("./renderers");
@@ -1770,4 +1771,51 @@ void it("a header title with no letter leaves the title group in the UI directio
   assert.equal(h2?.getAttribute("dir"), null);
   assert.equal(h2?.parentElement?.getAttribute("dir"), null);
   await view.unmount();
+});
+
+// SKY-1055: an app is a static bundle. The pane shows its index.html in the html sandbox, with no server and no frame src.
+void it("a built app shows its bundle in a srcdoc frame with scripts and no same origin", async () => {
+  const realTimeout = globalThis.setTimeout;
+  // The build poll waits 2 seconds; the test runs it at once.
+  globalThis.setTimeout = ((f: () => void, ms?: number) =>
+    realTimeout(f, (ms ?? 0) >= 2000 ? 1 : ms)) as typeof setTimeout;
+  const calls: string[] = [];
+  const built = {
+    state: "built",
+    version: 1,
+    network: false,
+    error_code: null,
+    log_tail: null,
+    frame_path: "/artifacts/a1/runtime/frame/t/",
+    entry_html: '<div id="root"></div><script src="./app.js"></script>',
+  };
+  respond = (url: string) => {
+    if (url.includes("/runtime/open")) {
+      calls.push("open");
+      return Promise.resolve(Response.json({ ...built, state: "building", frame_path: null, entry_html: null }));
+    }
+    if (url.includes("/runtime/status")) {
+      calls.push("status");
+      return Promise.resolve(Response.json(built));
+    }
+    return RESPOND(url);
+  };
+  try {
+    const view = await mount(<AppFrame artifactId="a1" content="{}" title="App" onError={() => {}} />);
+    for (let i = 0; i < 50 && !view.host.querySelector("iframe"); i++) await flush();
+    const frame = view.host.querySelector("iframe");
+    assert.ok(frame, "the pane shows the built bundle");
+    assert.deepEqual(calls, ["open", "status"]);
+    assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+    assert.equal(frame.getAttribute("src"), null, "the frame loads no page from the API");
+    const doc = frame.getAttribute("srcdoc") ?? "";
+    assert.ok(doc.includes('<div id="root"></div>'), "the frame holds the bundle's index.html");
+    const base = new URL(apiUrl(built.frame_path), window.location.href).href;
+    assert.ok(doc.includes(`<base href="${base}">`), "relative URLs resolve against the bundle's frame route");
+    assert.ok(doc.includes(`connect-src ${base}`), "the page may fetch only the bundle's own files");
+    await view.unmount();
+  } finally {
+    globalThis.setTimeout = realTimeout;
+    respond = RESPOND;
+  }
 });

@@ -4663,5 +4663,9 @@
   "artifacts.question.job.text_network": "工作喺可以上網嘅沙盒入面運行，會用呢個成品嘅預算。佢可以將數據傳出去。佢要求執行：",
   "artifacts.question.job.non_ascii": "呢個請求有非 ASCII 字元。佢哋可能似其他字母，所以已經標記咗。",
   "artifacts.question.job.allow": "允許呢個工作",
-  "artifacts.question.job.deny": "拒絕"
+  "artifacts.question.job.deny": "拒絕",
+  "artifacts.kind.app": "網上應用程式",
+  "artifacts.runtime.building": "建立緊應用程式…",
+  "artifacts.runtime.network_on": "網絡已開",
+  "artifacts.runtime.network_on_hint": "應用程式嘅建置可以連上互聯網。"
 }

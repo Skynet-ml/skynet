@@ -1044,6 +1044,8 @@ export interface ArtifactJobView {
   progress: { text: string; done: number | null; total: number | null } | null;
   summary: string;
   costCents: number | null;
+  /** False while billing can still change the cost, also after the job ended. */
+  costFinal: boolean;
 }
 
 /**
@@ -1060,11 +1062,12 @@ export function artifactJob(value: unknown): ArtifactJobView | null {
   const id = str(obj?.id);
   if (!obj || !id || !JOB_STATUSES.includes(str(obj.status))) return null;
   const progress = asObj(obj.progress);
+  const status = str(obj.status) as ArtifactJobStatus;
   return {
     id,
     kind: obj.kind === "agent" ? "agent" : "script",
     title: str(obj.title),
-    status: str(obj.status) as ArtifactJobStatus,
+    status,
     reason: str(obj.reason) || null,
     network: obj.network === true,
     progress: progress && str(progress.text)
@@ -1072,12 +1075,19 @@ export function artifactJob(value: unknown): ArtifactJobView | null {
       : null,
     summary: str(obj.summary),
     costCents: num(obj.cost_cents),
+    // A job that ended with no flag ended before costs settled later; the backend counts it as final too.
+    costFinal: !isActiveJob(status) && obj.cost_final !== false,
   };
 }
 
 /** Whether a job can still change: it waits in the queue or runs. */
 export function isActiveJob(status: ArtifactJobStatus): boolean {
   return status === "queued" || status === "running";
+}
+
+/** Whether the job card must read the job again: it can still run, or billing can still change its cost. */
+export function jobCanChange(job: ArtifactJobView): boolean {
+  return isActiveJob(job.status) || !job.costFinal;
 }
 
 /** Whether a failed job read can never succeed again: the job is gone, or the user lost access to it. */

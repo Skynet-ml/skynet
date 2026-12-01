@@ -12,16 +12,17 @@ import hashlib
 import json
 import math
 import secrets
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import Select, delete, false, func, or_, select, text, update
+from sqlalchemy import Select, case, delete, false, func, or_, select, text, update
 from sqlalchemy.engine import Engine, Row
 from sqlalchemy.orm import Session, defer
 
+from ..billing.budget_amounts import ceil_cents
 from .models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -32,6 +33,7 @@ from .models import (
     ArtifactShareModel,
     ArtifactStorageModel,
     ArtifactVersionModel,
+    ExecutionOperationModel,
 )
 
 ArtifactKind = Literal["markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"]
@@ -835,6 +837,13 @@ MAX_JOB_SUMMARY_CHARS = 2000
 MAX_PROGRESS_TEXT_CHARS = 500
 JOB_TOKEN_PREFIX = "skyj_"
 JOB_NOTICE_TOOL = "artifact_job_notice"
+# Billing states of a usage record that can still change its amount.
+_OPEN_OPERATION_STATES = ("reserved", "dispatched", "pending")
+# Usage that billing has not settled this long after the job's end counts as final,
+# so the chat cards stop asking for it.
+JOB_COST_SETTLE_SECONDS = 60 * 60
+# App builds (SKY-1055) share the job table; their request names a ``runtime``.
+_BACKGROUND_JOB = ArtifactJobModel.request["runtime"].as_string().is_(None)
 
 
 class ArtifactJobNotFoundError(LookupError):
@@ -899,6 +908,7 @@ class ArtifactJobRecord:
     request: dict[str, Any]
     created_at: datetime
     updated_at: datetime
+    cost_final: bool = False
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -932,6 +942,8 @@ def _job_record(
     """
     request = dict(row.request or {}) if request is None else dict(request)
     result = (row.result or {}) if result is None else result
+    # A job that ended before costs were settled has no flag; its cost then counts as final.
+    final = row.status in TERMINAL_JOB_STATES and result.get("cost_final") is not False
     return ArtifactJobRecord(
         id=row.id,
         artifact_id=row.artifact_id,
@@ -948,6 +960,7 @@ def _job_record(
         request=request,
         created_at=_as_utc(row.created_at),
         updated_at=_as_utc(row.updated_at),
+        cost_final=final,
     )
 
 
@@ -973,12 +986,14 @@ def _job_rows(query: Select[tuple[ArtifactJobModel]]) -> Select[Any]:
 
     Returns:
         The select of each row, without its result and request, with the
-        progress, the summary and the request keys of the public view.
+        progress, the summary, the cost flag and the request keys of the public view.
     """
     return _view_request(
-        query.add_columns(ArtifactJobModel.result["progress"], ArtifactJobModel.result["summary"]).options(
-            defer(ArtifactJobModel.result)
-        )
+        query.add_columns(
+            ArtifactJobModel.result["progress"],
+            ArtifactJobModel.result["summary"],
+            ArtifactJobModel.result["cost_final"],
+        ).options(defer(ArtifactJobModel.result))
     )
 
 
@@ -986,15 +1001,17 @@ def _row_record(found: Row[Any]) -> ArtifactJobRecord:
     """Project one row of :func:`_job_rows` into a record.
 
     Args:
-        found: The row, its progress and summary, and its request keys.
+        found: The row, its progress, summary and cost flag, and its request keys.
 
     Returns:
         The record.
     """
-    row, progress, summary, *keys = found
-    return _job_record(
-        row, {"progress": progress, "summary": summary}, dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True))
-    )
+    row, progress, summary, cost_final, *keys = found
+    result = {"progress": progress, "summary": summary}
+    if cost_final is not None:
+        # SQLite reads a JSON false as 0.
+        result["cost_final"] = bool(cost_final)
+    return _job_record(row, result, dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True)))
 
 
 def _view_keys(session: Session, job_id: str) -> dict[str, Any]:
@@ -1025,29 +1042,80 @@ def _token_hash(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
+def _job_cost(session: Session, operations: list[str]) -> tuple[int, bool]:
+    """Sum the job's own usage records, so other work on the same budget never counts.
+
+    Args:
+        session: An open session.
+        operations: The ids of the usage records that the job's box and model calls reserved.
+
+    Returns:
+        The spend in cents, rounded up, and whether a record can still change.
+    """
+    if not operations:
+        return 0, False
+    units, open_count = session.execute(
+        select(
+            func.coalesce(func.sum(ExecutionOperationModel.actual_units), 0),
+            func.coalesce(func.sum(case((ExecutionOperationModel.state.in_(_OPEN_OPERATION_STATES), 1), else_=0)), 0),
+        ).where(ExecutionOperationModel.id.in_(operations))
+    ).one()
+    return ceil_cents(int(units)), bool(open_count)
+
+
+def _settle_cost(session: Session, row: ArtifactJobModel, now: datetime, *, ended: bool) -> None:
+    """Read the job's cost from its usage records and mark it final when nothing can change it.
+
+    Args:
+        session: The session that holds the job row; the caller commits.
+        row: The job row, in an end state.
+        now: The current time.
+        ended: True when the worker no longer acts on the job: it finished it, or it was lost.
+    """
+    result = dict(row.result or {})
+    if ended and "ended_at" not in result:
+        result["ended_at"] = now.isoformat()
+    operations = [str(operation) for operation in result.get("operations") or []]
+    cents, still_open = _job_cost(session, operations)
+    if operations:
+        row.cost_cents = cents
+    if "ended_at" in result:
+        late = now.timestamp() - datetime.fromisoformat(result["ended_at"]).timestamp() > JOB_COST_SETTLE_SECONDS
+        result["cost_final"] = not still_open or late
+    else:
+        # A stop of a running job: the worker still closes the box and adds its usage.
+        result["cost_final"] = False
+    row.result = result
+
+
 def _notice(session: Session, row: ArtifactJobModel) -> None:
-    """Write the one chat notice of a job that ended, if it has none yet.
+    """Write the chat notice of a job that ended, or bring its cost up to date.
 
     The notice is an assistant message with one finished tool call, so the
     chat shows the job card in its end state. The agent reads it on its next
     turn through :meth:`ArtifactJobStore.take_notices`; the job never wakes it.
+    A stop writes the notice at once; the worker's end and the cost pass then
+    write the settled cost into the same message.
 
     Args:
         session: The session that holds the job row; the caller commits.
         row: The job row, in an end state.
     """
     result = dict(row.result or {})
+    record = _job_record(row, request=_view_keys(session, row.id))
+    payload = {"result": job_view(record)}
+    if result.get("notice_id") is not None:
+        message = session.get(AgentMessageModel, result["notice_id"])
+        if message is not None and message.tool_calls:
+            message.tool_calls = [{**message.tool_calls[0], "payload": payload}]
+        return
     if result.get("noticed"):
         return
     conversation_id = session.scalar(select(ArtifactModel.conversation_id).where(ArtifactModel.id == row.artifact_id))
     result["noticed"] = True
-    row.result = result
-    if conversation_id is None:
-        return
-    record = _job_record(row)
-    millis = int(datetime.now(UTC).timestamp() * 1000)
-    session.add(
-        AgentMessageModel(
+    if conversation_id is not None:
+        millis = int(datetime.now(UTC).timestamp() * 1000)
+        message = AgentMessageModel(
             conversation_id=conversation_id,
             role="assistant",
             content="",
@@ -1059,12 +1127,15 @@ def _notice(session: Session, row: ArtifactJobModel) -> None:
                     "status": "done",
                     "startedAt": millis,
                     "endedAt": millis,
-                    "payload": {"result": job_view(record)},
+                    "payload": payload,
                 }
             ],
             router_metadata={"artifact_job_notice": {"job_id": row.id, "status": row.status}},
         )
-    )
+        session.add(message)
+        session.flush()
+        result["notice_id"] = message.id
+    row.result = result
 
 
 def job_view(record: ArtifactJobRecord) -> dict[str, Any]:
@@ -1088,6 +1159,7 @@ def job_view(record: ArtifactJobRecord) -> dict[str, Any]:
         "progress": record.progress,
         "summary": record.summary,
         "cost_cents": record.cost_cents,
+        "cost_final": record.cost_final,
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
     }
@@ -1125,7 +1197,9 @@ class ArtifactJobStore:
         """
         if not is_storable(job_id) or (artifact_id is not None and not is_storable(artifact_id)):
             raise ArtifactJobNotFoundError
-        query = select(ArtifactJobModel).where(ArtifactJobModel.id == job_id, ArtifactJobModel.username == username)
+        query = select(ArtifactJobModel).where(
+            ArtifactJobModel.id == job_id, ArtifactJobModel.username == username, _BACKGROUND_JOB
+        )
         if artifact_id is not None:
             query = query.where(ArtifactJobModel.artifact_id == artifact_id)
         if lock:
@@ -1195,7 +1269,7 @@ class ArtifactJobStore:
             ArtifactNotFoundError: When the artifact is given and does not exist for this owner.
         """
         with Session(self._engine) as session:
-            query = select(ArtifactJobModel).where(ArtifactJobModel.username == username)
+            query = select(ArtifactJobModel).where(ArtifactJobModel.username == username, _BACKGROUND_JOB)
             if artifact_id is not None:
                 self._artifacts._owned(session, username, artifact_id)
                 query = query.where(ArtifactJobModel.artifact_id == artifact_id)
@@ -1218,7 +1292,9 @@ class ArtifactJobStore:
         """
         if not is_storable(job_id) or (artifact_id is not None and not is_storable(artifact_id)):
             raise ArtifactJobNotFoundError
-        query = select(ArtifactJobModel).where(ArtifactJobModel.id == job_id, ArtifactJobModel.username == username)
+        query = select(ArtifactJobModel).where(
+            ArtifactJobModel.id == job_id, ArtifactJobModel.username == username, _BACKGROUND_JOB
+        )
         if artifact_id is not None:
             query = query.where(ArtifactJobModel.artifact_id == artifact_id)
         with Session(self._engine) as session:
@@ -1231,7 +1307,7 @@ class ArtifactJobStore:
         """Stop a queued or running job of the owner; a job that ended stays as it is.
 
         The chat notice goes out at once. The worker sees the stop on its next
-        heartbeat, closes the box and adds the final cost.
+        heartbeat, closes the box and writes the final cost into the notice.
 
         Args:
             username: The owner.
@@ -1247,12 +1323,18 @@ class ArtifactJobStore:
         with Session(self._engine) as session:
             row = self._owned_job(session, username, job_id, artifact_id, lock=True)
             if row.status in ACTIVE_JOB_STATES:
+                # A queued job has no worker, so its cost is final now.
+                queued = row.status == "queued"
+                now = datetime.now(UTC)
                 row.status = "stopped"
                 row.error_code = "stopped_by_user"
-                row.updated_at = datetime.now(UTC)
+                row.updated_at = now
+                _settle_cost(session, row, now, ended=queued)
                 _notice(session, row)
+                record = _job_record(row, request=_view_keys(session, row.id))
                 session.commit()
-            return _job_record(row)
+                return record
+            return _job_record(row, request=_view_keys(session, row.id))
 
     def output(self, username: str, job_id: str, offset: int, limit: int) -> tuple[str, int, int, int]:
         """Read the job's output from an absolute offset.
@@ -1476,7 +1558,8 @@ class ArtifactJobStore:
             status: ``completed``, ``failed`` or ``stopped``.
             reason: The end reason, such as ``cap_reached``.
             summary: A short result for the notice.
-            cost_cents: The job's spend on the artifact's budget.
+            cost_cents: The job's spend on the artifact's budget; the job's own
+                usage records replace it when the job has any.
 
         Returns:
             The job after the call, or None when the row is gone.
@@ -1495,51 +1578,139 @@ class ArtifactJobStore:
                     clean = summary.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
                     result["summary"] = clean[:MAX_JOB_SUMMARY_CHARS]
                 row.result = result
-            row.updated_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            row.updated_at = now
+            _settle_cost(session, row, now, ended=True)
             _notice(session, row)
+            record = _job_record(row, request=_view_keys(session, row.id))
             session.commit()
-            return _job_record(row)
+            return record
 
     def sweep_stale(self, now: datetime | None = None) -> list[str]:
-        """Fail every running job with no heartbeat for :data:`JOB_HEARTBEAT_TIMEOUT_SECONDS`.
+        """End the jobs whose worker died, so the caller can close their boxes.
 
-        The reason is ``worker_lost``. Nothing runs the job again.
+        A running job with no heartbeat for :data:`JOB_HEARTBEAT_TIMEOUT_SECONDS`
+        fails with ``worker_lost``; nothing runs it again. A job stopped while
+        it ran, whose worker did not end it in that time, keeps its stop.
 
         Args:
             now: The current time; the clock when None.
 
         Returns:
-            The ids of the failed jobs.
+            The ids of the lost jobs.
         """
-        cutoff = (now or datetime.now(UTC)).timestamp() - JOB_HEARTBEAT_TIMEOUT_SECONDS
-        failed: list[str] = []
+        now = now or datetime.now(UTC)
+        cutoff = now.timestamp() - JOB_HEARTBEAT_TIMEOUT_SECONDS
+        lost: list[str] = []
         with Session(self._engine) as session:
             # Find the stale rows without a lock, then lock only those: a lock on every
             # running row would make each live job's heartbeat wait for the sweep.
             stale = [
                 job_id
                 for job_id, updated_at in session.execute(
-                    select(ArtifactJobModel.id, ArtifactJobModel.updated_at).where(ArtifactJobModel.status == "running")
+                    select(ArtifactJobModel.id, ArtifactJobModel.updated_at).where(
+                        or_(
+                            ArtifactJobModel.status == "running",
+                            # A stop leaves the box to the worker; the worker's end adds ``ended_at``.
+                            (ArtifactJobModel.status == "stopped")
+                            & (ArtifactJobModel.result["cost_final"].as_boolean() == false())
+                            & ArtifactJobModel.result["ended_at"].as_string().is_(None),
+                        )
+                    )
                 )
                 if _as_utc(updated_at).timestamp() < cutoff
             ]
             if not stale:
-                return failed
-            for row in session.scalars(
+                return lost
+            rows = session.scalars(
                 select(ArtifactJobModel)
-                .where(ArtifactJobModel.id.in_(stale), ArtifactJobModel.status == "running")
+                .where(ArtifactJobModel.id.in_(stale), ArtifactJobModel.status.in_(("running", "stopped")))
+                .options(defer(ArtifactJobModel.request))
                 .with_for_update()
-            ):
-                # A heartbeat can land between the two reads.
-                if _as_utc(row.updated_at).timestamp() >= cutoff:
+            ).all()
+            for row in rows:
+                # A heartbeat or the worker's end can land between the two reads.
+                if _as_utc(row.updated_at).timestamp() >= cutoff or "ended_at" in (row.result or {}):
                     continue
-                row.status = "failed"
-                row.error_code = "worker_lost"
-                row.updated_at = now or datetime.now(UTC)
+                if row.status == "running":
+                    row.status = "failed"
+                    row.error_code = "worker_lost"
+                    row.updated_at = now
+                _settle_cost(session, row, now, ended=True)
                 _notice(session, row)
-                failed.append(row.id)
+                lost.append(row.id)
             session.commit()
-        return failed
+        return lost
+
+    def settle_costs(self, now: datetime | None = None) -> list[str]:
+        """Write the settled cost of ended jobs whose usage was still open at their end.
+
+        Billing settles a box's usage after it closes, and a lost worker's
+        usage later still. Each pass reads the jobs' usage records again and
+        brings the cost in the job and in its chat notice up to date.
+
+        Args:
+            now: The current time; the clock when None.
+
+        Returns:
+            The ids of the jobs whose cost changed or became final.
+        """
+        now = now or datetime.now(UTC)
+        changed: list[str] = []
+        with Session(self._engine) as session:
+            rows = session.scalars(
+                select(ArtifactJobModel)
+                .where(
+                    ArtifactJobModel.status.in_(TERMINAL_JOB_STATES),
+                    ArtifactJobModel.result["cost_final"].as_boolean() == false(),
+                    ArtifactJobModel.result["ended_at"].as_string().is_not(None),
+                )
+                .options(defer(ArtifactJobModel.request))
+                .with_for_update()
+            ).all()
+            for row in rows:
+                before = row.cost_cents
+                _settle_cost(session, row, now, ended=True)
+                if row.cost_cents == before and not (row.result or {}).get("cost_final"):
+                    continue
+                _notice(session, row)
+                changed.append(row.id)
+            session.commit()
+        return changed
+
+    def record_operation(self, job_id: str, operation_id: str) -> None:
+        """Keep one usage record of the job, so its cost counts only its own work.
+
+        Args:
+            job_id: The job.
+            operation_id: The usage record that the job's box or model call reserved.
+        """
+        with Session(self._engine) as session:
+            row = session.get(ArtifactJobModel, job_id, with_for_update=True, options=[defer(ArtifactJobModel.request)])
+            if row is None:
+                return
+            result = dict(row.result or {})
+            operations = list(result.get("operations") or [])
+            if operation_id in operations:
+                return
+            result["operations"] = [*operations, operation_id]
+            row.result = result
+            session.commit()
+
+    def cost(self, job_id: str) -> int:
+        """Read the job's own spend so far from its usage records.
+
+        Args:
+            job_id: The job.
+
+        Returns:
+            The spend in cents, rounded up; 0 for a job with no usage yet.
+        """
+        with Session(self._engine) as session:
+            operations = session.scalar(
+                select(ArtifactJobModel.result["operations"]).where(ArtifactJobModel.id == job_id)
+            )
+            return _job_cost(session, [str(operation) for operation in operations or []])[0]
 
     def take_notices(self, username: str, conversation_id: str) -> list[ArtifactJobRecord]:
         """Take the ended jobs of a chat that the agent has not read yet.
@@ -1579,3 +1750,233 @@ class ArtifactJobStore:
             if taken:
                 session.commit()
             return taken
+
+
+# The app runtime (SKY-1055) keeps its builds as ``artifact_jobs`` rows. Each
+# row's request names its ``runtime``, so the background jobs of other issues
+# can share the table. Its statuses never use ``queued`` or ``running``, which
+# those jobs use.
+
+
+@dataclass(frozen=True)
+class RuntimeJobRecord:
+    """One build of an app artifact."""
+
+    id: str
+    artifact_id: str
+    username: str
+    status: str
+    request: dict[str, Any]
+    result: dict[str, Any] | None
+    error_code: str | None
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class ArtifactHead:
+    """The owner, kind and newest version of an artifact, with no content."""
+
+    username: str
+    kind: str
+    latest_version: int
+
+
+def artifact_head(engine: Engine, artifact_id: str) -> ArtifactHead | None:
+    """Return the owner, kind and newest version of an artifact, for a route that has no session to name one.
+
+    The frame route reads this on every file request, so it leaves out the content.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+
+    Returns:
+        The head, or None when the artifact does not exist.
+    """
+    if not is_storable(artifact_id):
+        return None
+    with Session(engine) as session:
+        row = session.execute(
+            select(ArtifactModel.username, ArtifactModel.kind, ArtifactModel.latest_version).where(
+                ArtifactModel.id == artifact_id
+            )
+        ).first()
+    return None if row is None else ArtifactHead(*row)
+
+
+def find_runtime_job(
+    engine: Engine, artifact_id: str, runtime: str, version: int, *, with_result: bool = False
+) -> RuntimeJobRecord | None:
+    """Return the newest runtime row of one kind for one version of an artifact.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+        runtime: The row kind; ``build`` for a build.
+        version: The version number.
+        with_result: Load the result of a built row too. It holds the whole
+            packed bundle, so a state read leaves it out.
+
+    Returns:
+        The newest matching row, or None. A built row read without
+        ``with_result`` has no result.
+    """
+    with Session(engine) as session:
+        rows = session.execute(
+            select(
+                ArtifactJobModel.id,
+                ArtifactJobModel.username,
+                ArtifactJobModel.status,
+                ArtifactJobModel.request,
+                ArtifactJobModel.error_code,
+                ArtifactJobModel.updated_at,
+            )
+            .where(ArtifactJobModel.artifact_id == artifact_id)
+            .order_by(ArtifactJobModel.created_at.desc())
+        ).all()
+        for job_id, username, status, request, error_code, updated in rows:
+            if (request or {}).get("runtime") != runtime or (request or {}).get("version") != version:
+                continue
+            result = None
+            if with_result or status != "built":
+                result = session.scalar(select(ArtifactJobModel.result).where(ArtifactJobModel.id == job_id))
+            return RuntimeJobRecord(
+                id=job_id,
+                artifact_id=artifact_id,
+                username=username,
+                status=status,
+                request=dict(request or {}),
+                result=result,
+                error_code=error_code,
+                updated_at=updated if updated.tzinfo else updated.replace(tzinfo=UTC),
+            )
+    return None
+
+
+def save_runtime_job(
+    engine: Engine,
+    *,
+    artifact_id: str,
+    username: str,
+    request: dict[str, Any],
+    status: str,
+    job_id: str | None = None,
+    result: dict[str, Any] | None = None,
+    error_code: str | None = None,
+) -> str:
+    """Insert a runtime row, or change the status, result and error of one.
+
+    A change is one UPDATE with no read first, so a row that the artifact's
+    delete removed in the meantime changes nothing and raises no error.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+        username: The artifact's owner.
+        request: The row's request; it names the ``runtime`` and the ``version``.
+        status: The new status.
+        job_id: The row to change; None inserts a new row.
+        result: The new result.
+        error_code: The new error code, or None.
+
+    Returns:
+        The row id. A changed row that the artifact's delete removed returns its id too.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        if job_id is not None:
+            session.execute(
+                update(ArtifactJobModel)
+                .where(ArtifactJobModel.id == job_id)
+                .values(status=status, result=result, error_code=error_code, updated_at=now)
+            )
+            session.commit()
+            return job_id
+        row = ArtifactJobModel(
+            artifact_id=artifact_id,
+            username=username,
+            request=request,
+            status=status,
+            result=result,
+            error_code=error_code,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        session.commit()
+        return row.id
+
+
+def claim_runtime_build(
+    engine: Engine,
+    *,
+    artifact_id: str,
+    username: str,
+    version: int,
+    fresh_after: datetime,
+    retry_codes: Collection[str],
+) -> str | None:
+    """Claim the build of one version, so two opens in any processes start one paid build.
+
+    One transaction locks the artifact row and reads the version's rows. It
+    inserts a new "building" row only when no fresh build runs and the newest
+    row is not a kept result: a "built" row, or a failure with a code other
+    than the ``retry_codes``. The lock makes a second opener wait for the first
+    one's commit, so the second sees the first's row, also when the first
+    already finished. No clock decides the winner.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+        username: The artifact's owner.
+        version: The version number.
+        fresh_after: A "building" row older than this belongs to a stopped process.
+        retry_codes: The error codes of failures that the next open builds again.
+
+    Returns:
+        The new row id when this opener builds, or None when another build
+        runs, the version has a kept result, or the artifact is gone.
+    """
+    with Session(engine) as session:
+        # A no-op write takes the row lock on PostgreSQL and the write lock on SQLite.
+        locked = session.execute(
+            update(ArtifactModel)
+            .where(ArtifactModel.id == artifact_id)
+            .values(latest_version=ArtifactModel.latest_version)
+        )
+        if locked.rowcount == 0:
+            session.rollback()
+            return None
+        rows = session.execute(
+            select(
+                ArtifactJobModel.request,
+                ArtifactJobModel.status,
+                ArtifactJobModel.error_code,
+                ArtifactJobModel.updated_at,
+            )
+            .where(ArtifactJobModel.artifact_id == artifact_id)
+            .order_by(ArtifactJobModel.created_at.desc())
+        ).all()
+        newest = True
+        for row_request, status, error_code, updated in rows:
+            request = row_request or {}
+            if request.get("runtime") != "build" or request.get("version") != version:
+                continue
+            updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
+            kept = newest and status != "building" and error_code not in retry_codes
+            if kept or (status == "building" and updated >= fresh_after):
+                session.rollback()
+                return None
+            newest = False
+        now = datetime.now(UTC)
+        row = ArtifactJobModel(
+            artifact_id=artifact_id,
+            username=username,
+            request={"runtime": "build", "version": version},
+            status="building",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        session.commit()
+        return row.id

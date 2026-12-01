@@ -27,6 +27,7 @@ Hidden from the public Scalar reference.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -44,7 +45,7 @@ from ...billing.artifact_budget import (
     set_cap,
 )
 from ...billing.budget_amounts import MAX_CENTS
-from ...billing.budgets import AccountFundsError, BudgetError, BudgetService
+from ...billing.budgets import AccountFundsError, BudgetError, BudgetService, OperationSnapshot
 from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.runtime import UsagePendingError
 from ...config import settings
@@ -130,10 +131,49 @@ def get_bridge_user(
     # No monthly-active-user check: the owner passed it to start the job, and a job
     # lives at most MAX_JOB_SECONDS, so a full month must not stop it halfway.
     request.state.auth_channel = "artifact_job"
+    request.state.artifact_job_id = job.id
     return AuthenticatedUser(username=job.username, role="user", groups=())
 
 
 BridgeUserDep = Annotated[AuthenticatedUser, Depends(get_bridge_user)]
+logger = logging.getLogger(__name__)
+
+
+class _JobBudgetService(BudgetService):
+    """A budget ledger that keeps each usage record it reserves on one job (SKY-1053).
+
+    A job's cost is the sum of its own records, so a model call that the job
+    makes through the bridge must add its record too.
+    """
+
+    def __init__(self, *, engine: Any, job_id: str) -> None:
+        """Bind the ledger to the job.
+
+        Args:
+            engine: The database.
+            job_id: The job that makes the calls.
+        """
+        super().__init__(engine=engine)
+        self._job_id = job_id
+
+    def reserve(self, *args: Any, **kwargs: Any) -> OperationSnapshot:
+        """Reserve one operation and keep its record on the job.
+
+        Args:
+            *args: The arguments of :meth:`BudgetService.reserve`.
+            **kwargs: The arguments of :meth:`BudgetService.reserve`.
+
+        Returns:
+            The reserved operation.
+        """
+        operation = super().reserve(*args, **kwargs)
+        try:
+            ArtifactJobStore(self.engine).record_operation(self._job_id, operation.id)
+        except Exception:  # isolation boundary: a missed record only lowers the shown cost; the call is paid
+            logger.warning("Artifact job %s could not keep usage record %s", self._job_id, operation.id, exc_info=True)
+        return operation
+
+
 MAX_PAGE_ROWS = 500
 # Each new column adds a null to every row, so one small call could grow a large
 # dataset by many times; the file cap and the storage quota still apply after this.
@@ -665,12 +705,15 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         operation_id="artifact_bridge_model_call",
         summary="Run one paid model call on the artifact's budget",
     )
-    def model_call(artifact_id: str, body: BridgeModelCallRequest, user: BridgeUserDep) -> BridgeModelCallResponse:
+    def model_call(
+        artifact_id: str, body: BridgeModelCallRequest, request: Request, user: BridgeUserDep
+    ) -> BridgeModelCallResponse:
         """Reserve, send and settle one model call on the artifact's budget.
 
         Args:
             artifact_id: The artifact.
             body: The model, the prompt and the output limit.
+            request: The request; it names the job when a job token makes the call.
             user: The caller; must own the artifact. The budget is the caller's.
 
         Returns:
@@ -696,7 +739,12 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 default_cap_cents=DEFAULT_CAP_CENTS,
                 estimate=_estimate_or_none(route, model, body.prompt, body.max_tokens),
             )
-        service = BudgetService(engine=job_store.engine)
+        job_id = getattr(request.state, "artifact_job_id", None)
+        service = (
+            BudgetService(engine=job_store.engine)
+            if job_id is None
+            else _JobBudgetService(engine=job_store.engine, job_id=job_id)
+        )
         try:
             with _client() as client:
                 answer = call_model(

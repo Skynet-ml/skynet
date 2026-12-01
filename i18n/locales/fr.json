@@ -499,6 +499,16 @@
     "artifacts.jobs.limit_user": "Vous avez déjà {max} tâches actives. Arrêtez-en une, ou attendez qu’une se termine.",
     "artifacts.jobs.not_messageable": "Seule une tâche d’agent en cours d’exécution peut recevoir des messages.",
     "artifacts.jobs.token_invalid": "Le jeton de la tâche n’est pas valide, ou la tâche est terminée.",
-    "artifacts.jobs.token_scope": "Le jeton de la tâche concerne un autre artefact."
+    "artifacts.jobs.token_scope": "Le jeton de la tâche concerne un autre artefact.",
+    "artifacts.runtime.not_app": "Cet artefact n’est pas une application.",
+    "artifacts.runtime.invalid_manifest": "Le manifeste de l’application n’est pas valide : {reason}",
+    "artifacts.runtime.budget_needed": "Cette application n’a pas de budget. Définissez un plafond dans le chat, puis rouvrez l’application.",
+    "artifacts.runtime.cap_reached": "Cette application a dépensé {spent_cents} centimes de son plafond de {cap_cents} centimes. Augmentez le plafond dans le chat, puis rouvrez l’application.",
+    "artifacts.runtime.unavailable": "L’application n’est pas disponible pour le moment. Réessayez.",
+    "artifacts.runtime.ticket": "Le lien de l’application a expiré. Rouvrez l’application.",
+    "artifacts.runtime.build_failed": "La construction de l’application a échoué. Envoyez le journal à l’agent pour la corriger.",
+    "artifacts.runtime.image_build_failed": "La construction de l’image de l’application a échoué. Envoyez le journal à l’agent pour la corriger.",
+    "artifacts.runtime.image_unsupported": "Ce serveur ne peut pas construire d’image personnalisée pour l’application.",
+    "artifacts.runtime.network_unsupported": "Ce serveur ne peut pas donner accès au réseau à l’application."
   }
 }

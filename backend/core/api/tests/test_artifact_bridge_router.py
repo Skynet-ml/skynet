@@ -1018,6 +1018,24 @@ def test_a_job_token_reaches_its_own_artifact(harness: _Harness) -> None:
     assert harness.client.get(base, params={"key": "k"}).json()["value"] == 1
 
 
+def test_a_job_model_call_counts_in_the_job_cost(harness: _Harness, model: _Provider) -> None:
+    """A model call with a job token keeps its usage record on the job, so the job's cost includes it."""
+    artifact_id = harness.artifact()
+    assert harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500}).status_code == 200
+    with Session(harness.store.engine) as session:
+        session.add(UserModel(email="alice", name="Alice", password_hash="x"))
+        session.commit()
+    jobs = ArtifactJobStore(harness.store.engine)
+    job = jobs.create("alice", artifact_id, {"kind": "script", "command": "true", "max_seconds": 60})
+    claimed = jobs.claim()
+    assert claimed is not None
+    headers = {"Authorization": f"Bearer {claimed[1]}"}
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL, headers=headers)
+    assert response.status_code == 200, response.text
+    assert len(model.posts) == 1
+    assert jobs.cost(job.id) == response.json()["spent_cents"] == 1
+
+
 def test_a_job_token_on_another_artifact_is_403(harness: _Harness) -> None:
     """The token of one artifact's job gets 403 on another artifact of the same owner."""
     own = harness.artifact()

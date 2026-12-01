@@ -4663,5 +4663,9 @@
   "artifacts.question.job.text_network": "Der Job läuft in einer Sandbox mit Netzwerkzugriff und verbraucht das Budget dieses Artefakts. Er kann Daten nach außen senden. Er möchte Folgendes ausführen:",
   "artifacts.question.job.non_ascii": "Die Anfrage enthält Nicht-ASCII-Zeichen. Sie sind markiert, weil sie wie andere Buchstaben aussehen können.",
   "artifacts.question.job.allow": "Diesen Job erlauben",
-  "artifacts.question.job.deny": "Ablehnen"
+  "artifacts.question.job.deny": "Ablehnen",
+  "artifacts.kind.app": "Web-App",
+  "artifacts.runtime.building": "App wird gebaut…",
+  "artifacts.runtime.network_on": "Netzwerk an",
+  "artifacts.runtime.network_on_hint": "Der Build der App kann auf das Internet zugreifen."
 }

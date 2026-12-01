@@ -111,7 +111,7 @@ from .routers.api_tokens import create_api_tokens_router
 from .routers.artifact_bridge import create_artifact_bridge_router
 from .routers.artifact_jobs import create_artifact_jobs_router
 from .routers.artifact_library import create_artifact_library_router
-from .routers.artifact_runtime import create_artifact_runtime_router
+from .routers.artifact_runtime import FramePreflightMiddleware, create_artifact_runtime_router
 from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
 from .routers.chat_media import create_chat_media_router
@@ -1036,6 +1036,8 @@ def create_app(
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "Idempotency-Key"],
     )
+    # Added after CORS, so it runs first: an app frame's origin is "null" (SKY-1055).
+    app.add_middleware(FramePreflightMiddleware)
 
     # Error envelope follows RFC 9457 (Problem Details) with stable English
     # ``detail`` strings and a ``code`` extension member for client-side i18n.

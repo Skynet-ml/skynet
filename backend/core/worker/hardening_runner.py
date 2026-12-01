@@ -209,6 +209,8 @@ class HardeningMeter(BudgetRuntime):
         attempt: int = 0,
         box: str | None = None,
         for_box: str | None = None,
+        latch: bool = True,
+        deadline: float | None = None,
     ) -> T:
         """Dispatch one call and settle its cost into the job's hold.
 
@@ -222,6 +224,11 @@ class HardeningMeter(BudgetRuntime):
             attempt: Physical retry number.
             box: Box id of the sandbox that makes the call, if any.
             for_box: Box id of the sandbox that waits for that box, if any.
+            latch: Stop the run on a budget refusal; see :meth:`BudgetRuntime.reserve`.
+                The job's hold ignores it: a model call over the hold always
+                stops the job.
+            deadline: When waiting for covered work stops; see
+                :meth:`BudgetRuntime.reserve`. The job's hold does not wait.
 
         Returns:
             The provider result.
@@ -244,6 +251,8 @@ class HardeningMeter(BudgetRuntime):
                 attempt=attempt,
                 box=box,
                 for_box=for_box,
+                latch=latch,
+                deadline=deadline,
             )
         if quote.price_snapshot.get("policy") != policy.snapshot():
             raise ValueError("Settlement policy must match the admitted quote.")
