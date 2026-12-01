@@ -39,7 +39,7 @@ from ...service_gateway.artifacts.runtime import (
     check_ticket,
     make_ticket,
 )
-from ...storage.artifacts import ArtifactNotFoundError, ArtifactRecord, ArtifactStore, artifact_head
+from ...storage.artifacts import SETUP_PENDING, ArtifactNotFoundError, ArtifactRecord, ArtifactStore, artifact_head
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from .execution_budgets import budget_http_error
@@ -210,12 +210,16 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
             The artifact.
 
         Raises:
-            DomainError: 404 when it does not exist for the user; 422 when it is not an app.
+            DomainError: 404 when it does not exist for the user or a shared app
+                waits for its setup stage (SKY-1057); 422 when it is not an app.
         """
         try:
             record = artifacts.get(username, artifact_id)
         except ArtifactNotFoundError:
             raise DomainError("artifacts.not_found", status=404) from None
+        # The bridge answers the same way, so a pending share builds nothing and gets no frame ticket.
+        if record.setup_state == SETUP_PENDING:
+            raise DomainError("artifacts.not_found", status=404)
         if record.kind != "app":
             raise DomainError("artifacts.runtime.not_app", status=422)
         return record
@@ -320,8 +324,8 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
             The state, with the frame path and the page once the version is built.
 
         Raises:
-            DomainError: 404 for a missing or foreign artifact; 422 for a
-                kind other than app or an invalid manifest; 409
+            DomainError: 404 for a missing or foreign artifact, or a shared app
+                before its setup stage; 422 for a kind other than app or an invalid manifest; 409
                 ``artifacts.runtime.budget_needed`` with no budget; 402 with
                 no funds or at the cap.
         """

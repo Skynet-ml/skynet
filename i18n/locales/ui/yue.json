@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "停止",
   "artifacts.share.status.pending": "等緊",
   "artifacts.share.status.accepted": "已接受",
-  "artifacts.share.status.declined": "已拒絕",
   "artifacts.share.status.stopped": "已停止",
   "artifacts.share.notice_label": "分享嘅介面",
   "artifacts.share.notice": "{email} 同你分享咗「{title}」。",

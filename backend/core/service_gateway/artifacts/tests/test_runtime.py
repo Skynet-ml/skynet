@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -417,6 +418,16 @@ def test_the_build_network_is_off_unless_the_manifest_asks(world: World) -> None
     world.open(record)
     state = world.runtime.state(record, 1, record.content)
     assert (state.state, state.error_code) == ("build_failed", "artifacts.runtime.network_unsupported")
+
+
+def test_a_shared_app_builds_offline_until_its_receiver_turns_the_network_on(world: World) -> None:
+    """A received app's manifest cannot turn the network on; the receiver's setup choice does (SKY-1057)."""
+    record = world.app({**BUNDLE, "network": True})
+    received = replace(record, setup_state="confirmed", network_enabled=False)
+    assert world.open(received).network is False
+    allowed = world.app({**BUNDLE, "network": True})
+    world.open(replace(allowed, setup_state="confirmed", network_enabled=True))
+    assert [spec.network_disabled for spec in world.opener.specs] == [True, False]
 
 
 def test_an_untyped_network_error_stays_transient(world: World) -> None:

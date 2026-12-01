@@ -116,6 +116,9 @@ class ArtifactRecord:
     content: str
     created_at: datetime
     updated_at: datetime
+    # A shared UI's setup stage (SKY-1057); None for an artifact that did not come from a share.
+    setup_state: str | None = None
+    network_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -267,6 +270,8 @@ def _to_record(row: ArtifactModel, content: str) -> ArtifactRecord:
         content=content,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        setup_state=row.setup_state,
+        network_enabled=row.network_enabled,
     )
 
 
@@ -948,16 +953,19 @@ def _manifest_columns(manifest: Mapping[str, Any] | None) -> list[str]:
     return [str(name) for name in columns] if isinstance(columns, list) else []
 
 
-def normalize_email(email: str) -> str:
-    """Normalize an email address as account usernames store it.
+def normalize_username(username: str) -> str:
+    """Normalize an account username or a typed email as account usernames store it.
+
+    The artifact library and its routes use this one helper, so a share and its
+    receiver compare the same form.
 
     Args:
-        email: The address the owner typed.
+        username: The username, or the address the owner typed.
 
     Returns:
-        The trimmed, lowercased address.
+        The trimmed, lowercased value.
     """
-    return email.strip().lower()
+    return username.strip().lower()
 
 
 class ArtifactLibraryStore:
@@ -1080,6 +1088,7 @@ class ArtifactLibraryStore:
         Raises:
             ArtifactLibraryFullError: When the owner already has the most entries.
         """
+        _lock_user_library(session, username)
         count = session.scalar(
             select(func.count())
             .select_from(ArtifactLibraryEntryModel)
@@ -1359,12 +1368,13 @@ class ArtifactLibraryStore:
             ArtifactShareRateError: When the owner sent the most shares in the last hour.
             ArtifactTextUnstorableError: When the email holds a NUL or a lone surrogate.
         """
-        address = normalize_email(email)
+        address = normalize_username(email)
         _check_storable(address, *columns)
         with Session(self._engine) as session:
             artifact = self._artifacts._owned(session, username, artifact_id)
             if artifact.kind not in SHAREABLE_KINDS:
                 raise ArtifactNotShareableError
+            _lock_user_library(session, username)
             now = datetime.now(UTC)
             sent = session.scalar(
                 select(func.count())
@@ -1427,7 +1437,7 @@ class ArtifactLibraryStore:
             rows = session.scalars(
                 select(ArtifactShareModel)
                 .where(
-                    ArtifactShareModel.recipient_username == normalize_email(username),
+                    ArtifactShareModel.recipient_username == normalize_username(username),
                     ArtifactShareModel.status == "pending",
                 )
                 .order_by(ArtifactShareModel.created_at)
@@ -1482,7 +1492,7 @@ class ArtifactLibraryStore:
             ArtifactLibraryFullError: When a new entry goes above the limit.
         """
         with Session(self._engine) as session:
-            share = self._pending_share(session, share_id, recipient_username=normalize_email(username))
+            share = self._pending_share(session, share_id, recipient_username=normalize_username(username))
             row = self._update_target(session, share, username)
             if row is None:
                 row = self._new_entry(
@@ -1511,7 +1521,7 @@ class ArtifactLibraryStore:
             ArtifactNotFoundError: When no pending share to this account matches.
         """
         with Session(self._engine) as session:
-            share = self._pending_share(session, share_id, recipient_username=normalize_email(username))
+            share = self._pending_share(session, share_id, recipient_username=normalize_username(username))
             share.status = "declined"
             share.responded_at = datetime.now(UTC)
             session.commit()
@@ -1631,6 +1641,22 @@ def _lock_user_jobs(session: Session, username: str) -> None:
     if session.get_bind().dialect.name == "postgresql":
         session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"artifact-jobs:{username}"}
+        )
+
+
+def _lock_user_library(session: Session, username: str) -> None:
+    """Serialize one user's library adds and shares until the transaction ends.
+
+    Each limit counts rows and then inserts one, so two requests at once could
+    both pass the count. SQLite writes one at a time already.
+
+    Args:
+        session: The open transaction of the add or the share.
+        username: The user whose adds and shares to serialize.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"artifact-library:{username}"}
         )
 
 

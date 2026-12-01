@@ -437,12 +437,14 @@ void it("shows the setup stage in place of a shared UI until the receiver confir
   const stage = () => view.host.querySelector(`section[aria-label="${msg("artifacts.setup.title")}"]`);
   assert.ok(stage(), "the stage shows before the first render");
   assert.equal(view.host.querySelector("iframe"), null, "the UI does not render before the confirm");
-  // The header still offers Save and Share for a UI kind.
-  assert.ok(button(msg("artifacts.library.save"), view.host));
-  assert.ok(button(msg("artifacts.share.open"), view.host));
+  // A UI that waits for its setup is not the receiver's yet, so the header has no Save and no Share.
+  assert.equal(button(msg("artifacts.library.save"), view.host), undefined);
+  assert.equal(button(msg("artifacts.share.open"), view.host), undefined);
   await click(msg("artifacts.setup.confirm"), view.host);
   await flush();
   assert.deepEqual(called("POST", "/artifacts/a1/setup/confirm")[0]?.body, { network: false });
   assert.equal(stage(), null, "the stage goes away after the confirm");
+  assert.ok(button(msg("artifacts.library.save"), view.host));
+  assert.ok(button(msg("artifacts.share.open"), view.host));
   await view.unmount();
 });

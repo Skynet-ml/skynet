@@ -12,14 +12,13 @@ import { listSentShares, shareArtifact, stopShare } from "../lib/api";
 import { isShareable, type ArtifactKind, type SentShare } from "../lib/types";
 import { libraryErrorText } from "./LibraryList";
 
+// The owner never sees "declined": the API shows a decline as pending (SKY-1057).
 function shareStatusLabel(status: string): string {
   switch (status) {
     case "pending":
       return msg("artifacts.share.status.pending");
     case "accepted":
       return msg("artifacts.share.status.accepted");
-    case "declined":
-      return msg("artifacts.share.status.declined");
     default:
       return msg("artifacts.share.status.stopped");
   }

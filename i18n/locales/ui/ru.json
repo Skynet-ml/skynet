@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "Остановить",
   "artifacts.share.status.pending": "Ожидает",
   "artifacts.share.status.accepted": "Принято",
-  "artifacts.share.status.declined": "Отклонено",
   "artifacts.share.status.stopped": "Остановлено",
   "artifacts.share.notice_label": "Общий интерфейс",
   "artifacts.share.notice": "{email} поделился с вами «{title}».",

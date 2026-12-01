@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "停止",
   "artifacts.share.status.pending": "待機中",
   "artifacts.share.status.accepted": "承認済み",
-  "artifacts.share.status.declined": "辞退済み",
   "artifacts.share.status.stopped": "停止済み",
   "artifacts.share.notice_label": "共有された UI",
   "artifacts.share.notice": "{email} が「{title}」をあなたと共有しました。",

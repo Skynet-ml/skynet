@@ -49,6 +49,7 @@ from ..artifacts import (
     ArtifactStore,
     ArtifactTextUnstorableError,
     _lock_user_jobs,
+    _lock_user_library,
     artifact_head,
     claim_runtime_build,
     delete_conversation_artifacts,
@@ -341,6 +342,26 @@ def test_account_deletion_removes_the_accounts_artifacts(engine: Engine, monkeyp
         assert list(session.scalars(select(ArtifactJobModel.username))) == [_OTHER]
 
 
+def test_account_deletion_clears_the_sender_on_the_receivers_entries(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A receiver keeps a UI the deleted account shared, with no address and still with its setup stage."""
+    monkeypatch.setattr(account_data_service, "delete_copies", lambda _owner: None)
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="v1")
+    share = library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    entry = library.accept(_OTHER, share.id)
+    with Session(engine) as session:
+        delete_account(session, _OWNER)
+        session.commit()
+    [kept] = library.list_entries(_OTHER)
+    assert (kept.id, kept.shared_by) == (entry.id, "")
+    opened, _ = library.open(_OTHER, entry.id, conversation_id="chat-other", dataset_id=None)
+    assert library.setup(_OTHER, opened.id).state == "pending"
+
+
 def test_account_export_lists_the_accounts_artifacts_with_versions(engine: Engine) -> None:
     """The account export holds the account's artifacts with every version, and no other account's."""
     store = ArtifactStore(engine)
@@ -357,6 +378,36 @@ def test_account_export_lists_the_accounts_artifacts_with_versions(engine: Engin
         (1, "a = 1", None),
         (2, "a = 2", "m2"),
     ]
+
+
+def test_account_export_holds_the_library_and_the_sent_and_received_shares(engine: Engine) -> None:
+    """The export holds the library with its versions, and both share sides; a decline reads as pending."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="Labeler", content="v1")
+    library.save(_OWNER, page.id, columns=["text"])
+    sent = library.share(_OWNER, page.id, email=_OTHER, columns=["text"])
+    library.decline(_OTHER, sent.id)
+    theirs = artifacts.create(_OTHER, conversation_id="chat-other", kind="react", title="Theirs", content="t1")
+    received = library.share(_OTHER, theirs.id, email=_OWNER, columns=[])
+    with Session(engine) as session:
+        owner = export_account(session, _OWNER)
+        other = export_account(session, _OTHER)
+    [entry] = owner["artifact_library"]
+    assert (entry["title"], entry["shared_by"], [v["content"] for v in entry["versions"]]) == ("Labeler", None, ["v1"])
+    [out] = owner["artifact_shares"]["sent"]
+    assert (out["id"], out["recipient_email"], out["content"], out["status"], out["responded_at"]) == (
+        sent.id,
+        _OTHER,
+        "v1",
+        "pending",
+        None,
+    )
+    [into] = owner["artifact_shares"]["received"]
+    assert (into["id"], into["shared_by"], into["content"], into["status"]) == (received.id, _OTHER, "t1", "pending")
+    assert [s["status"] for s in other["artifact_shares"]["received"]] == ["declined"]
+    assert [s["id"] for s in other["artifact_shares"]["sent"]] == [received.id]
 
 
 def test_account_export_lists_the_connector_grants_of_each_artifact(engine: Engine) -> None:
@@ -1136,6 +1187,46 @@ def test_library_holds_at_most_the_limit(engine: Engine, monkeypatch: pytest.Mon
     assert library.save(_OWNER, one.id, columns=[]).latest_version == 2
     assert library.save(_OWNER, two.id, columns=[], entry_id=entry.id).latest_version == 3
     assert MAX_LIBRARY_ENTRIES == 200
+
+
+def test_a_library_add_and_a_share_take_the_users_lock_before_they_count(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two adds or two shares at once wait for each other, so both cannot pass a limit."""
+    order: list[str] = []
+    monkeypatch.setattr(artifacts_module, "_lock_user_library", lambda _session, user: order.append(f"lock {user}"))
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _count(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        """Record each count of entries or shares."""
+        if statement.lstrip().upper().startswith("SELECT COUNT"):
+            order.append("count")
+
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="x")
+    library.save(_OWNER, page.id, columns=[])
+    library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    event.remove(engine, "before_cursor_execute", _count)
+    assert order == [f"lock {_OWNER}", "count", f"lock {_OWNER}", "count"]
+
+    statements: list[tuple[str, dict[str, str]]] = []
+
+    class FakeSession:
+        """A Postgres session that records its statements."""
+
+        def get_bind(self) -> object:
+            """Give a Postgres bind."""
+            return type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
+
+        def execute(self, statement: object, params: dict[str, str]) -> None:
+            """Record the statement."""
+            statements.append((str(statement), params))
+
+    _lock_user_library(FakeSession(), _OWNER)  # type: ignore[arg-type]
+    assert statements == [
+        ("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))", {"key": f"artifact-library:{_OWNER}"})
+    ]
 
 
 def test_share_copies_one_version_and_accept_makes_an_entry(engine: Engine) -> None:

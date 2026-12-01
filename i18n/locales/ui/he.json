@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "עצירה",
   "artifacts.share.status.pending": "ממתין",
   "artifacts.share.status.accepted": "התקבל",
-  "artifacts.share.status.declined": "נדחה",
   "artifacts.share.status.stopped": "נעצר",
   "artifacts.share.notice_label": "ממשק משותף",
   "artifacts.share.notice": "{email} שיתף איתך את “{title}”.",

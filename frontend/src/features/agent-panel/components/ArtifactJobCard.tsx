@@ -84,9 +84,14 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
   const [stopping, setStopping] = React.useState(false);
   const [stopFailed, setStopFailed] = React.useState(false);
   const paneListens = useJobsPaneListening();
-  // A started job goes into the pane's Background tab at once, not at the pane's next read.
+  // A started job goes into the pane's Background tab at once, not at the pane's next read. A chat
+  // with many ended cards must not send a read for each card when it loads, so the mount reads only
+  // for an active job; after the mount each status change reads.
+  const seenStatus = React.useRef<string | null>(null);
   React.useEffect(() => {
-    refreshArtifactJobs();
+    const first = seenStatus.current === null;
+    seenStatus.current = job.status;
+    if (!first || isActiveJob(job.status)) refreshArtifactJobs();
   }, [job.status]);
   // A lost job has no state to show and nothing to stop.
   const active = isActiveJob(job.status) && !lost;

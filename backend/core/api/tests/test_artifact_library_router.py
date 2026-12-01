@@ -10,6 +10,8 @@ the 404 for another account's rows.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -436,6 +438,14 @@ def test_the_setup_report_reads_each_capability() -> None:
     assert (report.storage, report.model_calls, report.jobs, report.network) == (True, True, True, True)
     assert (report.reads_data, report.writes_data, report.connectors, report.columns) == (False, False, [], ["a"])
     assert setup_report("<p>hello</p>", []).network is False
+
+
+def test_the_setup_report_flags_an_app_whose_manifest_asks_for_the_network() -> None:
+    """An app manifest with ``"network": true`` reports the network, also with no network call in its code."""
+    asks = json.dumps({"manifest": {"build": "npm run build", "network": True}, "files": {"a.js": "1"}})
+    assert setup_report(asks, []).network is True
+    offline = json.dumps({"manifest": {"build": "npm run build"}, "files": {"a.js": "1"}})
+    assert setup_report(offline, []).network is False
 
 
 @pytest.mark.parametrize(

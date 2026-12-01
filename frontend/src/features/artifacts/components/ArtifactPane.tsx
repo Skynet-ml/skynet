@@ -190,7 +190,8 @@ export function ArtifactPane({
         }}
         onBack={onBack}
         actions={
-          artifact && !tab.writing ? (
+          // A shared UI waiting for its setup stage is not the receiver's yet, so it has no Save or Share.
+          artifact && !tab.writing && setup?.state !== "pending" ? (
             <>
               <SaveToLibraryButton artifactId={artifact.id} title={artifact.title} />
               <ShareUiButton artifactId={artifact.id} kind={artifact.kind} />

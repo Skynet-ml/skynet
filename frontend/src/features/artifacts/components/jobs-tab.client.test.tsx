@@ -110,6 +110,8 @@ async function route(url: string, init: RequestInit): Promise<Response> {
       ? Response.json(job("j1", { kind: "agent" }))
       : Response.json({ code: "artifacts.jobs.not_messageable" }, { status: messageStatus });
   if (path.endsWith("/output")) return Response.json({ job_id: "j1", status: "running", ...output });
+  const one = /\/artifact-jobs\/(j\w+)$/.exec(path);
+  if (one?.[1]) return Response.json(jobs.find((j) => j.id === one[1]) ?? job(one[1]));
   return new Promise<Response>(() => {});
 }
 const lists = () => calls.filter((c) => /\/artifact-jobs(\/runs)?\?/.test(c.url)).length;
@@ -127,7 +129,9 @@ afterEach(() => {
 const { createRoot } = await import("react-dom/client");
 const { PaneHost } = await import("./PaneHost");
 const { JobsTab } = await import("./JobsTab");
-const { endedSince, isActiveJob, orderItems, JOBS_POLL_MS } = await import("../hooks/use-artifact-jobs");
+const { endedSince, isActiveJob, orderItems, ARTIFACT_JOBS_CHANGED_EVENT, JOBS_IDLE_POLL_MS, JOBS_POLL_MS } = await import(
+  "../hooks/use-artifact-jobs"
+);
 const { ArtifactJobCard } = await import("../../agent-panel/components/ArtifactJobCard");
 const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { getActiveIntlLocale } = await import("@/shared/lib/runtime-locale");
@@ -305,7 +309,7 @@ void it("sends a message to a running agent job and shows the 409 refusal", asyn
   await view.unmount();
 });
 
-void it("polls only while an item is active, and not in a hidden browser tab", async () => {
+void it("polls fast only while an item is active, and not in a hidden browser tab", async () => {
   mock.timers.enable({ apis: ["setInterval"] });
   jobs = [job("j1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
@@ -336,6 +340,28 @@ void it("polls only while an item is active, and not in a hidden browser tab", a
   await view.unmount();
 });
 
+void it("reads at a slow pace with nothing active, so a job that starts elsewhere shows", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  const first = lists();
+  await act(async () => mock.timers.tick(JOBS_POLL_MS * 3));
+  await flush();
+  assert.equal(lists(), first);
+  assert.equal(tabButton(view.host), undefined);
+
+  // An agent turn starts a job; the next slow read shows it, and the fast reads start.
+  jobs = [job("j9")];
+  await act(async () => mock.timers.tick(JOBS_IDLE_POLL_MS));
+  await flush();
+  await act(async () => tabButton(view.host)!.click());
+  assert.ok(view.host.querySelector('[data-job="j9"]'));
+  const shown = lists();
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.equal(lists(), shown + 2);
+  await view.unmount();
+});
+
 void it("reads a stopped job until its cost is final, and shows the final cost only then", async () => {
   mock.timers.enable({ apis: ["setInterval"] });
   const usd = (cents: number) =>
@@ -360,6 +386,31 @@ void it("reads a stopped job until its cost is final, and shows the final cost o
   await flush();
   assert.equal(lists(), settled);
   await view.unmount();
+});
+
+void it("a card asks the tab to read only for an active job at mount, and on each status change", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  let asked = 0;
+  const count = () => (asked += 1);
+  window.addEventListener(ARTIFACT_JOBS_CHANGED_EVENT, count);
+  const card = (id: string, status: string) => {
+    const call = { id: `t-${id}`, tool: "job_start", reason: "", status: "done", startedAt: 0, endedAt: 1 };
+    return <ArtifactJobCard key={id} call={{ ...call, payload: { result: job(id, { status }) } } as never} />;
+  };
+  const ended = await mount(<>{["j1", "j2", "j3"].map((id) => card(id, "completed"))}</>);
+  assert.equal(asked, 0);
+  await ended.unmount();
+
+  jobs = [job("j4")];
+  const live = await mount(card("j4", "running"));
+  await flush();
+  assert.equal(asked, 1);
+  jobs = [job("j4", { status: "completed" })];
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.equal(asked, 2);
+  window.removeEventListener(ARTIFACT_JOBS_CHANGED_EVENT, count);
+  await live.unmount();
 });
 
 void it("opens the tab on a job from the card's Details button, with LTR output and the dropped notice", async () => {

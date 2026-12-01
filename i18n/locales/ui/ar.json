@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "إيقاف",
   "artifacts.share.status.pending": "قيد الانتظار",
   "artifacts.share.status.accepted": "مقبولة",
-  "artifacts.share.status.declined": "مرفوضة",
   "artifacts.share.status.stopped": "متوقفة",
   "artifacts.share.notice_label": "واجهة مشتركة",
   "artifacts.share.notice": "شارك {email} «{title}» معك.",

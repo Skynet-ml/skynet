@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "Зупинити",
   "artifacts.share.status.pending": "Очікує",
   "artifacts.share.status.accepted": "Прийнято",
-  "artifacts.share.status.declined": "Відхилено",
   "artifacts.share.status.stopped": "Зупинено",
   "artifacts.share.notice_label": "Спільний інтерфейс",
   "artifacts.share.notice": "{email} поділився з вами «{title}».",

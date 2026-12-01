@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "रोकें",
   "artifacts.share.status.pending": "प्रतीक्षा में",
   "artifacts.share.status.accepted": "स्वीकार किया",
-  "artifacts.share.status.declined": "अस्वीकार किया",
   "artifacts.share.status.stopped": "रोका गया",
   "artifacts.share.notice_label": "साझा UI",
   "artifacts.share.notice": "{email} ने आपके साथ “{title}” साझा किया।",

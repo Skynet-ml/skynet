@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "Parar",
   "artifacts.share.status.pending": "Aguardando",
   "artifacts.share.status.accepted": "Aceito",
-  "artifacts.share.status.declined": "Recusado",
   "artifacts.share.status.stopped": "Parado",
   "artifacts.share.notice_label": "Interface compartilhada",
   "artifacts.share.notice": "{email} compartilhou \"{title}\" com você.",

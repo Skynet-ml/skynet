@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "Stop",
   "artifacts.share.status.pending": "Waiting",
   "artifacts.share.status.accepted": "Accepted",
-  "artifacts.share.status.declined": "Declined",
   "artifacts.share.status.stopped": "Stopped",
   "artifacts.share.notice_label": "Shared UI",
   "artifacts.share.notice": "{email} shared “{title}” with you.",

@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "توقف",
   "artifacts.share.status.pending": "در انتظار",
   "artifacts.share.status.accepted": "پذیرفته شد",
-  "artifacts.share.status.declined": "رد شد",
   "artifacts.share.status.stopped": "متوقف شد",
   "artifacts.share.notice_label": "رابط اشتراکی",
   "artifacts.share.notice": "{email} «{title}» را با شما به اشتراک گذاشت.",

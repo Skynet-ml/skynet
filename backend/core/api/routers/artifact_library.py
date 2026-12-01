@@ -14,6 +14,7 @@ Hidden from the public Scalar reference.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -38,12 +39,12 @@ from ...storage.artifacts import (
     SetupRecord,
     ShareRecord,
     is_storable,
+    normalize_username,
 )
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore, dataset_columns
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import dataset_owner
 from ..errors import DomainError
-from ..sharing_access import _normalize_username
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -187,6 +188,23 @@ class SetupConfirmRequest(BaseModel):
     network: bool = Field(default=False, description="Let the UI's jobs use the network.")
 
 
+def _asks_network(content: str) -> bool:
+    """Tell whether an app's manifest asks for the build network.
+
+    Args:
+        content: The artifact's content. Only an app's content is a manifest and files.
+
+    Returns:
+        True when the content is an app whose manifest sets ``"network": true``.
+    """
+    try:
+        data = json.loads(content)
+    except ValueError:
+        return False
+    manifest = data.get("manifest") if isinstance(data, dict) else None
+    return isinstance(manifest, dict) and manifest.get("network") is True
+
+
 def setup_report(content: str, columns: list[str]) -> SetupReport:
     """Read what a UI's code does, for the receiver's setup stage.
 
@@ -209,7 +227,7 @@ def setup_report(content: str, columns: list[str]) -> SetupReport:
         storage="storage.set" in content or "storage.get" in content,
         model_calls="model.call" in content,
         jobs="jobs.start" in content,
-        network=_NETWORK.search(content) is not None,
+        network=_NETWORK.search(content) is not None or _asks_network(content),
         connectors=sorted(set(_CONNECTOR.findall(content))),
         dynamic=_DYNAMIC.search(content) is not None,
     )
@@ -325,7 +343,7 @@ def create_artifact_library_router(*, job_store: Any) -> APIRouter:
         """
         if is_storable(dataset_id):
             with Session(job_store.engine) as session:
-                owned = dataset_owner(session, dataset_id) == _normalize_username(user.username)
+                owned = dataset_owner(session, dataset_id) == normalize_username(user.username)
             record = datasets.get_dataset(dataset_id) if owned else None
             rows = datasets.get_rows(dataset_id) if record is not None else None
             if record is not None and rows is not None:

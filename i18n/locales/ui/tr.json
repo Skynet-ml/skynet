@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "Durdur",
   "artifacts.share.status.pending": "Bekliyor",
   "artifacts.share.status.accepted": "Kabul edildi",
-  "artifacts.share.status.declined": "Reddedildi",
   "artifacts.share.status.stopped": "Durduruldu",
   "artifacts.share.notice_label": "Paylaşılan arayüz",
   "artifacts.share.notice": "{email} sizinle \"{title}\" paylaştı.",

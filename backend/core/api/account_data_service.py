@@ -422,6 +422,52 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
         )
 
+    # The sender sees a decline as a share that waits, as in the app, so the
+    # export does not tell that the receiver's account exists (SKY-1057).
+    sent_shares = session.scalars(
+        select(ArtifactShareModel)
+        .where(ArtifactShareModel.created_by == username)
+        .order_by(ArtifactShareModel.created_at, ArtifactShareModel.id)
+    ).all()
+    received_shares = session.scalars(
+        select(ArtifactShareModel)
+        .where(or_(ArtifactShareModel.recipient_username == username, ArtifactShareModel.recipient_email == username))
+        .order_by(ArtifactShareModel.created_at, ArtifactShareModel.id)
+    ).all()
+    shares_out = {
+        "sent": [
+            {
+                "id": share.id,
+                "artifact_id": share.artifact_id,
+                "version_number": share.version_number,
+                "recipient_email": share.recipient_email,
+                "kind": share.kind,
+                "title": share.title,
+                "content": share.content,
+                "manifest": share.manifest,
+                "status": "pending" if share.status == "declined" else share.status,
+                "created_at": _iso(share.created_at),
+                "responded_at": None if share.status == "declined" else _iso(share.responded_at),
+            }
+            for share in sent_shares
+        ],
+        "received": [
+            {
+                "id": share.id,
+                "shared_by": share.created_by,
+                "version_number": share.version_number,
+                "kind": share.kind,
+                "title": share.title,
+                "content": share.content,
+                "manifest": share.manifest,
+                "status": share.status,
+                "created_at": _iso(share.created_at),
+                "responded_at": _iso(share.responded_at),
+            }
+            for share in received_shares
+        ],
+    }
+
     customer = session.get(BillingCustomerModel, username)
     ledger = session.scalars(
         select(WalletLedgerModel).where(WalletLedgerModel.username == username).order_by(WalletLedgerModel.created_at)
@@ -619,6 +665,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "agent_conversations": conversations_out,
         "artifacts": artifacts_out,
         "artifact_library": library_out,
+        "artifact_shares": shares_out,
         "setup_draft": setup_draft,
         "chat_media": chat_media,
         "billing": billing,
@@ -807,6 +854,12 @@ def delete_account(
         delete(ArtifactShareModel).where(
             or_(ArtifactShareModel.recipient_username == username, ArtifactShareModel.recipient_email == username)
         )
+    )
+    # Receivers keep the UIs this account shared, but not its address. An empty
+    # sender still opens the setup stage, which keys on a non-null sender, and the
+    # library shows no sender line for it (SKY-1057).
+    _run_anonymize(
+        update(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.shared_by == username).values(shared_by="")
     )
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))

@@ -4915,7 +4915,6 @@
   "artifacts.share.stop": "중지",
   "artifacts.share.status.pending": "대기 중",
   "artifacts.share.status.accepted": "수락됨",
-  "artifacts.share.status.declined": "거절됨",
   "artifacts.share.status.stopped": "중지됨",
   "artifacts.share.notice_label": "공유된 UI",
   "artifacts.share.notice": "{email} 님이 \"{title}\"을(를) 공유했습니다.",

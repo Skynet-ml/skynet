@@ -327,6 +327,24 @@ def parse_app(content: str) -> AppSource:
     return AppSource(Manifest(build, output, dockerfile=dockerfile, network=network), files)
 
 
+def _for_artifact(artifact: ArtifactRecord, app: AppSource) -> AppSource:
+    """Turn off a shared app's network until its receiver turns it on (SKY-1057).
+
+    The sharer writes the manifest, so its ``network`` flag alone must not open
+    the receiver's build box.
+
+    Args:
+        artifact: The artifact, with its setup stage.
+        app: The parsed app.
+
+    Returns:
+        The app, with the manifest's network off when the receiver did not turn it on.
+    """
+    if artifact.setup_state is None or artifact.network_enabled or not app.manifest.network:
+        return app
+    return replace(app, manifest=replace(app.manifest, network=False))
+
+
 def _ticket_key(settings: Settings) -> bytes:
     """Derive the frame ticket key from the session secret.
 
@@ -786,7 +804,7 @@ class ArtifactRuntime:
         Raises:
             ManifestError: The content is not a valid app.
         """
-        app = parse_app(content)
+        app = _for_artifact(artifact, parse_app(content))
         base = RuntimeState("built", version, app.manifest.network)
         if app.manifest.build is None:
             return base
@@ -814,7 +832,7 @@ class ArtifactRuntime:
             AccountFundsError: The account has no funds for a budget.
             CapReachedError: The budget is spent to its cap.
         """
-        app = parse_app(content)
+        app = _for_artifact(artifact, parse_app(content))
         base = RuntimeState("built", version, app.manifest.network)
         if app.manifest.build is None:
             return base

@@ -17,6 +17,9 @@ export const ARTIFACT_JOBS_CHANGED_EVENT = "skynet:artifact-jobs-changed";
 
 // A job or a run changes over minutes; a read every few seconds keeps the tab current.
 export const JOBS_POLL_MS = 4000;
+// With nothing active a job or a run can still start from another place (an agent turn, another
+// browser tab), so the tab reads at a slow pace to show it.
+export const JOBS_IDLE_POLL_MS = 30_000;
 
 /** True while a job can still change. */
 export function isActiveJob(job: Pick<ArtifactJob, "status">): boolean {
@@ -192,13 +195,16 @@ export function useArtifactJobs(
   const running = jobs.filter(isActiveJob).length + runs.filter(isActiveRun).length;
   const polling = jobs.some(jobCanChange) || runs.some(isActiveRun);
   React.useEffect(() => {
-    if (!polling) return;
-    const timer = window.setInterval(() => {
-      // A hidden browser tab reads nothing; it reads again when it shows.
-      if (!document.hidden) refresh();
-    }, JOBS_POLL_MS);
+    if (!chat) return;
+    const timer = window.setInterval(
+      () => {
+        // A hidden browser tab reads nothing; it reads again when it shows.
+        if (!document.hidden) refresh();
+      },
+      polling ? JOBS_POLL_MS : JOBS_IDLE_POLL_MS,
+    );
     return () => window.clearInterval(timer);
-  }, [polling, refresh]);
+  }, [chat, polling, refresh]);
 
   React.useEffect(() => {
     if (!chat) return;
