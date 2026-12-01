@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 
+from .budgets import BudgetInsufficientError
 from .byok_upstreams import OPENROUTER, ProviderUpstream
 from .data_policy import DataPolicy, apply_data_policy
 from .model_batch import BatchCollector
@@ -564,13 +565,18 @@ class ProviderDispatcher:
                     protocol_headers=protocol_headers,
                 )
             except (ValueError, httpx.HTTPError) as error:
-                if len(routes) == 1:
+                # Only a funds refusal moves the call on, like a 402 from the
+                # provider, so a drained managed first route never hides the
+                # user's fallback key. A transport error or a request this
+                # candidate cannot price never moves a call to a paid route
+                # (SKY-959): route 0 raises it, and a later candidate leaves
+                # the guest the refusal it already has.
+                funds = isinstance(error, BudgetInsufficientError)
+                if len(routes) == 1 or (result is None and not funds):
                     raise
-                # A candidate that cannot price, afford or reach this request
-                # is skipped, the first one too, so a managed first route never
-                # hides the user's fallback key. The guest keeps the refusal it
-                # already has; the first error is raised only when no candidate answers.
                 logger.warning("Skipping a %s route candidate for %s: %s", self.role, self.model, error)
+                if not funds:
+                    break
                 first_error = first_error or error
                 continue
             result = answer

@@ -26,7 +26,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from core.billing.budgets import BudgetService
+from core.billing.budgets import AccountFundsError, BudgetService
 from core.billing.byok_bridge import (
     BYOK_ROUTES_KEY,
     ByokRoutes,
@@ -37,6 +37,7 @@ from core.billing.byok_bridge import (
 )
 from core.billing.byok_vault import ProviderKeyVault, RoutePlan
 from core.billing.model_gateway import ROUTE_KEY, ModelGateway
+from core.billing.operation_pricing import OperationQuote, UnpricedOperationError
 from core.billing.runtime import BudgetRuntime
 from core.config import settings
 from core.models.common import ModelConfig
@@ -598,25 +599,64 @@ def test_an_unaffordable_managed_route_keeps_the_key_refusal(gateway: ModelGatew
     assert len(sent) == 1
 
 
-def test_a_failed_managed_first_route_still_tries_the_fallback_key(gateway: ModelGateway) -> None:
-    """With only a fallback key, a managed route that cannot price the call does not end it."""
+def test_a_drained_managed_first_route_still_tries_the_fallback_key(gateway: ModelGateway) -> None:
+    """With only a fallback key, a managed route that the account cannot fund does not end the call."""
     sent = _serve(gateway, _answer_by_key({MANAGED_KEY: 200, "sk-fallback": 200}))
     route, _ = _protect(gateway, [_MANAGED, _key_route("sk-fallback")])
-    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
-    assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
+    reserve = BudgetRuntime.reserve
+
+    def drained(runtime: BudgetRuntime, quote: OperationQuote, **kwargs: object) -> object:
+        """Refuse the managed hold for funds and admit every other hold."""
+        if quote.price_snapshot["policy"]["kind"] == "managed_model":
+            raise AccountFundsError("The account cannot fund the next operation.")
+        return reserve(runtime, quote, **kwargs)
+
+    with patch.object(BudgetRuntime, "reserve", drained):
+        assert _call(gateway, route) == 200
     assert [request.headers["authorization"] for request in sent] == ["Bearer sk-fallback"]
 
 
-def test_a_route_that_no_candidate_can_serve_raises_the_first_error(gateway: ModelGateway) -> None:
-    """When every candidate fails before sending, the guest gets the first error, not a silent answer."""
-    _serve(gateway, _answer_by_key({}))
+def test_an_unpriceable_first_route_raises_and_never_tries_the_fallback_key(gateway: ModelGateway) -> None:
+    """A request that route 0 cannot price raises its error, and no other candidate is tried."""
+    sent = _serve(gateway, _answer_by_key({MANAGED_KEY: 200, "sk-fallback": 200}))
     route, _ = _protect(gateway, [_MANAGED, _key_route("sk-fallback")])
     body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
-    with (
-        patch.object(httpx.Client, "stream", side_effect=httpx.ConnectError("down")),
-        pytest.raises(ValueError, match="output limit"),
-    ):
+    with pytest.raises(ValueError, match="output limit"):
         gateway._routes[route["token"]].dispatch("/chat/completions", body)
+    assert sent == []
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.ConnectError("down")])
+def test_a_transport_error_on_the_key_never_reaches_the_managed_route(
+    gateway: ModelGateway, error: httpx.HTTPError
+) -> None:
+    """A timeout or a failed connect on the user's key is raised, and the managed route is not called."""
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Fail the key's call in transport and answer the managed route."""
+        sent.append(request)
+        if request.headers["authorization"] == "Bearer sk-user":
+            raise error
+        return _answer_by_key({MANAGED_KEY: 200})(request)
+
+    _serve(gateway, answer)
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    with pytest.raises(type(error)):
+        _call(gateway, route)
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
+    assert gateway.runtime.service.get(gateway.runtime.budget_id, USER).setup_spent_cents == 0
+
+
+def test_a_shape_refusal_on_the_key_never_reaches_the_managed_route(gateway: ModelGateway) -> None:
+    """A request with more than one completion is refused on route 0 and never moves to the managed route."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 200, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10, "n": 2}
+    with pytest.raises(UnpricedOperationError, match="Multiple completions"):
+        gateway._routes[route["token"]].dispatch("/chat/completions", body)
+    assert sent == []
+    assert _operations(gateway) == []
 
 
 def test_a_request_outside_the_route_never_moves_to_a_candidate(gateway: ModelGateway) -> None:
