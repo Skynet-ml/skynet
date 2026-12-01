@@ -11,10 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 CANONICAL_SIGNATURE_CODE = (
-    "import dspy\n"
-    "class S(dspy.Signature):\n"
-    "    q: str = dspy.InputField()\n"
-    "    a: str = dspy.OutputField()\n"
+    "import dspy\nclass S(dspy.Signature):\n    q: str = dspy.InputField()\n    a: str = dspy.OutputField()\n"
 )
 CANONICAL_METRIC_CODE = "def metric(gold, pred, trace=None, pred_name=None, pred_trace=None): return 1.0\n"
 CANONICAL_COLUMN_MAPPING = {"inputs": {"q": "q"}, "outputs": {"a": "a"}}

@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import datetime
+import datetime as dt
 import errno
 import io
 import ipaddress
@@ -617,10 +617,10 @@ class LocalEgressProxy:
         """
         if self._state is None:
             raise OSError(errno.ENOENT, "the egress proxy has no state folder")
-        now = datetime.datetime.now(datetime.UTC)
+        now = dt.datetime.now(dt.UTC)
         self._ca_key = ec.generate_private_key(ec.SECP256R1())
         self._ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Skynet setup session CA")])
-        self._not_after = now + datetime.timedelta(days=_CA_DAYS)
+        self._not_after = now + dt.timedelta(days=_CA_DAYS)
         public_key = self._ca_key.public_key()
         builder = (
             x509.CertificateBuilder()
@@ -628,7 +628,7 @@ class LocalEgressProxy:
             .issuer_name(self._ca_name)
             .public_key(public_key)
             .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(hours=1))
+            .not_valid_before(now - dt.timedelta(hours=1))
             .not_valid_after(self._not_after)
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
             .add_extension(
@@ -686,14 +686,14 @@ class LocalEgressProxy:
                 san: x509.GeneralName = x509.IPAddress(ipaddress.ip_address(host))
             except ValueError:
                 san = x509.DNSName(host)
-            now = datetime.datetime.now(datetime.UTC)
+            now = dt.datetime.now(dt.UTC)
             cert = (
                 x509.CertificateBuilder()
                 .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]))
                 .issuer_name(self._ca_name)
                 .public_key(self._leaf_key.public_key())
                 .serial_number(x509.random_serial_number())
-                .not_valid_before(now - datetime.timedelta(hours=1))
+                .not_valid_before(now - dt.timedelta(hours=1))
                 .not_valid_after(self._not_after)
                 .add_extension(x509.SubjectAlternativeName([san]), critical=False)
                 .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
@@ -840,7 +840,7 @@ class LocalEgressProxy:
                     call.update(status="failed", reason=type(error).__name__)
             finally:
                 if call["host"] is not None or call["status"] != "failed":
-                    started_at = datetime.datetime.fromtimestamp(wall, datetime.UTC).isoformat(timespec="milliseconds")
+                    started_at = dt.datetime.fromtimestamp(wall, dt.UTC).isoformat(timespec="milliseconds")
                     duration_ms = max(0, round((time.monotonic() - clock) * 1000))
                     self._record({**call, "started_at": started_at, "duration_ms": duration_ms})
 

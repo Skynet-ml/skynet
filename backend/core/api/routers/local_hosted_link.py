@@ -155,7 +155,7 @@ def _page(title: str, message: str, *, status: int, rows: Sequence[tuple[str, st
         f"<h1>{html.escape(title)}</h1><p>{html.escape(message)}</p>"
         f"{f'<dl>{details}</dl>' if details else ''}"
         "</main>"
-        f'{"<script>setTimeout(function(){location.href=" + repr(_APP_URL) + "},700)</script>" if ok else ""}'
+        f"{'<script>setTimeout(function(){location.href=' + repr(_APP_URL) + '},700)</script>' if ok else ''}"
         "</body></html>"
     )
     return HTMLResponse(

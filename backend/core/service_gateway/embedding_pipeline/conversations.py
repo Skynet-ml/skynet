@@ -77,9 +77,7 @@ def _build_haystack(messages: list[tuple[str, str]]) -> str:
     return "\n".join(parts)
 
 
-def _load_conversation_text(
-    session: Session, conversation_id: str
-) -> tuple[str | None, str | None]:
+def _load_conversation_text(session: Session, conversation_id: str) -> tuple[str | None, str | None]:
     """Return ``(username, haystack)`` for the conversation, or ``(None, None)``.
 
     Args:
@@ -157,9 +155,7 @@ def embed_conversation(conversation_id: str, *, engine: Engine) -> bool:
                 )
             session.commit()
     except Exception as exc:
-        logger.warning(
-            "embed_conversation upsert failed for %s: %s", conversation_id, exc
-        )
+        logger.warning("embed_conversation upsert failed for %s: %s", conversation_id, exc)
         return False
 
     logger.info("Conversation embedding indexed for %s", conversation_id)
@@ -237,17 +233,13 @@ def _drain_conversation_backfill(engine: Engine, ids: list[str]) -> None:
     total = len(ids)
     if total == 0:
         return
-    logger.info(
-        "Conversation embedding backfill: starting drain of %d row(s)", total
-    )
+    logger.info("Conversation embedding backfill: starting drain of %d row(s)", total)
     ok = 0
     for idx, conversation_id in enumerate(ids, start=1):
         try:
             written = embed_conversation(conversation_id, engine=engine)
         except Exception as exc:
-            logger.warning(
-                "Conversation embedding backfill: %s raised: %s", conversation_id, exc
-            )
+            logger.warning("Conversation embedding backfill: %s raised: %s", conversation_id, exc)
             written = False
         if written:
             ok += 1
@@ -257,9 +249,7 @@ def _drain_conversation_backfill(engine: Engine, ids: list[str]) -> None:
             total,
             ok,
         )
-    logger.info(
-        "Conversation embedding backfill: drain complete (%d/%d written)", ok, total
-    )
+    logger.info("Conversation embedding backfill: drain complete (%d/%d written)", ok, total)
 
 
 def backfill_missing_conversation_embeddings(engine: Engine) -> int:
@@ -315,9 +305,7 @@ def purge_orphan_conversation_embeddings(engine: Engine) -> int:
             session.commit()
             deleted = int(result.rowcount or 0)
             if deleted:
-                logger.info(
-                    "Conversation embedding sweep: removed %d orphan row(s)", deleted
-                )
+                logger.info("Conversation embedding sweep: removed %d orphan row(s)", deleted)
             return deleted
     except Exception as exc:
         logger.warning("Conversation embedding orphan sweep failed: %s", exc)

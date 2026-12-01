@@ -468,8 +468,7 @@ async def run(config: MixedRealisticConfig) -> ScenarioResult:
     while True:
         status_counts = db_inspector.count_job_statuses(usernames[: config.submitting_users])
         non_terminal_jobs = sum(
-            status_counts.get(status, 0)
-            for status in ("pending", "validating", "running", "paused")
+            status_counts.get(status, 0) for status in ("pending", "validating", "running", "paused")
         )
         if non_terminal_jobs == 0 or time.monotonic() >= queue_drain_deadline:
             break
@@ -538,8 +537,7 @@ async def run(config: MixedRealisticConfig) -> ScenarioResult:
             f"{semantic_fallback_percent:.1f}% of Explore searches fell back from semantic mode",
         )
     frontend_requests = sum(
-        int(operation_results.get(name, {}).get("requests", 0))
-        for name in ("frontend_login", "frontend_session")
+        int(operation_results.get(name, {}).get("requests", 0)) for name in ("frontend_login", "frontend_session")
     )
     if frontend_requests == 0:
         extra_violations.append("the production Next.js server received no mixed-journey traffic")

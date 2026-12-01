@@ -93,8 +93,7 @@ def _assert_bundle_compatible(bundle: Bundle) -> None:
     """Validate the bundle against the runtime's installed package versions."""
     if bundle.bundle_format_version != 1:
         raise BundleIncompatibleError(
-            f"Unsupported bundle_format_version {bundle.bundle_format_version}; "
-            "this runtime understands 1"
+            f"Unsupported bundle_format_version {bundle.bundle_format_version}; this runtime understands 1"
         )
     runtime_dspy = _installed_version("dspy")
     runtime_gepa = _installed_version("gepa")

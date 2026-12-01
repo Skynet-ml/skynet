@@ -83,10 +83,10 @@ def upgrade() -> None:
         if table == "job_embeddings" and not manage_embeddings:
             continue
         op.execute(
-            f'ALTER TABLE {table} '
-            f'ALTER COLUMN {column} '
-            f'TYPE TIMESTAMP WITH TIME ZONE '
-            f'USING {column} AT TIME ZONE {legacy_tz}'
+            f"ALTER TABLE {table} "
+            f"ALTER COLUMN {column} "
+            f"TYPE TIMESTAMP WITH TIME ZONE "
+            f"USING {column} AT TIME ZONE {legacy_tz}"
         )
 
 
@@ -97,8 +97,8 @@ def downgrade() -> None:
         if table == "job_embeddings" and not manage_embeddings:
             continue
         op.execute(
-            f'ALTER TABLE {table} '
-            f'ALTER COLUMN {column} '
-            f'TYPE TIMESTAMP WITHOUT TIME ZONE '
+            f"ALTER TABLE {table} "
+            f"ALTER COLUMN {column} "
+            f"TYPE TIMESTAMP WITHOUT TIME ZONE "
             f"USING {column} AT TIME ZONE 'UTC'"
         )

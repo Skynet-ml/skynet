@@ -192,9 +192,7 @@ class WorkflowProgram(dspy.Module):
                 _record_trace(node, {}, outputs, 0.0)
                 continue
 
-            inputs = {
-                edge.target_port: values[edge.source][edge.source_port] for edge in self.spec.edges_into(node_id)
-            }
+            inputs = {edge.target_port: values[edge.source][edge.source_port] for edge in self.spec.edges_into(node_id)}
             started = time.perf_counter()
             try:
                 outputs = self._execute_node(node, inputs)
@@ -234,9 +232,7 @@ class WorkflowProgram(dspy.Module):
         if node.kind == "transform":
             result = self._transforms[node.id](**inputs)
             if not isinstance(result, dict):
-                raise WorkflowNodeExecutionError(
-                    node.id, f"transform must return a dict, got {type(result).__name__}."
-                )
+                raise WorkflowNodeExecutionError(node.id, f"transform must return a dict, got {type(result).__name__}.")
             missing = [field.name for field in node.output_fields if field.name not in result]
             if missing:
                 raise WorkflowNodeExecutionError(node.id, f"transform result is missing output fields: {missing}.")

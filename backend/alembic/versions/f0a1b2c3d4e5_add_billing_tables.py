@@ -45,8 +45,7 @@ def upgrade() -> None:
         """
     )
     op.execute(
-        "CREATE INDEX IF NOT EXISTS ix_billing_customers_stripe_customer_id "
-        "ON billing_customers (stripe_customer_id)"
+        "CREATE INDEX IF NOT EXISTS ix_billing_customers_stripe_customer_id ON billing_customers (stripe_customer_id)"
     )
     op.execute(
         """
@@ -63,13 +62,8 @@ def upgrade() -> None:
         """
     )
     op.execute("CREATE INDEX IF NOT EXISTS ix_credit_ledger_username ON credit_ledger (username)")
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS ix_credit_ledger_stripe_event_id "
-        "ON credit_ledger (stripe_event_id)"
-    )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS ix_credit_ledger_created_at ON credit_ledger (created_at)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS ix_credit_ledger_stripe_event_id ON credit_ledger (stripe_event_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_credit_ledger_created_at ON credit_ledger (created_at)")
     op.execute(
         """
         CREATE TABLE IF NOT EXISTS billing_webhook_events (

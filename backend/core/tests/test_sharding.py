@@ -72,7 +72,9 @@ def test_valid_duration_json_loads_file_prefixes(tmp_path: Path) -> None:
     assert _load_test_durations(duration_file) == _DURATIONS
 
 
-def test_invalid_duration_entries_are_skipped_once_and_zero_is_valid(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_invalid_duration_entries_are_skipped_once_and_zero_is_valid(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Keep valid entries while warning once about invalid values.
 
     Args:

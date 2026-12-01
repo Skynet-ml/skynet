@@ -37,9 +37,7 @@ def _secret() -> str:
     """
     secret = os.getenv("BACKEND_AUTH_SECRET")
     if not secret:
-        raise RuntimeError(
-            "BACKEND_AUTH_SECRET is required for the load-test harness."
-        )
+        raise RuntimeError("BACKEND_AUTH_SECRET is required for the load-test harness.")
     return secret
 
 

@@ -60,15 +60,11 @@ BYOK_PROVIDER_SLUGS: tuple[tuple[str, str], ...] = (
 
 # vault slug -> LiteLLM prefix, listing only the providers whose two names differ
 # (identity for every other slug). Used to resolve a saved key for a model id.
-BYOK_TO_LITELLM_PROVIDER: dict[str, str] = {
-    slug: prefix for slug, prefix in BYOK_PROVIDER_SLUGS if slug != prefix
-}
+BYOK_TO_LITELLM_PROVIDER: dict[str, str] = {slug: prefix for slug, prefix in BYOK_PROVIDER_SLUGS if slug != prefix}
 
 # The reverse: LiteLLM prefix -> vault slug, for going from a model id back to
 # the slug the user saved their key under.
-LITELLM_TO_BYOK_PROVIDER: dict[str, str] = {
-    prefix: slug for slug, prefix in BYOK_PROVIDER_SLUGS if slug != prefix
-}
+LITELLM_TO_BYOK_PROVIDER: dict[str, str] = {prefix: slug for slug, prefix in BYOK_PROVIDER_SLUGS if slug != prefix}
 
 # The LiteLLM provider prefixes whose registry models the BYOK catalog offers.
 BYOK_CATALOG_PREFIXES: frozenset[str] = frozenset(prefix for _, prefix in BYOK_PROVIDER_SLUGS)

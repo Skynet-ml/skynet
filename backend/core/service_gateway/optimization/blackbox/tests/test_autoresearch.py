@@ -2557,7 +2557,7 @@ def test_an_over_cap_lab_file_never_loads_for_evaluate_or_the_carried_lab(
         monkeypatch: Pytest's monkeypatch.
     """
     monkeypatch.setattr(native_engines, "MAX_CANDIDATE_BYTES", 5)
-    reads: list[tuple[str, int | None, bytes | None | FileTooLargeError]] = []
+    reads: list[tuple[str, int | None, bytes | FileTooLargeError | None]] = []
     read_file = EngineLoop.read_file
 
     def recorded(loop: EngineLoop, tree_id: str, path: str, max_bytes: int | None = None) -> bytes | None:
