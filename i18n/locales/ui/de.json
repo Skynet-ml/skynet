@@ -4846,5 +4846,9 @@
   "artifacts.question.connector.allow": "Für dieses Artefakt erlauben",
   "artifacts.question.connector.deny": "Ablehnen",
   "artifacts.question.connector.tool.browse": "Dateien auflisten",
-  "artifacts.question.connector.tool.preview": "Zeilen-Vorschau"
+  "artifacts.question.connector.tool.preview": "Zeilen-Vorschau",
+  "artifacts.kind.app": "Web-App",
+  "artifacts.runtime.building": "App wird gebaut…",
+  "artifacts.runtime.network_on": "Netzwerk an",
+  "artifacts.runtime.network_on_hint": "Der Build der App kann auf das Internet zugreifen."
 }

@@ -4727,6 +4727,7 @@
   "artifacts.kind.svg": "Image",
   "artifacts.kind.diagram": "Diagram",
   "artifacts.kind.react": "React component",
+  "artifacts.kind.app": "Web app",
   "artifacts.kind.other": "Artifact",
   "artifacts.preview": "Preview",
   "artifacts.code": "Code",
@@ -4846,5 +4847,8 @@
   "artifacts.question.connector.allow": "Allow for this artifact",
   "artifacts.question.connector.deny": "Deny",
   "artifacts.question.connector.tool.browse": "list files",
-  "artifacts.question.connector.tool.preview": "preview rows"
+  "artifacts.question.connector.tool.preview": "preview rows",
+  "artifacts.runtime.building": "Building the app…",
+  "artifacts.runtime.network_on": "Network on",
+  "artifacts.runtime.network_on_hint": "The app's build can reach the internet."
 }

@@ -4727,6 +4727,7 @@
   "artifacts.kind.svg": "תמונה",
   "artifacts.kind.diagram": "תרשים",
   "artifacts.kind.react": "רכיב React",
+  "artifacts.kind.app": "אפליקציה",
   "artifacts.kind.other": "תוצר",
   "artifacts.preview": "תצוגה מקדימה",
   "artifacts.code": "קוד",
@@ -4846,5 +4847,8 @@
   "artifacts.question.connector.allow": "אישור לתוצר הזה",
   "artifacts.question.connector.deny": "דחייה",
   "artifacts.question.connector.tool.browse": "רשימת קבצים",
-  "artifacts.question.connector.tool.preview": "תצוגה מקדימה של שורות"
+  "artifacts.question.connector.tool.preview": "תצוגה מקדימה של שורות",
+  "artifacts.runtime.building": "בונים את האפליקציה…",
+  "artifacts.runtime.network_on": "רשת פעילה",
+  "artifacts.runtime.network_on_hint": "תהליך הבנייה של האפליקציה יכול לגשת לאינטרנט."
 }

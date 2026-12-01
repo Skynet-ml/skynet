@@ -490,6 +490,16 @@
     "artifacts.bridge.model_pending": "以前のモデル呼び出しの費用がまだ確定していません。少し待ってからもう一度お試しください。",
     "artifacts.bridge.model_refused": "モデルのプロバイダーが呼び出しを拒否しました。",
     "artifacts.bridge.connector_grant_needed": "チャットでこのアーティファクトに {connector_name} の使用を許可してから、もう一度アーティファクトを使ってください。",
-    "artifacts.bridge.connector_bad_args": "引数がツール {tool} に合いません。"
+    "artifacts.bridge.connector_bad_args": "引数がツール {tool} に合いません。",
+    "artifacts.runtime.not_app": "このアーティファクトはアプリではありません。",
+    "artifacts.runtime.invalid_manifest": "アプリのマニフェストが無効です: {reason}",
+    "artifacts.runtime.budget_needed": "このアプリには予算がありません。チャットで上限を設定してから、もう一度アプリを開いてください。",
+    "artifacts.runtime.cap_reached": "このアプリは上限 {cap_cents} セントのうち {spent_cents} セントを使いました。チャットで上限を上げてから、もう一度アプリを開いてください。",
+    "artifacts.runtime.unavailable": "アプリは現在利用できません。もう一度お試しください。",
+    "artifacts.runtime.ticket": "アプリのリンクの有効期限が切れました。もう一度アプリを開いてください。",
+    "artifacts.runtime.build_failed": "アプリのビルドに失敗しました。ログをエージェントに送って修正してもらってください。",
+    "artifacts.runtime.image_build_failed": "アプリのイメージのビルドに失敗しました。ログをエージェントに送って修正してもらってください。",
+    "artifacts.runtime.image_unsupported": "このサーバーはアプリ用のカスタムイメージをビルドできません。",
+    "artifacts.runtime.network_unsupported": "このサーバーはアプリにネットワークアクセスを与えられません。"
   }
 }

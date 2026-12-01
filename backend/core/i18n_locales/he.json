@@ -490,7 +490,17 @@
     "artifacts.bridge.model_pending": "העלות של קריאה קודמת למודל עדיין לא סוכמה. יש לנסות שוב בעוד רגע.",
     "artifacts.bridge.model_refused": "ספק המודל דחה את הקריאה.",
     "artifacts.bridge.connector_grant_needed": "יש לאשר לתוצר להשתמש ב-{connector_name} בצ'אט, ואז להשתמש בתוצר שוב.",
-    "artifacts.bridge.connector_bad_args": "הארגומנטים לא מתאימים לכלי {tool}."
+    "artifacts.bridge.connector_bad_args": "הארגומנטים לא מתאימים לכלי {tool}.",
+    "artifacts.runtime.not_app": "התוצר הזה אינו אפליקציה.",
+    "artifacts.runtime.invalid_manifest": "קובץ ההגדרות של האפליקציה לא תקין: {reason}",
+    "artifacts.runtime.budget_needed": "לאפליקציה הזו אין תקציב. יש לקבוע תקרה, ואז לפתוח אותה שוב.",
+    "artifacts.runtime.cap_reached": "האפליקציה הוציאה {spent_cents} סנט מתוך תקרה של {cap_cents} סנט. יש להעלות את התקרה בצ'אט, ואז לפתוח אותה שוב.",
+    "artifacts.runtime.unavailable": "האפליקציה לא זמינה כרגע. יש לנסות שוב.",
+    "artifacts.runtime.ticket": "הקישור לאפליקציה פג. יש לפתוח אותה שוב.",
+    "artifacts.runtime.build_failed": "בניית האפליקציה נכשלה. יש לשלוח את היומן לסוכן כדי לתקן אותה.",
+    "artifacts.runtime.image_build_failed": "בניית האימג' של האפליקציה נכשלה. יש לשלוח את היומן לסוכן כדי לתקן אותה.",
+    "artifacts.runtime.image_unsupported": "השרת הזה לא יכול לבנות אימג' מותאם לאפליקציה.",
+    "artifacts.runtime.network_unsupported": "השרת הזה לא יכול לתת לאפליקציה גישה לרשת."
   },
   "backend": {
     "sampleDatasets": {
