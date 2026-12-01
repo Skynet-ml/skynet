@@ -36,13 +36,15 @@ export function libraryErrorText(error: unknown): string {
 export function SaveToLibraryButton({ artifactId, title }: { artifactId: string; title: string }) {
   const [open, setOpen] = React.useState(false);
   const [name, setName] = React.useState(title);
+  // Only a name the user typed renames an entry that already exists.
+  const [touched, setTouched] = React.useState(false);
   const [pending, setPending] = React.useState(false);
   const [status, setStatus] = React.useState<string | null>(null);
   const save = async () => {
     setPending(true);
     setStatus(null);
     try {
-      const saved = await saveToLibrary(artifactId, name.trim());
+      const saved = await saveToLibrary(artifactId, touched ? name.trim() : undefined);
       if (saved.result === "library_full" || !saved.entry) {
         setStatus(formatMsg("artifacts.library.full", { limit: saved.limit }));
         return;
@@ -63,6 +65,7 @@ export function SaveToLibraryButton({ artifactId, title }: { artifactId: string;
         aria-label={msg("artifacts.library.save")}
         onClick={() => {
           setName(title);
+          setTouched(false);
           setStatus(null);
           setOpen(true);
         }}
@@ -85,7 +88,10 @@ export function SaveToLibraryButton({ artifactId, title }: { artifactId: string;
           aria-label={msg("artifacts.library.name")}
           value={name}
           maxLength={200}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => {
+            setName(e.target.value);
+            setTouched(true);
+          }}
         />
         {status && (
           <p role="status" className="text-sm text-muted-foreground">

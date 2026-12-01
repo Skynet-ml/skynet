@@ -187,8 +187,11 @@ export function listLibrary(): Promise<LibraryEntry[]> {
   return call("/artifact-library");
 }
 
-/** Save an artifact's newest version; a later save of the same artifact adds a version. */
-export function saveToLibrary(artifactId: string, title: string): Promise<LibrarySaveResult> {
+/**
+ * Save an artifact's newest version; a later save of the same artifact adds a version.
+ * A title names the entry; without one, an existing entry keeps its name.
+ */
+export function saveToLibrary(artifactId: string, title?: string): Promise<LibrarySaveResult> {
   return call("/artifact-library", send("POST", { artifact_id: artifactId, title }));
 }
 

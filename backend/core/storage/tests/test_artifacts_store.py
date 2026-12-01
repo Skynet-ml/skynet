@@ -1182,6 +1182,19 @@ def test_library_save_adds_a_version_and_outlives_the_artifact(engine: Engine) -
         library.get(_OTHER, second.id)
 
 
+def test_library_save_with_a_name_renames_the_existing_entry(engine: Engine) -> None:
+    """A later save with a name renames the entry; a save without one keeps the name."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    artifact = artifacts.create(_OWNER, conversation_id="chat-owner", kind="react", title="Labeler", content="v1")
+    first = library.save(_OWNER, artifact.id, columns=[])
+    renamed = library.save(_OWNER, artifact.id, columns=[], title="Renamed")
+    kept = library.save(_OWNER, artifact.id, columns=[])
+    named = library.save(_OWNER, artifact.id, columns=[], title="Named", entry_id=first.id)
+    assert (first.title, renamed.id, renamed.title, kept.title) == ("Labeler", first.id, "Renamed", "Renamed")
+    assert (named.id, named.title, named.latest_version) == (first.id, "Named", 4)
+
+
 def test_library_open_starts_with_empty_storage_and_no_budget(engine: Engine) -> None:
     """An open makes a new artifact with the entry's code, no storage, no budget and no setup stage."""
     artifacts = ArtifactStore(engine)

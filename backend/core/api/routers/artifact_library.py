@@ -72,7 +72,10 @@ class LibraryEntryResponse(BaseModel):
 class LibrarySaveRequest(BaseModel):
     artifact_id: str = Field(min_length=1, max_length=36, description="The artifact whose newest version to save.")
     title: str | None = Field(
-        default=None, min_length=1, max_length=200, description="The name of a new entry. The artifact title if empty."
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="The entry name. A new entry takes the artifact title if empty; an existing entry keeps its name if empty.",
     )
     columns: list[str] | None = Field(
         default=None,

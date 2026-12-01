@@ -1561,7 +1561,7 @@ _LIBRARY_TITLE_ARG = {
     "type": "string",
     "minLength": 1,
     "maxLength": 200,
-    "description": "The name of a new entry. The artifact title if empty.",
+    "description": "The entry name. A new entry takes the artifact title if empty; an existing entry keeps its name if empty.",
 }
 # The tools whose ``title`` argument the turn puts back.
 _RESTORED_TITLE_ARGS = {"create_artifact": _ARTIFACT_TITLE_ARG, "ui_library_save": _LIBRARY_TITLE_ARG}

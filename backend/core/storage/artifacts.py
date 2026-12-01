@@ -1176,7 +1176,8 @@ class ArtifactLibraryStore:
             username: The owner of the artifact and the entry.
             artifact_id: The artifact.
             columns: The dataset columns the UI expects, for the manifest.
-            title: The name of a new entry; the artifact's title when None.
+            title: The entry name. A new entry takes the artifact's title when None;
+                an existing entry keeps its name when None.
             entry_id: The entry that gets the version, if any.
 
         Returns:
@@ -1227,6 +1228,8 @@ class ArtifactLibraryStore:
                         source_artifact_id=artifact.id,
                         shared_by=None,
                     )
+            if title is not None:
+                row.title = title
             if row.shared_by is None:
                 row.shared_by = shared_by
             self._add_version(session, row, content, _manifest(columns))

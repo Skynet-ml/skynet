@@ -320,6 +320,16 @@ void it("saves a version under a name, and says when the library is full", async
   await view.unmount();
 });
 
+void it("sends no name when the user keeps the shown name, so the entry keeps its name", async () => {
+  answers["POST /artifact-library"] = () =>
+    Response.json({ result: "saved", entry: entry("e1", { latest_version: 3 }), limit: 200 });
+  const view = await mount(<SaveToLibraryButton artifactId="a1" title="Labeler" />);
+  await click(msg("artifacts.library.save"));
+  await click(msg("artifacts.library.save_confirm"));
+  assert.deepEqual(called("POST", "/artifact-library")[0]?.body, { artifact_id: "a1" });
+  await view.unmount();
+});
+
 void it("shows no share control for a kind that cannot be shared", async () => {
   const view = await mount(<ShareUiButton artifactId="a1" kind="markdown" />);
   assert.equal(button(msg("artifacts.share.open"), view.host), undefined);
