@@ -27,7 +27,7 @@ from ...connectors.saved_secrets import SavedSecretStore
 from ...models import BlackboxRunRequest
 from ...models.optimizations import JobCancelResponse
 from ...storage.models import Base, McpGrantModel, McpTokenModel, UserModel
-from .. import remote_mcp
+from .. import remote_mcp, remote_mcp_repo
 from ..auth import hash_api_token
 from ..errors import DomainError
 from ..model_billing import enforce_local_mode_sources, normalize_model_token_sources, request_model_configs
@@ -774,3 +774,66 @@ def test_request_secret_refuses_a_bad_name(harness: Any, name: str) -> None:
     client, _store, _calls = harness
     result = _call(client, "request_secret", {"name": name}, token=READ_TOKEN)
     assert result.get("isError") is True
+
+
+def test_mcp_provider_routing_is_validated_and_lists_the_sorts() -> None:
+    """Refuse a bad routing object with the valid sort values, and a key that names no model (SKY-961)."""
+    names = ["openai/gpt-4o-mini", "anthropic/claude-x"]
+    parsed = remote_mcp_repo.parse_provider_routing(
+        {"openai/gpt-4o-mini": {"only": ["azure"], "allow_fallbacks": True, "sort": "price"}}, names
+    )
+    assert parsed == {"openai/gpt-4o-mini": {"only": ["azure"], "sort": "price"}}
+    with pytest.raises(remote_mcp_repo.ToolError, match="sort is one of: price, throughput, latency"):
+        remote_mcp_repo.parse_provider_routing({"openai/gpt-4o-mini": {"sort": "cheapest"}}, names)
+    with pytest.raises(remote_mcp_repo.ToolError, match="not valid"):
+        remote_mcp_repo.parse_provider_routing({"openai/gpt-4o-mini": {"zdr": True}}, names)
+    with pytest.raises(remote_mcp_repo.ToolError, match="not a model of this step"):
+        remote_mcp_repo.parse_provider_routing({"other/model": {"only": ["x"]}}, names)
+
+
+def test_mcp_provider_routing_reaches_the_request() -> None:
+    """Carry a draft model's routing into its run config, where the gateway route sends it."""
+    models = {"provider_routing": {"openai/gpt-4o-mini": {"only": ["azure"]}}}
+    config = remote_mcp_repo._model_config(("openai/gpt-4o-mini", "managed", None), models)
+    assert config == {"name": "openai/gpt-4o-mini", "token_source": "managed", "provider_routing": {"only": ["azure"]}}
+    assert "provider_routing" not in remote_mcp_repo._model_config(("anthropic/claude-x", "managed", None), models)
+    spec = _spec(
+        {
+            "objective": "optimize",
+            "reflection_model_config": config,
+            "scorer": {"kind": "python", "metric_code": "def score(output, expected):\n    return 1.0\n"},
+        }
+    )
+    normalize_model_token_sources(spec)
+    assert spec.reflection_model_settings.provider_routing.only == ["azure"]
+    assert "extra_body" not in spec.reflection_model_settings.extra
+
+
+def test_mcp_drops_a_defaults_only_routing() -> None:
+    """Store no routing for an object that only repeats the defaults, so no route check sees it."""
+    names = ["openai/gpt-4o-mini"]
+    assert remote_mcp_repo.parse_provider_routing({"openai/gpt-4o-mini": {"allow_fallbacks": True}}, names) == {}
+    models = {"provider_routing": {"openai/gpt-4o-mini": {}}}
+    assert "provider_routing" not in remote_mcp_repo._model_config(("openai/gpt-4o-mini", "managed", None), models)
+
+
+@pytest.mark.parametrize(
+    ("models", "flagged"),
+    [
+        ({"reflection_model": "openai/gpt-4o-mini", "token_source": "managed"}, False),
+        ({"reflection_model": "openrouter/deepseek/deepseek-v4", "token_source": "byok"}, False),
+        ({"reflection_model": "anthropic/claude-x", "token_source": "byok"}, True),
+        ({"reflection_model": "subscription/claude/claude-x", "token_source": "subscription"}, True),
+    ],
+)
+def test_mcp_models_step_reports_routing_that_cannot_reach_openrouter(models: dict[str, Any], flagged: bool) -> None:
+    """Report routing on a subscription model or a non-OpenRouter key at the step, not only at submit.
+
+    Args:
+        models: The draft's models part, without its routing.
+        flagged: Whether the step must report the routing.
+    """
+    name = models["reflection_model"]
+    issues = remote_mcp_repo.routing_issues({**models, "provider_routing": {name: {"only": ["azure"]}}})
+    assert bool(issues) is flagged
+    assert remote_mcp_repo.routing_issues(models) == []
