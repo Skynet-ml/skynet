@@ -1079,7 +1079,12 @@ def test_the_owner_sees_a_decline_as_an_unknown_email(engine: Engine) -> None:
     library.share(_OWNER, page.id, email=_OTHER, columns=[])
     library.share(_OWNER, page.id, email="nobody@example.test", columns=[])
     library.decline(_OTHER, library.received(_OTHER)[0].id)
-    assert [share.status for share in library.sent(_OWNER, page.id)] == ["pending", "pending"]
+    declined, unknown = (
+        {key: value for key, value in vars(share).items() if key not in ("id", "recipient_email", "created_at")}
+        for share in library.sent(_OWNER, page.id)
+    )
+    assert declined == unknown
+    assert (declined["status"], declined["responded_at"]) == ("pending", None)
 
 
 def test_a_save_of_shared_code_keeps_its_sharer(engine: Engine) -> None:

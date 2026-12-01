@@ -545,6 +545,21 @@ class ArtifactStore:
             row = self._owned(session, username, artifact_id)
             return _to_record(row, self._content(session, row.id, row.latest_version))
 
+    def require_setup_done(self, username: str, artifact_id: str) -> None:
+        """Check that the artifact exists for this owner and is not waiting for its setup stage.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
+        """
+        with Session(self._engine) as session:
+            if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
+
     def list_for_conversation(self, username: str, conversation_id: str) -> list[ArtifactRecord]:
         """List the owner's artifacts in one chat, oldest first.
 
@@ -1300,6 +1315,9 @@ class ArtifactLibraryStore:
         Returns:
             The record.
         """
+        # The owner sees a decline as a share that waits, the same as a share to an
+        # unknown email, so neither the status nor the answer time tells that an account exists.
+        masked = receiver is None and row.status == "declined"
         return ShareRecord(
             id=row.id,
             artifact_id=row.artifact_id,
@@ -1309,14 +1327,12 @@ class ArtifactLibraryStore:
             kind=row.kind,
             title=row.title,
             columns=_manifest_columns(row.manifest),
-            # The owner sees a decline as a share that waits, the same as a share
-            # to an unknown email, so a status never tells that an account exists.
-            status="pending" if receiver is None and row.status == "declined" else row.status,
+            status="pending" if masked else row.status,
             update=receiver is not None
             and row.status == "pending"
             and self._update_target(session, row, receiver) is not None,
             created_at=row.created_at,
-            responded_at=row.responded_at,
+            responded_at=None if masked else row.responded_at,
         )
 
     def share(self, username: str, artifact_id: str, *, email: str, columns: list[str]) -> ShareRecord:

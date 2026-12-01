@@ -302,7 +302,10 @@ def test_a_decline_looks_like_an_unknown_email_to_the_owner(harness: _Harness) -
     harness.as_user(_ALICE)
     harness.client.post("/artifact-library/shares", json={"artifact_id": artifact_id, "email": "nobody@example.test"})
     sent = harness.client.get("/artifact-library/shares/sent", params={"artifact_id": artifact_id}).json()
-    assert [row["status"] for row in sent] == ["pending", "pending"]
+    declined, unknown = (
+        {k: v for k, v in row.items() if k not in ("id", "recipient_email", "created_at")} for row in sent
+    )
+    assert declined == unknown == {"version_number": 1, "status": "pending", "responded_at": None}
     for row in sent:
         stopped = harness.client.post(f"/artifact-library/shares/{row['id']}/stop")
         assert (stopped.status_code, stopped.json()["status"]) == (200, "stopped")
