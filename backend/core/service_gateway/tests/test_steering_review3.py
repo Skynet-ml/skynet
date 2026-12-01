@@ -75,6 +75,7 @@ def test_claimed_messages_keep_admission_reserved(claim_store: SteerStore, owner
         for _ in range(2 if characters else 10):
             store.post("alice", str(key), "x" * (10000 if characters else 1))
     claimed = store.take("alice", "0")
+
     def post(index: int) -> None:
         """Attempt admission while the worker holds its claim.
 
@@ -130,8 +131,18 @@ def test_expired_rows_never_join_delivery_after_bounded_cleanup() -> None:
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
-        session.add_all([AgentSteerMessageModel(id=str(i), owner="alice", steer_key="turn", text="old",
-                                              created_at=datetime.now(UTC) - timedelta(days=1)) for i in range(501)])
+        session.add_all(
+            [
+                AgentSteerMessageModel(
+                    id=str(i),
+                    owner="alice",
+                    steer_key="turn",
+                    text="old",
+                    created_at=datetime.now(UTC) - timedelta(days=1),
+                )
+                for i in range(501)
+            ]
+        )
         session.commit()
     store = SteerStore()
     store.bind_engine(engine)
@@ -171,8 +182,9 @@ def test_stop_during_docs_mailbox_read_restores_unread_text(monkeypatch: pytest.
     monkeypatch.setattr(from_module, "_record_spend", lambda lm: None)
     monkeypatch.setattr(from_module, "run_pi_turn", _simulated_pi)
     inbox = SteerInbox("alice", "turn", "question", lambda ev: None, store, 8000)
-    from_module._run_answer(lambda **kw: calls.append(kw) or [{"text": "answer"}], [], lambda q: {},
-                            lambda n, d: None, stop, inbox)
+    from_module._run_answer(
+        lambda **kw: calls.append(kw) or [{"text": "answer"}], [], lambda q: {}, lambda n, d: None, stop, inbox
+    )
     assert calls == []
     assert store.withdraw("alice", "turn", [mid]) == ([mid], [])
 

@@ -111,7 +111,7 @@ dev = [
     "pytest>=7.4",
     "pytest-asyncio>=0.21",
     "pytest-xdist>=3.5",
-    "ruff>=0.11",
+    "ruff>=0.17.6",
     "ty==1.0.0",
     # In-memory Redis double for core.api.rate_limit tests.
     "fakeredis>=2.21",
@@ -270,6 +270,14 @@ conflicts = [
 target-version = "py311"
 line-length = 120
 
+[tool.ruff.format]
+# scripts/generate_i18n.py writes i18n_keys.py and its --check compares bytes.
+# native_engines.py pins the upstream SKILL.md by sha256 (ruff formats Markdown code blocks).
+exclude = [
+    "core/i18n_keys.py",
+    "core/service_gateway/optimization/blackbox/upstream_prompts/**",
+]
+
 [tool.ruff.lint]
 # Lean modern set: PEP 8 errors/style + naming + import order + pyupgrade,
 # bugbear, simplify, ruff-specific, comprehensions, return, args, tidy
@@ -305,6 +313,7 @@ ignore = [
     "RUF012",   # mutable class default — Pydantic Field handles this; tests overrideable
     "PT011",    # pytest.raises too broad — sometimes that's the point
     "ISC001",   # conflicts with ruff format
+    "ISC004",   # implicit concat in a collection — our multi-line messages are intentional
     "TID252",   # parent-relative imports — the subpackage layout is built on these
 ]
 

@@ -22,6 +22,7 @@ def fake_dspy_module() -> Callable[..., Any]:
     Returns:
         A callable that accepts arbitrary kwargs and returns a fresh object.
     """
+
     def _module(**_kwargs: Any) -> object:
         """Return a placeholder DSPy-module instance ignoring all kwargs."""
         return object()

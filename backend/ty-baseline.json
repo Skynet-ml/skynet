@@ -442,8 +442,8 @@
       },
       {
         "rule": "redundant-cast",
-        "startColumn": 56,
-        "endColumn": 71,
+        "startColumn": 60,
+        "endColumn": 75,
         "lineCount": 1
       },
       {
@@ -3368,9 +3368,9 @@
     "core/api/tests/test_docs_steering.py": [
       {
         "rule": "invalid-argument-type",
-        "startColumn": 21,
-        "endColumn": 5,
-        "lineCount": 3
+        "startColumn": 8,
+        "endColumn": 116,
+        "lineCount": 1
       },
       {
         "rule": "not-iterable",
@@ -3386,33 +3386,33 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 21,
-        "endColumn": 5,
-        "lineCount": 3
+        "startColumn": 8,
+        "endColumn": 116,
+        "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 21,
-        "endColumn": 5,
-        "lineCount": 3
+        "startColumn": 8,
+        "endColumn": 116,
+        "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 21,
-        "endColumn": 5,
-        "lineCount": 3
+        "startColumn": 8,
+        "endColumn": 116,
+        "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 21,
-        "endColumn": 5,
-        "lineCount": 3
+        "startColumn": 8,
+        "endColumn": 116,
+        "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 21,
-        "endColumn": 5,
-        "lineCount": 3
+        "startColumn": 8,
+        "endColumn": 116,
+        "lineCount": 1
       }
     ],
     "core/api/tests/test_email_sender.py": [
@@ -24178,8 +24178,8 @@
       },
       {
         "rule": "missing-attribute",
-        "startColumn": 28,
-        "endColumn": 68,
+        "startColumn": 21,
+        "endColumn": 61,
         "lineCount": 1
       }
     ],

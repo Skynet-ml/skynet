@@ -41,14 +41,8 @@ def upgrade() -> None:
         "SELECT username, -credit_balance, 'adjustment', 'Negative balance write-off', now() "
         "FROM billing_customers WHERE credit_balance < 0"
     )
-    op.execute(
-        "UPDATE billing_customers SET credit_balance = 0, updated_at = now() "
-        "WHERE credit_balance < 0"
-    )
-    op.execute(
-        "UPDATE billing_customers SET grant_remaining = 0, updated_at = now() "
-        "WHERE grant_remaining < 0"
-    )
+    op.execute("UPDATE billing_customers SET credit_balance = 0, updated_at = now() WHERE credit_balance < 0")
+    op.execute("UPDATE billing_customers SET grant_remaining = 0, updated_at = now() WHERE grant_remaining < 0")
     op.create_check_constraint(
         "ck_billing_customers_credit_balance_non_negative",
         "billing_customers",

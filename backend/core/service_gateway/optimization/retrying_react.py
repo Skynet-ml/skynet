@@ -110,9 +110,7 @@ class RetryingPredict(dspy.Predict):
         attempts = self._parse_retries + 1
         last_err: Exception | None = None
         for attempt in range(attempts):
-            call_kwargs = (
-                kwargs if attempt == 0 else self._with_resample_id(kwargs, attempt)
-            )
+            call_kwargs = kwargs if attempt == 0 else self._with_resample_id(kwargs, attempt)
             call_kwargs = self._with_tool_call_policy(call_kwargs)
             call_kwargs = without_text_reasoning(self.signature, call_kwargs)
             try:
@@ -192,9 +190,7 @@ class RetryingPredict(dspy.Predict):
             ``rollout_id`` (any caller-supplied id is kept as the offset base).
         """
         config = dict(kwargs.get("config") or {})
-        config["rollout_id"] = (
-            config.get("rollout_id") or 0
-        ) + attempt * _RESAMPLE_STRIDE
+        config["rollout_id"] = (config.get("rollout_id") or 0) + attempt * _RESAMPLE_STRIDE
         return {**kwargs, "config": config}
 
 

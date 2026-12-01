@@ -33,9 +33,7 @@ def upgrade() -> None:
         return
     op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret VARCHAR(64)")
     op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret VARCHAR(64)")
-    op.execute(
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_2fa_enabled BOOLEAN NOT NULL DEFAULT false"
-    )
+    op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_2fa_enabled BOOLEAN NOT NULL DEFAULT false")
     op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_codes TEXT")
     op.execute(
         """
