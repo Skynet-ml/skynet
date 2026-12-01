@@ -21,14 +21,14 @@ from sqlalchemy.pool import StaticPool
 from ...api.routers import artifact_jobs as artifact_jobs_router
 from ...billing.budgets import AccountFundsError, BudgetInsufficientError
 from ...billing.operation_pricing import UnpricedOperationError
-from ...billing.runtime import ProviderFailedError, UsagePendingError
+from ...billing.runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
 from ...billing.signals import BudgetReached
 from ...billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ...config import HOSTED_TARGET_URLS, Settings
 from ...exceptions import ServiceError
 from ...service_gateway.optimization.blackbox.sandbox_contract import CommandResult
 from ...storage.artifacts import JOB_HEARTBEAT_TIMEOUT_SECONDS, ArtifactJobRecord, ArtifactJobStore, ArtifactStore
-from ...storage.models import AgentConversationModel, Base
+from ...storage.models import AgentConversationModel, Base, ExecutionOperationModel
 from .. import artifact_job
 from .. import engine as engine_module
 from ..artifact_job import (
@@ -37,6 +37,7 @@ from ..artifact_job import (
     job_hosts,
     parse_progress,
     run_next_artifact_job,
+    stop_artifact_jobs,
     sweep_lost_artifact_jobs,
     tool_line,
 )
@@ -358,8 +359,18 @@ def test_a_box_error_fails_the_job_with_internal_error(engine: Engine) -> None:
     assert (job.status, job.reason) == ("failed", "internal_error")
 
 
-def test_the_sweep_fails_a_lost_job_and_nothing_runs_it_again(engine: Engine) -> None:
-    """The sweep fails a job with no heartbeat as worker_lost, and the next pass does not run it."""
+def test_the_sweep_fails_a_lost_job_stops_its_box_and_nothing_runs_it_again(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep fails a job with no heartbeat as worker_lost, stops its box, and the next pass does not run it."""
+    stops: list[tuple[str, bool, str]] = []
+
+    def stop_boxes(owner: str, *, local_mode: bool, docker_bin: str) -> int:
+        """Record the box stop by the job's owner tag."""
+        stops.append((owner, local_mode, docker_bin))
+        return 1
+
+    monkeypatch.setattr(artifact_job, "stop_job_sandboxes", stop_boxes)
     jobs, job_id = _job(engine, _SCRIPT)
     jobs.claim()
     late = datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)
@@ -371,7 +382,8 @@ def test_the_sweep_fails_a_lost_job_and_nothing_runs_it_again(engine: Engine) ->
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ArtifactJobStore, "sweep_stale", sweep)
-        assert sweep_lost_artifact_jobs(engine) == [job_id]
+        assert sweep_lost_artifact_jobs(engine, _SETTINGS) == [job_id]
+    assert stops == [(f"artifact-job:{job_id}", _SETTINGS.local_mode, _SETTINGS.docker_bin)]
     assert _run(engine, make_box(FakeSession())) is False
     job = jobs.get(_OWNER, job_id)
     assert (job.status, job.reason) == ("failed", "worker_lost")
@@ -382,7 +394,7 @@ def test_the_worker_sweeps_lost_jobs_on_its_own_thread(monkeypatch: pytest.Monke
     stop = threading.Event()
     passes: list[int] = []
 
-    def sweep(_engine: Any) -> list[str]:
+    def sweep(_engine: Any, _settings: Any) -> list[str]:
         """Fail once, sweep once, then stop the loop."""
         passes.append(1)
         if len(passes) == 1:
@@ -394,6 +406,116 @@ def test_the_worker_sweeps_lost_jobs_on_its_own_thread(monkeypatch: pytest.Monke
     fake = type("FakeWorker", (), {"_job_store": type("Store", (), {"engine": object()})(), "_poll_interval": 0.01})()
     engine_module.BackgroundWorker._artifact_job_sweep_loop(fake, stop)  # type: ignore[arg-type]
     assert len(passes) == 2
+
+
+def test_a_failed_box_stop_does_not_skip_the_other_lost_jobs(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One box that fails to stop leaves the other lost boxes to stop."""
+    stops: list[str] = []
+
+    def stop_boxes(owner: str, **_kwargs: Any) -> int:
+        """Fail the first stop."""
+        stops.append(owner)
+        if len(stops) == 1:
+            raise RuntimeError("provider down")
+        return 1
+
+    monkeypatch.setattr(artifact_job, "stop_job_sandboxes", stop_boxes)
+    monkeypatch.setattr(ArtifactJobStore, "sweep_stale", lambda _self: ["a", "b"])
+    assert sweep_lost_artifact_jobs(engine, _SETTINGS) == ["a", "b"]
+    assert stops == ["artifact-job:a", "artifact-job:b"]
+
+
+def test_a_worker_shutdown_fails_its_running_job_and_closes_the_box(engine: Engine) -> None:
+    """A shutdown ends the job as worker_lost and closes its box, so the box does not bill after the exit."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    started = threading.Event()
+
+    def play(session: FakeSession, *_args: Any, **_kwargs: Any) -> CommandResult:
+        """Run until the box closes."""
+        started.set()
+        assert session.closed.wait(5)
+        return CommandResult(exit_code=-1)
+
+    session = FakeSession(play)
+    # A long heartbeat, so only the shutdown can close the box in time.
+    thread = threading.Thread(
+        target=run_next_artifact_job,
+        args=(engine, _SETTINGS),
+        kwargs={"open_box": lambda *_a: make_box(session), "heartbeat_seconds": 30},
+    )
+    thread.start()
+    assert started.wait(5)
+    assert stop_artifact_jobs(engine) == [job_id]
+    assert session.closed.is_set()
+    thread.join(5)
+    assert not thread.is_alive()
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ("failed", "worker_lost")
+    assert stop_artifact_jobs(engine) == []
+
+
+def test_the_worker_stop_ends_the_artifact_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker's stop ends the artifact jobs of this process before it joins its threads."""
+    ended: list[Any] = []
+    db = object()
+    monkeypatch.setattr(engine_module, "stop_artifact_jobs", ended.append)
+    monkeypatch.setattr(engine_module.settings, "artifacts_enabled", True)
+    fake = type(
+        "FakeWorker",
+        (),
+        {
+            "_running": True,
+            "_sweep_stop": threading.Event(),
+            "_queue_lock": threading.Lock(),
+            "_pending_jobs": [],
+            "_cancel_events": {},
+            "_threads": [],
+            "_job_store": type("Store", (), {"engine": db})(),
+        },
+    )()
+    engine_module.BackgroundWorker.stop(fake)  # type: ignore[arg-type]
+    assert ended == [db]
+
+
+def test_the_job_runtime_keeps_each_usage_record_on_the_job(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each reservation of the job's runtime goes on the job, so the job's cost counts only its own work."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    other, other_id = _job(engine, _SCRIPT)
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        for operation_id, cents in (("op-a", 2), ("op-b", 7)):
+            session.add(
+                ExecutionOperationModel(
+                    id=operation_id,
+                    budget_id="budget-1",
+                    operation_key=operation_id,
+                    attempt=0,
+                    generation=0,
+                    phase="setup",
+                    cost_kind="sandbox",
+                    request_fingerprint="f",
+                    admission_fingerprint="f",
+                    price_snapshot={},
+                    state="settled",
+                    max_units=10 * 10**9,
+                    max_wallet_units=10 * 10**9,
+                    actual_units=cents * 10**9,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        session.commit()
+    ids = iter(["op-a", "op-b"])
+    monkeypatch.setattr(BudgetRuntime, "reserve", lambda *_a, **_k: type("Op", (), {"id": next(ids)})())
+    mine = artifact_job.JobRuntime(
+        object(), jobs=jobs, job_id=job_id, username=_OWNER, budget_id="budget-1", generation=0, phase="setup"
+    )  # type: ignore[arg-type]
+    theirs = artifact_job.JobRuntime(
+        object(), jobs=other, job_id=other_id, username=_OWNER, budget_id="budget-1", generation=0, phase="setup"
+    )  # type: ignore[arg-type]
+    assert mine.reserve(object(), operation_key="k", cost_kind="sandbox").id == "op-a"  # type: ignore[arg-type]
+    theirs.reserve(object(), operation_key="k", cost_kind="sandbox")  # type: ignore[arg-type]
+    assert (jobs.cost(job_id), jobs.cost(other_id)) == (2, 7)
 
 
 def test_a_stop_right_after_the_claim_opens_no_box(engine: Engine) -> None:
@@ -606,10 +728,32 @@ def test_network_is_off_by_default_and_on_adds_the_package_registries() -> None:
 
 
 def test_the_box_calls_the_api_of_its_own_deployment() -> None:
-    """Staging boxes call the staging API; other deployments use the hosted API setting."""
+    """Staging and production boxes call their own API; other deployments get no API, never production."""
     assert job_api_url(Settings(app_environment="staging")) == HOSTED_TARGET_URLS["staging"][1]
     assert job_api_url(Settings(app_environment="production")) == HOSTED_TARGET_URLS["production"][1]
-    assert job_api_url(_SETTINGS) == _SETTINGS.hosted_api_url
+    for environment in ("", "dev", "staging-pr-12"):
+        settings = Settings(app_environment=environment, hosted_api_url=HOSTED_TARGET_URLS["production"][1])
+        assert job_api_url(settings) is None
+
+
+def test_open_job_box_refuses_without_a_known_api(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment with no known public API refuses the job before any box or budget work starts."""
+    jobs, _job_id = _job(engine, _SCRIPT)
+    record, token = jobs.claim() or (None, "")
+    assert record is not None
+    gateways: list[Any] = []
+    monkeypatch.setattr(artifact_job, "ModelGateway", gateways.append)
+    with pytest.raises(ServiceError, match="known public API"):
+        artifact_job.open_job_box(engine, Settings(app_environment="dev"), record, token)
+    assert gateways == []
+
+
+def test_a_job_with_no_known_api_fails_as_unavailable(engine: Engine) -> None:
+    """The worker ends a job that this deployment cannot run, so the row does not wait for the sweep."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    assert run_next_artifact_job(engine, Settings(app_environment="dev"), heartbeat_seconds=0.02) is True
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ("failed", "unavailable")
 
 
 class _FakeGateway:
@@ -662,20 +806,14 @@ def test_open_job_box_opens_a_guest_box_with_the_token_and_only_the_api_host(
     ArtifactStore(engine).set_budget(_OWNER, artifact_id, "budget-1", 500)
     record, token = jobs.claim() or (None, "")
     assert record is not None
-    spent = iter([1.0, 3.5])
     gateways: list[_FakeGateway] = []
     specs: list[Any] = []
 
     class FakeService:
-        """A budget service with a growing spend."""
+        """A budget service that the box never reads for its cost."""
 
         def __init__(self, **_kwargs: Any) -> None:
             """Take the engine."""
-
-        def get(self, budget_id: str, username: str) -> Any:
-            """Give the next spend."""
-            assert (budget_id, username) == ("budget-1", _OWNER)
-            return type("Snapshot", (), {"limit_spent_cents": next(spent)})()
 
     class FakeRemote:
         """A broker client that records the box spec."""
@@ -707,7 +845,9 @@ def test_open_job_box_opens_a_guest_box_with_the_token_and_only_the_api_host(
     assert box.chat is None
     # A stop must not wait the runtime's default ten minutes for budget headroom.
     assert gateways[0].runtime.wait_timeout == artifact_job.BUDGET_WAIT_SECONDS
-    assert box.spent_cents() == 3
+    # The cost is the job's own usage, not the budget's spend.
+    assert box.spent_cents() == 0
+    assert isinstance(gateways[0].runtime, artifact_job.JobRuntime)
     box.close()
     assert gateways[0].closed
 
@@ -722,14 +862,10 @@ def test_open_job_box_gives_an_agent_job_its_model_call(engine: Engine, monkeypa
     dispatchers: list[dict[str, Any]] = []
 
     class FakeService:
-        """A budget service with no spend."""
+        """A budget service for the runtime."""
 
         def __init__(self, **_kwargs: Any) -> None:
             """Take the engine."""
-
-        def get(self, _budget_id: str, _username: str) -> Any:
-            """Give no spend."""
-            return type("Snapshot", (), {"limit_spent_cents": 0})()
 
     class FakeRemote:
         """A broker client that gives a fake box."""
@@ -826,7 +962,7 @@ def test_the_worker_loop_runs_jobs_until_the_stop(monkeypatch: pytest.MonkeyPatc
 def test_a_job_on_an_artifact_with_no_budget_fails_with_budget_needed(engine: Engine) -> None:
     """The real opener refuses an artifact with no budget before it opens a box."""
     jobs, job_id = _job(engine, _SCRIPT)
-    assert run_next_artifact_job(engine, _SETTINGS, heartbeat_seconds=0.02) is True
+    assert run_next_artifact_job(engine, Settings(app_environment="staging"), heartbeat_seconds=0.02) is True
     job = jobs.get(_OWNER, job_id)
     assert (job.status, job.reason) == ("failed", "budget_needed")
 

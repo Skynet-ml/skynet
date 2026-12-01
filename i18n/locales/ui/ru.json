@@ -4970,5 +4970,9 @@
   "artifacts.question.job.text_network": "Задача выполняется в песочнице с доступом к сети и расходует бюджет этого артефакта. Она может отправлять данные наружу. Она просит запустить:",
   "artifacts.question.job.non_ascii": "В запросе есть символы не из ASCII. Они отмечены, потому что могут выглядеть как другие буквы.",
   "artifacts.question.job.allow": "Разрешить эту задачу",
-  "artifacts.question.job.deny": "Отклонить"
+  "artifacts.question.job.deny": "Отклонить",
+  "artifacts.kind.app": "Веб-приложение",
+  "artifacts.runtime.building": "Сборка приложения…",
+  "artifacts.runtime.network_on": "Сеть включена",
+  "artifacts.runtime.network_on_hint": "Сборка приложения может обращаться к интернету."
 }

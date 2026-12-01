@@ -4970,5 +4970,9 @@
   "artifacts.question.job.text_network": "המשימה רצה בסביבה מבודדת עם גישה לרשת ומשתמשת בתקציב של התוצר. היא יכולה לשלוח נתונים החוצה. היא מבקשת להריץ:",
   "artifacts.question.job.non_ascii": "יש בבקשה תווים שאינם ASCII. הם מסומנים, כי הם יכולים להיראות כמו אותיות אחרות.",
   "artifacts.question.job.allow": "אישור למשימה הזו",
-  "artifacts.question.job.deny": "דחייה"
+  "artifacts.question.job.deny": "דחייה",
+  "artifacts.kind.app": "אפליקציה",
+  "artifacts.runtime.building": "בונים את האפליקציה…",
+  "artifacts.runtime.network_on": "רשת פעילה",
+  "artifacts.runtime.network_on_hint": "תהליך הבנייה של האפליקציה יכול לגשת לאינטרנט."
 }

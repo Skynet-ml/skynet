@@ -4970,5 +4970,9 @@
   "artifacts.question.job.text_network": "La tarea se ejecuta en un sandbox con acceso a la red y gasta el presupuesto de este artefacto. Puede enviar datos al exterior. Pide ejecutar:",
   "artifacts.question.job.non_ascii": "La solicitud tiene caracteres que no son ASCII. Están marcados porque pueden parecer otras letras.",
   "artifacts.question.job.allow": "Permitir esta tarea",
-  "artifacts.question.job.deny": "Denegar"
+  "artifacts.question.job.deny": "Denegar",
+  "artifacts.kind.app": "Aplicación web",
+  "artifacts.runtime.building": "Compilando la aplicación…",
+  "artifacts.runtime.network_on": "Red activada",
+  "artifacts.runtime.network_on_hint": "La compilación de la aplicación puede acceder a internet."
 }

@@ -93,7 +93,7 @@ from ..storage import JobStore
 from ..storage.models import JobModel
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import completed_properties, failed_properties
-from .artifact_job import run_next_artifact_job, sweep_lost_artifact_jobs
+from .artifact_job import run_next_artifact_job, stop_artifact_jobs, sweep_lost_artifact_jobs
 from .budget_probe import (
     STOP_REASON_BUDGET_REACHED,
     budget_pace,
@@ -1787,8 +1787,9 @@ class BackgroundWorker:
             target=self._sandbox_sweep_loop, args=(self._sweep_stop,), name="sandbox-sweeper", daemon=True
         ).start()
         if settings.artifacts_enabled and getattr(self._job_store, "engine", None) is not None:
-            # Daemon threads: a job cut off by shutdown writes no heartbeat, and
-            # a live worker's sweeper thread fails it as worker_lost (SKY-1053).
+            # Daemon threads: ``stop`` ends their jobs and closes the boxes. A
+            # worker that dies writes no heartbeat, and a live worker's sweeper
+            # thread fails its jobs as worker_lost and stops their boxes (SKY-1053).
             for i in range(ARTIFACT_JOB_SLOTS):
                 threading.Thread(
                     target=self._artifact_job_loop, args=(self._sweep_stop,), name=f"artifact-job-{i}", daemon=True
@@ -1822,6 +1823,12 @@ class BackgroundWorker:
             self._pending_jobs.clear()
             for event in self._cancel_events.values():
                 event.set()
+        if settings.artifacts_enabled and getattr(self._job_store, "engine", None) is not None:
+            # The job threads are daemons, so the boxes they run would bill after the process exits.
+            try:
+                stop_artifact_jobs(self._job_store.engine)
+            except Exception:  # isolation boundary: shutdown must still join the worker threads
+                logger.warning("Artifact jobs failed to stop", exc_info=True)
 
         if not self._threads:
             return
@@ -2281,7 +2288,7 @@ class BackgroundWorker:
                 stop_event.wait(self._poll_interval)
 
     def _artifact_job_sweep_loop(self, stop_event: threading.Event) -> None:
-        """Fail the artifact jobs whose worker died, every poll interval, until the worker stops (SKY-1053).
+        """End the artifact jobs whose worker died and stop their boxes, every poll interval (SKY-1053).
 
         Args:
             stop_event: Set by ``stop`` to end this loop.
@@ -2289,7 +2296,7 @@ class BackgroundWorker:
         engine = self._job_store.engine
         while not stop_event.is_set():
             try:
-                sweep_lost_artifact_jobs(engine)
+                sweep_lost_artifact_jobs(engine, settings)
             except Exception:  # isolation boundary: a failed sweep must not end the sweeper
                 logger.warning("Artifact job sweep failed", exc_info=True)
             stop_event.wait(self._poll_interval)

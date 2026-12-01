@@ -4970,5 +4970,9 @@
   "artifacts.question.job.text_network": "Il job viene eseguito in una sandbox con accesso alla rete e usa il budget di questo artefatto. Può inviare dati all’esterno. Chiede di eseguire:",
   "artifacts.question.job.non_ascii": "La richiesta contiene caratteri non ASCII. Sono evidenziati perché possono sembrare altre lettere.",
   "artifacts.question.job.allow": "Consenti questo job",
-  "artifacts.question.job.deny": "Rifiuta"
+  "artifacts.question.job.deny": "Rifiuta",
+  "artifacts.kind.app": "App web",
+  "artifacts.runtime.building": "Build dell’app in corso…",
+  "artifacts.runtime.network_on": "Rete attiva",
+  "artifacts.runtime.network_on_hint": "La build dell’app può accedere a internet."
 }

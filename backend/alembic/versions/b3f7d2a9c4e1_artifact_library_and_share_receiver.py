@@ -1,7 +1,7 @@
 """Give library entries their own versions and shares a receiver (SKY-1057).
 
 Revision ID: b3f7d2a9c4e1
-Revises: a9e5c3d1b7f2
+Revises: c4f8a2d6e0b3
 Create Date: 2026-11-30 18:00:00.000000
 
 A library entry now keeps its own content and versions, so it outlives the
@@ -22,7 +22,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision: str = "b3f7d2a9c4e1"
-down_revision: str | Sequence[str] | None = "a9e5c3d1b7f2"
+down_revision: str | Sequence[str] | None = "c4f8a2d6e0b3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

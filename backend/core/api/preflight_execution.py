@@ -21,6 +21,7 @@ from ..billing.budgets import (
     BudgetInsufficientError,
     BudgetService,
 )
+from ..billing.byok_bridge import attach_byok_routes
 from ..billing.model_dispatch import ModelHTTPResult
 from ..billing.model_gateway import ModelGateway
 from ..billing.protected_credentials import (
@@ -525,10 +526,18 @@ def _run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) -
                     binding_id=request.execution_budget_id,
                     vault=credential_vault,
                 )
+                key_vault = ProviderKeyVault(engine=job_store.engine)
                 parent_payload = prepare_protected_credentials(
                     parent_payload,
                     username=user.username,
-                    vault=ProviderKeyVault(engine=job_store.engine),
+                    vault=key_vault,
+                    default_token_source=str(parent_payload.get("token_source") or "managed"),
+                )
+                # The check runs the same route candidates as the run (SKY-959).
+                attach_byok_routes(
+                    parent_payload,
+                    username=user.username,
+                    vault=key_vault,
                     default_token_source=str(parent_payload.get("token_source") or "managed"),
                 )
             except (TypeError, ValueError) as error:
@@ -830,10 +839,17 @@ def judge_scorer(
     source = resolve_execution_credentials(
         source, username=username, binding_id=budget_id, vault=ProtectedCredentialVault(engine=engine)
     )
+    key_vault = ProviderKeyVault(engine=engine)
     source = prepare_protected_credentials(
         source,
         username=username,
-        vault=ProviderKeyVault(engine=engine),
+        vault=key_vault,
+        default_token_source=str(source.get("token_source") or TOKEN_SOURCE_MANAGED),
+    )
+    attach_byok_routes(
+        source,
+        username=username,
+        vault=key_vault,
         default_token_source=str(source.get("token_source") or TOKEN_SOURCE_MANAGED),
     )
     uses_managed_models = payload_uses_token_source(

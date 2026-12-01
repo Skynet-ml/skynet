@@ -9,6 +9,7 @@ import type { BridgeApi } from "./bridge-host";
 import type { BridgeRowWrite, ModelEstimate } from "./bridge-protocol";
 import type {
   Artifact,
+  ArtifactRuntimeState,
   ArtifactSetup,
   ArtifactVersion,
   BridgeDataPage,
@@ -120,6 +121,7 @@ export interface ArtifactJob {
   progress: { text: string; done?: number | null; total?: number | null } | null;
   summary: string | null;
   cost_cents: number | null;
+  cost_final: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -238,4 +240,17 @@ export function getArtifactSetup(artifactId: string): Promise<ArtifactSetup> {
 /** Confirm a shared UI's setup stage with the receiver's network choice. */
 export function confirmArtifactSetup(artifactId: string, network: boolean): Promise<ArtifactSetup> {
   return call(`${one(artifactId)}/setup/confirm`, send("POST", { network }));
+}
+
+/**
+ * Build or start the version of an app artifact that the pane shows (SKY-1055).
+ * `sha256` is the hex SHA-256 of that version's content.
+ */
+export function openArtifactRuntime(id: string, sha256: string): Promise<ArtifactRuntimeState> {
+  return call(`${one(id)}/runtime/open`, send("POST", { sha256 }));
+}
+
+/** Read the runtime state of the version of an app artifact that the pane shows. */
+export function artifactRuntimeStatus(id: string, sha256: string): Promise<ArtifactRuntimeState> {
+  return call(`${one(id)}/runtime/status?sha256=${sha256}`);
 }

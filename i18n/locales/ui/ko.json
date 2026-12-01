@@ -4970,5 +4970,9 @@
   "artifacts.question.job.text_network": "작업은 네트워크에 접근할 수 있는 샌드박스에서 실행되며 이 아티팩트의 예산을 사용합니다. 데이터를 외부로 보낼 수 있습니다. 실행 요청 내용:",
   "artifacts.question.job.non_ascii": "요청에 ASCII가 아닌 문자가 있습니다. 다른 글자처럼 보일 수 있어서 표시했습니다.",
   "artifacts.question.job.allow": "이 작업 허용",
-  "artifacts.question.job.deny": "거부"
+  "artifacts.question.job.deny": "거부",
+  "artifacts.kind.app": "웹 앱",
+  "artifacts.runtime.building": "앱을 빌드하는 중…",
+  "artifacts.runtime.network_on": "네트워크 켜짐",
+  "artifacts.runtime.network_on_hint": "앱 빌드가 인터넷에 접속할 수 있습니다."
 }

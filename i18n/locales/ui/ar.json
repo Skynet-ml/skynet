@@ -4970,5 +4970,9 @@
   "artifacts.question.job.text_network": "تعمل المهمة في بيئة معزولة مع وصول إلى الشبكة وتستهلك ميزانية هذا العنصر. يمكنها إرسال البيانات إلى الخارج. تطلب تشغيل:",
   "artifacts.question.job.non_ascii": "يحتوي الطلب على أحرف ليست من ASCII. هي مميزة لأنها قد تشبه أحرفًا أخرى.",
   "artifacts.question.job.allow": "السماح بهذه المهمة",
-  "artifacts.question.job.deny": "رفض"
+  "artifacts.question.job.deny": "رفض",
+  "artifacts.kind.app": "تطبيق ويب",
+  "artifacts.runtime.building": "جارٍ بناء التطبيق…",
+  "artifacts.runtime.network_on": "الشبكة مفعّلة",
+  "artifacts.runtime.network_on_hint": "يمكن لعملية بناء التطبيق الوصول إلى الإنترنت."
 }

@@ -21,7 +21,7 @@ import { Globe, Info, Square } from "@/shared/ui/icons";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
 
-import { artifactJob, isActiveJob, isLostJob, type ArtifactJobView } from "../lib/tool-results";
+import { artifactJob, isActiveJob, isLostJob, jobCanChange, type ArtifactJobView } from "../lib/tool-results";
 
 import { ToolCallRow } from "./ToolCallRow";
 
@@ -30,6 +30,8 @@ const POLL_MS = 4000;
 
 /**
  * Keep a job current: read it again every few seconds while it can still change.
+ * A stop ends the job at once, but its box and its cost settle later, so the
+ * card reads on until the cost is final.
  *
  * Args:
  *   initial: The job as the tool call returned it.
@@ -42,9 +44,9 @@ function useLiveJob(initial: ArtifactJobView): [ArtifactJobView, boolean, (job: 
   const [lost, setLost] = React.useState(false);
   // A read sent before a stop can answer after it; its older state must not show "running" again.
   const writes = React.useRef(0);
-  const active = isActiveJob(job.status) && !lost;
+  const polling = jobCanChange(job) && !lost;
   React.useEffect(() => {
-    if (!active) return;
+    if (!polling) return;
     let gone = false;
     const read = () => {
       // A hidden tab reads nothing; the next visible tick catches up.
@@ -69,7 +71,7 @@ function useLiveJob(initial: ArtifactJobView): [ArtifactJobView, boolean, (job: 
       gone = true;
       window.clearInterval(timer);
     };
-  }, [active, initial.id]);
+  }, [polling, initial.id]);
   const write = React.useCallback((next: ArtifactJobView) => {
     writes.current += 1;
     setJob(next);
@@ -148,7 +150,7 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
       <div className="flex items-center gap-2">
         <span className="flex-1 text-xs text-muted-foreground">
           {job.costCents !== null &&
-            formatMsg(active ? "artifacts.job.cost" : "artifacts.job.cost_final", {
+            formatMsg(active || !job.costFinal ? "artifacts.job.cost" : "artifacts.job.cost_final", {
               amount: formatCentsUsd(job.costCents, getActiveIntlLocale()),
             })}
         </span>

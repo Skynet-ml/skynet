@@ -995,8 +995,23 @@ class BillingProviderKeyModel(Base):
     disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # SKY-959 routing modes. With every flag off (prefer), a run tries the
+    # provider's keys first and then the managed route. ``is_required``,
+    # ``is_byok_only`` and ``is_exclusive`` forbid the managed route; a
+    # fallback key is tried only after the managed route, so it cannot also
+    # be BYOK only or exclusive.
+    is_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    is_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    is_byok_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    is_exclusive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
-    __table_args__ = (Index("ix_billing_provider_keys_username_provider", "username", "provider"),)
+    __table_args__ = (
+        Index("ix_billing_provider_keys_username_provider", "username", "provider"),
+        CheckConstraint(
+            "NOT (is_fallback AND (is_byok_only OR is_exclusive))",
+            name="ck_billing_provider_keys_fallback_mode",
+        ),
+    )
 
 
 class UserConnectorModel(Base):
