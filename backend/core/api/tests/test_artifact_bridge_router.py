@@ -17,7 +17,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from cryptography.fernet import Fernet
-from fastapi import FastAPI
+from fastapi import FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -34,7 +34,7 @@ from ...connectors.vault import ConnectorVault
 from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
 from ...registry.core import ServiceRegistry
-from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES
+from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES, ArtifactJobStore
 from ...storage.dataset_library import DatasetBusyError, DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
 from ...storage.models import (
     AgentConversationModel,
@@ -43,13 +43,14 @@ from ...storage.models import (
     Base,
     BillingCustomerModel,
     DatasetShareGrantModel,
+    UserModel,
 )
 from ...storage.remote import RemoteDBJobStore
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
-from ..routers import artifact_bridge
-from ..routers.artifact_bridge import create_artifact_bridge_router
+from ..routers import artifact_bridge, artifact_jobs
+from ..routers.artifact_bridge import create_artifact_bridge_router, get_bridge_user
 from ..routers.artifacts import create_artifacts_router
 
 _ERROR_CODE = re.compile(r'"(artifacts\.[a-z_]+(?:\.[a-z_]+)*)"')
@@ -93,6 +94,15 @@ class _Harness:
         self.app.include_router(create_artifacts_router(job_store=self.store))
         self.app.include_router(create_artifact_bridge_router(job_store=self.store))
         self.app.dependency_overrides[get_authenticated_user] = lambda: self.user
+        self.app.state.job_store = self.store
+
+        def _bridge_user(request: Request, artifact_id: str, authorization: str | None = Header(default=None)):
+            """Run the real job-token check, and sign in as the switchable user otherwise."""
+            if (authorization or "").startswith("Bearer skyj_"):
+                return get_bridge_user(request, artifact_id, authorization)
+            return self.user
+
+        self.app.dependency_overrides[get_bridge_user] = _bridge_user
 
         @self.app.exception_handler(DomainError)
         async def _domain_error_handler(_request, exc: DomainError) -> JSONResponse:
@@ -549,9 +559,9 @@ def model(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Provider:
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("synthetic-platform-key"))
     monkeypatch.setattr(settings, "usage_markup", 1.0)
-    monkeypatch.setattr(artifact_bridge, "require_known_model", lambda _model: None)
-    monkeypatch.setattr(artifact_bridge, "data_policy_for", lambda _username: None)
-    monkeypatch.setattr(artifact_bridge, "own_openrouter_key", lambda _engine, _username: None)
+    monkeypatch.setattr(artifact_jobs, "require_known_model", lambda _model: None)
+    monkeypatch.setattr(artifact_jobs, "data_policy_for", lambda _username: None)
+    monkeypatch.setattr(artifact_jobs, "own_openrouter_key", lambda _engine, _username: None)
 
     def client(timeout: float | None = None) -> httpx.Client:
         """Send to the mock provider and record the timeout that the route asked for.
@@ -625,7 +635,7 @@ def test_a_byok_call_spends_nothing_from_the_cap(
     harness: _Harness, model: _Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A caller with an own key pays the provider directly; the cap spend stays at zero."""
-    monkeypatch.setattr(artifact_bridge, "own_openrouter_key", lambda _engine, _username: "own-key")
+    monkeypatch.setattr(artifact_jobs, "own_openrouter_key", lambda _engine, _username: "own-key")
     artifact_id = harness.artifact()
     harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 1})
     response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
@@ -690,7 +700,7 @@ def test_an_unknown_model_is_refused(harness: _Harness, model: _Provider, monkey
         """
         raise DomainError("models.unknown_model", status=422)
 
-    monkeypatch.setattr(artifact_bridge, "require_known_model", _unknown)
+    monkeypatch.setattr(artifact_jobs, "require_known_model", _unknown)
     artifact_id = harness.artifact()
     response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
     assert (response.status_code, response.json()["code"]) == (422, "models.unknown_model")
@@ -1000,3 +1010,147 @@ def test_every_artifact_error_code_has_english_text() -> None:
     assert {"artifacts.not_found", "artifacts.bridge.cap_reached", "artifacts.update.no_match"} <= codes
     keys = {member.value for member in I18nKey}
     assert sorted(code for code in codes if code not in ENGLISH_MESSAGES or code not in keys) == []
+
+
+def _job_token(harness: _Harness, artifact_id: str, *, account: bool = True) -> tuple[str, str]:
+    """Queue and claim a job of the artifact, as the worker does.
+
+    Args:
+        harness: The harness.
+        artifact_id: The artifact.
+        account: Whether the owner's account row exists.
+
+    Returns:
+        The job id and its scoped token.
+    """
+    with Session(harness.store.engine) as session:
+        session.get(ArtifactModel, artifact_id).budget_id = f"budget-{artifact_id}"
+        if account and session.get(UserModel, "alice") is None:
+            session.add(UserModel(email="alice", name="Alice", password_hash="x"))
+        session.commit()
+    jobs = ArtifactJobStore(harness.store.engine)
+    job = jobs.create("alice", artifact_id, {"kind": "script", "command": "true", "max_seconds": 60})
+    claimed = jobs.claim()
+    assert claimed is not None
+    return job.id, claimed[1]
+
+
+def test_a_job_token_reaches_its_own_artifact(harness: _Harness) -> None:
+    """A running job's token reads and writes the storage of its own artifact as the owner."""
+    artifact_id = harness.artifact()
+    _, token = _job_token(harness, artifact_id)
+    harness.user = _BOB
+    headers = {"Authorization": f"Bearer {token}"}
+    base = f"/artifacts/{artifact_id}/bridge/storage"
+    assert harness.client.put(base, json={"key": "k", "value": 1}, headers=headers).status_code == 200
+    harness.user = _ALICE
+    assert harness.client.get(base, params={"key": "k"}).json()["value"] == 1
+
+
+def test_a_job_model_call_counts_in_the_job_cost(harness: _Harness, model: _Provider) -> None:
+    """A model call with a job token keeps its usage record on the job, so the job's cost includes it."""
+    artifact_id = harness.artifact()
+    assert harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500}).status_code == 200
+    with Session(harness.store.engine) as session:
+        session.add(UserModel(email="alice", name="Alice", password_hash="x"))
+        session.commit()
+    jobs = ArtifactJobStore(harness.store.engine)
+    job = jobs.create("alice", artifact_id, {"kind": "script", "command": "true", "max_seconds": 60})
+    claimed = jobs.claim()
+    assert claimed is not None
+    headers = {"Authorization": f"Bearer {claimed[1]}"}
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL, headers=headers)
+    assert response.status_code == 200, response.text
+    assert len(model.posts) == 1
+    assert jobs.cost(job.id) == response.json()["spent_cents"] == 1
+
+
+def test_a_job_token_on_another_artifact_is_403(harness: _Harness) -> None:
+    """The token of one artifact's job gets 403 on another artifact of the same owner."""
+    own = harness.artifact()
+    other = harness.artifact()
+    _, token = _job_token(harness, own)
+    headers = {"Authorization": f"Bearer {token}"}
+    for response in (
+        harness.client.get(f"/artifacts/{other}/bridge/storage", params={"key": "k"}, headers=headers),
+        harness.client.post(f"/artifacts/{other}/bridge/data/read", json={}, headers=headers),
+        harness.client.post(f"/artifacts/{other}/bridge/model/estimate", json={}, headers=headers),
+    ):
+        assert (response.status_code, response.json()["code"]) == (403, "artifacts.jobs.token_scope")
+
+
+def test_a_job_token_expires_with_its_job(harness: _Harness) -> None:
+    """After the job ends, or with a wrong secret, the token gets 401."""
+    artifact_id = harness.artifact()
+    job_id, token = _job_token(harness, artifact_id)
+    base = f"/artifacts/{artifact_id}/bridge/storage"
+    wrong = harness.client.get(base, params={"key": "k"}, headers={"Authorization": f"Bearer {token}x"})
+    assert (wrong.status_code, wrong.json()["code"]) == (401, "artifacts.jobs.token_invalid")
+    ArtifactJobStore(harness.store.engine).finish(job_id, "completed")
+    ended = harness.client.get(base, params={"key": "k"}, headers={"Authorization": f"Bearer {token}"})
+    assert (ended.status_code, ended.json()["code"]) == (401, "artifacts.jobs.token_invalid")
+
+
+def test_a_job_token_of_a_deleted_account_is_401(harness: _Harness) -> None:
+    """A job token gets the sign-in's account check: a deleted owner reaches nothing."""
+    artifact_id = harness.artifact()
+    _, token = _job_token(harness, artifact_id, account=False)
+    response = harness.client.get(
+        f"/artifacts/{artifact_id}/bridge/storage", params={"key": "k"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert (response.status_code, response.json()["code"]) == (401, "auth.account_not_found")
+
+
+def test_a_job_token_cannot_reach_the_signed_in_only_routes(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job token is no sign-in: it cannot start or stop jobs, use connectors, or set a budget or dataset."""
+    artifact_id = harness.artifact()
+    job_id, token = _job_token(harness, artifact_id)
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr("test-secret"))
+    del harness.app.dependency_overrides[get_authenticated_user]
+    headers = {"Authorization": f"Bearer {token}"}
+    base = f"/artifacts/{artifact_id}/bridge"
+    for response in (
+        harness.client.post(f"{base}/jobs", json={"kind": "script", "command": "echo"}, headers=headers),
+        harness.client.get(f"{base}/jobs", headers=headers),
+        harness.client.post(f"{base}/jobs/{job_id}/stop", headers=headers),
+        harness.client.post(
+            f"{base}/connectors/call", json={"connector": "github", "tool": "t", "arguments": {}}, headers=headers
+        ),
+        harness.client.put(f"{base}/connectors/grant", json={"connector": "github", "allowed": True}, headers=headers),
+        harness.client.put(f"{base}/budget", json={"budget_id": "b"}, headers=headers),
+        harness.client.put(f"{base}/dataset", json={"dataset_id": "d"}, headers=headers),
+    ):
+        assert response.status_code == 401, response.text
+    assert ArtifactJobStore(harness.store.engine).get("alice", job_id).status == "running"
+
+
+def test_the_page_starts_lists_and_stops_only_its_own_jobs(harness: _Harness) -> None:
+    """The bridge's jobs calls start a job at once and see only this artifact's jobs."""
+    first = harness.artifact()
+    second = harness.artifact()
+    for artifact_id in (first, second):
+        with Session(harness.store.engine) as session:
+            session.get(ArtifactModel, artifact_id).budget_id = f"budget-{artifact_id}"
+            session.commit()
+    started = harness.client.post(f"/artifacts/{first}/bridge/jobs", json={"kind": "script", "command": "echo"})
+    assert started.status_code == 202, started.text
+    job = started.json()
+    assert (job["artifact_id"], job["status"]) == (first, "queued")
+    other = harness.client.post(f"/artifacts/{second}/bridge/jobs", json={"kind": "script", "command": "echo"})
+    assert [row["id"] for row in harness.client.get(f"/artifacts/{first}/bridge/jobs").json()] == [job["id"]]
+    assert harness.client.post(f"/artifacts/{second}/bridge/jobs/{job['id']}/stop").status_code == 404
+    stopped = harness.client.post(f"/artifacts/{first}/bridge/jobs/{job['id']}/stop")
+    assert stopped.json()["status"] == "stopped"
+    assert harness.client.get(f"/artifact-jobs/{other.json()['id']}").status_code == 404
+    harness.user = _BOB
+    assert harness.client.get(f"/artifacts/{first}/bridge/jobs").status_code == 404
+    assert (
+        harness.client.post(f"/artifacts/{first}/bridge/jobs", json={"kind": "script", "command": "x"}).status_code
+        == 404
+    )
+
+
+def test_a_job_start_on_an_overlong_artifact_id_is_404(harness: _Harness) -> None:
+    """An artifact id longer than a UUID cannot exist, so the bridge job start answers 404, not 500."""
+    response = harness.client.post(f"/artifacts/{'a' * 37}/bridge/jobs", json={"kind": "script", "command": "echo"})
+    assert response.status_code == 404, response.text

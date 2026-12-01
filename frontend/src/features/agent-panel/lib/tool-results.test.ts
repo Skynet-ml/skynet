@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const {
+  artifactJob,
   excerpt,
   flatPairs,
   githubFile,
@@ -27,6 +28,9 @@ const {
   workspaceSave,
   writeCounts,
   writtenLines,
+  isActiveJob,
+  isLostJob,
+  jobCanChange,
 } = await import("./tool-results.ts");
 
 void test("a host drops www. and a bad URL gives an empty host", () => {
@@ -795,4 +799,66 @@ void test("every parser returns its empty value for garbage input and does not t
     assert.equal(taggingGuide(g), null);
     assert.equal(setupCheck(g), null);
   }
+});
+
+void test("artifactJob reads a job view and refuses a result that is not a job", () => {
+  const job = artifactJob({
+    id: "j1",
+    artifact_id: "a1",
+    kind: "agent",
+    title: "Tag rows",
+    status: "running",
+    reason: null,
+    network: true,
+    progress: { text: "row 3", done: 3, total: 10 },
+    summary: "",
+    cost_cents: 12,
+  });
+  assert.deepEqual(job, {
+    id: "j1",
+    kind: "agent",
+    title: "Tag rows",
+    status: "running",
+    reason: null,
+    network: true,
+    progress: { text: "row 3", done: 3, total: 10 },
+    summary: "",
+    costCents: 12,
+    costFinal: false,
+  });
+  assert.equal(artifactJob({ id: "j1", status: "paused" }), null);
+  assert.equal(artifactJob({ status: "running" }), null);
+  assert.equal(artifactJob({ error: "budget_needed" }), null);
+  const ended = artifactJob({ id: "j2", status: "failed", reason: "worker_lost", network: "yes", progress: { text: "" } });
+  assert.equal(ended?.kind, "script");
+  assert.equal(ended?.network, false);
+  assert.equal(ended?.progress, null);
+  assert.equal(ended?.costCents, null);
+  assert.equal(isActiveJob("queued"), true);
+  assert.equal(isActiveJob("running"), true);
+  assert.equal(isActiveJob("stopped"), false);
+});
+
+void test("a job's card reads on until its cost is final, also after a stop", () => {
+  const running = artifactJob({ id: "j1", status: "running", cost_cents: 1, cost_final: false });
+  const stopped = artifactJob({ id: "j1", status: "stopped", cost_cents: 1, cost_final: false });
+  const settled = artifactJob({ id: "j1", status: "stopped", cost_cents: 3, cost_final: true });
+  // A notice written before the cost flag existed counts as final, as on the backend.
+  const old = artifactJob({ id: "j1", status: "completed", cost_cents: 3 });
+  assert.deepEqual([running?.costFinal, stopped?.costFinal, settled?.costFinal, old?.costFinal], [false, false, true, true]);
+  assert.equal(jobCanChange(running!), true);
+  assert.equal(jobCanChange(stopped!), true);
+  assert.equal(jobCanChange(settled!), false);
+  assert.equal(jobCanChange(old!), false);
+  // A running job's cost is never final, whatever the flag says.
+  assert.equal(artifactJob({ id: "j1", status: "running", cost_final: true })?.costFinal, false);
+});
+
+void test("a job read that failed with 404 or 403 is lost; other failures try again", () => {
+  assert.equal(isLostJob({ status: 404 }), true);
+  assert.equal(isLostJob({ status: 403 }), true);
+  assert.equal(isLostJob({ status: 0 }), false);
+  assert.equal(isLostJob({ status: 503 }), false);
+  assert.equal(isLostJob(null), false);
+  assert.equal(isLostJob(new Error("x")), false);
 });
