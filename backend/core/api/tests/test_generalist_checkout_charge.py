@@ -14,6 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
 from ...config import settings
+from ...models import ModelConfig
 from ...storage.models import Base
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import generalist_agent as agent_mod
@@ -129,7 +130,7 @@ def _post(engine: Engine, wizard_state: dict[str, Any]) -> list[str]:
         "/optimizations/generalist-agent",
         json={"user_message": "look", "chat_history": [], "wizard_state": wizard_state, "trust_mode": "ask"},
     )
-    assert res.status_code == 200
+    assert res.status_code == 200, res.text
     return [block for block in res.text.split("\n\n") if block.startswith("event: ")]
 
 
@@ -171,6 +172,11 @@ def test_the_mac_app_opens_no_box_for_the_checkout(
 ) -> None:
     """Check that the Mac app's turn makes no runner up front, so no workspace opens for a charge it never takes."""
     monkeypatch.setattr(settings, "local_mode", True)
+    # Without this pin the route depends on which CLIs the machine has, and a machine with none gets a managed model that local mode refuses.
+    config = ModelConfig(name="claude-sonnet-4.5", token_source="subscription", cli_provider="claude")
+    monkeypatch.setattr(agent_mod, "engine_agent_model", lambda store, user, model: model)
+    monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_mod, "route_agent_model", lambda picked: config)
     _post(engine, {"repository": "acme/shop"})
     assert turn["opened"] == []
 
