@@ -58,7 +58,7 @@ from ..models.blackbox import (
     BlackboxRepoSource,
     BlackboxRunRequest,
 )
-from ..models.common import PROVIDER_SORTS, ProviderRouting
+from ..models.common import PROVIDER_SORTS, ModelConfig, ProviderRouting
 from ..service_gateway.agents.workspace_tools import (
     ASCENT_TOML_EXAMPLE,
     METRIC_GUIDE,
@@ -79,6 +79,7 @@ from ..storage.models import McpRunDraftModel
 from .auth import AuthenticatedUser
 from .errors import DomainError
 from .mcp_oauth import SCOPE_READ, SCOPE_WRITE
+from .model_billing import routes_through_openrouter
 from .preflight_execution import WizardPreflightRequest
 from .remote_mcp import _domain_tool_error, _request_locale, _user
 from .repo_judge import (
@@ -666,7 +667,7 @@ def _model_config(entry: tuple[str, str, str | None], models: dict[str, Any]) ->
         "name": name,
         "token_source": source,
         **({"cli_provider": cli} if cli else {}),
-        **({"provider_routing": routing} if routing is not None else {}),
+        **({"provider_routing": routing} if routing else {}),
     }
 
 
@@ -696,8 +697,28 @@ def parse_provider_routing(raw: dict[str, dict[str, Any]], names: list[str]) -> 
                 f"provider_routing for '{key}' is not valid: {'; '.join(_validation_issues(error))}."
                 f" Fields: order, only, ignore, allow_fallbacks, sort. sort is one of: {', '.join(PROVIDER_SORTS)}."
             ) from error
-        parsed[key] = routing.model_dump(exclude_defaults=True)
+        fields = routing.model_dump(exclude_defaults=True)
+        # A defaults-only object routes nothing, so it is not stored as a routing.
+        if fields:
+            parsed[key] = fields
     return parsed
+
+
+def routing_issues(models: dict[str, Any]) -> list[str]:
+    """Report each model whose provider routing cannot reach OpenRouter, as submit would refuse it.
+
+    Args:
+        models: The draft's models part.
+
+    Returns:
+        One issue for each routed model on a subscription or a non-OpenRouter key.
+    """
+    return [
+        f"provider_routing applies only to managed models or an OpenRouter key. Remove it from '{entry[0]}'."
+        for entry in _model_entries(models)
+        if (config := _model_config(entry, models)).get("provider_routing")
+        and not routes_through_openrouter(ModelConfig.model_validate(config))
+    ]
 
 
 def model_issues(models: dict[str, Any], http_client: Callable[[], httpx.Client]) -> tuple[list[str], list[str]]:
@@ -955,6 +976,7 @@ def review_draft(
     issues += scorer_found
     notes += scorer_notes
     issues += model_issues(spec["models"], http_client)[0]
+    issues += routing_issues(spec["models"])
     issues += engine_issues(spec)
     try:
         request = build_request(spec)
@@ -1702,9 +1724,9 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
             part["provider_routing"] = routing
 
         def check(spec: dict[str, Any], _username: str) -> tuple[list[str], list[str], dict[str, Any]]:
-            """Check that each platform-paid model has a price."""
+            """Check that each platform-paid model has a price, and that each routing can reach OpenRouter."""
             issues, notes = model_issues(spec["models"], http_client)
-            return issues, notes, {}
+            return [*issues, *routing_issues(spec["models"])], notes, {}
 
         return save_step(draft_id, "models", part, check)
 

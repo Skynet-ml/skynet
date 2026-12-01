@@ -30,23 +30,22 @@ def provider_body(routing: ProviderRouting | None) -> dict[str, Any]:
     return routing.model_dump(exclude_defaults=True)
 
 
-def routed_extra(extra: Mapping[str, Any], routing: ProviderRouting | None) -> dict[str, Any]:
-    """Set ``extra_body.provider`` from the routing alone, dropping any other value.
+def without_provider(extra: Mapping[str, Any]) -> dict[str, Any]:
+    """Drop a raw ``extra_body.provider``, so only ``provider_routing`` sets OpenRouter routing.
+
+    The model gateway forces the routing onto each request, because proposer
+    CLIs and scorers build their own request bodies and never send ``extra``.
 
     Args:
         extra: The model config's ``extra`` kwargs.
-        routing: The model's routing, or ``None``.
 
     Returns:
-        A copy of ``extra``. Its ``extra_body`` holds ``provider`` only when
-        ``routing`` sets one, and is absent when nothing else is left in it.
+        A copy of ``extra`` with no ``extra_body.provider``, and no
+        ``extra_body`` when nothing else is left in it.
     """
     result = dict(extra)
     body = result.get("extra_body")
     body = {key: value for key, value in body.items() if key != "provider"} if isinstance(body, Mapping) else {}
-    provider = provider_body(routing)
-    if provider:
-        body["provider"] = provider
     if body:
         result["extra_body"] = body
     else:

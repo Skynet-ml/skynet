@@ -7,7 +7,7 @@ from typing import Any
 from ..billing.byok_bridge import payload_uses_token_source
 from ..billing.byok_upstreams import OPENROUTER, resolve_upstream
 from ..billing.operation_pricing import UnpricedOperationError
-from ..billing.provider_routing import routed_extra
+from ..billing.provider_routing import provider_body, without_provider
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
 from ..local.cli_catalog import parse_subscription_model_id
@@ -58,7 +58,7 @@ def request_model_configs(
     ]
 
 
-def _routes_through_openrouter(config: ModelConfig) -> bool:
+def routes_through_openrouter(config: ModelConfig) -> bool:
     """Report whether a model's calls go to OpenRouter, the only host that reads ``provider`` routing.
 
     Args:
@@ -112,10 +112,10 @@ def normalize_model_token_sources(
             config.extra.pop(field, None)
         if source == TOKEN_SOURCE_MANAGED:
             config.byok_provider = None
-        if config.provider_routing is not None and not _routes_through_openrouter(config):
+        if provider_body(config.provider_routing) and not routes_through_openrouter(config):
             raise DomainError("submission.byok_route_unsupported", status=422)
         # Only provider_routing sets OpenRouter's provider field, never a raw extra_body (SKY-961).
-        config.extra = routed_extra(config.extra, config.provider_routing)
+        config.extra = without_provider(config.extra)
         model = config.normalized_identifier()
         existing = sources.get(model)
         if existing is not None and existing != source:
