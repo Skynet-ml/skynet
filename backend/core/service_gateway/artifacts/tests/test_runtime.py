@@ -715,6 +715,54 @@ def test_concurrent_requests_load_a_bundle_over_the_cap_once(world: World, monke
     assert (len(loads), statuses) == (1, [200] * 8)
 
 
+def test_parallel_loads_of_one_bundle_count_its_bytes_once(world: World) -> None:
+    """A load that fails drops its gate; the waiter and a new request then both load the bundle, and its bytes count once."""
+    record = world.app({"mode": "bundle"}, {"index.html": "x" * 150})
+    first_loading, second_loading, third_done = threading.Event(), threading.Event(), threading.Event()
+    calls: list[int] = []
+
+    def load() -> str:
+        """Fail the first read, hold the second until the third is kept, and return the content.
+
+        Returns:
+            The content.
+
+        Raises:
+            RuntimeError: On the first read.
+        """
+        calls.append(1)
+        if len(calls) == 1:
+            first_loading.set()
+            time.sleep(0.2)
+            raise RuntimeError("the store is not reachable")
+        if len(calls) == 2:
+            second_loading.set()
+            assert third_done.wait(5)
+        return record.content
+
+    def failing_request() -> None:
+        """Ask for the entry page; its load fails."""
+        with pytest.raises(RuntimeError):
+            world.runtime.serve(record.id, 1, load, "GET", "")
+
+    def waiting_request() -> None:
+        """Ask for the entry page while the first load holds the gate."""
+        assert world.runtime.serve(record.id, 1, load, "GET", "").status == 200
+
+    first = threading.Thread(target=failing_request)
+    first.start()
+    assert first_loading.wait(5)
+    second = threading.Thread(target=waiting_request)
+    second.start()
+    assert second_loading.wait(5)
+    assert world.runtime.serve(record.id, 1, load, "GET", "").status == 200
+    third_done.set()
+    first.join()
+    second.join()
+    kept = sum(len(data) for files in world.runtime._bundles.values() for data in files.values())
+    assert (len(calls), len(world.runtime._bundles), world.runtime._bundle_bytes) == (3, 1, kept)
+
+
 def test_a_kept_file_that_is_not_base64_is_404(world: World) -> None:
     """A kept output from before the check serves its good files, and a bad file is 404, not 500."""
     record = world.app(BUNDLE)

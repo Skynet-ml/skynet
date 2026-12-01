@@ -994,6 +994,11 @@ class ArtifactRuntime:
                         return None
                     files = _decoded((row.result or {}).get("files"))
                 with self._lock:
+                    # A failed load drops its gate, so a later request can load the same
+                    # key in parallel; count its bytes only once.
+                    kept = self._cached(key)
+                    if kept is not None:
+                        return kept
                     self._bundles[key] = files
                     self._bundle_bytes += sum(len(data) for data in files.values())
                     # The newest bundle always stays, also above the cap, so a frame's

@@ -140,7 +140,7 @@ def test_open_builds_the_bundle_and_the_frame_path_serves_its_files(harness: _Ha
     assert harness.client.get(built["frame_path"] + "missing.js").status_code == 404
 
 
-def test_the_frame_path_takes_only_get_and_head(harness: _Harness) -> None:
+def test_the_frame_path_takes_only_get(harness: _Harness) -> None:
     """The frame serves files only; no other method reaches the runtime."""
     artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
     frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
