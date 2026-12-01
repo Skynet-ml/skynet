@@ -133,6 +133,12 @@ void test("parseAllowedModels: limits each id to 255 code points", () => {
   assert.equal(parseAllowedModels("a".repeat(256)), undefined);
 });
 
+void test("parseAllowedModels: checks the length before it strips \"/\", as the server does", () => {
+  assert.deepEqual(parseAllowedModels(` /${"a".repeat(254)} `), ["a".repeat(254)]);
+  assert.equal(parseAllowedModels(`/${"a".repeat(255)}`), undefined);
+  assert.equal(parseAllowedModels(`${"a".repeat(255)}/`), undefined);
+});
+
 void test("allowedModelsPlaceholderKey: an OpenRouter key shows the openrouter/ example", () => {
   assert.equal(allowedModelsPlaceholderKey("openrouter"), "settings.keys.allowed_models_placeholder_openrouter");
   assert.equal(allowedModelsPlaceholderKey("openai"), "settings.keys.allowed_models_placeholder");

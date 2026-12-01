@@ -115,6 +115,43 @@ def test_byok_only_refuses_a_managed_model_before_any_charge() -> None:
     assert _sub_mod._admit_byok_models(store, "alice", [managed], None, False) == {}
 
 
+@pytest.mark.parametrize(
+    ("byok_only", "status", "code"),
+    [(True, 400, "billing.byok_only_managed_model"), (False, 402, "billing.insufficient_funds")],
+)
+def test_byok_only_refusal_wins_over_an_empty_wallet(
+    monkeypatch: pytest.MonkeyPatch, byok_only: bool, status: int, code: str
+) -> None:
+    """A BYOK-only account with no balance learns that its managed model is the problem (SKY-960)."""
+    store = _FakeJobStore()
+    client = make_client(store, monkeypatch=monkeypatch, balance_cents=0)
+    ProviderKeyVault(engine=store.engine).set_account_byok_only("alice", byok_only)
+    body = {
+        "name": "repo-run",
+        "objective": "Make the tests pass.",
+        "recipe": "repo",
+        "scorer": {"kind": "python", "metric_code": "def score(repo_path, case=None):\n    return 1.0"},
+        "strategy": {"mode": "single", "engine": "gepa"},
+        "target": {
+            "kind": "repo",
+            "repo": {
+                "provider": "github",
+                "repository": "example/site",
+                "branch": "main",
+                "commit": "0" * 40,
+                "editable_paths": ["src"],
+            },
+        },
+        "reflection_model_config": {"name": "openai/gpt-4o"},
+    }
+
+    resp = client.post("/blackbox/run", json=body)
+
+    assert resp.status_code == status, resp.text
+    assert resp.json()["code"] == code
+    assert store.created_ids() == []
+
+
 def test_byok_submission_refuses_a_model_that_no_key_serves(monkeypatch: pytest.MonkeyPatch) -> None:
     """A model outside the allowed models of every verified key fails at submit."""
     vault = SimpleNamespace(

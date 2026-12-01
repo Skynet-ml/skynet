@@ -169,17 +169,15 @@ export function allowedModelsPlaceholderKey(
  * breaks the server's limits, for example an id that is only "/".
  */
 export function parseAllowedModels(text: string): string[] | null | undefined {
-  const cleaned = text
+  const trimmed = text
     .split(/[,\n]/)
     .map((id) => id.trim())
-    .filter(Boolean)
-    .map((id) => id.replace(/^\/+|\/+$/g, ""));
-  if (cleaned.length === 0) return null;
-  const ids = [...new Set(cleaned)];
-  if (
-    ids.length > MAX_ALLOWED_MODELS ||
-    ids.some((id) => id.length === 0 || [...id].length > MAX_MODEL_ID_LENGTH)
-  ) {
+    .filter(Boolean);
+  if (trimmed.length === 0) return null;
+  // The server checks the length before it strips "/", so check it here first too.
+  if (trimmed.some((id) => [...id].length > MAX_MODEL_ID_LENGTH)) return undefined;
+  const ids = [...new Set(trimmed.map((id) => id.replace(/^\/+|\/+$/g, "")))];
+  if (ids.length > MAX_ALLOWED_MODELS || ids.some((id) => id.length === 0)) {
     return undefined;
   }
   return ids;

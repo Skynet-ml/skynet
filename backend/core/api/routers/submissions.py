@@ -1049,11 +1049,8 @@ def submit_repo_payload(
     fill_proposer_host_cli(job_store, payload.username, payload)
     enforce_local_mode_sources(payload, _requested_source, _model_configs)
     plan_quotas = _check_plan_shares(payload)
-    from_balance = False
-    if not settings.local_mode:
-        _spendable = _enforce_balance(job_store, payload.username, payload.token_source)
-        if payload.execution_budget_id is None:
-            from_balance = _cap_cost_ceiling_to_balance(payload, _spendable, payload.token_source)
+    # The BYOK gate runs before the balance gate, so a BYOK-only account that
+    # picks a managed model gets the BYOK refusal, not an insufficient-funds one (SKY-960).
     _admit_byok_models(
         job_store,
         payload.username,
@@ -1061,6 +1058,11 @@ def submit_repo_payload(
         payload.reflection_model_settings,
         bool(payload.shinka and payload.shinka.novelty),
     )
+    from_balance = False
+    if not settings.local_mode:
+        _spendable = _enforce_balance(job_store, payload.username, payload.token_source)
+        if payload.execution_budget_id is None:
+            from_balance = _cap_cost_ceiling_to_balance(payload, _spendable, payload.token_source)
 
     _ensure_api_budget(
         payload,
