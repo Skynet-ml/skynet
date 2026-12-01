@@ -369,7 +369,6 @@ export function endArtifactDraft(end: ArtifactDraftEnd): void {
  *
  * Args:
  *   onOpen: Called when an event opens or selects an artifact, so the host can show the pane.
- *   enabled: False leaves the events alone, so the pane shows only Changes.
  *   root: The pane's element. Under a `hidden` ancestor (a wizard step not on
  *     screen) the pane takes no card click, does not ask to be shown and
  *     does not change its selection.
@@ -379,7 +378,6 @@ export function endArtifactDraft(end: ArtifactDraftEnd): void {
  */
 export function useArtifactPane(
   onOpen?: () => void,
-  enabled = true,
   root?: React.RefObject<HTMLElement | null>,
 ): [PaneState, React.Dispatch<PaneAction>] {
   const [state, apply] = React.useReducer(paneReducer, EMPTY_PANE);
@@ -395,7 +393,6 @@ export function useArtifactPane(
     onOpenRef.current = onOpen;
   }, [onOpen]);
   React.useEffect(() => {
-    if (!enabled) return;
     // UnifiedWizard keeps a visited step mounted under `hidden`.
     const onScreen = () => !root?.current?.closest("[hidden]");
     const open = (e: Event) => {
@@ -441,6 +438,6 @@ export function useArtifactPane(
       window.removeEventListener(ARTIFACT_DRAFT_EVENT, draft);
       window.removeEventListener(ARTIFACT_DRAFT_END_EVENT, end);
     };
-  }, [enabled, root, dispatch]);
+  }, [root, dispatch]);
   return [state, dispatch];
 }

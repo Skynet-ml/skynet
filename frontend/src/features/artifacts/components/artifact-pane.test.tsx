@@ -538,14 +538,10 @@ void it("a version that is not in the versions list shows the latest, not a load
   await view.unmount();
 });
 
-void it("the switch turning on keeps the same Changes pane mounted", async () => {
-  const view = await mount(<PaneHost enabled={false} changes={<p id="changes">{CHANGES_TEXT}</p>} />);
+void it("a width change keeps the same Changes pane mounted", async () => {
+  const view = await mount(<PaneHost changes={<p id="changes">{CHANGES_TEXT}</p>} />);
   const before = view.host.querySelector("#changes");
-  await act(async () => void openArtifact({ id: "a1", title: "Plan" }));
-  assert.equal(view.host.querySelector('[role="group"]'), null, "off ignores the chat's artifacts");
-  await view.render(<PaneHost enabled changes={<p id="changes">{CHANGES_TEXT}</p>} />);
-  assert.equal(view.host.querySelector("#changes"), before);
-  await view.render(<PaneHost enabled phone changes={<p id="changes">{CHANGES_TEXT}</p>} />);
+  await view.render(<PaneHost phone changes={<p id="changes">{CHANGES_TEXT}</p>} />);
   assert.equal(view.host.querySelector("#changes"), before);
   await view.unmount();
 });
