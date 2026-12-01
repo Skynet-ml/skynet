@@ -4352,6 +4352,7 @@
   "agent.tool.counts.total": "{count, plural, other {共 #}}",
   "agent.tool.file.empty": "空文件",
   "agent.tool.file.lines": "{count, plural, other {# 行}}",
+  "agent.tool.file.repeat": "本条回复中已读取过",
   "agent.tool.folder.editable": "可修改",
   "agent.tool.folder.empty": "空文件夹",
   "agent.tool.folder.files": "{count, plural, other {# 个文件}}",

@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, it } from "node:test";
+import { after, describe, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -1715,4 +1715,55 @@ void it("a save that stays busy stops after three retries, and the next row stil
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
+});
+
+void describe("the not-labeled filter and rows that have a label (SKY-1073)", () => {
+  const unlabeledFilter = (host: HTMLElement) => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')][0]!;
+
+  void it("turning the filter on moves off a row that already has a label", async () => {
+    const api = fakeApi(ROWS);
+    const view = await mount(api);
+    await press(view.host, "1");
+    assert.equal(shownRow(view.host), "first row");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "second row", "the view moves to the next row with no label");
+    await press(view.host, "2");
+    assert.equal(api.rows[0]!.values.label, "spam", "a number key does not overwrite the earlier label");
+    assert.equal(api.rows[1]!.values.label, "ham");
+    view.unmount();
+  });
+
+  void it("a row labeled under the filter stays only until the filter turns on again", async () => {
+    const api = fakeApi(ROWS);
+    const view = await mount(api);
+    await click(unlabeledFilter(view.host));
+    await press(view.host, "1");
+    assert.equal(shownRow(view.host), "first row", "the row just labeled stays under the cursor");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "first row", "with the filter off, every row shows");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "second row", "the filter turned on again drops the labeled row");
+    view.unmount();
+  });
+
+  void it("a row labeled in a text field stays under the cursor when the field loses focus", async () => {
+    const content = JSON.stringify({
+      version: 1,
+      label_column: "label",
+      children: [
+        { type: "filter_bar" },
+        { type: "row_viewer" },
+        { type: "label_controls", controls: [{ column: "label", control: "text" }] },
+      ],
+    });
+    const api = fakeApi(ROWS);
+    const view = await mount(api, content);
+    await click(unlabeledFilter(view.host));
+    const field = view.host.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await type(field, "spam");
+    await blur(field);
+    assert.equal(api.rows[0]!.values.label, "spam");
+    assert.equal(shownRow(view.host), "first row", "the row just labeled stays under the cursor");
+    view.unmount();
+  });
 });

@@ -232,10 +232,11 @@ export interface NoResult {
 
 const NO_RESULT: NoResult = { kind: "none" };
 
-/** A file the agent read, or the note the tool gave instead of it. */
+/** A file the agent read, the note the tool gave instead of it, or a file this turn already read. */
 export type FileView =
   | { kind: "file"; lines: FileLine[]; cut: boolean }
   | { kind: "note"; text: string }
+  | { kind: "repeat" }
   | NoResult;
 
 const NUMBERED_LINE = /^\s*(\d+) ?(.*)$/;
@@ -244,17 +245,22 @@ const FILE_CUT = "... (file cut here)";
 
 /**
  * ``read_repo_file``: the numbered lines, or text that is not a numbered
- * file as a note. A failed read comes as ``{"error": ...}``, which is not
- * text, so the card marks it failed and shows the error.
+ * file as a note. A second read of a file in one turn comes as
+ * ``{"note": ...}`` and reads as a repeat (SKY-796). A failed read comes as
+ * ``{"error": ...}``, which is not text, so the card marks it failed and
+ * shows the error.
  *
  * Args:
  *   value: The tool result.
  *
  * Returns:
- *   The file view, no result for ``null``, or null when the result is not text.
+ *   The file view, no result for ``null``, or null when the result is
+ *   neither text nor the repeat note.
  */
 export function numberedFile(value: unknown): FileView | null {
   if (value == null) return NO_RESULT;
+  const obj = value && typeof value === "object" && !Array.isArray(value) ? (value as Obj) : null;
+  if (typeof obj?.note === "string" && !("error" in obj)) return { kind: "repeat" };
   const text = textOf(value);
   if (text === null) return null;
   const raw = text.replace(/\s+$/, "");

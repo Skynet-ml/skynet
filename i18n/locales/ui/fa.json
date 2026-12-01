@@ -4352,6 +4352,7 @@
   "agent.tool.counts.total": "{count, plural, other {# در مجموع}}",
   "agent.tool.file.empty": "فایل خالی",
   "agent.tool.file.lines": "{count, plural, one {# خط} other {# خط}}",
+  "agent.tool.file.repeat": "پیش‌تر در همین پاسخ خوانده شد",
   "agent.tool.folder.editable": "قابل تغییر",
   "agent.tool.folder.empty": "پوشه خالی",
   "agent.tool.folder.files": "{count, plural, one {# فایل} other {# فایل}}",

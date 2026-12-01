@@ -4352,6 +4352,7 @@
   "agent.tool.counts.total": "{count, plural, other {總共 #}}",
   "agent.tool.file.empty": "空檔案",
   "agent.tool.file.lines": "{count, plural, other {# 行}}",
+  "agent.tool.file.repeat": "呢個回覆入面已經讀過",
   "agent.tool.folder.editable": "可以改",
   "agent.tool.folder.empty": "空資料夾",
   "agent.tool.folder.files": "{count, plural, other {# 個檔案}}",

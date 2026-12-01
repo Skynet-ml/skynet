@@ -59,6 +59,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     27: {"blackbox": "bc38818aef30a20c"},
     # source_dataset_id: a library dataset a repository run takes by reference (SKY-1060).
     28: {"blackbox": "39b885afaf30ff37"},
+    # model provider_routing: OpenRouter provider routing for one model (SKY-961).
+    29: {"blackbox": "332c968854a47b14"},
 }
 
 

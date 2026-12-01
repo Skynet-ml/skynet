@@ -49,6 +49,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     attachment_path,
     charge_chat_sandbox,
     chat_command_tools,
+    chat_runner,
     rewrite_paths,
 )
 from ...service_gateway.agents.auto_review import send_protected_review
@@ -60,6 +61,7 @@ from ...service_gateway.agents.generalist import (
     ThinkingTrail,
     TrustMode,
     WizardState,
+    _repo_checkout,
     approval_key,
     build_hosted_suggest_lm,
     build_local_suggest_lm,
@@ -1931,6 +1933,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         file_runner, file_tools = await asyncio.to_thread(
             chat_command_tools, engine, current_user.username, conversation_id
         )
+        if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
+            # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
+            # same cached runner here, so its shown cost holds the box time it debits.
+            file_runner = chat_runner(engine, current_user.username, conversation_id)
         agent_message = _with_media_references(
             rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
         )

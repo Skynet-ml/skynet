@@ -1,4 +1,4 @@
-"""Verify continuous-plan repeat rules give the run times their wording promises."""
+"""Verify continuous-plan repeat rules and the plan's model swap."""
 
 from __future__ import annotations
 
@@ -9,6 +9,10 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import ValidationError
 
+from core.api.errors import DomainError
+from core.api.model_billing import normalize_model_token_sources
+from core.models import BlackboxRunRequest
+from core.worker.continuous import _swapped
 from core.worker.continuous_schedule import ScheduleRule, legacy_rule, next_runs
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -155,3 +159,44 @@ def test_hourly_checks_both_hours_of_the_fall_back_day() -> None:
     runs = next_runs(rule, datetime(2026, 11, 1, 4, 30, tzinfo=UTC), count=4)
     gaps = {later - earlier for earlier, later in pairwise(runs)}
     assert gaps == {timedelta(hours=1)}
+
+
+def _run_request(model: dict[str, object]) -> BlackboxRunRequest:
+    """Validate a repository run request with one reflection model.
+
+    Args:
+        model: The reflection model block.
+
+    Returns:
+        The validated request.
+    """
+    return BlackboxRunRequest.model_validate(
+        {
+            "objective": "optimize",
+            "target": {"kind": "repo", "repo": {"repository": "o/r", "editable_paths": ["src"]}},
+            "reflection_model_config": model,
+            "scorer": {"kind": "python", "metric_code": "def score(output, expected):\n    return 1.0\n"},
+        }
+    )
+
+
+def test_model_swap_drops_the_old_models_provider_routing() -> None:
+    """A swap to a model on a non-OpenRouter key drops the old routing, so the submit check accepts it."""
+    block = {
+        "name": "deepseek/deepseek-v4",
+        "token_source": "byok",
+        "byok_provider": "openrouter",
+        "provider_routing": {"only": ["together"]},
+    }
+    swapped = _swapped(block, {"name": "anthropic/claude-x", "byok_provider": "anthropic"})
+    assert swapped == {"name": "anthropic/claude-x", "token_source": "byok", "byok_provider": "anthropic"}
+    normalize_model_token_sources(_run_request(swapped))
+    with pytest.raises(DomainError) as error:
+        normalize_model_token_sources(_run_request({**swapped, "provider_routing": block["provider_routing"]}))
+    assert error.value.code == "submission.byok_route_unsupported"
+
+
+def test_same_model_swap_keeps_its_provider_routing() -> None:
+    """A swap that keeps the model keeps the owner's routing for it."""
+    block = {"name": "deepseek/deepseek-v4", "token_source": "managed", "provider_routing": {"only": ["together"]}}
+    assert _swapped(block, {"name": "deepseek/deepseek-v4"}) == block

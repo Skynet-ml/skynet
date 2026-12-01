@@ -61,6 +61,7 @@ from ...billing.cli_dispatch import NEXT_PROMPT_ROLE, THINKING_LABEL_ROLE
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
+from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
 from ...local.cli_catalog import CliProvider
@@ -81,7 +82,16 @@ from ..optimization.training_ground.registry import hash_tool_schema
 from .agent_program import AgentProgram, history_from_turns
 from .answer_options import normalize_options
 from .approval_choices import declined_result, take_approval_choice
-from .attachment_sandbox import EXEC_COMMAND_TOOL, FILE_TOOLS_PROMPT, WRITE_STDIN_TOOL, chat_file_loader
+from .attachment_sandbox import (
+    EXEC_COMMAND_TOOL,
+    FILE_TOOLS_PROMPT,
+    REPO_CHECKOUT_PROMPT,
+    WRITE_STDIN_TOOL,
+    chat_file_loader,
+    chat_runner,
+    command_tools,
+    held_chat_runner,
+)
 from .auto_review import AutoReviewer
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
@@ -92,11 +102,13 @@ from .github_mcp import READ_TOOLS as GITHUB_READ_TOOLS
 from .github_mcp import github_repo_tools, tool_from_mcp
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
+from .repo_browser import checkout_commit, checkout_fetcher
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .tool_output import ToolOutputStream, tool_stream
 from .web_tools import build_web_tools
 from .workspace_tools import (
+    DRAFT_BASE_FIELD,
     EDIT_FILE_TOOL,
     FOLDER_FILES_PROMPT,
     FOLDER_SHELL_TOOLS,
@@ -106,6 +118,7 @@ from .workspace_tools import (
     WRITE_FILE_TOOL,
     ascent_toml_diagnostics,
     diagnostic_text,
+    has_drafts,
     has_error,
     model_diagnostics,
     open_folder_shell,
@@ -113,6 +126,30 @@ from .workspace_tools import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _repo_checkout(state: dict[str, Any]) -> tuple[str, str] | None:
+    """Pick the GitHub repository and ref that a setup chat's command workspace holds at ``repo/`` (SKY-945).
+
+    The ref follows the read tools' rule: drafts stay on the commit they were read at.
+
+    Args:
+        state: The turn-start wizard snapshot.
+
+    Returns:
+        The repository and the ref (empty for the default branch), or None for a local folder,
+        another host, or no repository yet.
+    """
+    if str(state.get("repo_provider") or GITHUB_PROVIDER) != GITHUB_PROVIDER:
+        return None
+    repository = str(state.get("repository") or "").strip()
+    if not repository:
+        return None
+    ref = str(state.get("repo_branch") or "").strip()
+    base = str(state.get(DRAFT_BASE_FIELD) or "")
+    if base and has_drafts(state):
+        ref = base
+    return repository, ref
 
 
 def _build_generalist_lm() -> dspy.LM:
@@ -4811,6 +4848,20 @@ async def _drive_generalist_agent(
             # The attached files stay readable there, next to the copy (SKY-997).
             files_prompt = FOLDER_FILES_PROMPT if file_tools else None
             file_tools = None
+        elif screen is not None and feedback_target is not None:
+            if (checkout := _repo_checkout(wizard_state)) is None:
+                # A cleared repository or another host removes repo/, so a new box does not download it again.
+                if (held := held_chat_runner(feedback_target.conversation_id)) is not None:
+                    held.set_repo(None, None)
+            else:
+                # The read tools pin the branch each turn, so a moved branch gives a new key and a new copy.
+                commit = await asyncio.to_thread(checkout_commit, github_token, *checkout)
+                # The router made this same cached runner for the turn and charges its box (SKY-945).
+                runner = chat_runner(feedback_target.engine, feedback_target.username, feedback_target.conversation_id)
+                runner.set_repo(f"{checkout[0]}@{commit}", checkout_fetcher(github_token, checkout[0], commit))
+                if not file_tools:
+                    file_tools = command_tools(runner)
+                files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,

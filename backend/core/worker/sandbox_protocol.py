@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 28
+SANDBOX_PROTOCOL = 29
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -81,7 +81,12 @@ SANDBOX_PROTOCOL = 28
 # repository run takes by reference. The submit route loads its rows into
 # ``cases`` and clears the field before it stores the run, so no image reads
 # it, and an image at 26 or 27 runs the request the same way and stays readable.
-READABLE_PROTOCOLS = frozenset({26, 27, SANDBOX_PROTOCOL})
+# Protocol 29 (SKY-961) added ``provider_routing`` to each model config:
+# OpenRouter's provider routing for that model. Only the worker's model gateway
+# reads it and adds it to the upstream call, and an image's models ignore a
+# field they do not know, so an image at 26 to 28 runs the request the same way
+# and stays readable.
+READABLE_PROTOCOLS = frozenset({26, 27, 28, SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.
 # A later bump that keeps the verdict must not refuse the images at this one.
