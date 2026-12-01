@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "允許呢個成品",
   "artifacts.question.connector.deny": "拒絕",
   "artifacts.question.connector.tool.browse": "列出檔案",
-  "artifacts.question.connector.tool.preview": "預覽資料列"
+  "artifacts.question.connector.tool.preview": "預覽資料列",
+  "settings.keys.byok_only": "只用 BYOK",
+  "settings.keys.byok_only_hint": "運行只會用你自己嘅密鑰，永遠唔會用 {term.appName} 託管嘅模型。如果有模型冇密鑰可以用，運行會喺任何收費之前失敗。",
+  "settings.keys.routing": "路由",
+  "settings.keys.mode.prefer": "優先用呢條密鑰",
+  "settings.keys.mode.required": "必須",
+  "settings.keys.mode.byok_only": "呢個供應商只用 BYOK",
+  "settings.keys.mode.exclusive": "獨佔",
+  "settings.keys.fallback": "喺託管之後用",
+  "settings.keys.fallback_blocked": "只用 BYOK 或者獨佔嘅密鑰唔可以做後備密鑰。",
+  "settings.keys.allowed_models": "允許嘅模型",
+  "settings.keys.allowed_models_placeholder": "留空 = 所有模型。用逗號分隔模型 ID。",
+  "settings.keys.allowed_models_invalid": "最多輸入 100 個模型 ID，每個唔超過 255 個字元。",
+  "settings.keys.routing_saved_toast": "路由已經儲存。"
 }

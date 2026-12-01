@@ -2112,7 +2112,7 @@ def test_byok_injection_domain_error_before_sandbox(worker: BackgroundWorker, st
         patch("core.worker.engine.bind_protected_sandbox") as bind,
     ):
         worker._process_job("byok-inject", 0)
-    vault.resolve_connection.assert_called_with(payload["username"], "anthropic")
+    vault.resolve_connection.assert_called_with(payload["username"], "anthropic", name)
     bind.assert_not_called()
     assert store._jobs["byok-inject"]["status"] == "failed"
     assert (

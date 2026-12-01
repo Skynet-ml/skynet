@@ -20,6 +20,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...billing.byok_vault import ProviderKeyVault
 from ...config import Settings
 from ...models.common import ModelConfig
 from ...service_gateway.optimization.blackbox import service as _bb_service
@@ -96,6 +97,39 @@ def test_byok_submission_ignores_caller_endpoint_override(monkeypatch: pytest.Mo
         extra={"api_base": "https://x.example.com"},
     )
     assert _sub_mod._enforce_byok_connections(SimpleNamespace(engine=object()), "user", [config]) == {"anthropic": None}
+
+
+def test_byok_only_refuses_a_managed_model_before_any_charge() -> None:
+    """With the account's BYOK only switch on, the submit gate refuses a managed model (SKY-960)."""
+    engine = _billing_engine()
+    ProviderKeyVault(engine=engine).set_account_byok_only("alice", True)
+    store = SimpleNamespace(engine=engine)
+    managed = ModelConfig(name="openai/gpt-4o", token_source="managed")
+    with pytest.raises(DomainError) as error:
+        _sub_mod._admit_byok_models(store, "alice", [managed], None, False)
+    assert (error.value.code, error.value.status_code) == ("billing.byok_only_managed_model", 400)
+    assert error.value.params["model"] == "openai/gpt-4o"
+    with Session(engine) as session:
+        assert session.query(WalletLedgerModel).count() == 0
+    ProviderKeyVault(engine=engine).set_account_byok_only("alice", False)
+    assert _sub_mod._admit_byok_models(store, "alice", [managed], None, False) == {}
+
+
+def test_byok_submission_refuses_a_model_that_no_key_serves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model outside the allowed models of every verified key fails at submit."""
+    vault = SimpleNamespace(
+        has_verified_connection=lambda *_: True,
+        run_keys=lambda *_, model=None, **__: (
+            [] if model == "openai/o3" else [SimpleNamespace(provider="openai", api_base=None)]
+        ),
+    )
+    monkeypatch.setattr(_sub_mod, "ProviderKeyVault", lambda **kwargs: vault)
+    store = SimpleNamespace(engine=object())
+    allowed = ModelConfig(name="openai/gpt-4o", token_source="byok")
+    assert _sub_mod._enforce_byok_connections(store, "user", [allowed]) == {"openai": None}
+    with pytest.raises(DomainError) as error:
+        _sub_mod._enforce_byok_connections(store, "user", [ModelConfig(name="openai/o3", token_source="byok")])
+    assert error.value.code == "billing.byok_model_not_allowed"
 
 
 class _FakeJobStore:

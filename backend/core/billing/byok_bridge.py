@@ -206,7 +206,7 @@ def resolve_byok_model_config(model_config: ModelConfig, *, username: str, vault
         prefix = provider_slug_for_model(model_config.normalized_identifier())
         if prefix is not None:
             provider = byok_provider_for_litellm(prefix)
-    if not provider or not vault.has_verified_connection(username, provider):
+    if not provider or not vault.has_verified_connection(username, provider, model_config.normalized_identifier()):
         raise ValueError(provider)
     payload = {"model_config": model_config.model_dump(mode="json")}
     inject_byok_connections(payload, username=username, vault=vault)
@@ -258,10 +258,10 @@ def inject_byok_connections(
         # the user saved their key under the vault slug (``google``,
         # ``together``). Bridge the two so the lookup hits.
         provider = configured_provider or byok_provider_for_litellm(prefix or "")
-        resolved = vault.resolve_connection(username, provider)
+        resolved = vault.resolve_connection(username, provider, cfg.get("name") or None)
         if resolved is None:
             raise ValueError(
-                f"No saved {provider} connection for this account. "
+                f"No saved {provider} connection for {cfg.get('name')} on this account. "
                 "Add one in Settings → Providers to run with your own key."
             )
         extra = cfg.get("extra")
@@ -321,7 +321,7 @@ def attach_byok_routes(
         # config keeps the error (or the skip) that the setup path chose.
         if not provider or not isinstance(extra, dict) or not extra.get("api_key"):
             continue
-        resolved = vault.resolve_connection(username, provider, verified_only=True)
+        resolved = vault.resolve_connection(username, provider, cfg.get("name") or None, verified_only=True)
         if resolved is None:
             continue
         try:

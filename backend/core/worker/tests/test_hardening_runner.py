@@ -1260,12 +1260,13 @@ def test_a_byok_scorer_without_a_usable_key_ends_with_a_stable_key(
     )
     calls: list[str] = []
 
-    def resolve_connection(username: str, provider: str) -> None:
+    def resolve_connection(username: str, provider: str, model: str | None = None) -> None:
         """Find no key, or refuse as the vault or the route check does.
 
         Args:
             username: The owner.
             provider: The provider slug.
+            model: The model the key must serve.
 
         Raises:
             DomainError: The case's refusal, when it has one.
@@ -1423,12 +1424,13 @@ def test_the_runner_resolves_a_byok_key_and_keys_each_scorer_box(
     class FakeVault:
         """Returns one saved OpenAI connection."""
 
-        def resolve_connection(self, username: str, provider: str) -> SimpleNamespace | None:
+        def resolve_connection(self, username: str, provider: str, model: str | None = None) -> SimpleNamespace | None:
             """Return the saved connection.
 
             Args:
                 username: The owner.
                 provider: The provider slug.
+                model: The model the key must serve.
 
             Returns:
                 The connection for OpenAI, else None.

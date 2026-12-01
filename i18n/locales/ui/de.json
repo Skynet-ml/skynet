@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "Für dieses Artefakt erlauben",
   "artifacts.question.connector.deny": "Ablehnen",
   "artifacts.question.connector.tool.browse": "Dateien auflisten",
-  "artifacts.question.connector.tool.preview": "Zeilen-Vorschau"
+  "artifacts.question.connector.tool.preview": "Zeilen-Vorschau",
+  "settings.keys.byok_only": "Nur BYOK",
+  "settings.keys.byok_only_hint": "Läufe verwenden nur deine eigenen Schlüssel, nie die verwalteten Modelle von {term.appName}. Ein Lauf mit einem Modell, das kein Schlüssel bedient, schlägt vor jeder Abbuchung fehl.",
+  "settings.keys.routing": "Routing",
+  "settings.keys.mode.prefer": "Diesen Schlüssel bevorzugen",
+  "settings.keys.mode.required": "Erforderlich",
+  "settings.keys.mode.byok_only": "Nur BYOK für diesen Anbieter",
+  "settings.keys.mode.exclusive": "Exklusiv",
+  "settings.keys.fallback": "Nach dem verwalteten Weg verwenden",
+  "settings.keys.fallback_blocked": "Ein Schlüssel mit „Nur BYOK“ oder „Exklusiv“ kann kein Ersatzschlüssel sein.",
+  "settings.keys.allowed_models": "Erlaubte Modelle",
+  "settings.keys.allowed_models_placeholder": "Leer = alle Modelle. Trenne Modell-IDs mit Kommas.",
+  "settings.keys.allowed_models_invalid": "Gib höchstens 100 Modell-IDs mit je höchstens 255 Zeichen ein.",
+  "settings.keys.routing_saved_toast": "Routing gespeichert."
 }

@@ -23,7 +23,12 @@ from sqlalchemy import create_engine
 from core.api.errors import DomainError
 from core.api.routers import submissions
 from core.api.routers.submissions import _enforce_byok_connections
-from core.billing.byok_bridge import inject_byok_connections, provider_slug_for_model
+from core.billing.byok_bridge import (
+    BYOK_ROUTES_KEY,
+    attach_byok_routes,
+    inject_byok_connections,
+    provider_slug_for_model,
+)
 from core.billing.byok_vault import ProviderKeyVault
 from core.config import settings
 from core.models.common import ModelConfig
@@ -396,3 +401,62 @@ def test_enforce_byok_connections_blocks_unroutable_model(vault: ProviderKeyVaul
             [ModelConfig(name="openrouter/openai/gpt-4o", token_source="byok", byok_provider="openai")],
         )
     assert exc.value.code == "billing.byok_model_not_served"
+
+
+def _limited_keys(vault: ProviderKeyVault) -> None:
+    """Save an OpenAI key limited to ``openai/gpt-4o`` and a second key for every model."""
+    with patch("core.billing.byok_vault.httpx.get", return_value=_ok_response()):
+        vault.add_key("u@x.com", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
+        vault.add_key("u@x.com", "openai", "sk-test-bbbb2222")
+
+
+def test_inject_never_uses_a_key_limited_to_another_model(vault: ProviderKeyVault) -> None:
+    """A key with ``allowed_models=[a]`` is neither the key nor a route for model b (SKY-960)."""
+    _limited_keys(vault)
+    payload = {"model_config": {"name": "openai/gpt-4o-mini", "token_source": "byok", "extra": {}}}
+    inject_byok_connections(payload, username="u@x.com", vault=vault)
+    extra = payload["model_config"]["extra"]
+    assert extra["api_key"] == "sk-test-bbbb2222"
+    assert "sk-test-aaaa1111" not in str(extra.get(BYOK_ROUTES_KEY))
+    payload = {"model_config": {"name": "openai/gpt-4o", "token_source": "byok", "extra": {}}}
+    inject_byok_connections(payload, username="u@x.com", vault=vault)
+    assert payload["model_config"]["extra"]["api_key"] == "sk-test-aaaa1111"
+
+
+def test_attach_never_adds_a_key_limited_to_another_model(vault: ProviderKeyVault) -> None:
+    """The protected setup routes for model b skip the key limited to model a."""
+    _limited_keys(vault)
+    payload = {
+        "model_config": {
+            "name": "openai/gpt-4o-mini",
+            "token_source": "byok",
+            "byok_provider": "openai",
+            "extra": {"api_key": "sk-test-bbbb2222"},
+        }
+    }
+    attach_byok_routes(payload, username="u@x.com", vault=vault)
+    assert "sk-test-aaaa1111" not in str(payload["model_config"]["extra"].get(BYOK_ROUTES_KEY))
+
+
+def test_enforce_refuses_a_model_that_no_key_serves(vault: ProviderKeyVault, engine: object) -> None:
+    """A model outside every key's allowed models fails at submit, before any charge."""
+    with patch("core.billing.byok_vault.httpx.get", return_value=_ok_response()):
+        vault.add_key("u@x.com", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
+    job_store = SimpleNamespace(engine=engine)
+    assert _enforce_byok_connections(
+        job_store, "u@x.com", [ModelConfig(name="openai/gpt-4o", token_source="byok")]
+    ) == {"openai": None}
+    with pytest.raises(DomainError) as exc:
+        _enforce_byok_connections(job_store, "u@x.com", [ModelConfig(name="openai/o3", token_source="byok")])
+    assert exc.value.code == "billing.byok_model_not_allowed"
+
+
+def test_enforce_refuses_a_managed_model_when_byok_only_is_on(vault: ProviderKeyVault, engine: object) -> None:
+    """With the account's BYOK only switch on, a managed model fails at submit, before any charge."""
+    job_store = SimpleNamespace(engine=engine)
+    managed = [ModelConfig(name="openai/gpt-4o", token_source="managed")]
+    assert _enforce_byok_connections(job_store, "u@x.com", managed) == {}
+    vault.set_account_byok_only("u@x.com", True)
+    with pytest.raises(DomainError) as exc:
+        _enforce_byok_connections(job_store, "u@x.com", managed)
+    assert exc.value.code == "billing.byok_only_managed_model"

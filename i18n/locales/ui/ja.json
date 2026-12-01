@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "このアーティファクトに許可",
   "artifacts.question.connector.deny": "拒否",
   "artifacts.question.connector.tool.browse": "ファイル一覧",
-  "artifacts.question.connector.tool.preview": "行のプレビュー"
+  "artifacts.question.connector.tool.preview": "行のプレビュー",
+  "settings.keys.byok_only": "BYOK のみ",
+  "settings.keys.byok_only_hint": "実行ではご自身のキーだけを使い、{term.appName} のマネージドモデルは使いません。キーのないモデルを使う実行は、課金の前に失敗します。",
+  "settings.keys.routing": "ルーティング",
+  "settings.keys.mode.prefer": "このキーを優先",
+  "settings.keys.mode.required": "必須",
+  "settings.keys.mode.byok_only": "このプロバイダーは BYOK のみ",
+  "settings.keys.mode.exclusive": "専用",
+  "settings.keys.fallback": "マネージドの後に使用",
+  "settings.keys.fallback_blocked": "BYOK のみまたは専用のキーはフォールバックにできません。",
+  "settings.keys.allowed_models": "許可するモデル",
+  "settings.keys.allowed_models_placeholder": "空欄 = すべてのモデル。モデル ID はカンマで区切ってください。",
+  "settings.keys.allowed_models_invalid": "モデル ID は 100 個まで、各 255 文字以内で入力してください。",
+  "settings.keys.routing_saved_toast": "ルーティングを保存しました。"
 }

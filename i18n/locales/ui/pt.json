@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "Permitir para este artefato",
   "artifacts.question.connector.deny": "Negar",
   "artifacts.question.connector.tool.browse": "listar arquivos",
-  "artifacts.question.connector.tool.preview": "pré-visualizar linhas"
+  "artifacts.question.connector.tool.preview": "pré-visualizar linhas",
+  "settings.keys.byok_only": "Apenas BYOK",
+  "settings.keys.byok_only_hint": "As execuções usam apenas as suas chaves, nunca os modelos gerenciados do {term.appName}. Uma execução com um modelo que nenhuma chave atende falha antes de qualquer cobrança.",
+  "settings.keys.routing": "Roteamento",
+  "settings.keys.mode.prefer": "Preferir esta chave",
+  "settings.keys.mode.required": "Obrigatória",
+  "settings.keys.mode.byok_only": "Apenas BYOK para este provedor",
+  "settings.keys.mode.exclusive": "Exclusiva",
+  "settings.keys.fallback": "Usar depois do gerenciado",
+  "settings.keys.fallback_blocked": "Uma chave Apenas BYOK ou exclusiva não pode ser reserva.",
+  "settings.keys.allowed_models": "Modelos permitidos",
+  "settings.keys.allowed_models_placeholder": "Vazio = todos os modelos. Separe os IDs de modelo com vírgulas.",
+  "settings.keys.allowed_models_invalid": "Insira no máximo 100 IDs de modelo, cada um com até 255 caracteres.",
+  "settings.keys.routing_saved_toast": "Roteamento salvo."
 }

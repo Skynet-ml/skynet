@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "Bu yapıt için izin ver",
   "artifacts.question.connector.deny": "Reddet",
   "artifacts.question.connector.tool.browse": "dosyaları listele",
-  "artifacts.question.connector.tool.preview": "satır önizlemesi"
+  "artifacts.question.connector.tool.preview": "satır önizlemesi",
+  "settings.keys.byok_only": "Yalnızca BYOK",
+  "settings.keys.byok_only_hint": "Çalıştırmalar yalnızca kendi anahtarlarınızı kullanır, {term.appName} yönetilen modellerini asla kullanmaz. Hiçbir anahtarın hizmet vermediği bir modelle çalıştırma, herhangi bir ücretten önce başarısız olur.",
+  "settings.keys.routing": "Yönlendirme",
+  "settings.keys.mode.prefer": "Bu anahtarı tercih et",
+  "settings.keys.mode.required": "Zorunlu",
+  "settings.keys.mode.byok_only": "Bu sağlayıcı için yalnızca BYOK",
+  "settings.keys.mode.exclusive": "Özel",
+  "settings.keys.fallback": "Yönetilenden sonra kullan",
+  "settings.keys.fallback_blocked": "Yalnızca BYOK veya özel bir anahtar yedek olamaz.",
+  "settings.keys.allowed_models": "İzin verilen modeller",
+  "settings.keys.allowed_models_placeholder": "Boş = tüm modeller. Model kimliklerini virgülle ayırın.",
+  "settings.keys.allowed_models_invalid": "En fazla 100 model kimliği girin, her biri en fazla 255 karakter olsun.",
+  "settings.keys.routing_saved_toast": "Yönlendirme kaydedildi."
 }

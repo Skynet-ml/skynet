@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "אישור לתוצר הזה",
   "artifacts.question.connector.deny": "דחייה",
   "artifacts.question.connector.tool.browse": "רשימת קבצים",
-  "artifacts.question.connector.tool.preview": "תצוגה מקדימה של שורות"
+  "artifacts.question.connector.tool.preview": "תצוגה מקדימה של שורות",
+  "settings.keys.byok_only": "BYOK בלבד",
+  "settings.keys.byok_only_hint": "הריצות משתמשות רק במפתחות שלך, ואף פעם לא במודלים המנוהלים של {term.appName}. ריצה עם מודל שאין לו מפתח תיכשל לפני כל חיוב.",
+  "settings.keys.routing": "ניתוב",
+  "settings.keys.mode.prefer": "העדפה למפתח הזה",
+  "settings.keys.mode.required": "חובה",
+  "settings.keys.mode.byok_only": "BYOK בלבד לספק הזה",
+  "settings.keys.mode.exclusive": "בלעדי",
+  "settings.keys.fallback": "שימוש אחרי המנוהל",
+  "settings.keys.fallback_blocked": "מפתח במצב BYOK בלבד או בלעדי לא יכול לשמש כגיבוי.",
+  "settings.keys.allowed_models": "מודלים מותרים",
+  "settings.keys.allowed_models_placeholder": "ריק = כל המודלים. יש להפריד מזהי מודלים בפסיקים.",
+  "settings.keys.allowed_models_invalid": "אפשר להזין עד 100 מזהי מודלים, כל אחד עד 255 תווים.",
+  "settings.keys.routing_saved_toast": "הניתוב נשמר."
 }

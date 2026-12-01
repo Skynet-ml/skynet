@@ -31,7 +31,7 @@ from ...billing.budget_amounts import CENT_SCALE, MAX_CENTS
 from ...billing.budgets import BudgetError, BudgetService
 from ...billing.byok_bridge import byok_upstream_routable
 from ...billing.byok_upstreams import UPSTREAMS, byok_model_prefix, resolve_upstream, validate_byok_novelty
-from ...billing.byok_vault import safe_connection_params
+from ...billing.byok_vault import account_byok_only, safe_connection_params
 from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.protected_credentials import ProtectedCredentialVault, protect_execution_credentials
 from ...config import settings
@@ -58,6 +58,7 @@ from ...constants import (
     PAYLOAD_OVERVIEW_TOKEN_SOURCES_BY_MODEL,
     PAYLOAD_OVERVIEW_USERNAME,
     TOKEN_SOURCE_BYOK,
+    TOKEN_SOURCE_MANAGED,
 )
 from ...exceptions import ServiceError
 from ...i18n_keys import I18nKey
@@ -634,8 +635,9 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
     connection for a model's provider, the run would have nothing to authenticate
     with, so reject it at submit with a clear, translated error rather than
     letting the job fail mid-run. Managed runs are exempt (they spend the
-    account balance). Models without a resolvable provider are rejected.
-    Connection checks are skipped when the store exposes no SQL engine.
+    account balance), unless the account turned on BYOK only (SKY-960).
+    Models without a resolvable provider are rejected. Connection checks are
+    skipped when the store exposes no SQL engine.
 
     Args:
         job_store: Job-store instance whose ORM engine backs the billing tables.
@@ -649,7 +651,10 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
         DomainError: 400 ``billing.byok_missing_connection`` listing the providers
             the account has no saved connection for, or
             ``billing.byok_model_not_served`` when a model's prefix names a
-            provider its chosen connection cannot route to.
+            provider its chosen connection cannot route to, or
+            ``billing.byok_model_not_allowed`` when no verified key of the
+            provider serves the model, or ``billing.byok_only_managed_model``
+            when the account turned on BYOK only and a model is managed.
     """
     # A model id carries a LiteLLM prefix (``gemini``, ``together_ai``) but the
     # key is saved under the vault slug (``google``, ``together``); bridge the two
@@ -671,6 +676,11 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
     engine = getattr(job_store, "engine", None)
     if engine is None or not username:
         return {}
+    managed = [
+        config.normalized_identifier() for config in model_configs if config.token_source == TOKEN_SOURCE_MANAGED
+    ]
+    if managed and account_byok_only(engine, username):
+        raise DomainError("billing.byok_only_managed_model", status=400, model=", ".join(managed))
     vault = ProviderKeyVault(engine=engine)
     missing = sorted(provider for provider in providers if not vault.has_verified_connection(username, provider))
     if missing:
@@ -679,13 +689,20 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
     # another (later or disabled) key of the same provider (SKY-958).
     api_bases = {view.provider: view.api_base for view in vault.run_keys(username, verified_only=True)}
     for config, name, prefix, provider in routes:
+        # A key may serve only some models (SKY-960), so the key this model uses
+        # can differ from the provider's run key above.
+        model_bases = {
+            view.provider: view.api_base for view in vault.run_keys(username, verified_only=True, model=name)
+        }
+        if provider not in model_bases:
+            raise DomainError("billing.byok_model_not_allowed", status=400, model=name, provider=provider)
         try:
             upstream = resolve_upstream(
                 {
                     **config.model_dump(),
                     "name": name,
                     "byok_provider": provider,
-                    "base_url": api_bases.get(provider),
+                    "base_url": model_bases[provider],
                     "extra": safe_connection_params(config.extra),
                 }
             )

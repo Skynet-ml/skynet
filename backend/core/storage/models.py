@@ -569,6 +569,9 @@ class ModelPrivacyPreferenceModel(Base):
 
     username: Mapped[str] = mapped_column(String(255), primary_key=True)
     data_policy: Mapped[str] = mapped_column(String(16), nullable=False, default="deny")
+    # SKY-960: the account's BYOK only switch. When on, no model call uses
+    # Skynet's managed route, and fallback keys act like the other keys.
+    byok_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -1004,6 +1007,9 @@ class BillingProviderKeyModel(Base):
     is_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     is_byok_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     is_exclusive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # SKY-960: the model ids this key serves. ``None`` means every model; a
+    # run never sends a model that is not in the list through this key.
+    allowed_models: Mapped[list[str] | None] = mapped_column(JSON_STORE, nullable=True)
 
     __table_args__ = (
         Index("ix_billing_provider_keys_username_provider", "username", "provider"),

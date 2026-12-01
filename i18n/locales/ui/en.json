@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "Allow for this artifact",
   "artifacts.question.connector.deny": "Deny",
   "artifacts.question.connector.tool.browse": "list files",
-  "artifacts.question.connector.tool.preview": "preview rows"
+  "artifacts.question.connector.tool.preview": "preview rows",
+  "settings.keys.byok_only": "BYOK only",
+  "settings.keys.byok_only_hint": "Runs use only your own keys, never {term.appName}'s managed models. A run with a model that no key serves fails before any charge.",
+  "settings.keys.routing": "Routing",
+  "settings.keys.mode.prefer": "Prefer this key",
+  "settings.keys.mode.required": "Required",
+  "settings.keys.mode.byok_only": "BYOK only for this provider",
+  "settings.keys.mode.exclusive": "Exclusive",
+  "settings.keys.fallback": "Use after managed",
+  "settings.keys.fallback_blocked": "A BYOK only or exclusive key cannot be a fallback.",
+  "settings.keys.allowed_models": "Allowed models",
+  "settings.keys.allowed_models_placeholder": "Empty = all models. Separate model ids with commas.",
+  "settings.keys.allowed_models_invalid": "Enter at most 100 model ids, each up to 255 characters.",
+  "settings.keys.routing_saved_toast": "Routing saved."
 }

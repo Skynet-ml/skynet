@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "이 아티팩트에 허용",
   "artifacts.question.connector.deny": "거부",
   "artifacts.question.connector.tool.browse": "파일 목록",
-  "artifacts.question.connector.tool.preview": "행 미리 보기"
+  "artifacts.question.connector.tool.preview": "행 미리 보기",
+  "settings.keys.byok_only": "BYOK 전용",
+  "settings.keys.byok_only_hint": "실행은 사용자 본인의 키만 사용하며, {term.appName}의 관리형 모델은 사용하지 않습니다. 키가 없는 모델로 실행하면 과금 전에 실패합니다.",
+  "settings.keys.routing": "라우팅",
+  "settings.keys.mode.prefer": "이 키 우선 사용",
+  "settings.keys.mode.required": "필수",
+  "settings.keys.mode.byok_only": "이 제공업체는 BYOK 전용",
+  "settings.keys.mode.exclusive": "독점",
+  "settings.keys.fallback": "관리형 다음에 사용",
+  "settings.keys.fallback_blocked": "BYOK 전용 키나 독점 키는 대체 키가 될 수 없습니다.",
+  "settings.keys.allowed_models": "허용 모델",
+  "settings.keys.allowed_models_placeholder": "비워 두면 모든 모델. 모델 ID는 쉼표로 구분하세요.",
+  "settings.keys.allowed_models_invalid": "모델 ID는 최대 100개, 각각 255자 이하로 입력하세요.",
+  "settings.keys.routing_saved_toast": "라우팅을 저장했습니다."
 }

@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "Consenti per questo artefatto",
   "artifacts.question.connector.deny": "Rifiuta",
   "artifacts.question.connector.tool.browse": "elenca file",
-  "artifacts.question.connector.tool.preview": "anteprima righe"
+  "artifacts.question.connector.tool.preview": "anteprima righe",
+  "settings.keys.byok_only": "Solo BYOK",
+  "settings.keys.byok_only_hint": "Le esecuzioni usano solo le tue chiavi, mai i modelli gestiti di {term.appName}. Un'esecuzione con un modello che nessuna chiave serve fallisce prima di qualsiasi addebito.",
+  "settings.keys.routing": "Instradamento",
+  "settings.keys.mode.prefer": "Preferisci questa chiave",
+  "settings.keys.mode.required": "Obbligatoria",
+  "settings.keys.mode.byok_only": "Solo BYOK per questo provider",
+  "settings.keys.mode.exclusive": "Esclusiva",
+  "settings.keys.fallback": "Usa dopo il gestito",
+  "settings.keys.fallback_blocked": "Una chiave Solo BYOK o esclusiva non può essere di riserva.",
+  "settings.keys.allowed_models": "Modelli consentiti",
+  "settings.keys.allowed_models_placeholder": "Vuoto = tutti i modelli. Separa gli ID dei modelli con virgole.",
+  "settings.keys.allowed_models_invalid": "Inserisci al massimo 100 ID di modello, ciascuno di massimo 255 caratteri.",
+  "settings.keys.routing_saved_toast": "Instradamento salvato."
 }

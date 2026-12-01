@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "Дозволити для цього артефакту",
   "artifacts.question.connector.deny": "Відхилити",
   "artifacts.question.connector.tool.browse": "список файлів",
-  "artifacts.question.connector.tool.preview": "попередній перегляд рядків"
+  "artifacts.question.connector.tool.preview": "попередній перегляд рядків",
+  "settings.keys.byok_only": "Лише BYOK",
+  "settings.keys.byok_only_hint": "Запуски використовують лише ваші ключі й ніколи не використовують керовані моделі {term.appName}. Запуск із моделлю, для якої немає ключа, завершиться помилкою до будь-якого списання.",
+  "settings.keys.routing": "Маршрутизація",
+  "settings.keys.mode.prefer": "Надавати перевагу цьому ключу",
+  "settings.keys.mode.required": "Обов'язковий",
+  "settings.keys.mode.byok_only": "Лише BYOK для цього постачальника",
+  "settings.keys.mode.exclusive": "Ексклюзивний",
+  "settings.keys.fallback": "Використовувати після керованого",
+  "settings.keys.fallback_blocked": "Ключ «Лише BYOK» або ексклюзивний ключ не може бути резервним.",
+  "settings.keys.allowed_models": "Дозволені моделі",
+  "settings.keys.allowed_models_placeholder": "Порожньо = усі моделі. Розділяйте ID моделей комами.",
+  "settings.keys.allowed_models_invalid": "Введіть не більше 100 ID моделей, кожен не довший за 255 символів.",
+  "settings.keys.routing_saved_toast": "Маршрутизацію збережено."
 }

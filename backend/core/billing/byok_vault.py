@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 from ..api.errors import DomainError
 from ..config import settings
 from ..provider_registry import LITELLM_TO_BYOK_PROVIDER
-from ..storage.models import BillingProviderKeyModel
+from ..storage.models import BillingProviderKeyModel, ModelPrivacyPreferenceModel
 from .byok_upstreams import UPSTREAMS, canonical_base, deepseek_base, validate_custom_base
 from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
 
@@ -123,6 +123,8 @@ _PROVIDER_PROBES: dict[str, dict[str, str]] = {
 _PROBE_TIMEOUT_SECONDS = 8.0
 # Keeps every account's full id list inside the reorder request's limit (200).
 MAX_KEYS_PER_ACCOUNT = 50
+MAX_ALLOWED_MODELS = 100
+MAX_MODEL_ID_LENGTH = 255
 _RESERVED_CONNECTION_PARAMS = frozenset({"apikey", "apibase", "baseurl", "model"})
 _CREDENTIAL_PARAM_SUFFIXES = (
     "apikey",
@@ -247,7 +249,8 @@ class ProviderKeyView:
     the ISO-8601 instant the connection was saved. ``disabled`` marks a key the
     run path never uses, and ``sort_order`` is its place in the account's key
     order. The four routing flags are the key's mode (SKY-959): all off is
-    prefer. The plaintext secret never appears here.
+    prefer. ``allowed_models`` lists the model ids the key serves, or is
+    ``None`` for every model (SKY-960). The plaintext secret never appears here.
     """
 
     id: str
@@ -263,6 +266,7 @@ class ProviderKeyView:
     is_required: bool = False
     is_byok_only: bool = False
     is_exclusive: bool = False
+    allowed_models: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -339,7 +343,85 @@ def _row_view(row: BillingProviderKeyModel) -> ProviderKeyView:
         is_required=bool(row.is_required),
         is_byok_only=bool(row.is_byok_only),
         is_exclusive=bool(row.is_exclusive),
+        allowed_models=list(row.allowed_models) if row.allowed_models is not None else None,
     )
+
+
+def _model_id(model: str) -> str:
+    """Return a model id in the form that allowed models lists store.
+
+    Args:
+        model: A model id, maybe with spaces or slashes at its ends.
+
+    Returns:
+        The id without them, as ``ModelConfig.normalized_identifier`` gives it.
+    """
+    return model.strip().strip("/")
+
+
+def clean_allowed_models(models: list[str] | None) -> list[str] | None:
+    """Return an allowed models list in its stored form.
+
+    Args:
+        models: Model ids, or ``None`` for every model.
+
+    Returns:
+        The trimmed ids without repeats, in the given order, or ``None``.
+
+    Raises:
+        ValueError: When the list is empty, has an empty or too long id, or
+            has more than ``MAX_ALLOWED_MODELS`` ids.
+    """
+    if models is None:
+        return None
+    cleaned = list(dict.fromkeys(_model_id(str(model)) for model in models))
+    if not cleaned or len(cleaned) > MAX_ALLOWED_MODELS:
+        raise ValueError(f"A key's allowed models must hold 1 to {MAX_ALLOWED_MODELS} ids.")
+    if any(not model or len(model) > MAX_MODEL_ID_LENGTH for model in cleaned):
+        raise ValueError(f"Each of a key's allowed models must have 1 to {MAX_MODEL_ID_LENGTH} characters.")
+    return cleaned
+
+
+def _serves(row: BillingProviderKeyModel, model: str | None) -> bool:
+    """Return whether a key may carry calls for a model.
+
+    Args:
+        row: The key.
+        model: The model id, or ``None`` when the caller asks for no model.
+
+    Returns:
+        True when no model is given, the key serves every model, or the
+        model is in the key's allowed models.
+    """
+    return model is None or row.allowed_models is None or _model_id(model) in row.allowed_models
+
+
+def _account_byok_only(session: Session, username: str) -> bool:
+    """Return whether the account turned on BYOK only.
+
+    Args:
+        session: Open ORM session bound to the vault engine.
+        username: Account to check.
+
+    Returns:
+        True when no call of the account may use the managed route.
+    """
+    row = session.get(ModelPrivacyPreferenceModel, username)
+    return bool(row is not None and row.byok_only)
+
+
+def account_byok_only(engine: Any, username: str) -> bool:
+    """Return whether the account turned on BYOK only (SKY-960).
+
+    Args:
+        engine: SQLAlchemy engine of the billing tables.
+        username: Account to check.
+
+    Returns:
+        True when no call of the account may use the managed route.
+    """
+    with Session(engine) as session:
+        return _account_byok_only(session, username)
 
 
 def _check_modes(*, is_fallback: bool, is_byok_only: bool, is_exclusive: bool) -> None:
@@ -392,7 +474,9 @@ def _active_rows(
     ).all()
 
 
-def _run_row(rows: list[BillingProviderKeyModel], *, verified_only: bool) -> BillingProviderKeyModel | None:
+def _run_row(
+    rows: list[BillingProviderKeyModel], *, verified_only: bool, byok_only: bool = False
+) -> BillingProviderKeyModel | None:
     """Pick the key the run path uses from one provider's ordered rows.
 
     The run path uses the first enabled key by ``sort_order`` that is not a
@@ -403,12 +487,14 @@ def _run_row(rows: list[BillingProviderKeyModel], *, verified_only: bool) -> Bil
     Args:
         rows: One provider's rows that are not deleted, in key order.
         verified_only: Return the first enabled key only when it is verified.
+        byok_only: The account turned on BYOK only, so a fallback key is a
+            key like the others and the first enabled key is the pick.
 
     Returns:
         The chosen row, or ``None`` when no enabled key qualifies.
     """
     enabled = [row for row in rows if not row.disabled]
-    first = next((row for row in enabled if not row.is_fallback), enabled[0] if enabled else None)
+    first = next((row for row in enabled if byok_only or not row.is_fallback), enabled[0] if enabled else None)
     if first is None or (verified_only and first.status != STATUS_VERIFIED):
         return None
     return first
@@ -552,35 +638,83 @@ class ProviderKeyVault:
             keys = [_row_view(row) for row in _active_rows(session, username)]
         return VaultSnapshot(keys=keys)
 
-    def run_keys(self, username: str, *, verified_only: bool = False) -> list[ProviderKeyView]:
+    def run_keys(
+        self, username: str, *, verified_only: bool = False, model: str | None = None
+    ) -> list[ProviderKeyView]:
         """Return, for each provider, the key the run path uses.
 
         Args:
             username: Account whose keys are read.
             verified_only: Return only verified keys.
+            model: Use only keys that serve this model id, when given.
 
         Returns:
             One masked view per provider that has a usable key, in key order.
         """
         with Session(self._engine) as session:
+            byok_only = _account_byok_only(session, username)
             by_provider: dict[str, list[BillingProviderKeyModel]] = {}
             for row in _active_rows(session, username):
-                by_provider.setdefault(row.provider, []).append(row)
-            chosen = [_run_row(rows, verified_only=verified_only) for rows in by_provider.values()]
+                if _serves(row, model):
+                    by_provider.setdefault(row.provider, []).append(row)
+            chosen = [_run_row(rows, verified_only=verified_only, byok_only=byok_only) for rows in by_provider.values()]
             return [_row_view(row) for row in chosen if row is not None]
 
-    def has_verified_connection(self, username: str, provider: str) -> bool:
+    def has_verified_connection(self, username: str, provider: str, model: str | None = None) -> bool:
         """Return whether the account has a verified connection for a provider.
 
         Args:
             username: Account to check.
             provider: Provider slug to look for.
+            model: Use only keys that serve this model id, when given.
+                Positional, so stand-in vaults that take ``*args`` still fit.
 
         Returns:
-            True when the provider's first enabled key is verified.
+            True when the provider's run key is verified.
         """
         with Session(self._engine) as session:
-            return _run_row(_active_rows(session, username, provider), verified_only=True) is not None
+            rows = [row for row in _active_rows(session, username, provider) if _serves(row, model)]
+            return _run_row(rows, verified_only=True, byok_only=_account_byok_only(session, username)) is not None
+
+    def account_byok_only(self, username: str) -> bool:
+        """Return whether the account turned on BYOK only (SKY-960).
+
+        Args:
+            username: Account to check.
+
+        Returns:
+            True when no call of the account may use the managed route.
+        """
+        return account_byok_only(self._engine, username)
+
+    def set_account_byok_only(self, username: str, value: bool) -> bool:
+        """Turn the account's BYOK only switch on or off.
+
+        A change moves ``updated_at`` on every key of the account, because the
+        preflight fingerprint reads it and the switch changes every route.
+
+        Args:
+            username: Account to change.
+            value: The new switch state.
+
+        Returns:
+            The stored switch state.
+        """
+        now = datetime.now(UTC)
+        with Session(self._engine) as session:
+            row = session.get(ModelPrivacyPreferenceModel, username)
+            if row is None:
+                row = ModelPrivacyPreferenceModel(
+                    username=username, data_policy="deny", byok_only=False, updated_at=now
+                )
+                session.add(row)
+            if bool(row.byok_only) != value:
+                row.byok_only = value
+                row.updated_at = now
+                for key in _active_rows(session, username):
+                    key.updated_at = now
+            session.commit()
+        return value
 
     def save_key(
         self,
@@ -670,6 +804,7 @@ class ProviderKeyVault:
         is_required: bool = False,
         is_byok_only: bool = False,
         is_exclusive: bool = False,
+        allowed_models: list[str] | None = None,
     ) -> ProviderKeyView:
         """Encrypt, verify and store a new key, after the account's other keys.
 
@@ -689,6 +824,7 @@ class ProviderKeyVault:
             is_required: Never use the managed route for this key's models.
             is_byok_only: Never use the managed route for this provider.
             is_exclusive: Required, and no other provider for this key's models.
+            allowed_models: The model ids the key serves, or ``None`` for all.
 
         Returns:
             The masked, verified view of the new key.
@@ -696,9 +832,11 @@ class ProviderKeyVault:
         Raises:
             DomainError: 400 when the provider or secret is invalid or the custom
                 endpoint is unsafe; 503 when the vault key is unconfigured.
-            ValueError: When a fallback key is also BYOK only or exclusive.
+            ValueError: When a fallback key is also BYOK only or exclusive, or
+                the allowed models list is invalid.
         """
         _check_modes(is_fallback=is_fallback, is_byok_only=is_byok_only, is_exclusive=is_exclusive)
+        allowed_models = clean_allowed_models(allowed_models)
         secret, api_base, ciphertext, status = self._prepare_secret(provider, secret, api_base)
         now = datetime.now(UTC)
         with Session(self._engine) as session:
@@ -716,6 +854,7 @@ class ProviderKeyVault:
                 is_required=is_required,
                 is_byok_only=is_byok_only,
                 is_exclusive=is_exclusive,
+                allowed_models=allowed_models,
                 sort_order=self._next_sort_order(session, username),
                 created_at=now,
                 updated_at=now,
@@ -741,8 +880,10 @@ class ProviderKeyVault:
         is_required: bool | None = None,
         is_byok_only: bool | None = None,
         is_exclusive: bool | None = None,
+        allowed_models: list[str] | None = None,
+        clear_allowed_models: bool = False,
     ) -> ProviderKeyView:
-        """Change one key's label, enabled state, routing mode or secret.
+        """Change one key's label, enabled state, routing mode, models or secret.
 
         A new secret is validated, encrypted and verified like a new key, and
         replaces the key's endpoint with ``api_base``, or keeps the stored
@@ -764,6 +905,8 @@ class ProviderKeyVault:
             is_required: New required flag, when given.
             is_byok_only: New BYOK only flag, when given.
             is_exclusive: New exclusive flag, when given.
+            allowed_models: New list of the model ids the key serves, when given.
+            clear_allowed_models: Let the key serve every model again.
 
         Returns:
             The masked view of the changed key.
@@ -774,8 +917,9 @@ class ProviderKeyVault:
                 is invalid; 503 when a secret is given and the vault key is
                 unconfigured.
             ValueError: When the change makes a fallback key BYOK only or
-                exclusive.
+                exclusive, or the allowed models list is invalid.
         """
+        allowed_models = clean_allowed_models(allowed_models)
         modes = {
             name: value
             for name, value in (
@@ -812,6 +956,10 @@ class ProviderKeyVault:
             mode_changed = any(getattr(row, name) != value for name, value in modes.items())
             for name, value in modes.items():
                 setattr(row, name, value)
+            if clear_allowed_models or allowed_models is not None:
+                new_models = None if clear_allowed_models else allowed_models
+                mode_changed = mode_changed or row.allowed_models != new_models
+                row.allowed_models = new_models
             # The probe ran with no lock, so another change may have set a flag
             # since the first check; check the row that this write commits.
             _check_modes(
@@ -1001,7 +1149,7 @@ class ProviderKeyVault:
             session.commit()
 
     def resolve_connection(
-        self, username: str, provider: str, *, verified_only: bool = False
+        self, username: str, provider: str, model: str | None = None, *, verified_only: bool = False
     ) -> ResolvedConnection | None:
         """Decrypt the account's best connection for a provider, for the run path.
 
@@ -1009,13 +1157,17 @@ class ProviderKeyVault:
         key, and decrypts it in memory only. Disabled and deleted keys are never
         used. The result's ``plan`` holds every key the run may try, in order,
         and whether the managed route is allowed (SKY-959). The plan's other keys
-        are always verified ones. Used by the run pipeline
+        are always verified ones. With a ``model``, only keys whose allowed
+        models include it take part; with the account's BYOK only switch on,
+        the plan has no managed route and no fallback keys (SKY-960). Used by the run pipeline
         (BYOK bridge) to authenticate a job against the user's own key and
         endpoint; never exposed through the HTTP surface.
 
         Args:
             username: Account the connection belongs to.
             provider: Provider slug whose connection is resolved.
+            model: The model id the run sends, when known. Positional, so
+                stand-in vaults that take ``*args`` still fit.
             verified_only: Require verification in the same database read that selects the key.
 
         Returns:
@@ -1028,20 +1180,28 @@ class ProviderKeyVault:
         """
         cipher = self._cipher()
         with Session(self._engine) as session:
-            rows = _active_rows(session, username, provider)
-            row = _run_row(rows, verified_only=verified_only)
+            byok_only = _account_byok_only(session, username)
+            every = [item for item in _active_rows(session, username, provider) if not item.disabled]
+            rows = [item for item in every if _serves(item, model)]
+            row = _run_row(rows, verified_only=verified_only, byok_only=byok_only)
             if row is None:
                 return None
-            enabled = [item for item in rows if not item.disabled]
-            # One strict key keeps the whole provider off the managed route:
-            # keys are per provider, so its models are this provider's models.
-            managed = not any(item.is_required or item.is_byok_only or item.is_exclusive for item in enabled)
+            # BYOK only names the provider, so any of its keys sets it. Required
+            # and exclusive name the key's own models, so only keys that serve
+            # this model count.
+            managed = not byok_only and not any(item.is_byok_only for item in every)
+            managed = managed and not any(item.is_required or item.is_exclusive for item in rows)
             # Later keys must be verified whatever ``verified_only`` says, so a
             # run tries the same keys its preflight checked. Only the run key
             # keeps the caller's rule.
-            members = [item for item in enabled if item is row or item.status == STATUS_VERIFIED]
+            members = [item for item in rows if item is row or item.status == STATUS_VERIFIED]
             stored = [
-                (bool(item.is_fallback), item.secret_ciphertext, item.api_base, dict(item.params or {}))
+                (
+                    bool(item.is_fallback) and not byok_only,
+                    item.secret_ciphertext,
+                    item.api_base,
+                    dict(item.params or {}),
+                )
                 for item in members
             ]
             chosen = members.index(row)

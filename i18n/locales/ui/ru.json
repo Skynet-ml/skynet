@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "Разрешить для этого артефакта",
   "artifacts.question.connector.deny": "Отклонить",
   "artifacts.question.connector.tool.browse": "список файлов",
-  "artifacts.question.connector.tool.preview": "предпросмотр строк"
+  "artifacts.question.connector.tool.preview": "предпросмотр строк",
+  "settings.keys.byok_only": "Только BYOK",
+  "settings.keys.byok_only_hint": "Запуски используют только ваши ключи и никогда не используют управляемые модели {term.appName}. Запуск с моделью, для которой нет ключа, завершится ошибкой до любого списания.",
+  "settings.keys.routing": "Маршрутизация",
+  "settings.keys.mode.prefer": "Предпочитать этот ключ",
+  "settings.keys.mode.required": "Обязательный",
+  "settings.keys.mode.byok_only": "Только BYOK для этого провайдера",
+  "settings.keys.mode.exclusive": "Эксклюзивный",
+  "settings.keys.fallback": "Использовать после управляемого",
+  "settings.keys.fallback_blocked": "Ключ «Только BYOK» или эксклюзивный ключ не может быть резервным.",
+  "settings.keys.allowed_models": "Разрешённые модели",
+  "settings.keys.allowed_models_placeholder": "Пусто = все модели. Разделяйте ID моделей запятыми.",
+  "settings.keys.allowed_models_invalid": "Введите не более 100 ID моделей, каждый не длиннее 255 символов.",
+  "settings.keys.routing_saved_toast": "Маршрутизация сохранена."
 }

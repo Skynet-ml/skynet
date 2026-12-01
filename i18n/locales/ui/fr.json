@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "Autoriser pour cet artefact",
   "artifacts.question.connector.deny": "Refuser",
   "artifacts.question.connector.tool.browse": "lister les fichiers",
-  "artifacts.question.connector.tool.preview": "aperçu des lignes"
+  "artifacts.question.connector.tool.preview": "aperçu des lignes",
+  "settings.keys.byok_only": "BYOK uniquement",
+  "settings.keys.byok_only_hint": "Les exécutions utilisent uniquement vos propres clés, jamais les modèles gérés de {term.appName}. Une exécution avec un modèle qu'aucune clé ne sert échoue avant tout débit.",
+  "settings.keys.routing": "Routage",
+  "settings.keys.mode.prefer": "Préférer cette clé",
+  "settings.keys.mode.required": "Obligatoire",
+  "settings.keys.mode.byok_only": "BYOK uniquement pour ce fournisseur",
+  "settings.keys.mode.exclusive": "Exclusive",
+  "settings.keys.fallback": "Utiliser après le géré",
+  "settings.keys.fallback_blocked": "Une clé BYOK uniquement ou exclusive ne peut pas servir de secours.",
+  "settings.keys.allowed_models": "Modèles autorisés",
+  "settings.keys.allowed_models_placeholder": "Vide = tous les modèles. Séparez les identifiants de modèle par des virgules.",
+  "settings.keys.allowed_models_invalid": "Saisissez au maximum 100 identifiants de modèle, de 255 caractères au plus chacun.",
+  "settings.keys.routing_saved_toast": "Routage enregistré."
 }

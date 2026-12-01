@@ -4846,5 +4846,18 @@
   "artifacts.question.connector.allow": "允许此成品使用",
   "artifacts.question.connector.deny": "拒绝",
   "artifacts.question.connector.tool.browse": "列出文件",
-  "artifacts.question.connector.tool.preview": "预览行"
+  "artifacts.question.connector.tool.preview": "预览行",
+  "settings.keys.byok_only": "仅 BYOK",
+  "settings.keys.byok_only_hint": "运行只使用你自己的密钥，绝不使用 {term.appName} 托管的模型。如果某个模型没有可用的密钥，运行会在任何扣费之前失败。",
+  "settings.keys.routing": "路由",
+  "settings.keys.mode.prefer": "优先使用此密钥",
+  "settings.keys.mode.required": "必需",
+  "settings.keys.mode.byok_only": "此提供商仅 BYOK",
+  "settings.keys.mode.exclusive": "独占",
+  "settings.keys.fallback": "在托管之后使用",
+  "settings.keys.fallback_blocked": "仅 BYOK 或独占的密钥不能作为备用密钥。",
+  "settings.keys.allowed_models": "允许的模型",
+  "settings.keys.allowed_models_placeholder": "留空 = 所有模型。用逗号分隔模型 ID。",
+  "settings.keys.allowed_models_invalid": "最多输入 100 个模型 ID，每个不超过 255 个字符。",
+  "settings.keys.routing_saved_toast": "路由已保存。"
 }
