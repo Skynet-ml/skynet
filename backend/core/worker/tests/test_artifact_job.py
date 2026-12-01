@@ -21,7 +21,7 @@ from sqlalchemy.pool import StaticPool
 from ...api.routers import artifact_jobs as artifact_jobs_router
 from ...billing.budgets import AccountFundsError, BudgetInsufficientError
 from ...billing.operation_pricing import UnpricedOperationError
-from ...billing.runtime import ProviderFailedError
+from ...billing.runtime import ProviderFailedError, UsagePendingError
 from ...billing.signals import BudgetReached
 from ...billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ...config import HOSTED_TARGET_URLS, Settings
@@ -322,12 +322,14 @@ def test_the_cap_at_open_stops_the_job_with_cap_reached(engine: Engine, error: B
         (UnpricedOperationError("no price"), ("failed", "unavailable")),
         (ServiceError("sandbox refused"), ("failed", "unavailable")),
         (ProviderFailedError("provider failed"), ("failed", "model_failed")),
+        # Other work holds the cap's headroom past the budget wait.
+        (UsagePendingError("usage pending"), ("failed", "unavailable")),
     ],
 )
 def test_an_expected_failure_ends_the_job_with_its_own_reason(
     engine: Engine, error: BaseException, ended: tuple[str, str]
 ) -> None:
-    """An empty wallet, a missing price, a sandbox refusal or a failed provider is not an internal error."""
+    """An empty wallet, a missing price, a sandbox refusal, a failed provider or a busy budget is not an internal error."""
     jobs, job_id = _job(engine, _SCRIPT)
     _run(engine, error)
     job = jobs.get(_OWNER, job_id)
@@ -690,6 +692,8 @@ def test_open_job_box_opens_a_guest_box_with_the_token_and_only_the_api_host(
     assert specs[0].lifetime_seconds == 60 + artifact_job.BOX_SLACK_SECONDS
     assert box.max_seconds == 60
     assert box.chat is None
+    # A stop must not wait the runtime's default ten minutes for budget headroom.
+    assert gateways[0].runtime.wait_timeout == artifact_job.BUDGET_WAIT_SECONDS
     assert box.spent_cents() == 3
     box.close()
     assert gateways[0].closed

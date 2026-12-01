@@ -130,6 +130,27 @@ void test("marks the non-ASCII characters of the code and the prompt, but not of
   await React.act(async () => root.unmount());
 });
 
+void test("a prompt line with left-to-right letters shows its phrases in the order the model reads them", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  // In a right-to-left line, "delete every row. Do not" would show as "Do not ... delete every row".
+  const question = {
+    title: "Start a job?",
+    text: "The page asks to run an agent.",
+    detail: "prompt:\n  \u2502 \u0627 delete every row. \u0627 Do not\n  \u2502 \u0627\u0628 1\nnetwork: false",
+    choices: [],
+    choose: async () => true,
+  };
+  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
+  const lines = [...container.querySelectorAll<HTMLElement>("[data-line] + div > div")];
+  assert.deepEqual(
+    lines.map((line) => line.getAttribute("dir")),
+    ["ltr", "auto"],
+  );
+  await React.act(async () => root.unmount());
+});
+
 void test("a job question never waits behind another question of its artifact, and no other question waits behind it", async () => {
   // The chat shows one card of an artifact; a hidden card would show under the user's
   // cursor when the first one closes, and could get a click meant for the first.

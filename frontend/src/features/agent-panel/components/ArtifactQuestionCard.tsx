@@ -128,6 +128,9 @@ function markNonAscii(text: string): React.ReactNode {
 // RTL letters reorder the digits and signs around them; code and paths must show in
 // the order that runs. The overflow clip keeps each row's ink inside its own row.
 const LOGICAL_ORDER: React.CSSProperties = { unicodeBidi: "bidi-override", direction: "ltr" };
+// A letter of a left-to-right script. In a right-to-left line, the phrases of such a
+// letter show in reverse order, so "delete every row. Do not" could read "Do not ... delete".
+const LTR_LETTER = /(?![\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}])\p{L}/u;
 // The spec field of the title, as jobSpecText writes it.
 const TITLE_FIELD = "title: ";
 
@@ -188,8 +191,13 @@ function QuestionDetail({
               style={row.prose ? undefined : LOGICAL_ORDER}
             >
               {/* A prompt is prose, maybe RTL; its inner block takes its direction
-                  while the border and the indent stay in place. */}
-              {row.prose ? <div dir="auto">{markNonAscii(row.text) || "\u00a0"}</div> : markNonAscii(row.text) || "\u00a0"}
+                  while the border and the indent stay in place. Only a line with no
+                  left-to-right letter may run right to left. */}
+              {row.prose ? (
+                <div dir={LTR_LETTER.test(row.text) ? "ltr" : "auto"}>{markNonAscii(row.text) || "\u00a0"}</div>
+              ) : (
+                markNonAscii(row.text) || "\u00a0"
+              )}
             </div>
           </div>
         ) : (

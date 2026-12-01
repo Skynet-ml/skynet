@@ -260,6 +260,8 @@ const STACKED_MARKS = /\p{M}{5,}/gu;
 const LINE_BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 // Outside ASCII, a letter can look like another one, such as a Cyrillic "р" in a path or a host.
 const NON_ASCII = /[^\x00-\x7f]/;
+// A control character shows as the non-ASCII U+FFFD, so the warning covers it too.
+const CONTROL = /(?![\t\n])\p{Cc}/u;
 // The worker's defaults, shown when the frame leaves a field out.
 const DEFAULT_JOB_SECONDS = 3600;
 // The most rows a start question may show; nobody reads more before a click.
@@ -289,8 +291,10 @@ function oneLine(value: string): string {
  *   Each line of the value after the indent and the mark.
  */
 function marked(value: string, indent: string): string {
+  // The shell starts a new line only at a line feed; any other break shows as U+FFFD, or
+  // "a\v# ; curl x" would look like a comment on a line of its own.
   return value
-    .split(LINE_BREAKS)
+    .split("\n")
     .map((line) => `${indent}\u2502 ${line}`)
     .join("\n");
 }
@@ -338,7 +342,7 @@ function jobSpecText(spec: BridgeParams["jobs.start"]): string {
 }
 
 /**
- * Write the start question's text, with a warning when the request has non-ASCII characters.
+ * Write the start question's text, with a warning when the request has non-ASCII or control characters.
  *
  * The page writes the prompt too, so it gets the warning like the code. The title
  * only names the job, so it gets no warning; the card marks the other rows.
@@ -354,7 +358,7 @@ function jobQuestionText(spec: BridgeParams["jobs.start"], text: JobQuestionDeps
   const base = text(spec.network ? "artifacts.question.job.text_network" : "artifacts.question.job.text");
   const code = [spec.command ?? "", spec.prompt ?? "", spec.model ?? "", ...Object.entries(spec.files ?? {}).flat()];
   // The base text ends with a colon before the request, so the warning goes first.
-  return code.some((part) => NON_ASCII.test(part)) ? `${text("artifacts.question.job.non_ascii")} ${base}` : base;
+  return code.some((part) => NON_ASCII.test(part) || CONTROL.test(part)) ? `${text("artifacts.question.job.non_ascii")} ${base}` : base;
 }
 
 /**

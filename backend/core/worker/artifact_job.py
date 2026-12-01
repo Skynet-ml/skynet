@@ -68,6 +68,9 @@ SUMMARY_TAIL_CHARS = 1000
 # A progress bar redraws with "\r" and no "\n"; past this size the open line is written as output.
 OPEN_LINE_CHARS = 4096
 MODEL_TIMEOUT_SECONDS = 300.0
+# The bridge's wait for budget headroom. The runtime's default of ten minutes would keep
+# a stopped job waiting, because the wait does not see the stop.
+BUDGET_WAIT_SECONDS = 10.0
 # A refused reservation is the cap: the box's lifetime or the next model call
 # does not fit in the rest of the artifact's budget.
 CAP_ERRORS: tuple[type[BaseException], ...] = (BudgetReached, BudgetInsufficientError)
@@ -515,6 +518,10 @@ def run_claimed_job(
         status, reason = "failed", error.code.rsplit(".", 1)[-1]
     except (ModelCallError, ProviderFailedError):
         status, reason = "failed", "model_failed"
+    except UsagePendingError as error:
+        # Other work, such as another job's box, holds the cap's headroom past the wait.
+        logger.warning("Artifact job %s found no budget headroom: %s", record.id, error)
+        status, reason = "failed", "unavailable"
     except (UnpricedOperationError, ServiceError) as error:
         # The deployment has no protected sandbox or no price, or the broker refused a step.
         logger.warning("Artifact job %s could not run: %s", record.id, error)
@@ -567,7 +574,14 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
     slug, route = (
         model_route(engine, record.username, str(record.request["model"])) if record.kind == "agent" else ("", None)
     )
-    runtime = BudgetRuntime(service, username=record.username, budget_id=budget_id, generation=0, phase="setup")
+    runtime = BudgetRuntime(
+        service,
+        username=record.username,
+        budget_id=budget_id,
+        generation=0,
+        phase="setup",
+        wait_timeout=BUDGET_WAIT_SECONDS,
+    )
     gateway = ModelGateway(runtime)
     client = httpx.Client(timeout=MODEL_TIMEOUT_SECONDS, trust_env=False)
 
