@@ -141,7 +141,11 @@ def budget_pace(
     if done_calls < CALIBRATION_CALLS:
         return BudgetPace(True, None, round_calls, None, None, False)
     per_call = Decimal(snapshot.run_spent_cents) / Decimal(done_calls)
-    left = max(Decimal(0), Decimal(snapshot.available_cents))
+    # In-flight work holds its worst case (a box holds a full lifetime slice), but
+    # its real cost lands in the pace when it settles. So a capped run prices the
+    # next round against the unspent limit, not the limit net of holds (SKY-921).
+    unspent = snapshot.available_cents if snapshot.uncapped else snapshot.total_cents - snapshot.limit_spent_cents
+    left = max(Decimal(0), Decimal(unspent))
     if per_call <= 0:
         evals_left = cap_left
     else:

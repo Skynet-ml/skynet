@@ -30,18 +30,27 @@ from core.worker.engine import BackgroundWorker
 from .test_checkpoint_helpers import _PAYLOAD, _CheckpointStore, _state
 
 
-def _snapshot(run_spent: str, available: str, *, uncapped: bool = False) -> SimpleNamespace:
+def _snapshot(run_spent: str, available: str, *, reserved: str = "0", uncapped: bool = False) -> SimpleNamespace:
     """Model the budget fields the pace reads.
 
     Args:
         run_spent: Cents settled in the run phase.
         available: Cents the budget can still admit.
+        reserved: Cents that in-flight work holds.
         uncapped: Whether the budget has no spending limit.
 
     Returns:
         A stand-in for ``BudgetSnapshot``.
     """
-    return SimpleNamespace(run_spent_cents=Decimal(run_spent), available_cents=Decimal(available), uncapped=uncapped)
+    spent, free, held = Decimal(run_spent), Decimal(available), Decimal(reserved)
+    return SimpleNamespace(
+        total_cents=spent + free + held,
+        run_spent_cents=spent,
+        limit_spent_cents=spent,
+        reserved_cents=held,
+        available_cents=free,
+        uncapped=uncapped,
+    )
 
 
 def test_progress_counts_come_only_from_positive_integer_bar_fields() -> None:
@@ -111,6 +120,18 @@ def test_an_uncapped_or_free_run_is_never_stopped_by_its_pace() -> None:
     assert free.evals_left == 180
 
 
+def test_holds_of_in_flight_work_do_not_count_as_spent() -> None:
+    """Price the next round against the unspent limit, not the limit net of in-flight holds (SKY-921).
+
+    A box or a model call holds its worst-case cost while it runs, and its
+    real cost is far lower. Six cents spent over ten runs is 0.6 cents a run,
+    so a ten-run round needs 9 cents with the margin, and 144 cents are unspent.
+    """
+    pace = budget_pace(_snapshot("6", "3", reserved="141"), done_calls=10, planned_calls=30, iteration_calls=None)
+    assert pace.stop is False
+    assert pace.evals_left == 20
+
+
 def _settle_run_spend(budgets: BudgetService, budget_id: str, cents: int) -> None:
     """Settle one run-phase operation for ``cents`` on the funded fixture budget.
 
@@ -160,6 +181,39 @@ def test_a_short_budget_closes_admission_as_a_clean_budget_stop(monkeypatch: pyt
     assert budget.blocked_reason == STOP_REASON_BUDGET_REACHED
     assert store.get_job("short")["status"] == "running"
     assert metrics == {PACE_CALIBRATING_KEY: False, PACE_EVALS_LEFT_KEY: 5, PACE_ITERATIONS_LEFT_KEY: 1}
+
+
+def test_in_flight_holds_do_not_stop_a_run_that_has_budget_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a run going while open boxes hold most of its limit but spent little of it (SKY-921).
+
+    Args:
+        monkeypatch: Fixture binding the checkpoint's immutable runtime profile.
+    """
+    store = SQLiteJobStore()
+    store.create_job("held")
+    store.update_job("held", status="running")
+    budgets = _fund_checkpoint(store, "held", monkeypatch)
+    budget_id = store.get_job("held")["execution_budget_id"]
+    _settle_run_spend(budgets, budget_id, 1)
+    box = budgets.reserve(
+        budget_id,
+        "resume-owner",
+        operation_key="open-box",
+        generation=0,
+        phase="run",
+        cost_kind="sandbox",
+        request_fingerprint="fixture-session",
+        price_snapshot={"version": "fixture"},
+        max_cents=18,
+    )
+    budgets.mark_dispatched(box.id, "resume-owner", "fixture-session")
+    assert budgets.get(budget_id, "resume-owner").available_cents == 1
+
+    metrics = BackgroundWorker(job_store=store)._pace_run_budget("held", _gateway(budgets, budget_id), {}, 11)
+
+    assert budgets.get(budget_id, "resume-owner").state == "attached"
+    # 1 cent over 11 runs funds 209 more from the 19 unspent cents.
+    assert metrics[PACE_EVALS_LEFT_KEY] == 209
 
 
 def test_a_budget_that_fits_keeps_running_and_prices_each_count_once(monkeypatch: pytest.MonkeyPatch) -> None:
