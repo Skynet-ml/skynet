@@ -21,7 +21,6 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...config import settings
 from ...storage.artifacts import MAX_SHARES_PER_HOUR
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import AgentConversationModel, ArtifactModel, Base, UserModel
@@ -156,23 +155,13 @@ class _Harness:
 
 
 @pytest.fixture
-def harness(monkeypatch: pytest.MonkeyPatch) -> _Harness:
-    """Build a harness with the switch on.
-
-    Args:
-        monkeypatch: Pytest monkeypatch.
+def harness() -> _Harness:
+    """Build a harness.
 
     Returns:
         The harness.
     """
-    monkeypatch.setattr(settings, "artifacts_enabled", True)
     return _Harness()
-
-
-def test_library_routes_are_absent_when_the_switch_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the switch off, the router has no routes."""
-    monkeypatch.setattr(settings, "artifacts_enabled", False)
-    assert create_artifact_library_router(job_store=_MemStore()).routes == []
 
 
 def test_the_four_agent_routes_are_the_ui_library_tools(harness: _Harness) -> None:

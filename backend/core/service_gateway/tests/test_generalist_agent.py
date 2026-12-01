@@ -4456,9 +4456,8 @@ def test_library_rule_sends_labeling_to_the_library_first() -> None:
 
 
 @pytest.mark.asyncio
-async def test_projected_library_tools_reach_the_mcp_list(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_projected_library_tools_reach_the_mcp_list() -> None:
     """The four library routes are agent tools in ``/mcp``; the share and setup routes are not (SKY-1057)."""
-    monkeypatch.setattr(settings, "artifacts_enabled", True)
     app = FastAPI()
     app.include_router(create_artifact_library_router(job_store=MagicMock()))
     mcp = FastMCP.from_fastapi(
@@ -4487,7 +4486,6 @@ def test_restored_library_title_matches_the_save_route() -> None:
 @pytest.mark.asyncio
 async def test_library_save_title_reaches_the_route(monkeypatch: pytest.MonkeyPatch) -> None:
     """A library save through the real ``/mcp`` projection can name the entry; with no name it sends none (SKY-1057)."""
-    monkeypatch.setattr(settings, "artifacts_enabled", True)
     saved: list[dict[str, Any]] = []
 
     class _Library:

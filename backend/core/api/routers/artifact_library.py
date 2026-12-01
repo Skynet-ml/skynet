@@ -6,8 +6,7 @@ the artifact it came from. The four ``agent`` routes are the generalist's
 version to another Skynet account; an accepted share becomes a library entry
 of the receiver, and its first open runs the setup stage before any render.
 
-The router has no routes while ``artifacts_enabled`` is off. Every route
-answers 404 for an entry, artifact or share of another account.
+Every route answers 404 for an entry, artifact or share of another account.
 
 Hidden from the public Scalar reference.
 """
@@ -23,7 +22,6 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ...config import settings
 from ...storage.artifacts import (
     MAX_LIBRARY_ENTRIES,
     ArtifactContentTooLargeError,
@@ -311,7 +309,7 @@ def _unstorable() -> DomainError:
 
 
 def create_artifact_library_router(*, job_store: Any) -> APIRouter:
-    """Build the UI library, share and setup routes, or an empty router while ``artifacts_enabled`` is off.
+    """Build the UI library, share and setup routes.
 
     Args:
         job_store: Storage backend whose ``engine`` holds the artifact tables.
@@ -320,8 +318,6 @@ def create_artifact_library_router(*, job_store: Any) -> APIRouter:
         The router.
     """
     router = APIRouter()
-    if not settings.artifacts_enabled:
-        return router
     library = ArtifactLibraryStore(job_store.engine)
     artifacts = ArtifactStore(job_store.engine)
     datasets = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine))
