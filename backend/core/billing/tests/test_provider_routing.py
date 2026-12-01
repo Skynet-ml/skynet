@@ -154,23 +154,26 @@ def test_route_forces_the_routing_under_the_data_policy_and_quote(database: Engi
 
 def test_routing_off_openrouter_or_on_embeddings_is_refused_by_the_route(database: Engine) -> None:  # noqa: F811
     """A route cannot carry routing to a host or protocol that does not read it."""
-    common = {"api_key": "private", "model": "fixture/text", "role": "task", "client": httpx.Client()}
-    with pytest.raises(UnpricedOperationError):
-        OpenRouterDispatcher(
-            _runtime(database),
-            **common,
-            policy=ChargePolicy("byok_model"),
-            upstream=UPSTREAMS["anthropic"],
-            provider_routing={"only": ["x"]},
-        )
-    with pytest.raises(UnpricedOperationError):
-        OpenRouterDispatcher(
-            _runtime(database),
-            **common,
-            policy=ChargePolicy("managed_model"),
-            embeddings=True,
-            provider_routing={"only": ["x"]},
-        )
+    with httpx.Client() as client:
+        common = {"api_key": "private", "model": "fixture/text", "role": "task", "client": client}
+        with pytest.raises(UnpricedOperationError) as off_openrouter:
+            OpenRouterDispatcher(
+                _runtime(database),
+                **common,
+                policy=ChargePolicy("byok_model"),
+                upstream=UPSTREAMS["anthropic"],
+                provider_routing={"only": ["x"]},
+            )
+        with pytest.raises(UnpricedOperationError) as on_embeddings:
+            OpenRouterDispatcher(
+                _runtime(database),
+                **common,
+                policy=ChargePolicy("managed_model"),
+                embeddings=True,
+                provider_routing={"only": ["x"]},
+            )
+    assert off_openrouter.value.code == "submission.byok_route_unsupported"
+    assert on_embeddings.value.code == "submission.byok_route_unsupported"
 
 
 def test_scorer_model_route_sends_the_routing(database: Engine) -> None:  # noqa: F811

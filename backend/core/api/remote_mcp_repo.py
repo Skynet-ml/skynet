@@ -716,9 +716,28 @@ def routing_issues(models: dict[str, Any]) -> list[str]:
     return [
         f"provider_routing applies only to managed models or an OpenRouter key. Remove it from '{entry[0]}'."
         for entry in _model_entries(models)
-        if (config := _model_config(entry, models)).get("provider_routing")
-        and not routes_through_openrouter(ModelConfig.model_validate(config))
+        if (config := _model_config(entry, models)).get("provider_routing") and not _reaches_openrouter(config)
     ]
+
+
+def _reaches_openrouter(config: dict[str, Any]) -> bool:
+    """Report whether one model config's calls go to OpenRouter, without raising.
+
+    The step and review checks call this on a saved draft, so an exception
+    here would break every later review and submit of that draft.
+
+    Args:
+        config: A ``_model_config`` result.
+
+    Returns:
+        False for a subscription model or a config that does not validate.
+    """
+    if config["token_source"] == "subscription":
+        return False
+    try:
+        return routes_through_openrouter(ModelConfig.model_validate(config))
+    except ValidationError:
+        return False
 
 
 def model_issues(models: dict[str, Any], http_client: Callable[[], httpx.Client]) -> tuple[list[str], list[str]]:

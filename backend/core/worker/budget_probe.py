@@ -47,6 +47,7 @@ class BudgetPace:
     evals_left: int | None
     iterations_left: int | None
     stop: bool
+    left_cents: Decimal | None
 
 
 def _count(value: Any) -> int | None:
@@ -139,9 +140,13 @@ def budget_pace(
     round_calls = iteration_calls or CALIBRATION_CALLS
     cap_left = None if planned_calls is None else max(0, planned_calls - done_calls)
     if done_calls < CALIBRATION_CALLS:
-        return BudgetPace(True, None, round_calls, None, None, False)
+        return BudgetPace(True, None, round_calls, None, None, False, None)
     per_call = Decimal(snapshot.run_spent_cents) / Decimal(done_calls)
-    left = max(Decimal(0), Decimal(snapshot.available_cents))
+    # In-flight work holds its worst case (a box holds a full lifetime slice), but
+    # its real cost lands in the pace when it settles. So a capped run prices the
+    # next round against the unspent limit, not the limit net of holds (SKY-921).
+    unspent = snapshot.available_cents if snapshot.uncapped else snapshot.total_cents - snapshot.limit_spent_cents
+    left = max(Decimal(0), Decimal(unspent))
     if per_call <= 0:
         evals_left = cap_left
     else:
@@ -149,7 +154,7 @@ def budget_pace(
         evals_left = affordable if cap_left is None else min(affordable, cap_left)
     iterations_left = None if iteration_calls is None or evals_left is None else evals_left // iteration_calls
     stop = not snapshot.uncapped and per_call > 0 and left < per_call * round_calls * STOP_MARGIN
-    return BudgetPace(False, per_call, round_calls, evals_left, iterations_left, stop)
+    return BudgetPace(False, per_call, round_calls, evals_left, iterations_left, stop, left)
 
 
 def pace_metrics(pace: BudgetPace) -> dict[str, Any]:

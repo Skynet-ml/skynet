@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,6 +33,7 @@ from ..auth import hash_api_token
 from ..errors import DomainError
 from ..model_billing import enforce_local_mode_sources, normalize_model_token_sources, request_model_configs
 from ..remote_mcp import mount_remote_mcp
+from ..remote_mcp_repo import register_repo_tools
 from ..routers import _helpers as routers_helpers
 from ..sharing_access import ShareRole
 from .test_connectors_router import vault_key  # noqa: F401 - fixture re-export
@@ -837,3 +839,46 @@ def test_mcp_models_step_reports_routing_that_cannot_reach_openrouter(models: di
     issues = remote_mcp_repo.routing_issues({**models, "provider_routing": {name: {"only": ["azure"]}}})
     assert bool(issues) is flagged
     assert remote_mcp_repo.routing_issues(models) == []
+
+
+def test_server_subscription_routing_is_an_issue_not_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report routing on a server subscription model with no CLI, so the step and later checks do not raise.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(settings, "mcp_resource_url", RESOURCE)
+    name = "anthropic/claude-sonnet-4.5"
+    models = {"reflection_model": name, "token_source": "subscription", "provider_routing": {name: {"only": ["x"]}}}
+    assert remote_mcp_repo.routing_issues(models) == [
+        f"provider_routing applies only to managed models or an OpenRouter key. Remove it from '{name}'."
+    ]
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(UserModel(email=USER, name="Alice Example", password_hash="x"))
+        session.commit()
+    _seed_token(engine, WRITE_TOKEN, "runs:read runs:write", "mg_write")
+    app = FastAPI()
+    mount_remote_mcp(
+        app,
+        job_store=_Store(engine),
+        get_worker=object,
+        extensions=[partial(register_repo_tools, job_store=_Store(engine))],
+    )
+    with TestClient(app) as client:
+        draft_id = _payload(_call(client, "repo_draft_start", {"objective": "x"}))["draft_id"]
+        body = _payload(
+            _call(
+                client,
+                "repo_draft_set_models",
+                {
+                    "draft_id": draft_id,
+                    "reflection_model": name,
+                    "token_source": "subscription",
+                    "provider_routing": {name: {"only": ["x"]}},
+                },
+            )
+        )
+    assert any("provider_routing applies only" in issue for issue in body["issues"])

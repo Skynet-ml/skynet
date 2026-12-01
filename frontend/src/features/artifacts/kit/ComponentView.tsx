@@ -314,6 +314,9 @@ function LiveView({
   const data = useDatasetRows(artifactId, api);
   const [filter, setFilter] = React.useState<RowFilter>({ query: "", unlabeled: false });
   const [currentId, setCurrentId] = React.useState<number | null>(null);
+  // The row the user labeled under the "not labeled" filter. A row that had its label
+  // before the filter turned on is never kept (SKY-1073).
+  const [keptId, setKeptId] = React.useState<number | null>(null);
   // Typed text belongs to its row, so a filter that changes the row never moves it to another row.
   // Text that was not valid when the view last closed comes back.
   const [allDrafts, setAllDrafts] = React.useState<RowDrafts>(() => data.drafts);
@@ -336,14 +339,16 @@ function LiveView({
     [valueOf, view.label_column],
   );
 
-  // The current row stays in the "not labeled" list after it gets its label,
+  // The current row stays in the "not labeled" list after the user labels it there,
   // so its other controls stay on screen until the user moves on.
   const visible = React.useMemo(
     () =>
       data.rows.filter(
-        (row) => matches(row, filter.query) && (row.id === currentId || !filter.unlabeled || !isLabeled(row)),
+        (row) =>
+          matches(row, filter.query) &&
+          ((row.id === currentId && row.id === keptId) || !filter.unlabeled || !isLabeled(row)),
       ),
-    [data.rows, currentId, filter, isLabeled],
+    [data.rows, currentId, keptId, filter, isLabeled],
   );
   const found = visible.findIndex((row) => row.id === currentId);
   const position = found >= 0 ? found : visible.length ? 0 : -1;
@@ -384,12 +389,14 @@ function LiveView({
       // A number out of range stays typed and unsaved; the field shows it as invalid.
       const { values, invalid } = splitDrafts(drafts, view.controls, only);
       if (Object.keys(values).length) {
+        // A text or number label column saves here, so it keeps the row as a choice does.
+        if (filter.unlabeled && !isLabeled(current)) setKeptId(current.id);
         data.save(current.id, values);
         dropDrafts(current.id, Object.keys(values));
       }
       return invalid.length === 0;
     },
-    [current, data, drafts, dropDrafts, view.controls],
+    [current, data, drafts, dropDrafts, filter.unlabeled, isLabeled, view.controls],
   );
 
   // A row keeps the revision the user saw while it has typed text.
@@ -435,13 +442,22 @@ function LiveView({
     [position, select, visible],
   );
 
+  const changeFilter = React.useCallback(
+    (next: RowFilter) => {
+      if (next.unlabeled && !filter.unlabeled) setKeptId(null);
+      setFilter(next);
+    },
+    [filter.unlabeled],
+  );
+
   const setValues = React.useCallback(
     (values: Record<string, unknown>) => {
       if (!current) return;
+      if (filter.unlabeled && !isLabeled(current)) setKeptId(current.id);
       dropDrafts(current.id, Object.keys(values));
       data.save(current.id, values);
     },
-    [current, data, dropDrafts],
+    [current, data, dropDrafts, filter.unlabeled, isLabeled],
   );
 
   const callModel = React.useCallback(
@@ -486,7 +502,7 @@ function LiveView({
     position,
     labeledCount,
     filter,
-    setFilter,
+    setFilter: changeFilter,
     select,
     move,
     valueOf,

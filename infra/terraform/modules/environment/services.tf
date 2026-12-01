@@ -21,9 +21,12 @@ resource "aws_cloudwatch_log_group" "exec" {
 resource "aws_ecs_cluster" "this" {
   name = local.name
 
+  # Off (SKY-1074): Container Insights bills about 30 custom metrics per
+  # service, about $38 per month per environment. The alarms read the free
+  # AWS/ECS metrics and ECS events instead.
   setting {
     name  = "containerInsights"
-    value = "enabled"
+    value = "disabled"
   }
 
   configuration {

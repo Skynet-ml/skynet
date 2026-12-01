@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, it } from "node:test";
+import { after, describe, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -1609,4 +1609,161 @@ void it("the model prompt names a number control's single limit", () => {
   const atMost = suggestionPrompt(row, [{ column: "score", control: "number", max: 5 }])!;
   assert.match(atLeast, /a number of at least 0/);
   assert.match(atMost, /a number of at most 5/);
+});
+
+// SKY-1072: the dataset lock takes one writer at a time (NOWAIT), so a second write
+// at the same time gets 409 artifacts.bridge.busy.
+const BUSY = { status: 409, code: "artifacts.bridge.busy" };
+
+/** Make the fake bridge reject a write that starts while another write runs. */
+function oneWriterAtATime(api: ReturnType<typeof fakeApi>) {
+  const write = api.writeColumns;
+  const state = { active: 0, overlaps: 0, release: () => {} };
+  let gate = new Promise<void>((resolve) => (state.release = resolve));
+  api.writeColumns = async (id, writes) => {
+    if (state.active > 0) {
+      state.overlaps += 1;
+      throw BUSY;
+    }
+    state.active += 1;
+    try {
+      await gate;
+      return await write(id, writes);
+    } finally {
+      state.active -= 1;
+    }
+  };
+  return {
+    state,
+    open: () => {
+      state.release();
+      gate = Promise.resolve();
+    },
+  };
+}
+
+void it("two quick labels on adjacent rows both save, one write at a time", async () => {
+  const api = fakeApi(ROWS);
+  const lock = oneWriterAtATime(api);
+  const view = await mount(api);
+  await press(view.host, "1");
+  await press(view.host, "j");
+  await press(view.host, "2");
+  lock.open();
+  await settle();
+  assert.equal(lock.state.overlaps, 0, "a write never starts while another write runs");
+  assert.equal(api.rows[0]!.values.label, "spam");
+  assert.equal(api.rows[1]!.values.label, "ham");
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.save.failed")), "no save failed");
+  assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })), "no save failed");
+  view.unmount();
+});
+
+void it("a save that finds the dataset busy tries again and saves", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = BUSY;
+  await press(view.host, "1");
+  for (let i = 0; i < 40 && api.rows[0]!.values.label !== "spam"; i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  }
+  assert.equal(api.writes.length, 2, "the busy write went out again");
+  assert.equal(api.rows[0]!.values.label, "spam");
+  view.unmount();
+});
+
+void it("a save that stays busy stops after three retries, and the next row still saves", async () => {
+  const api = fakeApi(ROWS);
+  const write = api.writeColumns;
+  api.writeColumns = async (id, writes) => {
+    if (writes.some((w) => w.id === 1)) {
+      api.writes.push(writes);
+      throw BUSY;
+    }
+    return write(id, writes);
+  };
+  // Run the retry waits at once, and keep them to check the back-off.
+  const realSetTimeout = globalThis.setTimeout;
+  const waits: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms && ms >= 250) {
+      waits.push(ms);
+      return realSetTimeout(fn, 0);
+    }
+    return realSetTimeout(fn, ms);
+  }) as typeof setTimeout;
+  try {
+    const view = await mount(api);
+    await press(view.host, "1");
+    await press(view.host, "j");
+    await press(view.host, "2");
+    for (let i = 0; i < 20 && api.rows[1]!.values.label !== "ham"; i++) await settle();
+    await settle();
+    const firstRow = api.writes.filter((w) => w.some((r) => r.id === 1));
+    assert.equal(firstRow.length, 4, "the first write and three retries, then no more");
+    assert.deepEqual(waits, [250, 500, 1_000]);
+    assert.equal(api.rows[0]!.values.label, null);
+    assert.equal(api.rows[1]!.values.label, "ham", "the next row saves after the failed one");
+    const banner = view.host.querySelector('[role="alert"]');
+    assert.ok(banner?.textContent?.includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })));
+    await press(view.host, "k");
+    assert.equal(shownRow(view.host), "first row");
+    assert.ok(text(view.host).includes(msg("artifacts.kit.save.busy")), "the row says the dataset is busy");
+    view.unmount();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+void describe("the not-labeled filter and rows that have a label (SKY-1073)", () => {
+  const unlabeledFilter = (host: HTMLElement) => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')][0]!;
+
+  void it("turning the filter on moves off a row that already has a label", async () => {
+    const api = fakeApi(ROWS);
+    const view = await mount(api);
+    await press(view.host, "1");
+    assert.equal(shownRow(view.host), "first row");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "second row", "the view moves to the next row with no label");
+    await press(view.host, "2");
+    assert.equal(api.rows[0]!.values.label, "spam", "a number key does not overwrite the earlier label");
+    assert.equal(api.rows[1]!.values.label, "ham");
+    view.unmount();
+  });
+
+  void it("a row labeled under the filter stays only until the filter turns on again", async () => {
+    const api = fakeApi(ROWS);
+    const view = await mount(api);
+    await click(unlabeledFilter(view.host));
+    await press(view.host, "1");
+    assert.equal(shownRow(view.host), "first row", "the row just labeled stays under the cursor");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "first row", "with the filter off, every row shows");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "second row", "the filter turned on again drops the labeled row");
+    view.unmount();
+  });
+
+  void it("a row labeled in a text field stays under the cursor when the field loses focus", async () => {
+    const content = JSON.stringify({
+      version: 1,
+      label_column: "label",
+      children: [
+        { type: "filter_bar" },
+        { type: "row_viewer" },
+        { type: "label_controls", controls: [{ column: "label", control: "text" }] },
+      ],
+    });
+    const api = fakeApi(ROWS);
+    const view = await mount(api, content);
+    await click(unlabeledFilter(view.host));
+    const field = view.host.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await type(field, "spam");
+    await blur(field);
+    assert.equal(api.rows[0]!.values.label, "spam");
+    assert.equal(shownRow(view.host), "first row", "the row just labeled stays under the cursor");
+    view.unmount();
+  });
 });

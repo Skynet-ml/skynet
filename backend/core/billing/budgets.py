@@ -55,8 +55,37 @@ CHUNK_CENTS = 100
 # The cost kind of a worker agent's lease slice (core/worker/actors.py). No provider reconciler reads it back, so
 # only the worker or a fence settles it (SKY-829).
 AGENT_LEASE_COST_KIND = "agent_lease"
+# The creation key prefix of an artifact's budget (core/billing/artifact_budget.py).
+ARTIFACT_KEY_PREFIX = "artifact:"
+# The wallet text of every model call of an artifact; AI help and the judge share it (SKY-1073).
+ARTIFACT_LEDGER_DESCRIPTION = "Artifact: AI help"
 # A context variable, not a service field: concurrent calls on one service each see only their own settles.
 _SETTLED_CENTS: ContextVar[dict[str, Decimal] | None] = ContextVar("settled_cents", default=None)
+
+
+def _ledger_description(budget: ExecutionBudgetModel, operation: ExecutionOperationModel) -> str:
+    """Name a settled charge in the wallet.
+
+    The budget decides the text, not the caller, so a settle from provider
+    reconciliation names the charge the same as the first settle (SKY-1073).
+    An artifact's budget is one that ``artifact_budget.set_cap`` accepts: its
+    key, a cap that counts setup spend, and no job.
+
+    Args:
+        budget: The budget that the charge settles against.
+        operation: The settled operation.
+
+    Returns:
+        The wallet text of the charge.
+    """
+    if (
+        budget.creation_key.startswith(ARTIFACT_KEY_PREFIX)
+        and budget.setup_in_total
+        and not budget.uncapped
+        and budget.job_id is None
+    ):
+        return ARTIFACT_LEDGER_DESCRIPTION
+    return f"Optimization {operation.phase}: {operation.cost_kind}"
 
 
 @contextmanager
@@ -2154,7 +2183,7 @@ class BudgetService:
                                 username=username,
                                 delta_cents=-billed,
                                 kind="run",
-                                description=f"Optimization {operation.phase}: {operation.cost_kind}",
+                                description=_ledger_description(budget, operation),
                                 budget_id=budget.id,
                                 settlement_key=event_id,
                                 model=document.get("model"),
