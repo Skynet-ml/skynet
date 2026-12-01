@@ -10,10 +10,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
 from core.api.model_billing import normalize_model_token_sources
 from core.models import BlackboxRunRequest
+from core.storage.models import Base, ContinuousCycleModel, ContinuousPlanModel
+from core.worker import continuous
 from core.worker.continuous import _swapped, find_better_models
 from core.worker.continuous_schedule import ScheduleRule, legacy_rule, next_runs
 
@@ -254,26 +258,102 @@ _IGNORING = {
     "name": "deepseek/deepseek-v4",
     "token_source": "byok",
     "byok_provider": "openrouter",
-    "provider_routing": {"ignore": ["deepinfra"]},
+    "provider_routing": {"ignore": ["anthropic", "deepinfra"]},
 }
 _DIRECT = {"name": "anthropic/claude-x", "byok_provider": "anthropic"}
 _ROUTED = {"name": "qwen/qwen-4", "byok_provider": "openrouter"}
 
 
-def test_a_model_the_ignore_list_cannot_reach_gives_the_next_best_its_turn() -> None:
-    """A better model on a route that cannot follow ``ignore`` is passed over for one that can."""
+@pytest.fixture
+def hosts(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, ...]]:
+    """Answer OpenRouter host lookups from a dict instead of the network.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        Endpoint tags by model slug; a missing slug has no known hosts.
+    """
+    table: dict[str, tuple[str, ...]] = {}
+    monkeypatch.setattr(continuous, "_openrouter_hosts", lambda slug, _window: table.get(slug, ()))
+    return table
+
+
+def test_a_model_the_ignore_list_cannot_reach_gives_the_next_best_its_turn(hosts: dict[str, Any]) -> None:
+    """A direct key on an ignored host is passed over for a model OpenRouter can still serve."""
+    hosts["qwen/qwen-4"] = ("deepinfra/fp8", "together")
     blocked: list[str] = []
     found = find_better_models(None, _plan(), {"reflection_model": _IGNORING}, _picker(_DIRECT, _ROUTED), blocked)
     assert found == {"reflection_model": _ROUTED}
     assert blocked == ["anthropic/claude-x"]
 
 
-def test_no_reachable_model_keeps_the_current_one_and_names_the_blocked_model() -> None:
-    """When ``ignore`` leaves no host for any better model, nothing swaps and the blocked model is named."""
+def test_an_openrouter_model_on_ignored_hosts_only_is_blocked(hosts: dict[str, Any]) -> None:
+    """When every OpenRouter endpoint of a model is ignored, nothing swaps and the model is named."""
+    hosts["qwen/qwen-4"] = ("deepinfra/fp8", "deepinfra")
     blocked: list[str] = []
-    found = find_better_models(None, _plan(), {"reflection_model": _IGNORING}, _picker(_DIRECT), blocked)
+    found = find_better_models(None, _plan(), {"reflection_model": _IGNORING}, _picker(_ROUTED), blocked)
     assert found == {}
-    assert blocked == ["anthropic/claude-x"]
+    assert blocked == ["qwen/qwen-4"]
+
+
+def test_unknown_openrouter_hosts_let_the_swap_go_ahead(hosts: dict[str, Any]) -> None:
+    """A failed host lookup does not block, because OpenRouter applies ``ignore`` on every call."""
+    blocked: list[str] = []
+    found = find_better_models(None, _plan(), {"reflection_model": _IGNORING}, _picker(_ROUTED), blocked)
+    assert found == {"reflection_model": _ROUTED}
+    assert blocked == []
+
+
+@pytest.mark.parametrize("routing", [{"sort": "price"}, {"allow_fallbacks": False}, {"ignore": ["deepinfra"]}])
+def test_a_direct_key_the_rules_do_not_exclude_swaps_without_the_routing(routing: dict[str, Any]) -> None:
+    """Routing that does not ignore the direct host lets the swap go ahead, and the direct block drops it."""
+    block = {**_IGNORING, "provider_routing": routing}
+    blocked: list[str] = []
+    found = find_better_models(None, _plan(), {"reflection_model": block}, _picker(_DIRECT), blocked)
+    assert (found, blocked) == ({"reflection_model": _DIRECT}, [])
+    swapped = _swapped(block, _DIRECT)
+    assert "provider_routing" not in swapped
+    normalize_model_token_sources(_run_request(swapped))
+
+
+def test_a_cycle_with_no_reachable_model_is_skipped_with_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check records ``continuous.run_rejected`` naming the blocked model, and the plan stays active."""
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[ContinuousPlanModel.__table__, ContinuousCycleModel.__table__])
+    with Session(engine) as session, session.begin():
+        plan = ContinuousPlanModel(
+            username="alice",
+            source_optimization_id="run-1",
+            incumbent_optimization_id="run-1",
+            status=continuous.PLAN_ACTIVE,
+            schedule="weekly",
+            permitted={"reflection_model": True},
+            cycle_budget_cents=20,
+        )
+        session.add(plan)
+        session.flush()
+        cycle = ContinuousCycleModel(plan_id=plan.id, slot="2026-12-01T09:00", month="2026-12", status="checking")
+        session.add(cycle)
+        session.flush()
+        plan_id, cycle_id = plan.id, cycle.id
+    store = SimpleNamespace(
+        engine=engine,
+        find_job_by_idempotency_key=lambda _user, _key: None,
+        get_job=lambda _id, include_payload: {"payload": {"reflection_model_config": _IGNORING}},
+    )
+    monkeypatch.setattr(
+        continuous, "StripeBillingService", lambda engine: SimpleNamespace(spendable_cents=lambda _u: 10_000)
+    )
+    continuous.process_cycle(store, cycle_id, pick_model=_picker(_DIRECT))
+    with Session(engine) as session:
+        cycle = session.get(ContinuousCycleModel, cycle_id)
+        plan = session.get(ContinuousPlanModel, plan_id)
+        assert (cycle.status, cycle.detail_code) == ("skipped", "continuous.run_rejected")
+        assert cycle.detail_params == {
+            "reason": "the provider routing ignore list leaves no host for anthropic/claude-x"
+        }
+        assert plan.status == continuous.PLAN_ACTIVE
 
 
 def test_same_model_swap_keeps_its_provider_routing() -> None:

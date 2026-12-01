@@ -22,10 +22,14 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
+from urllib.parse import quote
 
+import httpx
 from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -321,7 +325,7 @@ def find_better_models(
             continue
         skip = frozenset(item.split(":", 1)[1] for item in tried if item.startswith(f"{role}:"))
         while (better := pick_model(job_store, plan.username, current, skip)) is not None:
-            if _routing_blocked(_swapped(current, better)):
+            if _routing_blocked(current, better):
                 # The owner's ``ignore`` list stays on the new model (SKY-1078), so a model it
                 # cannot reach is never picked; the next best gets its turn.
                 if blocked is not None:
@@ -338,21 +342,60 @@ def find_better_models(
     return found
 
 
-def _routing_blocked(block: dict[str, Any]) -> bool:
-    """Say whether a model block's provider routing leaves it no host to call.
-
-    Only OpenRouter reads ``provider_routing``, so routing on any other route
-    cannot apply, and submission refuses it (``submission.byok_route_unsupported``).
+def _routing_blocked(block: dict[str, Any], better: dict[str, Any]) -> bool:
+    """Say whether the owner's ``ignore`` list leaves a better model no host to call.
 
     Args:
-        block: A role's model block after the swap.
+        block: The role's current model block.
+        better: ``{"name", "byok_provider"}`` of the better model.
 
     Returns:
-        ``True`` when the block keeps routing that its route cannot follow.
+        ``True`` when every host that serves the better model on its new route is ignored.
     """
-    if not block.get("provider_routing"):
+    ignored = {host.lower() for host in (block.get("provider_routing") or {}).get("ignore") or []}
+    if not ignored:
         return False
-    return not routes_through_openrouter(ModelConfig.model_validate(block))
+    config = ModelConfig.model_validate({**_swapped(block, better), "provider_routing": None})
+    if routes_through_openrouter(config):
+        hosts = _openrouter_hosts(config.name.removeprefix("openrouter/"), int(time.monotonic() // 300))
+    else:
+        # A direct key calls only its own provider.
+        hosts = (config.byok_provider or provider_slug_for_model(config.name) or "",)
+    # A tag such as ``deepinfra/fp8`` is one of the ``deepinfra`` host's endpoints.
+    return bool(hosts) and all(host.lower() in ignored or host.split("/")[0].lower() in ignored for host in hosts)
+
+
+@lru_cache(maxsize=256)
+def _openrouter_hosts(slug: str, window: int) -> tuple[str, ...]:
+    """List the endpoint tags OpenRouter serves a model on, cached for five minutes.
+
+    A failed lookup returns no hosts, so the swap goes ahead and OpenRouter applies
+    ``ignore`` itself, as it does on every call.
+
+    Args:
+        slug: The OpenRouter model id, without the ``openrouter/`` prefix.
+        window: The five-minute cache window.
+
+    Returns:
+        The tags of the model's working endpoints.
+    """
+    try:
+        with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+            response = client.get(f"https://openrouter.ai/api/v1/models/{quote(slug, safe='/')}/endpoints")
+            response.raise_for_status()
+            data = response.json().get("data")
+        if not isinstance(data, dict) or data.get("id") != slug:
+            return ()
+        return tuple(
+            endpoint["tag"]
+            for endpoint in data.get("endpoints", [])
+            if isinstance(endpoint, dict)
+            and isinstance(endpoint.get("tag"), str)
+            and endpoint["tag"]
+            and endpoint.get("status", 0) == 0
+        )
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        return ()
 
 
 def _mixed_billing(models: dict[str, Any]) -> bool:
@@ -639,18 +682,21 @@ def _swapped(block: dict[str, Any], better: dict[str, Any]) -> dict[str, Any]:
         The new block, billed the same way, with the owner's routing rules but not the old model's hosts.
     """
     swapped = {**block, "name": better["name"]}
+    if swapped.get("token_source") == "byok":
+        swapped["byok_provider"] = better.get("byok_provider")
     if swapped["name"] != block.get("name"):
         # ``order`` and ``only`` name hosts of the old model. ``ignore``, ``allow_fallbacks``
         # and ``sort`` are the owner's rules for any model, so they stay (SKY-1078).
         kept = {
             key: value for key, value in (block.get("provider_routing") or {}).items() if key not in {"order", "only"}
         }
-        if provider_body(ProviderRouting.model_validate(kept)):
+        swapped.pop("provider_routing", None)
+        # Only OpenRouter reads routing, and submission refuses it on any other route
+        # (``submission.byok_route_unsupported``); ``_routing_blocked`` checks ``ignore`` there.
+        if provider_body(ProviderRouting.model_validate(kept)) and routes_through_openrouter(
+            ModelConfig.model_validate(swapped)
+        ):
             swapped["provider_routing"] = kept
-        else:
-            swapped.pop("provider_routing", None)
-    if swapped.get("token_source") == "byok":
-        swapped["byok_provider"] = better.get("byok_provider")
     return swapped
 
 
