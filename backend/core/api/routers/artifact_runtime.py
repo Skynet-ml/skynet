@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
+from collections import OrderedDict
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
@@ -37,7 +39,7 @@ from ...service_gateway.artifacts.runtime import (
     check_ticket,
     make_ticket,
 )
-from ...storage.artifacts import ArtifactNotFoundError, ArtifactRecord, ArtifactStore, artifact_owner
+from ...storage.artifacts import ArtifactNotFoundError, ArtifactRecord, ArtifactStore, artifact_head
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from .execution_budgets import budget_http_error
@@ -51,6 +53,8 @@ _PATH_SAFE = "/%:@!$&'()*+,;=-._~"
 # The pane shows the bundle's page in its own frame, so the frame route serves only the
 # files that page loads. A page load of the route would run the user's HTML on the API's domain.
 _PAGE_DESTS = frozenset({"document", "iframe", "frame", "embed", "object"})
+# Versions do not change, so the pane's status poll of an older version finds its number once.
+_KEPT_SHAS = 256
 
 
 def frame_user(request: Request, authorization: str | None = Header(default=None)) -> AuthenticatedUser | None:
@@ -192,6 +196,8 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
         return router
     artifacts = ArtifactStore(job_store.engine)
     apps = runtime or ArtifactRuntime(job_store, settings)
+    shas: OrderedDict[tuple[str, str], int] = OrderedDict()
+    shas_lock = threading.Lock()
 
     def _app(username: str, artifact_id: str) -> ArtifactRecord:
         """Load the user's app artifact.
@@ -223,11 +229,28 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
 
         Returns:
             The version number and its content.
+
+        Raises:
+            DomainError: 404 when no version has that content.
         """
         if sha256 is None or hashlib.sha256(record.content.encode("utf-8")).hexdigest() == sha256:
             return record.latest_version, record.content
+        key = (record.id, sha256)
+        with shas_lock:
+            number = shas.get(key)
+            if number is not None:
+                shas.move_to_end(key)
+        if number is not None:
+            try:
+                return number, artifacts.get_version(record.username, record.id, number).content
+            except ArtifactNotFoundError:
+                raise DomainError("artifacts.not_found", status=404) from None
         for version in artifacts.list_versions(record.username, record.id):
             if hashlib.sha256(version.content.encode("utf-8")).hexdigest() == sha256:
+                with shas_lock:
+                    shas[key] = version.number
+                    while len(shas) > _KEPT_SHAS:
+                        shas.popitem(last=False)
                 return version.number, version.content
         raise DomainError("artifacts.not_found", status=404)
 
@@ -380,29 +403,34 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
         """
         if request.headers.get("sec-fetch-dest") in _PAGE_DESTS:
             raise DomainError("artifacts.not_found", status=404)
-        owner = await run_in_threadpool(artifact_owner, job_store.engine, artifact_id)
+        head = await run_in_threadpool(artifact_head, job_store.engine, artifact_id)
+        owner = head.username if head is not None else None
         version = check_ticket(settings, ticket, owner, artifact_id) if owner is not None else None
         if version is None:
             if user is None:
                 raise DomainError("artifacts.runtime.ticket", status=401)
             if user.username != owner:
                 raise DomainError("artifacts.not_found", status=404)
-        username = owner or ""
-        record = await run_in_threadpool(_app, username, artifact_id)
-        if version is None:
-            version = record.latest_version
+        if head is None:
+            raise DomainError("artifacts.not_found", status=404)
+        if head.kind != "app":
+            raise DomainError("artifacts.runtime.not_app", status=422)
+        number = head.latest_version if version is None else version
+
+        def load() -> str:
+            """Read the version's content, which the runtime needs only when its bundle is not cached.
+
+            Returns:
+                The content.
+            """
+            return artifacts.get_version(head.username, artifact_id, number).content
+
         try:
-            content = (
-                record.content
-                if version == record.latest_version
-                else ((await run_in_threadpool(artifacts.get_version, username, artifact_id, version)).content)
+            answer = await run_in_threadpool(
+                apps.serve, artifact_id, number, load, request.method, _app_path(request, path)
             )
         except ArtifactNotFoundError:
             raise DomainError("artifacts.not_found", status=404) from None
-        try:
-            answer = await run_in_threadpool(
-                apps.serve, record, version, content, request.method, _app_path(request, path)
-            )
         except ManifestError as error:
             raise _invalid(error) from None
         return Response(content=answer.body, status_code=answer.status, headers={**answer.headers, **_frame_headers()})

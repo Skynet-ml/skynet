@@ -832,20 +832,36 @@ class RuntimeJobRecord:
     updated_at: datetime
 
 
-def artifact_owner(engine: Engine, artifact_id: str) -> str | None:
-    """Return the owner of an artifact, for a route that has no session to name one.
+@dataclass(frozen=True)
+class ArtifactHead:
+    """The owner, kind and newest version of an artifact, with no content."""
+
+    username: str
+    kind: str
+    latest_version: int
+
+
+def artifact_head(engine: Engine, artifact_id: str) -> ArtifactHead | None:
+    """Return the owner, kind and newest version of an artifact, for a route that has no session to name one.
+
+    The frame route reads this on every file request, so it leaves out the content.
 
     Args:
         engine: The engine that holds the artifact tables.
         artifact_id: The artifact.
 
     Returns:
-        The owner's username, or None when the artifact does not exist.
+        The head, or None when the artifact does not exist.
     """
     if not is_storable(artifact_id):
         return None
     with Session(engine) as session:
-        return session.scalar(select(ArtifactModel.username).where(ArtifactModel.id == artifact_id))
+        row = session.execute(
+            select(ArtifactModel.username, ArtifactModel.kind, ArtifactModel.latest_version).where(
+                ArtifactModel.id == artifact_id
+            )
+        ).first()
+    return None if row is None else ArtifactHead(*row)
 
 
 def find_runtime_job(

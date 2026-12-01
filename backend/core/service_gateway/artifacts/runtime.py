@@ -23,6 +23,7 @@ start two paid builds of one version.
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -234,6 +235,27 @@ def _command(value: object, what: str) -> str | None:
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
         raise ManifestError(f"{what} must be a non-empty command")
     return value
+
+
+def _decoded(files: Any) -> dict[str, bytes]:
+    """Decode the packed output files of a build.
+
+    Args:
+        files: The packed files by path, as base64.
+
+    Returns:
+        The files by path; an entry that is not base64 text is left out.
+    """
+    decoded: dict[str, bytes] = {}
+    if not isinstance(files, dict):
+        return decoded
+    for name, encoded in files.items():
+        if isinstance(name, str) and isinstance(encoded, str):
+            try:
+                decoded[name] = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError):
+                continue
+    return decoded
 
 
 def parse_app(content: str) -> AppSource:
@@ -469,8 +491,8 @@ class ArtifactRuntime:
         self._builder = builder or (lambda: image_builder(settings))
         self._spawn = spawn or (lambda work: threading.Thread(target=work, daemon=True).start())
         self._lock = threading.Lock()
-        # Built bundles do not change, so a frame's many file requests decode the output once.
-        self._bundles: OrderedDict[tuple[str, int], dict[str, Any]] = OrderedDict()
+        # A version's bundle does not change, so a frame's many file requests load and parse it once.
+        self._bundles: OrderedDict[tuple[str, int], dict[str, bytes]] = OrderedDict()
 
     def _protected_box(self, spec: SandboxSpec, budget: BudgetRuntime | None) -> SandboxSession:
         """Open a box on the protected runtime of the runs.
@@ -852,6 +874,11 @@ class ArtifactRuntime:
                 files = None
             if not isinstance(files, dict):
                 raise RuntimeFailedError("artifacts.runtime.build_failed", _tail(packed.stdout, packed.stderr))
+            # The build command can replace the helper, so its output is not trusted to be base64.
+            if len(_decoded(files)) != len(files):
+                raise RuntimeFailedError(
+                    "artifacts.runtime.build_failed", "the packed build output is not base64 text for each file"
+                )
             return "built", {"files": files}, None
         except RuntimeFailedError as failure:
             return "build_failed", {"log_tail": failure.tail}, failure.code
@@ -872,73 +899,52 @@ class ArtifactRuntime:
         Raises:
             ManifestError: The content is not a valid app.
         """
-        app = parse_app(content)
-        answer = self._serve_bundle(artifact, version, app, "GET", _ENTRY)
+        answer = self.serve(artifact.id, version, lambda: content, "GET", _ENTRY)
         return answer.body.decode("utf-8", "replace") if answer.status == 200 else None
 
-    def serve(self, artifact: ArtifactRecord, version: int, content: str, method: str, path: str) -> FrameResponse:
+    def serve(self, artifact_id: str, version: int, load: Callable[[], str], method: str, path: str) -> FrameResponse:
         """Answer one request of the frame with a file of the built bundle.
 
         Args:
-            artifact: The artifact.
+            artifact_id: The artifact.
             version: The version the ticket opens.
-            content: The version's content.
+            load: Reads the version's content; called only when the bundle is not in the cache.
             method: The HTTP method.
             path: The path in the bundle, with its query.
 
         Returns:
-            The response; 409 when the version is not built.
+            The file, 404 when it is missing, 405 for a method other than GET
+            and HEAD, or 409 when the version is not built.
 
         Raises:
             ManifestError: The content is not a valid app.
         """
-        return self._serve_bundle(artifact, version, parse_app(content), method, path)
-
-    def _serve_bundle(
-        self, artifact: ArtifactRecord, version: int, app: AppSource, method: str, path: str
-    ) -> FrameResponse:
-        """Serve one file of a built bundle.
-
-        Args:
-            artifact: The artifact.
-            version: The version.
-            app: The app.
-            method: The HTTP method.
-            path: The path in the app.
-
-        Returns:
-            The file, 404 when it is missing, or 405 for a method other than GET and HEAD.
-        """
         if method not in ("GET", "HEAD"):
             return FrameResponse(405, b"")
+        files = self._bundle_files(artifact_id, version, load)
+        if files is None:
+            return FrameResponse(409, b"")
         name = unquote(path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
         if not name or name.endswith("/"):
             name += "index.html"
-        name = posixpath.normpath(name)
-        if app.manifest.build is None:
-            root = app.manifest.output_dir
-            full = name if root == "." else posixpath.join(root, name)
-            text = app.files.get(full)
-            data = text.encode("utf-8") if text is not None else None
-        else:
-            files = self._bundle_files(artifact.id, version)
-            if files is None:
-                return FrameResponse(409, b"")
-            encoded = files.get(name)
-            data = base64.b64decode(encoded) if isinstance(encoded, str) else None
+        data = files.get(posixpath.normpath(name))
         if data is None:
             return FrameResponse(404, b"", {"content-type": "text/plain; charset=utf-8"})
         return FrameResponse(200, b"" if method == "HEAD" else data, {"content-type": _content_type(name)})
 
-    def _bundle_files(self, artifact_id: str, version: int) -> dict[str, Any] | None:
-        """Return the output files of a built version, from the cache or the store.
+    def _bundle_files(self, artifact_id: str, version: int, load: Callable[[], str]) -> dict[str, bytes] | None:
+        """Return the files of a built version by path, from the cache or the store.
 
         Args:
             artifact_id: The artifact.
             version: The version number.
+            load: Reads the version's content.
 
         Returns:
-            The files by path, as base64, or None when the version is not built.
+            The files by path in the bundle, or None when the version is not built.
+
+        Raises:
+            ManifestError: The content is not a valid app.
         """
         key = (artifact_id, version)
         with self._lock:
@@ -946,6 +952,23 @@ class ArtifactRuntime:
             if files is not None:
                 self._bundles.move_to_end(key)
                 return files
+        app = parse_app(load())
+        if app.manifest.build is None:
+            root = app.manifest.output_dir
+            prefix = "" if root == "." else f"{root}/"
+            files = {
+                name[len(prefix) :]: text.encode("utf-8") for name, text in app.files.items() if name.startswith(prefix)
+            }
+        else:
+            row = find_runtime_job(self._engine, artifact_id, "build", version, with_result=True)
+            if row is None or row.status != "built":
+                return None
+            files = _decoded((row.result or {}).get("files"))
+        with self._lock:
+            self._bundles[key] = files
+            while len(self._bundles) > _KEPT_BUNDLES:
+                self._bundles.popitem(last=False)
+        return files
         row = find_runtime_job(self._engine, artifact_id, "build", version, with_result=True)
         if row is None or row.status != "built":
             return None

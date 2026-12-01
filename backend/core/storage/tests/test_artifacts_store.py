@@ -25,11 +25,12 @@ from ..artifacts import (
     MAX_STORAGE_VALUE_BYTES,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
+    ArtifactHead,
     ArtifactNotFoundError,
     ArtifactStorageLimitError,
     ArtifactStore,
     ArtifactTextUnstorableError,
-    artifact_owner,
+    artifact_head,
     claim_runtime_build,
     delete_conversation_artifacts,
     find_runtime_job,
@@ -494,8 +495,8 @@ def test_runtime_rows_find_the_newest_row_of_a_version(engine: Engine) -> None:
     assert row.updated_at.tzinfo is not None
 
 
-def test_the_oldest_fresh_build_row_wins_the_claim(engine: Engine) -> None:
-    """The first opener builds; a second opener of the same version deletes its row (SKY-1055)."""
+def test_a_second_claim_of_a_fresh_build_gets_none(engine: Engine) -> None:
+    """The first opener builds; a second opener of the same version gets None and adds no row (SKY-1055)."""
     store = ArtifactStore(engine)
     record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
     fresh = datetime.now(UTC) - timedelta(hours=1)
@@ -594,10 +595,10 @@ def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
     record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
     build = {"runtime": "build", "version": 1}
     job = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="building")
-    assert artifact_owner(engine, record.id) == _OWNER
+    assert artifact_head(engine, record.id) == ArtifactHead(_OWNER, "app", record.latest_version)
     store.delete(_OWNER, record.id)
-    assert artifact_owner(engine, record.id) is None
-    assert artifact_owner(engine, "bad\x00") is None
+    assert artifact_head(engine, record.id) is None
+    assert artifact_head(engine, "bad\x00") is None
     again = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="built", job_id=job)
     assert again == job
     assert _count(engine, ArtifactJobModel) == 0

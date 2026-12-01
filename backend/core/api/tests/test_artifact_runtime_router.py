@@ -28,7 +28,7 @@ from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
 from ...service_gateway.artifacts.runtime import ArtifactRuntime
 from ...service_gateway.artifacts.tests.test_runtime import BUNDLE, MemStore, Opener, app_content
-from ...storage.artifacts import ArtifactStore
+from ...storage.artifacts import ArtifactHead, ArtifactStore
 from ...storage.models import AgentConversationModel, BillingCustomerModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -301,18 +301,61 @@ def test_a_top_level_page_load_of_the_frame_is_404(harness: _Harness) -> None:
 def test_the_frame_reads_the_owner_off_the_event_loop(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     """The owner lookup of an unauthenticated frame request does not block the event loop."""
     on_loop: list[bool] = []
-    owner = artifact_runtime.artifact_owner
+    head = artifact_runtime.artifact_head
 
-    def spy(engine: object, artifact_id: str) -> str | None:
+    def spy(engine: object, artifact_id: str) -> ArtifactHead | None:
         """Record whether the lookup runs on the event loop."""
         try:
             asyncio.get_running_loop()
             on_loop.append(True)
         except RuntimeError:
             on_loop.append(False)
-        return owner(engine, artifact_id)  # type: ignore[arg-type]
+        return head(engine, artifact_id)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(artifact_runtime, "artifact_owner", spy)
+    monkeypatch.setattr(artifact_runtime, "artifact_head", spy)
     harness.user = None
     harness.client.get(f"/artifacts/{harness.app_artifact(BUNDLE)}/runtime/frame/garbage/")
     assert on_loop == [False]
+
+
+def test_a_second_frame_request_does_not_read_the_content(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the first file request of a version reads its content; the next ones use the runtime's cache."""
+    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
+    reads: list[str] = []
+    for name in ("get", "get_version", "list_versions"):
+        real = getattr(ArtifactStore, name)
+
+        def spy(self: ArtifactStore, *args: object, _name: str = name, _real: object = real) -> object:
+            """Count the content reads."""
+            reads.append(_name)
+            return _real(self, *args)  # type: ignore[operator]
+
+        monkeypatch.setattr(ArtifactStore, name, spy)
+    for path in ("", "index.html", ""):
+        response = harness.client.get(f"/artifacts/{artifact_id}/runtime/frame/garbage/{path}")
+        assert response.status_code == 200, response.text
+    assert reads == ["get_version"]
+
+
+def test_a_status_poll_of_an_older_version_reads_the_versions_once(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pane's poll of an older version scans the versions once; later polls read only that version."""
+    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
+    first = app_content({"mode": "bundle"})
+    harness.artifacts.rewrite("alice", artifact_id, content=app_content({"mode": "bundle"}, {"index.html": "v2"}))
+    scans: list[int] = []
+    real = ArtifactStore.list_versions
+
+    def spy(self: ArtifactStore, username: str, wanted: str) -> object:
+        """Count the scans of every version."""
+        scans.append(1)
+        return real(self, username, wanted)
+
+    monkeypatch.setattr(ArtifactStore, "list_versions", spy)
+    sha = hashlib.sha256(first.encode("utf-8")).hexdigest()
+    for _ in range(3):
+        polled = harness.client.get(f"/artifacts/{artifact_id}/runtime/status", params={"sha256": sha})
+        assert polled.status_code == 200, polled.text
+        assert polled.json()["version"] == 1
+    assert scans == [1]

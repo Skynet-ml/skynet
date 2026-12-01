@@ -309,11 +309,11 @@ def test_a_bundle_with_no_build_serves_the_tree_with_no_box_and_no_budget(world:
     record = world.app({"mode": "bundle"}, {"index.html": "<p>static</p>", "app.js": "1"}, budget=False)
     assert world.runtime.entry(record, 1, record.content) == "<p>static</p>"
     assert world.open(record).state == "built"
-    page = world.runtime.serve(record, 1, record.content, "GET", "")
+    page = world.runtime.serve(record.id, 1, lambda: record.content, "GET", "")
     assert (page.status, page.body, page.headers["content-type"]) == (200, b"<p>static</p>", "text/html; charset=utf-8")
-    assert world.runtime.serve(record, 1, record.content, "GET", "missing.js").status == 404
-    assert world.runtime.serve(record, 1, record.content, "POST", "").status == 405
-    head = world.runtime.serve(record, 1, record.content, "HEAD", "app.js")
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", "missing.js").status == 404
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "POST", "").status == 405
+    head = world.runtime.serve(record.id, 1, lambda: record.content, "HEAD", "app.js")
     assert (head.status, head.body) == (200, b"")
     assert world.opener.boxes == []
 
@@ -333,9 +333,9 @@ def test_a_bundle_build_runs_once_and_serves_its_output(world: World) -> None:
     assert spec.network_disabled is True
     assert spec.tags[runtime.JOB_TAG].startswith("artifact-build-")
     assert world.opener.budgets[0].budget_id == record.budget_id
-    page = world.runtime.serve(record, 1, record.content, "GET", "/")
+    page = world.runtime.serve(record.id, 1, lambda: record.content, "GET", "/")
     assert (page.status, page.body) == (200, b"<h1>built</h1>")
-    assert world.runtime.serve(record, 1, record.content, "GET", "js/app.js?v=1").body == b"1"
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", "js/app.js?v=1").body == b"1"
     assert world.open(record).state == "built"
     assert len(world.opener.boxes) == 1
 
@@ -352,7 +352,7 @@ def test_a_failed_bundle_build_keeps_the_log_tail_and_does_not_rerun(world: Worl
     assert state.log_tail is not None
     assert "error: missing module" in state.log_tail
     assert len(world.opener.boxes) == 1
-    assert world.runtime.serve(record, 1, record.content, "GET", "").status == 409
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", "").status == 409
     assert world.runtime.entry(record, 1, record.content) is None
 
 
@@ -399,7 +399,7 @@ def test_a_spent_budget_refuses_a_new_build_and_keeps_the_built_version(
     world.open(record)
     monkeypatch.setattr(runtime, "budget_state", lambda _snapshot: BudgetState(cap_cents=500, spent_cents=500))
     assert world.open(record).state == "built"
-    assert world.runtime.serve(record, 1, record.content, "GET", "").status == 200
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", "").status == 200
     newer = world.artifacts.rewrite("alice", record.id, content=app_content({**BUNDLE, "build": "npm run b2"}))
     with pytest.raises(CapReachedError):
         world.runtime.open(newer, 2, newer.content)
@@ -589,14 +589,72 @@ def test_a_built_bundle_reads_its_output_once(world: World, monkeypatch: pytest.
 
     monkeypatch.setattr(runtime, "find_runtime_job", counted)
     for path in ("", "js/app.js", "js/app.js"):
-        assert world.runtime.serve(record, 1, record.content, "GET", path).status == 200
+        assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", path).status == 200
     assert reads == ["build"]
+
+
+@pytest.mark.parametrize("packed", [{"index.html": "not base64!"}, {"index.html": 5}])
+def test_a_packed_output_that_is_not_base64_fails_the_build(world: World, packed: dict[str, Any]) -> None:
+    """A build command can replace the helper; a packed file that is not base64 text fails the build."""
+    world.opener.answer = lambda _box, command: (
+        CommandResult(0, json.dumps(packed)) if " pack " in command else CommandResult(0)
+    )
+    record = world.app(BUNDLE)
+    world.open(record)
+    state = world.runtime.state(record, 1, record.content)
+    assert (state.state, state.error_code) == ("build_failed", "artifacts.runtime.build_failed")
+    assert state.log_tail is not None
+    assert "not base64" in state.log_tail
+
+
+def test_a_kept_file_that_is_not_base64_is_404(world: World) -> None:
+    """A kept output from before the check serves its good files, and a bad file is 404, not 500."""
+    record = world.app(BUNDLE)
+    good = base64.b64encode(b"<p>ok</p>").decode()
+    save_runtime_job(
+        world.engine,
+        artifact_id=record.id,
+        username="alice",
+        request={"runtime": "build", "version": 1},
+        status="built",
+        result={"files": {"index.html": good, "bad.js": "%%%", "odd.js": 7}},
+    )
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", "").body == b"<p>ok</p>"
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", "bad.js").status == 404
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", "odd.js").status == 404
+
+
+@pytest.mark.parametrize("manifest", [BUNDLE, {"mode": "bundle"}])
+def test_a_second_file_request_does_not_load_or_parse_the_content(
+    world: World, monkeypatch: pytest.MonkeyPatch, manifest: dict[str, Any]
+) -> None:
+    """The first file request of a version loads and parses its content; the next ones use the cache."""
+    record = world.app(manifest, {"index.html": "<p>s</p>", "app.js": "1"})
+    world.open(record)
+    loads: list[int] = []
+    parses: list[int] = []
+    real = runtime.parse_app
+
+    def load() -> str:
+        """Count the content reads."""
+        loads.append(1)
+        return record.content
+
+    def counted(content: str) -> runtime.AppSource:
+        """Count the parses."""
+        parses.append(1)
+        return real(content)
+
+    monkeypatch.setattr(runtime, "parse_app", counted)
+    for path in ("", "app.js", "index.html"):
+        assert world.runtime.serve(record.id, 1, load, "GET", path).status in (200, 404)
+    assert (len(loads), len(parses)) == (1, 1)
 
 
 def test_a_bundle_file_name_with_escapes_serves(world: World) -> None:
     """A percent-encoded file name finds its file."""
     record = world.app({"mode": "bundle"}, {"index.html": "i", "a b.txt": "spaced"})
-    answer = world.runtime.serve(record, 1, record.content, "GET", "a%20b.txt")
+    answer = world.runtime.serve(record.id, 1, lambda: record.content, "GET", "a%20b.txt")
     assert (answer.status, answer.body) == (200, b"spaced")
 
 
