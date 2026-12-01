@@ -44,7 +44,7 @@ OPENHANDS_PACKAGE = "openhands-ai"
 # behavior that the tests and the PR checked from moving with new releases.
 OPENHANDS_LITELLM_VERSION = "1.80.10"
 OPENHANDS_PYTHON = "3.12"
-OPENHANDS_UV_VERSION = "0.13.7"
+OPENHANDS_UV_VERSION = "0.13.11"
 OPENHANDS_VENV = '"$HOME/.local/share/openhands-venv"'
 # The gateway URL lives in this file rather than on the command line, so a
 # protected run's relay rewrite of generated files reaches it.

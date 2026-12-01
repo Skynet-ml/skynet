@@ -266,7 +266,7 @@ def test_install_checks_the_pin_then_installs_uv_and_warms_the_cache() -> None:
 
     assert install is not None
     assert install.startswith(f'export PATH="$HOME/.local/bin:$PATH"; {_version_check(SPEC.binary, HARBOR_VERSION)} ||')
-    assert "uv==0.9.13" in install
+    assert "uv==0.13.11" in install
     assert "uv run --quiet --no-project" in install
 
 

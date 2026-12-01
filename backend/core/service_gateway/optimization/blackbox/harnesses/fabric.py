@@ -29,13 +29,13 @@ FABRIC_PACKAGES = (
     f"nemo-fabric-adapters-codex[harness]=={FABRIC_VERSION}",
 )
 FABRIC_ADAPTER = "nvidia.fabric.codex"
-FABRIC_UV_VERSION = "0.13.7"
+FABRIC_UV_VERSION = "0.13.11"
 _UV_RELEASE_URL = f"https://github.com/astral-sh/uv/releases/download/{FABRIC_UV_VERSION}"
 # sha256 digests the GitHub release API reports for the uv musl tarballs, so a
 # swapped asset fails the install instead of running.
 FABRIC_UV_SHA256 = {
-    "x86_64": "287491da03f2a785c70fa75b13e1f849918c2f2b5415fe84876b8214eeb792f9",
-    "aarch64": "2d3ec076a0c4c0e8250bb6418c44080828b544f1a3be0b6e46adf9fb6923de45",
+    "x86_64": "f6cdb8acb566d9d6fa1a700ec4ad8de35f2b6a3a8fe20d8f28774a1972ca694f",
+    "aarch64": "8df6512348fef63198c105f57bf413bb87b90ecef431663e1ad838906be38929",
 }
 FABRIC_PYTHON = "3.12"
 FABRIC_CONFIG_FILE = ".app/fabric/config.json"
@@ -251,7 +251,7 @@ def _fabric_install() -> str:
     venv = '"$HOME/.local/share/app-fabric"'
     venv_python = '"$HOME/.local/share/app-fabric/bin/python"'
     packages = " ".join(shlex.quote(package) for package in FABRIC_PACKAGES)
-    # A release build prints ``uv 0.13.7 (<commit> <date>)``; any other answer
+    # A release build prints ``uv 0.13.11 (<commit> <date>)``; any other answer
     # (no uv, or another release) downloads the pinned one over it.
     pinned_uv = f'"uv {FABRIC_UV_VERSION}"|"uv {FABRIC_UV_VERSION} "*'
     return (

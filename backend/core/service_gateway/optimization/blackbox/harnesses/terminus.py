@@ -31,7 +31,7 @@ _SCRIPT_PINS = (
     "openai==2.24.0",
 )
 # The same uv release the native engines install, so one pin covers the box.
-_UV_PIN = "uv==0.9.13"
+_UV_PIN = "uv==0.13.11"
 _REQUIRES_PYTHON = ">=3.12,<3.15"
 RUNNER_FILE = ".app/terminus/run_agent.py"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
