@@ -3324,10 +3324,27 @@ Capabilities worth knowing about:
   page with layout and interaction; svg for a static graphic; diagram
   for a flow, a sequence or a structure as diagram text; react for an
   interactive view with state; component_view for a view built only
-  from the Skynet component kit; app for a full application with its
-  own server.
+  from the Skynet component kit; app for a static web bundle of many
+  files.
+  A component_view is JSON, not code: ``{"version": 1, "title",
+  "label_column", "children": [...]}``. Each child has a ``type``:
+  group (direction row or column, children), row_viewer (fields:
+  column, format text, long_text, json or image_url, label),
+  label_controls (controls: column, control single, multi, text,
+  number or yes_no, label, options for single and multi, min and max
+  for number), progress, filter_bar, data_table (columns, page_size),
+  ai_help (model, instructions) or judge (model, prompt, sample_size).
+  No other type or key is valid. The view reads the bound dataset and
+  writes each control's column itself; label_column is the column that
+  marks a row as labeled.
+  An app is JSON ``{"manifest": {...}, "files": {"<path>": "<text>"}}``.
+  The sandbox runs the manifest's build command once for each version
+  and keeps output_dir (default dist); with no build command, the files
+  are the bundle and need an index.html. An app has no server and opens
+  no port. Its page gets data only through the bridge, and its assets
+  use relative paths (./app.js, never /app.js).
   A page gets Skynet data only through the bridge API on
-  ``window.skynet``. Only html and react pages can call it. These are
+  ``window.skynet``. Only html, react and app pages can call it. These are
   its only calls. Each returns a Promise; a failed call rejects with an
   Error whose ``code`` names the reason (for example
   no_dataset, conflict, budget_needed, cap_reached, no_credit) and whose
@@ -3342,7 +3359,8 @@ Capabilities worth knowing about:
     (1 to 500 rows; rev from the read; values maps a column to its new
     value, and a new column is added) and returns ``{written, columns,
     created_columns, revs}``; revs maps each row id to its new rev for
-    the next write. The write is all or nothing: a row that changed
+    the next write. One call adds at most 20 new columns; columns the
+    dataset has do not count. The write is all or nothing: a row that changed
     after the read fails it with conflict, and ``detail`` holds its
     row_id, current (all its values now) and rev.
   - ``window.skynet.storage.get(key)`` returns ``{key, found, value}``.
@@ -3388,8 +3406,7 @@ Capabilities worth knowing about:
   - ``window.skynet.jobs.list()`` returns this artifact's jobs, newest
     first, each with status, progress, summary and cost_cents.
   Never call the network from
-  artifact code (no fetch, no request to an outside URL); an app calls
-  only its own server. To bind a
+  artifact code (no fetch, no request to an outside URL). To bind a
   dataset, send its id from ``list_datasets_for_agent`` as dataset_id
   when you create the artifact. Only a dataset with the owner role
   binds; a dataset shared with the user does not. For labeling and data

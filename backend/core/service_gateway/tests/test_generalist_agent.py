@@ -29,6 +29,7 @@ from sqlalchemy.pool import StaticPool
 from core.api import mcp_mount
 from core.api.auth import get_authenticated_user
 from core.api.routers import artifacts as artifacts_router
+from core.api.routers.artifact_bridge import MAX_NEW_COLUMNS
 from core.api.routers.artifact_jobs import create_artifact_jobs_router
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.config import settings
@@ -3942,7 +3943,6 @@ def test_artifact_rule_says_what_the_issue_asks() -> None:
     for block in ("bound dataset", "storage"):
         assert block in text
     assert "Never call the network from artifact code" in text
-    assert "an app calls only its own server." in text
     assert "For labeling and data views, write an html or react page." in text
     assert "Only a dataset with the owner role binds" in text
     assert "Hebrew and right-to-left" in text
@@ -3985,6 +3985,62 @@ def test_artifact_rule_names_every_bridge_call() -> None:
     assert len(calls) == len(methods) > 0
     # The other way too: the prompt names no call the client lacks.
     assert set(re.findall(r"``(window\.skynet\.\w+\.\w+)\(", section)) == calls
+
+
+_KIT_SCHEMA = Path(__file__).parents[4] / "frontend/src/features/artifacts/kit/schema.ts"
+
+
+def _kit_names(constant: str) -> list[str]:
+    """Read the names of one ``as const`` list in the kit's schema file.
+
+    Args:
+        constant: The name of the list, for example ``COMPONENT_TYPES``.
+
+    Returns:
+        The quoted names in the list, in order.
+    """
+    body = _KIT_SCHEMA.read_text().split(f"export const {constant} = [")[1].split("]")[0]
+    return re.findall(r'"(\w+)"', body)
+
+
+def test_artifact_rule_describes_the_component_view_format() -> None:
+    """The prompt names the kit JSON format and every component, format and control of the kit (SKY-1067).
+
+    The names come from the kit's schema file, so a component added there
+    without a word in the prompt fails this test.
+    """
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+
+    assert '``{"version": 1, "title", "label_column", "children": [...]}``' in text
+    assert "A component_view is JSON, not code" in text
+    types = _kit_names("COMPONENT_TYPES")
+    assert len(types) == 8
+    for name in [*types, *_kit_names("FIELD_FORMATS"), *_kit_names("CONTROL_KINDS")]:
+        assert re.search(rf"\b{name}\b", text), name
+    assert "No other type or key is valid." in text
+
+
+def test_artifact_rule_describes_the_app_as_a_static_bundle() -> None:
+    """An app is a static bundle with no server and no port; data goes through the bridge (SKY-1067, SKY-1055)."""
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+
+    assert "own server" not in text
+    assert "a full application" not in text
+    assert '``{"manifest": {...}, "files": {"<path>": "<text>"}}``' in text
+    assert "An app has no server and opens no port." in text
+    assert "Its page gets data only through the bridge" in text
+    assert "its assets use relative paths" in text
+    assert "Only html, react and app pages can call it." in text
+
+
+def test_artifact_rule_states_the_new_column_cap() -> None:
+    """The prompt states the cap on new columns in one write, as the bridge route enforces it (SKY-1067)."""
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+
+    assert f"One call adds at most {MAX_NEW_COLUMNS} new columns; columns the dataset has do not count." in text
 
 
 def test_old_tagging_tools_and_prompt_stay() -> None:

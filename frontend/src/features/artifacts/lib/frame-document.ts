@@ -163,8 +163,9 @@ const DIAGRAM_STYLE =
   "html,body{margin:0;background:#fff}body{display:grid;place-items:center;min-height:100vh}svg{max-width:100%}";
 
 function diagramDocument(source: string, token: string): string {
+  // A diagram never calls the bridge, so it gets the error hook and no bridge client.
   return (
-    `${head(token, DIAGRAM_STYLE)}${MERMAID}` +
+    `${head(null, DIAGRAM_STYLE)}${errorHook(token)}${MERMAID}` +
     `<div id="out"></div><script>` +
     `mermaid.initialize({startOnLoad:false,securityLevel:"strict"});` +
     `mermaid.render("d",${scriptJson(source)}).then(function(r){document.getElementById("out").innerHTML=r.svg},function(e){__skynetError(e&&e.message||e)});` +
