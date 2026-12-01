@@ -130,6 +130,7 @@ const { JobsTab } = await import("./JobsTab");
 const { endedSince, isActiveJob, orderItems, JOBS_POLL_MS } = await import("../hooks/use-artifact-jobs");
 const { ArtifactJobCard } = await import("../../agent-panel/components/ArtifactJobCard");
 const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { getActiveIntlLocale } = await import("@/shared/lib/runtime-locale");
 
 const CHANGES = "changes-pane";
 const flush = () => act(async () => new Promise<void>((r) => setTimeout(r, 0)));
@@ -332,6 +333,32 @@ void it("polls only while an item is active, and not in a hidden browser tab", a
   // Selecting the tab clears the dot.
   await act(async () => tabButton(view.host)!.click());
   assert.equal(view.host.querySelector("[data-ended-dot]"), null);
+  await view.unmount();
+});
+
+void it("reads a stopped job until its cost is final, and shows the final cost only then", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  const usd = (cents: number) =>
+    new Intl.NumberFormat(getActiveIntlLocale(), { style: "currency", currency: "USD" }).format(cents / 100);
+  jobs = [job("j1", { status: "stopped", cost_cents: 120, cost_final: false })];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => tabButton(view.host)!.click());
+  const spans = () => [...view.host.querySelectorAll('[data-job="j1"] span')].map((e) => e.textContent);
+  assert.ok(spans().includes(formatMsg("artifacts.job.cost", { amount: usd(120) })));
+  assert.ok(!spans().includes(formatMsg("artifacts.job.cost_final", { amount: usd(120) })));
+
+  // Billing settles the cost; the next read shows it as final.
+  jobs = [job("j1", { status: "stopped", cost_cents: 150, cost_final: true })];
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.ok(spans().includes(formatMsg("artifacts.job.cost_final", { amount: usd(150) })));
+  assert.ok(!spans().includes(formatMsg("artifacts.job.cost", { amount: usd(150) })));
+
+  // A final cost cannot change, so the tab stops reading.
+  const settled = lists();
+  await act(async () => mock.timers.tick(JOBS_POLL_MS * 3));
+  await flush();
+  assert.equal(lists(), settled);
   await view.unmount();
 });
 

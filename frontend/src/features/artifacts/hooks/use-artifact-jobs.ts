@@ -23,6 +23,20 @@ export function isActiveJob(job: Pick<ArtifactJob, "status">): boolean {
   return job.status === "queued" || job.status === "running";
 }
 
+/**
+ * True when billing can no longer change a job's cost. A stop ends the job at
+ * once, but its cost settles later. A job that ended with no flag counts as
+ * final, as on the chat's job card (SKY-1053).
+ */
+export function isJobCostFinal(job: Pick<ArtifactJob, "status" | "cost_final">): boolean {
+  return !isActiveJob(job) && job.cost_final !== false;
+}
+
+/** True while the tab must read a job again: it can still run, or billing can still change its cost. */
+export function jobCanChange(job: Pick<ArtifactJob, "status" | "cost_final">): boolean {
+  return isActiveJob(job) || !isJobCostFinal(job);
+}
+
 /** True while a run can still change. */
 export function isActiveRun(run: Pick<ChatRun, "status">): boolean {
   return isActiveStatus(run.status);
@@ -176,7 +190,7 @@ export function useArtifactJobs(
   }, [refresh]);
 
   const running = jobs.filter(isActiveJob).length + runs.filter(isActiveRun).length;
-  const polling = running > 0;
+  const polling = jobs.some(jobCanChange) || runs.some(isActiveRun);
   React.useEffect(() => {
     if (!polling) return;
     const timer = window.setInterval(() => {

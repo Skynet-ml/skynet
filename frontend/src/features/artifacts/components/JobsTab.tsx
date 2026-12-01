@@ -30,7 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 
-import { isActiveJob, isActiveRun } from "../hooks/use-artifact-jobs";
+import { isActiveJob, isActiveRun, isJobCostFinal } from "../hooks/use-artifact-jobs";
 import {
   ArtifactApiError,
   messageArtifactJob,
@@ -241,7 +241,11 @@ function JobRow({
           {elapsed(job, now)}
         </span>
         {job.cost_cents !== null && (
-          <span className="tabular-nums">{formatCost(job.cost_cents)}</span>
+          <span className="tabular-nums">
+            {formatMsg(isJobCostFinal(job) ? "artifacts.job.cost_final" : "artifacts.job.cost", {
+              amount: formatCost(job.cost_cents),
+            })}
+          </span>
         )}
       </p>
       {stopFailed && (
