@@ -495,6 +495,25 @@
     "artifacts.bridge.model_pending": "पिछली मॉडल कॉल की लागत अभी तय नहीं हुई है। थोड़ी देर में फिर से कोशिश करें।",
     "artifacts.bridge.model_refused": "मॉडल प्रदाता ने कॉल अस्वीकार कर दी।",
     "artifacts.bridge.connector_grant_needed": "चैट में इस आर्टिफ़ैक्ट को {connector_name} इस्तेमाल करने की अनुमति दें, फिर आर्टिफ़ैक्ट दोबारा इस्तेमाल करें।",
-    "artifacts.bridge.connector_bad_args": "तर्क {tool} टूल के अनुरूप नहीं हैं।"
+    "artifacts.bridge.connector_bad_args": "तर्क {tool} टूल के अनुरूप नहीं हैं।",
+    "artifacts.jobs.not_found": "यह जॉब मौजूद नहीं है।",
+    "artifacts.jobs.max_runtime": "कोई जॉब ज़्यादा से ज़्यादा {max} सेकंड चल सकता है।",
+    "artifacts.jobs.bad_request": "स्क्रिप्ट जॉब को एक कमांड चाहिए। एजेंट जॉब को एक प्रॉम्प्ट और एक मॉडल चाहिए।",
+    "artifacts.jobs.bad_files": "जॉब की फ़ाइलें मान्य नहीं हैं। रिलेटिव पाथ और टेक्स्ट कंटेंट इस्तेमाल करें।",
+    "artifacts.jobs.limit_artifact": "इस आर्टिफ़ैक्ट के पास पहले से {max} सक्रिय जॉब हैं। एक को रोकें, या किसी एक के खत्म होने का इंतज़ार करें।",
+    "artifacts.jobs.limit_user": "आपके पास पहले से {max} सक्रिय जॉब हैं। एक को रोकें, या किसी एक के खत्म होने का इंतज़ार करें।",
+    "artifacts.jobs.not_messageable": "सिर्फ़ चल रहा एजेंट जॉब ही संदेश पा सकता है।",
+    "artifacts.jobs.token_invalid": "जॉब टोकन मान्य नहीं है, या जॉब खत्म हो गया।",
+    "artifacts.jobs.token_scope": "यह जॉब टोकन किसी दूसरे आर्टिफ़ैक्ट का है।",
+    "artifacts.runtime.not_app": "यह आर्टिफ़ैक्ट ऐप नहीं है।",
+    "artifacts.runtime.invalid_manifest": "ऐप का मैनिफ़ेस्ट मान्य नहीं है: {reason}",
+    "artifacts.runtime.budget_needed": "इस ऐप का कोई बजट नहीं है। चैट में एक सीमा तय करें, फिर ऐप को दोबारा खोलें।",
+    "artifacts.runtime.cap_reached": "इस ऐप ने अपनी {cap_cents} सेंट की सीमा में से {spent_cents} सेंट खर्च किए। चैट में सीमा बढ़ाएँ, फिर ऐप को दोबारा खोलें।",
+    "artifacts.runtime.unavailable": "ऐप अभी उपलब्ध नहीं है। दोबारा कोशिश करें।",
+    "artifacts.runtime.ticket": "ऐप का लिंक समाप्त हो गया। ऐप को दोबारा खोलें।",
+    "artifacts.runtime.build_failed": "ऐप का बिल्ड विफल रहा। ठीक करने के लिए लॉग एजेंट को भेजें।",
+    "artifacts.runtime.image_build_failed": "ऐप की इमेज का बिल्ड विफल रहा। ठीक करने के लिए लॉग एजेंट को भेजें।",
+    "artifacts.runtime.image_unsupported": "यह सर्वर ऐप के लिए कस्टम इमेज नहीं बना सकता।",
+    "artifacts.runtime.network_unsupported": "यह सर्वर ऐप को नेटवर्क की पहुँच नहीं दे सकता।"
   }
 }

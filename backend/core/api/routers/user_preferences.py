@@ -29,10 +29,6 @@ class UserPreferencesUpdate(BaseModel):
         default=None,
         description="Whether dataset splits should be selected automatically.",
     )
-    tagger_assist: bool | None = Field(
-        default=None,
-        description="Enable AI-assisted tagging in new labeling sessions.",
-    )
 
 
 class UserPreferencesUpdateResponse(BaseModel):

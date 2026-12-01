@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from ...constants import OPTIMIZATION_TYPE_BLACKBOX, OPTIMIZATION_TYPE_TAGGING
+from ...constants import OPTIMIZATION_TYPE_BLACKBOX
 from ..routers._helpers import has_retired_target
 from ..routers.optimizations import create_optimizations_router
 from .conftest import bypass_auth
@@ -178,8 +178,10 @@ def test_restart_still_requeues_a_judge_session_payload(client: TestClient, stor
     assert resp.status_code == 202, resp.text
 
 
-def test_restart_skips_the_retired_target_rule_for_a_tagging_job(client: TestClient, store: _BaseFakeJobStore) -> None:
-    """A tagging job with no repository target is not a retired run, and restart answers 404, never 409 (SKY-834).
+def test_restart_skips_the_retired_target_rule_for_another_job_type(
+    client: TestClient, store: _BaseFakeJobStore
+) -> None:
+    """A job of another type with no repository target is not a retired run, and restart answers 404, never 409 (SKY-834).
 
     The route hides every job that is not a black-box run, so the retired-target rule must skip such a job.
 
@@ -188,12 +190,12 @@ def test_restart_skips_the_retired_target_rule_for_a_tagging_job(client: TestCli
         store: Fake job store.
     """
     store.seed_job(
-        "tag1",
+        "other1",
         status="failed",
         username="alice",
         payload={"rows": [{"text": "hello"}]},
-        payload_overview={"optimization_type": OPTIMIZATION_TYPE_TAGGING},
+        payload_overview={"optimization_type": "future_internal_job"},
     )
-    assert not has_retired_target(store.get_job("tag1"))
-    resp = client.post("/optimizations/tag1/restart")
+    assert not has_retired_target(store.get_job("other1"))
+    resp = client.post("/optimizations/other1/restart")
     assert resp.status_code == 404, resp.text

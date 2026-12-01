@@ -638,7 +638,6 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/optimizations/{optimization_id}/sharing/transfer", True),
     ("/optimizations/{optimization_id}/visibility", True),
     ("/datasets/library/{dataset_id}/sharing/members", True),
-    ("/tagging-sessions/{session_id}/sharing/members", True),
     ("/notifications/push/subscriptions", True),
     ("/notifications/slack", True),
 ]
@@ -685,11 +684,6 @@ _REVIEWED_SENSITIVE_OPEN = frozenset(
         "/optimizations/{optimization_id}/visibility",
         "/share/{token}",
         "/share/{token}/claim",
-        "/tagging-sessions/share/{token}/claim",
-        "/tagging-sessions/{session_id}/sharing",
-        "/tagging-sessions/{session_id}/sharing/members",
-        "/tagging-sessions/{session_id}/sharing/members/{username}",
-        "/tagging-sessions/{session_id}/sharing/transfer",
     }
 )
 

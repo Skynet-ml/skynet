@@ -418,7 +418,7 @@ class MeteredLM(dspy.LM):
     keeps each one's full prompt + raw response three times over (per-LM
     ``history``, module-level ``GLOBAL_HISTORY``, per-module history) for up
     to 10,000 entries — tens to hundreds of MB pinned for the whole run, and
-    permanently in the API process for agent/tagging calls. The repo only
+    permanently in the API process for agent calls. The repo only
     ever consumed history as aggregate counts, so ``update_history`` reduces
     each entry to running totals and drops it.
 

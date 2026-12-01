@@ -21,7 +21,6 @@ from ...storage.models import (
     DatasetShareGrantModel,
     JobModel,
     OptimizationShareGrantModel,
-    TaggingSessionShareGrantModel,
 )
 from ...storage.remote import RemoteDBJobStore
 from ...storage.usage import compute_user_storage
@@ -29,7 +28,6 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import list_grants_for_user_all as dataset_grants_for
 from ..routers.shared_with_me import create_shared_with_me_router
 from ..sharing_access import resolve_effective_role
-from ..tagging_session_access import list_grants_for_user_all as session_grants_for
 
 
 class _MemStore(RemoteDBJobStore):
@@ -217,34 +215,29 @@ def test_lower_role_only() -> None:
     assert bob.patch("/shared-with-me/optimizations/run-1", json={"role": "owner"}).status_code == 422
 
 
-def test_dataset_and_tagging_session_hide() -> None:
-    """Hidden datasets and sessions leave the listing grant maps until unhidden."""
+def test_dataset_hide() -> None:
+    """A hidden dataset leaves the listing grant map until unhidden."""
     store = _MemStore()
     _add(
         store,
         DatasetShareGrantModel(dataset_id="ds-1", grantee_username="bob", role="viewer", created_by="alice"),
-        TaggingSessionShareGrantModel(session_id="ts-1", grantee_username="bob", role="editor", created_by="alice"),
     )
     bob = _client(store, "bob")
     assert bob.post("/shared-with-me/datasets/ds-1/hide").status_code == 204
-    assert bob.post("/shared-with-me/tagging-sessions/ts-1/hide").status_code == 204
     with Session(store.engine) as session:
         assert dataset_grants_for(session, "bob") == {}
-        assert session_grants_for(session, "bob") == {}
     assert bob.delete("/shared-with-me/datasets/ds-1/hide").status_code == 204
-    assert bob.patch("/shared-with-me/tagging-sessions/ts-1", json={"role": "viewer"}).status_code == 204
-    assert bob.delete("/shared-with-me/tagging-sessions/ts-1/hide").status_code == 204
     with Session(store.engine) as session:
         assert dataset_grants_for(session, "bob") == {"ds-1": "viewer"}
-        assert session_grants_for(session, "bob") == {"ts-1": "viewer"}
 
 
 def test_unknown_kind_is_rejected() -> None:
-    """Only the three shareable kinds are accepted; run folders are gone."""
+    """Only the shareable kinds are accepted; run folders and tagging sessions are gone."""
     store = _MemStore()
     bob = _client(store, "bob")
     assert bob.post("/shared-with-me/agents/x/hide").status_code == 422
     assert bob.post("/shared-with-me/folders/x/hide").status_code == 422
+    assert bob.post("/shared-with-me/tagging-sessions/x/hide").status_code == 422
 
 
 def test_shared_dataset_costs_only_the_owner() -> None:

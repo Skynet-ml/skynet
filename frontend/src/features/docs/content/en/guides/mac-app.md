@@ -93,10 +93,6 @@ The setting **Run the proposer on my CLI** controls where the proposer agent run
 > [!WARNING]
 > With **Full access**, the CLI can read, change and delete any file you can, and reach the network. Claude's acceptEdits mode does not isolate the network, even with **Workspace only**.
 
-### Tagging in the app
-
-AI tagging in the Mac app needs your own provider key. Choose a model under **Your own key**. See [Label data with the tagger](/docs/guides/tagger).
-
 ## Link to your Skynet account
 
 You can use the app without an account. Click **Use without signing in** for that. To sync with your hosted account, link the app.

@@ -90,11 +90,10 @@ _SECRET_VALUE = re.compile(
     r"|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
     r"|\b(?i:bearer)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,}"
 )
-# Only /tagger takes a query string, and it carries only ids and flags (SKY-631:
-# /tagger?dataset=<id>). Other routes keep no query, because the screen agent
-# matches a setup route by its exact path. The query has no "/", ":", "@",
-# backslash, "#" or "%", so a value cannot hold a URL.
-_SAFE_PATH = re.compile(r"^(?:/tagger\?[A-Za-z0-9_=&.-]{1,200}|/(?!/)[A-Za-z0-9/_-]{0,200})\Z")
+# A route keeps no query, because the screen agent matches a setup route by its
+# exact path. The path has no ":", "@", backslash, "?", "#" or "%", so it cannot
+# hold a URL.
+_SAFE_PATH = re.compile(r"^/(?!/)[A-Za-z0-9/_-]{0,200}\Z")
 _THEMES = frozenset({"system", "light", "dark"})
 _LOCALE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?$")
 # The nested request is in process; the host only has to pass the app's
@@ -140,8 +139,7 @@ _SETTINGS: dict[str, _Setting] = {
     ),
     "preferences": _Setting(
         "wizard",
-        "Device preferences: wizard code assist, split mode and AI tagging assist. "
-        "Change them with update_user_preferences.",
+        "Device preferences: wizard code assist and split mode. Change them with update_user_preferences.",
     ),
     "security": _Setting(
         "security",
@@ -214,7 +212,7 @@ class OpenPageRequest(BaseModel):
         max_length=200,
         description=(
             "An in-app route that starts with /: /submit opens a new optimization setup; also "
-            "/optimizations or /tagger?dataset=<id>. No full URLs. Path wins over tab when both are given."
+            "/optimizations. No full URLs. Path wins over tab when both are given."
         ),
     )
 

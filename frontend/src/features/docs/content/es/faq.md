@@ -30,7 +30,7 @@ Puedes subir archivos CSV, JSON, `.xlsx` y `.xls`. En los archivos de Excel, Sky
 
 ### Mis datos no tienen etiquetas. ¿Qué puedo hacer?
 
-Usa el etiquetador. Puedes etiquetar las filas tú mismo, o dejar que un modelo de IA las etiquete mientras revisas su trabajo. Consulta [Etiquetar datos con el etiquetador](/docs/guides/tagger).
+Pide al agente que etiquete el conjunto de datos. El agente crea una vista de etiquetado para él. Allí etiquetas las filas tú mismo, o dejas que un modelo de IA sugiera etiquetas mientras las revisas. Consulta el [panel del agente](/docs/guides/agent-panel).
 
 ### ¿Quién puede ver mis ejecuciones y mis conjuntos de datos?
 

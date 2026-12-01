@@ -41,7 +41,6 @@ from core.storage.models import (
     LogEntryModel,
     RunCallModel,
     StoragePackModel,
-    TaggingSessionModel,
     TreeObjectModel,
 )
 from core.storage.remote import RemoteDBJobStore
@@ -414,43 +413,6 @@ def test_category_items_lists_staged_uploads(store: _SQLiteJobStore) -> None:
     assert items[0].bytes > 0
 
 
-def _insert_tagging_session(store: _SQLiteJobStore, *, session_id: str, username: str, name: str, rows: list) -> None:
-    """Insert a labeling session row directly for storage-accounting tests.
-
-    Args:
-        store: The job store.
-        session_id: The labeling session id.
-        username: The owner username.
-        name: The session name.
-        rows: The session rows.
-    """
-    with store._session_factory() as session:
-        session.add(
-            TaggingSessionModel(
-                id=session_id,
-                username=username,
-                name=name,
-                config={},
-                columns=["q"],
-                data=rows,
-                annotations={"0": "yes"},
-                row_count=len(rows),
-            )
-        )
-        session.commit()
-
-
-def test_tagging_sessions_count_toward_storage(store: _SQLiteJobStore) -> None:
-    """A labeling session's rows and labels land in their own breakdown category and the total."""
-    _insert_tagging_session(store, session_id="ts-1", username="alice", name="Labels", rows=[{"q": "x" * 200}])
-
-    usage = compute_user_storage(store.engine, "alice")
-    assert usage.breakdown["tagging_sessions"] > 200
-    assert usage.total == sum(usage.breakdown.values())
-    assert usage.counts["tagging_sessions"] == 1
-    assert compute_user_storage(store.engine, "bob").breakdown["tagging_sessions"] == 0
-
-
 def test_chat_media_counts_toward_agent_chats(store: _SQLiteJobStore) -> None:
     """Unsent chat media bytes land in the owner's chat category and total, with no cleanup item."""
     with store._session_factory() as session:
@@ -529,19 +491,6 @@ def test_storage_measure_sweeps_stale_unsent_chat_media(store: _SQLiteJobStore) 
     with store._session_factory() as session:
         assert [row.id for row in session.query(ChatMediaModel)] == ["recent"]
     assert usage.total == 1000
-
-
-def test_category_items_lists_tagging_sessions(store: _SQLiteJobStore) -> None:
-    """The tagging_sessions category lists sessions whose sizes sum to the category total."""
-    _insert_tagging_session(store, session_id="ts-small", username="alice", name="Small", rows=[{"q": "1"}])
-    _insert_tagging_session(store, session_id="ts-big", username="alice", name="Big", rows=[{"q": "y" * 500}])
-
-    items = compute_user_storage_category_items(store.engine, "alice", "tagging_sessions")
-    assert [item.id for item in items] == ["ts-big", "ts-small"]
-    assert {item.type for item in items} == {"tagging_session"}
-    assert (
-        sum(item.bytes for item in items) == compute_user_storage(store.engine, "alice").breakdown["tagging_sessions"]
-    )
 
 
 def test_storage_counts_cover_every_category(store: _SQLiteJobStore) -> None:

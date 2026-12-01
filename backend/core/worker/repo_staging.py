@@ -2619,7 +2619,7 @@ def _dockerfile_image(
         raise BoxImageError(f"{label}: {error}") from error
     record = {"source": source, "input_hash": input_hash}
     found = store.find_image_build(username, input_hash)
-    if found is not None and _still_held(registry, kind, request.owner, found["image"]):
+    if found is not None and still_held(registry, kind, request.owner, found["image"]):
         return {
             "image": found["image"],
             "digest": _digest(found["image"]),
@@ -2697,7 +2697,7 @@ def _dockerfile_image(
     return {"image": outcome.image, "digest": outcome.digest, **record, "build_log": f"image-build:{build_id}"}
 
 
-def _still_held(registry: ImageRegistry | None, builder: str, owner: str, image: str) -> bool:
+def still_held(registry: ImageRegistry | None, builder: str, owner: str, image: str) -> bool:
     """Check that a reused build's image still exists where the builder puts it.
 
     Args:

@@ -93,10 +93,6 @@ El ajuste **Ejecutar el proponente en mi CLI** controla dónde se ejecuta el age
 > [!WARNING]
 > Con **Acceso total**, la CLI puede leer, cambiar y eliminar cualquier archivo al que tú puedas acceder, y conectarse a la red. El modo acceptEdits de Claude no aísla la red, ni siquiera con **Solo el espacio de trabajo**.
 
-### Etiquetado en la app
-
-El etiquetado con IA en la app para Mac necesita tu propia clave del proveedor. Elige un modelo en **Tu propia clave**. Consulta [Etiquetar datos con el etiquetador](/docs/guides/tagger).
-
 ## Vincular tu cuenta de Skynet
 
 Puedes usar la app sin una cuenta. Para ello, haz clic en **Use without signing in**. Para sincronizar con tu cuenta alojada, vincula la app.

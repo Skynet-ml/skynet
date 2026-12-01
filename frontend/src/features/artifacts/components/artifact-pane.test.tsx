@@ -39,11 +39,8 @@ Object.assign(globalThis, {
   // By default the pane's artifact read never answers, so the tab stays in its loading state.
   fetch: (url: string) => respond(String(url)),
 });
-// The deployment's artifacts setting reads as on; any other read never answers.
-const RESPOND = (url: string) =>
-  url.includes("/account/experience")
-    ? Promise.resolve(Response.json({ artifacts_enabled: true }))
-    : new Promise<Response>(() => {});
+// By default no read answers.
+const RESPOND = (_url: string) => new Promise<Response>(() => {});
 let respond: (url: string) => Promise<Response> = RESPOND;
 after(() => dom.window.close());
 const { createRoot } = await import("react-dom/client");
@@ -58,14 +55,15 @@ const {
   "../hooks/use-artifacts"
 );
 const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { apiUrl } = await import("@/shared/lib/api");
 const { PaneHost } = await import("./PaneHost");
 const CHANGES_TEXT = "changes-pane";
 // The tab row's select buttons; each close button carries an aria-label.
 const TAB = '[role="group"] button:not([aria-label])';
 const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
-const { useArtifactsEnabled } = await import("../hooks/use-artifacts-enabled");
-const { ArtifactFrame } = await import("./ArtifactFrame");
+const { AppFrame, ArtifactFrame } = await import("./ArtifactFrame");
 const { FRAME_ERROR, FRAME_LEFT, FRAME_READY } = await import("../lib/frame-document");
+const { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT, BRIDGE_REQUEST } = await import("../lib/bridge-protocol");
 const { ArtifactCode, ArtifactPreview } = await import("./renderers");
 const { ArtifactHeader } = await import("./ArtifactHeader");
 
@@ -171,59 +169,6 @@ void it("a tab close keeps focus: on the selected tab, then on the Changes pane"
   assert.ok(document.activeElement?.textContent?.includes(CHANGES_TEXT));
   assert.notEqual(document.activeElement, document.body);
   await view.unmount();
-});
-
-void it("a fresh card waits for the switch, then opens its artifact once the switch reads as on", async () => {
-  let switchOn: (r: Response) => void = () => {};
-  respond = (url) =>
-    url.includes("/account/experience")
-      ? new Promise<Response>((r) => (switchOn = r))
-      : new Promise<Response>(() => {});
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const card = (
-    <ArtifactCard
-      call={
-        {
-          id: "c-switch",
-          tool: "create_artifact",
-          status: "done",
-          startedAt: 0,
-          endedAt: Date.now(),
-          payload: { result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 } },
-        } as never
-      }
-    />
-  );
-  await act(async () => root.render(<><PaneHost changes={<p>{CHANGES_TEXT}</p>} />{card}</>));
-  assert.equal(host.querySelector('[role="group"]'), null, "no open while the switch loads");
-  await act(async () => switchOn(Response.json({ artifacts_enabled: true })));
-  await act(async () => new Promise<void>((r) => setTimeout(r, 0)));
-  assert.ok(host.querySelector('[role="group"]'), "the artifact opens once the switch is on");
-  respond = RESPOND;
-  await act(async () => root.unmount());
-  host.remove();
-});
-
-void it("until the artifacts setting reads as on, a finished card is a plain label", () => {
-  const html = renderToStaticMarkup(
-    <ArtifactCard
-      call={{
-        id: "c1",
-        tool: "create_artifact",
-        status: "done",
-        startedAt: 0,
-        endedAt: 0,
-        payload: {
-          arguments: { title: "Plan", kind: "markdown", content: "# Plan" },
-          result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 },
-        },
-      } as never}
-    />,
-  );
-  assert.doesNotMatch(html, /<button/);
-  assert.match(html, />Plan</);
 });
 
 const flush = () => act(async () => new Promise<void>((r) => setTimeout(r, 0)));
@@ -594,14 +539,10 @@ void it("a version that is not in the versions list shows the latest, not a load
   await view.unmount();
 });
 
-void it("the switch turning on keeps the same Changes pane mounted", async () => {
-  const view = await mount(<PaneHost enabled={false} changes={<p id="changes">{CHANGES_TEXT}</p>} />);
+void it("a width change keeps the same Changes pane mounted", async () => {
+  const view = await mount(<PaneHost changes={<p id="changes">{CHANGES_TEXT}</p>} />);
   const before = view.host.querySelector("#changes");
-  await act(async () => void openArtifact({ id: "a1", title: "Plan" }));
-  assert.equal(view.host.querySelector('[role="group"]'), null, "off ignores the chat's artifacts");
-  await view.render(<PaneHost enabled changes={<p id="changes">{CHANGES_TEXT}</p>} />);
-  assert.equal(view.host.querySelector("#changes"), before);
-  await view.render(<PaneHost enabled phone changes={<p id="changes">{CHANGES_TEXT}</p>} />);
+  await view.render(<PaneHost phone changes={<p id="changes">{CHANGES_TEXT}</p>} />);
   assert.equal(view.host.querySelector("#changes"), before);
   await view.unmount();
 });
@@ -647,15 +588,13 @@ void it("on a phone the dialog closes when the agent moves the wizard to another
 void it("after a call saves, the pane does not show the version before it", async () => {
   let answer = "OLD_TEXT";
   respond = (url) =>
-    url.includes("/account/experience")
-      ? RESPOND(url)
-      : answer === "wait"
-        ? new Promise<Response>(() => {})
-        : Promise.resolve(
-            url.endsWith("/versions")
-              ? Response.json([])
-              : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: `# ${answer}`, latest_version: 1 }),
-          );
+    answer === "wait"
+      ? new Promise<Response>(() => {})
+      : Promise.resolve(
+          url.endsWith("/versions")
+            ? Response.json([])
+            : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: `# ${answer}`, latest_version: 1 }),
+        );
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1" }));
   await flush();
@@ -694,13 +633,11 @@ const finished = (over: Record<string, unknown> = {}) =>
 
 // The agent's tools save versions with no message id, so the chat card alone decides "Show in chat".
 const NO_MESSAGE = (url: string) =>
-  url.includes("/account/experience")
-    ? RESPOND(url)
-    : Promise.resolve(
-        url.endsWith("/versions")
-          ? Response.json([{ artifact_id: "a1", number: 1, content: "# v1", message_id: null, created_at: "" }])
-          : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: "# v1", latest_version: 1 }),
-      );
+  Promise.resolve(
+    url.endsWith("/versions")
+      ? Response.json([{ artifact_id: "a1", number: 1, content: "# v1", message_id: null, created_at: "" }])
+      : Response.json({ id: "a1", title: "Plan", kind: "markdown", content: "# v1", latest_version: 1 }),
+  );
 
 void it("Show in chat shows while the version's chat card is on the page, and goes with the card", async () => {
   respond = NO_MESSAGE;
@@ -948,7 +885,7 @@ void it("with no pane on screen a card click opens the artifact full screen", as
   await view.unmount();
 });
 
-void it("with the switch on, a finished card is a button that names the artifact", async () => {
+void it("a finished card is a button that names the artifact", async () => {
   const view = await mount(<ArtifactCard call={finished({ id: "c-button", endedAt: 0 })} />);
   await flush();
   const button = view.host.querySelector("button");
@@ -978,7 +915,6 @@ void it("every card state's title takes its direction from its own text and fill
   };
   const result = { id: "a1", title: TITLE, kind: "markdown", latest_version: 1 };
   const states = {
-    label: markup(call({ status: "done", endedAt: 0, payload: { result } })),
     writing: markup(call({ id: "c-dir-run", payload: { arguments: { title: TITLE } } })),
     failed: markup(call({ status: "error", endedAt: 0, payload: { arguments: { title: TITLE } } })),
   };
@@ -1376,9 +1312,6 @@ void it("a saved call from another chat does not take a running placeholder's ta
 });
 
 void it("a fresh card opens its artifact in a pane that mounts in the same commit after it", async () => {
-  function Host() {
-    return <PaneHost enabled={useArtifactsEnabled()} changes={<p>{CHANGES_TEXT}</p>} />;
-  }
   const view = await mount(
     <>
       <ArtifactCard
@@ -1389,7 +1322,7 @@ void it("a fresh card opens its artifact in a pane that mounts in the same commi
           payload: { result: { id: "a1", title: "Plan", kind: "markdown", latest_version: 1 } },
         })}
       />
-      <Host />
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
     </>,
   );
   await flush();
@@ -1528,6 +1461,37 @@ void it("a preview that moves its frame to another page loses the frame and repo
   // New content gets a new frame.
   await view.render(frame("<p>fixed"));
   assert.ok(view.host.querySelector("iframe"));
+  await view.unmount();
+});
+
+void it("a frame that moves to another page closes its open job question", async () => {
+  // A document.open() clears the page's leave listener, so no leave message comes before the move.
+  const asked: string[] = [];
+  const closed: string[] = [];
+  const onAsk = (event: Event) => asked.push((event as CustomEvent<{ id: string }>).detail.id);
+  const onClose = (event: Event) => closed.push((event as CustomEvent<string>).detail);
+  window.addEventListener(ARTIFACT_QUESTION_EVENT, onAsk);
+  window.addEventListener(ARTIFACT_QUESTION_CLOSE_EVENT, onClose);
+  const view = await mount(
+    <ArtifactFrame kind="html" content="<p>x" title="T" artifactId="a1" onError={() => {}} />,
+  );
+  await flush();
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const post = (data: unknown) =>
+    act(async () => {
+      window.dispatchEvent(new dom.window.MessageEvent("message", { data, source: iframe.contentWindow }));
+    });
+  await post({ type: FRAME_READY, token });
+  await post({ type: BRIDGE_REQUEST, token, id: "r1", method: "jobs.start", params: { kind: "script", command: "ls" } });
+  assert.equal(asked.length, 1, "the start asks in the chat");
+  await act(async () => void iframe.dispatchEvent(new dom.window.Event("load")));
+  await flush();
+  assert.equal(view.host.querySelector("iframe"), null, "the frame goes");
+  assert.deepEqual(closed, asked, "the question closes with the frame");
+  window.removeEventListener(ARTIFACT_QUESTION_EVENT, onAsk);
+  window.removeEventListener(ARTIFACT_QUESTION_CLOSE_EVENT, onClose);
   await view.unmount();
 });
 
@@ -1807,4 +1771,51 @@ void it("a header title with no letter leaves the title group in the UI directio
   assert.equal(h2?.getAttribute("dir"), null);
   assert.equal(h2?.parentElement?.getAttribute("dir"), null);
   await view.unmount();
+});
+
+// SKY-1055: an app is a static bundle. The pane shows its index.html in the html sandbox, with no server and no frame src.
+void it("a built app shows its bundle in a srcdoc frame with scripts and no same origin", async () => {
+  const realTimeout = globalThis.setTimeout;
+  // The build poll waits 2 seconds; the test runs it at once.
+  globalThis.setTimeout = ((f: () => void, ms?: number) =>
+    realTimeout(f, (ms ?? 0) >= 2000 ? 1 : ms)) as typeof setTimeout;
+  const calls: string[] = [];
+  const built = {
+    state: "built",
+    version: 1,
+    network: false,
+    error_code: null,
+    log_tail: null,
+    frame_path: "/artifacts/a1/runtime/frame/t/",
+    entry_html: '<div id="root"></div><script src="./app.js"></script>',
+  };
+  respond = (url: string) => {
+    if (url.includes("/runtime/open")) {
+      calls.push("open");
+      return Promise.resolve(Response.json({ ...built, state: "building", frame_path: null, entry_html: null }));
+    }
+    if (url.includes("/runtime/status")) {
+      calls.push("status");
+      return Promise.resolve(Response.json(built));
+    }
+    return RESPOND(url);
+  };
+  try {
+    const view = await mount(<AppFrame artifactId="a1" content="{}" title="App" onError={() => {}} />);
+    for (let i = 0; i < 50 && !view.host.querySelector("iframe"); i++) await flush();
+    const frame = view.host.querySelector("iframe");
+    assert.ok(frame, "the pane shows the built bundle");
+    assert.deepEqual(calls, ["open", "status"]);
+    assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+    assert.equal(frame.getAttribute("src"), null, "the frame loads no page from the API");
+    const doc = frame.getAttribute("srcdoc") ?? "";
+    assert.ok(doc.includes('<div id="root"></div>'), "the frame holds the bundle's index.html");
+    const base = new URL(apiUrl(built.frame_path), window.location.href).href;
+    assert.ok(doc.includes(`<base href="${base}">`), "relative URLs resolve against the bundle's frame route");
+    assert.ok(doc.includes(`connect-src ${base}`), "the page may fetch only the bundle's own files");
+    await view.unmount();
+  } finally {
+    globalThis.setTimeout = realTimeout;
+    respond = RESPOND;
+  }
 });

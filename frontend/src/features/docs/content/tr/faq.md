@@ -30,7 +30,7 @@ CSV, JSON, `.xlsx` ve `.xls` dosyaları yükleyebilirsiniz. Excel dosyalarında 
 
 ### Verilerimde etiket yok. Ne yapabilirim?
 
-Etiketleyiciyi kullanın. Satırları kendiniz etiketleyebilir veya bir yapay zekâ modelinin etiketlemesine izin verip işini gözden geçirebilirsiniz. [Etiketleyiciyle veri etiketleme](/docs/guides/tagger) sayfasına bakın.
+Aracıdan veri kümesini etiketlemesini isteyin. Aracı, veri kümesi için bir etiketleme görünümü oluşturur. Orada satırları kendiniz etiketleyebilir veya bir yapay zekâ modelinin etiket önermesine izin verip önerileri gözden geçirebilirsiniz. [Aracı paneli](/docs/guides/agent-panel) sayfasına bakın.
 
 ### Çalıştırmalarımı ve veri kümelerimi kim görebilir?
 

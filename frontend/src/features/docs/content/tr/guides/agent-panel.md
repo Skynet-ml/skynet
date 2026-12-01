@@ -29,7 +29,6 @@ Ajan şunları okuyabilir:
 - Çalıştırmalarınızı, günlüklerini ve test sonuçlarını.
 - Analizleri ve cüzdan bakiyenizi.
 - Kitaplığınızdaki veri kümelerini ve herkese açık arama sonuçlarını.
-- Etiketleme oturumlarınızı (salt okunur).
 - Örnek veri kümelerini, motor kataloğunu ve optimize edici kataloğunu.
 
 Ajan işlem de yapabilir. Güvenli işlemler şunlardır:

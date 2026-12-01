@@ -7,7 +7,6 @@ from unittest.mock import patch
 import pytest
 
 from core.api.app import create_app
-from core.config import settings
 from core.registry.core import ServiceRegistry
 from core.service_gateway.agents.generalist import (
     _ALWAYS_TOOLS,
@@ -64,12 +63,7 @@ def agent_tool_names() -> set[str]:
     Returns:
         The set of tool names the generalist's MCP session can list.
     """
-    # The artifact routes exist only with the switch on (SKY-1046).
-    with (
-        patch("core.api.app.get_job_store"),
-        patch("core.api.app.get_worker"),
-        patch.object(settings, "artifacts_enabled", True),
-    ):
+    with patch("core.api.app.get_job_store"), patch("core.api.app.get_worker"):
         app = create_app(registry=ServiceRegistry())
     names: set[str] = set()
     for operations in app.openapi()["paths"].values():

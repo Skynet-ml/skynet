@@ -11,7 +11,6 @@ import {
   openArtifact,
   publishArtifactDraft,
   titleDir,
-  useArtifactsEnabled,
   useChatCard,
   type ArtifactKind,
 } from "@/features/artifacts";
@@ -92,8 +91,6 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const info = artifactCallInfo(call);
   const { id, title, kind, version, content } = info;
   const running = call.status === "running";
-  // With the deployment's artifacts setting off there is no pane and no artifact route, so the card opens nothing.
-  const enabled = useArtifactsEnabled();
   // A saved chat stores a write it never finished as "done" with no end time.
   const unfinished = call.status === "done" && call.endedAt === null;
   // The version the card shows full screen, when no pane is on screen to take it.
@@ -128,7 +125,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const ended = !running && !saved;
   const cardRef = React.useRef<HTMLButtonElement>(null);
   // The same condition as the button's `data-artifact-card` below.
-  useChatCard(enabled && saved && version !== null ? cardKey(saved, version) : null, cardRef);
+  useChatCard(saved && version !== null ? cardKey(saved, version) : null, cardRef);
   React.useEffect(() => {
     if (ended) endArtifactDraft({ callId: call.id, artifactId: id, failed: true });
   }, [ended, call.id, id]);
@@ -159,13 +156,13 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   }, [call.id, call.tool, placeholder]);
 
   React.useEffect(() => {
-    if (!enabled || running || ended || !id || autoOpened.has(call.id)) return;
+    if (running || ended || !id || autoOpened.has(call.id)) return;
     autoOpened.add(call.id);
     // Here the call is "done" and not unfinished, so it has an end time.
     if (stale(call.endedAt)) return;
     // The pane can mount in the same commit after this card, so the open waits for its listeners.
     queueMicrotask(() => openArtifact({ id, callId: call.id, title, kind }));
-  }, [enabled, running, ended, id, call.id, call.endedAt, title, kind]);
+  }, [running, ended, id, call.id, call.endedAt, title, kind]);
 
   const name = title || msg("artifacts.untitled");
   const meta = [
@@ -176,18 +173,6 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     .join(" · ");
   const box =
     "flex w-full items-center gap-3 rounded-xl border border-border bg-card px-3 py-2 text-start";
-
-  if (!enabled && !running && !ended) {
-    return (
-      <div className={box}>
-        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="flex min-w-0 flex-1 flex-col items-start">
-          <span dir={titleDir(name)} className="block w-full truncate text-sm font-medium text-foreground">{name}</span>
-          <span className="block text-xs text-muted-foreground">{meta}</span>
-        </span>
-      </div>
-    );
-  }
 
   if (!saved) {
     const failed = !running;

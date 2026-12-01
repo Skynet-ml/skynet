@@ -495,6 +495,25 @@
     "artifacts.bridge.model_pending": "Стоимость предыдущего вызова модели ещё не рассчитана. Повторите попытку через минуту.",
     "artifacts.bridge.model_refused": "Поставщик модели отклонил вызов.",
     "artifacts.bridge.connector_grant_needed": "Разрешите в чате этому артефакту использовать {connector_name}, затем снова используйте артефакт.",
-    "artifacts.bridge.connector_bad_args": "Аргументы не подходят для инструмента {tool}."
+    "artifacts.bridge.connector_bad_args": "Аргументы не подходят для инструмента {tool}.",
+    "artifacts.jobs.not_found": "Задача не существует.",
+    "artifacts.jobs.max_runtime": "Максимальное время работы задачи: {max} с.",
+    "artifacts.jobs.bad_request": "Задаче скрипта нужна команда. Задаче агента нужны промпт и модель.",
+    "artifacts.jobs.bad_files": "Файлы задачи недействительны. Используйте относительные пути и текстовое содержимое.",
+    "artifacts.jobs.limit_artifact": "У этого артефакта уже есть активные задачи: {max}. Остановите одну или дождитесь, пока одна завершится.",
+    "artifacts.jobs.limit_user": "У вас уже есть активные задачи: {max}. Остановите одну или дождитесь, пока одна завершится.",
+    "artifacts.jobs.not_messageable": "Сообщения может получать только выполняющаяся задача агента.",
+    "artifacts.jobs.token_invalid": "Токен задачи недействителен, или задача завершилась.",
+    "artifacts.jobs.token_scope": "Токен задачи относится к другому артефакту.",
+    "artifacts.runtime.not_app": "Этот артефакт не является приложением.",
+    "artifacts.runtime.invalid_manifest": "Манифест приложения недействителен: {reason}",
+    "artifacts.runtime.budget_needed": "У этого приложения нет бюджета. Задайте лимит в чате, затем снова откройте приложение.",
+    "artifacts.runtime.cap_reached": "Это приложение потратило {spent_cents} центов из лимита {cap_cents} центов. Повысьте лимит в чате, затем снова откройте приложение.",
+    "artifacts.runtime.unavailable": "Приложение сейчас недоступно. Повторите попытку.",
+    "artifacts.runtime.ticket": "Срок действия ссылки на приложение истёк. Снова откройте приложение.",
+    "artifacts.runtime.build_failed": "Сборка приложения не удалась. Отправьте журнал агенту, чтобы он её исправил.",
+    "artifacts.runtime.image_build_failed": "Сборка образа приложения не удалась. Отправьте журнал агенту, чтобы он её исправил.",
+    "artifacts.runtime.image_unsupported": "Этот сервер не может собрать собственный образ для приложения.",
+    "artifacts.runtime.network_unsupported": "Этот сервер не может дать приложению доступ к сети."
   }
 }

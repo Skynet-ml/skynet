@@ -41,14 +41,14 @@ test("parseAgentPreferencePatch handles nested JSON and ignores invalid fields",
       JSON.stringify({
         result: {
           updates: {
-            tagger_assist: false,
+            wizard_split_mode: "manual",
             wizard_code_assist: "unknown",
             unsupported: true,
           },
         },
       }),
     ),
-    { taggerAssist: false },
+    { wizardSplitMode: "manual" },
   );
 });
 
@@ -60,7 +60,7 @@ test("the retired expand-advanced pref is gone: no key, no default, agent patche
 });
 
 test("readPref falls back to the default outside the browser", () => {
-  assert.equal(readPref("taggerAssist"), true);
+  assert.equal(readPref("agentTrustMode"), "ask");
 });
 
 test("new optimizations default to Auto, the catalog's models and the wizard's own budget", () => {

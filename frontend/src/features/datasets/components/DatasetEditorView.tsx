@@ -5,7 +5,7 @@ import { RolePill } from "@/shared/ui/role-pill";
 import { BackLink } from "@/shared/ui/back-link";
 import * as React from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
   ArrowClockwise,
@@ -17,7 +17,6 @@ import {
   CircleNotch,
   Copy,
   Plus,
-  Tag,
   Trash,
   WarningCircle,
   X,
@@ -148,7 +147,7 @@ type HistEntry = { snap: Snap; anchor?: CellRef };
 
 /**
  * Spreadsheet-style editor for one library dataset: edit cells, add/delete/
- * duplicate rows, add/delete/rename columns — or hand the rows to the tagger.
+ * duplicate rows, add/delete/rename columns.
  * Editing follows the Google-Sheets grammar: every change auto-saves (debounced
  * whole-dataset PUT, since edits replace the row set in place the dataset keeps
  * its identity, shares and links), Cmd/Ctrl+Z undoes and Cmd/Ctrl+Shift+Z
@@ -161,7 +160,6 @@ type HistEntry = { snap: Snap; anchor?: CellRef };
  */
 export function DatasetEditorView() {
   const { id } = useParams<{ id: string }>();
-  const router = useRouter();
   const { data: session, status } = useSession();
   const [state, setState] = React.useState<EditorState>({ mode: "loading" });
   const [page, setPage] = React.useState(0);
@@ -970,30 +968,6 @@ export function DatasetEditorView() {
             filename: name || "dataset",
           })}
         />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() =>
-                  router.push(`/tagger?dataset=${id}&name=${encodeURIComponent(name ?? "")}`)
-                }
-                disabled={saveState !== "saved"}
-                aria-label={msg("datasets.editor.tag")}
-              >
-                <Tag className="size-4" />
-              </Button>
-            </span>
-          </TooltipTrigger>
-          {/* The label lives in the tooltip now that the button is icon-only;
-              while it's disabled the dirty hint explains why instead. */}
-          <TooltipContent>
-            {saveState !== "saved"
-              ? msg("datasets.editor.tag_dirty_hint")
-              : msg("datasets.editor.tag")}
-          </TooltipContent>
-        </Tooltip>
         {summary?.role === "owner" && <DatasetShareDialog datasetId={id} />}
       </div>
 

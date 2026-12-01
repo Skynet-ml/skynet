@@ -51,7 +51,7 @@ def test_get_returns_empty_profile_for_new_account() -> None:
     response = client.get("/account/experience")
 
     assert response.status_code == 200
-    assert response.json() == {"level": None, "intake_completed": False, "intake": None, "artifacts_enabled": False}
+    assert response.json() == {"level": None, "intake_completed": False, "intake": None}
 
 
 def test_get_without_account_row_does_not_create_one() -> None:
@@ -62,7 +62,6 @@ def test_get_without_account_row_does_not_create_one() -> None:
         "level": None,
         "intake_completed": False,
         "intake": None,
-        "artifacts_enabled": False,
     }
     with Session(engine) as session:
         assert session.get(UserModel, _USER) is None
@@ -82,7 +81,7 @@ def test_patch_level_persists_and_leaves_intake_alone() -> None:
     response = client.patch("/account/experience", json={"level": "expert"})
 
     assert response.status_code == 200
-    assert response.json() == {"level": "expert", "intake_completed": False, "intake": None, "artifacts_enabled": False}
+    assert response.json() == {"level": "expert", "intake_completed": False, "intake": None}
     with Session(engine) as session:
         row = session.get(UserModel, _USER)
         assert row is not None
@@ -100,7 +99,7 @@ def test_intake_completed_stamps_and_clears() -> None:
     )
 
     assert done.status_code == 200
-    assert done.json() == {"level": "guided", "intake_completed": True, "intake": answers, "artifacts_enabled": False}
+    assert done.json() == {"level": "guided", "intake_completed": True, "intake": answers}
     with Session(engine) as session:
         row = session.get(UserModel, _USER)
         assert row is not None
@@ -108,7 +107,7 @@ def test_intake_completed_stamps_and_clears() -> None:
 
     rerun = client.patch("/account/experience", json={"intake_completed": False})
 
-    assert rerun.json() == {"level": "guided", "intake_completed": False, "intake": answers, "artifacts_enabled": False}
+    assert rerun.json() == {"level": "guided", "intake_completed": False, "intake": answers}
     with Session(engine) as session:
         row = session.get(UserModel, _USER)
         assert row is not None
@@ -125,7 +124,6 @@ def test_patch_creates_a_row_for_an_identity_without_one() -> None:
         "level": "standard",
         "intake_completed": True,
         "intake": None,
-        "artifacts_enabled": False,
     }
     with Session(engine) as session:
         row = session.get(UserModel, _USER)

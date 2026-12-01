@@ -495,6 +495,25 @@
     "artifacts.bridge.model_pending": "لم تتم تسوية تكلفة استدعاء سابق للنموذج بعد. حاول مرة أخرى بعد لحظة.",
     "artifacts.bridge.model_refused": "رفض مزوّد النموذج الاستدعاء.",
     "artifacts.bridge.connector_grant_needed": "اسمح لهذا العنصر باستخدام {connector_name} في الدردشة، ثم استخدم العنصر مرة أخرى.",
-    "artifacts.bridge.connector_bad_args": "الوسائط لا تناسب الأداة {tool}."
+    "artifacts.bridge.connector_bad_args": "الوسائط لا تناسب الأداة {tool}.",
+    "artifacts.jobs.not_found": "المهمة غير موجودة.",
+    "artifacts.jobs.max_runtime": "يمكن أن تعمل المهمة {max} ثانية على الأكثر.",
+    "artifacts.jobs.bad_request": "تحتاج مهمة النص البرمجي إلى أمر. تحتاج مهمة الوكيل إلى موجّه ونموذج.",
+    "artifacts.jobs.bad_files": "ملفات المهمة غير صالحة. استخدم مسارات نسبية ومحتوى نصيًا.",
+    "artifacts.jobs.limit_artifact": "لدى هذا العنصر {max} مهام نشطة بالفعل. أوقف واحدة، أو انتظر حتى تنتهي إحداها.",
+    "artifacts.jobs.limit_user": "لديك {max} مهام نشطة بالفعل. أوقف واحدة، أو انتظر حتى تنتهي إحداها.",
+    "artifacts.jobs.not_messageable": "يمكن فقط لمهمة وكيل قيد التشغيل تلقي الرسائل.",
+    "artifacts.jobs.token_invalid": "رمز المهمة غير صالح، أو انتهت المهمة.",
+    "artifacts.jobs.token_scope": "رمز المهمة مخصص لعنصر آخر.",
+    "artifacts.runtime.not_app": "هذا العنصر ليس تطبيقًا.",
+    "artifacts.runtime.invalid_manifest": "ملف إعدادات التطبيق غير صالح: {reason}",
+    "artifacts.runtime.budget_needed": "لا توجد ميزانية لهذا التطبيق. حدّد حدًا أقصى في المحادثة، ثم افتح التطبيق مرة أخرى.",
+    "artifacts.runtime.cap_reached": "أنفق هذا التطبيق {spent_cents} سنتًا من حدّه الأقصى البالغ {cap_cents} سنتًا. ارفع الحد في المحادثة، ثم افتح التطبيق مرة أخرى.",
+    "artifacts.runtime.unavailable": "التطبيق غير متاح الآن. أعد المحاولة.",
+    "artifacts.runtime.ticket": "انتهت صلاحية رابط التطبيق. افتح التطبيق مرة أخرى.",
+    "artifacts.runtime.build_failed": "فشل بناء التطبيق. أرسل السجل إلى الوكيل لإصلاحه.",
+    "artifacts.runtime.image_build_failed": "فشل بناء صورة التطبيق. أرسل السجل إلى الوكيل لإصلاحها.",
+    "artifacts.runtime.image_unsupported": "لا يستطيع هذا الخادم بناء صورة مخصصة للتطبيق.",
+    "artifacts.runtime.network_unsupported": "لا يستطيع هذا الخادم منح التطبيق وصولًا إلى الشبكة."
   }
 }

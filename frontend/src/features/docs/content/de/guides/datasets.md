@@ -51,7 +51,6 @@ Die Bibliothek listet Ihre Datensätze auf. Mit **Nach Namen suchen** filtern Si
 
 Wenn Sie einen Datensatz auswählen, erscheinen diese Aktionen:
 
-- **Diesen Datensatz taggen** öffnet den [Tagger](/docs/guides/tagger) mit diesem Datensatz.
 - **Daten bearbeiten** öffnet den Datensatz-Editor.
 - **Teilen** öffnet den Freigabedialog.
 - **Umbenennen** ändert den Namen des Datensatzes.
@@ -88,9 +87,9 @@ Klicken Sie auf **Zurück zur Bibliothek**, wenn Sie fertig sind.
 
 Haben Sie bei einem geteilten Datensatz die Rolle Betrachter, öffnet sich der Editor im Nur-Lese-Modus. Um die Daten zu ändern, bitten Sie den Eigentümer um die Rolle Bearbeiter oder verwenden Sie **Kopie speichern**.
 
-### Mit KI taggen
+### Mit dem Agenten labeln
 
-Der Editor hat die Aktion **Mit KI taggen**. Sie öffnet den Tagger, in dem ein KI-Modell Ihnen beim Hinzufügen von Labels hilft. Siehe [Daten mit dem Tagger labeln](/docs/guides/tagger).
+Um Labels hinzuzufügen, bitten Sie den Agenten im [Agentenbereich](/docs/guides/agent-panel), den Datensatz zu labeln. Der Agent erstellt dafür eine Label-Ansicht.
 
 ## Spaltenrollen festlegen
 
@@ -153,5 +152,5 @@ Mit **Eigentum übertragen** geben Sie den Datensatz an eine andere Person weite
 ## Nächste Schritte
 
 - [Starten Sie einen Durchlauf](/docs/guides/submit) mit Ihrem Datensatz.
-- [Labeln Sie Daten mit dem Tagger](/docs/guides/tagger), wenn Ihre Zeilen noch keine Labels haben.
+- [Bitten Sie den Agenten, Ihre Daten zu labeln](/docs/guides/agent-panel), wenn Ihre Zeilen noch keine Labels haben.
 - Lesen Sie mehr über [Scorer](/docs/concepts/scorers), um festzulegen, wie Skynet Ausgaben vergleicht.

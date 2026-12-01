@@ -495,6 +495,25 @@
     "artifacts.bridge.model_pending": "之前一次模型调用的费用尚未结算。请稍后重试。",
     "artifacts.bridge.model_refused": "模型提供方拒绝了此调用。",
     "artifacts.bridge.connector_grant_needed": "请在对话中允许此成品使用 {connector_name}，然后再次使用此成品。",
-    "artifacts.bridge.connector_bad_args": "参数不适用于 {tool} 工具。"
+    "artifacts.bridge.connector_bad_args": "参数不适用于 {tool} 工具。",
+    "artifacts.jobs.not_found": "任务不存在。",
+    "artifacts.jobs.max_runtime": "任务最多可运行 {max} 秒。",
+    "artifacts.jobs.bad_request": "脚本任务需要命令。智能体任务需要提示词和模型。",
+    "artifacts.jobs.bad_files": "任务文件无效。请使用相对路径和文本内容。",
+    "artifacts.jobs.limit_artifact": "此产物已有 {max} 个活跃任务。请停止一个，或等待一个结束。",
+    "artifacts.jobs.limit_user": "你已有 {max} 个活跃任务。请停止一个，或等待一个结束。",
+    "artifacts.jobs.not_messageable": "只有运行中的智能体任务才能接收消息。",
+    "artifacts.jobs.token_invalid": "任务令牌无效，或任务已结束。",
+    "artifacts.jobs.token_scope": "此任务令牌属于另一个产物。",
+    "artifacts.runtime.not_app": "此产物不是应用。",
+    "artifacts.runtime.invalid_manifest": "应用清单无效：{reason}",
+    "artifacts.runtime.budget_needed": "此应用没有预算。请在聊天中设置上限，然后再次打开应用。",
+    "artifacts.runtime.cap_reached": "此应用已花费 {spent_cents} 美分，上限为 {cap_cents} 美分。请在聊天中提高上限，然后再次打开应用。",
+    "artifacts.runtime.unavailable": "应用现在不可用。请重试。",
+    "artifacts.runtime.ticket": "应用链接已过期。请再次打开应用。",
+    "artifacts.runtime.build_failed": "应用构建失败。请把日志发送给智能体来修复。",
+    "artifacts.runtime.image_build_failed": "应用镜像构建失败。请把日志发送给智能体来修复。",
+    "artifacts.runtime.image_unsupported": "此服务器无法为应用构建自定义镜像。",
+    "artifacts.runtime.network_unsupported": "此服务器无法为应用开启网络访问。"
   }
 }

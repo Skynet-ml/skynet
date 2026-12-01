@@ -128,7 +128,6 @@ def _success_cases() -> list[tuple[str, dict[str, Any]]]:
                 "column_roles": {"text": "input", "label": "output"},
             },
         ),
-        ("list_tagging_sessions_for_agent", {}),
         ("request_user_dataset_datasets_request_upload_post", {"prompt": "upload"}),
         ("request_user_dataset_from_library", {"prompt": "pick"}),
         ("update_wizard_state", {"job_name": "wizard job"}),

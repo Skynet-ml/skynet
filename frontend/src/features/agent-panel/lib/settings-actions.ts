@@ -15,13 +15,11 @@ export interface AppearancePatch {
   locale?: string;
 }
 
-// Same rule as the backend: one leading slash, no scheme, host or "..". Only
-// /tagger takes a query string, and it holds only ids and flags (SKY-631:
-// /tagger?dataset=<id>). Other routes keep no query, because the screen agent
-// matches a setup route by its exact path. The query has no "/", ":", "@",
-// backslash, "#" or "%", so a value cannot hold a URL. The whole path, query
-// included, is at most MAX_PATH characters.
-const SAFE_PATH = /^(?:\/tagger\?[A-Za-z0-9_=&.-]{1,200}|\/(?!\/)[A-Za-z0-9/_-]{0,200})$/;
+// Same rule as the backend: one leading slash, no scheme, host or "..". A
+// route keeps no query, because the screen agent matches a setup route by its
+// exact path. The path has no ":", "@", backslash, "?", "#" or "%", so it
+// cannot hold a URL. The whole path is at most MAX_PATH characters.
+const SAFE_PATH = /^\/(?!\/)[A-Za-z0-9/_-]{0,200}$/;
 const MAX_PATH = 200;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

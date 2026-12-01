@@ -2,15 +2,33 @@
 
 import * as React from "react";
 
-import { listDatasets } from "@/shared/lib/api";
-import { msg } from "@/shared/lib/messages";
+import { apiUrl, listDatasets } from "@/shared/lib/api";
+import { tI18n } from "@/shared/lib/i18n";
+import { msg, type MessageKey } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { CircleNotch } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
 
-import { bindArtifactDataset, bridgeApi, grantArtifactConnector } from "../lib/api";
-import { askChatForGrant, createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "../lib/bridge-host";
+import {
+  ArtifactApiError,
+  artifactRuntimeStatus,
+  bindArtifactDataset,
+  bridgeApi,
+  grantArtifactConnector,
+  openArtifactRuntime,
+  setArtifactBudget,
+} from "../lib/api";
+import {
+  askChatForGrant,
+  askChatForJobStart,
+  createBridgeHost,
+  type BridgeApi,
+  type ConnectorGrantRequest,
+  type JobStartRequest,
+} from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
-import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
-import type { ArtifactKind } from "../lib/types";
+import { appDocument, frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
+import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
 
 function newToken(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -64,6 +82,19 @@ function askForConnector(request: ConnectorGrantRequest): Promise<boolean> {
     grant: grantArtifactConnector,
     text: msg,
   });
+}
+
+/**
+ * Ask in the chat whether the artifact may start one background job (SKY-1053).
+ *
+ * Args:
+ *   request: The artifact and the job it asks to start.
+ *
+ * Returns:
+ *   True for an allow; false for a deny, a dismiss, or no answer in time.
+ */
+function askForJobStart(request: JobStartRequest): Promise<boolean> {
+  return askChatForJobStart(request, { text: msg });
 }
 
 /**
@@ -160,7 +191,12 @@ function LiveFrame({
   // A layout effect listens before the browser runs the frame's document, so its ready
   // message cannot come first.
   React.useLayoutEffect(() => {
+    // A moved frame keeps no host: a document.open() can clear the page's leave listener,
+    // so only the move closes an open job question, and a late allow starts no job.
+    if (moved) return;
     // A new document gets a new host, so its rate limit starts again.
+    const gone = new AbortController();
+    let page = new AbortController();
     const bridge = createBridgeHost({
       token,
       artifactId,
@@ -168,6 +204,10 @@ function LiveFrame({
       api,
       onNoDataset: (id) => void askForDataset(id),
       onGrant: askForConnector,
+      // Routes of another host (SKY-1056) have no artifact row to run a job on; it asks nothing.
+      onJobStart: api === bridgeApi ? askForJobStart : undefined,
+      signal: gone.signal,
+      pageSignal: () => page.signal,
       leaves: () => counts.current.lefts,
     });
     const listen = (event: MessageEvent) => {
@@ -175,6 +215,8 @@ function LiveFrame({
       if (event.source !== ref.current?.contentWindow) return;
       if (isFrameReady(event.data, token)) return setReady(true);
       if (isFrameLeft(event.data, token)) {
+        page.abort();
+        page = new AbortController();
         setReady(false);
         return setLefts(++counts.current.lefts);
       }
@@ -183,8 +225,11 @@ function LiveFrame({
       else void bridge(event);
     };
     window.addEventListener("message", listen);
-    return () => window.removeEventListener("message", listen);
-  }, [token, artifactId, api]);
+    return () => {
+      window.removeEventListener("message", listen);
+      gone.abort();
+    };
+  }, [token, artifactId, api, moved]);
 
   const waits = scripts && !ready && (loads > lefts || lefts > 0);
   const wait = loads > lefts ? READY_WAIT_MS : LEAVE_WAIT_MS;
@@ -231,6 +276,215 @@ export function FrameLoading({ label }: { label: string }) {
     >
       <CircleNotch className="size-4 animate-spin" aria-hidden />
       {label}
+    </div>
+  );
+}
+
+// The pane asks for the state of a build this often.
+const RUNTIME_POLL_MS = 2000;
+// A raise of a spent cap adds the same amount as the default first cap.
+const RAISE_CENTS = 500;
+
+type AppView =
+  | { kind: "wait"; label: MessageKey }
+  | { kind: "frame"; doc: string; token: string }
+  | { kind: "error"; text: string; action: { label: string; run: () => Promise<unknown> } | null };
+
+/**
+ * The hex SHA-256 of a version's content, so the routes pick the version the pane shows.
+ *
+ * Args:
+ *   content: The version's content.
+ *
+ * Returns:
+ *   The digest as lowercase hex.
+ */
+async function sha256Hex(content: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function usd(cents: number): string {
+  return new Intl.NumberFormat(getActiveIntlLocale(), {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+  }).format(cents / 100);
+}
+
+/**
+ * The frame of an app artifact (SKY-1055). It builds the static bundle of the
+ * version the pane shows, then shows the bundle's `index.html` in the same
+ * sandboxed frame as an html artifact. No server runs: the page loads its
+ * other files from the API's frame route, and its data calls go through the
+ * bridge. The frame has no `allow-same-origin`.
+ */
+export function AppFrame({
+  artifactId,
+  content,
+  title,
+  onError,
+}: {
+  artifactId: string | null;
+  content: string;
+  title: string;
+  onError: (message: string) => void;
+}) {
+  const [view, setView] = React.useState<AppView>({
+    kind: "wait",
+    label: "artifacts.loading",
+  });
+  const [attempt, setAttempt] = React.useState(0);
+  const onErrorRef = React.useRef(onError);
+  React.useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
+
+  React.useEffect(() => {
+    if (!artifactId) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A build that a stopped process left behind shows "stopped" once it is stale; one new open builds again.
+    let reopened = false;
+    const again = (run: () => Promise<unknown>) => async () => {
+      try {
+        await run();
+      } catch (error) {
+        // A refused cap change shows its reason, not the same button again.
+        return fail(error);
+      }
+      if (!live) return;
+      setView({ kind: "wait", label: "artifacts.loading" });
+      setAttempt((n) => n + 1);
+    };
+    const fail = (error: unknown) => {
+      if (!live) return;
+      const code = error instanceof ArtifactApiError ? error.code : undefined;
+      const params = (error instanceof ArtifactApiError && error.params) || {};
+      const retry = { label: msg("artifacts.retry"), run: again(async () => {}) };
+      if (code === "artifacts.runtime.budget_needed") {
+        const cents = Number(params.default_cap_cents) || RAISE_CENTS;
+        const run = again(() => setArtifactBudget(artifactId, cents));
+        return setView({
+          kind: "error",
+          text: tI18n(code),
+          action: { label: msg("artifacts.budget.set", { amount: usd(cents) }), run },
+        });
+      }
+      if (code === "artifacts.runtime.cap_reached") {
+        const cap = Number(params.cap_cents) || 0;
+        const cents = cap + RAISE_CENTS;
+        const run = again(() => setArtifactBudget(artifactId, cents));
+        const text = msg("artifacts.budget.reached.text", {
+          spent: usd(Number(params.spent_cents) || 0),
+          cap: usd(cap),
+        });
+        return setView({
+          kind: "error",
+          text,
+          action: { label: msg("artifacts.budget.raise", { amount: usd(cents) }), run },
+        });
+      }
+      const text = code ? tI18n(code, params) : msg("artifacts.load_failed");
+      setView({ kind: "error", text, action: retry });
+      // The agent can fix a manifest; the pane's "send to agent" takes the reason to it.
+      if (code === "artifacts.runtime.invalid_manifest") onErrorRef.current(text);
+    };
+    const show = (sha: string, fromStatus: boolean) => (state: ArtifactRuntimeState) => {
+      if (!live) return;
+      if (state.frame_path && state.entry_html !== null) {
+        // The page's relative URLs resolve against the bundle's frame route.
+        const base = new URL(apiUrl(state.frame_path), window.location.href).href;
+        const token = newToken();
+        setView({ kind: "frame", doc: appDocument(state.entry_html, base, token), token });
+        // An empty message clears an earlier failure notice of this version.
+        onErrorRef.current("");
+        return;
+      }
+      if (state.state === "building") {
+        setView({ kind: "wait", label: "artifacts.runtime.building" });
+        timer = setTimeout(
+          () => void artifactRuntimeStatus(artifactId, sha).then(show(sha, true), fail),
+          RUNTIME_POLL_MS,
+        );
+        return;
+      }
+      // Open never answers "stopped"; a status answers it for a build that went stale.
+      if (state.state === "stopped" && fromStatus && !reopened) {
+        reopened = true;
+        return void openArtifactRuntime(artifactId, sha).then(show(sha, false), fail);
+      }
+      // A status row has no budget numbers; open answers the same refusal with them and the raise button.
+      const budget =
+        state.error_code === "artifacts.runtime.cap_reached" ||
+        state.error_code === "artifacts.runtime.budget_needed";
+      if (budget && fromStatus) {
+        return void openArtifactRuntime(artifactId, sha).then(show(sha, false), fail);
+      }
+      const text = tI18n(state.error_code ?? "artifacts.runtime.unavailable");
+      setView({
+        kind: "error",
+        text,
+        action: { label: msg("artifacts.retry"), run: again(async () => {}) },
+      });
+      // Only a failed build is the app's fault, so only that goes to the agent.
+      if (
+        state.error_code === "artifacts.runtime.build_failed" ||
+        state.error_code === "artifacts.runtime.image_build_failed"
+      ) {
+        onErrorRef.current(state.log_tail ? `${text}\n\n${state.log_tail}` : text);
+      }
+    };
+    void sha256Hex(content)
+      .then((sha) => openArtifactRuntime(artifactId, sha).then(show(sha, false)))
+      .catch(fail);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [artifactId, content, attempt]);
+
+  if (!artifactId) {
+    return (
+      <div className="relative h-full min-h-0 w-full">
+        <FrameLoading label={msg("artifacts.writing")} />
+      </div>
+    );
+  }
+  if (view.kind === "frame") {
+    return (
+      <LiveFrame
+        key={view.token}
+        doc={view.doc}
+        scripts
+        token={view.token}
+        title={title}
+        onError={onError}
+        artifactId={artifactId}
+        api={bridgeApi}
+      />
+    );
+  }
+  if (view.kind === "wait") {
+    return (
+      <div className="relative h-full min-h-0 w-full">
+        <FrameLoading label={msg(view.label)} />
+      </div>
+    );
+  }
+  return (
+    <div
+      role="alert"
+      className="flex h-full min-h-0 flex-col items-center justify-center gap-3 p-4 text-center"
+    >
+      <p className="max-w-md text-sm text-muted-foreground" dir="auto">
+        {view.text}
+      </p>
+      {view.action && (
+        <Button variant="outline" size="sm" onClick={() => void view.action?.run().catch(() => {})}>
+          {view.action.label}
+        </Button>
+      )}
     </div>
   );
 }

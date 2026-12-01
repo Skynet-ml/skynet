@@ -65,8 +65,8 @@ _USER_FACING_OPTIMIZATION_TYPES = frozenset({OPTIMIZATION_TYPE_BLACKBOX})
 def enforce_llm_balance(job_store, username: str) -> None:
     """Refuse an interactive LLM turn for an account below the minimum turn balance.
 
-    The turn-surface twin of the submit gate: agent chats, interview turns and
-    tagging predictions spend managed tokens and are billed only after the
+    The turn-surface twin of the submit gate: agent chats and interview turns
+    spend managed tokens and are billed only after the
     turn, so the account must hold at least
     ``settings.interactive_min_balance_cents`` (never less than one cent)
     before the LLM call. Otherwise a 1-cent balance could buy a turn costing
@@ -709,8 +709,8 @@ def has_retired_target(job_data: dict) -> bool:
     """Return whether a stored run names a text or agent target.
 
     Every run optimizes a repository (SKY-834). A stored text or agent run stays
-    in history, but it never runs again. Judge sessions and tagging jobs are not
-    black-box runs, so the rule skips them.
+    in history, but it never runs again. Judge sessions are not black-box runs,
+    so the rule skips them.
 
     Args:
         job_data: Raw job row from the store.

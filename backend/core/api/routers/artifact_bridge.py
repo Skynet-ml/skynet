@@ -9,7 +9,12 @@ budget, which the user caps in the chat, and estimates their cost for free.
 
 Every route first checks that the caller owns the artifact, and answers 404
 when not. The routes carry no ``agent`` tag: they serve the page, not the
-generalist. The router has no routes while ``artifacts_enabled`` is off.
+generalist.
+
+A background job of the artifact (SKY-1053) calls the Data, Storage and
+Model routes with its own scoped token, ``skyj_…``. The token works only for
+its own artifact, and only while the job runs. The page starts, stops and
+lists the artifact's jobs through the ``jobs`` routes.
 
 The Connectors block (SKY-1052) runs a read tool of a connector that the
 user connected, with the credential the broker loads here; the page never
@@ -22,10 +27,11 @@ Hidden from the public Scalar reference.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
@@ -39,9 +45,8 @@ from ...billing.artifact_budget import (
     set_cap,
 )
 from ...billing.budget_amounts import MAX_CENTS
-from ...billing.budgets import AccountFundsError, BudgetError, BudgetService
-from ...billing.data_policy import data_policy_for
-from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from ...billing.budgets import AccountFundsError, BudgetError, BudgetService, OperationSnapshot
+from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.runtime import UsagePendingError
 from ...config import settings
 from ...connectors import registry
@@ -49,7 +54,9 @@ from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorVault
 from ...storage.artifacts import (
+    JOB_TOKEN_PREFIX,
     MAX_STORAGE_KEY_CHARS,
+    ArtifactJobStore,
     ArtifactNotFoundError,
     ArtifactRecord,
     ArtifactStorageLimitError,
@@ -57,6 +64,7 @@ from ...storage.artifacts import (
     ArtifactTextUnstorableError,
     is_json_storable,
     is_storable,
+    job_view,
 )
 from ...storage.dataset_library import (
     DatasetBusyError,
@@ -69,17 +77,103 @@ from ...storage.dataset_library import (
     dataset_columns,
     row_revision,
 )
-from ..auth import AuthenticatedUser, get_authenticated_user
+from ..auth import AuthenticatedUser, get_authenticated_user, require_account
 from ..dataset_access import dataset_owner, require_role
 from ..errors import DomainError
-from ..model_catalog import require_known_model
-from ..openrouter_byok import own_openrouter_key
 from ..sharing_access import ShareRole, _normalize_username
 from ._helpers import enforce_storage_quota
+from .artifact_jobs import (
+    MAX_ARTIFACT_ID_CHARS,
+    ArtifactJobResponse,
+    ArtifactJobSpec,
+    ArtifactJobStartRequest,
+    list_jobs,
+    model_route,
+    start_job,
+    stop_job,
+)
 from .connectors import HubPreviewResponse, connector_secret
 from .execution_budgets import budget_http_error
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+
+
+def get_bridge_user(
+    request: Request, artifact_id: str, authorization: str | None = Header(default=None)
+) -> AuthenticatedUser:
+    """Authenticate a bridge call: a running job's scoped token, or the normal sign-in.
+
+    Args:
+        request: The request; its app holds the job store.
+        artifact_id: The artifact in the route's path.
+        authorization: The HTTP Authorization header.
+
+    Returns:
+        The job's owner for a job token, else the signed-in user.
+
+    Raises:
+        DomainError: 401 ``artifacts.jobs.token_invalid`` for a job token
+            that is wrong or whose job ended; 403 ``artifacts.jobs.token_scope``
+            when the job belongs to another artifact; 401
+            ``auth.account_not_found`` when the job's owner has no account;
+            else as :func:`get_authenticated_user` says.
+    """
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    if not (authorization or "").startswith("Bearer ") or not token.startswith(JOB_TOKEN_PREFIX):
+        return get_authenticated_user(request, authorization)
+    job = ArtifactJobStore(request.app.state.job_store.engine).for_token(token)
+    if job is None:
+        raise DomainError("artifacts.jobs.token_invalid", status=401)
+    if job.artifact_id != artifact_id:
+        raise DomainError("artifacts.jobs.token_scope", status=403)
+    # A job outlives the sign-in that started it; a deleted account must lose its jobs' access too.
+    require_account(request, job.username)
+    # No monthly-active-user check: the owner passed it to start the job, and a job
+    # lives at most MAX_JOB_SECONDS, so a full month must not stop it halfway.
+    request.state.auth_channel = "artifact_job"
+    request.state.artifact_job_id = job.id
+    return AuthenticatedUser(username=job.username, role="user", groups=())
+
+
+BridgeUserDep = Annotated[AuthenticatedUser, Depends(get_bridge_user)]
+logger = logging.getLogger(__name__)
+
+
+class _JobBudgetService(BudgetService):
+    """A budget ledger that keeps each usage record it reserves on one job (SKY-1053).
+
+    A job's cost is the sum of its own records, so a model call that the job
+    makes through the bridge must add its record too.
+    """
+
+    def __init__(self, *, engine: Any, job_id: str) -> None:
+        """Bind the ledger to the job.
+
+        Args:
+            engine: The database.
+            job_id: The job that makes the calls.
+        """
+        super().__init__(engine=engine)
+        self._job_id = job_id
+
+    def reserve(self, *args: Any, **kwargs: Any) -> OperationSnapshot:
+        """Reserve one operation and keep its record on the job.
+
+        Args:
+            *args: The arguments of :meth:`BudgetService.reserve`.
+            **kwargs: The arguments of :meth:`BudgetService.reserve`.
+
+        Returns:
+            The reserved operation.
+        """
+        operation = super().reserve(*args, **kwargs)
+        try:
+            ArtifactJobStore(self.engine).record_operation(self._job_id, operation.id)
+        except Exception:  # isolation boundary: a missed record only lowers the shown cost; the call is paid
+            logger.warning("Artifact job %s could not keep usage record %s", self._job_id, operation.id, exc_info=True)
+        return operation
+
+
 MAX_PAGE_ROWS = 500
 # Each new column adds a null to every row, so one small call could grow a large
 # dataset by many times; the file cap and the storage quota still apply after this.
@@ -302,7 +396,7 @@ def _dataset_not_found() -> DomainError:
 
 
 def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
-    """Build the bridge routes, or an empty router while ``artifacts_enabled`` is off.
+    """Build the bridge routes.
 
     Args:
         job_store: Storage backend whose ``engine`` holds the artifact and dataset tables.
@@ -311,8 +405,6 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         The router.
     """
     router = APIRouter()
-    if not settings.artifacts_enabled:
-        return router
     artifacts = ArtifactStore(job_store.engine)
     datasets = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine))
     vault = ConnectorVault(job_store.engine)
@@ -372,7 +464,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         operation_id="artifact_bridge_data_read",
         summary="Read one page of the dataset an artifact binds to",
     )
-    def data_read(artifact_id: str, body: BridgeDataReadRequest, user: AuthenticatedUserDep) -> BridgeDataReadResponse:
+    def data_read(artifact_id: str, body: BridgeDataReadRequest, user: BridgeUserDep) -> BridgeDataReadResponse:
         """Read one page of rows of the bound dataset, with the column list.
 
         Args:
@@ -410,7 +502,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         summary="Write columns of some rows of the dataset an artifact binds to",
     )
     def data_write_columns(
-        artifact_id: str, body: BridgeWriteColumnsRequest, user: AuthenticatedUserDep
+        artifact_id: str, body: BridgeWriteColumnsRequest, user: BridgeUserDep
     ) -> BridgeWriteColumnsResponse:
         """Write one or more columns for a list of rows, all or nothing.
 
@@ -488,7 +580,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
     )
     def storage_get(
         artifact_id: str,
-        user: AuthenticatedUserDep,
+        user: BridgeUserDep,
         key: Annotated[str, Query(min_length=1, max_length=MAX_STORAGE_KEY_CHARS)],
     ) -> BridgeStorageGetResponse:
         """Read one value that the page stored for the caller.
@@ -516,9 +608,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         operation_id="artifact_bridge_storage_set",
         summary="Store one JSON value of an artifact",
     )
-    def storage_set(
-        artifact_id: str, body: BridgeStorageSetRequest, user: AuthenticatedUserDep
-    ) -> BridgeStorageSetResponse:
+    def storage_set(artifact_id: str, body: BridgeStorageSetRequest, user: BridgeUserDep) -> BridgeStorageSetResponse:
         """Store one JSON value for the caller; null deletes the key.
 
         Args:
@@ -587,24 +677,8 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             The exact model slug and the route.
-
-        Raises:
-            DomainError: 422 for a model outside the catalog; 400 when BYOK
-                only is on and no own key serves the model; 503 when this
-                server has no platform key and the caller has no own key.
         """
-        slug = model.removeprefix("openrouter/")
-        require_known_model(f"openrouter/{slug}")
-        own_key = own_openrouter_key(job_store.engine, user.username, f"openrouter/{slug}")
-        if own_key is not None:
-            return slug, ModelRoute(api_key=own_key, policy=ChargePolicy("byok_model"), data_policy=None)
-        if settings.local_mode or settings.openrouter_api_key is None:
-            raise DomainError("artifacts.bridge.model_unavailable", status=503)
-        return slug, ModelRoute(
-            api_key=settings.openrouter_api_key.get_secret_value(),
-            policy=ChargePolicy("managed_model"),
-            data_policy=data_policy_for(user.username),
-        )
+        return model_route(job_store.engine, user.username, model)
 
     def _estimate_or_none(route: ModelRoute, model: str, prompt: str, max_tokens: int) -> dict[str, Any] | None:
         """Estimate one call for the budget question, or None when the price is unknown.
@@ -632,13 +706,14 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         summary="Run one paid model call on the artifact's budget",
     )
     def model_call(
-        artifact_id: str, body: BridgeModelCallRequest, user: AuthenticatedUserDep
+        artifact_id: str, body: BridgeModelCallRequest, request: Request, user: BridgeUserDep
     ) -> BridgeModelCallResponse:
         """Reserve, send and settle one model call on the artifact's budget.
 
         Args:
             artifact_id: The artifact.
             body: The model, the prompt and the output limit.
+            request: The request; it names the job when a job token makes the call.
             user: The caller; must own the artifact. The budget is the caller's.
 
         Returns:
@@ -664,7 +739,12 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 default_cap_cents=DEFAULT_CAP_CENTS,
                 estimate=_estimate_or_none(route, model, body.prompt, body.max_tokens),
             )
-        service = BudgetService(engine=job_store.engine)
+        job_id = getattr(request.state, "artifact_job_id", None)
+        service = (
+            BudgetService(engine=job_store.engine)
+            if job_id is None
+            else _JobBudgetService(engine=job_store.engine, job_id=job_id)
+        )
         try:
             with _client() as client:
                 answer = call_model(
@@ -707,7 +787,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         summary="Estimate the cost of model calls with no paid call",
     )
     def model_estimate(
-        artifact_id: str, body: BridgeModelEstimateRequest, user: AuthenticatedUserDep
+        artifact_id: str, body: BridgeModelEstimateRequest, user: BridgeUserDep
     ) -> BridgeModelEstimateResponse:
         """Estimate the cost of one call for each of a number of rows.
 
@@ -870,5 +950,67 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         except ArtifactNotFoundError:
             raise _not_found() from None
         return BridgeConnectorGrant(connector=body.connector)
+
+    @router.post(
+        "/artifacts/{artifact_id}/bridge/jobs",
+        status_code=202,
+        response_model=ArtifactJobResponse,
+        operation_id="artifact_bridge_job_start",
+        summary="Start a background job of the artifact",
+    )
+    def bridge_job_start(artifact_id: str, body: ArtifactJobSpec, user: AuthenticatedUserDep) -> ArtifactJobResponse:
+        """Queue a job of this artifact and return its id at once.
+
+        Args:
+            artifact_id: The artifact; the job always belongs to it.
+            body: The kind and the kind's fields.
+            user: The caller; must own the artifact.
+
+        Returns:
+            The queued job.
+        """
+        # A path id longer than the request field allows would fail validation as a 500;
+        # no artifact has such an id.
+        if len(artifact_id) > MAX_ARTIFACT_ID_CHARS:
+            raise _not_found()
+        request = ArtifactJobStartRequest(artifact_id=artifact_id, **body.model_dump())
+        return ArtifactJobResponse(**job_view(start_job(job_store.engine, user, request)))
+
+    @router.get(
+        "/artifacts/{artifact_id}/bridge/jobs",
+        response_model=list[ArtifactJobResponse],
+        operation_id="artifact_bridge_job_list",
+        summary="List the background jobs of the artifact",
+    )
+    def bridge_job_list(artifact_id: str, user: AuthenticatedUserDep) -> list[ArtifactJobResponse]:
+        """List this artifact's jobs, newest first.
+
+        Args:
+            artifact_id: The artifact.
+            user: The caller; must own the artifact.
+
+        Returns:
+            The jobs.
+        """
+        return [ArtifactJobResponse(**job_view(record)) for record in list_jobs(job_store.engine, user, artifact_id)]
+
+    @router.post(
+        "/artifacts/{artifact_id}/bridge/jobs/{job_id}/stop",
+        response_model=ArtifactJobResponse,
+        operation_id="artifact_bridge_job_stop",
+        summary="Stop a background job of the artifact",
+    )
+    def bridge_job_stop(artifact_id: str, job_id: str, user: AuthenticatedUserDep) -> ArtifactJobResponse:
+        """Stop one of this artifact's jobs; a job of another artifact is not found.
+
+        Args:
+            artifact_id: The artifact.
+            job_id: The job.
+            user: The caller; must own the job.
+
+        Returns:
+            The job after the call.
+        """
+        return ArtifactJobResponse(**job_view(stop_job(job_store.engine, user, job_id, artifact_id)))
 
     return router

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useWizardStateOptional } from "@/features/agent-panel";
-import { HardeningVerdictBar, useArtifactsEnabled } from "@/features/artifacts";
+import { HardeningVerdictBar } from "@/features/artifacts";
 import { useLocalStatus } from "@/features/local-runtime";
 import { getModelCatalog, cachedCatalog } from "@/shared/lib/model-catalog";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -464,7 +464,6 @@ export function HardenMetricScreen({
   const wizard = useWizardStateOptional();
   const next = () => wizard?.navigateScreen({ action: "continue", from: "harden" });
   const { job } = h;
-  const artifactsOn = useArtifactsEnabled();
   const [picked, setPicked] = React.useState<number | null>(null);
   const [node, setNode] = React.useState<number | null>(null);
   const [focusCard, setFocusCard] = React.useState<string | null>(null);
@@ -556,8 +555,8 @@ export function HardenMetricScreen({
     setNode(id);
   };
 
-  // A job keeps the artifact it got at create; the switch off hides it again, so the screen works as before.
-  const artifact = artifactsOn ? (job.artifact ?? null) : null;
+  // A job stored before SKY-1056 has no artifact and keeps the screen as before.
+  const artifact = job.artifact ?? null;
   const k = job.round;
   const survived = hardeningSurvived(job);
   const summary: Record<string, string | null> = {

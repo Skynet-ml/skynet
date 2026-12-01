@@ -251,9 +251,7 @@ def create_hardening_router(*, job_store) -> APIRouter:
                     "target": None if body.target is None else body.target.model_dump(mode="json"),
                     "binding_id": body.binding_id,
                     "scorer": _stored_scorer(body.scorer),
-                    # SKY-1056: the switch is read once here, so a job keeps one
-                    # behavior for its whole life even if the switch flips.
-                    "artifact": HardeningArtifact() if settings.artifacts_enabled else None,
+                    "artifact": HardeningArtifact(),
                 }
             )
             row = HardeningJobModel(id=job.id, username=user.username, draft_id=body.draft_id)

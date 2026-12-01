@@ -367,35 +367,18 @@ def test_open_page_prefers_a_safe_path_over_the_tab() -> None:
     }
 
 
-def test_open_page_keeps_a_narrow_query_string() -> None:
-    """A plain query string opens, an open-redirect shape does not (SKY-631)."""
+def test_open_page_takes_no_query_string() -> None:
+    """A route keeps its exact path, and an open-redirect shape does not open (SKY-631, SKY-1058)."""
     client, _ = _client()
-    assert client.post("/agent/open-page", json={"path": "/tagger?dataset=abc-123"}).json() == {
-        "navigate": {"kind": "route", "path": "/tagger?dataset=abc-123"}
-    }
     for path in (
         "//evil.com",
-        "/tagger?next=https://x",
-        "/tagger?next=//evil.com",
-        "/tagger?a=b\\c",
-        "/tagger?a=user@evil.com",
-        "/tagger?a=b#frag",
-        "/tagger#frag",
-        "/tagger?",
-        "/tagger?a=1?b=2",
-        "/tagger?a=%2F%2Fevil.com",
+        "/submit?folder=x",
+        "/optimizations?a=1",
+        "/tagger?dataset=abc-123",
+        "/datasets?next=//evil.com",
+        "/datasets#frag",
+        "/datasets?a=%2F%2Fevil.com",
     ):
-        assert client.post("/agent/open-page", json={"path": path}).status_code == 422, path
-
-
-def test_open_page_keeps_a_query_string_only_for_the_tagger() -> None:
-    """Only /tagger takes a query, so a setup route keeps its exact path (SKY-651)."""
-    client, _ = _client()
-    for path in ("/tagger?new=1", "/tagger?dataset=0123abcd"):
-        assert client.post("/agent/open-page", json={"path": path}).json() == {
-            "navigate": {"kind": "route", "path": path}
-        }, path
-    for path in ("/submit?folder=x", "/optimizations?a=1", "/tagger/x?a=1"):
         assert client.post("/agent/open-page", json={"path": path}).status_code == 422, path
 
 

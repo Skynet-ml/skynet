@@ -1,7 +1,6 @@
 """Shared driver for the streamed, single-turn authoring interviews. [INTERNAL]
 
-Mirrors the tagger's dataset interview (``core.service_gateway.tagging``):
-each interview is a stateless, single-turn dspy Signature streamed over the
+Each interview is a stateless, single-turn dspy Signature streamed over the
 generalist agent's event shapes. The transcript is client-owned and re-sent
 on every turn; nothing here touches the database. The account intake
 interview (:mod:`.intake_interview`) runs its turns through
@@ -24,7 +23,6 @@ from .code import ReasoningStreamListener
 from .constants import REASONING_FIELD
 from .parse_salvage import salvage_prediction
 
-# The tagger imports normalize_options from here; keep the re-export stable.
 __all__ = [
     "INTERVIEW_TURN_ATTEMPTS",
     "normalize_options",
