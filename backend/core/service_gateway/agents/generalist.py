@@ -1523,7 +1523,7 @@ _POST_SUBMIT_TOOLS = frozenset(
     }
 )
 # The artifact routes of SKY-1046. Only the chat with no wizard screen gets
-# them, and only while ``artifacts_enabled`` is on (SKY-1047).
+# them (SKY-1047).
 _ARTIFACT_TOOLS = frozenset(
     {
         "create_artifact",
@@ -1604,9 +1604,7 @@ def tools_for(state: WizardState) -> set[str]:
     Returns:
         The set of MCP tool names allowed for this wizard state.
     """
-    allowed = set(_ALWAYS_TOOLS) | set(_POST_SUBMIT_TOOLS)
-    if settings.artifacts_enabled:
-        allowed |= _ARTIFACT_TOOLS
+    allowed = set(_ALWAYS_TOOLS) | set(_POST_SUBMIT_TOOLS) | _ARTIFACT_TOOLS
     if _dataset_ready(state):
         allowed |= _DATASET_READY_TOOLS
     # A repository run often has no dataset, and the static code check reads
@@ -2930,9 +2928,9 @@ def job_notices_block(target: FeedbackTarget | None) -> str:
 
     Returns:
         A ``<job_notices>`` block and a blank line, or an empty string when
-        no job ended or artifacts are off.
+        no job ended.
     """
-    if target is None or not settings.artifacts_enabled:
+    if target is None:
         return ""
     try:
         jobs = ArtifactJobStore(target.engine).take_notices(target.username, target.conversation_id)

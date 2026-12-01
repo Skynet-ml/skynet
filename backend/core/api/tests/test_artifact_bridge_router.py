@@ -1,7 +1,7 @@
 """Tests for the artifact bridge routes (SKY-1049).
 
 The routes run on in-memory SQLite with foreign keys on, as in Postgres. The
-tests cover the rollout switch, the owner check, schema rejection, paging,
+tests cover the owner check, schema rejection, paging,
 column create, a write by a non-owner of the dataset, a write conflict, the
 storage limits and the dataset bind. The Model block tests (SKY-1050) run
 the real budget ledger and dispatch; only the provider is a mock transport.
@@ -33,7 +33,6 @@ from ...connectors.base import Entry
 from ...connectors.vault import ConnectorVault
 from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
-from ...registry.core import ServiceRegistry
 from ...storage.artifacts import MAX_STORAGE_VALUE_BYTES, ArtifactJobStore
 from ...storage.dataset_library import DatasetBusyError, DatasetLibraryStore, PostgresDatasetBlobStore, row_revision
 from ...storage.models import (
@@ -46,7 +45,6 @@ from ...storage.models import (
     UserModel,
 )
 from ...storage.remote import RemoteDBJobStore
-from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import artifact_bridge, artifact_jobs
@@ -168,40 +166,13 @@ class _Harness:
 
 
 @pytest.fixture
-def harness(monkeypatch: pytest.MonkeyPatch) -> _Harness:
-    """Build a harness with the switch on and the bridge router mounted.
-
-    Args:
-        monkeypatch: Pytest monkeypatch.
+def harness() -> _Harness:
+    """Build a harness with the bridge router mounted.
 
     Returns:
         The harness.
     """
-    monkeypatch.setattr(settings, "artifacts_enabled", True)
     return _Harness()
-
-
-def test_bridge_routes_are_404_when_the_switch_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the switch off, no bridge route exists in the app."""
-    monkeypatch.setattr(settings, "artifacts_enabled", False)
-    with patch("core.api.app.get_job_store"), patch("core.api.app.get_worker"):
-        app = create_app(registry=ServiceRegistry())
-    assert [path for path in app.openapi()["paths"] if "/bridge" in path] == []
-    client = TestClient(app)
-    aid = "a" * 36
-    requests = [
-        ("POST", f"/artifacts/{aid}/bridge/data/read"),
-        ("POST", f"/artifacts/{aid}/bridge/data/write_columns"),
-        ("GET", f"/artifacts/{aid}/bridge/storage?key=k"),
-        ("PUT", f"/artifacts/{aid}/bridge/storage"),
-        ("PUT", f"/artifacts/{aid}/bridge/dataset"),
-        ("POST", f"/artifacts/{aid}/bridge/model/call"),
-        ("POST", f"/artifacts/{aid}/bridge/model/estimate"),
-        ("PUT", f"/artifacts/{aid}/bridge/budget"),
-        ("POST", f"/artifacts/{aid}/bridge/connectors/call"),
-        ("PUT", f"/artifacts/{aid}/bridge/connectors/grant"),
-    ]
-    assert [client.request(method, path, json={}).status_code for method, path in requests] == [404] * len(requests)
 
 
 def test_bridge_routes_carry_no_agent_tag(harness: _Harness) -> None:

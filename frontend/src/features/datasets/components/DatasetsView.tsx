@@ -12,7 +12,6 @@ import {
 } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
-import { DataHubTabs } from "@/shared/ui/data-hub-tabs";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { SearchField } from "@/shared/ui/search-field";
 import { SelectionAction, SelectionBar } from "@/shared/ui/selection-bar";
@@ -203,7 +202,6 @@ export function DatasetsView() {
   if (loading) {
     return (
       <div className="pb-16">
-        <DataHubTabs active="datasets" />
         <DatasetsSkeleton />
       </div>
     );
@@ -211,7 +209,6 @@ export function DatasetsView() {
 
   return (
     <div className="pb-16">
-      <DataHubTabs active="datasets" />
       <input
         ref={fileInputRef}
         type="file"

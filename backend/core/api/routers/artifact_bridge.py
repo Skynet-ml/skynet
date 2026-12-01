@@ -9,7 +9,7 @@ budget, which the user caps in the chat, and estimates their cost for free.
 
 Every route first checks that the caller owns the artifact, and answers 404
 when not. The routes carry no ``agent`` tag: they serve the page, not the
-generalist. The router has no routes while ``artifacts_enabled`` is off.
+generalist.
 
 A background job of the artifact (SKY-1053) calls the Data, Storage and
 Model routes with its own scoped token, ``skyj_…``. The token works only for
@@ -356,7 +356,7 @@ def _dataset_not_found() -> DomainError:
 
 
 def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
-    """Build the bridge routes, or an empty router while ``artifacts_enabled`` is off.
+    """Build the bridge routes.
 
     Args:
         job_store: Storage backend whose ``engine`` holds the artifact and dataset tables.
@@ -365,8 +365,6 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         The router.
     """
     router = APIRouter()
-    if not settings.artifacts_enabled:
-        return router
     artifacts = ArtifactStore(job_store.engine)
     datasets = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine))
     vault = ConnectorVault(job_store.engine)

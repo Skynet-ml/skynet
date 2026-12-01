@@ -11,7 +11,6 @@ import {
   PaperPlaneTilt,
   ShieldCheck,
   SquaresFour,
-  Tag,
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 import { sentenceCase } from "@/shared/lib/formatters";
@@ -27,7 +26,6 @@ export const APP_PAGE_ICONS: Record<AppPageId, Icon> = {
   dashboard: SquaresFour,
   analytics: ChartBar,
   data: Database,
-  sessions: Tag,
   submit: PaperPlaneTilt,
   explore: Compass,
   storage: HardDrive,

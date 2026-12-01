@@ -1370,10 +1370,7 @@ def create_app(
     app.include_router(create_code_agent_router(job_store=job_store), tags=["Code Validation"])
     app.include_router(create_generalist_agent_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
-    # Off means no route at all (SKY-1046): no OpenAPI entry, no MCP tool, and
-    # 404 for every method.
-    if settings.artifacts_enabled:
-        app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_jobs_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_library_router(job_store=job_store), tags=["Optimizations"])

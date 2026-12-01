@@ -14,7 +14,6 @@ export type AppPageId =
   | "dashboard"
   | "analytics"
   | "data"
-  | "sessions"
   | "submit"
   | "explore"
   | "storage"
