@@ -334,7 +334,8 @@ class _RepoSlot:
         """
         self.repo = (key, fetch) if key is not None and fetch is not None else None
         # A failed copy is tried again once each turn, so a short GitHub outage does not last the whole chat.
-        self.failed = None
+        # An old note that no command took is about a checkout this turn may not want.
+        self.failed, self.note = None, ""
         if self.refused is not None and self.repo is not None and self.refused[0] == key:
             self.note = self.refused[1]
 

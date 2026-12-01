@@ -1339,6 +1339,21 @@ def test_a_ref_too_large_is_not_downloaded_again(monkeypatch: pytest.MonkeyPatch
     runner.close()
 
 
+def test_a_new_repository_drops_the_old_refusal_note(monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]) -> None:
+    """Check that a refused ref's note, which no command took, does not show after the chat picks another ref."""
+    boxes: list[FakeBox] = []
+    runner = make_runner([], boxes, Clock())
+    github["refs"]["big"] = {"a.bin": b"a" * 20_000}
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 10_000)
+    _set_repo(runner, "big")
+    assert "too large for the chat workspace" in runner.exec_command("true")
+    _set_repo(runner, "big")
+    _set_repo(runner, "main")
+    assert "Note:" not in runner.exec_command("true")
+    assert boxes[0].written == {"repo/README.md": b"hello"}
+    runner.close()
+
+
 def test_a_short_outage_is_tried_again_next_turn(monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]) -> None:
     """Check that a GitHub server error is tried once each turn, not once each command and not never."""
     download = repo_browser.transport.download
