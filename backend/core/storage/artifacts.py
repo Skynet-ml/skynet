@@ -22,6 +22,7 @@ from sqlalchemy import Select, delete, false, func, or_, select, text, update
 from sqlalchemy.engine import Engine, Row
 from sqlalchemy.orm import Session, defer
 
+from ..constants import PAYLOAD_OVERVIEW_NAME
 from .models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -32,6 +33,7 @@ from .models import (
     ArtifactShareModel,
     ArtifactStorageModel,
     ArtifactVersionModel,
+    JobModel,
 )
 
 ArtifactKind = Literal["markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"]
@@ -1093,6 +1095,17 @@ def job_view(record: ArtifactJobRecord) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True)
+class ChatRunRecord:
+    """One optimization run that a chat started, for the pane's runs section (SKY-1069)."""
+
+    id: str
+    name: str
+    status: str
+    message: str | None
+    created_at: datetime
+
+
 class ArtifactJobStore:
     """Rows of ``artifact_jobs``: owner-scoped calls for the routes, job-scoped calls for the worker (SKY-1053)."""
 
@@ -1180,12 +1193,21 @@ class ArtifactJobStore:
             session.commit()
             return _job_record(row)
 
-    def list_jobs(self, username: str, artifact_id: str | None = None, *, limit: int = 50) -> list[ArtifactJobRecord]:
+    def list_jobs(
+        self,
+        username: str,
+        artifact_id: str | None = None,
+        *,
+        conversation_id: str | None = None,
+        limit: int = 50,
+    ) -> list[ArtifactJobRecord]:
         """List the owner's jobs, newest first.
 
         Args:
             username: The owner.
             artifact_id: Only this artifact's jobs, or None for every artifact of the owner.
+            conversation_id: Only the jobs of this chat's artifacts, or None for every chat.
+                Another user's chat gives an empty list, because the owner filter holds too.
             limit: The most jobs to return.
 
         Returns:
@@ -1199,8 +1221,53 @@ class ArtifactJobStore:
             if artifact_id is not None:
                 self._artifacts._owned(session, username, artifact_id)
                 query = query.where(ArtifactJobModel.artifact_id == artifact_id)
+            if conversation_id is not None:
+                query = query.join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id).where(
+                    ArtifactModel.conversation_id == conversation_id, ArtifactModel.username == username
+                )
             rows = session.execute(_job_rows(query.order_by(ArtifactJobModel.created_at.desc()).limit(limit)))
             return [_row_record(found) for found in rows]
+
+    def list_chat_runs(self, username: str, conversation_id: str, *, limit: int = 50) -> list[ChatRunRecord]:
+        """List the optimization runs that the owner's chat started, newest first.
+
+        Args:
+            username: The owner of the chat and of the runs.
+            conversation_id: The chat.
+            limit: The most runs to return.
+
+        Returns:
+            The runs; empty for another user's chat.
+        """
+        with Session(self._engine) as session:
+            rows = session.execute(
+                select(
+                    JobModel.optimization_id,
+                    JobModel.payload_overview[PAYLOAD_OVERVIEW_NAME],
+                    JobModel.status,
+                    JobModel.message,
+                    JobModel.created_at,
+                )
+                .join(AgentConversationModel, AgentConversationModel.id == JobModel.conversation_id)
+                # A transferred run keeps its chat link, so the run owner must match too.
+                .where(
+                    JobModel.conversation_id == conversation_id,
+                    AgentConversationModel.username == username,
+                    JobModel.username == username,
+                )
+                .order_by(JobModel.created_at.desc())
+                .limit(limit)
+            ).all()
+            return [
+                ChatRunRecord(
+                    id=run_id,
+                    name=name if isinstance(name, str) else "",
+                    status=status,
+                    message=message,
+                    created_at=created_at,
+                )
+                for run_id, name, status, message, created_at in rows
+            ]
 
     def get(self, username: str, job_id: str, artifact_id: str | None = None) -> ArtifactJobRecord:
         """Read one job of the owner.

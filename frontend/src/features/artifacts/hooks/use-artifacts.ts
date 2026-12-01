@@ -17,6 +17,9 @@ export const ARTIFACT_DRAFT_END_EVENT = "skynet:artifact-draft-end";
 /** The selection key of the Changes tab. */
 export const CHANGES_TAB = "changes";
 
+/** The selection key of the Background tab: the chat's jobs and runs (SKY-1069). */
+export const JOBS_TAB = "jobs";
+
 /** What the agent writes while its artifact call still runs. */
 export interface ArtifactDraft {
   /** The tool call's id. */
@@ -75,7 +78,7 @@ export interface PaneTab {
 
 export interface PaneState {
   tabs: readonly PaneTab[];
-  /** `CHANGES_TAB` or a tab's key. */
+  /** `CHANGES_TAB`, `JOBS_TAB` or a tab's key. */
   selected: string;
   /**
    * The calls whose writing tab the user closed, with that tab's key and the call's
@@ -306,7 +309,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
     case "record": {
       // A pane off screen keeps its tabs current, but its selection stays, so a phone opens no dialog.
       const next = reduceTabs(state, action.action);
-      const kept = state.selected === CHANGES_TAB || next.tabs.some((t) => t.key === state.selected);
+      const kept = state.selected === CHANGES_TAB || state.selected === JOBS_TAB || next.tabs.some((t) => t.key === state.selected);
       return { ...next, selected: kept ? state.selected : next.selected };
     }
     case "close": {
@@ -318,7 +321,8 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       return { tabs, selected: next?.key ?? CHANGES_TAB };
     }
     case "select":
-      if (action.key !== CHANGES_TAB && !state.tabs.some((t) => t.key === action.key)) return state;
+      if (action.key !== CHANGES_TAB && action.key !== JOBS_TAB && !state.tabs.some((t) => t.key === action.key))
+        return state;
       return { ...state, selected: action.key };
     case "title":
       // An edit's draft has no title, so the tab takes the loaded artifact's title.

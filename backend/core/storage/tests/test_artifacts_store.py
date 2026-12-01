@@ -52,6 +52,7 @@ from ..models import (
     ArtifactStorageModel,
     ArtifactVersionModel,
     Base,
+    JobModel,
 )
 
 _OWNER = "owner@example.test"
@@ -818,3 +819,64 @@ def test_deleting_the_artifact_deletes_its_jobs(engine: Engine) -> None:
     assert jobs.heartbeat(job.id) is None
     assert jobs.finish(job.id, "completed") is None
     assert _count(engine, ArtifactJobModel) == 0
+
+
+def test_the_chat_filter_lists_only_that_chats_jobs_and_keeps_ended_ones(engine: Engine) -> None:
+    """The chat filter lists the owner's jobs of one chat, newest first, with ended jobs kept (SKY-1069)."""
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-owner-2", username=_OWNER, title="t"))
+        session.commit()
+    jobs = ArtifactJobStore(engine)
+    first = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.stop(_OWNER, first.id)
+    second = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.create(_OWNER, _artifact(engine, chat="chat-owner-2"), _SCRIPT)
+    with Session(engine) as session:
+        session.get(ArtifactJobModel, first.id).created_at = datetime.now(UTC) - timedelta(minutes=1)
+        session.commit()
+    listed = jobs.list_jobs(_OWNER, conversation_id="chat-owner")
+    assert [(job.id, job.status) for job in listed] == [(second.id, "queued"), (first.id, "stopped")]
+    assert jobs.list_jobs(_OTHER, conversation_id="chat-owner") == []
+    assert jobs.list_jobs(_OWNER, conversation_id="chat-other") == []
+
+
+def _chat_run(engine: Engine, run_id: str, username: str, chat: str, *, minutes_ago: int = 0) -> None:
+    """Write one optimization run row that a chat started.
+
+    Args:
+        engine: The engine.
+        run_id: The run id.
+        username: The run owner.
+        chat: The chat that started the run.
+        minutes_ago: How long ago the run started.
+    """
+    with Session(engine) as session:
+        session.add(
+            JobModel(
+                optimization_id=run_id,
+                status="running",
+                username=username,
+                conversation_id=chat,
+                message="step 2",
+                payload_overview={"name": f"run {run_id}"},
+                created_at=datetime.now(UTC) - timedelta(minutes=minutes_ago),
+            )
+        )
+        session.commit()
+
+
+def test_chat_runs_list_only_the_owners_runs_of_that_chat(engine: Engine) -> None:
+    """The runs of a chat come newest first; another user's chat or run is not listed (SKY-1069)."""
+    _chat_run(engine, "run-old", _OWNER, "chat-owner", minutes_ago=5)
+    _chat_run(engine, "run-new", _OWNER, "chat-owner")
+    _chat_run(engine, "run-other", _OTHER, "chat-other")
+    # A run of the owner's chat that now belongs to another user, as after a transfer.
+    _chat_run(engine, "run-moved", _OTHER, "chat-owner")
+    jobs = ArtifactJobStore(engine)
+    runs = jobs.list_chat_runs(_OWNER, "chat-owner")
+    assert [(run.id, run.name, run.status, run.message) for run in runs] == [
+        ("run-new", "run run-new", "running", "step 2"),
+        ("run-old", "run run-old", "running", "step 2"),
+    ]
+    assert jobs.list_chat_runs(_OWNER, "chat-other") == []
+    assert jobs.list_chat_runs(_OTHER, "chat-owner") == []

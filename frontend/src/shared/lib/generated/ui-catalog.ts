@@ -517,6 +517,30 @@ export type MessageKey =
   | "artifacts.job.status.stopped"
   | "artifacts.job.stop"
   | "artifacts.job.stop_failed"
+  | "artifacts.jobs_tab.actions"
+  | "artifacts.jobs_tab.back"
+  | "artifacts.jobs_tab.chip.agent"
+  | "artifacts.jobs_tab.chip.script"
+  | "artifacts.jobs_tab.details"
+  | "artifacts.jobs_tab.ended"
+  | "artifacts.jobs_tab.jobs"
+  | "artifacts.jobs_tab.label"
+  | "artifacts.jobs_tab.label_running"
+  | "artifacts.jobs_tab.load_more"
+  | "artifacts.jobs_tab.message"
+  | "artifacts.jobs_tab.message_failed"
+  | "artifacts.jobs_tab.message_placeholder"
+  | "artifacts.jobs_tab.message_sent"
+  | "artifacts.jobs_tab.not_messageable"
+  | "artifacts.jobs_tab.open_run"
+  | "artifacts.jobs_tab.output"
+  | "artifacts.jobs_tab.output_dropped"
+  | "artifacts.jobs_tab.output_empty"
+  | "artifacts.jobs_tab.runs"
+  | "artifacts.jobs_tab.send"
+  | "artifacts.jobs_tab.stop_run"
+  | "artifacts.jobs_tab.stop_run_failed"
+  | "artifacts.jobs_tab.untitled_run"
   | "artifacts.kind.code"
   | "artifacts.kind.diagram"
   | "artifacts.kind.html"
@@ -5406,6 +5430,30 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "artifacts.job.status.stopped": "נעצרה",
   "artifacts.job.stop": "עצירה",
   "artifacts.job.stop_failed": "המשימה לא נעצרה. כדאי לנסות שוב.",
+  "artifacts.jobs_tab.actions": "פעולות עבור {title}",
+  "artifacts.jobs_tab.back": "חזרה לרשימה",
+  "artifacts.jobs_tab.chip.agent": "סוכן",
+  "artifacts.jobs_tab.chip.script": "סקריפט",
+  "artifacts.jobs_tab.details": "פרטים",
+  "artifacts.jobs_tab.ended": "משימה או הרצה הסתיימה",
+  "artifacts.jobs_tab.jobs": "משימות",
+  "artifacts.jobs_tab.label": "ברקע",
+  "artifacts.jobs_tab.label_running": "ברקע ({count})",
+  "artifacts.jobs_tab.load_more": "הצגת פלט נוסף",
+  "artifacts.jobs_tab.message": "הודעה",
+  "artifacts.jobs_tab.message_failed": "ההודעה לא נשלחה. אפשר לנסות שוב.",
+  "artifacts.jobs_tab.message_placeholder": "הודעה לסוכן",
+  "artifacts.jobs_tab.message_sent": "ההודעה נשלחה. הסוכן יקרא אותה לפני הצעד הבא.",
+  "artifacts.jobs_tab.not_messageable": "המשימה לא יכולה לקבל הודעה עכשיו. היא הסתיימה, או שיש לה יותר מדי הודעות.",
+  "artifacts.jobs_tab.open_run": "פתיחת ההרצה",
+  "artifacts.jobs_tab.output": "פלט",
+  "artifacts.jobs_tab.output_dropped": "המשימה שומרת רק את הפלט האחרון שלה. החלק המוקדם כבר לא זמין.",
+  "artifacts.jobs_tab.output_empty": "אין פלט עדיין.",
+  "artifacts.jobs_tab.runs": "הרצות אופטימיזציה",
+  "artifacts.jobs_tab.send": "שליחה",
+  "artifacts.jobs_tab.stop_run": "עצירת ההרצה",
+  "artifacts.jobs_tab.stop_run_failed": "ההרצה לא נעצרה. אפשר לנסות שוב.",
+  "artifacts.jobs_tab.untitled_run": "הרצה ללא שם",
   "artifacts.kind.code": "קוד",
   "artifacts.kind.diagram": "תרשים",
   "artifacts.kind.html": "דף אינטרנט",
@@ -20164,6 +20212,30 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "artifacts.job.status.stopped": "Stopped",
   "artifacts.job.stop": "Stop",
   "artifacts.job.stop_failed": "The job did not stop. Try again.",
+  "artifacts.jobs_tab.actions": "Actions for {title}",
+  "artifacts.jobs_tab.back": "Back to the list",
+  "artifacts.jobs_tab.chip.agent": "Agent",
+  "artifacts.jobs_tab.chip.script": "Script",
+  "artifacts.jobs_tab.details": "Details",
+  "artifacts.jobs_tab.ended": "A job or a run ended",
+  "artifacts.jobs_tab.jobs": "Jobs",
+  "artifacts.jobs_tab.label": "Background",
+  "artifacts.jobs_tab.label_running": "Background ({count})",
+  "artifacts.jobs_tab.load_more": "Show more output",
+  "artifacts.jobs_tab.message": "Message",
+  "artifacts.jobs_tab.message_failed": "The message did not send. Try again.",
+  "artifacts.jobs_tab.message_placeholder": "Message for the agent",
+  "artifacts.jobs_tab.message_sent": "The message is sent. The agent reads it before its next step.",
+  "artifacts.jobs_tab.not_messageable": "The job cannot take a message now. It ended, or it has too many messages.",
+  "artifacts.jobs_tab.open_run": "Open run",
+  "artifacts.jobs_tab.output": "Output",
+  "artifacts.jobs_tab.output_dropped": "The job keeps only its last output. The earlier part is gone.",
+  "artifacts.jobs_tab.output_empty": "No output yet.",
+  "artifacts.jobs_tab.runs": "Optimization runs",
+  "artifacts.jobs_tab.send": "Send",
+  "artifacts.jobs_tab.stop_run": "Stop run",
+  "artifacts.jobs_tab.stop_run_failed": "The run did not stop. Try again.",
+  "artifacts.jobs_tab.untitled_run": "Untitled run",
   "artifacts.kind.code": "Code",
   "artifacts.kind.diagram": "Diagram",
   "artifacts.kind.html": "Web page",

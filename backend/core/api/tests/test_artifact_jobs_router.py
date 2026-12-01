@@ -27,7 +27,7 @@ from ...config import settings
 from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
 from ...storage.artifacts import MAX_JOBS_PER_ARTIFACT, MAX_JOBS_PER_USER, ArtifactJobStore
-from ...storage.models import AgentConversationModel, ArtifactJobModel, ArtifactModel, Base
+from ...storage.models import AgentConversationModel, ArtifactJobModel, ArtifactModel, Base, JobModel
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -343,3 +343,36 @@ def test_every_job_error_code_has_a_message() -> None:
     assert {"artifacts.jobs.limit_artifact", "artifacts.jobs.limit_user", "artifacts.jobs.max_runtime"} <= codes
     keys = {member.value for member in I18nKey}
     assert sorted(code for code in codes if code not in ENGLISH_MESSAGES or code not in keys) == []
+
+
+def test_the_chat_filter_lists_only_the_callers_jobs_of_that_chat(harness: _Harness) -> None:
+    """``job_list`` with a chat lists that chat's jobs; another user's chat gives an empty list (SKY-1069)."""
+    job_id = harness.start(harness.artifact()).json()["id"]
+    harness.client.post(f"/artifact-jobs/{job_id}/stop")
+    listed = harness.client.get("/artifact-jobs", params={"conversation_id": "chat-a"})
+    assert [(row["id"], row["status"]) for row in listed.json()] == [(job_id, "stopped")]
+    other = harness.client.get("/artifact-jobs", params={"conversation_id": "chat-b"})
+    assert (other.status_code, other.json()) == (200, [])
+    harness.user = _BOB
+    assert harness.client.get("/artifact-jobs", params={"conversation_id": "chat-a"}).json() == []
+
+
+def test_chat_runs_list_the_runs_of_the_callers_chat(harness: _Harness) -> None:
+    """``/artifact-jobs/runs`` lists the chat's runs; another user's chat gives an empty list (SKY-1069)."""
+    with Session(harness.store.engine) as session:
+        session.add(
+            JobModel(
+                optimization_id="run-1",
+                status="success",
+                username="alice",
+                conversation_id="chat-a",
+                payload_overview={"name": "Tune"},
+            )
+        )
+        session.commit()
+    runs = harness.client.get("/artifact-jobs/runs", params={"conversation_id": "chat-a"})
+    assert runs.status_code == 200, runs.text
+    assert [(row["id"], row["name"], row["status"]) for row in runs.json()] == [("run-1", "Tune", "success")]
+    harness.user = _BOB
+    assert harness.client.get("/artifact-jobs/runs", params={"conversation_id": "chat-a"}).json() == []
+    assert harness.client.get("/artifact-jobs/runs").status_code == 422

@@ -1,0 +1,379 @@
+/*
+ * The Background tab (SKY-1069) in jsdom. node --test cannot load .tsx, so a
+ * jiti child runs it. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, afterEach, it, mock } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { act } from "react";
+
+import type { ArtifactJob } from "../lib/api";
+
+// The billing feature reaches a skeleton stylesheet, which Node cannot load.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { shortCircuit: true, url: "data:text/javascript," };
+    return nextResolve(specifier, context);
+  },
+});
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+// The hooks call window.setInterval; it goes through the global one so the mock clock drives it.
+dom.window.setInterval = ((f: () => void, ms?: number) => globalThis.setInterval(f, ms)) as unknown as typeof dom.window.setInterval;
+dom.window.clearInterval = ((id: number) => globalThis.clearInterval(id)) as unknown as typeof dom.window.clearInterval;
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  CustomEvent: dom.window.CustomEvent,
+  Event: dom.window.Event,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  NodeFilter: dom.window.NodeFilter,
+  Node: dom.window.Node,
+  Element: dom.window.Element,
+  customElements: dom.window.customElements,
+  self: dom.window,
+  MouseEvent: dom.window.MouseEvent,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+  IS_REACT_ACT_ENVIRONMENT: true,
+  requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
+  fetch: (url: string, init?: RequestInit) => route(String(url), init ?? {}),
+});
+const matchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => true,
+});
+dom.window.matchMedia = matchMedia as never;
+Object.assign(globalThis, { matchMedia });
+// jsdom reports a hidden document by default; the tab reads only a visible one.
+Object.defineProperty(dom.window.document, "hidden", { configurable: true, get: () => false });
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+
+type Job = Record<string, unknown>;
+const job = (id: string, over: Job = {}): Job => ({
+  id,
+  artifact_id: "a1",
+  kind: "script",
+  title: `job ${id}`,
+  status: "running",
+  reason: null,
+  network: false,
+  max_seconds: 600,
+  progress: null,
+  summary: null,
+  cost_cents: null,
+  created_at: "2026-11-01T10:00:00Z",
+  updated_at: "2026-11-01T10:00:00Z",
+  ...over,
+});
+const run = (id: string, over: Job = {}): Job => ({
+  id,
+  name: `run ${id}`,
+  status: "running",
+  message: null,
+  created_at: "2026-11-01T10:00:00Z",
+  ...over,
+});
+
+let jobs: Job[] = [];
+let runs: Job[] = [];
+let calls: Array<{ url: string; method: string; body?: string }> = [];
+let messageStatus = 200;
+let output = { text: "", offset: 0, next_offset: 0, total: 0 };
+async function route(url: string, init: RequestInit): Promise<Response> {
+  const method = init.method ?? "GET";
+  calls.push({ url, method, body: typeof init.body === "string" ? init.body : undefined });
+  const path = new URL(url, "https://example.test").pathname;
+  if (path.endsWith("/artifact-jobs/runs")) return Response.json(runs);
+  if (path.endsWith("/artifact-jobs")) return Response.json(jobs);
+  if (path.endsWith("/stop")) return Response.json(job("j1", { status: "stopped" }));
+  if (path.endsWith("/cancel")) return Response.json({ optimization_id: "r1", status: "cancelled" });
+  if (path.endsWith("/messages"))
+    return messageStatus === 200
+      ? Response.json(job("j1", { kind: "agent" }))
+      : Response.json({ code: "artifacts.jobs.not_messageable" }, { status: messageStatus });
+  if (path.endsWith("/output")) return Response.json({ job_id: "j1", status: "running", ...output });
+  return new Promise<Response>(() => {});
+}
+const lists = () => calls.filter((c) => /\/artifact-jobs(\/runs)?\?/.test(c.url)).length;
+
+after(() => dom.window.close());
+afterEach(() => {
+  jobs = [];
+  runs = [];
+  calls = [];
+  messageStatus = 200;
+  output = { text: "", offset: 0, next_offset: 0, total: 0 };
+  mock.timers.reset();
+});
+
+const { createRoot } = await import("react-dom/client");
+const { PaneHost } = await import("./PaneHost");
+const { JobsTab } = await import("./JobsTab");
+const { endedSince, isActiveJob, orderItems, JOBS_POLL_MS } = await import("../hooks/use-artifact-jobs");
+const { ArtifactJobCard } = await import("../../agent-panel/components/ArtifactJobCard");
+const { formatMsg, msg } = await import("@/shared/lib/messages");
+
+const CHANGES = "changes-pane";
+const flush = () => act(async () => new Promise<void>((r) => setTimeout(r, 0)));
+
+async function mount(node: React.ReactNode) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(node));
+  await flush();
+  await flush();
+  return {
+    host,
+    unmount: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+const tabButton = (host: HTMLElement) =>
+  [...host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
+    b.textContent?.startsWith(msg("artifacts.jobs_tab.label")),
+  );
+
+async function openMenu(trigger: HTMLElement) {
+  await act(async () => {
+    trigger.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((i) => i.textContent ?? "");
+}
+
+async function closeMenu() {
+  await act(async () => {
+    document.activeElement?.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+}
+
+async function chooseItem(label: string) {
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((i) => i.textContent === label);
+  assert.ok(item, `menu item ${label}`);
+  await act(async () => item.click());
+  await flush();
+}
+
+void it("orders active items first, then newest first, and keeps ended items", () => {
+  const items = [
+    job("old-done", { status: "completed", created_at: "2026-11-01T09:00:00Z" }),
+    job("new-done", { status: "failed", created_at: "2026-11-01T12:00:00Z" }),
+    job("old-run", { created_at: "2026-11-01T08:00:00Z" }),
+    job("new-run", { status: "queued", created_at: "2026-11-01T11:00:00Z" }),
+  ] as unknown as ArtifactJob[];
+  const ids = orderItems(items, isActiveJob).map((j) => j.id);
+  assert.deepEqual(ids, ["new-run", "old-run", "new-done", "old-done"]);
+});
+
+void it("finds an item that ended since the last read", () => {
+  assert.equal(endedSince(new Set(["a"]), [{ id: "a", active: false }]), true);
+  assert.equal(endedSince(new Set(["a"]), [{ id: "a", active: true }]), false);
+  assert.equal(endedSince(new Set(), [{ id: "b", active: false }]), false);
+});
+
+void it("shows no tab with no job and no run, and none without a chat or at phone width", async () => {
+  const empty = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  assert.equal(tabButton(empty.host), undefined);
+  assert.equal(empty.host.querySelector('[role="group"]'), null);
+  await empty.unmount();
+
+  jobs = [job("j1")];
+  calls = [];
+  const noChat = await mount(<PaneHost changes={<p>{CHANGES}</p>} />);
+  assert.equal(tabButton(noChat.host), undefined);
+  assert.equal(lists(), 0);
+  await noChat.unmount();
+
+  const phone = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" phone />);
+  assert.equal(tabButton(phone.host), undefined);
+  await phone.unmount();
+
+  const off = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" enabled={false} />);
+  assert.equal(tabButton(off.host), undefined);
+  await off.unmount();
+});
+
+void it("lists the chat's jobs and runs in their own sections, with the running count", async () => {
+  jobs = [job("j1"), job("j2", { status: "completed" })];
+  runs = [run("r1", { status: "success" })];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  assert.ok(calls.some((c) => c.url.includes("/artifact-jobs?conversation_id=c1")));
+  assert.ok(calls.some((c) => c.url.includes("/artifact-jobs/runs?conversation_id=c1")));
+  const tab = tabButton(view.host);
+  assert.equal(tab?.textContent, formatMsg("artifacts.jobs_tab.label_running", { count: 1 }));
+  await act(async () => tab!.click());
+  assert.equal(tab!.getAttribute("aria-current"), "true");
+  const sections = [...view.host.querySelectorAll("section")];
+  assert.equal(sections.length, 2);
+  assert.deepEqual(
+    [...sections[0]!.querySelectorAll("[data-job]")].map((e) => e.getAttribute("data-job")),
+    ["j1", "j2"],
+  );
+  assert.deepEqual([...sections[1]!.querySelectorAll("[data-run]")].map((e) => e.getAttribute("data-run")), ["r1"]);
+  await view.unmount();
+});
+
+void it("keeps job actions and run actions in separate menus", async () => {
+  jobs = [job("j1", { kind: "agent" }), job("j2")];
+  runs = [run("r1")];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => tabButton(view.host)!.click());
+  const trigger = (sel: string) =>
+    view.host.querySelector<HTMLElement>(`${sel} [aria-haspopup="menu"]`) ?? assert.fail(`menu of ${sel}`);
+
+  const agentItems = await openMenu(trigger('[data-job="j1"]'));
+  assert.deepEqual(agentItems, [msg("artifacts.jobs_tab.details"), msg("artifacts.job.stop"), msg("artifacts.jobs_tab.message")]);
+  await closeMenu();
+  // A script job takes no message.
+  const scriptItems = await openMenu(trigger('[data-job="j2"]'));
+  assert.deepEqual(scriptItems, [msg("artifacts.jobs_tab.details"), msg("artifacts.job.stop")]);
+  await closeMenu();
+  const runItems = await openMenu(trigger('[data-run="r1"]'));
+  assert.deepEqual(runItems, [msg("artifacts.jobs_tab.open_run"), msg("artifacts.jobs_tab.stop_run")]);
+  const open = document.querySelector<HTMLAnchorElement>('[role="menuitem"][href]');
+  assert.equal(open?.getAttribute("href"), "/optimizations/r1");
+  await chooseItem(msg("artifacts.jobs_tab.stop_run"));
+  assert.ok(calls.some((c) => c.method === "POST" && c.url.endsWith("/optimizations/r1/cancel")));
+  assert.ok(!calls.some((c) => c.url.includes("/artifact-jobs/r1")));
+  await view.unmount();
+});
+
+void it("stops a job from its menu and reads the lists again", async () => {
+  jobs = [job("j1")];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => tabButton(view.host)!.click());
+  await openMenu(view.host.querySelector<HTMLElement>('[data-job="j1"] [aria-haspopup="menu"]')!);
+  const before = lists();
+  await chooseItem(msg("artifacts.job.stop"));
+  await flush();
+  assert.ok(calls.some((c) => c.method === "POST" && c.url.endsWith("/artifact-jobs/j1/stop")));
+  assert.ok(lists() > before);
+  await view.unmount();
+});
+
+void it("sends a message to a running agent job and shows the 409 refusal", async () => {
+  const agent = job("j1", { kind: "agent" }) as never;
+  const view = await mount(<JobsTab jobs={[agent]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} />);
+  await openMenu(view.host.querySelector<HTMLElement>('[aria-haspopup="menu"]')!);
+  await chooseItem(msg("artifacts.jobs_tab.message"));
+  const input = view.host.querySelector<HTMLInputElement>("form input")!;
+  const type = async (text: string) => {
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+      set.call(input, text);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  };
+  const submit = async () => {
+    await act(async () => {
+      view.host.querySelector("form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+  };
+  await type("use the second file");
+  await submit();
+  const sent = calls.find((c) => c.url.endsWith("/artifact-jobs/j1/messages"));
+  assert.equal(sent?.body, JSON.stringify({ text: "use the second file" }));
+  assert.equal(view.host.querySelector('[role="status"]')?.textContent, msg("artifacts.jobs_tab.message_sent"));
+
+  messageStatus = 409;
+  await type("again");
+  await submit();
+  assert.equal(view.host.querySelector('[role="alert"]')?.textContent, msg("artifacts.jobs_tab.not_messageable"));
+  await view.unmount();
+});
+
+void it("polls only while an item is active, and not in a hidden browser tab", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  jobs = [job("j1")];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  const first = lists();
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.equal(lists(), first + 2);
+
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.equal(lists(), first + 2);
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+
+  // The job ends, and the tab is not selected, so the tab shows the end dot.
+  jobs = [job("j1", { status: "completed" })];
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  const settled = lists();
+  assert.ok(view.host.querySelector("[data-ended-dot]"));
+  await act(async () => mock.timers.tick(JOBS_POLL_MS * 3));
+  await flush();
+  assert.equal(lists(), settled);
+
+  // Selecting the tab clears the dot.
+  await act(async () => tabButton(view.host)!.click());
+  assert.equal(view.host.querySelector("[data-ended-dot]"), null);
+  await view.unmount();
+});
+
+void it("opens the tab on a job from the card's Details button, with LTR output and the dropped notice", async () => {
+  jobs = [job("j1", { status: "failed", reason: "exit_code", summary: "it broke" })];
+  output = { text: "tail line\n", offset: 120, next_offset: 130, total: 130 };
+  const call = {
+    id: "t1",
+    tool: "job_start",
+    reason: "",
+    status: "done",
+    startedAt: 0,
+    endedAt: 1,
+    payload: { result: job("j1") },
+  };
+  const view = await mount(
+    <>
+      <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />
+      <ArtifactJobCard call={call as never} />
+    </>,
+  );
+  const details = [...view.host.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent === msg("artifacts.jobs_tab.details"),
+  );
+  assert.ok(details, "the card shows Details while a pane listens");
+  await act(async () => details.click());
+  await flush();
+  await flush();
+  assert.equal(tabButton(view.host)?.getAttribute("aria-current"), "true");
+  const pre = view.host.querySelector("pre");
+  assert.equal(pre?.getAttribute("dir"), "ltr");
+  assert.equal(pre?.textContent, "tail line\n");
+  assert.ok(calls.some((c) => c.url.includes("/artifact-jobs/j1/output?offset=0")));
+  assert.equal(view.host.querySelector('[role="note"]')?.textContent, msg("artifacts.jobs_tab.output_dropped"));
+  assert.ok(view.host.textContent?.includes(msg("artifacts.job.reason.exit_code")));
+  assert.ok(view.host.textContent?.includes("it broke"));
+  await view.unmount();
+
+  // With no pane on screen the card has no Details button.
+  const alone = await mount(<ArtifactJobCard call={call as never} />);
+  assert.ok(
+    ![...alone.host.querySelectorAll("button")].some((b) => b.textContent === msg("artifacts.jobs_tab.details")),
+  );
+  await alone.unmount();
+});

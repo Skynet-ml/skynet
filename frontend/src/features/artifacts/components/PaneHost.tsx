@@ -4,11 +4,13 @@ import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { GitDiff, X } from "@/shared/ui/icons";
+import { GitDiff, Pulse, X } from "@/shared/ui/icons";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 
-import { CHANGES_TAB, useArtifactPane, type PaneTab } from "../hooks/use-artifacts";
+import { useArtifactJobs } from "../hooks/use-artifact-jobs";
+import { CHANGES_TAB, JOBS_TAB, useArtifactPane, type PaneTab } from "../hooks/use-artifacts";
 import { ArtifactPane } from "./ArtifactPane";
+import { JobsTab } from "./JobsTab";
 
 /**
  * One artifact full screen, as a modal dialog: focus moves into it and stays
@@ -78,8 +80,9 @@ export function ArtifactDialog({
 }
 
 /**
- * The right pane's host: the Changes tab, then one tab for each open
- * artifact. With no artifact open it shows Changes alone, as before. At
+ * The right pane's host: the Changes tab, the Background tab when the chat
+ * has a job or a run, then one tab for each open artifact. With none of
+ * them it shows Changes alone, as before. At
  * phone width there is no tab row: an artifact opens full screen, with a
  * back control. The Changes pane keeps one place in the tree in every mode,
  * so it does not mount again when the switch or the width changes.
@@ -91,6 +94,7 @@ export function PaneHost({
   onOpen,
   onSendError,
   onShowChat,
+  conversationId = null,
 }: {
   /** The Changes pane. It stays mounted while an artifact shows. */
   changes: React.ReactNode;
@@ -102,6 +106,8 @@ export function PaneHost({
   onSendError?: (prompt: string) => void;
   /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
+  /** The chat whose jobs and runs the Background tab lists; null shows no Background tab. */
+  conversationId?: string | null;
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, enabled, root);
@@ -114,6 +120,20 @@ export function PaneHost({
   const tabs = enabled ? state.tabs : [];
   const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
   const select = (key: string) => dispatch({ type: "select", key });
+  const [jobDetail, setJobDetail] = React.useState<string | null>(null);
+  const background = useArtifactJobs(
+    conversationId,
+    enabled && !phone,
+    state.selected === JOBS_TAB,
+    (jobId) => {
+      setJobDetail(jobId);
+      dispatch({ type: "select", key: JOBS_TAB });
+      onOpen?.();
+    },
+    root,
+  );
+  const hasBackground = enabled && !phone && (background.jobs.length > 0 || background.runs.length > 0);
+  const jobsShown = hasBackground && state.selected === JOBS_TAB;
   // A close removes the focused button with its tab, so focus moves to the selected tab after it.
   const refocus = React.useRef(false);
   const changesPane = React.useRef<HTMLDivElement>(null);
@@ -146,7 +166,7 @@ export function PaneHost({
   return (
     <div ref={root} className="flex h-full min-h-0 flex-col">
       {/* A group of buttons, not a tablist: a tablist may hold only tabs, and each tab has a close button. */}
-      {!phone && tabs.length > 0 && (
+      {!phone && (tabs.length > 0 || hasBackground) && (
         <div
           role="group"
           aria-label={msg("artifacts.tabs")}
@@ -161,6 +181,27 @@ export function PaneHost({
             <GitDiff className="size-3.5" aria-hidden />
             {msg("submit.agentic_ide.changes_tab")}
           </button>
+          {hasBackground && (
+            <button
+              type="button"
+              aria-current={jobsShown || undefined}
+              className={cn(tabClass(jobsShown), "px-2.5")}
+              onClick={() => {
+                setJobDetail(null);
+                select(JOBS_TAB);
+              }}
+            >
+              <Pulse className="size-3.5" aria-hidden />
+              {background.running > 0
+                ? formatMsg("artifacts.jobs_tab.label_running", { count: background.running })
+                : msg("artifacts.jobs_tab.label")}
+              {background.dot && !jobsShown && (
+                <span data-ended-dot className="size-1.5 rounded-full bg-primary">
+                  <span className="sr-only">{msg("artifacts.jobs_tab.ended")}</span>
+                </span>
+              )}
+            </button>
+          )}
           {tabs.map((tab) => {
             const name = tab.title || msg("artifacts.untitled");
             const active = state.selected === tab.key;
@@ -194,10 +235,21 @@ export function PaneHost({
       <div
         ref={changesPane}
         tabIndex={-1}
-        className={cn("min-h-0 flex-1 outline-none", selected && !phone && "hidden")}
+        className={cn("min-h-0 flex-1 outline-none", ((selected && !phone) || jobsShown) && "hidden")}
       >
         {changes}
       </div>
+      {jobsShown && (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <JobsTab
+            jobs={background.jobs}
+            runs={background.runs}
+            detailId={jobDetail}
+            onDetail={setJobDetail}
+            onChanged={background.refresh}
+          />
+        </div>
+      )}
       {selected && !phone && (
         <div className="min-h-0 flex-1">
           <ArtifactPane

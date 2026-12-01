@@ -128,3 +128,44 @@ export function getArtifactJob(jobId: string): Promise<ArtifactJob> {
 export function stopArtifactJob(jobId: string): Promise<ArtifactJob> {
   return call(`${jobPath(jobId)}/stop`, { method: "POST" });
 }
+
+/** One optimization run that a chat started, for the pane's Background tab (SKY-1069). */
+export interface ChatRun {
+  id: string;
+  name: string;
+  status: string;
+  message: string | null;
+  created_at: string;
+}
+
+/** A piece of a job's output. `offset` is later than asked when the kept tail dropped that part. */
+export interface ArtifactJobOutput {
+  job_id: string;
+  status: string;
+  text: string;
+  offset: number;
+  next_offset: number;
+  total: number;
+}
+
+const chatQuery = (conversationId: string) => `conversation_id=${encodeURIComponent(conversationId)}`;
+
+/** List the caller's jobs of one chat, newest first. Ended jobs stay in the list. */
+export function listChatJobs(conversationId: string): Promise<ArtifactJob[]> {
+  return call(`/artifact-jobs?${chatQuery(conversationId)}`);
+}
+
+/** List the caller's optimization runs that one chat started, newest first. */
+export function listChatRuns(conversationId: string): Promise<ChatRun[]> {
+  return call(`/artifact-jobs/runs?${chatQuery(conversationId)}`);
+}
+
+/** Read a job's output from `offset`. */
+export function readArtifactJobOutput(jobId: string, offset: number, limit = 16 * 1024): Promise<ArtifactJobOutput> {
+  return call(`${jobPath(jobId)}/output?offset=${offset}&limit=${limit}`);
+}
+
+/** Send a message to a running agent job; a 409 `artifacts.jobs.not_messageable` refuses it. */
+export function messageArtifactJob(jobId: string, text: string): Promise<ArtifactJob> {
+  return call(`${jobPath(jobId)}/messages`, send("POST", { text }));
+}
