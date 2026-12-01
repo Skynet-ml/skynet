@@ -372,6 +372,9 @@ def _route_candidates(
         entries = []
         for connection in connections:
             try:
+                # An empty ``extra`` matches the gateway's inputs: setup strips
+                # ``extra.model`` (a reserved connection field) before the
+                # gateway reads it, so neither side resolves with it.
                 upstream = resolve_upstream(
                     {**cfg, "byok_provider": provider, "base_url": connection.api_base, "extra": {}}
                 )

@@ -26,7 +26,13 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from core.billing.budgets import AccountFundsError, BudgetService
+from core.billing.budgets import (
+    AccountFundsError,
+    BudgetConflictError,
+    BudgetFencedError,
+    BudgetFundingLostError,
+    BudgetService,
+)
 from core.billing.byok_bridge import (
     BYOK_ROUTES_KEY,
     ByokRoutes,
@@ -654,6 +660,124 @@ def test_a_transport_error_on_the_key_never_reaches_the_managed_route(
         _call(gateway, route)
     assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
     assert gateway.runtime.service.get(gateway.runtime.budget_id, USER).setup_spent_cents == 0
+
+
+def _refuse_managed_hold(error: Exception) -> Callable[..., object]:
+    """Build a ``BudgetRuntime.reserve`` stand-in that raises ``error`` for a managed hold.
+
+    Args:
+        error: What the managed hold raises; every other hold is admitted.
+
+    Returns:
+        The patched reserve function.
+    """
+    reserve = BudgetRuntime.reserve
+
+    def refuse(runtime: BudgetRuntime, quote: OperationQuote, **kwargs: object) -> object:
+        """Raise for the managed hold and admit every other hold."""
+        if quote.price_snapshot["policy"]["kind"] == "managed_model":
+            raise error
+        return reserve(runtime, quote, **kwargs)
+
+    return refuse
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.ConnectError("down")])
+def test_a_transport_error_after_a_funds_refusal_reaches_the_guest(
+    gateway: ModelGateway, error: httpx.HTTPError
+) -> None:
+    """A later route's transport error is raised, not the earlier funds refusal."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Fail the fallback key's call in transport."""
+        raise error
+
+    _serve(gateway, answer)
+    route, _ = _protect(gateway, [_MANAGED, _key_route("sk-fallback")])
+    with (
+        patch.object(BudgetRuntime, "reserve", _refuse_managed_hold(AccountFundsError("drained"))),
+        pytest.raises(type(error)),
+    ):
+        _call(gateway, route)
+
+
+def test_an_unpriced_later_route_keeps_the_key_refusal(gateway: ModelGateway) -> None:
+    """A managed route that cannot price the call is a refusal: the guest gets the key's 401."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    unpriced = UnpricedOperationError("No catalog price for this model.")
+    with patch("core.billing.model_dispatch.fetch_endpoint_prices", side_effect=unpriced):
+        assert _call(gateway, route) == 401
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
+
+
+def test_an_unpriced_later_route_after_a_funds_refusal_raises_the_funds_refusal(gateway: ModelGateway) -> None:
+    """With no answer from any candidate, the guest gets the first refusal: the key's funds refusal."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 200, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    reserve = BudgetRuntime.reserve
+
+    def drained(runtime: BudgetRuntime, quote: OperationQuote, **kwargs: object) -> object:
+        """Refuse the key's hold for funds and admit every other hold."""
+        if quote.price_snapshot["policy"]["kind"] == "byok_model":
+            raise AccountFundsError("drained")
+        return reserve(runtime, quote, **kwargs)
+
+    unpriced = UnpricedOperationError("No catalog price for this model.")
+    with (
+        patch.object(BudgetRuntime, "reserve", drained),
+        patch("core.billing.model_dispatch.fetch_endpoint_prices", side_effect=unpriced),
+        pytest.raises(AccountFundsError, match="drained"),
+    ):
+        _call(gateway, route)
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BudgetFencedError("fenced"),
+        BudgetFundingLostError("funding lost"),
+        BudgetConflictError("conflict"),
+    ],
+)
+def test_a_ledger_error_on_a_later_route_is_not_hidden_by_the_key_refusal(
+    gateway: ModelGateway, error: Exception
+) -> None:
+    """A ledger error on the managed route reaches the guest, not the key's earlier 401."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    with patch.object(BudgetRuntime, "reserve", _refuse_managed_hold(error)), pytest.raises(type(error)):
+        _call(gateway, route)
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
+
+
+def test_the_bridge_and_the_gateway_resolve_key_endpoints_from_the_same_inputs(
+    gateway: ModelGateway, vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A guest ``extra.model`` never reaches either side, so both keep the same custom-endpoint keys."""
+    monkeypatch.setattr("core.billing.model_gateway._pinned_address", lambda *args, **kwargs: "8.8.8.8")
+    for secret in ("sk-test-aaaa1111", "sk-test-bbbb2222"):
+        vault.add_key(USER, "openai", secret, api_base="https://llm.example.com/v1")
+    # The fixture's verify probe does not cover custom endpoints, and the plan
+    # keeps only verified later keys.
+    with Session(vault._engine) as session:
+        for row in session.scalars(select(BillingProviderKeyModel)):
+            row.status = "verified"
+        session.commit()
+    # With this model, a resolve that read ``extra.model`` would refuse the
+    # custom endpoint, because it needs an openai/ prefix.
+    extra = {"model": "anthropic/other"}
+    payload = {"model_config": {"name": "openai/fixture/text", "token_source": "byok", "extra": extra}}
+    inject_byok_connections(payload, username=USER, vault=vault)
+    config = payload["model_config"]
+    assert "model" not in config["extra"]
+    bridge_keys = [entry["api_key"] for entry in config["extra"][BYOK_ROUTES_KEY]]
+    assert bridge_keys == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
+    config["byok_provider"] = "openai"
+    route = gateway.protect_payload(payload, managed_key=MANAGED_KEY)["model_config"]["extra"][ROUTE_KEY]
+    dispatcher = gateway._routes[route["token"]]
+    assert [dispatcher._api_key, *(candidate._api_key for candidate in dispatcher.fallbacks)] == bridge_keys
 
 
 def test_a_shape_refusal_on_the_key_never_reaches_the_managed_route(gateway: ModelGateway) -> None:

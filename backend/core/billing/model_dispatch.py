@@ -546,6 +546,12 @@ class ProviderDispatcher:
 
         Returns:
             The first answer that is not a switch status, or the last refusal.
+
+        Raises:
+            ValueError: An error on any candidate that is not a refusal, also
+                after earlier candidates refused; or the first refusal when no
+                candidate answered.
+            httpx.HTTPError: A transport error on any candidate.
         """
         routes = (self, *self.fallbacks)
         if len(routes) > 1:
@@ -573,18 +579,19 @@ class ProviderDispatcher:
                     protocol_headers=protocol_headers,
                 )
             except (ValueError, httpx.HTTPError) as error:
-                # Only a funds refusal moves the call on, like a 402 from the
-                # provider, so a drained managed first route never hides the
-                # user's fallback key. A transport error or a request this
-                # candidate cannot price never moves a call to a paid route
-                # (SKY-959): route 0 raises it, and a later candidate leaves
-                # the guest the refusal it already has.
-                funds = isinstance(error, BudgetInsufficientError)
-                if len(routes) == 1 or (result is None and not funds):
+                # One rule (SKY-959): a refusal moves the call on, like a 402
+                # from the provider, and a real error ends it. A refusal is a
+                # funds refusal, or a later candidate that cannot price the
+                # call (route 0's pricing error means the request itself is
+                # bad). A transport or ledger error always reaches the guest,
+                # so an earlier refusal never hides it. With no answer, the
+                # guest gets the last refusal answer, else the first refusal.
+                refusal = isinstance(error, BudgetInsufficientError) or (
+                    index > 0 and isinstance(error, UnpricedOperationError)
+                )
+                if len(routes) == 1 or not refusal:
                     raise
                 logger.warning("Skipping a %s route candidate for %s: %s", self.role, self.model, error)
-                if not funds:
-                    break
                 first_error = first_error or error
                 continue
             result = answer
