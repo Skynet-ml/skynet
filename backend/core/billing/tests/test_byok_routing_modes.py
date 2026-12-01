@@ -591,12 +591,20 @@ def test_no_managed_route_without_a_managed_key(gateway: ModelGateway) -> None:
 
 
 def test_an_unaffordable_managed_route_keeps_the_key_refusal(gateway: ModelGateway) -> None:
-    """When the budget cannot cover the managed attempt, the guest gets the key's refusal."""
+    """When the account cannot fund the managed attempt, the guest gets the key's refusal."""
     sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
     route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
-    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
-    assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 401
-    assert len(sent) == 1
+    reserve = BudgetRuntime.reserve
+
+    def drained(runtime: BudgetRuntime, quote: OperationQuote, **kwargs: object) -> object:
+        """Refuse the managed hold for funds and admit every other hold."""
+        if quote.price_snapshot["policy"]["kind"] == "managed_model":
+            raise AccountFundsError("The account cannot fund the next operation.")
+        return reserve(runtime, quote, **kwargs)
+
+    with patch.object(BudgetRuntime, "reserve", drained):
+        assert _call(gateway, route) == 401
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
 
 
 def test_a_drained_managed_first_route_still_tries_the_fallback_key(gateway: ModelGateway) -> None:
