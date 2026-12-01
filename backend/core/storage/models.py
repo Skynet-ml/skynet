@@ -2492,6 +2492,15 @@ class ArtifactModel(Base):
     budget_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     budget_cap_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     first_label_write_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The library entry the artifact opened from or saved to (SKY-1057). No
+    # foreign key: deleting the entry keeps the artifact.
+    library_entry_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # ``pending`` while a shared UI waits for its setup stage, ``confirmed``
+    # after it; null for the owner's own artifacts (SKY-1057).
+    setup_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # The receiver's network choice at the setup stage. Jobs of a set-up
+    # artifact run with no network until it is true.
+    network_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2532,41 +2541,70 @@ class ArtifactStorageModel(Base):
     )
 
 
-# An artifact one account saved to its library, at one version or the newest
-# one when ``version_number`` is null.
+# A UI in one account's library (SKY-1057). It keeps its own content in
+# ``artifact_library_versions``, so it outlives the chat and the artifact it
+# came from: ``source_artifact_id`` has no foreign key. ``shared_by`` names the
+# owner of an accepted share; such an entry opens with the setup stage.
 class ArtifactLibraryEntryModel(Base):
     __tablename__ = "artifact_library_entries"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    artifact_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_artifact_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    shared_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    latest_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# One immutable version of a library entry: the UI code and its manifest
+# (the dataset columns the UI expects).
+class ArtifactLibraryVersionModel(Base):
+    __tablename__ = "artifact_library_versions"
+
+    entry_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifact_library_entries.id", ondelete="CASCADE"), primary_key=True
+    )
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
 
-    __table_args__ = (UniqueConstraint("username", "artifact_id", name="uq_artifact_library_entries_owner_artifact"),)
 
-
-# A link that shows an artifact to others. ``token`` is the public identifier
-# in the link, as for the dataset share links. The active row has no
-# ``revoked_at``.
+# A UI one account sends to another Skynet account by email (SKY-1057). It
+# copies the code and the manifest at one version, nothing else. A share to
+# an unknown email has no ``recipient_username`` and reaches nobody.
+# ``status`` is pending, accepted, declined or stopped; ``entry_id`` is the
+# receiver's library entry after an accept.
 class ArtifactShareModel(Base):
     __tablename__ = "artifact_shares"
 
-    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     artifact_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     created_by: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    recipient_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    recipient_username: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    entry_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # A background model call an artifact page started (SKY-1050). The worker

@@ -2,7 +2,8 @@
 
 import * as React from "react";
 
-import type { ArtifactKind } from "../lib/types";
+import { listLibrary, listReceivedShares } from "../lib/api";
+import type { ArtifactKind, LibraryEntry, ReceivedShare } from "../lib/types";
 
 /**
  * The pane's tabs: Changes, then one tab for each open artifact. The chat's
@@ -19,6 +20,14 @@ export const CHANGES_TAB = "changes";
 
 /** The selection key of the Background tab: the chat's jobs and runs (SKY-1069). */
 export const JOBS_TAB = "jobs";
+
+/** The selection key of the Artifacts tab: the user's UI library and received shares (SKY-1057). */
+export const LIBRARY_TAB = "library";
+
+/** The library or the received shares changed, so every list reads them again. */
+export const LIBRARY_CHANGED_EVENT = "skynet:ui-library-changed";
+
+const FIXED_TABS: ReadonlySet<string> = new Set([CHANGES_TAB, JOBS_TAB, LIBRARY_TAB]);
 
 /** What the agent writes while its artifact call still runs. */
 export interface ArtifactDraft {
@@ -78,7 +87,7 @@ export interface PaneTab {
 
 export interface PaneState {
   tabs: readonly PaneTab[];
-  /** `CHANGES_TAB`, `JOBS_TAB` or a tab's key. */
+  /** `CHANGES_TAB`, `JOBS_TAB`, `LIBRARY_TAB` or a tab's key. */
   selected: string;
   /**
    * The calls whose writing tab the user closed, with that tab's key and the call's
@@ -309,7 +318,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
     case "record": {
       // A pane off screen keeps its tabs current, but its selection stays, so a phone opens no dialog.
       const next = reduceTabs(state, action.action);
-      const kept = state.selected === CHANGES_TAB || state.selected === JOBS_TAB || next.tabs.some((t) => t.key === state.selected);
+      const kept = FIXED_TABS.has(state.selected) || next.tabs.some((t) => t.key === state.selected);
       return { ...next, selected: kept ? state.selected : next.selected };
     }
     case "close": {
@@ -321,7 +330,7 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       return { tabs, selected: next?.key ?? CHANGES_TAB };
     }
     case "select":
-      if (action.key !== CHANGES_TAB && action.key !== JOBS_TAB && !state.tabs.some((t) => t.key === action.key))
+      if (!FIXED_TABS.has(action.key) && !state.tabs.some((t) => t.key === action.key))
         return state;
       return { ...state, selected: action.key };
     case "title":
@@ -447,4 +456,52 @@ export function useArtifactPane(
     };
   }, [enabled, root, dispatch]);
   return [state, dispatch];
+}
+
+/** Tell every library list that the library or the received shares changed. */
+export function announceLibraryChange(): void {
+  window.dispatchEvent(new Event(LIBRARY_CHANGED_EVENT));
+}
+
+export interface UiLibrary {
+  entries: readonly LibraryEntry[];
+  shares: readonly ReceivedShare[];
+  /** Read both lists again. */
+  reload: () => void;
+}
+
+/**
+ * Hold the user's UI library and received shares (SKY-1057).
+ *
+ * Args:
+ *   enabled: False reads nothing, so the lists stay empty.
+ *
+ * Returns:
+ *   The entries, the pending shares and a reload. A failed read keeps the last lists.
+ */
+export function useUiLibrary(enabled = true): UiLibrary {
+  const [entries, setEntries] = React.useState<readonly LibraryEntry[]>([]);
+  const [shares, setShares] = React.useState<readonly ReceivedShare[]>([]);
+  const [tick, setTick] = React.useState(0);
+  const reload = React.useCallback(() => setTick((n) => n + 1), []);
+  React.useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    void listLibrary().then((list) => live && setEntries(list), () => undefined);
+    void listReceivedShares().then((list) => live && setShares(list), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [enabled, tick]);
+  React.useEffect(() => {
+    if (!enabled) return;
+    // A share from another account arrives with no event here, so a return to the tab reads again.
+    window.addEventListener(LIBRARY_CHANGED_EVENT, reload);
+    window.addEventListener("focus", reload);
+    return () => {
+      window.removeEventListener(LIBRARY_CHANGED_EVENT, reload);
+      window.removeEventListener("focus", reload);
+    };
+  }, [enabled, reload]);
+  return { entries, shares, reload };
 }

@@ -14,7 +14,7 @@ import math
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -29,11 +29,13 @@ from .models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
     ArtifactStorageModel,
     ArtifactVersionModel,
     JobModel,
+    UserModel,
 )
 
 ArtifactKind = Literal["markdown", "code", "html", "svg", "diagram", "react", "component_view", "app"]
@@ -44,6 +46,7 @@ MAX_STORAGE_ARTIFACT_BYTES = 5 * 1024 * 1024
 # The bridge's own limit. The response serializer fails far deeper, so a deeper value
 # would save and then break every read of it.
 MAX_JSON_DEPTH = 64
+_HOUR = timedelta(hours=1)
 
 # The tables that hang off one artifact. Postgres cascades them from the
 # artifact row; they are deleted explicitly too, because SQLite runs with
@@ -51,7 +54,6 @@ MAX_JSON_DEPTH = 64
 _ARTIFACT_CHILDREN = (
     ArtifactVersionModel,
     ArtifactStorageModel,
-    ArtifactLibraryEntryModel,
     ArtifactShareModel,
     ArtifactJobModel,
     ArtifactConnectorGrantModel,
@@ -413,6 +415,8 @@ class ArtifactStore:
         content: str,
         dataset_id: str | None = None,
         message_id: str | None = None,
+        library_entry_id: str | None = None,
+        setup_state: str | None = None,
     ) -> ArtifactRecord:
         """Create an artifact in one of the owner's chats, with its first version.
 
@@ -424,6 +428,8 @@ class ArtifactStore:
             content: The full content of version 1.
             dataset_id: The dataset the artifact binds to, if any.
             message_id: The chat message that made it.
+            library_entry_id: The library entry it opens from, if any (SKY-1057).
+            setup_state: ``pending`` for a shared UI that waits for its setup stage.
 
         Returns:
             The new artifact.
@@ -447,6 +453,8 @@ class ArtifactStore:
                 kind=kind,
                 title=title,
                 dataset_id=dataset_id,
+                library_entry_id=library_entry_id,
+                setup_state=setup_state,
                 latest_version=0,
                 created_at=now,
                 updated_at=now,
@@ -819,6 +827,727 @@ class ArtifactStore:
             session.commit()
 
 
+# The kinds that can be a labeling UI, so the only kinds a share takes (SKY-1057).
+SHAREABLE_KINDS = frozenset({"component_view", "html", "react", "app"})
+MAX_LIBRARY_ENTRIES = 200
+MAX_SHARES_PER_HOUR = 20
+SETUP_PENDING = "pending"
+SETUP_CONFIRMED = "confirmed"
+ShareStatus = Literal["pending", "accepted", "declined", "stopped"]
+
+
+class ArtifactLibraryFullError(Exception):
+    """The account already has :data:`MAX_LIBRARY_ENTRIES` library entries."""
+
+
+class ArtifactShareRateError(Exception):
+    """The account sent :data:`MAX_SHARES_PER_HOUR` shares in the last hour."""
+
+
+class ArtifactNotShareableError(ValueError):
+    """The artifact's kind cannot be a labeling UI, so no share takes it."""
+
+
+class ArtifactSetupPendingError(ArtifactNotFoundError):
+    """The shared UI waits for its setup stage, so it starts no job.
+
+    It is a not-found error, so a route that knows nothing of the setup stage
+    answers 404 and runs nothing.
+    """
+
+
+@dataclass(frozen=True)
+class LibraryEntryRecord:
+    """One entry of an account's UI library, with the manifest of its newest version."""
+
+    id: str
+    username: str
+    source_artifact_id: str | None
+    shared_by: str | None
+    kind: str
+    title: str
+    latest_version: int
+    columns: list[str]
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class ShareRecord:
+    """One share of a UI, as its owner or its receiver sees it.
+
+    ``update`` is true when the receiver already has an entry from the same
+    owner and artifact, so an accept adds a version to it.
+    """
+
+    id: str
+    artifact_id: str
+    version_number: int
+    created_by: str
+    recipient_email: str
+    kind: str
+    title: str
+    columns: list[str]
+    status: str
+    update: bool
+    created_at: datetime
+    responded_at: datetime | None
+
+
+@dataclass(frozen=True)
+class SetupRecord:
+    """The setup stage of one artifact: its state, network choice and code."""
+
+    artifact_id: str
+    library_entry_id: str | None
+    state: str | None
+    network_enabled: bool
+    kind: str
+    content: str
+
+
+def _manifest(columns: list[str]) -> dict[str, Any]:
+    """Build the manifest of a UI version.
+
+    Args:
+        columns: The dataset columns the UI expects.
+
+    Returns:
+        The manifest.
+    """
+    return {"columns": list(dict.fromkeys(columns))}
+
+
+def _manifest_columns(manifest: Mapping[str, Any] | None) -> list[str]:
+    """Read the expected columns from a manifest.
+
+    Args:
+        manifest: A stored manifest, or None.
+
+    Returns:
+        The column names.
+    """
+    columns = (manifest or {}).get("columns")
+    return [str(name) for name in columns] if isinstance(columns, list) else []
+
+
+def normalize_email(email: str) -> str:
+    """Normalize an email address as account usernames store it.
+
+    Args:
+        email: The address the owner typed.
+
+    Returns:
+        The trimmed, lowercased address.
+    """
+    return email.strip().lower()
+
+
+class ArtifactLibraryStore:
+    """Owner-scoped reads and writes of the UI library, its shares and the setup stage (SKY-1057)."""
+
+    def __init__(self, engine: Engine) -> None:
+        """Bind the store to a database engine.
+
+        Args:
+            engine: The engine that holds the artifact tables.
+        """
+        self._engine = engine
+        self._artifacts = ArtifactStore(engine)
+
+    @staticmethod
+    def _owned_entry(session: Session, username: str, entry_id: str) -> ArtifactLibraryEntryModel:
+        """Load one library entry of the owner.
+
+        Args:
+            session: An open session.
+            username: The owner.
+            entry_id: The entry.
+
+        Returns:
+            The entry row.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist or another account owns it.
+        """
+        if not is_storable(entry_id):
+            raise ArtifactNotFoundError
+        row = session.scalar(
+            select(ArtifactLibraryEntryModel).where(
+                ArtifactLibraryEntryModel.id == entry_id, ArtifactLibraryEntryModel.username == username
+            )
+        )
+        if row is None:
+            raise ArtifactNotFoundError
+        return row
+
+    @staticmethod
+    def _latest(session: Session, row: ArtifactLibraryEntryModel) -> ArtifactLibraryVersionModel | None:
+        """Read the newest version of an entry.
+
+        Args:
+            session: An open session.
+            row: The entry row.
+
+        Returns:
+            The version row, or None when the entry has none.
+        """
+        return session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
+
+    def _record(self, session: Session, row: ArtifactLibraryEntryModel) -> LibraryEntryRecord:
+        """Project an entry row and its newest manifest into a record.
+
+        Args:
+            session: An open session.
+            row: The entry row.
+
+        Returns:
+            The record.
+        """
+        latest = self._latest(session, row)
+        return LibraryEntryRecord(
+            id=row.id,
+            username=row.username,
+            source_artifact_id=row.source_artifact_id,
+            shared_by=row.shared_by,
+            kind=row.kind,
+            title=row.title,
+            latest_version=row.latest_version,
+            columns=_manifest_columns(latest.manifest if latest else None),
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    @staticmethod
+    def _add_version(session: Session, row: ArtifactLibraryEntryModel, content: str, manifest: dict[str, Any]) -> None:
+        """Write the next version of an entry; the caller commits.
+
+        Args:
+            session: An open session.
+            row: The entry row.
+            content: The UI code.
+            manifest: The version's manifest.
+        """
+        now = datetime.now(UTC)
+        row.latest_version += 1
+        row.updated_at = now
+        session.add(
+            ArtifactLibraryVersionModel(
+                entry_id=row.id, number=row.latest_version, content=content, manifest=manifest, created_at=now
+            )
+        )
+
+    @staticmethod
+    def _new_entry(
+        session: Session,
+        username: str,
+        *,
+        kind: str,
+        title: str,
+        source_artifact_id: str | None,
+        shared_by: str | None,
+    ) -> ArtifactLibraryEntryModel:
+        """Add an empty entry after the library limit passes; the caller adds its first version.
+
+        Args:
+            session: An open session.
+            username: The owner.
+            kind: The UI's kind.
+            title: The entry's name.
+            source_artifact_id: The artifact it came from.
+            shared_by: The owner of an accepted share, or None.
+
+        Returns:
+            The new entry row.
+
+        Raises:
+            ArtifactLibraryFullError: When the owner already has the most entries.
+        """
+        count = session.scalar(
+            select(func.count())
+            .select_from(ArtifactLibraryEntryModel)
+            .where(ArtifactLibraryEntryModel.username == username)
+        )
+        if (count or 0) >= MAX_LIBRARY_ENTRIES:
+            raise ArtifactLibraryFullError
+        now = datetime.now(UTC)
+        row = ArtifactLibraryEntryModel(
+            id=str(uuid4()),
+            username=username,
+            source_artifact_id=source_artifact_id,
+            shared_by=shared_by,
+            kind=kind,
+            title=title,
+            latest_version=0,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        session.flush()
+        return row
+
+    def list_entries(self, username: str) -> list[LibraryEntryRecord]:
+        """List the owner's library, the newest change first.
+
+        Args:
+            username: The owner.
+
+        Returns:
+            The entries.
+        """
+        with Session(self._engine) as session:
+            rows = session.scalars(
+                select(ArtifactLibraryEntryModel)
+                .where(ArtifactLibraryEntryModel.username == username)
+                .order_by(ArtifactLibraryEntryModel.updated_at.desc(), ArtifactLibraryEntryModel.id)
+            )
+            return [self._record(session, row) for row in rows]
+
+    def get(self, username: str, entry_id: str) -> tuple[LibraryEntryRecord, str]:
+        """Read one entry with the code of its newest version.
+
+        Args:
+            username: The owner.
+            entry_id: The entry.
+
+        Returns:
+            The entry and its newest code.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            row = self._owned_entry(session, username, entry_id)
+            latest = self._latest(session, row)
+            return self._record(session, row), latest.content if latest else ""
+
+    def save(
+        self,
+        username: str,
+        artifact_id: str,
+        *,
+        columns: list[str],
+        title: str | None = None,
+        entry_id: str | None = None,
+    ) -> LibraryEntryRecord:
+        """Save the artifact's newest version to the library.
+
+        The version goes to ``entry_id`` when given; else to the entry the
+        artifact opened from or saved to before; else to a new entry.
+
+        Args:
+            username: The owner of the artifact and the entry.
+            artifact_id: The artifact.
+            columns: The dataset columns the UI expects, for the manifest.
+            title: The name of a new entry; the artifact's title when None.
+            entry_id: The entry that gets the version, if any.
+
+        Returns:
+            The entry after the save.
+
+        Raises:
+            ArtifactNotFoundError: When the artifact or the entry does not exist for this owner.
+            ArtifactLibraryFullError: When a new entry goes above the limit.
+            ArtifactTextUnstorableError: When the title holds a NUL or a lone surrogate.
+        """
+        _check_storable(title, *columns)
+        with Session(self._engine) as session:
+            artifact = self._artifacts._owned(session, username, artifact_id, lock=True)
+            content = ArtifactStore._content(session, artifact.id, artifact.latest_version)
+            row: ArtifactLibraryEntryModel | None
+            if entry_id is not None:
+                row = self._owned_entry(session, username, entry_id)
+            else:
+                row = None
+                if artifact.library_entry_id is not None:
+                    row = session.scalar(
+                        select(ArtifactLibraryEntryModel).where(
+                            ArtifactLibraryEntryModel.id == artifact.library_entry_id,
+                            ArtifactLibraryEntryModel.username == username,
+                        )
+                    )
+                if row is None:
+                    row = self._new_entry(
+                        session,
+                        username,
+                        kind=artifact.kind,
+                        title=title or artifact.title,
+                        source_artifact_id=artifact.id,
+                        shared_by=None,
+                    )
+            self._add_version(session, row, content, _manifest(columns))
+            artifact.library_entry_id = row.id
+            session.commit()
+            return self._record(session, row)
+
+    def rename(self, username: str, entry_id: str, title: str) -> LibraryEntryRecord:
+        """Rename one entry.
+
+        Args:
+            username: The owner.
+            entry_id: The entry.
+            title: The new name.
+
+        Returns:
+            The entry after the change.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactTextUnstorableError: When the title holds a NUL or a lone surrogate.
+        """
+        _check_storable(title)
+        with Session(self._engine) as session:
+            row = self._owned_entry(session, username, entry_id)
+            row.title = title
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+            return self._record(session, row)
+
+    def delete(self, username: str, entry_id: str) -> None:
+        """Delete one entry and its versions. Artifacts opened from it stay.
+
+        Args:
+            username: The owner.
+            entry_id: The entry.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            row = self._owned_entry(session, username, entry_id)
+            session.execute(delete(ArtifactLibraryVersionModel).where(ArtifactLibraryVersionModel.entry_id == row.id))
+            session.delete(row)
+            session.commit()
+
+    def open(
+        self, username: str, entry_id: str, *, conversation_id: str, dataset_id: str | None
+    ) -> tuple[ArtifactRecord, LibraryEntryRecord]:
+        """Open an entry as a new artifact in one of the owner's chats.
+
+        The artifact starts with empty storage and no budget. An entry from
+        an accepted share opens with its setup stage pending.
+
+        Args:
+            username: The owner.
+            entry_id: The entry.
+            conversation_id: The owner's chat.
+            dataset_id: The dataset the artifact binds to, if any; the caller checks it.
+
+        Returns:
+            The new artifact and the entry.
+
+        Raises:
+            ArtifactNotFoundError: When the entry or the chat does not exist for this owner.
+        """
+        record, content = self.get(username, entry_id)
+        artifact = self._artifacts.create(
+            username,
+            conversation_id=conversation_id,
+            kind=record.kind,
+            title=record.title,
+            content=content,
+            dataset_id=dataset_id,
+            library_entry_id=record.id,
+            setup_state=SETUP_PENDING if record.shared_by is not None else None,
+        )
+        return artifact, record
+
+    @staticmethod
+    def _update_target(session: Session, share: ArtifactShareModel, username: str) -> ArtifactLibraryEntryModel | None:
+        """Find the receiver's entry that an accept of this share updates.
+
+        Args:
+            session: An open session.
+            share: The share.
+            username: The receiver.
+
+        Returns:
+            The entry from the same owner and artifact, or None.
+        """
+        return session.scalar(
+            select(ArtifactLibraryEntryModel)
+            .where(
+                ArtifactLibraryEntryModel.username == username,
+                ArtifactLibraryEntryModel.shared_by == share.created_by,
+                ArtifactLibraryEntryModel.source_artifact_id == share.artifact_id,
+            )
+            .order_by(ArtifactLibraryEntryModel.created_at)
+            .limit(1)
+        )
+
+    def _share_record(self, session: Session, row: ArtifactShareModel, receiver: str | None = None) -> ShareRecord:
+        """Project a share row into a record.
+
+        Args:
+            session: An open session.
+            row: The share row.
+            receiver: The receiver's username, which sets ``update``; None for the owner's view.
+
+        Returns:
+            The record.
+        """
+        return ShareRecord(
+            id=row.id,
+            artifact_id=row.artifact_id,
+            version_number=row.version_number,
+            created_by=row.created_by,
+            recipient_email=row.recipient_email,
+            kind=row.kind,
+            title=row.title,
+            columns=_manifest_columns(row.manifest),
+            status=row.status,
+            update=receiver is not None
+            and row.status == "pending"
+            and self._update_target(session, row, receiver) is not None,
+            created_at=row.created_at,
+            responded_at=row.responded_at,
+        )
+
+    def share(self, username: str, artifact_id: str, *, email: str, columns: list[str]) -> ShareRecord:
+        """Share the artifact's newest version with a Skynet account by email.
+
+        The share copies the code and the manifest only. A share to an
+        unknown email is stored the same way and reaches nobody, so the
+        caller cannot tell the two apart.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+            email: The receiver's email.
+            columns: The dataset columns the UI expects, for the manifest.
+
+        Returns:
+            The share.
+
+        Raises:
+            ArtifactNotFoundError: When the artifact does not exist for this owner.
+            ArtifactNotShareableError: When the artifact's kind cannot be a labeling UI.
+            ArtifactShareRateError: When the owner sent the most shares in the last hour.
+            ArtifactTextUnstorableError: When the email holds a NUL or a lone surrogate.
+        """
+        address = normalize_email(email)
+        _check_storable(address, *columns)
+        with Session(self._engine) as session:
+            artifact = self._artifacts._owned(session, username, artifact_id)
+            if artifact.kind not in SHAREABLE_KINDS:
+                raise ArtifactNotShareableError
+            now = datetime.now(UTC)
+            sent = session.scalar(
+                select(func.count())
+                .select_from(ArtifactShareModel)
+                .where(ArtifactShareModel.created_by == username, ArtifactShareModel.created_at > now - _HOUR)
+            )
+            if (sent or 0) >= MAX_SHARES_PER_HOUR:
+                raise ArtifactShareRateError
+            known = session.scalar(select(UserModel.email).where(UserModel.email == address)) is not None
+            row = ArtifactShareModel(
+                id=str(uuid4()),
+                artifact_id=artifact.id,
+                version_number=artifact.latest_version,
+                created_by=username,
+                recipient_email=address,
+                recipient_username=address if known else None,
+                kind=artifact.kind,
+                title=artifact.title,
+                content=ArtifactStore._content(session, artifact.id, artifact.latest_version),
+                manifest=_manifest(columns),
+                status="pending",
+                created_at=now,
+            )
+            session.add(row)
+            session.commit()
+            return self._share_record(session, row)
+
+    def sent(self, username: str, artifact_id: str) -> list[ShareRecord]:
+        """List the owner's shares of one artifact, newest first.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Returns:
+            The shares.
+
+        Raises:
+            ArtifactNotFoundError: When the artifact does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            self._artifacts._owned(session, username, artifact_id)
+            rows = session.scalars(
+                select(ArtifactShareModel)
+                .where(ArtifactShareModel.artifact_id == artifact_id, ArtifactShareModel.created_by == username)
+                .order_by(ArtifactShareModel.created_at.desc())
+            )
+            return [self._share_record(session, row) for row in rows]
+
+    def received(self, username: str) -> list[ShareRecord]:
+        """List the pending shares sent to the account, oldest first.
+
+        Args:
+            username: The receiver.
+
+        Returns:
+            The shares that wait for an answer.
+        """
+        with Session(self._engine) as session:
+            rows = session.scalars(
+                select(ArtifactShareModel)
+                .where(
+                    ArtifactShareModel.recipient_username == normalize_email(username),
+                    ArtifactShareModel.status == "pending",
+                )
+                .order_by(ArtifactShareModel.created_at)
+            )
+            return [self._share_record(session, row, username) for row in rows]
+
+    @staticmethod
+    def _pending_share(session: Session, share_id: str, **owner: str) -> ArtifactShareModel:
+        """Load one pending share of the receiver or the owner, locked.
+
+        Args:
+            session: An open session.
+            share_id: The share.
+            **owner: ``recipient_username`` or ``created_by``, with the account.
+
+        Returns:
+            The share row.
+
+        Raises:
+            ArtifactNotFoundError: When no pending share matches.
+        """
+        if not is_storable(share_id):
+            raise ArtifactNotFoundError
+        query = select(ArtifactShareModel).where(
+            ArtifactShareModel.id == share_id, ArtifactShareModel.status == "pending"
+        )
+        for column, account in owner.items():
+            query = query.where(getattr(ArtifactShareModel, column) == account)
+        row = session.scalar(query.with_for_update())
+        if row is None:
+            raise ArtifactNotFoundError
+        return row
+
+    def accept(self, username: str, share_id: str) -> LibraryEntryRecord:
+        """Accept a share into the receiver's library. No chat is made.
+
+        An entry from the same owner and artifact gets the share as a new
+        version; else a new entry holds it. Either opens with the setup stage.
+
+        Args:
+            username: The receiver.
+            share_id: The share.
+
+        Returns:
+            The receiver's entry.
+
+        Raises:
+            ArtifactNotFoundError: When no pending share to this account matches.
+            ArtifactLibraryFullError: When a new entry goes above the limit.
+        """
+        with Session(self._engine) as session:
+            share = self._pending_share(session, share_id, recipient_username=normalize_email(username))
+            row = self._update_target(session, share, username)
+            if row is None:
+                row = self._new_entry(
+                    session,
+                    username,
+                    kind=share.kind,
+                    title=share.title,
+                    source_artifact_id=share.artifact_id,
+                    shared_by=share.created_by,
+                )
+            self._add_version(session, row, share.content, dict(share.manifest or {}))
+            share.status = "accepted"
+            share.entry_id = row.id
+            share.responded_at = datetime.now(UTC)
+            session.commit()
+            return self._record(session, row)
+
+    def decline(self, username: str, share_id: str) -> None:
+        """Decline a share; its notice goes away.
+
+        Args:
+            username: The receiver.
+            share_id: The share.
+
+        Raises:
+            ArtifactNotFoundError: When no pending share to this account matches.
+        """
+        with Session(self._engine) as session:
+            share = self._pending_share(session, share_id, recipient_username=normalize_email(username))
+            share.status = "declined"
+            share.responded_at = datetime.now(UTC)
+            session.commit()
+
+    def stop(self, username: str, share_id: str) -> ShareRecord:
+        """Stop a share that the receiver did not accept yet. An accepted copy stays.
+
+        Args:
+            username: The owner.
+            share_id: The share.
+
+        Returns:
+            The share after the stop.
+
+        Raises:
+            ArtifactNotFoundError: When no pending share of this owner matches.
+        """
+        with Session(self._engine) as session:
+            share = self._pending_share(session, share_id, created_by=username)
+            share.status = "stopped"
+            share.responded_at = datetime.now(UTC)
+            session.commit()
+            return self._share_record(session, share)
+
+    def setup(self, username: str, artifact_id: str) -> SetupRecord:
+        """Read the setup stage of one artifact.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Returns:
+            The state, the network choice and the newest code.
+
+        Raises:
+            ArtifactNotFoundError: When the artifact does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            row = self._artifacts._owned(session, username, artifact_id)
+            return SetupRecord(
+                artifact_id=row.id,
+                library_entry_id=row.library_entry_id,
+                state=row.setup_state,
+                network_enabled=row.network_enabled,
+                kind=row.kind,
+                content=ArtifactStore._content(session, row.id, row.latest_version),
+            )
+
+    def confirm_setup(self, username: str, artifact_id: str, *, network: bool) -> SetupRecord:
+        """Confirm the setup stage of a shared UI, with the receiver's network choice.
+
+        An artifact with no setup stage stays as it is.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+            network: Whether the UI's jobs may use the network.
+
+        Returns:
+            The setup stage after the change.
+
+        Raises:
+            ArtifactNotFoundError: When the artifact does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            row = self._artifacts._owned(session, username, artifact_id, lock=True)
+            if row.setup_state is not None:
+                row.setup_state = SETUP_CONFIRMED
+                row.network_enabled = network
+                session.commit()
+        return self.setup(username, artifact_id)
+
+
 JobKind = Literal["script", "agent"]
 JobStatus = Literal["queued", "running", "completed", "failed", "stopped"]
 ACTIVE_JOB_STATES = ("queued", "running")
@@ -1161,7 +1890,8 @@ class ArtifactJobStore:
             The queued job.
 
         Raises:
-            ArtifactNotFoundError: When the artifact does not exist for this owner.
+            ArtifactNotFoundError: When the artifact does not exist for this owner,
+                or (as :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
             ArtifactJobLimitError: When the artifact or the user already has the most active jobs.
             ArtifactTextUnstorableError: When a text in the request holds a NUL or a lone surrogate.
         """
@@ -1169,7 +1899,12 @@ class ArtifactJobStore:
             raise ArtifactTextUnstorableError
         with Session(self._engine) as session:
             # The artifact lock serializes starts of one artifact, so two cannot pass its limit together.
-            self._artifacts._owned(session, username, artifact_id, lock=True)
+            artifact = self._artifacts._owned(session, username, artifact_id, lock=True)
+            if artifact.setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
+            # A shared UI gets the network only after the receiver turns it on (SKY-1057).
+            if artifact.setup_state is not None and not artifact.network_enabled:
+                request = {**request, "network": False}
             _lock_user_jobs(session, username)
             active = (
                 select(func.count()).select_from(ArtifactJobModel).where(ArtifactJobModel.status.in_(ACTIVE_JOB_STATES))

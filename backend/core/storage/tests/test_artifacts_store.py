@@ -26,6 +26,8 @@ from ..artifacts import (
     MAX_JOB_OUTPUT_CHARS,
     MAX_JOBS_PER_ARTIFACT,
     MAX_JOBS_PER_USER,
+    MAX_LIBRARY_ENTRIES,
+    MAX_SHARES_PER_HOUR,
     MAX_STORAGE_ARTIFACT_BYTES,
     MAX_STORAGE_VALUE_BYTES,
     ArtifactContentTooLargeError,
@@ -34,7 +36,12 @@ from ..artifacts import (
     ArtifactJobNotFoundError,
     ArtifactJobStateError,
     ArtifactJobStore,
+    ArtifactLibraryFullError,
+    ArtifactLibraryStore,
     ArtifactNotFoundError,
+    ArtifactNotShareableError,
+    ArtifactSetupPendingError,
+    ArtifactShareRateError,
     ArtifactStorageLimitError,
     ArtifactStore,
     ArtifactTextUnstorableError,
@@ -47,12 +54,14 @@ from ..models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
     ArtifactStorageModel,
     ArtifactVersionModel,
     Base,
     JobModel,
+    UserModel,
 )
 
 _OWNER = "owner@example.test"
@@ -60,7 +69,6 @@ _OTHER = "other@example.test"
 _CHILDREN = (
     ArtifactVersionModel,
     ArtifactStorageModel,
-    ArtifactLibraryEntryModel,
     ArtifactShareModel,
     ArtifactJobModel,
     ArtifactConnectorGrantModel,
@@ -110,9 +118,19 @@ def _add_children(engine: Engine, artifact_id: str, username: str) -> None:
     with Session(engine) as session:
         session.add(ArtifactStorageModel(artifact_id=artifact_id, key="k", value={"a": 1}, updated_at=now))
         session.add(
-            ArtifactLibraryEntryModel(id=f"lib-{artifact_id}", username=username, artifact_id=artifact_id, title="t")
+            ArtifactShareModel(
+                id=f"share-{artifact_id}",
+                artifact_id=artifact_id,
+                version_number=1,
+                created_by=username,
+                recipient_email="someone@example.test",
+                kind="react",
+                title="t",
+                content="x",
+                manifest={},
+                created_at=now,
+            )
         )
-        session.add(ArtifactShareModel(token=f"tok-{artifact_id}", artifact_id=artifact_id, created_by=username))
         session.add(ArtifactJobModel(id=f"job-{artifact_id}", artifact_id=artifact_id, username=username, request={}))
         session.add(
             ArtifactConnectorGrantModel(artifact_id=artifact_id, connector="github", username=username, allowed=True)
@@ -270,7 +288,35 @@ def test_account_deletion_removes_the_accounts_artifacts(engine: Engine, monkeyp
     _add_children(engine, kept.id, _OTHER)
     now = datetime.now(UTC)
     with Session(engine) as session:
-        session.add(ArtifactLibraryEntryModel(id="lib-x", username=_OWNER, artifact_id=kept.id, title="t"))
+        for entry_id, entry_owner in (("lib-owner", _OWNER), ("lib-other", _OTHER)):
+            session.add(
+                ArtifactLibraryEntryModel(
+                    id=entry_id,
+                    username=entry_owner,
+                    source_artifact_id=kept.id,
+                    kind="react",
+                    title="t",
+                    latest_version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            session.add(ArtifactLibraryVersionModel(entry_id=entry_id, number=1, content="y", created_at=now))
+        session.add(
+            ArtifactShareModel(
+                id="share-to-owner",
+                artifact_id=kept.id,
+                version_number=1,
+                created_by=_OTHER,
+                recipient_email=_OWNER,
+                recipient_username=_OWNER,
+                kind="react",
+                title="t",
+                content="y",
+                manifest={},
+                created_at=now,
+            )
+        )
         session.add(ArtifactJobModel(id="job-x", artifact_id=kept.id, username=_OWNER, request={}, created_at=now))
         session.commit()
     with Session(engine) as session:
@@ -281,6 +327,8 @@ def test_account_deletion_removes_the_accounts_artifacts(engine: Engine, monkeyp
         for model in _CHILDREN:
             assert set(session.scalars(select(model.artifact_id))) == {kept.id}, model.__tablename__
         assert list(session.scalars(select(ArtifactLibraryEntryModel.username))) == [_OTHER]
+        assert list(session.scalars(select(ArtifactLibraryVersionModel.entry_id))) == ["lib-other"]
+        assert list(session.scalars(select(ArtifactShareModel.id))) == [f"share-{kept.id}"]
         assert list(session.scalars(select(ArtifactJobModel.username))) == [_OTHER]
 
 
@@ -880,3 +928,161 @@ def test_chat_runs_list_only_the_owners_runs_of_that_chat(engine: Engine) -> Non
     ]
     assert jobs.list_chat_runs(_OWNER, "chat-other") == []
     assert jobs.list_chat_runs(_OTHER, "chat-owner") == []
+
+
+def _receiver(engine: Engine) -> None:
+    """Add the other account as a Skynet user, so a share to its email reaches it.
+
+    Args:
+        engine: The engine.
+    """
+    with Session(engine) as session:
+        session.add(UserModel(email=_OTHER, name="o", password_hash="x"))
+        session.commit()
+
+
+def test_library_save_adds_a_version_and_outlives_the_artifact(engine: Engine) -> None:
+    """A second save adds a version to the same entry, and the entry stays after the artifact goes."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    artifact = artifacts.create(_OWNER, conversation_id="chat-owner", kind="react", title="Labeler", content="v1")
+    first = library.save(_OWNER, artifact.id, columns=["text"], title="Mine")
+    artifacts.rewrite(_OWNER, artifact.id, content="v2")
+    second = library.save(_OWNER, artifact.id, columns=["text", "label"])
+    assert (first.id, first.latest_version, first.title) == (second.id, 1, "Mine")
+    assert (second.latest_version, second.columns) == (2, ["text", "label"])
+    artifacts.delete(_OWNER, artifact.id)
+    record, content = library.get(_OWNER, second.id)
+    assert (record.latest_version, content) == (2, "v2")
+    with pytest.raises(ArtifactNotFoundError):
+        library.get(_OTHER, second.id)
+
+
+def test_library_open_starts_with_empty_storage_and_no_budget(engine: Engine) -> None:
+    """An open makes a new artifact with the entry's code, no storage, no budget and no setup stage."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    source = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
+    artifacts.storage_set(_OWNER, source.id, "k", 1)
+    entry = library.save(_OWNER, source.id, columns=[])
+    opened, _ = library.open(_OWNER, entry.id, conversation_id="chat-owner", dataset_id=None)
+    assert opened.id != source.id
+    assert (opened.content, opened.budget_id, opened.budget_cap_cents) == ("<p>", None, None)
+    assert artifacts.storage_get(_OWNER, opened.id, "k") == (False, None)
+    assert library.setup(_OWNER, opened.id).state is None
+
+
+def test_library_holds_at_most_the_limit(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new entry above the limit raises; a new version of an existing entry still saves."""
+    monkeypatch.setattr("core.storage.artifacts.MAX_LIBRARY_ENTRIES", 1)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    one = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="a")
+    two = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="b")
+    entry = library.save(_OWNER, one.id, columns=[])
+    with pytest.raises(ArtifactLibraryFullError):
+        library.save(_OWNER, two.id, columns=[])
+    assert library.save(_OWNER, one.id, columns=[]).latest_version == 2
+    assert library.save(_OWNER, two.id, columns=[], entry_id=entry.id).latest_version == 3
+    assert MAX_LIBRARY_ENTRIES == 200
+
+
+def test_share_copies_one_version_and_accept_makes_an_entry(engine: Engine) -> None:
+    """A share copies the code at one version; the accept makes an entry with no chat and a setup stage."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    artifact = artifacts.create(_OWNER, conversation_id="chat-owner", kind="app", title="Labeler", content="v1")
+    library.share(_OWNER, artifact.id, email=" Other@Example.test ", columns=["text"])
+    artifacts.rewrite(_OWNER, artifact.id, content="v2")
+    [notice] = library.received(_OTHER)
+    assert (notice.created_by, notice.title, notice.version_number, notice.update) == (_OWNER, "Labeler", 1, False)
+    entry = library.accept(_OTHER, notice.id)
+    assert (entry.shared_by, entry.columns) == (_OWNER, ["text"])
+    assert library.get(_OTHER, entry.id)[1] == "v1"
+    assert library.received(_OTHER) == []
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(AgentConversationModel)) == 2
+    opened, _ = library.open(_OTHER, entry.id, conversation_id="chat-other", dataset_id=None)
+    assert library.setup(_OTHER, opened.id).state == "pending"
+
+
+def test_a_later_share_offers_an_update_that_adds_a_version(engine: Engine) -> None:
+    """A second share of the same UI is an update; its accept adds a version to the same entry."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    artifact = artifacts.create(_OWNER, conversation_id="chat-owner", kind="react", title="t", content="v1")
+    library.share(_OWNER, artifact.id, email=_OTHER, columns=[])
+    entry = library.accept(_OTHER, library.received(_OTHER)[0].id)
+    artifacts.rewrite(_OWNER, artifact.id, content="v2")
+    library.share(_OWNER, artifact.id, email=_OTHER, columns=[])
+    [notice] = library.received(_OTHER)
+    assert notice.update is True
+    updated = library.accept(_OTHER, notice.id)
+    assert (updated.id, updated.latest_version) == (entry.id, 2)
+    assert library.get(_OTHER, entry.id)[1] == "v2"
+
+
+def test_share_refuses_a_kind_that_is_not_a_ui_and_a_foreign_artifact(engine: Engine) -> None:
+    """Only the four UI kinds can be shared, and only by their owner."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    code = artifacts.create(_OWNER, conversation_id="chat-owner", kind="code", title="t", content="x")
+    with pytest.raises(ArtifactNotShareableError):
+        library.share(_OWNER, code.id, email=_OTHER, columns=[])
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="x")
+    with pytest.raises(ArtifactNotFoundError):
+        library.share(_OTHER, page.id, email=_OWNER, columns=[])
+
+
+def test_share_rate_limit_and_unknown_email(engine: Engine) -> None:
+    """An unknown email stores a share that reaches nobody; the 21st share in an hour raises."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="x")
+    for index in range(MAX_SHARES_PER_HOUR):
+        library.share(_OWNER, page.id, email=f"nobody{index}@example.test", columns=[])
+    with pytest.raises(ArtifactShareRateError):
+        library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    assert library.received(_OTHER) == []
+    assert len(library.sent(_OWNER, page.id)) == MAX_SHARES_PER_HOUR
+
+
+def test_stop_and_decline_end_a_pending_share(engine: Engine) -> None:
+    """The owner stops a pending share, the receiver declines one, and neither works twice."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="x")
+    library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    first, second = library.received(_OTHER)
+    with pytest.raises(ArtifactNotFoundError):
+        library.stop(_OTHER, first.id)
+    assert library.stop(_OWNER, first.id).status == "stopped"
+    library.decline(_OTHER, second.id)
+    assert library.received(_OTHER) == []
+    with pytest.raises(ArtifactNotFoundError):
+        library.accept(_OTHER, first.id)
+    with pytest.raises(ArtifactNotFoundError):
+        library.stop(_OWNER, second.id)
+
+
+def test_a_pending_setup_starts_no_job_and_the_network_stays_off(engine: Engine) -> None:
+    """A shared UI starts no job before its setup, and its jobs get the network only when the receiver allows it."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    jobs = ArtifactJobStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="x")
+    library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    entry = library.accept(_OTHER, library.received(_OTHER)[0].id)
+    opened, _ = library.open(_OTHER, entry.id, conversation_id="chat-other", dataset_id=None)
+    with pytest.raises(ArtifactSetupPendingError):
+        jobs.create(_OTHER, opened.id, {**_SCRIPT, "network": True})
+    confirmed = library.confirm_setup(_OTHER, opened.id, network=False)
+    assert (confirmed.state, confirmed.network_enabled) == ("confirmed", False)
+    assert jobs.create(_OTHER, opened.id, {**_SCRIPT, "network": True}).network is False
+    library.confirm_setup(_OTHER, opened.id, network=True)
+    assert jobs.create(_OTHER, opened.id, {**_SCRIPT, "network": True}).network is True

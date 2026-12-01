@@ -56,7 +56,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, select, update
+from sqlalchemy import case, delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
@@ -77,6 +77,7 @@ from ..storage.models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
     ArtifactVersionModel,
@@ -388,6 +389,39 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
         )
 
+    library_entries = session.scalars(
+        select(ArtifactLibraryEntryModel)
+        .where(ArtifactLibraryEntryModel.username == username)
+        .order_by(ArtifactLibraryEntryModel.created_at, ArtifactLibraryEntryModel.id)
+    ).all()
+    library_out = []
+    for entry in library_entries:
+        library_versions = session.scalars(
+            select(ArtifactLibraryVersionModel)
+            .where(ArtifactLibraryVersionModel.entry_id == entry.id)
+            .order_by(ArtifactLibraryVersionModel.number)
+        ).all()
+        library_out.append(
+            {
+                "id": entry.id,
+                "kind": entry.kind,
+                "title": entry.title,
+                "shared_by": entry.shared_by,
+                "latest_version": entry.latest_version,
+                "created_at": _iso(entry.created_at),
+                "updated_at": _iso(entry.updated_at),
+                "versions": [
+                    {
+                        "number": version.number,
+                        "content": version.content,
+                        "manifest": version.manifest,
+                        "created_at": _iso(version.created_at),
+                    }
+                    for version in library_versions
+                ],
+            }
+        )
+
     customer = session.get(BillingCustomerModel, username)
     ledger = session.scalars(
         select(WalletLedgerModel).where(WalletLedgerModel.username == username).order_by(WalletLedgerModel.created_at)
@@ -584,6 +618,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "tagging_sessions": tagging_out,
         "agent_conversations": conversations_out,
         "artifacts": artifacts_out,
+        "artifact_library": library_out,
         "setup_draft": setup_draft,
         "chat_media": chat_media,
         "billing": billing,
@@ -762,8 +797,17 @@ def delete_account(
     # artifacts of other accounts (library entries, shares, jobs, grants) go too.
     artifact_ids = list(session.scalars(select(ArtifactModel.id).where(ArtifactModel.username == username)))
     deleted += delete_artifact_rows(session, artifact_ids)
+    # Versions cascade from their entry in Postgres; SQLite runs with foreign keys off.
+    entry_ids = select(ArtifactLibraryEntryModel.id).where(ArtifactLibraryEntryModel.username == username)
+    _run_delete(delete(ArtifactLibraryVersionModel).where(ArtifactLibraryVersionModel.entry_id.in_(entry_ids)))
     _run_delete(delete(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.username == username))
     _run_delete(delete(ArtifactShareModel).where(ArtifactShareModel.created_by == username))
+    # A share to this address holds the address even when no account matched it.
+    _run_delete(
+        delete(ArtifactShareModel).where(
+            or_(ArtifactShareModel.recipient_username == username, ArtifactShareModel.recipient_email == username)
+        )
+    )
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 

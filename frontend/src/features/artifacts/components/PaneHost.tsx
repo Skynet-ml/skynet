@@ -4,13 +4,15 @@ import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { GitDiff, Pulse, X } from "@/shared/ui/icons";
+import { Books, GitDiff, Pulse, X } from "@/shared/ui/icons";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 
 import { useArtifactJobs } from "../hooks/use-artifact-jobs";
-import { CHANGES_TAB, JOBS_TAB, useArtifactPane, type PaneTab } from "../hooks/use-artifacts";
+import { CHANGES_TAB, JOBS_TAB, LIBRARY_TAB, useArtifactPane, useUiLibrary, type PaneTab } from "../hooks/use-artifacts";
 import { ArtifactPane } from "./ArtifactPane";
 import { JobsTab } from "./JobsTab";
+import { LibraryList } from "./LibraryList";
+import { ShareNotice } from "./ShareNotice";
 
 /**
  * One artifact full screen, as a modal dialog: focus moves into it and stays
@@ -81,7 +83,8 @@ export function ArtifactDialog({
 
 /**
  * The right pane's host: the Changes tab, the Background tab when the chat
- * has a job or a run, then one tab for each open artifact. With none of
+ * has a job or a run, the Artifacts tab when the user has a saved UI or a
+ * received share (SKY-1057), then one tab for each open artifact. With none of
  * them it shows Changes alone, as before. At
  * phone width there is no tab row: an artifact opens full screen, with a
  * back control. The Changes pane keeps one place in the tree in every mode,
@@ -134,6 +137,9 @@ export function PaneHost({
   );
   const hasBackground = enabled && !phone && (background.jobs.length > 0 || background.runs.length > 0);
   const jobsShown = hasBackground && state.selected === JOBS_TAB;
+  const library = useUiLibrary(enabled && !phone);
+  const hasLibrary = enabled && !phone && (library.entries.length > 0 || library.shares.length > 0);
+  const libraryShown = hasLibrary && state.selected === LIBRARY_TAB;
   // A close removes the focused button with its tab, so focus moves to the selected tab after it.
   const refocus = React.useRef(false);
   const changesPane = React.useRef<HTMLDivElement>(null);
@@ -166,7 +172,7 @@ export function PaneHost({
   return (
     <div ref={root} className="flex h-full min-h-0 flex-col">
       {/* A group of buttons, not a tablist: a tablist may hold only tabs, and each tab has a close button. */}
-      {!phone && (tabs.length > 0 || hasBackground) && (
+      {!phone && (tabs.length > 0 || hasBackground || hasLibrary) && (
         <div
           role="group"
           aria-label={msg("artifacts.tabs")}
@@ -198,6 +204,22 @@ export function PaneHost({
               {background.dot && !jobsShown && (
                 <span data-ended-dot className="size-1.5 rounded-full bg-primary">
                   <span className="sr-only">{msg("artifacts.jobs_tab.ended")}</span>
+                </span>
+              )}
+            </button>
+          )}
+          {hasLibrary && (
+            <button
+              type="button"
+              aria-current={libraryShown || undefined}
+              className={cn(tabClass(libraryShown), "px-2.5")}
+              onClick={() => select(LIBRARY_TAB)}
+            >
+              <Books className="size-3.5" aria-hidden />
+              {msg("artifacts.library.tab")}
+              {library.shares.length > 0 && !libraryShown && (
+                <span data-share-dot className="size-1.5 rounded-full bg-primary">
+                  <span className="sr-only">{msg("artifacts.library.new_share")}</span>
                 </span>
               )}
             </button>
@@ -235,7 +257,7 @@ export function PaneHost({
       <div
         ref={changesPane}
         tabIndex={-1}
-        className={cn("min-h-0 flex-1 outline-none", ((selected && !phone) || jobsShown) && "hidden")}
+        className={cn("min-h-0 flex-1 outline-none", ((selected && !phone) || jobsShown || libraryShown) && "hidden")}
       >
         {changes}
       </div>
@@ -247,6 +269,17 @@ export function PaneHost({
             detailId={jobDetail}
             onDetail={setJobDetail}
             onChanged={background.refresh}
+          />
+        </div>
+      )}
+      {libraryShown && (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <LibraryList
+            entries={library.entries}
+            conversationId={conversationId}
+            notices={library.shares.map((share) => (
+              <ShareNotice key={share.id} share={share} />
+            ))}
           />
         </div>
       )}
