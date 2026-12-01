@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, create_engine, func, select
+from sqlalchemy import Engine, Update, create_engine, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -50,6 +50,7 @@ from ..models import (
 
 _OWNER = "owner@example.test"
 _OTHER = "other@example.test"
+_RETRY = "artifacts.runtime.unavailable"
 _CHILDREN = (
     ArtifactVersionModel,
     ArtifactStorageModel,
@@ -500,11 +501,20 @@ def test_a_second_claim_of_a_fresh_build_gets_none(engine: Engine) -> None:
     store = ArtifactStore(engine)
     record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
     fresh = datetime.now(UTC) - timedelta(hours=1)
-    first = claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
+    first = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+    )
     assert first is not None
-    assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh) is None
+    assert (
+        claim_runtime_build(
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+        )
+        is None
+    )
     assert _count(engine, ArtifactJobModel) == 1
-    other = claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=2, fresh_after=fresh)
+    other = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=2, fresh_after=fresh, retry_code=_RETRY
+    )
     assert other not in (None, first)
     save_runtime_job(
         engine,
@@ -514,7 +524,88 @@ def test_a_second_claim_of_a_fresh_build_gets_none(engine: Engine) -> None:
         status="built",
         job_id=first,
     )
-    assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
+    assert (
+        claim_runtime_build(
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+        )
+        is None
+    )
+    assert _count(engine, ArtifactJobModel) == 2
+
+
+@pytest.mark.parametrize(("code", "builds"), [(_RETRY, True), ("artifacts.runtime.build_failed", False)])
+def test_only_a_transient_failure_lets_the_next_claim_build(engine: Engine, code: str, builds: bool) -> None:
+    """A transient failure builds again; a kept failure, as a built row, refuses a late opener (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    first = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+    )
+    save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request={"runtime": "build", "version": 1},
+        status="build_failed",
+        job_id=first,
+        error_code=code,
+    )
+    again = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+    )
+    assert (again is not None) == builds
+
+
+def test_a_change_survives_a_delete_after_any_read(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row that the artifact's delete removes during the change raises no error (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    build = {"runtime": "build", "version": 1}
+    job = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="building")
+    dropped: list[int] = []
+
+    def drop() -> None:
+        """Delete the artifact once, as a delete that commits in another request."""
+        if not dropped:
+            dropped.append(1)
+            store.delete(_OWNER, record.id)
+
+    class _Racing(Session):
+        """A session whose artifact the delete removes after its first read."""
+
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            """Read the row, then let the delete commit.
+
+            Args:
+                *args: The get arguments.
+                **kwargs: The get options.
+
+            Returns:
+                The row as it was read.
+            """
+            found = super().get(*args, **kwargs)
+            drop()
+            return found
+
+        def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+            """Let the delete commit before a change, then run the statement.
+
+            Args:
+                statement: The statement.
+                *args: The parameters.
+                **kwargs: The execute options.
+
+            Returns:
+                The statement's result.
+            """
+            if isinstance(statement, Update):
+                drop()
+            return super().execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts_module, "Session", _Racing)
+    again = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="built", job_id=job)
+    assert (again, dropped, _count(engine, ArtifactJobModel)) == (job, [1], 0)
 
 
 def test_the_first_committed_claim_wins_when_its_clock_is_later(
@@ -543,8 +634,12 @@ def test_the_first_committed_claim_wins_when_its_clock_is_later(
 
     monkeypatch.setattr(artifacts_module, "datetime", _Clock)
     fresh = base - timedelta(hours=1)
-    first = claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
-    second = claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
+    first = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+    )
+    second = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+    )
     assert first is not None
     assert second is None
     assert _count(engine, ArtifactJobModel) == 1
@@ -576,7 +671,12 @@ def test_a_stale_build_row_does_not_block_the_claim(engine: Engine) -> None:
     store = ArtifactStore(engine)
     record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
     old = claim_runtime_build(
-        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=datetime.now(UTC) - timedelta(hours=1)
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        version=1,
+        fresh_after=datetime.now(UTC) - timedelta(hours=1),
+        retry_code=_RETRY,
     )
     with Session(engine) as session:
         session.execute(
@@ -586,7 +686,9 @@ def test_a_stale_build_row_does_not_block_the_claim(engine: Engine) -> None:
         )
         session.commit()
     cutoff = datetime.now(UTC) - timedelta(hours=1)
-    assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=cutoff)
+    assert claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=cutoff, retry_code=_RETRY
+    )
 
 
 def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
@@ -603,5 +705,10 @@ def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
     assert again == job
     assert _count(engine, ArtifactJobModel) == 0
     fresh = datetime.now(UTC) - timedelta(hours=1)
-    assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh) is None
+    assert (
+        claim_runtime_build(
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+        )
+        is None
+    )
     assert _count(engine, ArtifactJobModel) == 0

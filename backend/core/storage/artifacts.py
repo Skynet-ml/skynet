@@ -926,6 +926,9 @@ def save_runtime_job(
 ) -> str:
     """Insert a runtime row, or change the status, result and error of one.
 
+    A change is one UPDATE with no read first, so a row that the artifact's
+    delete removed in the meantime changes nothing and raises no error.
+
     Args:
         engine: The engine that holds the artifact tables.
         artifact_id: The artifact.
@@ -941,31 +944,40 @@ def save_runtime_job(
     """
     now = datetime.now(UTC)
     with Session(engine) as session:
-        row = session.get(ArtifactJobModel, job_id) if job_id is not None else None
-        if row is None and job_id is not None:
-            return job_id
-        if row is None:
-            row = ArtifactJobModel(
-                artifact_id=artifact_id, username=username, request=request, created_at=now, updated_at=now
+        if job_id is not None:
+            session.execute(
+                update(ArtifactJobModel)
+                .where(ArtifactJobModel.id == job_id)
+                .values(status=status, result=result, error_code=error_code, updated_at=now)
             )
-            session.add(row)
-        row.status = status
-        row.result = result
-        row.error_code = error_code
-        row.updated_at = now
+            session.commit()
+            return job_id
+        row = ArtifactJobModel(
+            artifact_id=artifact_id,
+            username=username,
+            request=request,
+            status=status,
+            result=result,
+            error_code=error_code,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
         session.commit()
         return row.id
 
 
 def claim_runtime_build(
-    engine: Engine, *, artifact_id: str, username: str, version: int, fresh_after: datetime
+    engine: Engine, *, artifact_id: str, username: str, version: int, fresh_after: datetime, retry_code: str
 ) -> str | None:
     """Claim the build of one version, so two opens in any processes start one paid build.
 
-    One transaction locks the artifact row, looks for a fresh "building" row
-    of the version, and inserts a new one only when there is none. The lock
-    makes a second opener wait for the first one's commit, so the second
-    sees the first's row. No clock decides the winner.
+    One transaction locks the artifact row and reads the version's rows. It
+    inserts a new "building" row only when no fresh build runs and the newest
+    row is not a kept result: a "built" row, or a failure with a code other
+    than ``retry_code``. The lock makes a second opener wait for the first
+    one's commit, so the second sees the first's row, also when the first
+    already finished. No clock decides the winner.
 
     Args:
         engine: The engine that holds the artifact tables.
@@ -973,10 +985,11 @@ def claim_runtime_build(
         username: The artifact's owner.
         version: The version number.
         fresh_after: A "building" row older than this belongs to a stopped process.
+        retry_code: The error code of a failure that the next open builds again.
 
     Returns:
         The new row id when this opener builds, or None when another build
-        runs or the artifact is gone.
+        runs, the version has a kept result, or the artifact is gone.
     """
     with Session(engine) as session:
         # A no-op write takes the row lock on PostgreSQL and the write lock on SQLite.
@@ -989,16 +1002,26 @@ def claim_runtime_build(
             session.rollback()
             return None
         rows = session.execute(
-            select(ArtifactJobModel.request, ArtifactJobModel.updated_at).where(
-                ArtifactJobModel.artifact_id == artifact_id, ArtifactJobModel.status == "building"
+            select(
+                ArtifactJobModel.request,
+                ArtifactJobModel.status,
+                ArtifactJobModel.error_code,
+                ArtifactJobModel.updated_at,
             )
+            .where(ArtifactJobModel.artifact_id == artifact_id)
+            .order_by(ArtifactJobModel.created_at.desc())
         ).all()
-        for row_request, updated in rows:
-            updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
+        newest = True
+        for row_request, status, error_code, updated in rows:
             request = row_request or {}
-            if request.get("runtime") == "build" and request.get("version") == version and updated >= fresh_after:
+            if request.get("runtime") != "build" or request.get("version") != version:
+                continue
+            updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
+            kept = newest and status != "building" and error_code != retry_code
+            if kept or (status == "building" and updated >= fresh_after):
                 session.rollback()
                 return None
+            newest = False
         now = datetime.now(UTC)
         row = ArtifactJobModel(
             artifact_id=artifact_id,

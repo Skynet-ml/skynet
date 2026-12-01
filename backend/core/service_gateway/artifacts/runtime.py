@@ -49,6 +49,7 @@ from ...billing.protected_execution import protected_image
 from ...billing.runtime import BudgetRuntime, PaidResult
 from ...config import Settings
 from ...sandbox.bridge import protected_runtime
+from ...sandbox.capabilities import SandboxSpecError
 from ...sandbox.image_build import (
     CODEBUILD_PLATFORM,
     BuildLimits,
@@ -66,7 +67,7 @@ from ...storage.artifacts import (
     find_runtime_job,
     save_runtime_job,
 )
-from ...worker.repo_staging import _still_held, image_builder
+from ...worker.repo_staging import image_builder, still_held
 from ..optimization.blackbox.sandbox_contract import JOB_TAG, SandboxSession, SandboxSpec, UserImage
 
 logger = logging.getLogger(__name__)
@@ -493,6 +494,7 @@ class ArtifactRuntime:
         self._lock = threading.Lock()
         # A version's bundle does not change, so a frame's many file requests load and parse it once.
         self._bundles: OrderedDict[tuple[str, int], dict[str, bytes]] = OrderedDict()
+        self._loading: dict[tuple[str, int], threading.Lock] = {}
 
     def _protected_box(self, spec: SandboxSpec, budget: BudgetRuntime | None) -> SandboxSession:
         """Open a box on the protected runtime of the runs.
@@ -603,7 +605,7 @@ class ArtifactRuntime:
             registry = image_registry(self._settings)
             found = self._store.find_image_build(username, input_hash)
             # A pruned or deleted image would fail every box start, so it builds again, as a run's does.
-            if found is not None and not _still_held(registry, kind, owner, found["image"]):
+            if found is not None and not still_held(registry, kind, owner, found["image"]):
                 found = None
             pending: list[str] = []
 
@@ -714,10 +716,12 @@ class ArtifactRuntime:
             raise
         except Exception as error:
             logger.warning("An artifact box did not open: %s", error)
+            # Only a typed spec refusal is kept; any other error, also one that names the
+            # network, is transient, so the next open builds the version again.
             raise RuntimeFailedError(
                 "artifacts.runtime.network_unsupported"
-                if app.manifest.network and "network" in str(error).lower()
-                else "artifacts.runtime.unavailable"
+                if app.manifest.network and isinstance(error, SandboxSpecError)
+                else _TRANSIENT
             ) from error
         try:
             session.write_files({_HELPER: _HELPER_SOURCE, **{f"{_APP_DIR}/{p}": t for p, t in app.files.items()}})
@@ -820,7 +824,12 @@ class ArtifactRuntime:
         budget = self._budget(artifact)
         request = {"runtime": "build", "version": version}
         job_id = claim_runtime_build(
-            self._engine, artifact_id=artifact.id, username=artifact.username, version=version, fresh_after=stale
+            self._engine,
+            artifact_id=artifact.id,
+            username=artifact.username,
+            version=version,
+            fresh_after=stale,
+            retry_code=_TRANSIENT,
         )
         if job_id is None:
             return replace(base, state="building")
@@ -948,24 +957,51 @@ class ArtifactRuntime:
         """
         key = (artifact_id, version)
         with self._lock:
-            files = self._bundles.get(key)
+            files = self._cached(key)
             if files is not None:
-                self._bundles.move_to_end(key)
                 return files
-        app = parse_app(load())
-        if app.manifest.build is None:
-            root = app.manifest.output_dir
-            prefix = "" if root == "." else f"{root}/"
-            files = {
-                name[len(prefix) :]: text.encode("utf-8") for name, text in app.files.items() if name.startswith(prefix)
-            }
-        else:
-            row = find_runtime_job(self._engine, artifact_id, "build", version, with_result=True)
-            if row is None or row.status != "built":
-                return None
-            files = _decoded((row.result or {}).get("files"))
-        with self._lock:
-            self._bundles[key] = files
-            while len(self._bundles) > _KEPT_BUNDLES:
-                self._bundles.popitem(last=False)
+            gate = self._loading.setdefault(key, threading.Lock())
+        # A frame asks for many files at once; one request loads the version and the rest wait for it.
+        with gate:
+            with self._lock:
+                files = self._cached(key)
+                if files is not None:
+                    return files
+            try:
+                app = parse_app(load())
+                if app.manifest.build is None:
+                    root = app.manifest.output_dir
+                    prefix = "" if root == "." else f"{root}/"
+                    files = {
+                        name[len(prefix) :]: text.encode("utf-8")
+                        for name, text in app.files.items()
+                        if name.startswith(prefix)
+                    }
+                else:
+                    row = find_runtime_job(self._engine, artifact_id, "build", version, with_result=True)
+                    if row is None or row.status != "built":
+                        return None
+                    files = _decoded((row.result or {}).get("files"))
+                with self._lock:
+                    self._bundles[key] = files
+                    while len(self._bundles) > _KEPT_BUNDLES:
+                        self._bundles.popitem(last=False)
+                return files
+            finally:
+                with self._lock:
+                    if self._loading.get(key) is gate:
+                        del self._loading[key]
+
+    def _cached(self, key: tuple[str, int]) -> dict[str, bytes] | None:
+        """Return a kept bundle and mark it as the newest; the caller holds the lock.
+
+        Args:
+            key: The artifact and the version.
+
+        Returns:
+            The files by path, or None when the bundle is not kept.
+        """
+        files = self._bundles.get(key)
+        if files is not None:
+            self._bundles.move_to_end(key)
         return files

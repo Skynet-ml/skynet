@@ -13,6 +13,7 @@ import base64
 import json
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -27,6 +28,7 @@ from sqlalchemy.pool import StaticPool
 from ....billing.artifact_budget import BudgetNeededError, BudgetState, CapReachedError, set_cap
 from ....billing.budgets import AccountFundsError, BudgetService
 from ....config import settings
+from ....sandbox.capabilities import SandboxSpecError
 from ....sandbox.image_build import BuildResult, ImageBuildError
 from ....storage.artifacts import ArtifactRecord, ArtifactStore, find_runtime_job, save_runtime_job
 from ....storage.models import AgentConversationModel, ArtifactJobModel, Base, BillingCustomerModel, ImageBuildModel
@@ -411,11 +413,24 @@ def test_the_build_network_is_off_unless_the_manifest_asks(world: World) -> None
     world.open(world.app(BUNDLE))
     world.open(world.app({**BUNDLE, "network": True}))
     assert [spec.network_disabled for spec in world.opener.specs] == [True, False]
-    world.opener.error = ValueError("open network egress is not supported")
+    world.opener.error = SandboxSpecError("open network egress is not supported")
     record = world.app({**BUNDLE, "network": True})
     world.open(record)
     state = world.runtime.state(record, 1, record.content)
     assert (state.state, state.error_code) == ("build_failed", "artifacts.runtime.network_unsupported")
+
+
+def test_an_untyped_network_error_stays_transient(world: World) -> None:
+    """A box error that only names the network is transient, so the next open builds the version again."""
+    world.opener.error = RuntimeError("Network is unreachable")
+    record = world.app({**BUNDLE, "network": True})
+    world.open(record)
+    state = world.runtime.state(record, 1, record.content)
+    assert (state.state, state.error_code) == ("build_failed", "artifacts.runtime.unavailable")
+    world.opener.error = None
+    world.open(record)
+    assert world.runtime.state(record, 1, record.content).state == "built"
+    assert len(world.opener.boxes) == 1
 
 
 class FakeBuilder:
@@ -476,7 +491,7 @@ def _image_version(world: World, record: ArtifactRecord) -> ArtifactRecord:
 def test_a_bespoke_image_builds_once_and_runs_the_box(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The manifest's Dockerfile builds on the runs' build path, and the next version's build reuses it."""
     monkeypatch.setattr(runtime, "image_registry", lambda _settings: None)
-    monkeypatch.setattr(runtime, "_still_held", lambda *_args: True)
+    monkeypatch.setattr(runtime, "still_held", lambda *_args: True)
     world.builder = FakeBuilder()
     record = world.app({**BUNDLE, "image": {"dockerfile": "Dockerfile"}}, _IMAGE_FILES)
     world.open(record)
@@ -491,7 +506,7 @@ def test_an_image_that_is_gone_builds_again(world: World, monkeypatch: pytest.Mo
     """A reused image that the builder no longer holds builds again, and each build keeps its started row."""
     monkeypatch.setattr(runtime, "image_registry", lambda _settings: None)
     held: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(runtime, "_still_held", lambda *args: held.append(args) and False)
+    monkeypatch.setattr(runtime, "still_held", lambda *args: held.append(args) and False)
     world.builder = FakeBuilder()
     record = world.app({**BUNDLE, "image": {"dockerfile": "Dockerfile"}}, _IMAGE_FILES)
     world.open(record)
@@ -649,6 +664,34 @@ def test_a_second_file_request_does_not_load_or_parse_the_content(
     for path in ("", "app.js", "index.html"):
         assert world.runtime.serve(record.id, 1, load, "GET", path).status in (200, 404)
     assert (len(loads), len(parses)) == (1, 1)
+
+
+@pytest.mark.parametrize("manifest", [BUNDLE, {"mode": "bundle"}])
+def test_concurrent_first_requests_load_the_content_once(world: World, manifest: dict[str, Any]) -> None:
+    """Many file requests that miss the cache at once load the version once; the rest wait for it."""
+    record = world.app(manifest, {"index.html": "<p>s</p>", "app.js": "1"})
+    world.open(record)
+    loads: list[int] = []
+    statuses: list[int] = []
+    start = threading.Barrier(8)
+
+    def load() -> str:
+        """Count the content reads, and stay slow so every other request misses the cache."""
+        loads.append(1)
+        time.sleep(0.2)
+        return record.content
+
+    def request() -> None:
+        """Ask for the entry page when every request is ready."""
+        start.wait()
+        statuses.append(world.runtime.serve(record.id, 1, load, "GET", "").status)
+
+    threads = [threading.Thread(target=request) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert (len(loads), statuses) == (1, [200] * 8)
 
 
 def test_a_bundle_file_name_with_escapes_serves(world: World) -> None:
