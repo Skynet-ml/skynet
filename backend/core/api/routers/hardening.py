@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...billing.budgets import BudgetError, BudgetService
+from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...config import settings
 from ...local.cli_catalog import current_cli_slug, parse_subscription_model_id
 from ...models.blackbox import BlackboxScorer
@@ -211,11 +212,14 @@ def create_hardening_router(*, job_store) -> APIRouter:
             The new job.
 
         Raises:
-            DomainError: 422 for an unknown model, 404 when the caller owns no
-                such budget, 409 when the draft already has an unfinished job.
+            DomainError: 422 for an unknown model, 400 when the account turned
+                on BYOK only, 404 when the caller owns no such budget, 409 when
+                the draft already has an unfinished job.
         """
         _require_model(body.attacker_model)
         _require_model(body.judge_model, role="judge")
+        # The attacker and judge always run on Skynet's managed key (SKY-960).
+        refuse_managed_under_byok_only(job_store.engine, user.username, [body.attacker_model, body.judge_model])
         if body.binding_id is not None:
             # The same owner check a run submit makes on its execution budget.
             try:

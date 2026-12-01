@@ -36,7 +36,7 @@ from core.service_gateway.optimization.blackbox.repo_constraints import Constrai
 from core.service_gateway.optimization.blackbox.repo_scorer import RUN_FAILED, RepoScorer
 from core.service_gateway.optimization.blackbox.repo_workspace import WORK_DIR
 from core.service_gateway.optimization.blackbox.sandbox import LocalSubprocessRuntime, LocalSubprocessSession
-from core.storage.models import Base, BillingCustomerModel
+from core.storage.models import Base, BillingCustomerModel, ModelPrivacyPreferenceModel
 from core.worker import hardening_runner, hardening_sessions
 from core.worker.hardening_job import HardeningWorkspace
 from core.worker.hardening_runner import (
@@ -1284,6 +1284,24 @@ def test_a_byok_scorer_without_a_usable_key_ends_with_a_stable_key(
     assert calls == []
     assert row.status == "failed"
     assert row.job["error"] == error
+    assert BudgetService(engine=engine).get(budget_id, _USER).reserved_cents == 0
+
+
+def test_a_job_queued_before_byok_only_ends_before_any_hold(engine: Engine) -> None:
+    """A job claimed after the owner turns on BYOK only spends no managed tokens and holds nothing (SKY-960)."""
+    budget_id = _budget(engine)
+    job = _seed(engine, binding_id=budget_id)
+    with Session(engine) as session:
+        session.add(ModelPrivacyPreferenceModel(username=_USER, byok_only=True))
+        session.commit()
+    calls: list[str] = []
+
+    assert _process(engine, lambda job, **kwargs: calls.append(job.id))
+
+    row = _row(engine, job.id)
+    assert calls == []
+    assert row.status == "failed"
+    assert row.job["error"] == "hardening.byok_only"
     assert BudgetService(engine=engine).get(budget_id, _USER).reserved_cents == 0
 
 
