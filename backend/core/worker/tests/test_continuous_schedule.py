@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
+from types import SimpleNamespace
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -12,7 +14,7 @@ from pydantic import ValidationError
 from core.api.errors import DomainError
 from core.api.model_billing import normalize_model_token_sources
 from core.models import BlackboxRunRequest
-from core.worker.continuous import _swapped
+from core.worker.continuous import _swapped, find_better_models
 from core.worker.continuous_schedule import ScheduleRule, legacy_rule, next_runs
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -180,8 +182,22 @@ def _run_request(model: dict[str, object]) -> BlackboxRunRequest:
     )
 
 
-def test_model_swap_drops_the_old_models_provider_routing() -> None:
-    """A swap to a model on a non-OpenRouter key drops the old routing, so the submit check accepts it."""
+def test_model_swap_keeps_the_owners_rules_and_drops_the_old_hosts() -> None:
+    """A swap keeps ``ignore``, ``allow_fallbacks`` and ``sort`` and drops ``order`` and ``only`` (SKY-1078)."""
+    rules = {"ignore": ["deepinfra"], "allow_fallbacks": False, "sort": "price"}
+    block = {
+        "name": "deepseek/deepseek-v4",
+        "token_source": "byok",
+        "byok_provider": "openrouter",
+        "provider_routing": {"order": ["together"], "only": ["together"], **rules},
+    }
+    swapped = _swapped(block, {"name": "qwen/qwen-4", "byok_provider": "openrouter"})
+    assert swapped == {**block, "name": "qwen/qwen-4", "provider_routing": rules}
+    normalize_model_token_sources(_run_request(swapped))
+
+
+def test_model_swap_with_only_old_hosts_drops_the_routing() -> None:
+    """A swap whose routing named only the old model's hosts leaves no routing, so a direct key accepts it."""
     block = {
         "name": "deepseek/deepseek-v4",
         "token_source": "byok",
@@ -194,6 +210,70 @@ def test_model_swap_drops_the_old_models_provider_routing() -> None:
     with pytest.raises(DomainError) as error:
         normalize_model_token_sources(_run_request({**swapped, "provider_routing": block["provider_routing"]}))
     assert error.value.code == "submission.byok_route_unsupported"
+
+
+def _picker(*ranked: dict[str, Any]) -> Any:
+    """Build a model finder that offers the ranked models in order.
+
+    Args:
+        *ranked: ``{"name", "byok_provider"}`` picks, best first.
+
+    Returns:
+        A ``pick_model`` callable.
+    """
+
+    def pick(_store: Any, _user: str, current: dict[str, Any], skip: frozenset[str]) -> dict[str, Any] | None:
+        """Return the best ranked model that is not skipped and not the current one.
+
+        Args:
+            _store: Unused job store.
+            _user: Unused username.
+            current: The role's current block.
+            skip: Model names to pass over.
+
+        Returns:
+            The pick, or ``None`` when no model is left.
+        """
+        return next((m for m in ranked if m["name"] not in skip and m["name"] != current["name"]), None)
+
+    return pick
+
+
+def _plan() -> Any:
+    """Return a plan that may switch the reflection model and has tried nothing.
+
+    Returns:
+        A plan stand-in.
+    """
+    return SimpleNamespace(
+        permitted={"reflection_model": True}, username="alice", baseline_snapshot=None, incumbent_optimization_id=None
+    )
+
+
+_IGNORING = {
+    "name": "deepseek/deepseek-v4",
+    "token_source": "byok",
+    "byok_provider": "openrouter",
+    "provider_routing": {"ignore": ["deepinfra"]},
+}
+_DIRECT = {"name": "anthropic/claude-x", "byok_provider": "anthropic"}
+_ROUTED = {"name": "qwen/qwen-4", "byok_provider": "openrouter"}
+
+
+def test_a_model_the_ignore_list_cannot_reach_gives_the_next_best_its_turn() -> None:
+    """A better model on a route that cannot follow ``ignore`` is passed over for one that can."""
+    blocked: list[str] = []
+    found = find_better_models(None, _plan(), {"reflection_model": _IGNORING}, _picker(_DIRECT, _ROUTED), blocked)
+    assert found == {"reflection_model": _ROUTED}
+    assert blocked == ["anthropic/claude-x"]
+
+
+def test_no_reachable_model_keeps_the_current_one_and_names_the_blocked_model() -> None:
+    """When ``ignore`` leaves no host for any better model, nothing swaps and the blocked model is named."""
+    blocked: list[str] = []
+    found = find_better_models(None, _plan(), {"reflection_model": _IGNORING}, _picker(_DIRECT), blocked)
+    assert found == {}
+    assert blocked == ["anthropic/claude-x"]
 
 
 def test_same_model_swap_keeps_its_provider_routing() -> None:
