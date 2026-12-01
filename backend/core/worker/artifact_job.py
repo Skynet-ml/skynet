@@ -156,17 +156,21 @@ class JobBox:
 BoxOpener = Callable[[ArtifactJobRecord, str], JobBox]
 
 
-def job_api_url(settings: Settings) -> str:
+def job_api_url(settings: Settings) -> str | None:
     """Return the public API origin that the box calls with its token.
+
+    Only staging and production have a known public API of their own. The
+    hosted API setting is not used: it defaults to production, so a preview,
+    dev or local deployment would send its job token to the production API.
 
     Args:
         settings: The deployment settings.
 
     Returns:
-        The staging or production API of this deployment, else the hosted API setting.
+        The staging or production API of this deployment, or None when the deployment has no known public API.
     """
     known = HOSTED_TARGET_URLS.get(settings.app_environment)
-    return known[1] if known else settings.hosted_api_url
+    return known[1] if known else None
 
 
 def job_hosts(api_url: str, network: bool) -> tuple[str, ...]:
@@ -619,7 +623,11 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
     Raises:
         DomainError: When the artifact has no budget, or the agent's model has no route.
         BudgetInsufficientError: When the box's lifetime does not fit in the cap.
+        ServiceError: When this deployment has no known public API for the box to call.
     """
+    api_url = job_api_url(settings)
+    if api_url is None:
+        raise ServiceError(f"Artifact jobs need a known public API; environment {settings.app_environment!r} has none.")
     artifact = ArtifactStore(engine).get(record.username, record.artifact_id)
     if artifact.budget_id is None:
         raise DomainError("artifacts.bridge.budget_needed", status=409)
@@ -653,7 +661,6 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
             client.close()
 
     try:
-        api_url = job_api_url(settings)
         hosts = job_hosts(api_url, record.network)
         lifetime = record.max_seconds + BOX_SLACK_SECONDS
         bind_protected_sandbox(gateway, settings, owner_id=f"artifact-job:{record.id}", lifetime_seconds=lifetime)

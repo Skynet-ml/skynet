@@ -727,10 +727,32 @@ def test_network_is_off_by_default_and_on_adds_the_package_registries() -> None:
 
 
 def test_the_box_calls_the_api_of_its_own_deployment() -> None:
-    """Staging boxes call the staging API; other deployments use the hosted API setting."""
+    """Staging and production boxes call their own API; other deployments get no API, never production."""
     assert job_api_url(Settings(app_environment="staging")) == HOSTED_TARGET_URLS["staging"][1]
     assert job_api_url(Settings(app_environment="production")) == HOSTED_TARGET_URLS["production"][1]
-    assert job_api_url(_SETTINGS) == _SETTINGS.hosted_api_url
+    for environment in ("", "dev", "staging-pr-12"):
+        settings = Settings(app_environment=environment, hosted_api_url=HOSTED_TARGET_URLS["production"][1])
+        assert job_api_url(settings) is None
+
+
+def test_open_job_box_refuses_without_a_known_api(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment with no known public API refuses the job before any box or budget work starts."""
+    jobs, _job_id = _job(engine, _SCRIPT)
+    record, token = jobs.claim() or (None, "")
+    assert record is not None
+    gateways: list[Any] = []
+    monkeypatch.setattr(artifact_job, "ModelGateway", gateways.append)
+    with pytest.raises(ServiceError, match="known public API"):
+        artifact_job.open_job_box(engine, Settings(app_environment="dev"), record, token)
+    assert gateways == []
+
+
+def test_a_job_with_no_known_api_fails_as_unavailable(engine: Engine) -> None:
+    """The worker ends a job that this deployment cannot run, so the row does not wait for the sweep."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    assert run_next_artifact_job(engine, Settings(app_environment="dev"), heartbeat_seconds=0.02) is True
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ("failed", "unavailable")
 
 
 class _FakeGateway:
@@ -939,7 +961,7 @@ def test_the_worker_loop_runs_jobs_until_the_stop(monkeypatch: pytest.MonkeyPatc
 def test_a_job_on_an_artifact_with_no_budget_fails_with_budget_needed(engine: Engine) -> None:
     """The real opener refuses an artifact with no budget before it opens a box."""
     jobs, job_id = _job(engine, _SCRIPT)
-    assert run_next_artifact_job(engine, _SETTINGS, heartbeat_seconds=0.02) is True
+    assert run_next_artifact_job(engine, Settings(app_environment="staging"), heartbeat_seconds=0.02) is True
     job = jobs.get(_OWNER, job_id)
     assert (job.status, job.reason) == ("failed", "budget_needed")
 
