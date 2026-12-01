@@ -29,7 +29,6 @@ Der Agent kann lesen:
 - Ihre Durchläufe, ihre Logs und ihre Testergebnisse.
 - Analysen und Ihr Wallet-Guthaben.
 - Die Datensätze in Ihrer Bibliothek und öffentliche Suchergebnisse.
-- Ihre Tagging-Sitzungen (nur lesend).
 - Die Beispieldatensätze, den Engine-Katalog und den Optimierer-Katalog.
 
 Der Agent kann auch handeln. Zu den sicheren Aktionen gehören:

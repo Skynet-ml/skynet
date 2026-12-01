@@ -12,7 +12,6 @@ import pytest
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.pool import StaticPool
 
-from core.constants import OPTIMIZATION_TYPE_TAGGING
 from core.service_gateway import dashboard
 from core.storage.models import SearchQueryLogModel
 
@@ -71,7 +70,7 @@ def test_user_facing_corpus_sql_keeps_untyped_rows_and_drops_other_types() -> No
     Executes the real SQL against an in-memory schema shaped like the columns
     the predicate reads. Rows with no ``optimization_type`` recorded anywhere
     default to black-box and stay discoverable — the open/detail paths serve
-    them. Retired DSPy runs and tagger jobs must never surface.
+    them. Retired DSPy runs and other job types must never surface.
     """
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as conn:
@@ -89,8 +88,8 @@ def test_user_facing_corpus_sql_keeps_untyped_rows_and_drops_other_types() -> No
                     "payload": '{"optimization_type": "run"}',
                 },
                 {
-                    "id": "tagger",
-                    "otype": OPTIMIZATION_TYPE_TAGGING,
+                    "id": "other-type",
+                    "otype": "future_internal_job",
                     "payload": None,
                 },
             ],

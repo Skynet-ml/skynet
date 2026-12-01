@@ -55,7 +55,6 @@ class ExperienceProfileResponse(BaseModel):
     level: ExperienceLevel | None = Field(description="How much of the product surface the UI shows.")
     intake_completed: bool = Field(description="Whether the caller finished the onboarding intake.")
     intake: dict[str, Any] | None = Field(description="Answers captured by the onboarding intake.")
-    artifacts_enabled: bool = Field(description="Whether this deployment serves the artifact routes.")
 
 
 class ExperienceProfileUpdate(BaseModel):
@@ -95,14 +94,11 @@ def _response(row: UserModel | None) -> ExperienceProfileResponse:
         The experience profile response.
     """
     if row is None:
-        return ExperienceProfileResponse(
-            level=None, intake_completed=False, intake=None, artifacts_enabled=settings.artifacts_enabled
-        )
+        return ExperienceProfileResponse(level=None, intake_completed=False, intake=None)
     return ExperienceProfileResponse(
         level=normalize_experience_level(row.experience_level),
         intake_completed=row.intake_completed_at is not None,
         intake=row.intake_profile,
-        artifacts_enabled=settings.artifacts_enabled,
     )
 
 

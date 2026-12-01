@@ -65,7 +65,6 @@ from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import settings
 from ..constants import (
     OPTIMIZATION_TYPE_BLACKBOX,
-    OPTIMIZATION_TYPE_TAGGING,
     PAYLOAD_OVERVIEW_MODEL_NAME,
     PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
     PAYLOAD_OVERVIEW_OPTIMIZER_NAME,
@@ -138,7 +137,6 @@ from .repo_staging import (
     with_apt_image,
 )
 from .step_recovery import park_run, still_owns_run
-from .tagging_job import TaggingAutotagPayload, run_autotag_job
 from .unified_aliases import alias_blackbox_metric_model
 
 logger = logging.getLogger(__name__)
@@ -336,7 +334,7 @@ class BackgroundWorker:
     def submit_job(
         self,
         optimization_id: str,
-        payload: BlackboxRunRequest | TaggingAutotagPayload,
+        payload: BlackboxRunRequest,
         payload_dump: dict[str, Any] | None = None,
     ) -> None:
         """Persist payload to the job store; rely on DB claim for pickup.
@@ -801,10 +799,6 @@ class BackgroundWorker:
             if not isinstance(overview, dict):
                 overview = {}
             optimization_type = overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE, OPTIMIZATION_TYPE_BLACKBOX)
-
-            if optimization_type == OPTIMIZATION_TYPE_TAGGING:
-                self._process_tagging_job(optimization_id, worker_id, cancel_event, payload_dict)
-                return
 
             if optimization_type != OPTIMIZATION_TYPE_BLACKBOX:
                 raise ValueError(f"Optimization type {optimization_type!r} is no longer supported.")
@@ -1705,63 +1699,6 @@ class BackgroundWorker:
             logger.exception("Optimization %s could not publish its budget snapshot", optimization_id)
         return snapshot
 
-    def _process_tagging_job(
-        self,
-        optimization_id: str,
-        worker_id: int,
-        cancel_event: threading.Event | None,
-        payload_dict: dict[str, Any],
-    ) -> None:
-        """Run a bulk auto-tag job in the worker thread (no subprocess).
-
-        The batch loop lives in :mod:`core.worker.tagging_job`; this wrapper
-        owns the job-row lifecycle: the ``running`` transition, the heartbeat
-        the loop's monitor thread calls to renew the claim lease, and the
-        terminal write. A user cancel is observed cooperatively (the route
-        wrote the terminal ``cancelled`` status already, so no write happens
-        here); a lease lost to a peer pod abandons silently. Failures
-        propagate to ``_process_job``'s generic handler.
-
-        Args:
-            optimization_id: ID of the claimed job.
-            worker_id: Index of the calling worker thread (lease renewal).
-            cancel_event: The job's cooperative cancel flag.
-            payload_dict: The stored ``TaggingAutotagPayload`` dict.
-        """
-        payload = TaggingAutotagPayload.model_validate(payload_dict)
-        self._job_store.update_job(
-            optimization_id,
-            status="running",
-            message="Auto-tagging dataset rows",
-            started_at=datetime.now(UTC).isoformat(),
-        )
-        self._touch_activity(worker_id)
-        outcome = run_autotag_job(
-            self._job_store,
-            optimization_id,
-            payload.session_id,
-            username=payload.username,
-            cancel_event=cancel_event or threading.Event(),
-            heartbeat=lambda: self._touch_activity(worker_id),
-        )
-        if outcome.get("status") != "done":
-            logger.info("Tagging job %s ended without completion: %s", optimization_id, outcome)
-            return
-        completion_fields: dict[str, Any] = {
-            "status": "success",
-            "message": f"Tagged {outcome.get('rows_tagged', 0)} rows",
-            "completed_at": datetime.now(UTC).isoformat(),
-            "result": outcome,
-        }
-        cas = getattr(self._job_store, "update_job_if_status", None)
-        if cas is not None:
-            if not cas(optimization_id, ("running", "validating"), **completion_fields):
-                # A cancel raced the finish; its terminal status stands.
-                return
-        else:
-            self._job_store.update_job(optimization_id, **completion_fields)
-        logger.info("Tagging job %s completed", optimization_id)
-
     def start(self) -> None:
         """Start the background worker threads and begin polling.
 
@@ -1786,7 +1723,7 @@ class BackgroundWorker:
         threading.Thread(
             target=self._sandbox_sweep_loop, args=(self._sweep_stop,), name="sandbox-sweeper", daemon=True
         ).start()
-        if settings.artifacts_enabled and getattr(self._job_store, "engine", None) is not None:
+        if getattr(self._job_store, "engine", None) is not None:
             # Daemon threads: ``stop`` ends their jobs and closes the boxes. A
             # worker that dies writes no heartbeat, and a live worker's sweeper
             # thread fails its jobs as worker_lost and stops their boxes (SKY-1053).
@@ -1823,7 +1760,7 @@ class BackgroundWorker:
             self._pending_jobs.clear()
             for event in self._cancel_events.values():
                 event.set()
-        if settings.artifacts_enabled and getattr(self._job_store, "engine", None) is not None:
+        if getattr(self._job_store, "engine", None) is not None:
             # The job threads are daemons, so the boxes they run would bill after the process exits.
             try:
                 stop_artifact_jobs(self._job_store.engine)

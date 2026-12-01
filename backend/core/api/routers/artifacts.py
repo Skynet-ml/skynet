@@ -4,8 +4,7 @@ An artifact is a page the agent builds next to one chat. Every write stores a
 new immutable version with the full content. The routes carry the ``agent``
 tag, so the generalist calls them as tools.
 
-The app includes this router only while ``artifacts_enabled`` is on. Every
-route answers 404 for an artifact of another account.
+Every route answers 404 for an artifact of another account.
 
 Hidden from the public Scalar reference.
 """

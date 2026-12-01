@@ -37,7 +37,6 @@ import {
   setupCheck,
   statRows,
   statusCounts,
-  taggingGuide,
   webLinks,
   webPages,
   workspaceSave,
@@ -1127,61 +1126,6 @@ export function OpenPageCard({ call }: { call: AgentToolCall }) {
         ) : undefined
       }
     />
-  );
-}
-
-/**
- * ``get_tagging_guide_for_agent`` and ``save_tagging_guide_for_agent``: the
- * labeling session, its categories and rule count. Opens to its question and
- * categories.
- */
-export function TaggingGuideCard({ call }: { call: AgentToolCall }) {
-  const guide = useResult(call, taggingGuide);
-  return (
-    <ResultStep
-      call={call}
-      ok={guide !== null}
-      detail={
-        guide ? (
-          <Detail
-            parts={[
-              guide.name,
-              guide.categories.length > 0 &&
-                countText("agent.tool.tagging_guide.categories", guide.categories.length),
-              guide.rules > 0 && countText("agent.tool.tagging_guide.rules", guide.rules),
-            ]}
-          />
-        ) : undefined
-      }
-    >
-      {guide && (guide.question || guide.categories.length > 0) ? (
-        <div className="flex flex-col gap-1.5">
-          {guide.question && (
-            <p dir="auto" className="line-clamp-3 text-foreground/85">
-              {guide.question}
-            </p>
-          )}
-          {guide.categories.length > 0 && (
-            <ul className="flex flex-wrap gap-1">
-              {guide.categories.slice(0, 16).map((c, i) => (
-                <li
-                  key={`${i}-${c}`}
-                  dir="auto"
-                  className="rounded bg-muted/60 px-1.5 text-[0.6875rem] text-foreground/85"
-                >
-                  {c}
-                </li>
-              ))}
-              {guide.categories.length > 16 && (
-                <li className="text-muted-foreground/60">
-                  {moreText(guide.categories.length - 16)}
-                </li>
-              )}
-            </ul>
-          )}
-        </div>
-      ) : null}
-    </ResultStep>
   );
 }
 

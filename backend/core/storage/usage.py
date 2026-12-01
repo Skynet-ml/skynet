@@ -41,7 +41,6 @@ from .models import (
     ProgressEventModel,
     RunCallModel,
     SetupDraftModel,
-    TaggingSessionModel,
     TreeObjectModel,
 )
 from .shard_map import MAIN, ShardMap
@@ -64,7 +63,6 @@ _CONVERSATION_EMBEDDING_ROW_BYTES = _VECTOR_BYTES
 STORAGE_CATEGORIES = (
     "optimizations",
     "datasets",
-    "tagging_sessions",
     "agent_chats",
     "staged_uploads",
 )
@@ -87,8 +85,8 @@ class StorageUsage:
 class StorageItem:
     """One owned object ranked by its individual storage footprint.
 
-    ``type`` is one of ``"optimization"``, ``"dataset"``, ``"tagging_session"``,
-    ``"chat"`` or ``"staged_upload"`` and ``id`` is that object's primary key, so the cleanup
+    ``type`` is one of ``"optimization"``, ``"dataset"``, ``"chat"`` or
+    ``"staged_upload"`` and ``id`` is that object's primary key, so the cleanup
     UI can deep-link to it and route its delete. ``bytes`` is the object's full
     footprint — for an optimization or chat it includes the byproducts folded
     into it (logs, progress events, embeddings) — so the per-item sizes sum back
@@ -188,24 +186,6 @@ def _run_call_bytes(dialect_name: str):
         + _byte_size(RunCallModel.response, dialect_name)
         + _byte_size(RunCallModel.target, dialect_name)
         + _byte_size(RunCallModel.failure_reason, dialect_name)
-    )
-
-
-def _tagging_session_bytes(dialect_name: str):
-    """Return a SQL expression for one labeling session's footprint: its rows, labels and AI-assist state.
-
-    Args:
-        dialect_name: ``engine.dialect.name``, see :func:`_byte_size`.
-
-    Returns:
-        A SQLAlchemy expression yielding the row's byte count.
-    """
-    return (
-        _byte_size(TaggingSessionModel.data, dialect_name)
-        + _byte_size(TaggingSessionModel.annotations, dialect_name)
-        + _byte_size(TaggingSessionModel.assist, dialect_name)
-        + _byte_size(TaggingSessionModel.config, dialect_name)
-        + _byte_size(TaggingSessionModel.columns, dialect_name)
     )
 
 
@@ -357,15 +337,9 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
                 )
             ).where(SetupDraftModel.username == normalized)
         )
-        tagging_sessions = scalar(
-            select(func.coalesce(func.sum(_tagging_session_bytes(dialect)), 0)).where(
-                TaggingSessionModel.username == normalized
-            )
-        )
         counts = {
             "optimizations": scalar(select(func.count()).where(JobModel.username == normalized)),
             "datasets": scalar(select(func.count()).where(DatasetModel.owner_username == normalized)),
-            "tagging_sessions": scalar(select(func.count()).where(TaggingSessionModel.username == normalized)),
             "agent_chats": scalar(
                 select(func.count(func.distinct(AgentMessageModel.conversation_id))).where(
                     AgentMessageModel.conversation_id.in_(user_conversation_ids)
@@ -403,7 +377,6 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         + trees
         + optimization_embeddings,
         "datasets": datasets,
-        "tagging_sessions": tagging_sessions,
         "agent_chats": agent_chats + chat_embeddings + chat_media,
         "staged_uploads": staged_uploads + setup_draft,
     }
@@ -499,8 +472,6 @@ def compute_user_storage_items(engine: Engine, username: str, limit: int = 20) -
         for dataset_id, name, byte_size in dataset_rows:
             items.append(StorageItem(id=dataset_id, type="dataset", name=name, bytes=int(byte_size or 0)))
 
-        items.extend(_tagging_session_items(session, normalized, dialect, limit))
-
         chat_bytes = func.sum(
             _byte_size(AgentMessageModel.content, dialect) + _byte_size(AgentMessageModel.tool_calls, dialect)
         )
@@ -534,32 +505,6 @@ def _chat_media_bytes() -> ScalarSelect[int]:
         .where(ChatMediaModel.conversation_id == AgentConversationModel.id)
         .scalar_subquery()
     )
-
-
-def _tagging_session_items(session: Session, username: str, dialect_name: str, limit: int) -> list[StorageItem]:
-    """List a user's labeling sessions by footprint, largest first.
-
-    Args:
-        session: Open ORM session to query on.
-        username: Normalized owner username.
-        dialect_name: ``engine.dialect.name``, see :func:`_byte_size`.
-        limit: Maximum number of sessions to return.
-
-    Returns:
-        :class:`StorageItem` rows of type ``"tagging_session"``; empty sessions are skipped.
-    """
-    footprint = _tagging_session_bytes(dialect_name).label("session_size")
-    rows = session.execute(
-        select(TaggingSessionModel.id, TaggingSessionModel.name, footprint)
-        .where(TaggingSessionModel.username == username)
-        .order_by(footprint.desc())
-        .limit(limit)
-    ).all()
-    return [
-        StorageItem(id=session_id, type="tagging_session", name=name or session_id, bytes=int(size or 0))
-        for session_id, name, size in rows
-        if int(size or 0) > 0
-    ]
 
 
 def compute_user_storage_category_items(
@@ -686,8 +631,6 @@ def compute_user_storage_category_items(
                 if size <= 0:
                     continue
                 items.append(StorageItem(id=conversation_id, type="chat", name=title or conversation_id, bytes=size))
-        elif category == "tagging_sessions":
-            items.extend(_tagging_session_items(session, normalized, dialect, limit))
         else:  # staged_uploads
             staged_bytes = _byte_size(AgentStagedDatasetModel.rows, dialect)
             staged_rows = session.execute(

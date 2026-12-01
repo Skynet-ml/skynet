@@ -51,7 +51,6 @@ A biblioteca lista os seus conjuntos de dados. Use **Pesquisar por nome** para f
 
 Quando você seleciona um conjunto de dados, aparecem estas ações:
 
-- **Marcar este conjunto de dados** abre o [rotulador](/docs/guides/tagger) com este conjunto de dados.
 - **Editar dados** abre o editor de conjuntos de dados.
 - **Partilhar** abre a caixa de diálogo de compartilhamento.
 - **Mudar o nome** altera o nome do conjunto de dados.
@@ -88,9 +87,9 @@ Clique em **Voltar à biblioteca** quando terminar.
 
 Se você tem a função Visualizador em um conjunto de dados compartilhado, o editor abre no modo somente leitura. Para alterar os dados, peça ao proprietário a função Editor ou use **Guardar uma cópia**.
 
-### Etiquetar com IA
+### Rotular com o agente
 
-O editor tem uma ação **Etiquetar com IA**. Ela abre o rotulador, onde um modelo de IA ajuda você a adicionar rótulos. Veja [Rotular dados com o rotulador](/docs/guides/tagger).
+Para adicionar rótulos, peça ao agente no [painel do agente](/docs/guides/agent-panel) para rotular o conjunto de dados. O agente cria uma visualização de rotulagem para ele.
 
 ## Definir os papéis das colunas
 
@@ -153,5 +152,5 @@ Use **Transferir propriedade** para entregar o conjunto de dados a outra pessoa.
 ## Próximos passos
 
 - [Inicie uma execução](/docs/guides/submit) com o seu conjunto de dados.
-- [Rotule dados com o rotulador](/docs/guides/tagger) se as suas linhas ainda não tiverem rótulos.
+- [Peça ao agente para rotular os seus dados](/docs/guides/agent-panel) se as suas linhas ainda não tiverem rótulos.
 - Leia sobre os [avaliadores](/docs/concepts/scorers) para escolher como o Skynet compara as saídas.

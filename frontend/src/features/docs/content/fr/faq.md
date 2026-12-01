@@ -30,7 +30,7 @@ Vous pouvez importer des fichiers CSV, JSON, `.xlsx` et `.xls`. Pour les fichier
 
 ### Mes données n'ont pas d'étiquettes. Que faire ?
 
-Utilisez l'outil d'annotation. Vous pouvez étiqueter les lignes vous-même, ou laisser un modèle d'IA les étiqueter pendant que vous vérifiez son travail. Voir [Annoter des données avec l'outil d'annotation](/docs/guides/tagger).
+Demandez à l'agent d'étiqueter le jeu de données. L'agent crée une vue d'étiquetage pour ce jeu de données. Vous y étiquetez les lignes vous-même, ou vous laissez un modèle d'IA suggérer des étiquettes que vous vérifiez. Voir le [panneau de l'agent](/docs/guides/agent-panel).
 
 ### Qui peut voir mes exécutions et mes jeux de données ?
 

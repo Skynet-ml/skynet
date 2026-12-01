@@ -8,7 +8,7 @@ handles the same model quirk inside ReAct loops by resampling; an interview
 turn has already streamed its reply tokens to the user, so a resample costs
 the whole turn again — re-parsing the finished response with the chat adapter
 recovers it for free. Resampling stays as the fallback for genuinely broken
-responses (see the retry loops in ``code_interview`` / ``tagging``).
+responses (see the retry loop in ``code_interview``).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 # minimax-m3 occasionally emits the chat adapter's closing field marker
 # malformed — ``[[ ## completed ## ]`` with brackets missing — so dspy fails
 # to recognize it and the marker text leaks into the tail of the last parsed
-# field (seed code, the tagger interview's session title, …).
+# field (seed code, an interview's reply, …).
 _ADAPTER_DEBRIS_RE = re.compile(r"\s*\[\[\s*##\s*\w+\s*##\s*\]{0,2}\s*$")
 
 

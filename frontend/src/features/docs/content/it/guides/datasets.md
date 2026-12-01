@@ -51,7 +51,6 @@ La libreria elenca i tuoi dataset. Usa **Cerca per nome** per filtrare l'elenco.
 
 Quando selezioni un dataset, compaiono queste azioni:
 
-- **Etichetta questo dataset** apre il [tagger](/docs/guides/tagger) con questo dataset.
 - **Modifica dati** apre l'editor del dataset.
 - **Condividi** apre la finestra di condivisione.
 - **Rinomina** cambia il nome del dataset.
@@ -88,9 +87,9 @@ Fai clic su **Torna alla libreria** quando hai finito.
 
 Se hai il ruolo Visualizzatore su un dataset condiviso, l'editor si apre in modalità di sola lettura. Per modificare i dati, chiedi al proprietario il ruolo Editor, oppure usa **Salva una copia**.
 
-### Etichettare con l'IA
+### Etichettare con l'agente
 
-L'editor ha l'azione **Etichetta con l'IA**. Apre il tagger, dove un modello IA ti aiuta ad aggiungere etichette. Vedi [Etichettare i dati con il tagger](/docs/guides/tagger).
+Per aggiungere etichette, chiedi all'agente nel [pannello dell'agente](/docs/guides/agent-panel) di etichettare il dataset. L'agente crea una vista di etichettatura per il dataset.
 
 ## Impostare i ruoli delle colonne
 
@@ -153,5 +152,5 @@ Usa **Trasferisci la proprietà** per cedere il dataset a un'altra persona. Skyn
 ## Passaggi successivi
 
 - [Avvia un'esecuzione](/docs/guides/submit) con il tuo dataset.
-- [Etichetta i dati con il tagger](/docs/guides/tagger) se le tue righe non hanno ancora etichette.
+- [Chiedi all'agente di etichettare i tuoi dati](/docs/guides/agent-panel) se le tue righe non hanno ancora etichette.
 - Leggi la pagina sugli [scorer](/docs/concepts/scorers) per scegliere come Skynet confronta gli output.

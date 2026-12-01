@@ -1,6 +1,6 @@
 """Handlers for datasets: library, sample catalog, staging, profiling, validation.
 
-Also hosts column-role validation, tagging-session listing, and the two
+Also hosts column-role validation and the two
 dataset-request UI cards. Staging, profiling, validation and role-setting return
 a ``wizard_state`` patch or a profile and are registered non-mutating; the
 request tools only append a UI card.
@@ -188,29 +188,6 @@ def set_column_roles(w: World, args: dict[str, Any]) -> dict[str, Any]:
     return {"valid": True, "column_mapping": {"inputs": inputs, "outputs": outputs}, "wizard_state": patch}
 
 
-@tool("list_tagging_sessions_for_agent")
-def list_tagging_sessions(w: World, args: dict[str, Any]) -> dict[str, Any]:
-    """Return the caller's tagging sessions, pinned first then newest activity.
-
-    Args:
-        w: The world.
-        args: Optional ``limit`` (default 100) and ``offset``.
-
-    Returns:
-        ``{"sessions": [...], "total": n}``.
-    """
-    user = current_username(w).lower()
-    sessions = [
-        s for s in w.s["tagging_sessions"]
-        if s.get("owner_username", "").lower() == user or user in {u.lower() for u in (s.get("shared_with") or {})}
-    ]
-    sessions.sort(key=lambda s: (not s.get("pinned"), _neg_iso(s.get("updated_at"))))
-    offset = max(int(args.get("offset", 0)), 0)
-    limit = min(int(args.get("limit", 100)), 200)
-    page = [{k: v for k, v in s.items() if k != "shared_with"} for s in sessions[offset : offset + limit]]
-    return {"sessions": page, "total": len(sessions)}
-
-
 @tool("request_user_dataset_datasets_request_upload_post")
 def request_user_dataset(w: World, args: dict[str, Any]) -> dict[str, Any]:
     """Signal the chat UI to render an inline dataset-upload card."""
@@ -261,7 +238,3 @@ def _split_plan(row_count: int, engine: str | None) -> dict[str, Any]:
         warnings.append(f"{row_count} rows is too few to split into train/val/test")
     return {"fractions": fractions, "counts": counts, "warnings": warnings}
 
-
-def _neg_iso(ts: str | None) -> str:
-    """Return a key that sorts ISO timestamps newest-first via ascending sort."""
-    return "".join(chr(255 - ord(c)) for c in (ts or ""))

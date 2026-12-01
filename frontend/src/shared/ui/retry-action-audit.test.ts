@@ -12,8 +12,6 @@ const RECOVERY_LABEL_KEYS = new Set([
   "settings.notifications.retry",
   "shared.agent.regenerate",
   "submit.react.mcp_retry",
-  "tagger.assist.retry",
-  "tagger.session.retry",
 ]);
 
 function tsxFiles(dir: string): string[] {
@@ -83,10 +81,6 @@ test("empty-state recovery actions opt into the icon presentation", () => {
     {
       file: "src/features/dashboard/components/AnalyticsEmpty.tsx",
       key: "auto.features.dashboard.components.analyticsempty.2",
-    },
-    {
-      file: "src/features/tagger/components/TaggingSessionsPanel.tsx",
-      key: "tagger.session.retry",
     },
   ];
 

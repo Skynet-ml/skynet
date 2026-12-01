@@ -2363,7 +2363,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         """Suggest what the user would likely send next, for the composer's Tab-to-accept hint.
 
         Works for every agent composer: the generalist agent, the screen
-        interviews, the tagger interview and the code assistants. Runs on the
+        interviews and the code assistants. Runs on the
         small model that labels thinking, metered like it, and returns an
         empty suggestion instead of an error when anything blocks it.
 

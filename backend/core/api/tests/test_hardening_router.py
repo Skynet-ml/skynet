@@ -524,14 +524,12 @@ def test_create_keeps_the_session_count_and_defaults_to_three() -> None:
         assert response.status_code == 422
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_create_keeps_one_artifact_only_while_artifacts_are_on(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
-    """With ``artifacts_enabled`` on the job gets one empty html artifact; off, it gets none (SKY-1056)."""
-    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
+def test_create_keeps_one_artifact() -> None:
+    """A new job gets one empty html artifact (SKY-1056)."""
     client, _engine, _caller = _harness()
     body = client.post("/hardening/jobs", json=_BODY).json()
 
-    assert body["artifact"] == ({"kind": "html", "views": []} if enabled else None)
+    assert body["artifact"] == {"kind": "html", "views": []}
     assert client.get(f"/hardening/jobs/{body['id']}").json()["artifact"] == body["artifact"]
 
 

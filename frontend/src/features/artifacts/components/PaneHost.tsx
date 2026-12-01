@@ -82,11 +82,10 @@ export function ArtifactDialog({
  * artifact. With no artifact open it shows Changes alone, as before. At
  * phone width there is no tab row: an artifact opens full screen, with a
  * back control. The Changes pane keeps one place in the tree in every mode,
- * so it does not mount again when the switch or the width changes.
+ * so it does not mount again when the width changes.
  */
 export function PaneHost({
   changes,
-  enabled = true,
   phone = false,
   onOpen,
   onSendError,
@@ -94,8 +93,6 @@ export function PaneHost({
 }: {
   /** The Changes pane. It stays mounted while an artifact shows. */
   changes: React.ReactNode;
-  /** False shows the Changes pane alone and ignores the chat's artifacts. */
-  enabled?: boolean;
   phone?: boolean;
   /** An artifact opened or the agent started one, so the host shows the pane. */
   onOpen?: () => void;
@@ -104,14 +101,14 @@ export function PaneHost({
   onShowChat?: () => void;
 }) {
   const root = React.useRef<HTMLDivElement>(null);
-  const [state, dispatch] = useArtifactPane(onOpen, enabled, root);
+  const [state, dispatch] = useArtifactPane(onOpen, root);
   // A window that narrows to a phone opens no dialog by itself; only a later open shows one.
   const [wasPhone, setWasPhone] = React.useState(phone);
   if (wasPhone !== phone) {
     setWasPhone(phone);
     if (phone && state.selected !== CHANGES_TAB) dispatch({ type: "select", key: CHANGES_TAB });
   }
-  const tabs = enabled ? state.tabs : [];
+  const { tabs } = state;
   const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
   const select = (key: string) => dispatch({ type: "select", key });
   // A close removes the focused button with its tab, so focus moves to the selected tab after it.

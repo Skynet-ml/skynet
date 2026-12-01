@@ -93,9 +93,6 @@
   "core/api/tests/test_submission_idempotency.py": 0.004116943979170173,
   "core/api/tests/test_submissions_router.py": 1.2007783758454025,
   "core/api/tests/test_suggest_model.py": 0.018824074184522033,
-  "core/api/tests/test_tagger_assist_router.py": 4.1819297777256,
-  "core/api/tests/test_tagging_session_share_router.py": 0.6469634100794792,
-  "core/api/tests/test_tagging_sessions_router.py": 1.8396516927750781,
   "core/api/tests/test_telemetry_router.py": 0.6788369388086721,
   "core/api/tests/test_transcription_router.py": 0.7050947939278558,
   "core/api/tests/test_unified_submit.py": 0.9202957687084563,
@@ -249,7 +246,6 @@
   "core/service_gateway/tests/test_suggest_models.py": 0.007236324134282768,
   "core/service_gateway/tests/test_summarizer_blackbox.py": 0.04109099181368947,
   "core/service_gateway/tests/test_summary_objective.py": 0.023989747744053602,
-  "core/service_gateway/tests/test_tagging_engine.py": 0.044315677834674716,
   "core/service_gateway/tests/test_timing.py": 0.014859052025713027,
   "core/service_gateway/tests/test_web_tools.py": 0.05363776785088703,
   "core/service_gateway/tests/test_workflow_program.py": 19.11061727971537,
@@ -282,7 +278,6 @@
   "core/worker/tests/test_sandbox_image_wire.py": 0.5735992299742065,
   "core/worker/tests/test_sandbox_protocol.py": 0.023637746926397085,
   "core/worker/tests/test_subprocess_runner.py": 0.07420922163873911,
-  "core/worker/tests/test_tagging_job.py": 0.4324480361538008,
   "core/worker/tests/test_vercel_dspy.py": 0.014608715020585805,
   "core/worker/tests/test_worker_state.py": 0.09576091618509963
 }

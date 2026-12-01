@@ -244,12 +244,8 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         />
 
         <main className="app-main flex-1 overflow-auto min-w-0 page-gradient">
-          {/* The tagger picks its own container per phase (full-width working
-              surface vs the capped session chooser), so its routes render bare
-              and wrap themselves in PageContainer — nesting it inside the
-              shell's box would double the inline padding. The full-screen
-              chat fills the whole area. */}
-          {pathname.startsWith("/tagger") || pathname === "/chat" ? children : <PageContainer>{children}</PageContainer>}
+          {/* The full-screen chat fills the whole area. */}
+          {pathname === "/chat" ? children : <PageContainer>{children}</PageContainer>}
         </main>
 
         {/* The sidebar lives after <main> in source order (content-first for
