@@ -90,6 +90,10 @@ def conn() -> Iterator[Connection]:
     """Yield a connection to a fresh schema with the ORM tables and the tagging tables, dropped after."""
     schema = f"sky1079_test_{uuid4().hex}"
     admin = create_engine(TEST_DB_URL)
+    # The search path keeps public for the vector type, so a second upgrade
+    # would drop a public tagging table. Refuse to run against one.
+    in_public = [name for name in _TAGGING_TABLES if inspect(admin).has_table(name, schema="public")]
+    assert not in_public, f"public holds tagging tables {in_public}; use an empty disposable database"
     with admin.begin() as setup:
         setup.execute(text(f'CREATE SCHEMA "{schema}"'))
     engine = create_engine(TEST_DB_URL, connect_args={"options": f"-csearch_path={schema},public"})
