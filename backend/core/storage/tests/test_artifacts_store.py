@@ -11,14 +11,16 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
-from sqlalchemy import Engine, create_engine, event, func, select
+from sqlalchemy import Engine, Update, create_engine, event, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...api import account_data_service
 from ...api.account_data_service import delete_account, export_account
+from .. import artifacts as artifacts_module
 from ..artifacts import (
     JOB_HEARTBEAT_TIMEOUT_SECONDS,
     JOB_NOTICE_TOOL,
@@ -30,6 +32,7 @@ from ..artifacts import (
     MAX_STORAGE_VALUE_BYTES,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
+    ArtifactHead,
     ArtifactJobLimitError,
     ArtifactJobNotFoundError,
     ArtifactJobStateError,
@@ -39,7 +42,11 @@ from ..artifacts import (
     ArtifactStore,
     ArtifactTextUnstorableError,
     _lock_user_jobs,
+    artifact_head,
+    claim_runtime_build,
     delete_conversation_artifacts,
+    find_runtime_job,
+    save_runtime_job,
 )
 from ..models import (
     AgentConversationModel,
@@ -52,10 +59,12 @@ from ..models import (
     ArtifactStorageModel,
     ArtifactVersionModel,
     Base,
+    ExecutionOperationModel,
 )
 
 _OWNER = "owner@example.test"
 _OTHER = "other@example.test"
+_RETRY = "artifacts.runtime.unavailable"
 _CHILDREN = (
     ArtifactVersionModel,
     ArtifactStorageModel,
@@ -667,6 +676,128 @@ def test_heartbeat_loss_fails_the_job_as_worker_lost(engine: Engine) -> None:
     assert len(_notices(engine)) == 1
 
 
+def _operation(engine: Engine, operation_id: str, cents: int, state: str = "settled") -> None:
+    """Write one usage record on the shared budget.
+
+    Args:
+        engine: The engine.
+        operation_id: The record id.
+        cents: The record's actual spend.
+        state: The billing state.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.merge(
+            ExecutionOperationModel(
+                id=operation_id,
+                budget_id="budget-1",
+                operation_key=operation_id,
+                attempt=0,
+                generation=0,
+                phase="setup",
+                cost_kind="sandbox",
+                request_fingerprint="f",
+                admission_fingerprint="f",
+                price_snapshot={},
+                state=state,
+                max_units=10 * 10**9,
+                max_wallet_units=10 * 10**9,
+                actual_units=cents * 10**9,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+
+
+def test_two_jobs_on_one_budget_each_show_only_their_own_cost(engine: Engine) -> None:
+    """Each job's cost is the sum of its own usage records, not the budget's spend."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    first = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    second = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.claim()
+    jobs.claim()
+    _operation(engine, "op-a", 3)
+    _operation(engine, "op-b", 5)
+    jobs.record_operation(first.id, "op-a")
+    jobs.record_operation(first.id, "op-a")
+    jobs.record_operation(second.id, "op-b")
+    assert (jobs.cost(first.id), jobs.cost(second.id)) == (3, 5)
+    # The worker passes the budget-wide spend; the job's own records replace it.
+    jobs.finish(first.id, "completed", cost_cents=8)
+    jobs.finish(second.id, "completed", cost_cents=8)
+    assert (jobs.get(_OWNER, first.id).cost_cents, jobs.get(_OWNER, second.id).cost_cents) == (3, 5)
+
+
+def test_a_stop_then_the_workers_end_writes_the_final_cost_into_the_one_notice(engine: Engine) -> None:
+    """The stop's notice shows a cost that can still change; the worker's end writes the final cost into it."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 2, state="dispatched")
+    jobs.record_operation(job.id, "op-a")
+    stopped = jobs.stop(_OWNER, job.id)
+    assert (stopped.cost_cents, stopped.cost_final) == (2, False)
+    [notice] = _notices(engine)
+    assert notice.tool_calls[0]["payload"]["result"]["cost_final"] is False
+    _operation(engine, "op-a", 6)
+    jobs.finish(job.id, "completed")
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.cost_cents, after.cost_final) == ("stopped", 6, True)
+    [notice] = _notices(engine)
+    view = notice.tool_calls[0]["payload"]["result"]
+    assert (view["status"], view["cost_cents"], view["cost_final"]) == ("stopped", 6, True)
+
+
+def test_a_lost_job_gets_its_settled_cost_after_the_sweep(engine: Engine) -> None:
+    """Usage still open at the sweep keeps the cost open; the next cost pass writes the final cost."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 1, state="dispatched")
+    jobs.record_operation(job.id, "op-a")
+    late = datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)
+    assert jobs.sweep_stale(late) == [job.id]
+    assert (jobs.get(_OWNER, job.id).cost_cents, jobs.get(_OWNER, job.id).cost_final) == (1, False)
+    assert jobs.settle_costs(late) == []
+    _operation(engine, "op-a", 9)
+    assert jobs.settle_costs(late) == [job.id]
+    after = jobs.get(_OWNER, job.id)
+    assert (after.cost_cents, after.cost_final) == (9, True)
+    [notice] = _notices(engine)
+    assert notice.tool_calls[0]["payload"]["result"]["cost_cents"] == 9
+    assert notice.tool_calls[0]["payload"]["result"]["cost_final"] is True
+    assert jobs.settle_costs(late) == []
+
+
+def test_a_stopped_job_whose_worker_died_is_swept_and_its_cost_ends(engine: Engine) -> None:
+    """A job stopped while it ran, with no worker end, is swept so its box closes and its cost ends."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    jobs.stop(_OWNER, job.id)
+    late = datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)
+    assert jobs.sweep_stale(late) == [job.id]
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.reason, after.cost_final) == ("stopped", "stopped_by_user", True)
+    assert jobs.sweep_stale(late) == []
+    assert len(_notices(engine)) == 1
+
+
+def test_usage_that_billing_never_settles_counts_as_final_after_an_hour(engine: Engine) -> None:
+    """The cards stop asking for a cost that billing does not settle within an hour of the job's end."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 1, state="pending")
+    jobs.record_operation(job.id, "op-a")
+    jobs.finish(job.id, "completed")
+    assert jobs.get(_OWNER, job.id).cost_final is False
+    assert jobs.settle_costs(datetime.now(UTC) + timedelta(hours=2)) == [job.id]
+    assert jobs.get(_OWNER, job.id).cost_final is True
+
+
 def test_output_keeps_the_tail_with_absolute_offsets(engine: Engine) -> None:
     """The output keeps its last part, and a reader behind the tail starts at the tail."""
     jobs = ArtifactJobStore(engine)
@@ -755,6 +886,26 @@ def test_job_lists_and_notices_read_no_output(engine: Engine) -> None:
     assert (read.progress, read.summary) == ({"text": "half", "done": 1, "total": 2}, "ok")
 
 
+def test_app_build_rows_are_not_background_jobs(engine: Engine) -> None:
+    """An app build shares the job table (SKY-1055), but no job list, read or stop sees it."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    job = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    build = save_runtime_job(
+        engine,
+        artifact_id=artifact_id,
+        username=_OWNER,
+        request={"runtime": "build", "version": 1},
+        status="build_failed",
+    )
+    assert [record.id for record in jobs.list_jobs(_OWNER)] == [job.id]
+    assert [record.id for record in jobs.list_jobs(_OWNER, artifact_id)] == [job.id]
+    with pytest.raises(ArtifactJobNotFoundError):
+        jobs.get(_OWNER, build)
+    with pytest.raises(ArtifactJobNotFoundError):
+        jobs.stop(_OWNER, build)
+
+
 def test_job_lists_and_notices_read_no_files(engine: Engine) -> None:
     """A list, a read and a notice pass load no request, which can hold 1 MB of files."""
     jobs = ArtifactJobStore(engine)
@@ -817,4 +968,252 @@ def test_deleting_the_artifact_deletes_its_jobs(engine: Engine) -> None:
     ArtifactStore(engine).delete(_OWNER, artifact_id)
     assert jobs.heartbeat(job.id) is None
     assert jobs.finish(job.id, "completed") is None
+    assert _count(engine, ArtifactJobModel) == 0
+
+
+def test_runtime_rows_find_the_newest_row_of_a_version(engine: Engine) -> None:
+    """A runtime row is found by its kind and version, and a change keeps its id (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    build = {"runtime": "build", "version": 1}
+    first = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="building")
+    assert find_runtime_job(engine, record.id, "build", 2) is None
+    assert find_runtime_job(engine, record.id, "server", 1) is None
+    changed = save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request=build,
+        status="build_failed",
+        job_id=first,
+        result={"log_tail": "boom"},
+        error_code="artifacts.runtime.build_failed",
+    )
+    assert changed == first
+    row = find_runtime_job(engine, record.id, "build", 1)
+    assert row is not None
+    assert (row.id, row.status, row.result, row.error_code) == (
+        first,
+        "build_failed",
+        {"log_tail": "boom"},
+        "artifacts.runtime.build_failed",
+    )
+    assert row.updated_at.tzinfo is not None
+
+
+def test_a_second_claim_of_a_fresh_build_gets_none(engine: Engine) -> None:
+    """The first opener builds; a second opener of the same version gets None and adds no row (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    first = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
+    )
+    assert first is not None
+    assert (
+        claim_runtime_build(
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
+        )
+        is None
+    )
+    assert _count(engine, ArtifactJobModel) == 1
+    other = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=2, fresh_after=fresh, retry_codes={_RETRY}
+    )
+    assert other not in (None, first)
+    save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request={"runtime": "build", "version": 1},
+        status="built",
+        job_id=first,
+    )
+    assert (
+        claim_runtime_build(
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
+        )
+        is None
+    )
+    assert _count(engine, ArtifactJobModel) == 2
+
+
+@pytest.mark.parametrize(("code", "builds"), [(_RETRY, True), ("artifacts.runtime.build_failed", False)])
+def test_only_a_transient_failure_lets_the_next_claim_build(engine: Engine, code: str, builds: bool) -> None:
+    """A transient failure builds again; a kept failure, as a built row, refuses a late opener (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    first = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
+    )
+    save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request={"runtime": "build", "version": 1},
+        status="build_failed",
+        job_id=first,
+        error_code=code,
+    )
+    again = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
+    )
+    assert (again is not None) == builds
+
+
+def test_a_change_survives_a_delete_after_any_read(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row that the artifact's delete removes during the change raises no error (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    build = {"runtime": "build", "version": 1}
+    job = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="building")
+    dropped: list[int] = []
+
+    def drop() -> None:
+        """Delete the artifact once, as a delete that commits in another request."""
+        if not dropped:
+            dropped.append(1)
+            store.delete(_OWNER, record.id)
+
+    class _Racing(Session):
+        """A session whose artifact the delete removes after its first read."""
+
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            """Read the row, then let the delete commit.
+
+            Args:
+                *args: The get arguments.
+                **kwargs: The get options.
+
+            Returns:
+                The row as it was read.
+            """
+            found = super().get(*args, **kwargs)
+            drop()
+            return found
+
+        def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+            """Let the delete commit before a change, then run the statement.
+
+            Args:
+                statement: The statement.
+                *args: The parameters.
+                **kwargs: The execute options.
+
+            Returns:
+                The statement's result.
+            """
+            if isinstance(statement, Update):
+                drop()
+            return super().execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts_module, "Session", _Racing)
+    again = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="built", job_id=job)
+    assert (again, dropped, _count(engine, ArtifactJobModel)) == (job, [1], 0)
+
+
+def test_the_first_committed_claim_wins_when_its_clock_is_later(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A claim that commits first wins, also with a later timestamp than the second claim (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    base = datetime.now(UTC)
+    times = iter([base + timedelta(minutes=5), base])
+
+    class _Clock(datetime):
+        """Return the next scripted time."""
+
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+            """Return the next scripted time.
+
+            Args:
+                tz: The zone (unused; the times are UTC).
+
+            Returns:
+                The time.
+            """
+            return next(times)
+
+    monkeypatch.setattr(artifacts_module, "datetime", _Clock)
+    fresh = base - timedelta(hours=1)
+    first = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
+    )
+    second = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
+    )
+    assert first is not None
+    assert second is None
+    assert _count(engine, ArtifactJobModel) == 1
+
+
+def test_a_state_read_leaves_out_the_bundle_of_a_built_row(engine: Engine) -> None:
+    """A built row's result holds the whole bundle, so only a read that asks for it loads it (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    build = {"runtime": "build", "version": 1}
+    save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request=build,
+        status="built",
+        result={"files": {"index.html": "aGk="}},
+    )
+    state = find_runtime_job(engine, record.id, "build", 1)
+    assert state is not None
+    assert (state.status, state.result) == ("built", None)
+    full = find_runtime_job(engine, record.id, "build", 1, with_result=True)
+    assert full is not None
+    assert full.result == {"files": {"index.html": "aGk="}}
+
+
+def test_a_stale_build_row_does_not_block_the_claim(engine: Engine) -> None:
+    """A "building" row older than the cutoff belongs to a stopped process, so a new build wins (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    old = claim_runtime_build(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        version=1,
+        fresh_after=datetime.now(UTC) - timedelta(hours=1),
+        retry_codes={_RETRY},
+    )
+    with Session(engine) as session:
+        session.execute(
+            ArtifactJobModel.__table__.update()
+            .where(ArtifactJobModel.id == old)
+            .values(created_at=datetime(2020, 1, 1, tzinfo=UTC), updated_at=datetime(2020, 1, 1, tzinfo=UTC))
+        )
+        session.commit()
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
+    assert claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=cutoff, retry_codes={_RETRY}
+    )
+
+
+def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
+    """A change to a row the artifact's delete removed adds nothing, and the claim builds nothing (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    build = {"runtime": "build", "version": 1}
+    job = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="building")
+    assert artifact_head(engine, record.id) == ArtifactHead(_OWNER, "app", record.latest_version)
+    store.delete(_OWNER, record.id)
+    assert artifact_head(engine, record.id) is None
+    assert artifact_head(engine, "bad\x00") is None
+    again = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="built", job_id=job)
+    assert again == job
+    assert _count(engine, ArtifactJobModel) == 0
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    assert (
+        claim_runtime_build(
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
+        )
+        is None
+    )
     assert _count(engine, ArtifactJobModel) == 0

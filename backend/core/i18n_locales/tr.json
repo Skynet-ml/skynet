@@ -499,6 +499,16 @@
     "artifacts.jobs.limit_user": "Zaten {max} etkin işiniz var. Birini durdurun veya birinin bitmesini bekleyin.",
     "artifacts.jobs.not_messageable": "Yalnızca çalışan bir ajan işi mesaj alabilir.",
     "artifacts.jobs.token_invalid": "İş belirteci geçerli değil veya iş sona erdi.",
-    "artifacts.jobs.token_scope": "İş belirteci başka bir yapıta ait."
+    "artifacts.jobs.token_scope": "İş belirteci başka bir yapıta ait.",
+    "artifacts.runtime.not_app": "Bu yapıt bir uygulama değil.",
+    "artifacts.runtime.invalid_manifest": "Uygulama bildirimi geçerli değil: {reason}",
+    "artifacts.runtime.budget_needed": "Bu uygulamanın bütçesi yok. Sohbette bir üst sınır belirleyin, ardından uygulamayı yeniden açın.",
+    "artifacts.runtime.cap_reached": "Bu uygulama, {cap_cents} sentlik üst sınırının {spent_cents} sentini harcadı. Sohbette üst sınırı artırın, ardından uygulamayı yeniden açın.",
+    "artifacts.runtime.unavailable": "Uygulama şu anda kullanılamıyor. Yeniden deneyin.",
+    "artifacts.runtime.ticket": "Uygulama bağlantısının süresi doldu. Uygulamayı yeniden açın.",
+    "artifacts.runtime.build_failed": "Uygulama derlemesi başarısız oldu. Düzeltmesi için günlüğü aracıya gönderin.",
+    "artifacts.runtime.image_build_failed": "Uygulama imajı derlemesi başarısız oldu. Düzeltmesi için günlüğü aracıya gönderin.",
+    "artifacts.runtime.image_unsupported": "Bu sunucu uygulama için özel bir imaj derleyemez.",
+    "artifacts.runtime.network_unsupported": "Bu sunucu uygulamaya ağ erişimi veremez."
   }
 }

@@ -149,12 +149,16 @@ function errorHook(token: string): string {
   );
 }
 
-function head(token: string | null, style = ""): string {
+function attr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+
+function head(token: string | null, style = "", policy = CSP, base = ""): string {
   // SVG passes no token: it runs no scripts, so it gets no error hook and no bridge client.
   return (
     `<!doctype html><meta charset="utf-8">` +
-    `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
-    `<meta name="viewport" content="width=device-width,initial-scale=1">` +
+    `<meta http-equiv="Content-Security-Policy" content="${attr(policy)}">` +
+    `${base ? `<base href="${attr(base)}">` : ""}<meta name="viewport" content="width=device-width,initial-scale=1">` +
     `${token === null ? "" : errorHook(token) + bridgeClient(scriptJson(token))}${style ? `<style>${style}</style>` : ""}`
   );
 }
@@ -188,6 +192,40 @@ function reactDocument(source: string, token: string): string {
     `ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));` +
     `})()</script>`
   );
+}
+
+/**
+ * Build the frame's document for the built bundle of an app artifact (SKY-1055).
+ *
+ * The bundle's page runs in the same sandbox as an html artifact. Its
+ * relative URLs resolve against the bundle's frame route, which serves the
+ * bundle's other files, and the policy lets the page load only from that
+ * route. Data calls go through the bridge client, as in an html artifact.
+ * An absolute path such as `/assets/app.js` resolves to the API's root and
+ * does not load, so the bundle must use relative paths.
+ *
+ * Args:
+ *   html: The bundle's `index.html`.
+ *   base: The absolute URL of the bundle's frame route; it ends in `/`.
+ *   token: A random value the frame echoes in its messages.
+ *
+ * Returns:
+ *   The frame's `srcdoc`.
+ */
+export function appDocument(html: string, base: string, token: string): string {
+  // A source with a path that ends in "/" matches every file under it, and no other path.
+  const policy = [
+    "default-src 'none'",
+    `script-src 'unsafe-inline' 'unsafe-eval' ${base}`,
+    `style-src 'unsafe-inline' ${base}`,
+    `img-src data: blob: ${base}`,
+    `media-src data: blob: ${base}`,
+    `font-src data: ${base}`,
+    `connect-src ${base}`,
+    "form-action 'none'",
+    `base-uri ${base}`,
+  ].join("; ");
+  return head(token, "", policy, base) + html;
 }
 
 /**

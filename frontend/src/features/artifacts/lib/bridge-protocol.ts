@@ -379,6 +379,8 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
     // A field of the other kind never runs, so the question must not show it next to the real task.
     ((p.kind === "script" && hasOnly(p, ["kind", "title", "command", "files", "network", "max_seconds"])) ||
       (p.kind === "agent" && hasOnly(p, ["kind", "title", "prompt", "tools", "model", "network", "max_seconds"]))) &&
+    // The backend refuses a job with no task (artifact_jobs.py), so the user must not approve one.
+    (p.kind === "script" ? hasTask(p.command) : hasTask(p.prompt) && p.model !== undefined) &&
     (p.title === undefined || isText(p.title, 0, MAX_JOB_TITLE_CHARS)) &&
     (p.command === undefined || isText(p.command, 0, MAX_JOB_COMMAND_CHARS)) &&
     (p.files === undefined || isJobFiles(p.files, budget)) &&
@@ -396,6 +398,10 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
   "jobs.stop": (p) => hasOnly(p, ["job_id"]) && isText(p.job_id, 1, MAX_ID_CHARS) && /^[\w-]+$/.test(p.job_id),
   "jobs.list": (p) => hasOnly(p, []),
 };
+
+function hasTask(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "";
+}
 
 function isMethod(value: unknown): value is BridgeMethod {
   return typeof value === "string" && (BRIDGE_METHODS as readonly string[]).includes(value);

@@ -4885,5 +4885,9 @@
   "artifacts.question.job.text_network": "کار در محیط اجرای ایزوله با دسترسی به شبکه اجرا می‌شود و از بودجه‌ی این خروجی خرج می‌کند. می‌تواند داده به بیرون بفرستد. درخواست اجرای این مورد را دارد:",
   "artifacts.question.job.non_ascii": "درخواست نویسه‌های غیر ASCII دارد. آن‌ها علامت خورده‌اند، چون ممکن است شبیه حروف دیگر باشند.",
   "artifacts.question.job.allow": "اجازه به این کار",
-  "artifacts.question.job.deny": "رد"
+  "artifacts.question.job.deny": "رد",
+  "artifacts.kind.app": "برنامک وب",
+  "artifacts.runtime.building": "در حال ساخت برنامک…",
+  "artifacts.runtime.network_on": "شبکه روشن",
+  "artifacts.runtime.network_on_hint": "ساخت برنامک می‌تواند به اینترنت دسترسی داشته باشد."
 }

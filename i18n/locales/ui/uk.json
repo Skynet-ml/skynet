@@ -4885,5 +4885,9 @@
   "artifacts.question.job.text_network": "Завдання виконується в пісочниці з доступом до мережі й витрачає бюджет цього артефакту. Воно може надсилати дані назовні. Воно просить запустити:",
   "artifacts.question.job.non_ascii": "У запиті є символи не з ASCII. Їх позначено, бо вони можуть виглядати як інші літери.",
   "artifacts.question.job.allow": "Дозволити це завдання",
-  "artifacts.question.job.deny": "Відхилити"
+  "artifacts.question.job.deny": "Відхилити",
+  "artifacts.kind.app": "Вебзастосунок",
+  "artifacts.runtime.building": "Збирання застосунку…",
+  "artifacts.runtime.network_on": "Мережу ввімкнено",
+  "artifacts.runtime.network_on_hint": "Збірка застосунку може звертатися до інтернету."
 }

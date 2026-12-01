@@ -85,3 +85,28 @@ const KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
 export function isArtifactKind(value: unknown): value is ArtifactKind {
   return typeof value === "string" && KINDS.has(value);
 }
+
+/** The state of one version of an app artifact, from the runtime routes (SKY-1055). */
+export interface ArtifactRuntimeState {
+  state: "building" | "built" | "build_failed" | "stopped";
+  version: number;
+  network: boolean;
+  error_code: string | null;
+  /** The end of the build log after a failure. */
+  log_tail: string | null;
+  /** The API path of the built bundle's files, with a short ticket. The frame's relative URLs resolve against it. */
+  frame_path: string | null;
+  /** The built bundle's `index.html`, which the pane shows in its sandboxed frame. */
+  entry_html: string | null;
+}
+
+/** Whether an app artifact's manifest turns on its network. Content that does not parse has none. */
+export function appNetworkOn(content: string): boolean {
+  try {
+    const data: unknown = JSON.parse(content);
+    const manifest = (data as { manifest?: { network?: unknown } } | null)?.manifest;
+    return manifest?.network === true;
+  } catch {
+    return false;
+  }
+}
