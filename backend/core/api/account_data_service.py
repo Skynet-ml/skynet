@@ -429,9 +429,12 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         .where(ArtifactShareModel.created_by == username)
         .order_by(ArtifactShareModel.created_at, ArtifactShareModel.id)
     ).all()
+    # Match the in-app inbox: only shares that reached this account, and no
+    # stopped share. A share to the email before the account existed, or one
+    # that the owner stopped, never reached the receiver (SKY-1057).
     received_shares = session.scalars(
         select(ArtifactShareModel)
-        .where(or_(ArtifactShareModel.recipient_username == username, ArtifactShareModel.recipient_email == username))
+        .where(ArtifactShareModel.recipient_username == username, ArtifactShareModel.status != "stopped")
         .order_by(ArtifactShareModel.created_at, ArtifactShareModel.id)
     ).all()
     shares_out = {
@@ -458,8 +461,9 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
                 "version_number": share.version_number,
                 "kind": share.kind,
                 "title": share.title,
-                "content": share.content,
-                "manifest": share.manifest,
+                # A declined share keeps no code for the receiver, as in the app.
+                "content": share.content if share.status != "declined" else None,
+                "manifest": share.manifest if share.status != "declined" else None,
                 "status": share.status,
                 "created_at": _iso(share.created_at),
                 "responded_at": _iso(share.responded_at),

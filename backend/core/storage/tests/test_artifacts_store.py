@@ -389,6 +389,9 @@ def test_account_export_holds_the_library_and_the_sent_and_received_shares(engin
     library.save(_OWNER, page.id, columns=["text"])
     sent = library.share(_OWNER, page.id, email=_OTHER, columns=["text"])
     library.decline(_OTHER, sent.id)
+    with Session(engine) as session:
+        session.add(UserModel(email=_OWNER, name="w", password_hash="x"))
+        session.commit()
     theirs = artifacts.create(_OTHER, conversation_id="chat-other", kind="react", title="Theirs", content="t1")
     received = library.share(_OTHER, theirs.id, email=_OWNER, columns=[])
     with Session(engine) as session:
@@ -406,8 +409,27 @@ def test_account_export_holds_the_library_and_the_sent_and_received_shares(engin
     )
     [into] = owner["artifact_shares"]["received"]
     assert (into["id"], into["shared_by"], into["content"], into["status"]) == (received.id, _OTHER, "t1", "pending")
-    assert [s["status"] for s in other["artifact_shares"]["received"]] == ["declined"]
+    assert [(s["status"], s["content"], s["manifest"]) for s in other["artifact_shares"]["received"]] == [
+        ("declined", None, None)
+    ]
     assert [s["id"] for s in other["artifact_shares"]["sent"]] == [received.id]
+
+
+def test_account_export_leaves_out_stopped_shares_and_shares_sent_before_the_account(engine: Engine) -> None:
+    """The receiver's export holds no code of a stopped share or of a share sent before the account existed."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    early = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="Early", content="early-code")
+    library.share(_OWNER, early.id, email=_OTHER, columns=[])
+    _receiver(engine)
+    late = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="Late", content="stopped-code")
+    stopped = library.share(_OWNER, late.id, email=_OTHER, columns=[])
+    library.stop(_OWNER, stopped.id)
+    with Session(engine) as session:
+        other = export_account(session, _OTHER)
+    assert other["artifact_shares"]["received"] == []
+    assert "early-code" not in repr(other)
+    assert "stopped-code" not in repr(other)
 
 
 def test_account_export_lists_the_connector_grants_of_each_artifact(engine: Engine) -> None:
