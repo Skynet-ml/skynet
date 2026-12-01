@@ -273,6 +273,14 @@ class AgentModelEntry(BaseModel):
     supports_thinking: bool = Field(default=False)
     supports_vision: bool = Field(default=False)
     max_input_tokens: int | None = Field(default=None)
+    recommended_for: list[Literal["model_config", "reflection_model_config"]] = Field(
+        default_factory=list,
+        description=(
+            "The wizard fields this model is the recommended default for: "
+            "``model_config`` (task model) and ``reflection_model_config``. "
+            "Pick these unless the user or the task asks for another model."
+        ),
+    )
 
 
 class AgentModelCatalogResponse(BaseModel):
@@ -281,22 +289,36 @@ class AgentModelCatalogResponse(BaseModel):
     models: list[AgentModelEntry]
 
 
-def _catalog_to_agent_entry(model: CatalogModel) -> AgentModelEntry:
-    """Project a catalog row to the agent-safe shape (drops label).
+def _catalog_agent_entries(models: list[CatalogModel]) -> list[AgentModelEntry]:
+    """Project catalog rows to the agent-safe shape (drops label) and mark the wizard defaults.
+
+    The marks follow ``defaultModels`` in ``frontend/src/features/submit/lib/wizard-v2.ts``:
+    the ``is_default`` model for the task model, the ``is_strongest`` model (else the
+    ``is_default`` one) for reflection. Keep the two in sync.
 
     Args:
-        model: A row from the shared model catalog.
+        models: The rows of the shared model catalog.
 
     Returns:
-        An ``AgentModelEntry`` exposing only the canonical prefixed name.
+        One ``AgentModelEntry`` per row, exposing only the canonical prefixed name.
     """
-    return AgentModelEntry(
-        name=model.value,
-        provider=model.provider,
-        supports_thinking=model.supports_thinking,
-        supports_vision=model.supports_vision,
-        max_input_tokens=model.max_input_tokens,
-    )
+    default = next((m.value for m in models if m.is_default), None)
+    strongest = next((m.value for m in models if m.is_strongest), None) or default
+    return [
+        AgentModelEntry(
+            name=model.value,
+            provider=model.provider,
+            supports_thinking=model.supports_thinking,
+            supports_vision=model.supports_vision,
+            max_input_tokens=model.max_input_tokens,
+            recommended_for=[
+                field
+                for field, pick in (("model_config", default), ("reflection_model_config", strongest))
+                if pick == model.value
+            ],
+        )
+        for model in models
+    ]
 
 
 def _subscription_agent_entries() -> list[AgentModelEntry]:
@@ -541,7 +563,7 @@ def create_models_router(
         if settings.local_mode:
             entries = _subscription_agent_entries()
         else:
-            entries = [_catalog_to_agent_entry(m) for m in get_catalog_cached().models]
+            entries = _catalog_agent_entries(get_catalog_cached().models)
         if query:
             needle = query.lower()
             entries = [entry for entry in entries if needle in entry.name.lower()]
