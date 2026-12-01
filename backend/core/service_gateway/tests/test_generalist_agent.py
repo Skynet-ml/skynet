@@ -4022,6 +4022,29 @@ def test_artifact_rule_describes_the_component_view_format() -> None:
     assert "No other type or key is valid." in text
 
 
+def test_artifact_rule_states_the_component_view_checks() -> None:
+    """The prompt states the kit's control checks, so a valid-looking view is not rejected (SKY-1067).
+
+    ``parseComponentView`` rejects a view whose progress, ai_help or judge
+    child has no label_controls control (``no_controls``), and a
+    label_column that is not a control's column (``bad_prop``).
+    """
+    schema = _KIT_SCHEMA.read_text()
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+
+    needs = schema.split("function needsControls(")[1].split("\n}")[0]
+    kinds = set(re.findall(r'n\.type === "(\w+)"', needs)) - {"group"}
+    assert kinds == {"progress", "ai_help", "judge"}
+    assert 'fail("no_controls"' in schema
+    assert "A view with a progress, ai_help or judge child needs at least one label_controls control." in text
+
+    assert "walk.paths.set(out.column" in schema
+    assert '!walk.paths.has(labelColumn)) fail("bad_prop", "$.label_column")' in schema
+    assert "when you set it, it must be the column of one of the view's controls." in text
+    assert "the column that marks a row as labeled" not in text
+
+
 def test_artifact_rule_describes_the_app_as_a_static_bundle() -> None:
     """An app is a static bundle with no server and no port; data goes through the bridge (SKY-1067, SKY-1055)."""
     section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]

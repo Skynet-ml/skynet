@@ -3335,7 +3335,10 @@ Capabilities worth knowing about:
   for number), progress, filter_bar, data_table (columns, page_size),
   ai_help (model, instructions) or judge (model, prompt, sample_size).
   No other type or key is valid. The view reads the bound dataset and
-  writes each control's column itself; label_column is the column that
+  writes each control's column itself. A view with a progress, ai_help
+  or judge child needs at least one label_controls control. label_column
+  is optional; when you set it, it must be the column of one of the
+  view's controls. With no label_column, the first control's column
   marks a row as labeled.
   An app is JSON ``{"manifest": {...}, "files": {"<path>": "<text>"}}``.
   The sandbox runs the manifest's build command once for each version
