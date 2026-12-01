@@ -176,6 +176,7 @@
     "billing.byok_allowed_models_invalid": "La liste des modèles autorisés n'est pas valide. Saisissez de 1 à 100 identifiants de modèle, de 255 caractères au plus chacun.",
     "billing.byok_fallback_mode_conflict": "Une clé de secours ne peut pas être BYOK uniquement ou exclusive. Désactivez d'abord le secours.",
     "billing.byok_model_not_allowed": "Aucune clé {provider} enregistrée ne peut servir {model}. Ajoutez le modèle aux modèles autorisés d'une clé, ou choisissez un autre modèle.",
+    "billing.byok_novelty_model_not_allowed": "Les vérifications de nouveauté exécutent {model} avec la même clé {provider} que le modèle de réflexion, mais les modèles autorisés de cette clé l'excluent. Ajoutez {model} aux modèles autorisés de la clé, ou désactivez la nouveauté.",
     "billing.byok_only_managed_model": "BYOK uniquement est activé pour ce compte, donc {term.appName} ne peut pas payer pour {model}. Utilisez votre propre clé pour ce modèle, ou désactivez BYOK uniquement.",
     "submission.byok_novelty_unsupported": "La vérification de nouveauté nécessite un fournisseur BYOK compatible avec les embeddings.",
     "submission.byok_provider_unsupported": "Le fournisseur BYOK ne prend pas en charge ce modèle ou cette adresse.",

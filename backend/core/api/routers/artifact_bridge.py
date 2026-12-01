@@ -589,12 +589,13 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             The exact model slug and the route.
 
         Raises:
-            DomainError: 422 for a model outside the catalog; 503 when this
+            DomainError: 422 for a model outside the catalog; 400 when BYOK
+                only is on and no own key serves the model; 503 when this
                 server has no platform key and the caller has no own key.
         """
         slug = model.removeprefix("openrouter/")
         require_known_model(f"openrouter/{slug}")
-        own_key = own_openrouter_key(job_store.engine, user.username)
+        own_key = own_openrouter_key(job_store.engine, user.username, f"openrouter/{slug}")
         if own_key is not None:
             return slug, ModelRoute(api_key=own_key, policy=ChargePolicy("byok_model"), data_policy=None)
         if settings.local_mode or settings.openrouter_api_key is None:

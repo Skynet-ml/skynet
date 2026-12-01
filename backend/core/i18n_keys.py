@@ -83,6 +83,7 @@ class I18nKey(StrEnum):
     BILLING_BYOK_FALLBACK_MODE_CONFLICT = 'billing.byok_fallback_mode_conflict'
     BILLING_BYOK_INVALID_ENDPOINT = 'billing.byok_invalid_endpoint'
     BILLING_BYOK_MODEL_NOT_ALLOWED = 'billing.byok_model_not_allowed'
+    BILLING_BYOK_NOVELTY_MODEL_NOT_ALLOWED = 'billing.byok_novelty_model_not_allowed'
     BILLING_BYOK_ONLY_MANAGED_MODEL = 'billing.byok_only_managed_model'
     BILLING_INSUFFICIENT_FUNDS = 'billing.insufficient_funds'
     BILLING_OPENROUTER_OAUTH_FAILED = 'billing.openrouter_oauth_failed'

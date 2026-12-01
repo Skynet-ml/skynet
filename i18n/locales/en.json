@@ -110,6 +110,7 @@
     "billing.byok_allowed_models_invalid": "The allowed models list is not valid. Enter 1 to 100 model ids, each up to 255 characters.",
     "billing.byok_fallback_mode_conflict": "A fallback key cannot be BYOK only or exclusive. Turn off the fallback first.",
     "billing.byok_model_not_allowed": "No saved {provider} key may serve {model}. Add the model to a key's allowed models, or pick another model.",
+    "billing.byok_novelty_model_not_allowed": "Novelty checks run {model} on the same {provider} key as the reflection model, but that key's allowed models exclude it. Add {model} to the key's allowed models, or turn off novelty.",
     "billing.byok_only_managed_model": "BYOK only is on for this account, so {term.appName} cannot pay for {model}. Use your own key for it, or turn off BYOK only.",
     "submission.byok_novelty_unsupported": "Novelty checking requires a BYOK provider that supports embeddings.",
     "submission.byok_provider_unsupported": "The BYOK provider does not support this model or endpoint.",

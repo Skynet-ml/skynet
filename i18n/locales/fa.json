@@ -176,6 +176,7 @@
     "billing.byok_allowed_models_invalid": "فهرست مدل‌های مجاز معتبر نیست. بین ۱ تا ۱۰۰ شناسهٔ مدل وارد کنید، هر کدام تا ۲۵۵ نویسه.",
     "billing.byok_fallback_mode_conflict": "کلید پشتیبان نمی‌تواند «فقط BYOK» یا انحصاری باشد. ابتدا حالت پشتیبان را خاموش کنید.",
     "billing.byok_model_not_allowed": "هیچ کلید ذخیره‌شدهٔ {provider} اجازهٔ اجرای {model} را ندارد. مدل را به مدل‌های مجاز یک کلید اضافه کنید یا مدل دیگری انتخاب کنید.",
+    "billing.byok_novelty_model_not_allowed": "بررسی‌های نوآوری {model} را با همان کلید {provider} مدل بازتاب اجرا می‌کنند، اما این مدل در مدل‌های مجاز آن کلید نیست. {model} را به مدل‌های مجاز کلید اضافه کنید یا بررسی نوآوری را خاموش کنید.",
     "billing.byok_only_managed_model": "«فقط BYOK» برای این حساب روشن است، پس {term.appName} نمی‌تواند هزینهٔ {model} را بپردازد. برای آن از کلید خودتان استفاده کنید یا «فقط BYOK» را خاموش کنید.",
     "submission.byok_novelty_unsupported": "بررسی تازگی به ارائه‌دهنده BYOK با پشتیبانی از embedding نیاز دارد.",
     "submission.byok_provider_unsupported": "ارائه‌دهنده BYOK از این مدل یا نشانی پشتیبانی نمی‌کند.",

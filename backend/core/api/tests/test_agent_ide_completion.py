@@ -26,6 +26,7 @@ from core.storage.models import Base, BillingCustomerModel, ExecutionBudgetModel
 REQUEST = {"path": "src/app.py", "prefix": "def add(a, b):\n    ret", "suffix": "\n"}
 # The fixture replaces the lookup in every test; these tests call the real one.
 REAL_OWN_KEY = agent_ide_completion.own_openrouter_key
+MODEL = "openrouter/fixture/text"
 ANSWER = {"completion": "urn a + b", "next_edit": {"after": "def main():", "lines": ["    print(add(1, 2))"]}}
 
 
@@ -71,7 +72,7 @@ def ide(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(agent_ide_completion, "hosted_suggest_model", lambda: "openrouter/fixture/text")
     monkeypatch.setattr(agent_ide_completion, "byok_suggest_model", lambda: "openrouter/fixture/text")
     monkeypatch.setattr(agent_ide_completion, "data_policy_for", lambda username: "deny")
-    monkeypatch.setattr(agent_ide_completion, "own_openrouter_key", lambda engine, username: None)
+    monkeypatch.setattr(agent_ide_completion, "own_openrouter_key", lambda engine, username, model: None)
     state = SimpleNamespace(requests=[], status=200, reply=_reply(json.dumps(ANSWER)))
 
     def provider(request: httpx.Request) -> httpx.Response:
@@ -183,7 +184,7 @@ def test_byok_key_pays_the_provider_with_no_wallet_charge(
         monkeypatch: Return a verified OpenRouter key for alice.
     """
     _sign_in(ide)
-    monkeypatch.setattr(agent_ide_completion, "own_openrouter_key", lambda engine, username: "alice-own-key")
+    monkeypatch.setattr(agent_ide_completion, "own_openrouter_key", lambda engine, username, model: "alice-own-key")
     monkeypatch.setattr(agent_ide_completion.settings, "openrouter_api_key", None)
     response = ide.client.post("/agent-ide/completions", json=REQUEST)
     assert response.status_code == 200, response.text
@@ -282,17 +283,20 @@ def _vault(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agent_ide_completion.settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
 
 
-def _save_key(engine: Any, secret: str, api_base: str | None = None) -> None:
+def _save_key(engine: Any, secret: str, api_base: str | None = None) -> Any:
     """Store an OpenRouter key for alice, with the entry probe answering 200.
 
     Args:
         engine: The test database.
         secret: The key to store.
         api_base: Optional custom endpoint of the connection.
+
+    Returns:
+        The stored key view.
     """
     ok = SimpleNamespace(status_code=200, is_success=True)
     with patch("core.billing.byok_vault.httpx.get", return_value=ok):
-        ProviderKeyVault(engine=engine).save_key("alice", "openrouter", secret, api_base=api_base)
+        return ProviderKeyVault(engine=engine).save_key("alice", "openrouter", secret, api_base=api_base)
 
 
 def test_real_lookup_returns_a_verified_openrouter_key(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -304,9 +308,9 @@ def test_real_lookup_returns_a_verified_openrouter_key(ide: SimpleNamespace, mon
     """
     _vault(monkeypatch)
     _save_key(ide.engine, "alice-own-key")
-    assert REAL_OWN_KEY(ide.engine, "alice") == "alice-own-key"
-    assert REAL_OWN_KEY(None, "alice") is None
-    assert REAL_OWN_KEY(ide.engine, "bob") is None
+    assert REAL_OWN_KEY(ide.engine, "alice", MODEL) == "alice-own-key"
+    assert REAL_OWN_KEY(None, "alice", MODEL) is None
+    assert REAL_OWN_KEY(ide.engine, "bob", MODEL) is None
 
 
 def test_real_lookup_without_a_vault_key_returns_none(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -319,7 +323,7 @@ def test_real_lookup_without_a_vault_key_returns_none(ide: SimpleNamespace, monk
     _vault(monkeypatch)
     _save_key(ide.engine, "alice-own-key")
     monkeypatch.setattr(agent_ide_completion.settings, "byok_vault_key", None)
-    assert REAL_OWN_KEY(ide.engine, "alice") is None
+    assert REAL_OWN_KEY(ide.engine, "alice", MODEL) is None
 
 
 def test_real_lookup_skips_an_unverified_key(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -332,7 +336,7 @@ def test_real_lookup_skips_an_unverified_key(ide: SimpleNamespace, monkeypatch: 
     _vault(monkeypatch)
     monkeypatch.setattr(ProviderKeyVault, "_probe", lambda *args, **kwargs: STATUS_UNVERIFIED)
     _save_key(ide.engine, "alice-own-key")
-    assert REAL_OWN_KEY(ide.engine, "alice") is None
+    assert REAL_OWN_KEY(ide.engine, "alice", MODEL) is None
 
 
 def test_real_lookup_falls_back_when_the_vault_fails(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -350,7 +354,7 @@ def test_real_lookup_falls_back_when_the_vault_fails(ide: SimpleNamespace, monke
         raise DomainError("billing.byok_vault_unavailable", status=503)
 
     monkeypatch.setattr(ProviderKeyVault, "resolve_connection", broken)
-    assert REAL_OWN_KEY(ide.engine, "alice") is None
+    assert REAL_OWN_KEY(ide.engine, "alice", MODEL) is None
 
 
 def test_key_for_another_host_never_goes_to_openrouter(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -364,11 +368,49 @@ def test_key_for_another_host_never_goes_to_openrouter(ide: SimpleNamespace, mon
     monkeypatch.setattr("core.billing.byok_vault._pinned_address", lambda *args, **kwargs: "8.8.8.8")
     monkeypatch.setattr(ProviderKeyVault, "_probe", lambda *args, **kwargs: "verified")
     _save_key(ide.engine, "proxy-secret", api_base="https://proxy.example.com/v1")
-    assert REAL_OWN_KEY(ide.engine, "alice") is None
+    assert REAL_OWN_KEY(ide.engine, "alice", MODEL) is None
     monkeypatch.setattr(agent_ide_completion, "own_openrouter_key", REAL_OWN_KEY)
     _sign_in(ide)
     assert ide.client.post("/agent-ide/completions", json=REQUEST).status_code == 200
     assert [request.headers["authorization"] for request in ide.requests] == ["Bearer synthetic-platform-key"]
+
+
+def test_real_lookup_skips_a_key_that_does_not_serve_the_model(
+    ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Return None for a key whose allowed models exclude the call's model (SKY-960).
+
+    Args:
+        ide: The router fixture.
+        monkeypatch: Configure the vault key.
+    """
+    _vault(monkeypatch)
+    view = _save_key(ide.engine, "alice-own-key")
+    ProviderKeyVault(engine=ide.engine).update_key("alice", view.id, allowed_models=["openrouter/other/x"])
+    assert REAL_OWN_KEY(ide.engine, "alice", MODEL) is None
+    assert REAL_OWN_KEY(ide.engine, "alice", "openrouter/other/x") == "alice-own-key"
+
+
+def test_byok_only_refuses_the_platform_key(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse the call under BYOK only when no key serves the model (SKY-960).
+
+    Args:
+        ide: The router fixture.
+        monkeypatch: Configure the vault key and restore the real lookup.
+    """
+    _vault(monkeypatch)
+    view = _save_key(ide.engine, "alice-own-key")
+    vault = ProviderKeyVault(engine=ide.engine)
+    vault.update_key("alice", view.id, allowed_models=["openrouter/other/x"])
+    vault.set_account_byok_only("alice", True)
+    with pytest.raises(DomainError) as refused:
+        REAL_OWN_KEY(ide.engine, "alice", MODEL)
+    assert refused.value.code == "billing.byok_only_managed_model"
+    monkeypatch.setattr(agent_ide_completion, "own_openrouter_key", REAL_OWN_KEY)
+    _sign_in(ide)
+    response = ide.client.post("/agent-ide/completions", json=REQUEST)
+    assert response.status_code == 400
+    assert ide.requests == []
 
 
 @pytest.mark.parametrize(

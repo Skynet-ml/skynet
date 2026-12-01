@@ -176,6 +176,7 @@
     "billing.byok_allowed_models_invalid": "L'elenco dei modelli consentiti non è valido. Inserisci da 1 a 100 ID di modello, ciascuno di massimo 255 caratteri.",
     "billing.byok_fallback_mode_conflict": "Una chiave di riserva non può essere Solo BYOK o esclusiva. Disattiva prima la riserva.",
     "billing.byok_model_not_allowed": "Nessuna chiave {provider} salvata può servire {model}. Aggiungi il modello ai modelli consentiti di una chiave, oppure scegli un altro modello.",
+    "billing.byok_novelty_model_not_allowed": "I controlli di novità eseguono {model} sulla stessa chiave {provider} del modello di riflessione, ma i modelli consentiti di quella chiave lo escludono. Aggiungi {model} ai modelli consentiti della chiave, oppure disattiva la novità.",
     "billing.byok_only_managed_model": "Solo BYOK è attivo per questo account, quindi {term.appName} non può pagare per {model}. Usa la tua chiave per questo modello, oppure disattiva Solo BYOK.",
     "submission.byok_novelty_unsupported": "Il controllo della novità richiede un provider BYOK che supporti gli embedding.",
     "submission.byok_provider_unsupported": "Il provider BYOK non supporta questo modello o endpoint.",

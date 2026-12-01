@@ -22,7 +22,7 @@ from sqlalchemy import create_engine
 
 from core.api.errors import DomainError
 from core.api.routers import submissions
-from core.api.routers.submissions import _enforce_byok_connections
+from core.api.routers.submissions import _admit_byok_models, _enforce_byok_connections
 from core.billing.byok_bridge import (
     BYOK_ROUTES_KEY,
     attach_byok_routes,
@@ -460,3 +460,44 @@ def test_enforce_refuses_a_managed_model_when_byok_only_is_on(vault: ProviderKey
     with pytest.raises(DomainError) as exc:
         _enforce_byok_connections(job_store, "u@x.com", managed)
     assert exc.value.code == "billing.byok_only_managed_model"
+
+
+@pytest.mark.parametrize(
+    ("provider", "reflection", "embedding"),
+    [
+        ("openai", "openai/gpt-4o", "openai/text-embedding-3-small"),
+        ("openrouter", "openrouter/openai/gpt-4o", "openrouter/openai/text-embedding-3-small"),
+    ],
+)
+def test_novelty_needs_a_reflection_key_that_serves_the_embedding_model(
+    vault: ProviderKeyVault, engine: object, provider: str, reflection: str, embedding: str
+) -> None:
+    """Novelty embeddings ride the reflection key, so that key must allow the embedding model (SKY-960)."""
+    with patch("core.billing.byok_vault.httpx.get", return_value=_ok_response()):
+        view = vault.add_key("u@x.com", provider, "sk-test-aaaa1111", allowed_models=[reflection])
+    job_store = SimpleNamespace(engine=engine)
+    model = ModelConfig(name=reflection, token_source="byok")
+    with pytest.raises(DomainError) as exc:
+        _admit_byok_models(job_store, "u@x.com", [model], model, True)
+    assert exc.value.code == "billing.byok_novelty_model_not_allowed"
+    assert exc.value.params == {"model": embedding, "provider": provider}
+    assert _admit_byok_models(job_store, "u@x.com", [model], model, False) == {provider: None}
+    vault.update_key("u@x.com", view.id, allowed_models=[reflection, embedding])
+    assert _admit_byok_models(job_store, "u@x.com", [model], model, True) == {provider: None}
+
+
+@pytest.mark.parametrize("order", ["limited_first", "limited_last"])
+def test_novelty_reads_the_endpoint_of_the_reflection_models_own_key(
+    vault: ProviderKeyVault, engine: object, order: str
+) -> None:
+    """A custom endpoint on a key that does not serve the reflection model never blocks novelty (SKY-960)."""
+    proxy = {"api_base": "https://proxy.example.com/v1", "allowed_models": ["openai/o3"]}
+    with patch("core.billing.byok_vault.httpx.get", return_value=_ok_response()):
+        if order == "limited_first":
+            vault.add_key("u@x.com", "openai", "sk-test-aaaa1111", **proxy)
+        vault.add_key("u@x.com", "openai", "sk-test-bbbb2222")
+        if order == "limited_last":
+            vault.add_key("u@x.com", "openai", "sk-test-aaaa1111", **proxy)
+    job_store = SimpleNamespace(engine=engine)
+    model = ModelConfig(name="openai/gpt-4o", token_source="byok")
+    assert _admit_byok_models(job_store, "u@x.com", [model], model, True) == {"openai": None}

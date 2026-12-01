@@ -187,6 +187,7 @@
     "billing.byok_allowed_models_invalid": "允許嘅模型清單無效。請輸入 1 至 100 個模型 ID，每個唔超過 255 個字元。",
     "billing.byok_fallback_mode_conflict": "後備密鑰唔可以設定做只用 BYOK 或者獨佔。請先熄咗後備。",
     "billing.byok_model_not_allowed": "冇已儲存嘅 {provider} 密鑰可以運行 {model}。請將呢個模型加入某條密鑰嘅允許模型，或者揀第二個模型。",
+    "billing.byok_novelty_model_not_allowed": "新穎性檢查會用同反思模型一樣嘅 {provider} 密鑰運行 {model}，但係呢條密鑰嘅允許模型唔包括佢。請將 {model} 加入呢條密鑰嘅允許模型，或者熄咗新穎性檢查。",
     "billing.byok_only_managed_model": "呢個帳戶開咗只用 BYOK，所以 {term.appName} 唔可以為 {model} 俾錢。請用你自己嘅密鑰，或者熄咗只用 BYOK。",
     "submission.byok_novelty_unsupported": "新穎度檢查需要支援嵌入向量嘅 BYOK 供應商。",
     "submission.byok_provider_unsupported": "BYOK 供應商唔支援呢個模型或端點。",

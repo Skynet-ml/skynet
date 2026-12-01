@@ -236,7 +236,10 @@ def _reflection_api_bases(
     provider = model.byok_provider or (byok_provider_for_litellm(prefix) if prefix else "")
     if not provider:
         return {}
-    connection = ProviderKeyVault(engine=engine).resolve_connection(username, provider, verified_only=True)
+    # The key must serve this model (SKY-960), so its endpoint is the one the run uses.
+    connection = ProviderKeyVault(engine=engine).resolve_connection(
+        username, provider, model.normalized_identifier(), verified_only=True
+    )
     return {provider: connection.api_base} if connection is not None else {}
 
 

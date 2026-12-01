@@ -31,7 +31,8 @@ from ...billing.budget_amounts import CENT_SCALE, MAX_CENTS
 from ...billing.budgets import BudgetError, BudgetService
 from ...billing.byok_bridge import byok_upstream_routable
 from ...billing.byok_upstreams import UPSTREAMS, byok_model_prefix, resolve_upstream, validate_byok_novelty
-from ...billing.byok_vault import account_byok_only, safe_connection_params
+from ...billing.byok_vault import ProviderKeyView, account_byok_only, safe_connection_params
+from ...billing.model_gateway import SHINKA_EMBEDDING_MODEL
 from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.protected_credentials import ProtectedCredentialVault, protect_execution_credentials
 from ...config import settings
@@ -686,11 +687,10 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
     if missing:
         raise DomainError("billing.byok_missing_connection", status=400, provider=", ".join(missing))
     # Upstream resolution must see the endpoint of the key the run uses, not of
-    # another (later or disabled) key of the same provider (SKY-958).
-    api_bases = {view.provider: view.api_base for view in vault.run_keys(username, verified_only=True)}
+    # another (later or disabled) key of the same provider (SKY-958). A key may
+    # serve only some models (SKY-960), so each model reads its own key.
+    api_bases: dict[str, str | None] = {}
     for config, name, prefix, provider in routes:
-        # A key may serve only some models (SKY-960), so the key this model uses
-        # can differ from the provider's run key above.
         model_bases = {
             view.provider: view.api_base for view in vault.run_keys(username, verified_only=True, model=name)
         }
@@ -711,7 +711,31 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
         prefix = byok_model_prefix(name, config.byok_provider, custom=upstream.slug == "custom")
         if not byok_upstream_routable(prefix, provider, upstream):
             raise DomainError("billing.byok_model_not_served", status=400, model=name, provider=provider)
+        api_bases.setdefault(provider, model_bases[provider])
     return api_bases
+
+
+def _novelty_key(job_store: Any, username: str, reflection: ModelConfig, novelty: bool) -> ProviderKeyView | None:
+    """Return the key that carries a BYOK reflection model, when novelty needs it.
+
+    Args:
+        job_store: Store holding verified connections.
+        username: Connection owner.
+        reflection: The reflection model configuration.
+        novelty: Whether novelty checking is enabled.
+
+    Returns:
+        The provider's run key for the reflection model, or None when novelty
+        is off, the model is not BYOK, or no key or store is available.
+    """
+    engine = getattr(job_store, "engine", None)
+    if not novelty or reflection.token_source != TOKEN_SOURCE_BYOK or engine is None or not username:
+        return None
+    name = reflection.normalized_identifier()
+    prefix = byok_model_prefix(name, reflection.byok_provider)
+    provider = reflection.byok_provider or (byok_provider_for_litellm(prefix) if prefix else "")
+    views = ProviderKeyVault(engine=engine).run_keys(username, verified_only=True, model=name)
+    return next((view for view in views if view.provider == provider), None)
 
 
 def _admit_byok_models(
@@ -730,11 +754,25 @@ def _admit_byok_models(
         Verified provider endpoint bases.
 
     Raises:
-        DomainError: When a connection or novelty route is unsupported.
+        DomainError: When a connection or novelty route is unsupported, or
+            400 ``billing.byok_novelty_model_not_allowed`` when the reflection
+            key's allowed models exclude the novelty embedding model.
     """
     bases = _enforce_byok_connections(job_store, username, configs)
     if reflection is not None:
-        validate_byok_novelty(reflection.model_dump(), novelty, api_bases=bases)
+        key = _novelty_key(job_store, username, reflection, novelty)
+        # The novelty check needs the endpoint of the reflection model's own key.
+        novelty_bases = {key.provider: key.api_base} if key is not None else {}
+        validate_byok_novelty(reflection.model_dump(), novelty, api_bases=novelty_bases)
+        # The gateway sends novelty embeddings on the reflection model's key, so
+        # that key must also serve the embedding model. Ids keep the reflection's
+        # ``openrouter/`` prefix, as allowed models store them.
+        name = reflection.normalized_identifier()
+        embedding = f"openrouter/{SHINKA_EMBEDDING_MODEL}" if name.startswith("openrouter/") else SHINKA_EMBEDDING_MODEL
+        if key is not None and key.allowed_models is not None and embedding not in key.allowed_models:
+            raise DomainError(
+                "billing.byok_novelty_model_not_allowed", status=400, model=embedding, provider=key.provider
+            )
     return bases
 
 

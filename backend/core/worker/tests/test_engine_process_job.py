@@ -884,7 +884,8 @@ def test_protected_blackbox_custom_novelty_fails_in_worker(
         worker._process_job("custom-novelty", 0)
     assert store._jobs["custom-novelty"]["status"] == "failed"
     assert store._jobs["custom-novelty"]["message"] == DomainError("submission.byok_novelty_unsupported").detail
-    vault.resolve_connection.assert_called_once_with(payload["username"], "openai", verified_only=True)
+    # The endpoint comes from the key that serves the reflection model (SKY-960).
+    vault.resolve_connection.assert_called_once_with(payload["username"], "openai", "openai/gpt-4o", verified_only=True)
 
 
 def test_gateway_domain_failure_has_plain_detail(worker: BackgroundWorker, store: FakeJobStore) -> None:

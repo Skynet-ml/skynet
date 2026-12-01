@@ -161,6 +161,7 @@
     "billing.byok_allowed_models_invalid": "רשימת המודלים המותרים אינה תקינה. יש להזין בין 1 ל-100 מזהי מודלים, כל אחד עד 255 תווים.",
     "billing.byok_fallback_mode_conflict": "מפתח גיבוי לא יכול להיות במצב \"BYOK בלבד\" או \"בלעדי\". יש לבטל קודם את הגיבוי.",
     "billing.byok_model_not_allowed": "אף מפתח {provider} שמור לא מורשה להפעיל את {model}. אפשר להוסיף את המודל למודלים המותרים של מפתח, או לבחור מודל אחר.",
+    "billing.byok_novelty_model_not_allowed": "בדיקות החדשנות מריצות את {model} על אותו מפתח {provider} של מודל הרפלקציה, אבל הוא לא ברשימת המודלים המותרים של המפתח. אפשר להוסיף את {model} למודלים המותרים של המפתח, או לכבות את בדיקת החדשנות.",
     "billing.byok_only_managed_model": "האפשרות \"BYOK בלבד\" פעילה בחשבון, ולכן {term.appName} לא יכולה לשלם על {model}. יש להשתמש במפתח שלך עבורו, או לכבות את \"BYOK בלבד\".",
     "submission.byok_novelty_unsupported": "בדיקת החידוש דורשת ספק BYOK שתומך בייצוגי הטמעה.",
     "submission.byok_provider_unsupported": "ספק ה-BYOK אינו תומך במודל הזה או בכתובת הזאת.",
