@@ -499,6 +499,16 @@
     "artifacts.jobs.limit_user": "У вас уже є активні завдання: {max}. Зупиніть одне або дочекайтеся, поки одне завершиться.",
     "artifacts.jobs.not_messageable": "Повідомлення може отримувати лише завдання агента, яке виконується.",
     "artifacts.jobs.token_invalid": "Токен завдання недійсний, або завдання завершилося.",
-    "artifacts.jobs.token_scope": "Токен завдання належить іншому артефакту."
+    "artifacts.jobs.token_scope": "Токен завдання належить іншому артефакту.",
+    "artifacts.runtime.not_app": "Цей артефакт не є застосунком.",
+    "artifacts.runtime.invalid_manifest": "Маніфест застосунку недійсний: {reason}",
+    "artifacts.runtime.budget_needed": "Цей застосунок не має бюджету. Задайте ліміт у чаті, а потім знову відкрийте застосунок.",
+    "artifacts.runtime.cap_reached": "Цей застосунок витратив {spent_cents} центів зі свого ліміту {cap_cents} центів. Підвищте ліміт у чаті, а потім знову відкрийте застосунок.",
+    "artifacts.runtime.unavailable": "Застосунок зараз недоступний. Спробуйте ще раз.",
+    "artifacts.runtime.ticket": "Термін дії посилання на застосунок минув. Знову відкрийте застосунок.",
+    "artifacts.runtime.build_failed": "Збирання застосунку не вдалося. Надішліть журнал агенту, щоб він його виправив.",
+    "artifacts.runtime.image_build_failed": "Збирання образу застосунку не вдалося. Надішліть журнал агенту, щоб він його виправив.",
+    "artifacts.runtime.image_unsupported": "Цей сервер не може зібрати власний образ для застосунку.",
+    "artifacts.runtime.network_unsupported": "Цей сервер не може надати застосунку доступ до мережі."
   }
 }

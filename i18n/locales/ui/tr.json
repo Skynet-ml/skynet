@@ -4885,5 +4885,9 @@
   "artifacts.question.job.text_network": "İş ağ erişimi olan bir sandbox'ta çalışır ve bu yapıtın bütçesini harcar. Dışarıya veri gönderebilir. Şunu çalıştırmak istiyor:",
   "artifacts.question.job.non_ascii": "İstekte ASCII olmayan karakterler var. Başka harflere benzeyebilecekleri için işaretlendiler.",
   "artifacts.question.job.allow": "Bu işe izin ver",
-  "artifacts.question.job.deny": "Reddet"
+  "artifacts.question.job.deny": "Reddet",
+  "artifacts.kind.app": "Web uygulaması",
+  "artifacts.runtime.building": "Uygulama derleniyor…",
+  "artifacts.runtime.network_on": "Ağ açık",
+  "artifacts.runtime.network_on_hint": "Uygulamanın derlemesi internete erişebilir."
 }

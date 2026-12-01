@@ -12,7 +12,7 @@ import hashlib
 import json
 import math
 import secrets
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -842,6 +842,8 @@ _OPEN_OPERATION_STATES = ("reserved", "dispatched", "pending")
 # Usage that billing has not settled this long after the job's end counts as final,
 # so the chat cards stop asking for it.
 JOB_COST_SETTLE_SECONDS = 60 * 60
+# App builds (SKY-1055) share the job table; their request names a ``runtime``.
+_BACKGROUND_JOB = ArtifactJobModel.request["runtime"].as_string().is_(None)
 
 
 class ArtifactJobNotFoundError(LookupError):
@@ -1195,7 +1197,9 @@ class ArtifactJobStore:
         """
         if not is_storable(job_id) or (artifact_id is not None and not is_storable(artifact_id)):
             raise ArtifactJobNotFoundError
-        query = select(ArtifactJobModel).where(ArtifactJobModel.id == job_id, ArtifactJobModel.username == username)
+        query = select(ArtifactJobModel).where(
+            ArtifactJobModel.id == job_id, ArtifactJobModel.username == username, _BACKGROUND_JOB
+        )
         if artifact_id is not None:
             query = query.where(ArtifactJobModel.artifact_id == artifact_id)
         if lock:
@@ -1265,7 +1269,7 @@ class ArtifactJobStore:
             ArtifactNotFoundError: When the artifact is given and does not exist for this owner.
         """
         with Session(self._engine) as session:
-            query = select(ArtifactJobModel).where(ArtifactJobModel.username == username)
+            query = select(ArtifactJobModel).where(ArtifactJobModel.username == username, _BACKGROUND_JOB)
             if artifact_id is not None:
                 self._artifacts._owned(session, username, artifact_id)
                 query = query.where(ArtifactJobModel.artifact_id == artifact_id)
@@ -1288,7 +1292,9 @@ class ArtifactJobStore:
         """
         if not is_storable(job_id) or (artifact_id is not None and not is_storable(artifact_id)):
             raise ArtifactJobNotFoundError
-        query = select(ArtifactJobModel).where(ArtifactJobModel.id == job_id, ArtifactJobModel.username == username)
+        query = select(ArtifactJobModel).where(
+            ArtifactJobModel.id == job_id, ArtifactJobModel.username == username, _BACKGROUND_JOB
+        )
         if artifact_id is not None:
             query = query.where(ArtifactJobModel.artifact_id == artifact_id)
         with Session(self._engine) as session:
@@ -1744,3 +1750,233 @@ class ArtifactJobStore:
             if taken:
                 session.commit()
             return taken
+
+
+# The app runtime (SKY-1055) keeps its builds as ``artifact_jobs`` rows. Each
+# row's request names its ``runtime``, so the background jobs of other issues
+# can share the table. Its statuses never use ``queued`` or ``running``, which
+# those jobs use.
+
+
+@dataclass(frozen=True)
+class RuntimeJobRecord:
+    """One build of an app artifact."""
+
+    id: str
+    artifact_id: str
+    username: str
+    status: str
+    request: dict[str, Any]
+    result: dict[str, Any] | None
+    error_code: str | None
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class ArtifactHead:
+    """The owner, kind and newest version of an artifact, with no content."""
+
+    username: str
+    kind: str
+    latest_version: int
+
+
+def artifact_head(engine: Engine, artifact_id: str) -> ArtifactHead | None:
+    """Return the owner, kind and newest version of an artifact, for a route that has no session to name one.
+
+    The frame route reads this on every file request, so it leaves out the content.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+
+    Returns:
+        The head, or None when the artifact does not exist.
+    """
+    if not is_storable(artifact_id):
+        return None
+    with Session(engine) as session:
+        row = session.execute(
+            select(ArtifactModel.username, ArtifactModel.kind, ArtifactModel.latest_version).where(
+                ArtifactModel.id == artifact_id
+            )
+        ).first()
+    return None if row is None else ArtifactHead(*row)
+
+
+def find_runtime_job(
+    engine: Engine, artifact_id: str, runtime: str, version: int, *, with_result: bool = False
+) -> RuntimeJobRecord | None:
+    """Return the newest runtime row of one kind for one version of an artifact.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+        runtime: The row kind; ``build`` for a build.
+        version: The version number.
+        with_result: Load the result of a built row too. It holds the whole
+            packed bundle, so a state read leaves it out.
+
+    Returns:
+        The newest matching row, or None. A built row read without
+        ``with_result`` has no result.
+    """
+    with Session(engine) as session:
+        rows = session.execute(
+            select(
+                ArtifactJobModel.id,
+                ArtifactJobModel.username,
+                ArtifactJobModel.status,
+                ArtifactJobModel.request,
+                ArtifactJobModel.error_code,
+                ArtifactJobModel.updated_at,
+            )
+            .where(ArtifactJobModel.artifact_id == artifact_id)
+            .order_by(ArtifactJobModel.created_at.desc())
+        ).all()
+        for job_id, username, status, request, error_code, updated in rows:
+            if (request or {}).get("runtime") != runtime or (request or {}).get("version") != version:
+                continue
+            result = None
+            if with_result or status != "built":
+                result = session.scalar(select(ArtifactJobModel.result).where(ArtifactJobModel.id == job_id))
+            return RuntimeJobRecord(
+                id=job_id,
+                artifact_id=artifact_id,
+                username=username,
+                status=status,
+                request=dict(request or {}),
+                result=result,
+                error_code=error_code,
+                updated_at=updated if updated.tzinfo else updated.replace(tzinfo=UTC),
+            )
+    return None
+
+
+def save_runtime_job(
+    engine: Engine,
+    *,
+    artifact_id: str,
+    username: str,
+    request: dict[str, Any],
+    status: str,
+    job_id: str | None = None,
+    result: dict[str, Any] | None = None,
+    error_code: str | None = None,
+) -> str:
+    """Insert a runtime row, or change the status, result and error of one.
+
+    A change is one UPDATE with no read first, so a row that the artifact's
+    delete removed in the meantime changes nothing and raises no error.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+        username: The artifact's owner.
+        request: The row's request; it names the ``runtime`` and the ``version``.
+        status: The new status.
+        job_id: The row to change; None inserts a new row.
+        result: The new result.
+        error_code: The new error code, or None.
+
+    Returns:
+        The row id. A changed row that the artifact's delete removed returns its id too.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        if job_id is not None:
+            session.execute(
+                update(ArtifactJobModel)
+                .where(ArtifactJobModel.id == job_id)
+                .values(status=status, result=result, error_code=error_code, updated_at=now)
+            )
+            session.commit()
+            return job_id
+        row = ArtifactJobModel(
+            artifact_id=artifact_id,
+            username=username,
+            request=request,
+            status=status,
+            result=result,
+            error_code=error_code,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        session.commit()
+        return row.id
+
+
+def claim_runtime_build(
+    engine: Engine,
+    *,
+    artifact_id: str,
+    username: str,
+    version: int,
+    fresh_after: datetime,
+    retry_codes: Collection[str],
+) -> str | None:
+    """Claim the build of one version, so two opens in any processes start one paid build.
+
+    One transaction locks the artifact row and reads the version's rows. It
+    inserts a new "building" row only when no fresh build runs and the newest
+    row is not a kept result: a "built" row, or a failure with a code other
+    than the ``retry_codes``. The lock makes a second opener wait for the first
+    one's commit, so the second sees the first's row, also when the first
+    already finished. No clock decides the winner.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        artifact_id: The artifact.
+        username: The artifact's owner.
+        version: The version number.
+        fresh_after: A "building" row older than this belongs to a stopped process.
+        retry_codes: The error codes of failures that the next open builds again.
+
+    Returns:
+        The new row id when this opener builds, or None when another build
+        runs, the version has a kept result, or the artifact is gone.
+    """
+    with Session(engine) as session:
+        # A no-op write takes the row lock on PostgreSQL and the write lock on SQLite.
+        locked = session.execute(
+            update(ArtifactModel)
+            .where(ArtifactModel.id == artifact_id)
+            .values(latest_version=ArtifactModel.latest_version)
+        )
+        if locked.rowcount == 0:
+            session.rollback()
+            return None
+        rows = session.execute(
+            select(
+                ArtifactJobModel.request,
+                ArtifactJobModel.status,
+                ArtifactJobModel.error_code,
+                ArtifactJobModel.updated_at,
+            )
+            .where(ArtifactJobModel.artifact_id == artifact_id)
+            .order_by(ArtifactJobModel.created_at.desc())
+        ).all()
+        newest = True
+        for row_request, status, error_code, updated in rows:
+            request = row_request or {}
+            if request.get("runtime") != "build" or request.get("version") != version:
+                continue
+            updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
+            kept = newest and status != "building" and error_code not in retry_codes
+            if kept or (status == "building" and updated >= fresh_after):
+                session.rollback()
+                return None
+            newest = False
+        now = datetime.now(UTC)
+        row = ArtifactJobModel(
+            artifact_id=artifact_id,
+            username=username,
+            request={"runtime": "build", "version": version},
+            status="building",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        session.commit()
+        return row.id

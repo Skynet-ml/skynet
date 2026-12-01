@@ -4885,5 +4885,9 @@
   "artifacts.question.job.text_network": "The job runs in a sandbox with network access and spends this artifact's budget. It can send data out. It asks to run:",
   "artifacts.question.job.non_ascii": "The request has non-ASCII characters. They are marked, because they can look like other letters.",
   "artifacts.question.job.allow": "Allow this job",
-  "artifacts.question.job.deny": "Deny"
+  "artifacts.question.job.deny": "Deny",
+  "artifacts.kind.app": "Web app",
+  "artifacts.runtime.building": "Building the app…",
+  "artifacts.runtime.network_on": "Network on",
+  "artifacts.runtime.network_on_hint": "The app's build can reach the internet."
 }

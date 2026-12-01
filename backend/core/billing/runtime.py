@@ -60,6 +60,10 @@ class UsagePendingError(RuntimeError):
     """Prevent replay while a dispatched operation's bill remains unconfirmed."""
 
 
+class AdmissionPendingError(UsagePendingError):
+    """Report covered work that kept an attempt out; nothing was dispatched."""
+
+
 class ProviderFailedError(UsagePendingError):
     """Report a response the provider failed after dispatch, while its coverage stays held.
 
@@ -250,7 +254,7 @@ class BudgetRuntime:
             pinned = sum(self._pinned.values())
         return error.scope_units <= error.room_units - pinned
 
-    def _wait_cannot_help(self, error: BudgetInFlightError) -> BaseException | None:
+    def _wait_cannot_help(self, error: BudgetInFlightError, *, latch: bool = True) -> BaseException | None:
         """Refuse an operation that only this runtime's own blocked sandboxes keep out.
 
         Setup work is bounded by the account's funds alone (SKY-925), except
@@ -270,13 +274,15 @@ class BudgetRuntime:
 
         Args:
             error: The admission refusal, with its limit arithmetic when it has one.
+            latch: Stop the run on a run-phase refusal; see :meth:`reserve`.
 
         Returns:
             The refusal to raise instead of waiting, or None when waiting may help.
             In the setup phase it is an ``AccountFundsError`` for the funds, or
             a ``BudgetInsufficientError`` for a ``setup_in_total`` limit. In the run phase
             it is the stop latch's ``BudgetReached``, after the budget stopped
-            admitting work, like any other run refusal.
+            admitting work, like any other run refusal; without ``latch`` it is a
+            ``BudgetInsufficientError`` and the run keeps admitting work.
         """
         if self._fits_after_unpinned_work(error):
             return None
@@ -298,7 +304,7 @@ class BudgetRuntime:
             f"sandboxes hold {usd_text(ceil_cents(pinned))} of the "
             f"{usd_text(max(error.room_units, 0) // CENT_SCALE)} that remain."
         )
-        if self.phase == "setup":
+        if self.phase == "setup" or not latch:
             return BudgetInsufficientError(message)
         self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
         return self.stop.trip(message)
@@ -331,6 +337,8 @@ class BudgetRuntime:
         attempt: int = 0,
         box: str | None = None,
         for_box: str | None = None,
+        latch: bool = True,
+        deadline: float | None = None,
     ) -> OperationSnapshot:
         """Wait for in-flight coverage before declaring genuine budget exhaustion.
 
@@ -344,15 +352,24 @@ class BudgetRuntime:
                 call's usage tags; None for work outside a box.
             for_box: The box tag of the box that waits for ``box`` to finish,
                 from the call's usage tags; None when no box waits for it.
+            latch: Stop the run on a refusal. False for one candidate of a
+                route that has other candidates: it still waits for covered
+                work, but a refusal does not stop the run, and the route
+                decides with :meth:`latch_refusal`.
+            deadline: ``time.monotonic()`` instant after which waiting stops;
+                None waits ``wait_timeout`` from now. A route's candidates
+                share one deadline, so the call waits once in total (SKY-959).
 
         Returns:
             The admitted physical attempt or its existing idempotent record.
 
         Raises:
-            UsagePendingError: When old or unconfirmed work prevents safe admission.
+            AdmissionPendingError: When old or unconfirmed work prevents safe admission.
             BudgetReached: When no covered work can release sufficient allowance.
+            BudgetInsufficientError: Without ``latch``, when the budget or funds refuse.
         """
-        deadline = time.monotonic() + self.wait_timeout
+        if deadline is None:
+            deadline = time.monotonic() + self.wait_timeout
         while True:
             self.stop.check()
             try:
@@ -373,7 +390,7 @@ class BudgetRuntime:
                     keep_funds=self.keep_funds,
                 )
             except BudgetUnreconciledError as error:
-                raise UsagePendingError(
+                raise AdmissionPendingError(
                     "Previous work is awaiting confirmed usage; its coverage is retained."
                 ) from error
             except BudgetInFlightError as error:
@@ -384,11 +401,11 @@ class BudgetRuntime:
                 fits = self._fits_after_unpinned_work(error)
                 waiting = () if fits else self._begin_wait(box, for_box)
                 try:
-                    refusal = self._wait_cannot_help(error)
+                    refusal = self._wait_cannot_help(error, latch=latch)
                     if refusal is not None:
                         raise refusal from error
                     if time.monotonic() >= deadline:
-                        raise UsagePendingError(
+                        raise AdmissionPendingError(
                             "Covered work has not settled; no overlapping work was admitted."
                         ) from error
                     with self._changed:
@@ -396,10 +413,23 @@ class BudgetRuntime:
                 finally:
                     self._end_wait(waiting)
             except BudgetInsufficientError as error:
-                if self.phase == "setup":
+                if self.phase == "setup" or not latch:
                     raise
-                self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
-                raise self.stop.trip(str(error)) from error
+                raise self.latch_refusal(error) from error
+
+    def latch_refusal(self, error: BudgetInsufficientError) -> BaseException:
+        """Stop a run's admission for a budget refusal, as one refused call does.
+
+        Args:
+            error: The budget or funds refusal.
+
+        Returns:
+            ``error`` in the setup phase; else the stop latch's ``BudgetReached``.
+        """
+        if self.phase == "setup":
+            return error
+        self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
+        return self.stop.trip(str(error))
 
     def extend(
         self,
@@ -465,6 +495,8 @@ class BudgetRuntime:
         attempt: int = 0,
         box: str | None = None,
         for_box: str | None = None,
+        latch: bool = True,
+        deadline: float | None = None,
     ) -> T:
         """Dispatch once under coverage and settle actual usage on every outcome.
 
@@ -478,6 +510,8 @@ class BudgetRuntime:
             attempt: Independent physical retry number.
             box: The box tag of the box whose work makes this call; see :meth:`reserve`.
             for_box: The box tag of the box that waits for ``box``; see :meth:`reserve`.
+            latch: Stop the run on a budget refusal; see :meth:`reserve`.
+            deadline: When waiting for covered work stops; see :meth:`reserve`.
 
         Returns:
             Provider result after evidence has been durably recorded.
@@ -497,6 +531,8 @@ class BudgetRuntime:
             attempt=attempt,
             box=box,
             for_box=for_box,
+            latch=latch,
+            deadline=deadline,
         )
         if operation.state == "settled":
             raise OperationCompletedError("The operation already completed; retrieve its saved result.")

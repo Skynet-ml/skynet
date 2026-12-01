@@ -4885,5 +4885,9 @@
   "artifacts.question.job.text_network": "La tâche s’exécute dans une sandbox avec accès au réseau et consomme le budget de cet artefact. Elle peut envoyer des données vers l’extérieur. Elle demande à exécuter :",
   "artifacts.question.job.non_ascii": "La demande contient des caractères non ASCII. Ils sont signalés, car ils peuvent ressembler à d’autres lettres.",
   "artifacts.question.job.allow": "Autoriser cette tâche",
-  "artifacts.question.job.deny": "Refuser"
+  "artifacts.question.job.deny": "Refuser",
+  "artifacts.kind.app": "Application web",
+  "artifacts.runtime.building": "Construction de l’application…",
+  "artifacts.runtime.network_on": "Réseau activé",
+  "artifacts.runtime.network_on_hint": "La compilation de l’application peut accéder à Internet."
 }
