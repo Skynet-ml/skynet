@@ -23,6 +23,7 @@ from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
 from ..local.cli_catalog import CliProvider, parse_subscription_model_id
+from ..models.common import ProviderRouting
 from ..storage.run_call_store import call_candidate_key
 from .budgets import BudgetError, BudgetInsufficientError, settled_charges
 from .byok_upstreams import (
@@ -56,6 +57,7 @@ from .protected_credentials import (
     SCORER_URL_REF_FIELD,
     SCORER_URL_REVISION_FIELD,
 )
+from .provider_routing import provider_body
 from .remote_evaluator import RemoteEvaluatorBroker, RemoteEvaluatorTransportError
 from .runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
 from .signals import BudgetReached
@@ -663,6 +665,7 @@ class ModelGateway:
         embeddings: bool = False,
         parent_only: bool = False,
         upstream: ProviderUpstream = OPENROUTER,
+        provider_routing: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         """Register one fixed role without exposing its provider credential.
 
@@ -675,6 +678,7 @@ class ModelGateway:
             embeddings: Serve only ``/embeddings`` for an embeddings model instead of chat.
             parent_only: Only the parent calls this route, so readiness probes skip it.
             upstream: Fixed provider endpoint and permitted protocols.
+            provider_routing: The owner's OpenRouter ``provider`` body for this model.
 
         Returns:
             Scoped guest route containing no upstream credential.
@@ -724,6 +728,7 @@ class ModelGateway:
             ),
             embeddings=embeddings,
             upstream=upstream,
+            provider_routing=provider_routing,
         )
         if parent_only:
             self._parent_only.add(token)
@@ -1464,7 +1469,15 @@ class ModelGateway:
             # request shape stays fixed. Batching is decided here, so the flag
             # never reaches the guest, whose model calls pass ``extra`` on.
             economy_model = bool(extra.pop(ECONOMY_KEY, False))
+            routing = config.get("provider_routing")
+            # The route forces the routing onto every call; guest bodies never carry it (SKY-961).
+            provider = provider_body(ProviderRouting.model_validate(routing)) if isinstance(routing, dict) else {}
             if source == "subscription":
+                if provider:
+                    raise UnpricedOperationError(
+                        "Provider routing works only on OpenRouter chat routes.",
+                        code="submission.byok_route_unsupported",
+                    )
                 route = self._register_subscription_config(config, role)
                 cleaned = scrub_model_config(config)
                 config.clear()
@@ -1489,6 +1502,7 @@ class ModelGateway:
                 policy=ChargePolicy("byok_model" if source == "byok" else "managed_model"),
                 batch=batched,
                 upstream=upstream,
+                provider_routing=provider,
             )
             if upstream.slug == "custom":
                 route["byok_custom_endpoint"] = True
