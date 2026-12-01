@@ -653,8 +653,8 @@ def test_a_deployment_refusal_tries_again_on_the_next_open(world: World) -> None
     assert world.runtime.state(image, 1, image.content).error_code == "artifacts.runtime.image_build_failed"
 
 
-def test_the_file_cache_counts_bytes_and_skips_a_large_bundle(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A bundle above the byte cap serves uncached; small bundles stay until their bytes pass the cap."""
+def test_the_file_cache_counts_bytes_and_keeps_the_newest_bundle(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache drops older bundles to fit its byte cap, and always keeps the newest one, also above the cap."""
     monkeypatch.setattr(runtime, "_KEPT_BUNDLE_BYTES", 100)
     loads: list[str] = []
 
@@ -675,15 +675,44 @@ def test_the_file_cache_counts_bytes_and_skips_a_large_bundle(world: World, monk
 
         return load
 
-    large = world.app({"mode": "bundle"}, {"index.html": "x" * 150})
-    for _ in range(2):
-        assert world.runtime.serve(large.id, 1, loader(large), "GET", "").status == 200
-    assert loads.count(large.id) == 2
     first = world.app({"mode": "bundle"}, {"index.html": "a" * 60})
     second = world.app({"mode": "bundle"}, {"index.html": "b" * 60})
     for record in (first, second, second, first):
         assert world.runtime.serve(record.id, 1, loader(record), "GET", "").status == 200
     assert (loads.count(first.id), loads.count(second.id)) == (2, 1)
+    large = world.app({"mode": "bundle"}, {"index.html": "x" * 150})
+    for _ in range(3):
+        assert world.runtime.serve(large.id, 1, loader(large), "GET", "").status == 200
+    assert loads.count(large.id) == 1
+    assert world.runtime.serve(first.id, 1, loader(first), "GET", "").status == 200
+    assert loads.count(first.id) == 3
+
+
+def test_concurrent_requests_load_a_bundle_over_the_cap_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many file requests at once for a bundle above the byte cap load it once; the waiters read the cache."""
+    monkeypatch.setattr(runtime, "_KEPT_BUNDLE_BYTES", 10)
+    record = world.app({"mode": "bundle"}, {"index.html": "x" * 150, "app.js": "1"})
+    loads: list[int] = []
+    statuses: list[int] = []
+    start = threading.Barrier(8)
+
+    def load() -> str:
+        """Count the content reads, and stay slow so every other request misses the cache."""
+        loads.append(1)
+        time.sleep(0.2)
+        return record.content
+
+    def request() -> None:
+        """Ask for the entry page when every request is ready."""
+        start.wait()
+        statuses.append(world.runtime.serve(record.id, 1, load, "GET", "").status)
+
+    threads = [threading.Thread(target=request) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert (len(loads), statuses) == (1, [200] * 8)
 
 
 def test_a_kept_file_that_is_not_base64_is_404(world: World) -> None:

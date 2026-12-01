@@ -80,6 +80,7 @@ _TRANSIENT = "artifacts.runtime.unavailable"
 # next open tries again; a change of the deployment then clears it.
 _RETRYABLE = frozenset({_TRANSIENT, "artifacts.runtime.image_unsupported", "artifacts.runtime.network_unsupported"})
 # The served-file cache counts bytes, since one bundle can be as large as the 50 MB tree.
+# It keeps the newest bundle even above the cap, and drops older ones to fit.
 _KEPT_BUNDLE_BYTES = 32 * 1024 * 1024
 # The kept output of a build sits in one database row, as base64.
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024
@@ -992,13 +993,12 @@ class ArtifactRuntime:
                     if row is None or row.status != "built":
                         return None
                     files = _decoded((row.result or {}).get("files"))
-                size = sum(len(data) for data in files.values())
-                if size > _KEPT_BUNDLE_BYTES:
-                    return files
                 with self._lock:
                     self._bundles[key] = files
-                    self._bundle_bytes += size
-                    while self._bundle_bytes > _KEPT_BUNDLE_BYTES:
+                    self._bundle_bytes += sum(len(data) for data in files.values())
+                    # The newest bundle always stays, also above the cap, so a frame's
+                    # many file requests never load a large bundle again.
+                    while self._bundle_bytes > _KEPT_BUNDLE_BYTES and len(self._bundles) > 1:
                         _, dropped = self._bundles.popitem(last=False)
                         self._bundle_bytes -= sum(len(data) for data in dropped.values())
                 return files
