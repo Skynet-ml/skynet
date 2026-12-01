@@ -87,6 +87,7 @@ def test_calibration_never_stops_and_reports_no_estimate() -> None:
     assert pace.calibrating is True
     assert pace.stop is False
     assert pace.evals_left is None
+    assert pace.left_cents is None
 
 
 def test_pace_counts_what_the_budget_left_can_fund_within_the_run_cap() -> None:
@@ -130,6 +131,12 @@ def test_holds_of_in_flight_work_do_not_count_as_spent() -> None:
     pace = budget_pace(_snapshot("6", "3", reserved="141"), done_calls=10, planned_calls=30, iteration_calls=None)
     assert pace.stop is False
     assert pace.evals_left == 20
+    assert pace.left_cents == Decimal(144)
+
+    uncapped = budget_pace(
+        _snapshot("6", "3", reserved="141", uncapped=True), done_calls=10, planned_calls=30, iteration_calls=None
+    )
+    assert uncapped.left_cents == Decimal(3)
 
 
 def _settle_run_spend(budgets: BudgetService, budget_id: str, cents: int) -> None:

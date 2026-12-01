@@ -2061,7 +2061,7 @@ class BackgroundWorker:
             logger.info(
                 "Optimization %s: %s cents left cannot fund another %s-call round at %s cents per call; stopping",
                 optimization_id,
-                snapshot.available_cents,
+                pace.left_cents,
                 pace.calls_per_iteration,
                 pace.cents_per_call,
             )
