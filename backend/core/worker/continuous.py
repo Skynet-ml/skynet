@@ -325,7 +325,7 @@ def find_better_models(
             if _routing_blocked(current, better):
                 # The owner's ``ignore`` list stays on the new model (SKY-1078), so a model it
                 # cannot reach is never picked; the next best gets its turn.
-                if blocked is not None:
+                if blocked is not None and better["name"] not in blocked:
                     blocked.append(better["name"])
                 skip |= {better["name"]}
                 continue

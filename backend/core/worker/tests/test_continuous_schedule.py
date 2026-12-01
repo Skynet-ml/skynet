@@ -295,6 +295,16 @@ def test_a_model_the_ignore_list_cannot_reach_gives_the_next_best_its_turn(hosts
     assert blocked == ["anthropic/claude-x"]
 
 
+def test_a_model_blocked_for_both_roles_is_named_once(hosts: dict[str, Any]) -> None:
+    """A model the ignore list blocks for the task and reflection roles appears once in the reason."""
+    plan = _plan()
+    plan.permitted = {"task_model": True, "reflection_model": True}
+    blocked: list[str] = []
+    models = {"task_model": _IGNORING, "reflection_model": _IGNORING}
+    assert find_better_models(None, plan, models, _picker(_DIRECT), blocked) == {}
+    assert blocked == ["anthropic/claude-x"]
+
+
 def test_an_openrouter_model_on_ignored_hosts_only_is_blocked(hosts: dict[str, Any]) -> None:
     """When every OpenRouter endpoint of a model is ignored, nothing swaps and the model is named."""
     hosts["qwen/qwen-4"] = ("deepinfra/fp8", "deepinfra")
