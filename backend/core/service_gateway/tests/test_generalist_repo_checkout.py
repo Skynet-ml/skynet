@@ -11,7 +11,7 @@ import pytest
 
 from core.config import settings
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents import pi_react, workspace_tools
+from core.service_gateway.agents import pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState, _repo_checkout
@@ -35,28 +35,28 @@ def _offline_turn(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("state", "expected"),
     [
-        ({"repository": "acme/shop", "repo_branch": "dev"}, ("acme/shop@dev", "acme/shop", "dev")),
-        ({"repository": " acme/shop "}, ("acme/shop@", "acme/shop", "")),
+        ({"repository": "acme/shop", "repo_branch": "dev"}, ("acme/shop", "dev")),
+        ({"repository": " acme/shop "}, ("acme/shop", "")),
         (
             {"repository": "acme/shop", "repo_branch": "dev", "workspace_base": "c0ffee", "ascent_toml": "x"},
-            ("acme/shop@c0ffee", "acme/shop", "c0ffee"),
+            ("acme/shop", "c0ffee"),
         ),
         (
             {"repository": "acme/shop", "repo_branch": "dev", "workspace_files": {"a.py": "x"}, "workspace_base": "b"},
-            ("acme/shop@b", "acme/shop", "b"),
+            ("acme/shop", "b"),
         ),
         (
             {"repository": "acme/shop", "repo_branch": "dev", "workspace_base": "c0ffee"},
-            ("acme/shop@dev", "acme/shop", "dev"),
+            ("acme/shop", "dev"),
         ),
-        ({"repository": "acme/shop", "repo_provider": "github"}, ("acme/shop@", "acme/shop", "")),
+        ({"repository": "acme/shop", "repo_provider": "github"}, ("acme/shop", "")),
         ({"repository": "acme/shop", "repo_provider": "gitlab"}, None),
         ({"repository": "acme/shop", "repo_provider": "local"}, None),
         ({"repository": ""}, None),
         ({}, None),
     ],
 )
-def test_the_checkout_follows_the_read_tools_ref(state: dict[str, Any], expected: tuple[str, str, str] | None) -> None:
+def test_the_checkout_follows_the_read_tools_ref(state: dict[str, Any], expected: tuple[str, str] | None) -> None:
     """Check the ref choice: the branch, or the draft base while drafts exist, and only for GitHub."""
     assert _repo_checkout(state) == expected
 
@@ -152,7 +152,7 @@ _METRIC = {"wizard_screen": "metric", "job_name": "Faster tests", "task_objectiv
 
 @pytest.mark.asyncio
 async def test_a_github_repository_gives_the_chat_its_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a repository chat gets the checkout, the command tools and the checkout prompt."""
+    """Check that a repository chat gets the checkout at the branch's commit, and a moved branch gets a new key."""
     runner = _Runner()
     opened: list[tuple[Any, ...]] = []
     fetches: list[tuple[Any, ...]] = []
@@ -183,14 +183,46 @@ async def test_a_github_repository_gives_the_chat_its_checkout(monkeypatch: pyte
     monkeypatch.setattr(generalist_module, "chat_runner", chat_runner)
     monkeypatch.setattr(generalist_module, "checkout_fetcher", checkout_fetcher)
     monkeypatch.setattr(generalist_module, "held_chat_runner", lambda _cid: pytest.fail("held runner asked"))
+    heads = iter(["1" * 40, "1" * 40, "2" * 40])
+    asked: list[tuple[Any, ...]] = []
 
-    lm = await _drive(monkeypatch, {**_METRIC, "repository": "acme/shop", "repo_branch": "dev"})
+    def resolve_commit(*args: Any) -> str:
+        """Record the pin and give the branch's commit for this turn.
 
-    assert opened == [(None, "alice", "chat-1")]
-    assert runner.repos == [("acme/shop@dev", "fetch")]
-    assert fetches == [("gh-token", "acme/shop", "dev")]
-    assert "exec_command" in [t["function"]["name"] for t in lm.requests[0]["tools"]]
-    assert REPO_CHECKOUT_PROMPT in _system(lm)
+        Returns:
+            The branch's commit; it moves before the third turn.
+        """
+        asked.append(args)
+        return next(heads)
+
+    monkeypatch.setattr(workspace_tools.repo_hosts, "resolve_commit", resolve_commit)
+    state = {**_METRIC, "repository": "acme/shop", "repo_branch": "dev"}
+
+    lms = [await _drive(monkeypatch, state) for _ in range(3)]
+
+    assert opened == [(None, "alice", "chat-1")] * 3
+    assert asked == [("github", "gh-token", "acme/shop", "dev")] * 3
+    assert [key for key, _fetch in runner.repos] == [f"acme/shop@{'1' * 40}"] * 2 + [f"acme/shop@{'2' * 40}"]
+    assert fetches == [("gh-token", "acme/shop", "1" * 40)] * 2 + [("gh-token", "acme/shop", "2" * 40)]
+    assert "exec_command" in [t["function"]["name"] for t in lms[0].requests[0]["tools"]]
+    assert REPO_CHECKOUT_PROMPT in _system(lms[0])
+
+
+def test_a_commit_ref_is_not_pinned_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a commit ref is its own pin, and that a failed pin keeps the ref so the download reports it."""
+    monkeypatch.setattr(workspace_tools.repo_hosts, "resolve_commit", lambda *_args: pytest.fail("pinned"))
+    assert repo_browser.checkout_commit(lambda: "t", "acme/shop", "c" * 40) == "c" * 40
+
+    def refuse(*_args: Any) -> str:
+        """Fail like a host error.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(workspace_tools.repo_hosts, "resolve_commit", refuse)
+    assert repo_browser.checkout_commit(None, "acme/shop", "dev") == "dev"
 
 
 @pytest.mark.asyncio

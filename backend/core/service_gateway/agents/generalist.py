@@ -100,7 +100,7 @@ from .github_mcp import READ_TOOLS as GITHUB_READ_TOOLS
 from .github_mcp import github_repo_tools, tool_from_mcp
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
-from .repo_browser import checkout_fetcher
+from .repo_browser import checkout_commit, checkout_fetcher
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .tool_output import ToolOutputStream, tool_stream
@@ -126,7 +126,7 @@ from .workspace_tools import (
 logger = logging.getLogger(__name__)
 
 
-def _repo_checkout(state: dict[str, Any]) -> tuple[str, str, str] | None:
+def _repo_checkout(state: dict[str, Any]) -> tuple[str, str] | None:
     """Pick the GitHub repository and ref that a setup chat's command workspace holds at ``repo/`` (SKY-945).
 
     The ref follows the read tools' rule: drafts stay on the commit they were read at.
@@ -135,8 +135,8 @@ def _repo_checkout(state: dict[str, Any]) -> tuple[str, str, str] | None:
         state: The turn-start wizard snapshot.
 
     Returns:
-        The checkout's key, the repository and the ref (empty for the default branch), or None
-        for a local folder, another host, or no repository yet.
+        The repository and the ref (empty for the default branch), or None for a local folder,
+        another host, or no repository yet.
     """
     if str(state.get("repo_provider") or GITHUB_PROVIDER) != GITHUB_PROVIDER:
         return None
@@ -147,7 +147,7 @@ def _repo_checkout(state: dict[str, Any]) -> tuple[str, str, str] | None:
     base = str(state.get(DRAFT_BASE_FIELD) or "")
     if base and has_drafts(state):
         ref = base
-    return f"{repository}@{ref}", repository, ref
+    return repository, ref
 
 
 def _build_generalist_lm() -> dspy.LM:
@@ -4763,9 +4763,11 @@ async def _drive_generalist_agent(
                 if (held := held_chat_runner(feedback_target.conversation_id)) is not None:
                     held.set_repo(None, None)
             else:
+                # The read tools pin the branch each turn, so a moved branch gives a new key and a new copy.
+                commit = await asyncio.to_thread(checkout_commit, github_token, *checkout)
                 # The router made this same cached runner for the turn and charges its box (SKY-945).
                 runner = chat_runner(feedback_target.engine, feedback_target.username, feedback_target.conversation_id)
-                runner.set_repo(checkout[0], checkout_fetcher(github_token, *checkout[1:]))
+                runner.set_repo(f"{checkout[0]}@{commit}", checkout_fetcher(github_token, checkout[0], commit))
                 if not file_tools:
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT

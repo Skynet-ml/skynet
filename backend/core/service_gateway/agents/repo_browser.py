@@ -24,6 +24,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import tarfile
 import zlib
 from collections.abc import Callable, Collection
@@ -44,7 +45,7 @@ from ...local.folder_tree import (
     is_listed_file,
     open_no_follow,
 )
-from ...models.blackbox import LOCAL_REPO_PROVIDER
+from ...models.blackbox import LOCAL_REPO_PROVIDER, REPO_COMMIT_PATTERN
 
 logger = logging.getLogger(__name__)
 
@@ -732,7 +733,7 @@ class RepoCheckoutError(RuntimeError):
 
         Args:
             message: The reason, safe to show.
-            permanent: True for a ref that is too large or that GitHub does not have.
+            permanent: True for a ref that is above a size or entry limit.
         """
         super().__init__(message)
         self.permanent = permanent
@@ -764,11 +765,8 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
             url, provider=github.PROVIDER, headers=github._headers(token), max_bytes=REPO_TARBALL_BYTES
         )
     except DomainError as exc:
-        raise RepoCheckoutError(
-            f"GitHub did not send {repository} at {ref or 'its default branch'}.",
-            # Without a token GitHub hides a private repository as 404, and the user can still connect GitHub.
-            permanent=exc.status_code == 404 and token is not None,
-        ) from exc
+        # A 404 is not permanent: the ref can be pushed, or access granted, later in the chat.
+        raise RepoCheckoutError(f"GitHub did not send {repository} at {ref or 'its default branch'}.") from exc
     if truncated:
         raise RepoCheckoutError(
             f"{repository} is larger than {REPO_TARBALL_BYTES // 1024**2} MB compressed, "
@@ -861,12 +859,44 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
         Returns:
             The archive for the chat workspace.
         """
-        token: str | None = None
-        if github_token is not None:
-            try:
-                token = github_token() or None
-            except Exception as exc:  # GitHub serves a public repository without a token (SKY-568)
-                logger.info("Chat checkout cannot load the GitHub token: %s", type(exc).__name__)
-        return checkout_tarball(fetch_repo_tarball(token, repository, ref))
+        return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref))
 
     return fetch
+
+
+def _checkout_token(github_token: Callable[[], str | None] | None) -> str | None:
+    """Read the caller's GitHub token for a checkout, or None.
+
+    Args:
+        github_token: Returns the caller's GitHub token, or None; None when the caller cannot supply one.
+
+    Returns:
+        The token, or None when there is none or it cannot load.
+    """
+    if github_token is None:
+        return None
+    try:
+        return github_token() or None
+    except Exception as exc:  # GitHub serves a public repository without a token (SKY-568)
+        logger.info("Chat checkout cannot load the GitHub token: %s", type(exc).__name__)
+        return None
+
+
+def checkout_commit(github_token: Callable[[], str | None] | None, repository: str, ref: str) -> str:
+    """Pin a checkout's ref to the commit it is at now, as the read tools do each turn.
+
+    Args:
+        github_token: Returns the caller's GitHub token, or None; None when the caller cannot supply one.
+        repository: The repository as ``owner/name``.
+        ref: The branch or commit; empty for the default branch.
+
+    Returns:
+        The commit, or ``ref`` itself when it is a commit or GitHub does not answer.
+    """
+    if re.fullmatch(REPO_COMMIT_PATTERN, ref):
+        return ref
+    try:
+        return repo_hosts.resolve_commit(github.PROVIDER, _checkout_token(github_token), repository, ref or None)
+    except Exception as exc:  # the download then reports the failure in the command's note
+        logger.info("Chat checkout cannot pin %s: %s", repository, type(exc).__name__)
+        return ref

@@ -74,6 +74,8 @@ _UPLOAD_DIR = ".skynet-upload"
 REPO_FOLDER = "repo"
 # The checkout unpacks here first and then takes the name ``repo``, so a failed copy leaves no part of it.
 _REPO_TEMP = ".skynet-repo.new"
+# A Mac workspace holds this file while repo/ is a checkout, so an app restart never removes a repo/ the agent made.
+_REPO_MARKER = ".skynet-checkout"
 # The temp name of a Mac file write that has not replaced the file yet (see _write_inside).
 _TEMP_NAME = re.compile(r"\..+\.[0-9a-f]{32}")
 
@@ -319,7 +321,7 @@ class _RepoSlot:
         self.repo: tuple[str, RepoFetch] | None = None
         self.held = held
         self.failed: str | None = None
-        # A key that cannot fit or that GitHub does not have, and its note; no turn downloads it again.
+        # A key above a size or entry limit, and its note; no turn downloads it again.
         self.refused: tuple[str, str] | None = None
         self.note = ""
 
@@ -869,15 +871,23 @@ def _open_workspace(workspace: Path) -> int:
     return os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 
 
-def _remove_local_repo(workspace: Path) -> None:
-    """Remove the Mac workspace's ``repo/``, and never follow a link that a command put there.
+def _remove_local_repo(workspace: Path, *, only_checkout: bool = False) -> None:
+    """Remove the Mac workspace's ``repo/`` and its marker, and never follow a link that a command put there.
 
     Args:
         workspace: The chat's folder.
+        only_checkout: Keep a ``repo/`` that has no checkout marker next to it.
     """
     fd = _open_workspace(workspace)
     try:
+        try:
+            os.stat(_REPO_MARKER, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if only_checkout:
+                return
         _remove_repo_at(fd)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(_REPO_MARKER, dir_fd=fd)
     finally:
         os.close(fd)
 
@@ -926,6 +936,7 @@ def _put_local_repo(workspace: Path, archive: bytes) -> None:
             # A link a command puts at repo/ after the removal makes the rename fail (ENOTDIR), and the
             # rename never follows it, so the copy fails safe and the next turn tries again.
             os.rename(temp, REPO_FOLDER, dst_dir_fd=fd)
+            os.close(os.open(_REPO_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=fd))
         finally:
             os.close(fd)
     except BaseException:
@@ -980,7 +991,8 @@ class _LocalFilesRunner(LocalCommandRunner):
             return
         if repo is None:
             try:
-                _remove_local_repo(self.workspace)
+                # After an app restart, a repo/ goes only when a checkout put it there.
+                _remove_local_repo(self.workspace, only_checkout=self._repo.held == _UNKNOWN_REPO)
             except OSError:
                 # The held key stays, so the next command tries the removal again.
                 logger.warning("Could not remove the repository checkout from %s", self.workspace)

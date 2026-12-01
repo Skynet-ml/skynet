@@ -1285,6 +1285,7 @@ def test_a_cleared_repository_leaves_the_mac_workspace(tmp_path: Path, github: d
     runner.set_repo(None, None)
     assert "Note:" not in runner.exec_command("true")
     assert not (workspace / "repo").exists()
+    assert not (workspace / ".skynet-checkout").exists()
     runner.exec_command("true")
     assert len(github["calls"]) == 1
     runner.close()
@@ -1301,6 +1302,18 @@ def test_a_mac_workspace_from_before_a_restart_loses_its_old_checkout(tmp_path: 
     runner.set_repo(None, None)
     runner.exec_command("true")
     assert not (workspace / "repo").exists()
+    runner.close()
+
+
+def test_a_mac_restart_keeps_a_repo_folder_the_agent_made(tmp_path: Path) -> None:
+    """Check that a new Mac runner with no checkout keeps a ``repo/`` that no checkout put there."""
+    workspace = tmp_path / "ws"
+    (workspace / "repo").mkdir(parents=True)
+    (workspace / "repo" / "mine.txt").write_text("mine")
+    runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    runner.set_repo(None, None)
+    runner.exec_command("true")
+    assert (workspace / "repo" / "mine.txt").read_text() == "mine"
     runner.close()
 
 
@@ -1359,11 +1372,9 @@ def test_a_short_outage_is_tried_again_next_turn(monkeypatch: pytest.MonkeyPatch
     runner.close()
 
 
-@pytest.mark.parametrize(("token", "downloads"), [("tok", 1), (None, 2)])
-def test_a_missing_ref_is_not_downloaded_again_only_with_a_token(
-    monkeypatch: pytest.MonkeyPatch, token: str | None, downloads: int
-) -> None:
-    """Check that a 404 with a token is final, and a 404 without one is tried again after GitHub is connected."""
+@pytest.mark.parametrize("token", ["tok", None])
+def test_a_missing_ref_is_tried_again_each_turn(monkeypatch: pytest.MonkeyPatch, token: str | None) -> None:
+    """Check that a 404 is tried again on the next turn, so a ref pushed or shared later still checks out."""
     calls: list[str] = []
 
     def download(url: str, **_kwargs: Any) -> tuple[bytes, bool]:
@@ -1383,7 +1394,8 @@ def test_a_missing_ref_is_not_downloaded_again_only_with_a_token(
     for _ in range(2):
         runner.set_repo("acme/shop@gone", repo_browser.checkout_fetcher(lambda: token, "acme/shop", "gone"))
         assert "GitHub did not send acme/shop at gone." in runner.exec_command("true")
-    assert len(calls) == downloads
+        runner.exec_command("true")
+    assert len(calls) == 2
     runner.close()
 
 
