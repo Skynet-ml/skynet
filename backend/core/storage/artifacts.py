@@ -1184,6 +1184,7 @@ class ArtifactLibraryStore:
 
         Raises:
             ArtifactNotFoundError: When the artifact or the entry does not exist for this owner,
+                when the entry has another kind than the artifact,
                 when the artifact holds shared code whose entry is gone, or (as
                 :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
             ArtifactLibraryFullError: When a new entry goes above the limit.
@@ -1211,6 +1212,10 @@ class ArtifactLibraryStore:
             row: ArtifactLibraryEntryModel | None
             if entry_id is not None:
                 row = self._owned_entry(session, username, entry_id)
+                # An entry opens with the renderer of its kind, so a version of
+                # another kind would render wrong on the next open.
+                if row.kind != artifact.kind:
+                    raise ArtifactNotFoundError
             else:
                 row = source
                 if row is None:
@@ -1507,6 +1512,9 @@ class ArtifactLibraryStore:
         """
         with Session(self._engine) as session:
             share = self._pending_share(session, share_id, recipient_username=normalize_username(username))
+            # Two accepts of two shares of one artifact must not both miss the
+            # target and both add an entry. The lock is re-entrant in one transaction.
+            _lock_user_library(session, username)
             row = self._update_target(session, share, username)
             if row is None:
                 row = self._new_entry(

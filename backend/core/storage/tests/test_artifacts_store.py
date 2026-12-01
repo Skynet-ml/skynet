@@ -1211,6 +1211,23 @@ def test_library_holds_at_most_the_limit(engine: Engine, monkeypatch: pytest.Mon
     assert MAX_LIBRARY_ENTRIES == 200
 
 
+def test_save_to_a_named_entry_refuses_another_kind(engine: Engine) -> None:
+    """A version of another kind is not found for the entry; a version of its own kind saves."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    app = artifacts.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    notes = artifacts.create(_OWNER, conversation_id="chat-owner", kind="markdown", title="t", content="# x")
+    other_app = artifacts.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{2}")
+    entry = library.save(_OWNER, app.id, columns=[])
+    with pytest.raises(ArtifactNotFoundError):
+        library.save(_OWNER, notes.id, columns=[], entry_id=entry.id)
+    record, content = library.get(_OWNER, entry.id)
+    assert (record.latest_version, content) == (1, "{}")
+    saved = library.save(_OWNER, other_app.id, columns=[], entry_id=entry.id)
+    assert (saved.id, saved.kind, saved.latest_version) == (entry.id, "app", 2)
+    assert library.get(_OWNER, entry.id)[1] == "{2}"
+
+
 def test_a_library_add_and_a_share_take_the_users_lock_before_they_count(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1269,6 +1286,30 @@ def test_share_copies_one_version_and_accept_makes_an_entry(engine: Engine) -> N
         assert session.scalar(select(func.count()).select_from(AgentConversationModel)) == 2
     opened, _ = library.open(_OTHER, entry.id, conversation_id="chat-other", dataset_id=None)
     assert library.setup(_OTHER, opened.id).state == "pending"
+
+
+def test_accept_takes_the_users_lock_before_it_looks_for_the_entry(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two accepts of two shares of one UI wait for each other, so both cannot add an entry."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    artifact = artifacts.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="v1")
+    library.share(_OWNER, artifact.id, email=_OTHER, columns=[])
+    [notice] = library.received(_OTHER)
+    order: list[str] = []
+    monkeypatch.setattr(artifacts_module, "_lock_user_library", lambda _session, user: order.append(f"lock {user}"))
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _lookup(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        """Record each look for the entry that an accept updates."""
+        if "artifact_library_entries.shared_by =" in statement:
+            order.append("lookup")
+
+    library.accept(_OTHER, notice.id)
+    event.remove(engine, "before_cursor_execute", _lookup)
+    assert order[:2] == [f"lock {_OTHER}", "lookup"]
 
 
 def test_a_later_share_offers_an_update_that_adds_a_version(engine: Engine) -> None:

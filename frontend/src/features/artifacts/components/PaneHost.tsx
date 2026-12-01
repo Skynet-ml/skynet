@@ -140,6 +140,16 @@ export function PaneHost({
   const library = useUiLibrary(enabled && !phone);
   const hasLibrary = enabled && !phone && (library.entries.length > 0 || library.shares.length > 0);
   const libraryShown = hasLibrary && state.selected === LIBRARY_TAB;
+  // A fixed tab that goes away while selected would leave no tab current. Only a tab
+  // that goes away counts: a Details click selects Background before its list loads.
+  const [hadTabs, setHadTabs] = React.useState({ background: hasBackground, library: hasLibrary });
+  if (hadTabs.background !== hasBackground || hadTabs.library !== hasLibrary) {
+    setHadTabs({ background: hasBackground, library: hasLibrary });
+    const gone =
+      (hadTabs.background && !hasBackground && state.selected === JOBS_TAB) ||
+      (hadTabs.library && !hasLibrary && state.selected === LIBRARY_TAB);
+    if (gone) dispatch({ type: "select", key: CHANGES_TAB });
+  }
   // A close removes the focused button with its tab, so focus moves to the selected tab after it.
   const refocus = React.useRef(false);
   const changesPane = React.useRef<HTMLDivElement>(null);

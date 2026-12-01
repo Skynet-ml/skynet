@@ -216,6 +216,30 @@ void it("lists each entry with its name, kind and last change, and a dot for a w
   await view.unmount();
 });
 
+void it("makes the Changes tab current when the selected Artifacts tab goes away", async () => {
+  entries = [entry("e1")];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  assert.equal(libraryTab(view.host)?.getAttribute("aria-current"), "true");
+  entries = [];
+  await act(async () => window.dispatchEvent(new CustomEvent(LIBRARY_CHANGED_EVENT)));
+  await flush();
+  await flush();
+  assert.equal(libraryTab(view.host), undefined);
+  assert.ok(view.host.textContent?.includes(CHANGES));
+  // When the tab comes back, the Changes tab stays the current one.
+  entries = [entry("e2")];
+  await act(async () => window.dispatchEvent(new CustomEvent(LIBRARY_CHANGED_EVENT)));
+  await flush();
+  await flush();
+  assert.ok(libraryTab(view.host));
+  assert.equal(libraryTab(view.host)?.getAttribute("aria-current"), null);
+  const current = view.host.querySelector('[role="group"] [aria-current="true"]');
+  assert.equal(current?.textContent, msg("submit.agentic_ide.changes_tab"));
+  await view.unmount();
+});
+
 void it("deletes an entry only after one confirm", async () => {
   answers["DELETE /artifact-library/e1"] = () => new Response(null, { status: 204 });
   let changed = 0;
@@ -370,6 +394,33 @@ void it("shows a received share with the sender, the name and a warning, and acc
   // Accept makes a library entry and no chat.
   assert.equal(calls.filter((c) => c.path.includes("conversation")).length, 0);
   assert.equal(changed, 2);
+  window.removeEventListener(LIBRARY_CHANGED_EVENT, onChange);
+  await view.unmount();
+});
+
+void it("drops a stale notice when its share is gone", async () => {
+  answers["POST /artifact-library/shares/s1/accept"] = () =>
+    Response.json({ code: "artifacts.not_found" }, { status: 404 });
+  answers["POST /artifact-library/shares/s2/decline"] = () =>
+    Response.json({ code: "artifacts.not_found" }, { status: 404 });
+  answers["POST /artifact-library/shares/s3/decline"] = () => Response.json({ code: "x" }, { status: 500 });
+  let changed = 0;
+  const onChange = () => changed++;
+  window.addEventListener(LIBRARY_CHANGED_EVENT, onChange);
+  const view = await mount(
+    <>
+      <ShareNotice share={received("s1") as never} />
+      <ShareNotice share={received("s2") as never} />
+      <ShareNotice share={received("s3") as never} />
+    </>,
+  );
+  const [first, second, third] = [...view.host.querySelectorAll<HTMLElement>("[data-share]")];
+  await click(msg("artifacts.share.accept"), first!);
+  await click(msg("artifacts.share.decline"), second!);
+  assert.equal(changed, 2, "each 404 reads the lists again");
+  await click(msg("artifacts.share.decline"), third!);
+  assert.equal(changed, 2, "another failure keeps the notice");
+  assert.equal(third!.querySelector('[role="status"]')?.textContent, msg("artifacts.library.failed"));
   window.removeEventListener(LIBRARY_CHANGED_EVENT, onChange);
   await view.unmount();
 });

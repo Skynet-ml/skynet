@@ -410,8 +410,9 @@ def create_artifact_library_router(*, job_store: Any) -> APIRouter:
             The saved entry, or ``library_full``.
 
         Raises:
-            DomainError: 404 when the artifact or the entry is not the caller's;
-                422 when a text field holds a NUL or a lone surrogate.
+            DomainError: 404 when the artifact or the entry is not the caller's,
+                or the entry has another kind; 422 when a text field holds a NUL
+                or a lone surrogate.
         """
         manifest_columns = _columns(user, artifact_id, columns)
         try:

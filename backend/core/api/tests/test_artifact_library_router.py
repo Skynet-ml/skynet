@@ -208,6 +208,16 @@ def test_save_names_an_entry_and_a_later_save_adds_a_version(harness: _Harness) 
     assert listed["id"] == entry["id"]
 
 
+def test_a_version_of_another_kind_is_404(harness: _Harness) -> None:
+    """A save of a markdown artifact to an html entry is 404 and adds no version."""
+    entry = harness.client.post("/artifact-library", json={"artifact_id": harness.artifact()}).json()["entry"]
+    notes = harness.artifact(kind="markdown", content="# x", dataset=None)
+    response = harness.client.post(f"/artifact-library/{entry['id']}/versions", json={"artifact_id": notes})
+    assert (response.status_code, response.json()["code"]) == (404, "artifacts.not_found")
+    [listed] = harness.client.get("/artifact-library").json()
+    assert (listed["kind"], listed["latest_version"]) == ("html", 1)
+
+
 def test_a_full_library_gets_a_typed_result(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     """A new entry above the limit answers ``library_full`` and saves nothing."""
     monkeypatch.setattr("core.storage.artifacts.MAX_LIBRARY_ENTRIES", 1)

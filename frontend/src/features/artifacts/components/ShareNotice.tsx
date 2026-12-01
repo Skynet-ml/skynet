@@ -7,7 +7,7 @@ import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { announceLibraryChange } from "../hooks/use-artifacts";
-import { acceptShare, declineShare } from "../lib/api";
+import { ArtifactApiError, acceptShare, declineShare } from "../lib/api";
 import type { ReceivedShare } from "../lib/types";
 import { libraryErrorText } from "./LibraryList";
 
@@ -33,6 +33,8 @@ export function ShareNotice({ share }: { share: ReceivedShare }) {
       announceLibraryChange();
     } catch (error) {
       setStatus(libraryErrorText(error));
+      // The owner stopped the share or another tab answered it, so a fresh list drops the stale notice.
+      if (error instanceof ArtifactApiError && error.status === 404) announceLibraryChange();
     } finally {
       setPending(false);
     }
