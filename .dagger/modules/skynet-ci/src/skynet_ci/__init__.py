@@ -257,7 +257,7 @@ class SkynetCi:
     @function
     @check
     async def backend_gates(self) -> None:
-        """Run ruff, the terraform script tests, requirements sync, Postgres, .agents and SLO gates."""
+        """Run ruff, ty, the terraform script tests, requirements sync, Postgres, .agents and SLO gates."""
         postgres = (
             core()
             .container()
@@ -285,6 +285,7 @@ class SkynetCi:
         await (
             self._backend()
             .with_exec(["uv", "run", "ruff", "check", "."])
+            .with_exec(["uv", "run", "ty", "check"])
             .with_exec(["bash", "../infra/terraform/scripts/tests/test-image-key.sh"])
             .with_exec(
                 ["bash", "../infra/terraform/scripts/tests/test-lane-failures.sh"]

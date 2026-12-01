@@ -112,6 +112,7 @@ dev = [
     "pytest-asyncio>=0.21",
     "pytest-xdist>=3.5",
     "ruff>=0.11",
+    "ty==1.0.0",
     # In-memory Redis double for core.api.rate_limit tests.
     "fakeredis>=2.21",
 ]
@@ -336,10 +337,13 @@ classmethod-decorators = [
 ]
 
 
-[tool.mypy]
-python_version = "3.11"
-ignore_missing_imports = true
-exclude = [".venv/"]
+[tool.ty]
+baseline = "ty-baseline.json"
+
+[tool.ty.environment]
+python-version = "3.11"
+# CI and production run on Linux. A fixed platform keeps the baseline the same on macOS.
+python-platform = "linux"
 
 [tool.pytest.ini_options]
 # Unit tests live next to the code they cover under ``core/<subpkg>/tests/``

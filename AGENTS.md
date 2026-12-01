@@ -24,6 +24,7 @@ Put personal, machine-specific rules in `CLAUDE.local.md` (Claude Code) or
 # Backend: tests for the touched areas, and lint.
 cd backend && .venv/bin/python -m pytest <touched areas> -q   # or: uv run --extra dev pytest <paths> -q
 ruff check <touched files>                                     # full gate: just lint-backend
+cd backend && uv run ty check                                  # new type diagnostics fail; old ones are in ty-baseline.json
 cd backend && uv run --extra dev pytest core/ tests/unit/ -v   # credential-free core/unit suite
 
 # Frontend CI gates, and ESLint on touched files.
