@@ -45,6 +45,7 @@ from core.billing.byok_vault import ProviderKeyVault, RoutePlan
 from core.billing.model_gateway import ROUTE_KEY, ModelGateway
 from core.billing.operation_pricing import OperationQuote, UnpricedOperationError
 from core.billing.runtime import BudgetRuntime
+from core.billing.signals import BudgetReached
 from core.config import settings
 from core.models.common import ModelConfig
 from core.storage.models import Base, BillingCustomerModel, BillingProviderKeyModel, ExecutionOperationModel
@@ -868,3 +869,54 @@ def test_owner_routing_never_reaches_a_direct_provider_fallback(gateway: ModelGa
     assert _owner_fields(sent[0]) == _ROUTING
     assert str(sent[1].url).startswith("https://api.openai.com")
     assert "provider" not in json.loads(sent[1].content)
+
+
+@pytest.fixture
+def run_gateway(tmp_path: Path) -> Iterator[ModelGateway]:
+    """Start a run-phase gateway whose job budget cannot fund the managed route's hold."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'run.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            BillingCustomerModel(username=USER, stripe_customer_id="fixture", balance_cents=50, grant_remaining=0)
+        )
+        session.commit()
+    ledger = BudgetService(engine=engine)
+    budget = ledger.create(USER, 1, idempotency_key="run-fixture")
+    ledger.attach_to_job(budget.id, USER, "job-run", expected_revision=budget.revision)
+    gateway = ModelGateway(BudgetRuntime(ledger, username=USER, budget_id=budget.id, generation=0, phase="run"))
+    yield gateway
+    gateway.close()
+    engine.dispose()
+
+
+def test_a_short_run_budget_on_the_fallback_keeps_the_key_refusal_and_the_run(run_gateway: ModelGateway) -> None:
+    """A run budget too small for the managed fallback gives the guest the key's 429 and does not stop the run."""
+    sent = _serve(run_gateway, _answer_by_key({"sk-user": 429, MANAGED_KEY: 200}))
+    route, _ = _protect(run_gateway, [_key_route("sk-user"), _MANAGED])
+    assert _call(run_gateway, route) == 429
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
+    run_gateway.runtime.stop.check()
+    assert run_gateway.runtime.service.get(run_gateway.runtime.budget_id, USER).blocked_reason is None
+
+
+def test_a_short_managed_first_route_in_a_run_still_tries_the_fallback_key(run_gateway: ModelGateway) -> None:
+    """A run budget too small for the managed first route moves the call to the fallback key and keeps the run."""
+    sent = _serve(run_gateway, _answer_by_key({"sk-fallback": 200}))
+    route, _ = _protect(run_gateway, [_MANAGED, _key_route("sk-fallback")])
+    assert _call(run_gateway, route) == 200
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-fallback"]
+    run_gateway.runtime.stop.check()
+    assert run_gateway.runtime.service.get(run_gateway.runtime.budget_id, USER).blocked_reason is None
+
+
+def test_a_run_stops_when_no_route_candidate_fits_the_budget(run_gateway: ModelGateway) -> None:
+    """When every candidate is refused for funds, the run stops as a one-route call does."""
+    sent = _serve(run_gateway, _answer_by_key({MANAGED_KEY: 200}))
+    route, _ = _protect(run_gateway, [_MANAGED, _MANAGED])
+    with pytest.raises(BudgetReached):
+        _call(run_gateway, route)
+    assert sent == []
+    with pytest.raises(BudgetReached):
+        run_gateway.runtime.stop.check()
+    assert run_gateway.runtime.service.get(run_gateway.runtime.budget_id, USER).blocked_reason == "budget_reached"

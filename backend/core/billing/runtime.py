@@ -331,6 +331,7 @@ class BudgetRuntime:
         attempt: int = 0,
         box: str | None = None,
         for_box: str | None = None,
+        latch: bool = True,
     ) -> OperationSnapshot:
         """Wait for in-flight coverage before declaring genuine budget exhaustion.
 
@@ -344,6 +345,9 @@ class BudgetRuntime:
                 call's usage tags; None for work outside a box.
             for_box: The box tag of the box that waits for ``box`` to finish,
                 from the call's usage tags; None when no box waits for it.
+            latch: Stop the run on a refusal. False for one candidate of a
+                route that has other candidates: it neither waits nor stops
+                the run, and the route decides with :meth:`latch_refusal`.
 
         Returns:
             The admitted physical attempt or its existing idempotent record.
@@ -351,6 +355,8 @@ class BudgetRuntime:
         Raises:
             UsagePendingError: When old or unconfirmed work prevents safe admission.
             BudgetReached: When no covered work can release sufficient allowance.
+            BudgetInsufficientError: Without ``latch``, when the budget or funds refuse.
+            BudgetInFlightError: Without ``latch``, when covered work keeps the attempt out.
         """
         deadline = time.monotonic() + self.wait_timeout
         while True:
@@ -377,6 +383,10 @@ class BudgetRuntime:
                     "Previous work is awaiting confirmed usage; its coverage is retained."
                 ) from error
             except BudgetInFlightError as error:
+                # A candidate with other candidates never waits, so a refused
+                # fallback cannot hold the guest's call (SKY-959).
+                if not latch:
+                    raise
                 # A call counts as waiting work only while the run's pinned coverage
                 # keeps it out, and never while it retries: a call that may fit after
                 # unpinned work settles, or that may be admitted now, can still let
@@ -396,10 +406,23 @@ class BudgetRuntime:
                 finally:
                     self._end_wait(waiting)
             except BudgetInsufficientError as error:
-                if self.phase == "setup":
+                if self.phase == "setup" or not latch:
                     raise
-                self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
-                raise self.stop.trip(str(error)) from error
+                raise self.latch_refusal(error) from error
+
+    def latch_refusal(self, error: BudgetInsufficientError) -> BaseException:
+        """Stop a run's admission for a budget refusal, as one refused call does.
+
+        Args:
+            error: The budget or funds refusal.
+
+        Returns:
+            ``error`` in the setup phase; else the stop latch's ``BudgetReached``.
+        """
+        if self.phase == "setup":
+            return error
+        self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
+        return self.stop.trip(str(error))
 
     def extend(
         self,
@@ -465,6 +488,7 @@ class BudgetRuntime:
         attempt: int = 0,
         box: str | None = None,
         for_box: str | None = None,
+        latch: bool = True,
     ) -> T:
         """Dispatch once under coverage and settle actual usage on every outcome.
 
@@ -478,6 +502,7 @@ class BudgetRuntime:
             attempt: Independent physical retry number.
             box: The box tag of the box whose work makes this call; see :meth:`reserve`.
             for_box: The box tag of the box that waits for ``box``; see :meth:`reserve`.
+            latch: Stop the run on a budget refusal; see :meth:`reserve`.
 
         Returns:
             Provider result after evidence has been durably recorded.
@@ -497,6 +522,7 @@ class BudgetRuntime:
             attempt=attempt,
             box=box,
             for_box=for_box,
+            latch=latch,
         )
         if operation.state == "settled":
             raise OperationCompletedError("The operation already completed; retrieve its saved result.")

@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import httpx
 
-from .budgets import BudgetInsufficientError
+from .budgets import BudgetInFlightError, BudgetInsufficientError
 from .byok_upstreams import OPENROUTER, ProviderUpstream
 from .data_policy import DataPolicy, apply_data_policy
 from .model_batch import BatchCollector
@@ -552,6 +552,10 @@ class ProviderDispatcher:
                 after earlier candidates refused; or the first refusal when no
                 candidate answered.
             httpx.HTTPError: A transport error on any candidate.
+            BudgetReached: In a run, when every candidate refused and the first
+                refusal was the budget or the funds.
+            UsagePendingError: When every candidate refused and the first
+                refusal was covered work that had not settled.
         """
         routes = (self, *self.fallbacks)
         if len(routes) > 1:
@@ -577,16 +581,19 @@ class ProviderDispatcher:
                     ),
                     attempt=attempt,
                     protocol_headers=protocol_headers,
+                    latch=len(routes) == 1,
                 )
             except (ValueError, httpx.HTTPError) as error:
                 # One rule (SKY-959): a refusal moves the call on, like a 402
                 # from the provider, and a real error ends it. A refusal is a
-                # funds refusal, or a later candidate that cannot price the
-                # call (route 0's pricing error means the request itself is
-                # bad). A transport or ledger error always reaches the guest,
-                # so an earlier refusal never hides it. With no answer, the
-                # guest gets the last refusal answer, else the first refusal.
-                refusal = isinstance(error, BudgetInsufficientError) or (
+                # budget hold that does not fit now (funds, limit or covered
+                # work), or a later candidate that cannot price the call
+                # (route 0's pricing error means the request itself is bad).
+                # A transport or ledger error always reaches the guest, so an
+                # earlier refusal never hides it. With no answer, the guest
+                # gets the last refusal answer, else the first refusal; only
+                # then does a budget refusal stop the run, as on a one-candidate route.
+                refusal = isinstance(error, (BudgetInsufficientError, BudgetInFlightError)) or (
                     index > 0 and isinstance(error, UnpricedOperationError)
                 )
                 if len(routes) == 1 or not refusal:
@@ -597,6 +604,10 @@ class ProviderDispatcher:
             result = answer
         if result is not None:
             return result
+        if isinstance(first_error, BudgetInsufficientError):
+            raise self.runtime.latch_refusal(first_error)
+        if isinstance(first_error, BudgetInFlightError):
+            raise UsagePendingError("Covered work has not settled; no route candidate was admitted.") from first_error
         raise first_error or UnpricedOperationError("No route candidate answered this request.")
 
     def _paths(self) -> set[str]:
@@ -636,6 +647,7 @@ class ProviderDispatcher:
         operation_key: str | None = None,
         attempt: int = 0,
         protocol_headers: Mapping[str, str] | None = None,
+        latch: bool = True,
     ) -> ModelHTTPResult:
         """Send one request on this route only, after its attempt is fully reserved.
 
@@ -645,6 +657,7 @@ class ProviderDispatcher:
             operation_key: Optional stable physical-attempt identity for a transport replay.
             attempt: Physical retry number within a stable logical operation.
             protocol_headers: Non-secret Anthropic protocol version or beta headers.
+            latch: Let a budget refusal stop the run; see ``BudgetRuntime.reserve``.
 
         Returns:
             Provider response after its actual charge is settled or held for reconciliation.
@@ -928,6 +941,7 @@ class ProviderDispatcher:
             attempt=attempt,
             box=tags.get(BOX_KEY),
             for_box=tags.get(FOR_BOX_KEY),
+            latch=latch,
         )
 
     def stop_batch(self) -> None:
