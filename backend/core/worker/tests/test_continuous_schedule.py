@@ -272,10 +272,17 @@ def hosts(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, ...]]:
         monkeypatch: Pytest monkeypatch.
 
     Returns:
-        Endpoint tags by model slug; a missing slug has no known hosts.
+        Endpoints by model slug, each a tag or an endpoint dict; a missing slug has no known hosts.
     """
-    table: dict[str, tuple[str, ...]] = {}
-    monkeypatch.setattr(continuous, "_openrouter_hosts", lambda slug, _window: table.get(slug, ()))
+    table: dict[str, tuple[Any, ...]] = {}
+
+    def endpoints(model: str) -> tuple[dict[str, Any], ...]:
+        """Return the table's endpoints for an ``openrouter/...`` model id."""
+        assert model.startswith("openrouter/")
+        rows = table.get(model.removeprefix("openrouter/"), ())
+        return tuple(row if isinstance(row, dict) else {"tag": row} for row in rows)
+
+    monkeypatch.setattr(continuous, "openrouter_endpoints", endpoints)
     return table
 
 
@@ -303,6 +310,31 @@ def test_unknown_openrouter_hosts_let_the_swap_go_ahead(hosts: dict[str, Any]) -
     found = find_better_models(None, _plan(), {"reflection_model": _IGNORING}, _picker(_ROUTED), blocked)
     assert found == {"reflection_model": _ROUTED}
     assert blocked == []
+
+
+def test_an_endpoint_that_is_down_still_counts_as_a_host(hosts: dict[str, Any]) -> None:
+    """A short outage on the only host ``ignore`` allows does not block the swap with a wrong reason."""
+    hosts["qwen/qwen-4"] = ("deepinfra", {"tag": "together", "status": -1})
+    blocked: list[str] = []
+    found = find_better_models(None, _plan(), {"reflection_model": _IGNORING}, _picker(_ROUTED), blocked)
+    assert (found, blocked) == ({"reflection_model": _ROUTED}, [])
+
+
+@pytest.mark.parametrize(
+    ("better", "ignore"),
+    [
+        ({"name": "gemini/gemini-x", "byok_provider": "google"}, "google-ai-studio"),
+        ({"name": "together_ai/llama-x", "byok_provider": "together"}, "together"),
+        ({"name": "moonshot/kimi-x", "byok_provider": "moonshot"}, "moonshotai"),
+        ({"name": "gemini/gemini-x"}, "google-ai-studio"),
+    ],
+)
+def test_a_direct_key_is_checked_under_the_openrouter_host_name(better: dict[str, Any], ignore: str) -> None:
+    """``ignore`` holds OpenRouter host slugs, so a direct key's vault slug is mapped before the check."""
+    block = {**_IGNORING, "provider_routing": {"ignore": [ignore]}}
+    blocked: list[str] = []
+    assert find_better_models(None, _plan(), {"reflection_model": block}, _picker(better), blocked) == {}
+    assert blocked == [better["name"]]
 
 
 @pytest.mark.parametrize("routing", [{"sort": "price"}, {"allow_fallbacks": False}, {"ignore": ["deepinfra"]}])

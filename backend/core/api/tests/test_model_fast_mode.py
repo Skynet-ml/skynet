@@ -54,16 +54,19 @@ def test_discovery_lists_only_available_priority_tiers_and_caches(monkeypatch: p
     monkeypatch.setattr(
         fast.httpx, "Client", lambda **kwargs: factory(transport=httpx.MockTransport(respond), **kwargs)
     )
-    fast._fetch_fast_providers.cache_clear()
+    fast._fetch_endpoints.cache_clear()
     try:
         assert fast.fast_providers(MODEL) == ("anthropic/fast", "other/priority")
         assert fast.fast_providers(MODEL) == ("anthropic/fast", "other/priority")
         assert fast.fast_providers("anthropic/claude-opus-5.5") == ()
         assert fast.fast_providers("openrouter/../models") == ()
+        tags = [endpoint["tag"] for endpoint in fast.openrouter_endpoints(MODEL)]
+        assert tags == ["anthropic", "anthropic/fast", "other/priority", "other/flex", "other/ultrafast", "down/fast"]
+        assert fast.openrouter_endpoints("openrouter/../models") == ()
         assert len(seen) == 1
         assert "authorization" not in seen[0].headers
     finally:
-        fast._fetch_fast_providers.cache_clear()
+        fast._fetch_endpoints.cache_clear()
 
 
 @pytest.mark.parametrize(("status", "payload"), [(503, {}), (200, {"data": None}), (200, {"data": {"id": "wrong"}})])
@@ -78,11 +81,11 @@ def test_metadata_failure_disables_fast_mode(status: int, payload: dict, monkeyp
     factory = httpx.Client
     transport = httpx.MockTransport(lambda request: httpx.Response(status, json=payload))
     monkeypatch.setattr(fast.httpx, "Client", lambda **kwargs: factory(transport=transport, **kwargs))
-    fast._fetch_fast_providers.cache_clear()
+    fast._fetch_endpoints.cache_clear()
     try:
         assert fast.fast_providers(MODEL) == ()
     finally:
-        fast._fetch_fast_providers.cache_clear()
+        fast._fetch_endpoints.cache_clear()
 
 
 @pytest.mark.parametrize("token_source", ["managed", "byok"])

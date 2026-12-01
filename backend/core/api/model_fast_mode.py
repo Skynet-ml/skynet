@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Mapping
 from functools import lru_cache
+from types import MappingProxyType
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -30,9 +33,8 @@ def fast_providers(model: str) -> tuple[str, ...]:
     return _fetch_fast_providers(model, int(time.monotonic() // 300))
 
 
-@lru_cache(maxsize=256)
 def _fetch_fast_providers(model: str, window: int) -> tuple[str, ...]:
-    """Cache public endpoint metadata for five minutes without invoking a model.
+    """Pick the working priority endpoints from the model's cached endpoint list.
 
     Args:
         model: A validated OpenRouter model id.
@@ -40,6 +42,41 @@ def _fetch_fast_providers(model: str, window: int) -> tuple[str, ...]:
 
     Returns:
         Explicit priority endpoint tags; failures disable the control temporarily.
+    """
+    return tuple(
+        dict.fromkeys(
+            endpoint["tag"]
+            for endpoint in _fetch_endpoints(model, window)
+            if endpoint.get("service_tier") in {"priority", "fast"} and endpoint.get("status", 0) == 0
+        )
+    )
+
+
+def openrouter_endpoints(model: str) -> tuple[Mapping[str, Any], ...]:
+    """Return the public endpoint metadata OpenRouter lists for a model.
+
+    Args:
+        model: The fully qualified ``openrouter/...`` model id.
+
+    Returns:
+        Read-only endpoints that carry a tag, or an empty tuple for unsupported
+        ids and failed lookups.
+    """
+    if not _MODEL_ID.fullmatch(model):
+        return ()
+    return _fetch_endpoints(model, int(time.monotonic() // 300))
+
+
+@lru_cache(maxsize=256)
+def _fetch_endpoints(model: str, window: int) -> tuple[Mapping[str, Any], ...]:
+    """Cache public endpoint metadata for five minutes without invoking a model.
+
+    Args:
+        model: A validated OpenRouter model id.
+        window: The five-minute cache window.
+
+    Returns:
+        Read-only endpoints that carry a tag; a failed lookup returns none.
     """
     slug = model.removeprefix("openrouter/")
     try:
@@ -50,15 +87,9 @@ def _fetch_fast_providers(model: str, window: int) -> tuple[str, ...]:
         if not isinstance(data, dict) or data.get("id") != slug:
             return ()
         return tuple(
-            dict.fromkeys(
-                endpoint["tag"]
-                for endpoint in data.get("endpoints", [])
-                if isinstance(endpoint, dict)
-                and endpoint.get("service_tier") in {"priority", "fast"}
-                and isinstance(endpoint.get("tag"), str)
-                and endpoint["tag"]
-                and endpoint.get("status", 0) == 0
-            )
+            MappingProxyType(endpoint)
+            for endpoint in data.get("endpoints", [])
+            if isinstance(endpoint, dict) and isinstance(endpoint.get("tag"), str) and endpoint["tag"]
         )
     except (httpx.HTTPError, ValueError, AttributeError, TypeError):
         return ()

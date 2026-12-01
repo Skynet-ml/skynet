@@ -22,14 +22,10 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
 from typing import Any
-from urllib.parse import quote
 
-import httpx
 from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -39,6 +35,7 @@ from ..api.auth import AuthenticatedUser
 from ..api.errors import DomainError
 from ..api.model_billing import routes_through_openrouter
 from ..api.model_catalog import CatalogModel, _reasoning_match_key, get_catalog_cached
+from ..api.model_fast_mode import openrouter_endpoints
 from ..api.observability import advisory_lock
 from ..api.routers.billing import _byok_catalog_for_user
 from ..api.routers.submissions import _BLACKBOX_WORKFLOW, submit_repo_payload
@@ -342,6 +339,17 @@ def find_better_models(
     return found
 
 
+# BYOK vault slug -> OpenRouter host slug, only where the two differ
+# (https://openrouter.ai/api/v1/providers). A Gemini API key is Google AI Studio.
+_OPENROUTER_HOSTS = {
+    "google": "google-ai-studio",
+    "moonshot": "moonshotai",
+    "zai": "z-ai",
+    "gmi": "gmicloud",
+    "friendliai": "friendli",
+}
+
+
 def _routing_blocked(block: dict[str, Any], better: dict[str, Any]) -> bool:
     """Say whether the owner's ``ignore`` list leaves a better model no host to call.
 
@@ -357,45 +365,17 @@ def _routing_blocked(block: dict[str, Any], better: dict[str, Any]) -> bool:
         return False
     config = ModelConfig.model_validate({**_swapped(block, better), "provider_routing": None})
     if routes_through_openrouter(config):
-        hosts = _openrouter_hosts(config.name.removeprefix("openrouter/"), int(time.monotonic() // 300))
+        # Every listed endpoint counts, also one that is down now: the check asks what
+        # ``ignore`` excludes, not what is healthy. A failed lookup lists none, so the
+        # swap goes ahead and OpenRouter applies ``ignore`` itself, as on every call.
+        model = "openrouter/" + config.name.removeprefix("openrouter/")
+        hosts = tuple(endpoint["tag"] for endpoint in openrouter_endpoints(model))
     else:
-        # A direct key calls only its own provider.
-        hosts = (config.byok_provider or provider_slug_for_model(config.name) or "",)
+        # A direct key calls only its own provider. ``ignore`` names OpenRouter hosts.
+        vault = config.byok_provider or byok_provider_for_litellm(provider_slug_for_model(config.name) or "")
+        hosts = (_OPENROUTER_HOSTS.get(vault, vault),)
     # A tag such as ``deepinfra/fp8`` is one of the ``deepinfra`` host's endpoints.
     return bool(hosts) and all(host.lower() in ignored or host.split("/")[0].lower() in ignored for host in hosts)
-
-
-@lru_cache(maxsize=256)
-def _openrouter_hosts(slug: str, window: int) -> tuple[str, ...]:
-    """List the endpoint tags OpenRouter serves a model on, cached for five minutes.
-
-    A failed lookup returns no hosts, so the swap goes ahead and OpenRouter applies
-    ``ignore`` itself, as it does on every call.
-
-    Args:
-        slug: The OpenRouter model id, without the ``openrouter/`` prefix.
-        window: The five-minute cache window.
-
-    Returns:
-        The tags of the model's working endpoints.
-    """
-    try:
-        with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
-            response = client.get(f"https://openrouter.ai/api/v1/models/{quote(slug, safe='/')}/endpoints")
-            response.raise_for_status()
-            data = response.json().get("data")
-        if not isinstance(data, dict) or data.get("id") != slug:
-            return ()
-        return tuple(
-            endpoint["tag"]
-            for endpoint in data.get("endpoints", [])
-            if isinstance(endpoint, dict)
-            and isinstance(endpoint.get("tag"), str)
-            and endpoint["tag"]
-            and endpoint.get("status", 0) == 0
-        )
-    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
-        return ()
 
 
 def _mixed_billing(models: dict[str, Any]) -> bool:
