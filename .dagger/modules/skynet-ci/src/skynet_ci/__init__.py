@@ -16,7 +16,7 @@ from dagger_clients.core import (
     core,
 )
 
-PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.9.13-python3.12-bookworm-slim"
+PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
 POSTGRES_IMAGE = "postgres:16-alpine"
 CORE_SHARD_COUNT = 6
