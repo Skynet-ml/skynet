@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, it } from "node:test";
+import { after, describe, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -1609,4 +1609,34 @@ void it("the model prompt names a number control's single limit", () => {
   const atMost = suggestionPrompt(row, [{ column: "score", control: "number", max: 5 }])!;
   assert.match(atLeast, /a number of at least 0/);
   assert.match(atMost, /a number of at most 5/);
+});
+
+void describe("the not-labeled filter and rows that have a label (SKY-1073)", () => {
+  const unlabeledFilter = (host: HTMLElement) => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')][0]!;
+
+  void it("turning the filter on moves off a row that already has a label", async () => {
+    const api = fakeApi(ROWS);
+    const view = await mount(api);
+    await press(view.host, "1");
+    assert.equal(shownRow(view.host), "first row");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "second row", "the view moves to the next row with no label");
+    await press(view.host, "2");
+    assert.equal(api.rows[0]!.values.label, "spam", "a number key does not overwrite the earlier label");
+    assert.equal(api.rows[1]!.values.label, "ham");
+    view.unmount();
+  });
+
+  void it("a row labeled under the filter stays only until the filter turns on again", async () => {
+    const api = fakeApi(ROWS);
+    const view = await mount(api);
+    await click(unlabeledFilter(view.host));
+    await press(view.host, "1");
+    assert.equal(shownRow(view.host), "first row", "the row just labeled stays under the cursor");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "first row", "with the filter off, every row shows");
+    await click(unlabeledFilter(view.host));
+    assert.equal(shownRow(view.host), "second row", "the filter turned on again drops the labeled row");
+    view.unmount();
+  });
 });

@@ -103,6 +103,7 @@ class BudgetRuntime:
         wait_timeout: float = 600,
         keep_cents: int = 0,
         keep_funds: bool = True,
+        description: str | None = None,
     ) -> None:
         """Bind the spending context without passing database credentials to guest code.
 
@@ -119,6 +120,7 @@ class BudgetRuntime:
                 (continuous-plan cycles, or accounts that turn off wallet setup billing) keeps them,
                 for the run's first lease (SKY-923).
             keep_funds: Whether ``keep_cents`` also applies to the account's funds.
+            description: The wallet text of each charge that settles here; None keeps the default text.
         """
         self.service = service
         self.username = username
@@ -129,6 +131,7 @@ class BudgetRuntime:
         self.wait_timeout = wait_timeout
         self.keep_cents = keep_cents
         self.keep_funds = keep_funds
+        self.description = description
         self._changed = threading.Condition()
         self._pinned: dict[str, int] = {}
         # The box tag of each pinned box that runs work; a snapshot hold runs none.
@@ -537,6 +540,7 @@ class BudgetRuntime:
                 actual_wallet_cents=charge.wallet,
                 evidence=dict(result.evidence),
                 final=zero_fee_byok or result.final,
+                description=self.description,
             )
             if zero_fee_byok and result.failure is not None:
                 raise ProviderFailedError(result.failure)

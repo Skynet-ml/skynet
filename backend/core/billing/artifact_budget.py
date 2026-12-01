@@ -34,6 +34,8 @@ from .runtime import BudgetRuntime
 from .service import account_committed_cents, grant_cents
 
 DEFAULT_CAP_CENTS = 500
+# The wallet text of every model call of an artifact; AI help and the judge share it (SKY-1073).
+LEDGER_DESCRIPTION = "Artifact: AI help"
 # A call that waits on other calls of the same artifact gives up quickly; the
 # page can try again, and a request thread does not stay blocked.
 _WAIT_SECONDS = 10.0
@@ -254,7 +256,13 @@ def call_model(
     if budget_id is None:
         raise BudgetNeededError
     runtime = BudgetRuntime(
-        service, username=username, budget_id=budget_id, generation=0, phase="setup", wait_timeout=_WAIT_SECONDS
+        service,
+        username=username,
+        budget_id=budget_id,
+        generation=0,
+        phase="setup",
+        wait_timeout=_WAIT_SECONDS,
+        description=LEDGER_DESCRIPTION,
     )
     dispatcher = OpenRouterDispatcher(
         runtime,

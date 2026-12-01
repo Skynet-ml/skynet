@@ -29,7 +29,13 @@ from core.billing.operation_pricing import ChargePolicy
 from core.billing.tests.test_protected_dispatch import CATALOG
 from core.config import settings
 from core.storage.artifacts import ArtifactStore
-from core.storage.models import AgentConversationModel, Base, BillingCustomerModel, ExecutionOperationModel
+from core.storage.models import (
+    AgentConversationModel,
+    Base,
+    BillingCustomerModel,
+    ExecutionOperationModel,
+    WalletLedgerModel,
+)
 
 MODEL = "fixture/text"
 MANAGED = ModelRoute(api_key="synthetic-platform-key", policy=ChargePolicy("managed_model"), data_policy=None)
@@ -177,6 +183,18 @@ def test_a_call_after_the_cap_is_set_reserves_settles_and_meters(engine: Engine)
         assert operation is not None
         assert operation.state == "settled"
         assert operation.budget_id == record.budget_id
+
+
+def test_a_call_shows_in_the_wallet_as_artifact_ai_help(engine: Engine) -> None:
+    """The wallet names an artifact's model spend, not "Optimization setup: model" (SKY-1073)."""
+    artifact_id = _artifact(engine)
+    set_cap(BudgetService(engine=engine), ArtifactStore(engine), "alice", artifact_id, 500)
+
+    _call(engine, Provider(), artifact_id)
+
+    with Session(engine) as session:
+        descriptions = session.scalars(select(WalletLedgerModel.description)).all()
+    assert descriptions == ["Artifact: AI help"]
 
 
 def test_a_call_that_does_not_fit_the_cap_stops_with_the_spend(engine: Engine) -> None:

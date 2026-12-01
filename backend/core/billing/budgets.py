@@ -2033,6 +2033,7 @@ class BudgetService:
         evidence: Mapping[str, Any],
         final: bool = True,
         actual_wallet_cents: Decimal | str | int | float | None = None,
+        description: str | None = None,
     ) -> OperationSnapshot:
         """Settle cumulative actual usage once, including partial and failed attempts.
 
@@ -2044,6 +2045,7 @@ class BudgetService:
             evidence: Authoritative provider/runtime usage and its attribution.
             final: Whether all usage is reconciled and remaining coverage can be released.
             actual_wallet_cents: Cumulative wallet charge, excluding externally paid BYOK usage.
+            description: The wallet text of the charge; None shows the operation's phase and cost kind.
 
         Returns:
             Updated attempt and authoritative budget snapshot.
@@ -2154,7 +2156,7 @@ class BudgetService:
                                 username=username,
                                 delta_cents=-billed,
                                 kind="run",
-                                description=f"Optimization {operation.phase}: {operation.cost_kind}",
+                                description=description or f"Optimization {operation.phase}: {operation.cost_kind}",
                                 budget_id=budget.id,
                                 settlement_key=event_id,
                                 model=document.get("model"),
