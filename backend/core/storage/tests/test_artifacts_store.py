@@ -707,11 +707,12 @@ def test_notices_reach_the_agent_once(engine: Engine) -> None:
 
 
 @contextmanager
-def _loaded_outputs(rows: list[bool]) -> Iterator[None]:
+def _loaded_outputs(rows: list[bool], column: str = "result") -> Iterator[None]:
     """Record, for each job row the store loads, whether it loaded the output too.
 
     Args:
         rows: The list that gets one entry for each loaded row.
+        column: The column to check; the output is in ``result``.
 
     Yields:
         Nothing; the listener runs until the block ends.
@@ -724,7 +725,7 @@ def _loaded_outputs(rows: list[bool]) -> Iterator[None]:
             target: The loaded row.
             _context: The query context.
         """
-        rows.append("result" in target.__dict__)
+        rows.append(column in target.__dict__)
 
     event.listen(ArtifactJobModel, "load", on_load)
     try:
@@ -751,6 +752,23 @@ def test_job_lists_and_notices_read_no_output(engine: Engine) -> None:
     assert rows == [False, False]
     assert (listed[0].progress, listed[0].summary) == ({"text": "half", "done": 1, "total": 2}, "ok")
     assert (read.progress, read.summary) == ({"text": "half", "done": 1, "total": 2}, "ok")
+
+
+def test_job_lists_and_notices_read_no_files(engine: Engine) -> None:
+    """A list, a read and a notice pass load no request, which can hold 1 MB of files."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    job = jobs.create(_OWNER, artifact_id, {**_SCRIPT, "network": True, "files": {"a.sh": "x" * 1000}})
+    assert jobs.claim() is not None
+    jobs.finish(job.id, "completed", summary="ok")
+    rows: list[bool] = []
+    with _loaded_outputs(rows, "request"):
+        listed = jobs.list_jobs(_OWNER, artifact_id)
+        read = jobs.get(_OWNER, job.id)
+        taken = jobs.take_notices(_OWNER, "chat-owner")
+    assert rows == [False, False, False]
+    for record in (*listed, read, *taken):
+        assert (record.kind, record.title, record.network, record.max_seconds) == ("script", "t", True, 60)
 
 
 def test_deleting_the_artifact_deletes_its_jobs(engine: Engine) -> None:

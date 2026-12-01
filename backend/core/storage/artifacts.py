@@ -19,7 +19,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import Select, delete, false, func, or_, select, text, update
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, Row
 from sqlalchemy.orm import Session, defer
 
 from .models import (
@@ -825,6 +825,8 @@ MAX_JOBS_PER_ARTIFACT = 3
 MAX_JOBS_PER_USER = 10
 MAX_JOB_SECONDS = 6 * 3600
 JOB_HEARTBEAT_TIMEOUT_SECONDS = 5 * 60
+# The request keys that the public job view shows; lists read only these, not the files.
+_VIEW_REQUEST_KEYS = ("kind", "title", "network", "max_seconds")
 # The job keeps only the tail of its output; the offsets stay absolute, so a
 # reader that falls behind the tail learns how much it lost.
 MAX_JOB_OUTPUT_CHARS = 64 * 1024
@@ -876,7 +878,11 @@ class ArtifactJobStateError(Exception):
 
 @dataclass(frozen=True)
 class ArtifactJobRecord:
-    """One background job of an artifact, without its output or its token."""
+    """One background job of an artifact, without its output or its token.
+
+    A record from a list, a read or a notice pass holds in ``request`` only
+    the keys of the public view; the worker's claim holds the full request.
+    """
 
     id: str
     artifact_id: str
@@ -907,18 +913,24 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-def _job_record(row: ArtifactJobModel, result: Mapping[str, Any] | None = None) -> ArtifactJobRecord:
+def _job_record(
+    row: ArtifactJobModel,
+    result: Mapping[str, Any] | None = None,
+    request: Mapping[str, Any] | None = None,
+) -> ArtifactJobRecord:
     """Project a job row into a record.
 
     Args:
         row: The job row.
         result: The row's progress and summary, read apart from a row loaded
             without its result; None reads the row's result.
+        request: The request keys of the public view, read apart from a row
+            loaded without its request; None reads the row's request.
 
     Returns:
         The record.
     """
-    request = dict(row.request or {})
+    request = dict(row.request or {}) if request is None else dict(request)
     result = (row.result or {}) if result is None else result
     return ArtifactJobRecord(
         id=row.id,
@@ -939,17 +951,49 @@ def _job_record(row: ArtifactJobModel, result: Mapping[str, Any] | None = None) 
     )
 
 
-def _job_rows(query: Select[tuple[ArtifactJobModel]]) -> Select[tuple[ArtifactJobModel, Any, Any]]:
-    """Load job rows without their output, which can be 64K characters each.
+def _view_request(query: Select[Any]) -> Select[Any]:
+    """Load job rows without their request, which can hold 1 MB of files.
 
     Args:
         query: A select of job rows.
 
     Returns:
-        The select of each row, without its result, with the progress and the summary.
+        The select, without the request, with one column for each request key of the public view.
     """
-    return query.add_columns(ArtifactJobModel.result["progress"], ArtifactJobModel.result["summary"]).options(
-        defer(ArtifactJobModel.result)
+    return query.add_columns(*(ArtifactJobModel.request[key] for key in _VIEW_REQUEST_KEYS)).options(
+        defer(ArtifactJobModel.request)
+    )
+
+
+def _job_rows(query: Select[tuple[ArtifactJobModel]]) -> Select[Any]:
+    """Load job rows without their output, which can be 64K characters each, or their files.
+
+    Args:
+        query: A select of job rows.
+
+    Returns:
+        The select of each row, without its result and request, with the
+        progress, the summary and the request keys of the public view.
+    """
+    return _view_request(
+        query.add_columns(ArtifactJobModel.result["progress"], ArtifactJobModel.result["summary"]).options(
+            defer(ArtifactJobModel.result)
+        )
+    )
+
+
+def _row_record(found: Row[Any]) -> ArtifactJobRecord:
+    """Project one row of :func:`_job_rows` into a record.
+
+    Args:
+        found: The row, its progress and summary, and its request keys.
+
+    Returns:
+        The record.
+    """
+    row, progress, summary, *keys = found
+    return _job_record(
+        row, {"progress": progress, "summary": summary}, dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True))
     )
 
 
@@ -1139,7 +1183,7 @@ class ArtifactJobStore:
                 self._artifacts._owned(session, username, artifact_id)
                 query = query.where(ArtifactJobModel.artifact_id == artifact_id)
             rows = session.execute(_job_rows(query.order_by(ArtifactJobModel.created_at.desc()).limit(limit)))
-            return [_job_record(row, {"progress": progress, "summary": summary}) for row, progress, summary in rows]
+            return [_row_record(found) for found in rows]
 
     def get(self, username: str, job_id: str, artifact_id: str | None = None) -> ArtifactJobRecord:
         """Read one job of the owner.
@@ -1164,8 +1208,7 @@ class ArtifactJobStore:
             found = session.execute(_job_rows(query)).first()
             if found is None:
                 raise ArtifactJobNotFoundError
-            row, progress, summary = found
-            return _job_record(row, {"progress": progress, "summary": summary})
+            return _row_record(found)
 
     def stop(self, username: str, job_id: str, artifact_id: str | None = None) -> ArtifactJobRecord:
         """Stop a queued or running job of the owner; a job that ended stays as it is.
@@ -1488,8 +1531,8 @@ class ArtifactJobStore:
             The jobs, oldest first; each one comes back once.
         """
         with Session(self._engine) as session:
-            rows = session.scalars(
-                select(ArtifactJobModel)
+            rows = session.execute(
+                _view_request(select(ArtifactJobModel))
                 .join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id)
                 .where(
                     ArtifactModel.conversation_id == conversation_id,
@@ -1507,11 +1550,11 @@ class ArtifactJobStore:
                 .with_for_update(of=ArtifactJobModel)
             ).all()
             taken: list[ArtifactJobRecord] = []
-            for row in rows:
+            for row, *keys in rows:
                 result = dict(row.result or {})
                 result["delivered"] = True
                 row.result = result
-                taken.append(_job_record(row))
+                taken.append(_job_record(row, request=dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True))))
             if taken:
                 session.commit()
             return taken

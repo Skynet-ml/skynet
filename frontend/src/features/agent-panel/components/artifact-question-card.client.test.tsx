@@ -84,6 +84,33 @@ void test("a question in a hidden chat keeps its choices off until the user can 
   Object.defineProperty(box, "clientHeight", { configurable: true, value: 40 });
   Object.defineProperty(box, "scrollHeight", { configurable: true, value: 40 });
   await React.act(async () => observers.forEach((observer) => observer()));
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
+  assert.equal(allow.disabled, false);
+  await React.act(async () => root.unmount());
+});
+
+void test("a short request that shows at once keeps its choices off for a moment", async () => {
+  // A page that reloads can close its question and open another in the same place;
+  // a click meant for the old card must not approve the new one.
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const question = {
+    title: "Start a job?",
+    text: "The page asks to run a script.",
+    detail: "command:\n  │ ls",
+    choices: [{ id: "allow", label: "Allow" }],
+    choose: async () => true,
+  };
+  observers.length = 0;
+  await React.act(async () => root.render(<ArtifactQuestionCard question={question} onDone={() => {}} />));
+  const allow = [...container.querySelectorAll("button")].find((button) => button.textContent === "Allow")!;
+  const box = container.querySelector<HTMLElement>(".overflow-auto")!;
+  Object.defineProperty(box, "clientHeight", { configurable: true, value: 40 });
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 40 });
+  await React.act(async () => observers.forEach((observer) => observer()));
+  assert.equal(allow.disabled, true);
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
   assert.equal(allow.disabled, false);
   await React.act(async () => root.unmount());
 });

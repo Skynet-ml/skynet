@@ -131,6 +131,8 @@ const LOGICAL_ORDER: React.CSSProperties = { unicodeBidi: "bidi-override", direc
 // A letter of a left-to-right script. In a right-to-left line, the phrases of such a
 // letter show in reverse order, so "delete every row. Do not" could read "Do not ... delete".
 const LTR_LETTER = /(?![\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}])\p{L}/u;
+// The time a request box must show before its choices work.
+const SHOW_DELAY_MS = 1000;
 // The spec field of the title, as jobSpecText writes it.
 const TITLE_FIELD = "title: ";
 
@@ -151,11 +153,18 @@ function QuestionDetail({
   onSeen: () => void;
 }) {
   const ref = React.useRef<HTMLDivElement | null>(null);
+  const timer = React.useRef<number | undefined>(undefined);
+  const [armed, setArmed] = React.useState(false);
   const check = React.useCallback(() => {
     const box = ref.current;
     // A box in a hidden chat measures 0, which would count as read before the user saw it.
-    if (box && box.clientHeight > 0 && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) onSeen();
-  }, [onSeen]);
+    if (!box || box.clientHeight === 0) return;
+    // A page that reloads can close its question and open another in the same place.
+    // The wait stops a click meant for the old card from approving the new one.
+    if (timer.current === undefined) timer.current = window.setTimeout(() => setArmed(true), SHOW_DELAY_MS);
+    if (armed && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) onSeen();
+  }, [onSeen, armed]);
+  React.useEffect(() => () => window.clearTimeout(timer.current), []);
   React.useLayoutEffect(() => {
     check();
     const box = ref.current;

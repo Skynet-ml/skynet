@@ -27,7 +27,7 @@ from ...config import settings
 from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
 from ...storage.artifacts import MAX_JOBS_PER_ARTIFACT, MAX_JOBS_PER_USER, ArtifactJobStore
-from ...storage.models import AgentConversationModel, ArtifactModel, Base
+from ...storage.models import AgentConversationModel, ArtifactJobModel, ArtifactModel, Base
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -249,9 +249,10 @@ def test_an_agent_job_keeps_its_prompt_model_and_tools(harness: _Harness, monkey
     monkeypatch.setattr(artifact_jobs, "model_route", lambda _engine, _user, model: (model.split("/")[-1], route))
     response = harness.start(harness.artifact(), kind="agent", prompt="label rows", model="openrouter/m")
     assert response.status_code == 202, response.text
-    job = ArtifactJobStore(harness.store.engine).get("alice", response.json()["id"])
-    assert job.request["model"] == "m"
-    assert job.request["tools"] == ["run_command", "read_file", "write_file"]
+    with Session(harness.store.engine) as session:
+        request = session.get(ArtifactJobModel, response.json()["id"]).request
+    assert request["model"] == "m"
+    assert request["tools"] == ["run_command", "read_file", "write_file"]
 
 
 def test_an_empty_tool_list_stays_empty_and_duplicates_collapse(
@@ -260,11 +261,11 @@ def test_an_empty_tool_list_stays_empty_and_duplicates_collapse(
     """An agent with ``tools: []`` gets no tool, and a repeated tool is kept once."""
     route = ModelRoute(api_key="k", policy=ChargePolicy("byok_model"), data_policy=None)
     monkeypatch.setattr(artifact_jobs, "model_route", lambda _engine, _user, model: (model, route))
-    store = ArtifactJobStore(harness.store.engine)
     for tools, kept in (([], []), (["read_file", "read_file", "run_command"], ["read_file", "run_command"])):
         response = harness.start(harness.artifact(), kind="agent", prompt="p", model="m", tools=tools)
         assert response.status_code == 202, response.text
-        assert store.get("alice", response.json()["id"]).request["tools"] == kept
+        with Session(harness.store.engine) as session:
+            assert session.get(ArtifactJobModel, response.json()["id"]).request["tools"] == kept
 
 
 def test_output_reads_from_an_offset(harness: _Harness) -> None:
