@@ -17,7 +17,7 @@ The environment stacks follow "First apply (staging, then production)" below.
   and returns an empty list. `global` creates the GitHub Actions OIDC provider
   and the GitHub roles (`enable_github_oidc` defaults to `true`).
 - Spend limit: the plan is $460 per month for both environments. The lean
-  variants (about $419) fit. The full variants (about $671) do not; raise the
+  variants (about $343) fit. The full variants (about $595) do not; raise the
   limit before you apply `full.tfvars` in both environments.
 
 ## Layout
@@ -463,19 +463,21 @@ not in the Price List API; the estimate assumes 70% off (AWS: "up to 70%").
 | ALB (hours + LCU) | ~$20 | ~$20 | ~$25 | ~$25 |
 | NAT gateway hours | $0 | ~$33 (1) | ~$33 (1) | ~$66 (2) |
 | Public IPv4 | ~$22 (2 ALB + 4 tasks) | ~$11 (3) | ~$11 (3) | ~$15 (4) |
-| CloudWatch (Container Insights about $40, logs, alarms, monitoring) | ~$45 | ~$45 | ~$50 | ~$50 |
+| CloudWatch (logs, alarms, monitoring) | ~$7 | ~$7 | ~$12 | ~$12 |
 | Secrets Manager, S3, ECR storage | ~$5 | ~$5 | ~$5 | ~$5 |
-| **Total** | **~$193** | **~$215** | **~$226** | **~$456** |
+| **Total** | **~$155** | **~$177** | **~$188** | **~$418** |
 
-Lean total: about $419 per month, below the $460 spend limit. Full total:
-about $671 per month, above the $460 spend limit. Production full alone
-(about $456) uses almost all of it.
+Lean total: about $343 per month, below the $460 spend limit. Full total:
+about $595 per month, above the $460 spend limit. Production full alone
+(about $418) uses most of it.
 
-Container Insights is the largest CloudWatch item: about $40-50 per month per
-environment (custom metrics per task and service, plus performance log
-ingestion). Turning it off saves that, at the cost of the per-task CPU and
-memory views and the "tasks-missing" and "tasks-below-desired" alarms,
-which read Container Insights metrics.
+Container Insights is off (SKY-1074). It was the largest CloudWatch item:
+about $38 per month per environment (custom metrics per task and service).
+The "tasks-missing" alarms read the free `AWS/ECS` `CPUUtilization`
+SampleCount (one sample per running task per minute). The
+"task-start-failed" alarms read free ECS service action events. The
+per-task CPU and memory views in the console are gone; the service CPU and
+memory graphs stay.
 
 Not included: data transfer out, NAT data processing ($0.045 per GB), LLM provider
 costs, RDS CPU credits beyond the baseline, WAF (off by default; about $10 per
