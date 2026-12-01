@@ -60,6 +60,10 @@ class UsagePendingError(RuntimeError):
     """Prevent replay while a dispatched operation's bill remains unconfirmed."""
 
 
+class AdmissionPendingError(UsagePendingError):
+    """Report covered work that kept an attempt out; nothing was dispatched."""
+
+
 class ProviderFailedError(UsagePendingError):
     """Report a response the provider failed after dispatch, while its coverage stays held.
 
@@ -334,6 +338,7 @@ class BudgetRuntime:
         box: str | None = None,
         for_box: str | None = None,
         latch: bool = True,
+        deadline: float | None = None,
     ) -> OperationSnapshot:
         """Wait for in-flight coverage before declaring genuine budget exhaustion.
 
@@ -351,16 +356,20 @@ class BudgetRuntime:
                 route that has other candidates: it still waits for covered
                 work, but a refusal does not stop the run, and the route
                 decides with :meth:`latch_refusal`.
+            deadline: ``time.monotonic()`` instant after which waiting stops;
+                None waits ``wait_timeout`` from now. A route's candidates
+                share one deadline, so the call waits once in total (SKY-959).
 
         Returns:
             The admitted physical attempt or its existing idempotent record.
 
         Raises:
-            UsagePendingError: When old or unconfirmed work prevents safe admission.
+            AdmissionPendingError: When old or unconfirmed work prevents safe admission.
             BudgetReached: When no covered work can release sufficient allowance.
             BudgetInsufficientError: Without ``latch``, when the budget or funds refuse.
         """
-        deadline = time.monotonic() + self.wait_timeout
+        if deadline is None:
+            deadline = time.monotonic() + self.wait_timeout
         while True:
             self.stop.check()
             try:
@@ -381,7 +390,7 @@ class BudgetRuntime:
                     keep_funds=self.keep_funds,
                 )
             except BudgetUnreconciledError as error:
-                raise UsagePendingError(
+                raise AdmissionPendingError(
                     "Previous work is awaiting confirmed usage; its coverage is retained."
                 ) from error
             except BudgetInFlightError as error:
@@ -396,7 +405,7 @@ class BudgetRuntime:
                     if refusal is not None:
                         raise refusal from error
                     if time.monotonic() >= deadline:
-                        raise UsagePendingError(
+                        raise AdmissionPendingError(
                             "Covered work has not settled; no overlapping work was admitted."
                         ) from error
                     with self._changed:
@@ -487,6 +496,7 @@ class BudgetRuntime:
         box: str | None = None,
         for_box: str | None = None,
         latch: bool = True,
+        deadline: float | None = None,
     ) -> T:
         """Dispatch once under coverage and settle actual usage on every outcome.
 
@@ -501,6 +511,7 @@ class BudgetRuntime:
             box: The box tag of the box whose work makes this call; see :meth:`reserve`.
             for_box: The box tag of the box that waits for ``box``; see :meth:`reserve`.
             latch: Stop the run on a budget refusal; see :meth:`reserve`.
+            deadline: When waiting for covered work stops; see :meth:`reserve`.
 
         Returns:
             Provider result after evidence has been durably recorded.
@@ -521,6 +532,7 @@ class BudgetRuntime:
             box=box,
             for_box=for_box,
             latch=latch,
+            deadline=deadline,
         )
         if operation.state == "settled":
             raise OperationCompletedError("The operation already completed; retrieve its saved result.")

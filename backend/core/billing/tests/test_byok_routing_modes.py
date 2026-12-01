@@ -12,6 +12,7 @@ provider transport, so no network call is made.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from decimal import Decimal
@@ -980,3 +981,79 @@ def test_a_run_stops_when_no_route_candidate_fits_the_budget(run_gateway: ModelG
     with pytest.raises(BudgetReached):
         run_gateway.runtime.stop.check()
     assert run_gateway.runtime.service.get(run_gateway.runtime.budget_id, USER).blocked_reason == "budget_reached"
+
+
+def test_an_unknown_managed_slug_moves_the_call_to_the_next_key(gateway: ModelGateway) -> None:
+    """When OpenRouter does not list the managed model, a later key still answers the call."""
+    sent: list[httpx.Request] = []
+    answer = _answer_by_key({"sk-user": 401, "sk-second": 200})
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Answer the catalog read with 404 and record each model call."""
+        if request.method == "GET":
+            return httpx.Response(404, json={"error": {"message": "Model not found"}})
+        sent.append(request)
+        return answer(request)
+
+    gateway._client.close()
+    gateway._client = httpx.Client(transport=httpx.MockTransport(provider))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED, _key_route("sk-second")])
+    assert _call(gateway, route) == 200
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user", "Bearer sk-second"]
+
+
+def _always_busy(kind: str) -> Callable[..., object]:
+    """Build a ``BudgetService.reserve`` that keeps every hold of ``kind`` out as covered work would.
+
+    Args:
+        kind: The charge policy kind to keep out.
+
+    Returns:
+        The replacement ``reserve``.
+    """
+    reserve = BudgetService.reserve
+
+    def busy(service: BudgetService, *args: object, **kwargs: object) -> object:
+        """Keep a hold of ``kind`` out and admit every other hold."""
+        if kwargs["price_snapshot"]["policy"]["kind"] == kind:
+            raise BudgetInFlightError("Another call holds the run budget.")
+        return reserve(service, *args, **kwargs)
+
+    return busy
+
+
+def test_route_candidates_share_one_wait_and_keep_an_earlier_answer(funded_run_gateway: ModelGateway) -> None:
+    """Covered work that never settles holds the call once, and the guest gets the key's 429, not a 424."""
+    gateway = funded_run_gateway
+    gateway.runtime.wait_timeout = 0.5
+    sent = _serve(gateway, _answer_by_key({"sk-user": 429}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED, _MANAGED])
+    started = time.monotonic()
+    with patch.object(BudgetService, "reserve", _always_busy("managed_model")):
+        assert _call(gateway, route) == 429
+    assert time.monotonic() - started < 0.9
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
+    gateway.runtime.stop.check()
+
+
+def test_a_revoked_key_with_a_short_run_budget_stops_the_run(run_gateway: ModelGateway) -> None:
+    """A key 401 that repeats on every call, with a managed route the budget cannot fund, stops the run."""
+    sent = _serve(run_gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    route, _ = _protect(run_gateway, [_key_route("sk-user"), _MANAGED])
+    with pytest.raises(BudgetReached):
+        _call(run_gateway, route)
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user"]
+    assert run_gateway.runtime.service.get(run_gateway.runtime.budget_id, USER).blocked_reason == "budget_reached"
+
+
+def test_a_managed_candidate_limit_keeps_every_selected_endpoint(gateway: ModelGateway) -> None:
+    """The default limit fits every endpoint, so the owner's data policy and routing can still pick any of them."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    large = {**CATALOG["endpoints"][0], "tag": "large", "provider_name": "Large", "max_completion_tokens": 16384}
+    with patch.dict(CATALOG, {"endpoints": [CATALOG["endpoints"][0], large]}):
+        route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+        body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}]}
+        assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
+    managed = json.loads(sent[1].content)
+    assert managed["max_tokens"] == 4096
+    assert sorted(managed["provider"]["only"]) == ["fixture", "large"]
