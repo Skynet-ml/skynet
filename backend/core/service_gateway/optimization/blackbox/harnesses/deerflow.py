@@ -22,7 +22,7 @@ DEERFLOW_REPO = "https://github.com/bytedance/deer-flow.git"
 DEERFLOW_REF = "7a6c4a994a86583d2a3c056ee9d0f157d4f030c2"
 DEERFLOW_PACKAGE = "deerflow-harness"
 # The same uv release the native engines install, so one pin covers the box.
-_UV_PIN = "uv==0.9.13"
+_UV_PIN = "uv==0.13.11"
 _PYTHON = "3.12"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
 _HOME_DIR = "$HOME/.app/deerflow"

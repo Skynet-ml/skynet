@@ -35,16 +35,16 @@ HERMES_WHEEL_URL = (
 HERMES_WHEEL_SHA256 = "bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f"
 # ``hermes-agent`` requires Python >= 3.11 and < 3.14.
 HERMES_PYTHON = "3.12"
-UV_VERSION = "0.9.13"
+UV_VERSION = "0.13.11"
 # PyPI's sha256 digests for four Linux wheels of uv :data:`UV_VERSION`: x86_64
 # manylinux_2_17, x86_64 musllinux_1_1, aarch64 manylinux_2_17 with
 # musllinux_1_1, and aarch64 manylinux_2_28. pip installs only a wheel that
 # matches one of them.
 UV_WHEEL_SHA256 = (
-    "6627d0abbaf58f9ff6e07e3f8522d65421230969aa2d7b10421339f0cb30dec4",
-    "d50cea327b994786866b2d12c073097b9c8d883d42f0c0408b2d968492f571a4",
-    "6a641ed7bcc8d317d22a7cb1ad0dfa41078c8e392f6f9248b11451abff0ccf50",
-    "6cca7671efacf6e2950eb86273ecce4a9a3f8bfa6ac04e8a17be9499bb3bb882",
+    "b9f975fabb8afc39d88273eaceb04cb366e0569cd2e318a2ee3e8c2c5ed00f60",
+    "8b1ed365d7ec421d1e90c7cc4f8e8e1c0b4b96ff03476c0444d38d36b58dcbc6",
+    "75619d657ccda5e364550551be6836f315d6fd23a70ed6157431a66d3f387a3b",
+    "b460ca5f5951b2370b422d7984f180c864113746e24c5f080232d3f1d8e9fe4e",
 )
 _UV_REQUIREMENT = f"uv=={UV_VERSION} " + " ".join(f"--hash=sha256:{digest}" for digest in UV_WHEEL_SHA256)
 # The gateway URL lives in these files rather than on the command line, so a

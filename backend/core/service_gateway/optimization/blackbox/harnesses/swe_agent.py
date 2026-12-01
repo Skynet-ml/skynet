@@ -42,7 +42,7 @@ SWE_AGENT_COMMIT = "0f3acafacabc0def8cc76b4e48acb4b6cf302cb9"
 SWE_AGENT_REPO_URL = "https://github.com/SWE-agent/SWE-agent.git"
 # The same uv and Python pins as the Aider and mini-swe-agent harnesses, so one
 # image layer serves all of them.
-SWE_AGENT_UV_VERSION = "0.13.7"
+SWE_AGENT_UV_VERSION = "0.13.11"
 SWE_AGENT_PYTHON = "3.12"
 # SWE-agent does not pin its dependencies. The backend locks and runs this
 # LiteLLM; SWE-ReX is the release current at the tag's resolution date.

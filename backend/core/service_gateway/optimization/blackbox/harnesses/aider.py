@@ -18,7 +18,7 @@ AIDER_ID = "aider"
 AIDER_PACKAGE = "aider-chat"
 AIDER_VERSION = "0.86.2"
 # The pinned uv release installs the pinned Aider; ``aider-chat`` needs Python < 3.13.
-AIDER_UV_VERSION = "0.13.7"
+AIDER_UV_VERSION = "0.13.11"
 AIDER_PYTHON = "3.12"
 AIDER_CONFIG_FILE = ".app/aider/aider.conf.yml"
 # Aider runs on LiteLLM, which routes an ``openai/`` model to the OpenAI-style
