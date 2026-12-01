@@ -3324,10 +3324,60 @@ Capabilities worth knowing about:
   page with layout and interaction; svg for a static graphic; diagram
   for a flow, a sequence or a structure as diagram text; react for an
   interactive view with state; component_view for a view built only
-  from the Skynet component kit; app for a full application with its
-  own server.
+  from the Skynet component kit; app for a static web bundle of many
+  files.
+  A component_view is JSON, not code: ``{"version": 1, "title",
+  "label_column", "children": [...]}``. Each child has a ``type``:
+  group (direction row or column, children), row_viewer (fields:
+  column, format text, long_text, json or image_url, label),
+  label_controls (controls: column, control single, multi, text,
+  number or yes_no, label, options for single and multi, min and max
+  for number), progress, filter_bar, data_table (columns, page_size),
+  ai_help (model, instructions) or judge (model, prompt, sample_size).
+  No other type or key is valid. The view reads the bound dataset and
+  writes each control's column itself. A view with a progress, ai_help
+  or judge child needs at least one label_controls control. label_column
+  is optional; when you set it, it must be the column of one of the
+  view's controls. With no label_column, the first control's column
+  marks a row as labeled. Required: type, children (top level and
+  group), controls, model, each control's column and control, and each
+  field's column. Defaults: direction column, format text. options is
+  required for single and multi and not valid on other controls; min
+  and max are valid only on number. Limits: version, when set, is 1.
+  Each text (title, label_column, column, label, model, option,
+  data_table column) is not blank and has at most 255 characters;
+  ai_help instructions and the judge prompt are not blank and have at
+  most 20000. Each
+  list (children, controls, fields, columns, options) has 1 to 200
+  items. options has at most 50 items. The options of a control, and
+  the columns of a data_table, are all different. No two controls in
+  the view write the same column. Each row_viewer field shows a
+  different column. page_size is an integer 1 to 200 (default 25).
+  sample_size is an integer 1 to 100 (default 20). min and max are
+  finite numbers, and min is at most max. The tree is at most 8 levels
+  deep and has at most 200 nodes (fields and columns do not count). The
+  pane reports the first error with its path and one code: json,
+  not_object, version, unknown_component, unknown_prop, missing_prop,
+  bad_prop, duplicate_column, no_controls or too_large.
+  An app is JSON ``{"manifest": {...}, "files": {"<path>": "<text>"}}``
+  with no other top-level key. The manifest keys are mode, build,
+  output_dir, image and network; any other key is rejected. mode is
+  bundle (the default). build is a shell command. network is true or
+  false (default false); the build runs with no network unless the
+  manifest sets "network": true. image is basic (the default) or
+  ``{"dockerfile": "<path>"}`` with that Dockerfile in files, and a
+  Dockerfile needs a build command. files holds at least one path to
+  text, at most 50 MB in total, and no path is both a file and a
+  folder. Each path and output_dir is relative and stays in the tree:
+  no leading /, no .., no backslash. The sandbox runs the build command
+  once for each version, for at most 15 minutes, and keeps output_dir
+  (default dist), at most 10 MB, which needs an index.html. With no
+  build command, the files are the bundle, and output_dir (default .)
+  needs an index.html. An app has no server and opens
+  no port. Its page gets data only through the bridge, and its assets
+  use relative paths (./app.js, never /app.js).
   A page gets Skynet data only through the bridge API on
-  ``window.skynet``. Only html and react pages can call it. These are
+  ``window.skynet``. Only html, react and app pages can call it. These are
   its only calls. Each returns a Promise; a failed call rejects with an
   Error whose ``code`` names the reason (for example
   no_dataset, conflict, budget_needed, cap_reached, no_credit) and whose
@@ -3342,7 +3392,8 @@ Capabilities worth knowing about:
     (1 to 500 rows; rev from the read; values maps a column to its new
     value, and a new column is added) and returns ``{written, columns,
     created_columns, revs}``; revs maps each row id to its new rev for
-    the next write. The write is all or nothing: a row that changed
+    the next write. One call adds at most 20 new columns; columns the
+    dataset has do not count. The write is all or nothing: a row that changed
     after the read fails it with conflict, and ``detail`` holds its
     row_id, current (all its values now) and rev.
   - ``window.skynet.storage.get(key)`` returns ``{key, found, value}``.
@@ -3388,12 +3439,24 @@ Capabilities worth knowing about:
   - ``window.skynet.jobs.list()`` returns this artifact's jobs, newest
     first, each with status, progress, summary and cost_cents.
   Never call the network from
-  artifact code (no fetch, no request to an outside URL); an app calls
-  only its own server. To bind a
+  artifact code (no fetch, no request to an outside URL). To bind a
   dataset, send its id from ``list_datasets_for_agent`` as dataset_id
   when you create the artifact. Only a dataset with the owner role
-  binds; a dataset shared with the user does not. For labeling and data
-  views, write an html or react page. Labels are dataset columns that a run can read.
+  binds; a dataset shared with the user does not.
+  When the user asks to tag or label a dataset, create a component_view
+  artifact with the default labeling view ``{"version": 1,
+  "label_column": "label", "children": [{"type": "filter_bar"},
+  {"type": "progress"}, {"type": "row_viewer"}, {"type":
+  "label_controls", "controls": [{"column": "label", "control":
+  "single", "options": ["<label 1>", "<label 2>"]}]}]}``, with the
+  user's distinct labels as options. When the user names no labels,
+  ask for them in one short question first. To have a model suggest and check labels, add
+  ai_help and judge children with an exact model slug. To bind the
+  data, send the dataset's id from ``list_datasets_for_agent`` as
+  dataset_id; when no saved dataset fits, create the view with no
+  dataset, and the view asks the user for one. For other data views,
+  write a component_view when the kit fits, or else an html or react
+  page. Labels are dataset columns that a run can read.
   Every page supports Hebrew and right-to-left text: set the text
   direction from the language, use start and end in place of left and
   right, and keep code left-to-right. Never put a secret, a token, a
@@ -3677,6 +3740,10 @@ _TURN_TOOL_RULES = frozenset(
     }
 )
 _BACKTICKED_NAME = re.compile(r"``(\w+)``")
+# A rule that gives way to a newer path when the turn offers that path's tool.
+# While artifacts are on, a label request makes the kit's labeling view, not
+# the old tagger (SKY-1071); SKY-1058 removes the tagger and this entry.
+_RULES_REPLACED_BY = {"* Starting tagging:": "create_artifact"}
 SCREEN_FOCUS: dict[str, str] = {
     "brief": (
         "Brief: get what the run should improve, in the user's words, into ``task_objective``, and any "
@@ -3763,6 +3830,9 @@ SCREEN_FOCUS: dict[str, str] = {
 def callable_rules(instructions: str, tool_names: Collection[str]) -> str:
     """Drop each rule that names a tool of :data:`_TURN_TOOL_RULES` this turn cannot call.
 
+    Also drop each rule of :data:`_RULES_REPLACED_BY` whose newer path the
+    turn offers.
+
     Args:
         instructions: The prompt. A rule is a line that starts with ``* ``,
             with the indented lines after it.
@@ -3775,9 +3845,12 @@ def callable_rules(instructions: str, tool_names: Collection[str]) -> str:
     rule: list[str] = []
 
     def close_rule() -> None:
-        """Keep the open rule unless it names a tool the turn lacks."""
+        """Keep the open rule unless it names a tool the turn lacks or the turn offers its newer path."""
         named = set(_BACKTICKED_NAME.findall("\n".join(rule)))
-        if not (named & _TURN_TOOL_RULES) - set(tool_names):
+        replaced = bool(rule) and any(
+            rule[0].startswith(head) and tool in tool_names for head, tool in _RULES_REPLACED_BY.items()
+        )
+        if not replaced and not (named & _TURN_TOOL_RULES) - set(tool_names):
             kept.extend(rule)
         rule.clear()
 
