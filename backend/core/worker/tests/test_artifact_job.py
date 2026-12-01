@@ -39,6 +39,7 @@ from ..artifact_job import (
     run_next_artifact_job,
     stop_artifact_jobs,
     sweep_lost_artifact_jobs,
+    tool_line,
 )
 
 _OWNER = "owner@example.test"
@@ -1007,3 +1008,54 @@ def test_report_progress_ignores_a_bool_count(engine: Engine) -> None:
     )
     _run(engine, make_box(FakeSession(), lambda _body: next(replies)))
     assert jobs.get(_OWNER, job_id).progress == {"text": "t", "done": None, "total": 3}
+
+
+def test_an_agent_job_writes_one_output_line_for_each_tool_call(engine: Engine) -> None:
+    """Each tool call adds one line with the tool name and a short argument summary (SKY-1069)."""
+    jobs, job_id = _job(engine, _AGENT)
+    replies = iter(
+        [
+            {
+                "role": "assistant",
+                "content": "plan",
+                "tool_calls": [
+                    {
+                        "id": "a",
+                        "function": {"name": "write_file", "arguments": '{"path": "x.py", "content": "SECRET"}'},
+                    },
+                    {"id": "b", "function": {"name": "run_command", "arguments": '{"command": "python x.py"}'}},
+                ],
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "c", "function": {"name": "finish", "arguments": '{"summary": "done"}'}}],
+            },
+        ]
+    )
+    _run(engine, make_box(FakeSession(), lambda _body: next(replies)))
+    text, *_ = jobs.output(_OWNER, job_id, 0, 10_000)
+    assert text == "plan\n> write_file x.py\n> run_command python x.py\n> finish\n"
+    assert "SECRET" not in text
+
+
+@pytest.mark.parametrize(
+    ("args", "line"),
+    [
+        (
+            {"command": "curl -H 'Authorization: Bearer abc123' $U"},
+            "> run_command curl -H 'Authorization: [hidden] $U\n",
+        ),
+        ({"command": "echo skyj_job.secret done"}, "> run_command echo [hidden] done\n"),
+        ({"command": "a\n  b"}, "> run_command a b\n"),
+    ],
+)
+def test_a_tool_line_hides_tokens_and_keeps_one_line(args: dict[str, Any], line: str) -> None:
+    """A tool line masks job tokens and bearer values and folds new lines (SKY-1069)."""
+    assert tool_line("run_command", args) == line
+
+
+def test_a_long_tool_line_is_cut() -> None:
+    """A long argument is cut so the line stays short."""
+    line = tool_line("run_command", {"command": "x" * 1000})
+    assert len(line) == artifact_job.TOOL_LINE_CHARS + 1
+    assert line.endswith("…\n")

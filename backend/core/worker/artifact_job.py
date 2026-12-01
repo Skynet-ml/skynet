@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -53,7 +54,7 @@ from ..exceptions import ServiceError
 from ..sandbox.sweep import stop_job_sandboxes
 from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSession, SandboxSpec
-from ..storage.artifacts import ArtifactJobRecord, ArtifactJobStore, ArtifactStore
+from ..storage.artifacts import JOB_TOKEN_PREFIX, ArtifactJobRecord, ArtifactJobStore, ArtifactStore
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,14 @@ AGENT_SYSTEM = (
     "as a Bearer header to the artifact bridge routes to read or write the artifact's data and storage, "
     "or to call a model. When the task is done, call ``finish`` with a short summary."
 )
+
+TOOL_LINE_CHARS = 200
+# The argument that names each tool call in the job's output. ``write_file`` shows only its path:
+# the content can be long and can hold anything the model wrote.
+_TOOL_LINE_ARGS = {"run_command": "command", "read_file": "path", "write_file": "path", "report_progress": "text"}
+# The job's own token reaches the model through the sandbox, so a command can carry it; the
+# output is shown in the pane and read by the chat agent.
+_SECRET = re.compile(rf"{re.escape(JOB_TOKEN_PREFIX)}\S+|(?i:bearer)\s+\S+")
 
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "run_command": {
@@ -370,6 +379,25 @@ def _run_script(jobs: ArtifactJobStore, record: ArtifactJobRecord, box: JobBox) 
     return "completed", None, sink.tail
 
 
+def tool_line(name: str, args: Mapping[str, Any]) -> str:
+    """Build the output line of one agent tool call: the tool name and a short argument summary.
+
+    Args:
+        name: The tool name.
+        args: The tool arguments.
+
+    Returns:
+        One line, with job tokens and bearer values masked, at most ``TOOL_LINE_CHARS`` long.
+    """
+    key = _TOOL_LINE_ARGS.get(name)
+    detail = " ".join(str(args.get(key) or "").split()) if key else ""
+    line = f"> {name[:60]}" + (f" {detail}" if detail else "")
+    line = _SECRET.sub("[hidden]", line)
+    if len(line) > TOOL_LINE_CHARS:
+        line = line[: TOOL_LINE_CHARS - 1] + "…"
+    return line + "\n"
+
+
 def _tool_call(
     jobs: ArtifactJobStore,
     record: ArtifactJobRecord,
@@ -479,6 +507,7 @@ def _run_agent(
                 args = {}
             if not isinstance(args, dict):
                 args = {}
+            jobs.append_output(record.id, tool_line(name, args))
             if name == "finish":
                 return "completed", None, str(args.get("summary") or content)
             result = _tool_call(jobs, record, box, name, args, deadline - clock())

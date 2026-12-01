@@ -2,59 +2,31 @@
 
 import * as React from "react";
 
-import { getArtifactJob, stopArtifactJob } from "@/features/artifacts";
+import {
+  JobStatusIcon,
+  getArtifactJob,
+  jobReasonLabel,
+  jobStatusLabel,
+  jobTitle,
+  openArtifactJob,
+  refreshArtifactJobs,
+  stopArtifactJob,
+  useJobsPaneListening,
+} from "@/features/artifacts";
 import { formatCentsUsd } from "@/features/billing";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
-import { CheckCircle, CircleNotch, Globe, Hourglass, Square, Warning } from "@/shared/ui/icons";
+import { Globe, Info, Square } from "@/shared/ui/icons";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
 
-import {
-  artifactJob,
-  isActiveJob,
-  isLostJob,
-  jobCanChange,
-  type ArtifactJobStatus,
-  type ArtifactJobView,
-} from "../lib/tool-results";
+import { artifactJob, isActiveJob, isLostJob, jobCanChange, type ArtifactJobView } from "../lib/tool-results";
 
 import { ToolCallRow } from "./ToolCallRow";
 
 // A job runs for minutes to hours; a read every few seconds keeps its card current.
 const POLL_MS = 4000;
-
-// The end reasons the worker writes (SKY-1053). Another reason shows no line.
-const REASONS: Record<string, () => string> = {
-  cap_reached: () => msg("artifacts.job.reason.cap_reached"),
-  worker_lost: () => msg("artifacts.job.reason.worker_lost"),
-  stopped_by_user: () => msg("artifacts.job.reason.stopped_by_user"),
-  time_limit: () => msg("artifacts.job.reason.time_limit"),
-  exit_code: () => msg("artifacts.job.reason.exit_code"),
-  step_limit: () => msg("artifacts.job.reason.step_limit"),
-  model_failed: () => msg("artifacts.job.reason.model_failed"),
-  budget_needed: () => msg("artifacts.job.reason.budget_needed"),
-  no_funds: () => msg("artifacts.job.reason.no_funds"),
-  unavailable: () => msg("artifacts.job.reason.unavailable"),
-};
-
-const STATUS_LABELS: Record<ArtifactJobStatus, () => string> = {
-  queued: () => msg("artifacts.job.status.queued"),
-  running: () => msg("artifacts.job.status.running"),
-  completed: () => msg("artifacts.job.status.completed"),
-  failed: () => msg("artifacts.job.status.failed"),
-  stopped: () => msg("artifacts.job.status.stopped"),
-};
-
-function StatusIcon({ status }: { status: ArtifactJobStatus }) {
-  const cls = "size-4 shrink-0";
-  if (status === "running") return <CircleNotch className={`${cls} animate-spin text-muted-foreground`} aria-hidden />;
-  if (status === "queued") return <Hourglass className={`${cls} text-muted-foreground`} aria-hidden />;
-  if (status === "completed") return <CheckCircle className={`${cls} text-muted-foreground`} aria-hidden />;
-  if (status === "stopped") return <Square className={`${cls} text-muted-foreground`} aria-hidden />;
-  return <Warning className={`${cls} text-destructive`} aria-hidden />;
-}
 
 /**
  * Keep a job current: read it again every few seconds while it can still change.
@@ -111,11 +83,20 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
   const [job, lost, setJob] = useLiveJob(initial);
   const [stopping, setStopping] = React.useState(false);
   const [stopFailed, setStopFailed] = React.useState(false);
+  const paneListens = useJobsPaneListening();
+  // A started job goes into the pane's Background tab at once, not at the pane's next read. A chat
+  // with many ended cards must not send a read for each card when it loads, so the mount reads only
+  // for an active job; after the mount each status change reads.
+  const seenStatus = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const first = seenStatus.current === null;
+    seenStatus.current = job.status;
+    if (!first || isActiveJob(job.status)) refreshArtifactJobs();
+  }, [job.status]);
   // A lost job has no state to show and nothing to stop.
   const active = isActiveJob(job.status) && !lost;
-  const title =
-    job.title || msg(job.kind === "agent" ? "artifacts.job.kind.agent" : "artifacts.job.kind.script");
-  const reason = job.reason ? REASONS[job.reason]?.() : undefined;
+  const title = jobTitle(job);
+  const reason = jobReasonLabel(job.reason);
   const progress = job.progress;
   const counts =
     progress && progress.done !== null && progress.total !== null
@@ -141,7 +122,7 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
   return (
     <div className="w-full space-y-2 rounded-xl border border-border bg-card px-3 py-2 text-start">
       <div className="flex items-center gap-2">
-        {!lost && <StatusIcon status={job.status} />}
+        {!lost && <JobStatusIcon status={job.status} />}
         <span dir="auto" className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
           {title}
         </span>
@@ -153,7 +134,7 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
         )}
         {!lost && (
           <Badge variant="secondary" size="sm" role="status">
-            {STATUS_LABELS[job.status]()}
+            {jobStatusLabel(job.status)}
           </Badge>
         )}
       </div>
@@ -178,6 +159,12 @@ function JobBody({ initial }: { initial: ArtifactJobView }) {
               amount: formatCentsUsd(job.costCents, getActiveIntlLocale()),
             })}
         </span>
+        {paneListens && !lost && (
+          <Button type="button" variant="ghost" size="xs" onClick={() => openArtifactJob(job.id)}>
+            <Info aria-hidden />
+            {msg("artifacts.jobs_tab.details")}
+          </Button>
+        )}
         {active && (
           <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
             <Square aria-hidden />

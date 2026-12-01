@@ -63,6 +63,7 @@ from ...sandbox.image_build import (
 from ...sandbox.image_registry import image_owner, image_registry
 from ...storage.artifacts import (
     ArtifactRecord,
+    RuntimeJobRecord,
     claim_runtime_build,
     find_runtime_job,
     save_runtime_job,
@@ -325,6 +326,44 @@ def parse_app(content: str) -> AppSource:
     if build is None and (_ENTRY if output == "." else posixpath.join(output, _ENTRY)) not in files:
         raise ManifestError(f"an app with no build command needs {_ENTRY} in output_dir")
     return AppSource(Manifest(build, output, dockerfile=dockerfile, network=network), files)
+
+
+def _for_artifact(artifact: ArtifactRecord, app: AppSource) -> AppSource:
+    """Turn off a shared app's network until its receiver turns it on (SKY-1057).
+
+    The sharer writes the manifest, so its ``network`` flag alone must not open
+    the receiver's build box.
+
+    Args:
+        artifact: The artifact, with its setup stage.
+        app: The parsed app.
+
+    Returns:
+        The app, with the manifest's network off when the receiver did not turn it on.
+    """
+    if artifact.setup_state is None or artifact.network_enabled or not app.manifest.network:
+        return app
+    return replace(app, manifest=replace(app.manifest, network=False))
+
+
+def _other_network(row: RuntimeJobRecord, network: bool) -> bool:
+    """Tell whether a failed build ran with the other network setting.
+
+    A receiver can turn a shared app's network on after a build failed
+    without it, so that failure must not stay the version's result (SKY-1057).
+    A row from before SKY-1057 has no network key; it counts as a match, so
+    a kept failure stays kept and no paid build starts again.
+
+    Args:
+        row: The version's newest build row.
+        network: Whether the build now has the network.
+
+    Returns:
+        True for a failure kept under the other network setting.
+    """
+    return (
+        row.status not in ("built", "building") and "network" in row.request and bool(row.request["network"]) != network
+    )
 
 
 def _ticket_key(settings: Settings) -> bytes:
@@ -786,13 +825,18 @@ class ArtifactRuntime:
         Raises:
             ManifestError: The content is not a valid app.
         """
-        app = parse_app(content)
+        app = _for_artifact(artifact, parse_app(content))
         base = RuntimeState("built", version, app.manifest.network)
         if app.manifest.build is None:
             return base
         row = find_runtime_job(self._engine, artifact.id, "build", version)
         # A stopped process leaves its build "building"; "stopped" makes the pane open it again.
-        if row is None or (row.status == "building" and row.updated_at < self._stale_before()):
+        # So does a failure under the other network setting, which the next open builds again.
+        if (
+            row is None
+            or (row.status == "building" and row.updated_at < self._stale_before())
+            or _other_network(row, app.manifest.network)
+        ):
             return replace(base, state="stopped")
         tail = (row.result or {}).get("log_tail")
         return replace(base, state=row.status, error_code=row.error_code, log_tail=tail)
@@ -814,7 +858,7 @@ class ArtifactRuntime:
             AccountFundsError: The account has no funds for a budget.
             CapReachedError: The budget is spent to its cap.
         """
-        app = parse_app(content)
+        app = _for_artifact(artifact, parse_app(content))
         base = RuntimeState("built", version, app.manifest.network)
         if app.manifest.build is None:
             return base
@@ -823,12 +867,17 @@ class ArtifactRuntime:
         if row is not None and row.status == "building" and row.updated_at >= stale:
             return replace(base, state="building")
         # A transient failure or a deployment refusal is not the app's fault, so the next open builds again.
-        if row is not None and row.status != "building" and row.error_code not in _RETRYABLE:
+        if (
+            row is not None
+            and row.status != "building"
+            and row.error_code not in _RETRYABLE
+            and not _other_network(row, app.manifest.network)
+        ):
             return replace(
                 base, state=row.status, error_code=row.error_code, log_tail=(row.result or {}).get("log_tail")
             )
         budget = self._budget(artifact)
-        request = {"runtime": "build", "version": version}
+        request = {"runtime": "build", "version": version, "network": app.manifest.network}
         job_id = claim_runtime_build(
             self._engine,
             artifact_id=artifact.id,
@@ -836,6 +885,7 @@ class ArtifactRuntime:
             version=version,
             fresh_after=stale,
             retry_codes=_RETRYABLE,
+            network=app.manifest.network,
         )
         if job_id is None:
             return replace(base, state="building")

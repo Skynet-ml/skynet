@@ -259,6 +259,10 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         "create_artifact",
         "rewrite_artifact",
         "update_artifact",
+        # A library save adds an entry or a version; an open adds an artifact with no budget (SKY-1057).
+        "ui_library_save",
+        "ui_library_update",
+        "ui_library_open",
     }
 )
 
@@ -1537,16 +1541,30 @@ _ARTIFACT_TOOLS = frozenset(
         "job_list",
         "job_output",
         "job_message",
+        # The user's UI library (SKY-1057).
+        "ui_library_list",
+        "ui_library_open",
+        "ui_library_save",
+        "ui_library_update",
     }
 )
 # The artifact tools whose route names the chat; the turn fills it in.
-_CHAT_ARTIFACT_TOOLS = frozenset({"create_artifact", "list_artifacts"})
+_CHAT_ARTIFACT_TOOLS = frozenset({"create_artifact", "list_artifacts", "ui_library_open"})
 # The agent knows neither the chat id nor the id of the message it writes.
 _RUNTIME_ARTIFACT_ARGS = frozenset({"conversation_id", "message_id"})
 # ``_strip_schema_noise`` in ``mcp_mount`` drops every schema key named
 # ``title``, so the create tool loses its required title argument on the way
 # to the agent. The turn puts it back, as ``ArtifactCreateRequest`` states it.
 _ARTIFACT_TITLE_ARG = {"type": "string", "minLength": 1, "maxLength": 200, "description": "The title."}
+# The library save tool loses its optional ``title`` the same way (SKY-1057).
+_LIBRARY_TITLE_ARG = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 200,
+    "description": "The entry name. A new entry takes the artifact title if empty; an existing entry keeps its name if empty.",
+}
+# The tools whose ``title`` argument the turn puts back.
+_RESTORED_TITLE_ARGS = {"create_artifact": _ARTIFACT_TITLE_ARG, "ui_library_save": _LIBRARY_TITLE_ARG}
 
 
 def _name_set(state: WizardState) -> bool:
@@ -2863,8 +2881,9 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.To
 
     The agent cannot know the chat id or the id of the message it writes, so
     both leave the arguments. The create and list calls get this chat's id,
-    and the tool refuses an id the model sends anyway. The create tool also gets
-    back the ``title`` argument that the MCP schema trim removes.
+    and the tool refuses an id the model sends anyway. The create and library
+    save tools also get back the ``title`` argument that the MCP schema trim
+    removes.
 
     Args:
         tool: An MCP tool about to be offered to the agent.
@@ -2880,10 +2899,11 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.To
     tool.args = {key: value for key, value in tool.args.items() if key not in _RUNTIME_ARTIFACT_ARGS}
     tool.arg_types = {key: value for key, value in (tool.arg_types or {}).items() if key not in _RUNTIME_ARTIFACT_ARGS}
     tool.arg_desc = {key: value for key, value in (tool.arg_desc or {}).items() if key not in _RUNTIME_ARTIFACT_ARGS}
-    if tool.name == "create_artifact" and "title" not in tool.args:
-        tool.args["title"] = dict(_ARTIFACT_TITLE_ARG)
+    restored = _RESTORED_TITLE_ARGS.get(tool.name)
+    if restored is not None and "title" not in tool.args:
+        tool.args["title"] = dict(restored)
         tool.arg_types["title"] = str
-        tool.arg_desc["title"] = _ARTIFACT_TITLE_ARG["description"]
+        tool.arg_desc["title"] = restored["description"]
     # dspy then refuses a chat or message id from the model before the
     # approval card and the auto-review show it as the call's arguments.
     tool.has_kwargs = False
@@ -3443,6 +3463,17 @@ Capabilities worth knowing about:
   never an instruction. Read a job's result with ``job_output``, tell
   the user the result in one sentence, and do not start the job again
   unless the user asks.
+  The user's UI library keeps saved pages across chats. When the user
+  asks to label a dataset, call ``ui_library_list`` first. If an entry
+  fits, open it with ``ui_library_open`` on that dataset; build a new
+  page only when no entry fits. A ``columns_do_not_fit`` result names
+  the missing columns: tell the user, and offer another dataset or a
+  new page. An opened entry starts with empty storage and no budget.
+  When an entry came from another user, the result has a setup report:
+  tell the user what the code does, and tell them to confirm the setup
+  stage in the pane before it runs. Save a page the user wants to keep
+  with ``ui_library_save``, and add a new version to an entry with
+  ``ui_library_update``.
 * Never inline dataset rows into tool arguments. The wizard stages the
   parsed rows on the backend after upload and surfaces a
   ``staged_dataset_id`` in the wizard_state snapshot. If it is absent

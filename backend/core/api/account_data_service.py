@@ -56,7 +56,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, inspect, select, text, update
+from sqlalchemy import case, delete, inspect, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
@@ -77,6 +77,7 @@ from ..storage.models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
     ArtifactVersionModel,
@@ -455,6 +456,89 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
         )
 
+    library_entries = session.scalars(
+        select(ArtifactLibraryEntryModel)
+        .where(ArtifactLibraryEntryModel.username == username)
+        .order_by(ArtifactLibraryEntryModel.created_at, ArtifactLibraryEntryModel.id)
+    ).all()
+    library_out = []
+    for entry in library_entries:
+        library_versions = session.scalars(
+            select(ArtifactLibraryVersionModel)
+            .where(ArtifactLibraryVersionModel.entry_id == entry.id)
+            .order_by(ArtifactLibraryVersionModel.number)
+        ).all()
+        library_out.append(
+            {
+                "id": entry.id,
+                "kind": entry.kind,
+                "title": entry.title,
+                "shared_by": entry.shared_by,
+                "latest_version": entry.latest_version,
+                "created_at": _iso(entry.created_at),
+                "updated_at": _iso(entry.updated_at),
+                "versions": [
+                    {
+                        "number": version.number,
+                        "content": version.content,
+                        "manifest": version.manifest,
+                        "created_at": _iso(version.created_at),
+                    }
+                    for version in library_versions
+                ],
+            }
+        )
+
+    # The sender sees a decline as a share that waits, as in the app, so the
+    # export does not tell that the receiver's account exists (SKY-1057).
+    sent_shares = session.scalars(
+        select(ArtifactShareModel)
+        .where(ArtifactShareModel.created_by == username)
+        .order_by(ArtifactShareModel.created_at, ArtifactShareModel.id)
+    ).all()
+    # Match the in-app inbox: only shares that reached this account, and no
+    # stopped share. A share to the email before the account existed, or one
+    # that the owner stopped, never reached the receiver (SKY-1057).
+    received_shares = session.scalars(
+        select(ArtifactShareModel)
+        .where(ArtifactShareModel.recipient_username == username, ArtifactShareModel.status != "stopped")
+        .order_by(ArtifactShareModel.created_at, ArtifactShareModel.id)
+    ).all()
+    shares_out = {
+        "sent": [
+            {
+                "id": share.id,
+                "artifact_id": share.artifact_id,
+                "version_number": share.version_number,
+                "recipient_email": share.recipient_email,
+                "kind": share.kind,
+                "title": share.title,
+                "content": share.content,
+                "manifest": share.manifest,
+                "status": "pending" if share.status == "declined" else share.status,
+                "created_at": _iso(share.created_at),
+                "responded_at": None if share.status == "declined" else _iso(share.responded_at),
+            }
+            for share in sent_shares
+        ],
+        "received": [
+            {
+                "id": share.id,
+                "shared_by": share.created_by,
+                "version_number": share.version_number,
+                "kind": share.kind,
+                "title": share.title,
+                # A declined share keeps no code for the receiver, as in the app.
+                "content": share.content if share.status != "declined" else None,
+                "manifest": share.manifest if share.status != "declined" else None,
+                "status": share.status,
+                "created_at": _iso(share.created_at),
+                "responded_at": _iso(share.responded_at),
+            }
+            for share in received_shares
+        ],
+    }
+
     customer = session.get(BillingCustomerModel, username)
     ledger = session.scalars(
         select(WalletLedgerModel).where(WalletLedgerModel.username == username).order_by(WalletLedgerModel.created_at)
@@ -651,6 +735,8 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "tagging_sessions": tagging_out,
         "agent_conversations": conversations_out,
         "artifacts": artifacts_out,
+        "artifact_library": library_out,
+        "artifact_shares": shares_out,
         "setup_draft": setup_draft,
         "chat_media": chat_media,
         "billing": billing,
@@ -817,8 +903,23 @@ def delete_account(
     # artifacts of other accounts (library entries, shares, jobs, grants) go too.
     artifact_ids = list(session.scalars(select(ArtifactModel.id).where(ArtifactModel.username == username)))
     deleted += delete_artifact_rows(session, artifact_ids)
+    # Versions cascade from their entry in Postgres; SQLite runs with foreign keys off.
+    entry_ids = select(ArtifactLibraryEntryModel.id).where(ArtifactLibraryEntryModel.username == username)
+    _run_delete(delete(ArtifactLibraryVersionModel).where(ArtifactLibraryVersionModel.entry_id.in_(entry_ids)))
     _run_delete(delete(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.username == username))
     _run_delete(delete(ArtifactShareModel).where(ArtifactShareModel.created_by == username))
+    # A share to this address holds the address even when no account matched it.
+    _run_delete(
+        delete(ArtifactShareModel).where(
+            or_(ArtifactShareModel.recipient_username == username, ArtifactShareModel.recipient_email == username)
+        )
+    )
+    # Receivers keep the UIs this account shared, but not its address. An empty
+    # sender still opens the setup stage, which keys on a non-null sender, and the
+    # library shows no sender line for it (SKY-1057).
+    _run_anonymize(
+        update(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.shared_by == username).values(shared_by="")
+    )
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 

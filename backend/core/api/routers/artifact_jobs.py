@@ -9,6 +9,10 @@ The ``agent``-tagged routes are the generalist's job tools: ``job_start``,
 card polls the untagged ``GET /artifact-jobs/{id}``. The artifact page starts
 and stops jobs through the bridge, which shares :func:`start_job`.
 
+The pane's background tab (SKY-1069) reads ``job_list`` with a chat filter
+and the untagged ``GET /artifact-jobs/runs``, the optimization runs of the
+same chat. Runs and jobs are separate objects with separate actions.
+
 Hidden from the public Scalar reference.
 """
 
@@ -34,6 +38,7 @@ from ...storage.artifacts import (
     ArtifactNotFoundError,
     ArtifactStore,
     ArtifactTextUnstorableError,
+    ChatRunRecord,
     is_storable,
     job_view,
 )
@@ -122,6 +127,33 @@ class ArtifactJobOutputResponse(BaseModel):
     offset: int = Field(description="Where the text starts; later than asked when the kept tail dropped that part.")
     next_offset: int = Field(description="Send it back as ``offset`` to read on.")
     total: int = Field(description="All output so far, in characters.")
+
+
+# One optimization run that the chat started, for the pane's runs section.
+class ChatRunResponse(BaseModel):
+    id: str
+    name: str
+    status: str
+    message: str | None = Field(description="The run's last status line.")
+    created_at: str
+
+
+def _run(record: ChatRunRecord) -> ChatRunResponse:
+    """Build the response of one chat run.
+
+    Args:
+        record: The run.
+
+    Returns:
+        The response.
+    """
+    return ChatRunResponse(
+        id=record.id,
+        name=record.name,
+        status=record.status,
+        message=record.message,
+        created_at=record.created_at.isoformat(),
+    )
 
 
 def _job(record: ArtifactJobRecord) -> ArtifactJobResponse:
@@ -287,13 +319,16 @@ def stop_job(engine: Engine, user: AuthenticatedUser, job_id: str, artifact_id: 
         raise _job_not_found() from None
 
 
-def list_jobs(engine: Engine, user: AuthenticatedUser, artifact_id: str | None) -> list[ArtifactJobRecord]:
+def list_jobs(
+    engine: Engine, user: AuthenticatedUser, artifact_id: str | None, conversation_id: str | None = None
+) -> list[ArtifactJobRecord]:
     """List the caller's jobs, newest first.
 
     Args:
         engine: The database.
         user: The caller.
         artifact_id: Only this artifact's jobs, or None for all.
+        conversation_id: Only this chat's jobs, or None for all; another user's chat gives none.
 
     Returns:
         The jobs.
@@ -303,8 +338,10 @@ def list_jobs(engine: Engine, user: AuthenticatedUser, artifact_id: str | None) 
     """
     if artifact_id is not None and not is_storable(artifact_id):
         raise _artifact_not_found()
+    if conversation_id is not None and not is_storable(conversation_id):
+        return []
     try:
-        return ArtifactJobStore(engine).list_jobs(user.username, artifact_id)
+        return ArtifactJobStore(engine).list_jobs(user.username, artifact_id, conversation_id=conversation_id)
     except ArtifactNotFoundError:
         raise _artifact_not_found() from None
 
@@ -352,17 +389,43 @@ def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
     def job_list(
         user: AuthenticatedUserDep,
         artifact_id: Annotated[str | None, Query(max_length=MAX_ARTIFACT_ID_CHARS)] = None,
+        conversation_id: Annotated[str | None, Query(max_length=MAX_ARTIFACT_ID_CHARS)] = None,
     ) -> list[ArtifactJobResponse]:
         """List the caller's jobs, newest first.
 
         Args:
             user: The caller.
             artifact_id: Only this artifact's jobs.
+            conversation_id: Only the jobs of this chat's artifacts.
 
         Returns:
             The jobs.
         """
-        return [_job(record) for record in list_jobs(engine, user, artifact_id)]
+        return [_job(record) for record in list_jobs(engine, user, artifact_id, conversation_id)]
+
+    # Before ``/artifact-jobs/{job_id}``, which would read ``runs`` as a job id.
+    @router.get(
+        "/artifact-jobs/runs",
+        response_model=list[ChatRunResponse],
+        operation_id="list_chat_runs",
+        summary="List the optimization runs of one chat for the background tab",
+    )
+    def chat_runs(
+        user: AuthenticatedUserDep,
+        conversation_id: Annotated[str, Query(min_length=1, max_length=MAX_ARTIFACT_ID_CHARS)],
+    ) -> list[ChatRunResponse]:
+        """List the runs that the caller's chat started, newest first.
+
+        Args:
+            user: The caller.
+            conversation_id: The chat.
+
+        Returns:
+            The runs; empty for another user's chat.
+        """
+        if not is_storable(conversation_id):
+            return []
+        return [_run(record) for record in jobs.list_chat_runs(user.username, conversation_id)]
 
     @router.get(
         "/artifact-jobs/{job_id}",
