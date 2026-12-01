@@ -76,10 +76,11 @@ from ..service_gateway.optimization.blackbox.repo_constraints import (
 )
 from ..service_gateway.optimization.blackbox.service import engine_catalog, validate_job
 from ..storage.models import McpRunDraftModel
+from .agent_engine import fill_proposer_host_cli
 from .auth import AuthenticatedUser
 from .errors import DomainError
 from .mcp_oauth import SCOPE_READ, SCOPE_WRITE
-from .model_billing import routes_through_openrouter
+from .model_billing import normalize_model_token_sources, routes_through_openrouter
 from .preflight_execution import WizardPreflightRequest
 from .remote_mcp import _domain_tool_error, _request_locale, _user
 from .repo_judge import (
@@ -101,6 +102,7 @@ from .routers.models import box_hold_cents, call_hold_cents
 from .routers.setup_billing import bills_setup_from_wallet
 from .routers.submissions import (
     _BLACKBOX_WORKFLOW,
+    _admit_byok_models,
     _enforce_balance,
     staged_repo_cases,
     submit_repo_payload,
@@ -1130,6 +1132,9 @@ def preflight_draft(
 
     Returns:
         The setup check result and the next tool.
+
+    Raises:
+        DomainError: 400 when a BYOK-only account picks a managed model, before any balance check or budget.
     """
     request, _key, budget_key = _ready_request(
         spec,
@@ -1140,6 +1145,19 @@ def preflight_draft(
         user,
         job_store=job_store,
         http_client=http_client,
+    )
+    # The BYOK gate runs before the balance gate and the budget, so a BYOK-only account
+    # gets the BYOK refusal and no budget row (SKY-960). A copy keeps the request as the
+    # check reads it; the check runs the same gate again.
+    gated = request.model_copy(deep=True)
+    fill_proposer_host_cli(job_store, user.username, gated)
+    configs, _ = normalize_model_token_sources(gated)
+    _admit_byok_models(
+        job_store,
+        user.username,
+        configs,
+        gated.reflection_model_settings,
+        bool(gated.shinka and gated.shinka.novelty),
     )
     budgets = BudgetService(engine=job_store.engine)
     try:
