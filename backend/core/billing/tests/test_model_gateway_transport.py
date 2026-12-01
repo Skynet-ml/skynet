@@ -35,7 +35,7 @@ from core.api.preflight_execution import _verify_model_routes
 from core.billing import guest_model_proxy, mcp_oauth_client, model_dispatch
 from core.billing import model_gateway as gateway_module
 from core.billing.budgets import BudgetInsufficientError, BudgetService
-from core.billing.byok_upstreams import UPSTREAMS
+from core.billing.byok_upstreams import OPENROUTER, UPSTREAMS
 from core.billing.env_connectors import CONNECTOR_ROUTES_KEY, CONNECTORS, CONNECTORS_KEY
 from core.billing.guest_model_proxy import MCP_TOKEN_ENV, METHOD_HEADER, SERVICES_ENV
 from core.billing.mcp_oauth_client import McpOAuthError
@@ -47,6 +47,7 @@ from core.billing.model_gateway import (
     ROUTE_KEY,
     SHINKA_EMBEDDING_MODEL,
     ModelGateway,
+    RouteCandidate,
 )
 from core.billing.model_mailbox import ModelMailbox, mailbox_empty_command, root_empty_command
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
@@ -2081,6 +2082,58 @@ def test_a_byok_model_call_is_recorded_with_no_cost(gateway: ModelGateway) -> No
     assert reply.status == 200
     (call,) = store.list_calls("job-1", NO_CANDIDATE_ID)
     assert (call["kind"], call["status"], call["cost_usd"]) == ("model", "ok", None)
+
+
+def test_a_byok_call_that_the_managed_route_answers_is_recorded_with_its_cost(gateway: ModelGateway) -> None:
+    """Record the managed charge of a BYOK call whose key was refused, and redact both keys (SKY-959).
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+    """
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Refuse the user's key, and answer the managed key with an echo of its credential.
+
+        Args:
+            request: The provider request.
+
+        Returns:
+            The catalog for a GET, the refusal, or the echo.
+        """
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": CATALOG})
+        if request.headers["authorization"] == "Bearer private-user-key":
+            return httpx.Response(401, json={"error": {"message": "bad key private-user-key"}})
+        return httpx.Response(
+            200,
+            json={
+                "id": "fixture-generation",
+                "usage": {"cost": "0.001"},
+                "echo": request.headers["authorization"],
+                "choices": [{"message": {"content": "OK"}}],
+            },
+        )
+
+    gateway._client.close()
+    gateway._client = httpx.Client(transport=httpx.MockTransport(provider))
+    store = _record_calls(gateway)
+    route = gateway.register(
+        model="fixture/text",
+        api_key="private-user-key",
+        role="task",
+        policy=ChargePolicy("byok_model"),
+        fallbacks=[RouteCandidate("fixture/text", _UPSTREAM_KEY, ChargePolicy("managed_model"), OPENROUTER)],
+    )
+    body = {"model": "fixture/text", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}
+
+    reply = gateway.dispatch_guest(route["token"], "/v1/chat/completions", body, {})
+
+    assert reply.status == 200
+    (call,) = store.list_calls("job-1", NO_CANDIDATE_ID)
+    spent = gateway.runtime.service.get(gateway.runtime.budget_id, "alice").setup_spent_cents
+    assert spent > 0
+    assert call["cost_usd"] == pytest.approx(float(spent) / 100)
+    assert _UPSTREAM_KEY not in json.dumps(call)
 
 
 def test_each_call_is_recorded_under_the_candidate_its_usage_tags_name(gateway: ModelGateway) -> None:
