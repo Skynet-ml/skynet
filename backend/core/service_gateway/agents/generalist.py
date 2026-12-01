@@ -85,11 +85,10 @@ from .attachment_sandbox import (
     FILE_TOOLS_PROMPT,
     REPO_CHECKOUT_PROMPT,
     WRITE_STDIN_TOOL,
-    CommandRunner,
-    charge_chat_sandbox,
     chat_file_loader,
     chat_runner,
     command_tools,
+    held_chat_runner,
 )
 from .auto_review import AutoReviewer
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
@@ -149,22 +148,6 @@ def _repo_checkout(state: dict[str, Any]) -> tuple[str, str, str] | None:
     if base and has_drafts(state):
         ref = base
     return f"{repository}@{ref}", repository, ref
-
-
-def _charge_checkout_box(target: FeedbackTarget, runner: CommandRunner) -> None:
-    """Charge the live time of a checkout chat's box after the turn, in a thread that the turn does not wait on.
-
-    Args:
-        target: The stored chat.
-        runner: The chat's command runner.
-    """
-    threading.Thread(
-        target=charge_chat_sandbox,
-        args=(target.engine, target.username, runner),
-        kwargs={"settlement_key": f"chat-sandbox:{target.conversation_id}:repo:{uuid.uuid4().hex}"},
-        name="chat-sandbox-charge",
-        daemon=True,
-    ).start()
 
 
 def _build_generalist_lm() -> dspy.LM:
@@ -4774,15 +4757,18 @@ async def _drive_generalist_agent(
             # The attached files stay readable there, next to the copy (SKY-997).
             files_prompt = FOLDER_FILES_PROMPT if file_tools else None
             file_tools = None
-        elif screen is not None and feedback_target is not None and (checkout := _repo_checkout(wizard_state)):
-            # The router's runner for attached files is this same cached runner, so both share one box.
-            runner = chat_runner(feedback_target.engine, feedback_target.username, feedback_target.conversation_id)
-            runner.set_repo(checkout[0], checkout_fetcher(github_token, *checkout[1:]))
-            if not file_tools:
-                # The router charges the box only for a chat with attached files, so this turn charges it.
-                file_tools = command_tools(runner)
-                stack.callback(_charge_checkout_box, feedback_target, runner)
-            files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
+        elif screen is not None and feedback_target is not None:
+            if (checkout := _repo_checkout(wizard_state)) is None:
+                # A cleared repository or another host removes repo/, so a new box does not download it again.
+                if (held := held_chat_runner(feedback_target.conversation_id)) is not None:
+                    held.set_repo(None, None)
+            else:
+                # The router made this same cached runner for the turn and charges its box (SKY-945).
+                runner = chat_runner(feedback_target.engine, feedback_target.username, feedback_target.conversation_id)
+                runner.set_repo(checkout[0], checkout_fetcher(github_token, *checkout[1:]))
+                if not file_tools:
+                    file_tools = command_tools(runner)
+                files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,

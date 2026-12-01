@@ -727,6 +727,16 @@ class LocalFolderBrowser(RepoBrowser):
 class RepoCheckoutError(RuntimeError):
     """A repository checkout that cannot go into a chat's workspace; the message is safe to show."""
 
+    def __init__(self, message: str, *, permanent: bool = False) -> None:
+        """Keep the message, and whether a new download of the same ref fails the same way.
+
+        Args:
+            message: The reason, safe to show.
+            permanent: True for a ref that is too large or that GitHub does not have.
+        """
+        super().__init__(message)
+        self.permanent = permanent
+
 
 def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> bytes:
     """Download one ref of a GitHub repository as a gzip tar archive.
@@ -754,11 +764,16 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
             url, provider=github.PROVIDER, headers=github._headers(token), max_bytes=REPO_TARBALL_BYTES
         )
     except DomainError as exc:
-        raise RepoCheckoutError(f"GitHub did not send {repository} at {ref or 'its default branch'}.") from exc
+        raise RepoCheckoutError(
+            f"GitHub did not send {repository} at {ref or 'its default branch'}.",
+            # Without a token GitHub hides a private repository as 404, and the user can still connect GitHub.
+            permanent=exc.status_code == 404 and token is not None,
+        ) from exc
     if truncated:
         raise RepoCheckoutError(
             f"{repository} is larger than {REPO_TARBALL_BYTES // 1024**2} MB compressed, "
-            "so it is too large for the chat workspace."
+            "so it is too large for the chat workspace.",
+            permanent=True,
         )
     return data
 
@@ -796,13 +811,15 @@ def checkout_tarball(data: bytes) -> bytes:
                 if entries > FOLDER_ENTRIES_MAX:
                     raise RepoCheckoutError(
                         f"The repository has more than {FOLDER_ENTRIES_MAX} entries, "
-                        "so it is too large for the chat workspace."
+                        "so it is too large for the chat workspace.",
+                        permanent=True,
                     )
                 # The offset counts headers, folders and dropped members too, not only the kept files.
                 if source.offset > REPO_CHECKOUT_BYTES:
                     raise RepoCheckoutError(
                         f"The repository holds more than {REPO_CHECKOUT_BYTES / 1024**3:g} GB of files, "
-                        "so it is too large for the chat workspace."
+                        "so it is too large for the chat workspace.",
+                        permanent=True,
                     )
                 parts = PurePosixPath(member.name).parts
                 if len(parts) < 2 or member.name.startswith("/") or ".." in parts:
@@ -819,6 +836,7 @@ def checkout_tarball(data: bytes) -> bytes:
                 target.addfile(info, source.extractfile(member))
     except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
         raise RepoCheckoutError("The repository archive from GitHub is not readable.") from exc
+    # With no buffer view open, CPython hands over the buffer itself here, not a copy.
     return out.getvalue()
 
 

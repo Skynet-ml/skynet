@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -303,6 +303,71 @@ def _checkout_note(exc: Exception) -> str:
     return f"Note: the repository checkout is not in the workspace at {REPO_FOLDER}/: {reason}\n\n"
 
 
+# The key of a Mac workspace that an earlier app process may have left a checkout in.
+_UNKNOWN_REPO = ""
+
+
+class _RepoSlot:
+    """Track a runner's chosen checkout, the key its workspace holds, and the failures that keep it out."""
+
+    def __init__(self, held: str | None) -> None:
+        """Start with no checkout chosen.
+
+        Args:
+            held: The key the workspace holds now; :data:`_UNKNOWN_REPO` when it is not known.
+        """
+        self.repo: tuple[str, RepoFetch] | None = None
+        self.held = held
+        self.failed: str | None = None
+        # A key that cannot fit or that GitHub does not have, and its note; no turn downloads it again.
+        self.refused: tuple[str, str] | None = None
+        self.note = ""
+
+    def choose(self, key: str | None, fetch: RepoFetch | None) -> None:
+        """Choose the checkout for the next command.
+
+        Args:
+            key: Names the repository and ref; None removes the checkout.
+            fetch: Builds the checkout's archive, in the backend.
+        """
+        self.repo = (key, fetch) if key is not None and fetch is not None else None
+        # A failed copy is tried again once each turn, so a short GitHub outage does not last the whole chat.
+        self.failed = None
+        if self.refused is not None and self.repo is not None and self.refused[0] == key:
+            self.note = self.refused[1]
+
+    def wanted(self) -> tuple[str, RepoFetch] | None:
+        """Return the checkout the workspace should hold.
+
+        Returns:
+            The chosen checkout, or None when none is chosen or it failed.
+        """
+        repo = self.repo
+        if repo is None or repo[0] == self.failed or (self.refused is not None and repo[0] == self.refused[0]):
+            return None
+        return repo
+
+    def fail(self, key: str, exc: Exception) -> None:
+        """Keep a failed copy out until the next turn, or for good when it can never fit.
+
+        Args:
+            key: The checkout that failed.
+            exc: The failure of the fetch or the copy.
+        """
+        self.held, self.failed, self.note = None, key, _checkout_note(exc)
+        if isinstance(exc, RepoCheckoutError) and exc.permanent:
+            self.refused = (key, self.note)
+
+    def take_note(self) -> str:
+        """Take the note for the next command's result.
+
+        Returns:
+            The note, or an empty string.
+        """
+        note, self.note = self.note, ""
+        return note
+
+
 class SandboxCommandRunner(SessionTable):
     """Run one web chat's commands in its own Vercel Sandbox."""
 
@@ -336,11 +401,7 @@ class SandboxCommandRunner(SessionTable):
         # Files that failed to copy into this box; they are not tried again until a new box opens.
         self._failed: set[str] = set()
         self._futures: dict[int, Future[ExecResult]] = {}
-        self._repo: tuple[str, RepoFetch] | None = None
-        # The checkout key in the box, and the key that failed to copy in this turn.
-        self._repo_in_box: str | None = None
-        self._repo_failed: str | None = None
-        self._repo_note = ""
+        self._repo = _RepoSlot(None)
         self._closed = False
         self._lifetime = sandbox_lifetime_seconds()
         # A command may run for its whole timeout, so a box opens again before a command could outlive it.
@@ -377,7 +438,7 @@ class SandboxCommandRunner(SessionTable):
             return f"Error: the file workspace did not open ({type(exc).__name__}). Try again later."
         if env is None:
             return "Error: this chat was deleted, so its file workspace is closed."
-        note, self._repo_note = self._repo_note, ""
+        note = self._repo.take_note()
         session = self.open()
         streamed: list[bool] = []
 
@@ -449,9 +510,7 @@ class SandboxCommandRunner(SessionTable):
             key: Names the repository and ref; None removes the checkout.
             fetch: Builds the checkout's archive, in the backend.
         """
-        self._repo = (key, fetch) if key is not None and fetch is not None else None
-        # A failed copy is tried again once each turn, so a short GitHub outage does not last the box's lifetime.
-        self._repo_failed = None
+        self._repo.choose(key, fetch)
 
     def take_charge_cents(self) -> int:
         """Take the cents the box's live time owes since the last charge.
@@ -506,7 +565,11 @@ class SandboxCommandRunner(SessionTable):
                 old, self._env = self._env, None
                 self._owed += self._box_cents(now) - self._box_charged
                 self._stop(old)
+            prefetched: tuple[str, bytes] | None = None
             if self._env is None:
+                self._repo.held = self._repo.failed = None
+                # The backend downloads the checkout before the box starts, so the user pays no box time for it.
+                prefetched = self._fetch_repo()
                 env = self._factory(self._conversation_id)
                 try:
                     sync_bridge.run(env.start)
@@ -516,7 +579,6 @@ class SandboxCommandRunner(SessionTable):
                     raise
                 self._env, self._box_started, self._box_charged = env, self._clock(), 0
                 self._copied, self._failed = set(), set()
-                self._repo_in_box = self._repo_failed = None
             env = self._env
             held, new = self._load_files(self._copied | self._failed)
             self._failed &= held
@@ -556,10 +618,26 @@ class SandboxCommandRunner(SessionTable):
                         )
                     continue
                 self._copied.add(file.id)
-            self._sync_repo(env)
+            self._sync_repo(env, prefetched)
             return env
 
-    def _sync_repo(self, env: SandboxEnvironment) -> None:
+    def _fetch_repo(self) -> tuple[str, bytes] | None:
+        """Build the chosen checkout's archive for a new box; the caller holds ``_box_lock``.
+
+        Returns:
+            The checkout's key and archive, or None when no checkout is due or the fetch failed.
+        """
+        repo = self._repo.wanted()
+        if repo is None:
+            return None
+        try:
+            return repo[0], repo[1]()
+        except Exception as exc:
+            logger.warning("Could not fetch the repository checkout for %s", self._conversation_id)
+            self._repo.fail(repo[0], exc)
+            return None
+
+    def _sync_repo(self, env: SandboxEnvironment, prefetched: tuple[str, bytes] | None) -> None:
         """Copy the chosen checkout into the box when the box does not hold it; the caller holds ``_box_lock``.
 
         A failed copy leaves no ``repo/`` at all, so the agent never reads an
@@ -567,21 +645,22 @@ class SandboxCommandRunner(SessionTable):
 
         Args:
             env: The running box.
+            prefetched: The archive that :meth:`_fetch_repo` built for this box, with its key.
         """
-        repo = self._repo
+        repo = self._repo.wanted()
         key = repo[0] if repo is not None else None
-        if key == self._repo_in_box or (key is not None and key == self._repo_failed):
+        if key == self._repo.held:
             return
         if repo is None:
             with contextlib.suppress(Exception):
                 sync_bridge.run(partial(env.exec, f"rm -rf {REPO_FOLDER}", timeout_sec=COMMAND_TIMEOUT_SECONDS))
-            self._repo_in_box = None
+            self._repo.held = None
             return
         try:
-            self._put_repo(env, repo[1]())
+            self._put_repo(env, prefetched[1] if prefetched is not None and prefetched[0] == key else repo[1]())
         except Exception as exc:
             logger.warning("Could not copy the repository checkout into the box for %s", self._conversation_id)
-            self._repo_in_box, self._repo_failed, self._repo_note = None, key, _checkout_note(exc)
+            self._repo.fail(repo[0], exc)
             with contextlib.suppress(Exception):
                 sync_bridge.run(
                     partial(
@@ -591,7 +670,7 @@ class SandboxCommandRunner(SessionTable):
                     )
                 )
             return
-        self._repo_in_box = key
+        self._repo.held = key
 
     def _put_repo(self, env: SandboxEnvironment, archive: bytes) -> None:
         """Unpack a checkout's archive into the box at ``repo/``, in place of any older checkout.
@@ -600,12 +679,13 @@ class SandboxCommandRunner(SessionTable):
             env: The running box.
             archive: The gzip tar archive from :func:`.repo_browser.checkout_tarball`.
         """
-        encoded = base64.b64encode(archive).decode("ascii")
-        parts = {
-            f"{_UPLOAD_DIR}/{REPO_FOLDER}.{index:06d}": encoded[start : start + _UPLOAD_PART_CHARS]
-            for index, start in enumerate(range(0, max(len(encoded), 1), _UPLOAD_PART_CHARS))
-        }
-        sync_bridge.run(env.upload_files, parts)
+        # One part at a time keeps a large archive's base64 text out of memory. A part of whole 3-byte
+        # groups encodes with no padding, so the joined parts decode as the whole archive does.
+        view = memoryview(archive)
+        step = _UPLOAD_PART_CHARS // 4 * 3
+        for index, start in enumerate(range(0, max(len(view), 1), step)):
+            part = base64.b64encode(view[start : start + step]).decode("ascii")
+            sync_bridge.run(env.upload_files, {f"{_UPLOAD_DIR}/{REPO_FOLDER}.{index:06d}": part})
         result = sync_bridge.run(
             partial(
                 env.exec,
@@ -802,6 +882,21 @@ def _remove_local_repo(workspace: Path) -> None:
         os.close(fd)
 
 
+def _check_members(tar: tarfile.TarFile) -> None:
+    """Refuse an archive entry that is not a plain folder or file inside the unpack folder.
+
+    Args:
+        tar: The open checkout archive.
+
+    Raises:
+        RepoCheckoutError: An entry is a link, a device, or a path that leaves the folder.
+    """
+    for member in tar.getmembers():
+        parts = PurePosixPath(member.name).parts
+        if not (member.isdir() or member.isfile()) or member.name.startswith("/") or ".." in parts:
+            raise RepoCheckoutError("The repository archive holds an entry that cannot be unpacked safely.")
+
+
 def _put_local_repo(workspace: Path, archive: bytes) -> None:
     """Unpack a checkout's archive into the Mac workspace at ``repo/``, in place of any older checkout.
 
@@ -810,6 +905,8 @@ def _put_local_repo(workspace: Path, archive: bytes) -> None:
     unpack path. One rename then moves the folder in, so a failed copy leaves
     no part of the checkout. The ``data`` filter refuses links and paths that
     leave the folder, as a second guard after :func:`.repo_browser.checkout_tarball`.
+    The project allows Python 3.11.0, and the filter came in 3.11.4, so an
+    older Python checks each entry by hand instead.
 
     Args:
         workspace: The chat's folder.
@@ -818,11 +915,16 @@ def _put_local_repo(workspace: Path, archive: bytes) -> None:
     temp = Path(tempfile.mkdtemp(prefix=f"{_REPO_TEMP}.", dir=workspace.parent))
     try:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-            tar.extractall(temp, filter="data")
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(temp, filter="data")
+            else:
+                _check_members(tar)
+                tar.extractall(temp)
         fd = _open_workspace(workspace)
         try:
             _remove_repo_at(fd)
-            # A link a command puts at repo/ after the removal is replaced by the rename, never followed.
+            # A link a command puts at repo/ after the removal makes the rename fail (ENOTDIR), and the
+            # rename never follows it, so the copy fails safe and the next turn tries again.
             os.rename(temp, REPO_FOLDER, dst_dir_fd=fd)
         finally:
             os.close(fd)
@@ -856,11 +958,9 @@ class _LocalFilesRunner(LocalCommandRunner):
             else set()
         )
         self._files_lock = threading.Lock()
-        self._repo: tuple[str, RepoFetch] | None = None
-        # None until the first command, so a workspace from before an app restart gets the checkout again.
-        self._repo_in_workspace: str | None = None
-        self._repo_failed: str | None = None
-        self._repo_note = ""
+        # Unknown until the first command, so a workspace from before an app restart gets the checkout
+        # again, or loses an old one.
+        self._repo = _RepoSlot(_UNKNOWN_REPO)
         self._closed = False
 
     def set_repo(self, key: str | None, fetch: RepoFetch | None) -> None:
@@ -870,28 +970,32 @@ class _LocalFilesRunner(LocalCommandRunner):
             key: Names the repository and ref; None removes the checkout.
             fetch: Builds the checkout's archive, in the backend.
         """
-        self._repo = (key, fetch) if key is not None and fetch is not None else None
-        # A failed copy is tried again once each turn, so a short GitHub outage does not last the box's lifetime.
-        self._repo_failed = None
+        self._repo.choose(key, fetch)
 
     def _sync_repo(self) -> None:
         """Unpack the chosen checkout when the workspace does not hold it; the caller holds ``_files_lock``."""
-        repo = self._repo
+        repo = self._repo.wanted()
         key = repo[0] if repo is not None else None
-        if key == self._repo_in_workspace or (key is not None and key == self._repo_failed):
+        if key == self._repo.held:
+            return
+        if repo is None:
+            try:
+                _remove_local_repo(self.workspace)
+            except OSError:
+                # The held key stays, so the next command tries the removal again.
+                logger.warning("Could not remove the repository checkout from %s", self.workspace)
+                return
+            self._repo.held = None
             return
         try:
-            if repo is None:
-                _remove_local_repo(self.workspace)
-            else:
-                _put_local_repo(self.workspace, repo[1]())
+            _put_local_repo(self.workspace, repo[1]())
         except Exception as exc:
             logger.warning("Could not put the repository checkout into %s", self.workspace)
-            self._repo_in_workspace, self._repo_failed, self._repo_note = None, key, _checkout_note(exc)
+            self._repo.fail(repo[0], exc)
             with contextlib.suppress(OSError):
                 _remove_local_repo(self.workspace)
             return
-        self._repo_in_workspace = key
+        self._repo.held = key
 
     def exec_command(
         self,
@@ -933,7 +1037,7 @@ class _LocalFilesRunner(LocalCommandRunner):
                     continue
                 self._copied.add(file.id)
             self._sync_repo()
-            note, self._repo_note = self._repo_note, ""
+            note = self._repo.take_note()
             session = self.start(cmd, workdir)
         if isinstance(session, str):
             return note + session
@@ -995,6 +1099,19 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
     if stale:
         threading.Thread(target=_close_all, args=(stale,), name="chat-sandbox-sweep", daemon=True).start()
     return runner
+
+
+def held_chat_runner(conversation_id: str) -> CommandRunner | None:
+    """Return the chat's command runner when one exists, and make none.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        The chat's runner, or None.
+    """
+    with _RUNNERS_LOCK:
+        return _RUNNERS.get(conversation_id)
 
 
 def _take_stale_runners(now: float) -> list[CommandRunner]:
@@ -1230,6 +1347,7 @@ __all__: Iterable[str] = (
     "chat_command_tools",
     "chat_runner",
     "command_tools",
+    "held_chat_runner",
     "rewrite_paths",
     "stop_chat_runner",
 )
