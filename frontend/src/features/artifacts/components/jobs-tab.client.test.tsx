@@ -213,10 +213,6 @@ void it("shows no tab with no job and no run, and none without a chat or at phon
   const phone = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" phone />);
   assert.equal(tabButton(phone.host), undefined);
   await phone.unmount();
-
-  const off = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" enabled={false} />);
-  assert.equal(tabButton(off.host), undefined);
-  await off.unmount();
 });
 
 void it("lists the chat's jobs and runs in their own sections, with the running count", async () => {

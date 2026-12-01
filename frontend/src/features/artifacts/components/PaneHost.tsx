@@ -123,7 +123,7 @@ export function PaneHost({
   const [jobDetail, setJobDetail] = React.useState<string | null>(null);
   const background = useArtifactJobs(
     conversationId,
-    enabled && !phone,
+    !phone,
     state.selected === JOBS_TAB,
     (jobId) => {
       setJobDetail(jobId);
@@ -132,10 +132,10 @@ export function PaneHost({
     },
     root,
   );
-  const hasBackground = enabled && !phone && (background.jobs.length > 0 || background.runs.length > 0);
+  const hasBackground = !phone && (background.jobs.length > 0 || background.runs.length > 0);
   const jobsShown = hasBackground && state.selected === JOBS_TAB;
-  const library = useUiLibrary(enabled && !phone);
-  const hasLibrary = enabled && !phone && (library.entries.length > 0 || library.shares.length > 0);
+  const library = useUiLibrary(!phone);
+  const hasLibrary = !phone && (library.entries.length > 0 || library.shares.length > 0);
   const libraryShown = hasLibrary && state.selected === LIBRARY_TAB;
   // A fixed tab that goes away while selected would leave no tab current. Only a tab
   // that goes away counts: a Details click selects Background before its list loads.
