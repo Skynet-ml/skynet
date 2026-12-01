@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
-import { Database, Tag } from "@/shared/ui/icons";
+import { Database } from "@/shared/ui/icons";
 
 import {
   UNDERLINE_TABS_LIST_CLASS,
@@ -15,14 +15,12 @@ import {
 import { msg } from "@/shared/lib/messages";
 
 /**
- * Segmented navigation between the two halves of the Data hub: the dataset
- * library (/datasets) and the labeling-session chooser (/tagger). Rendered
- * only above those two list surfaces — deeper surfaces (dataset editor, live
- * tagging session) drop it. Uses the same tab system as the dashboard's
- * jobs/analytics tabs; selecting a tab navigates to the other route, with the
- * underline sliding optimistically before the route swap remounts the surface.
+ * The Data hub tab bar above the dataset library (/datasets). Deeper surfaces,
+ * such as the dataset editor, drop it. Uses the same tab system as the
+ * dashboard's jobs/analytics tabs; selecting a tab navigates to its route,
+ * with the underline sliding optimistically before the route swap.
  */
-export function DataHubTabs({ active }: { active: "datasets" | "sessions" }) {
+export function DataHubTabs({ active }: { active: "datasets" }) {
   const router = useRouter();
   const prefersReducedMotion = useReducedMotion();
   const [value, setValue] = React.useState<string>(active);
@@ -37,7 +35,6 @@ export function DataHubTabs({ active }: { active: "datasets" | "sessions" }) {
 
   const tabs = [
     { key: "datasets", href: "/datasets", label: msg("sidebar.nav.datasets"), Icon: Database },
-    { key: "sessions", href: "/tagger", label: msg("data.tabs.sessions"), Icon: Tag },
   ] as const;
 
   return (

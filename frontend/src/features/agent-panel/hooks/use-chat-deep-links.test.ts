@@ -42,7 +42,7 @@ async function mount() {
 test("a ?new=1 or ?chat= link on another page is not a chat link", async () => {
   const { calls, show, unmount } = await mount();
   try {
-    await show({ pathname: "/tagger", search: "new=1" });
+    await show({ pathname: "/datasets", search: "new=1" });
     await show({ pathname: "/storage", search: "chat=c1" });
     assert.deepEqual(calls, []);
   } finally {

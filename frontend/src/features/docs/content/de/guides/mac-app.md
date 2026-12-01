@@ -93,10 +93,6 @@ Die Einstellung **Proposer auf meiner CLI ausführen** legt fest, wo der Propose
 > [!WARNING]
 > Mit **Vollzugriff** kann die CLI jede Datei lesen, ändern und löschen, auf die Sie Zugriff haben, und auf das Netzwerk zugreifen. Der acceptEdits-Modus von Claude isoliert das Netzwerk nicht, auch nicht mit **Nur Arbeitsbereich**.
 
-### Taggen in der App
-
-Das Taggen mit KI benötigt in der Mac-App Ihren eigenen Anbieterschlüssel. Wählen Sie ein Modell unter **Dein eigener Schlüssel**. Siehe [Daten mit dem Tagger labeln](/docs/guides/tagger).
-
 ## Mit Ihrem Skynet-Konto verknüpfen
 
 Sie können die App ohne Konto verwenden. Klicken Sie dazu auf **Use without signing in**. Um mit Ihrem gehosteten Konto zu synchronisieren, verknüpfen Sie die App.

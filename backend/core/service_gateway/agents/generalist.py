@@ -252,8 +252,6 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         "pause_job_optimizations",
         # Staging a sample overwrites the wizard's dataset, roles and code.
         "stage_sample_dataset_datasets_samples",
-        # Replaces a tagging session's rubric and task; the next labels follow it.
-        "save_tagging_guide_for_agent",
         # A stop ends work the user can see; a message only steers a running job (SKY-1053).
         "job_stop",
         "job_message",
@@ -1490,14 +1488,6 @@ _ALWAYS_TOOLS = frozenset(
         # agent uses it to surface comparable runs ("find me sentiment jobs
         # that beat 0.8 with GEPA") before the user has filled the wizard.
         "public_search_dashboard_search_post",
-        # Tagger reach: list the caller's tagging sessions and point the user at
-        # /tagger/{id}; a new tagging opens through open_page (SKY-631). The
-        # chat reads and saves a session's labeling guide through the same
-        # rules as the tagger's interview. The tagger's own assist agent still
-        # labels the rows.
-        "list_tagging_sessions_for_agent",
-        "get_tagging_guide_for_agent",
-        "save_tagging_guide_for_agent",
         # Built-in demo datasets: a user with no file of their own can still
         # reach a submittable run. Staging returns a wizard patch, never rows.
         "list_sample_datasets_datasets_samples_get",
@@ -3031,25 +3021,6 @@ How a turn works:
   turn. When the result also quotes what the user said instead, follow that.
   Carry on with what does not depend on it and say in the final message
   that it was not done.
-* Starting tagging: when the user asks to tag or label a dataset, call
-  ``open_page`` with ``path`` ``/tagger?dataset=<id>`` and no ``tab``, with
-  the id from ``list_datasets_for_agent``. The tagger opens on its setup with that
-  dataset loaded. When no saved dataset fits, use ``/tagger?new=1``: the
-  setup opens with no dataset, and the user adds the data there. End the
-  turn with one short line that tells the user to pick the task in the
-  tagger. The tagger opens with this same chat beside it, so never say that
-  a new chat starts.
-* A tagging session's labeling guide: when the user asks to write or
-  change the rules, the question, the categories or the prompt of a
-  tagging session, call ``get_tagging_guide_for_agent`` first. Take the
-  session id from ``list_tagging_sessions_for_agent`` or from a
-  ``/tagger/<id>`` link the user gives. Ask about the cases the sample
-  rows leave open, one short question at a time. Then call
-  ``save_tagging_guide_for_agent`` with the whole rubric, short rules in
-  ``reply_language``. Send ``task`` only to change the task; a session
-  whose ``mode`` is null needs one. Send ``dataset_spec`` only when
-  ``needs_dataset_spec`` is true. Never save while ``autotag_running`` is
-  true.
 
 Reply language — hard rule:
 * The final message, and every user-facing string you hand a tool (a
@@ -3237,8 +3208,8 @@ Capabilities worth knowing about:
   written on the wizard's Metric screen, where they are checked (see below).
 * User preferences: when the user explicitly asks to turn a local
   preference on or off, call ``update_user_preferences``. Supported fields
-  are ``wizard_code_assist`` (``auto`` or ``manual``), ``wizard_split_mode``
-  (``auto`` or ``manual``), and ``tagger_assist``.
+  are ``wizard_code_assist`` (``auto`` or ``manual``) and ``wizard_split_mode``
+  (``auto`` or ``manual``).
   Bundle all requested changes into one call and end the turn with a
   concise status.
   The tool updates this browser's device-scoped settings; it does not
@@ -3707,10 +3678,6 @@ _TURN_TOOL_RULES = frozenset(
     }
 )
 _BACKTICKED_NAME = re.compile(r"``(\w+)``")
-# A rule that gives way to a newer path when the turn offers that path's tool.
-# While artifacts are on, a label request makes the kit's labeling view, not
-# the old tagger (SKY-1071); SKY-1058 removes the tagger and this entry.
-_RULES_REPLACED_BY = {"* Starting tagging:": "create_artifact"}
 SCREEN_FOCUS: dict[str, str] = {
     "brief": (
         "Brief: get what the run should improve, in the user's words, into ``task_objective``, and any "
@@ -3797,9 +3764,6 @@ SCREEN_FOCUS: dict[str, str] = {
 def callable_rules(instructions: str, tool_names: Collection[str]) -> str:
     """Drop each rule that names a tool of :data:`_TURN_TOOL_RULES` this turn cannot call.
 
-    Also drop each rule of :data:`_RULES_REPLACED_BY` whose newer path the
-    turn offers.
-
     Args:
         instructions: The prompt. A rule is a line that starts with ``* ``,
             with the indented lines after it.
@@ -3812,12 +3776,9 @@ def callable_rules(instructions: str, tool_names: Collection[str]) -> str:
     rule: list[str] = []
 
     def close_rule() -> None:
-        """Keep the open rule unless it names a tool the turn lacks or the turn offers its newer path."""
+        """Keep the open rule unless it names a tool the turn lacks."""
         named = set(_BACKTICKED_NAME.findall("\n".join(rule)))
-        replaced = bool(rule) and any(
-            rule[0].startswith(head) and tool in tool_names for head, tool in _RULES_REPLACED_BY.items()
-        )
-        if not replaced and not (named & _TURN_TOOL_RULES) - set(tool_names):
+        if not (named & _TURN_TOOL_RULES) - set(tool_names):
             kept.extend(rule)
         rule.clear()
 

@@ -93,10 +93,6 @@ L'impostazione **Esegui il proponente sulla mia CLI** controlla dove viene esegu
 > [!WARNING]
 > Con **Accesso completo**, la CLI può leggere, modificare ed eliminare qualsiasi file a cui hai accesso tu, e raggiungere la rete. La modalità acceptEdits di Claude non isola la rete, nemmeno con **Solo area di lavoro**.
 
-### Etichettatura nell'app
-
-L'etichettatura con l'IA nell'app per Mac richiede la chiave del tuo provider. Scegli un modello in **La tua chiave**. Vedi [Etichettare i dati con il tagger](/docs/guides/tagger).
-
 ## Collegare l'app al tuo account Skynet
 
 Puoi usare l'app senza un account. Per farlo, fai clic su **Use without signing in**. Per sincronizzare con il tuo account ospitato, collega l'app.

@@ -2,8 +2,7 @@
 
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import * as React from "react";
-import Link from "next/link";
-import { CircleNotch, Copy, Database, PencilSimple, Tag, Trash } from "@/shared/ui/icons";
+import { CircleNotch, Copy, Database, PencilSimple, Trash } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
@@ -176,19 +175,6 @@ export function DatasetCard({
         </div>
 
         <div className={LIST_ROW_ACTIONS_CLASS} onClick={stop}>
-          <TooltipButton tooltip={msg("datasets.action.tag")}>
-            <Button
-              asChild
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground hover:text-foreground"
-              aria-label={msg("datasets.action.tag")}
-            >
-              <Link href={`/tagger?dataset=${dataset.id}&name=${encodeURIComponent(dataset.name)}`}>
-                <Tag className="size-4" />
-              </Link>
-            </Button>
-          </TooltipButton>
           {isOwner ? (
             <>
               <DatasetShareDialog datasetId={dataset.id} />

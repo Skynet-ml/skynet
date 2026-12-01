@@ -4,19 +4,12 @@ import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import {
   listDatasets,
-  listTaggerSessions,
   setApiAuthToken,
   type DatasetSummary,
   type DatasetUsageMeter,
-  type TaggerSessionSummary,
 } from "@/shared/lib/api";
 
 const RECENT_LIMIT = 2;
-
-interface WorkspaceTaggingSummary {
-  total: number;
-  recent: TaggerSessionSummary[];
-}
 
 interface WorkspaceDatasetsSummary {
   total: number;
@@ -25,7 +18,6 @@ interface WorkspaceDatasetsSummary {
 }
 
 export interface WorkspaceSummary {
-  tagging: WorkspaceTaggingSummary | null;
   datasets: WorkspaceDatasetsSummary | null;
   loading: boolean;
 }
@@ -35,15 +27,13 @@ function byRecency(a: { updated_at: string }, b: { updated_at: string }): number
 }
 
 /**
- * Fetch the light workspace summaries the dashboard strip renders: labeling
- * sessions and the dataset library (the balance comes from the shared
- * BalanceProvider, which the header chip already keeps warm). Both calls are
- * cheap list endpoints; each fails soft to null so one outage never blanks
- * the other cards.
+ * Fetch the light workspace summary the dashboard strip renders: the dataset
+ * library (the balance comes from the shared BalanceProvider, which the header
+ * chip already keeps warm). The call is a cheap list endpoint; it fails soft
+ * to null so an outage never blanks the other cards.
  */
 export function useWorkspaceSummary(): WorkspaceSummary {
   const { data: session, status } = useSession();
-  const [tagging, setTagging] = useState<WorkspaceTaggingSummary | null>(null);
   const [datasets, setDatasets] = useState<WorkspaceDatasetsSummary | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -57,35 +47,27 @@ export function useWorkspaceSummary(): WorkspaceSummary {
   }, [token]);
 
   // Every NextAuth session refetch mints a fresh backend JWT (new iat/jti), so
-  // keying this on the token *value* re-pulled both lists on each rotation
+  // keying this on the token *value* re-pulled the list on each rotation
   // (twice during dev hydration). The data does not depend on which token
   // signed the request, so only re-run when auth state actually changes.
   useEffect(() => {
     if (status === "loading") return;
     let cancelled = false;
-    void Promise.allSettled([listTaggerSessions({ limit: 12 }), listDatasets()]).then(
-      ([sessions, library]) => {
-        if (cancelled) return;
-        if (sessions.status === "fulfilled") {
-          setTagging({
-            total: sessions.value.total,
-            recent: [...sessions.value.items].sort(byRecency).slice(0, RECENT_LIMIT),
-          });
-        }
-        if (library.status === "fulfilled") {
-          setDatasets({
-            total: library.value.datasets.length,
-            recent: [...library.value.datasets].sort(byRecency).slice(0, RECENT_LIMIT),
-            usage: library.value.usage,
-          });
-        }
-        setLoading(false);
-      },
-    );
+    void Promise.allSettled([listDatasets()]).then(([library]) => {
+      if (cancelled) return;
+      if (library.status === "fulfilled") {
+        setDatasets({
+          total: library.value.datasets.length,
+          recent: [...library.value.datasets].sort(byRecency).slice(0, RECENT_LIMIT),
+          usage: library.value.usage,
+        });
+      }
+      setLoading(false);
+    });
     return () => {
       cancelled = true;
     };
   }, [status, hasToken]);
 
-  return { tagging, datasets, loading };
+  return { datasets, loading };
 }

@@ -8,9 +8,9 @@ test("open_page results become a settings tab or an in-app route", () => {
     kind: "settings",
     tab: "billing",
   });
-  assert.deepEqual(parseAgentNavigation('{"navigate":{"kind":"route","path":"/tagger"}}'), {
+  assert.deepEqual(parseAgentNavigation('{"navigate":{"kind":"route","path":"/datasets"}}'), {
     kind: "route",
-    path: "/tagger",
+    path: "/datasets",
   });
 });
 
@@ -23,40 +23,26 @@ test("unsafe or malformed navigation is ignored", () => {
   assert.equal(parseAgentNavigation(null), null);
 });
 
-// SKY-631: the chat opens the tagger on a dataset with a narrow query string.
-test("a route keeps a narrow query string and rejects open-redirect shapes", () => {
-  assert.deepEqual(parseAgentNavigation({ navigate: { kind: "route", path: "/tagger?dataset=abc-123" } }), {
-    kind: "route",
-    path: "/tagger?dataset=abc-123",
-  });
+// SKY-631, SKY-651, SKY-1058: a route keeps its exact path and takes no query.
+test("a route takes no query string and rejects open-redirect shapes", () => {
   for (const path of [
     "//evil.com",
-    "/tagger?next=https://x",
-    "/tagger?next=//evil.com",
-    "/tagger?a=b\\c",
-    "/tagger?a=user@evil.com",
-    "/tagger?a=b#frag",
-    "/tagger#frag",
-    "/tagger?",
-    "/tagger?a=1?b=2",
-    "/tagger?a=%2F%2Fevil.com",
+    "/submit?folder=x",
+    "/optimizations?a=1",
+    "/datasets?next=https://x",
+    "/datasets?next=//evil.com",
+    "/datasets?a=b\\c",
+    "/datasets?a=user@evil.com",
+    "/datasets#frag",
+    "/datasets?",
+    "/datasets?a=%2F%2Fevil.com",
   ]) {
     assert.equal(parseAgentNavigation({ navigate: { kind: "route", path } }), null, path);
   }
 });
 
-// SKY-651: a setup route such as /submit must keep its exact path.
-test("only /tagger keeps a query string", () => {
-  for (const path of ["/tagger?new=1", "/tagger?dataset=0123abcd"]) {
-    assert.deepEqual(parseAgentNavigation({ navigate: { kind: "route", path } }), { kind: "route", path });
-  }
-  for (const path of ["/submit?folder=x", "/optimizations?a=1", "/tagger/x?a=1"]) {
-    assert.equal(parseAgentNavigation({ navigate: { kind: "route", path } }), null, path);
-  }
-});
-
 test("a route path is at most 200 characters in total, as on the backend", () => {
-  const at200 = `/tagger?dataset=${"a".repeat(200 - "/tagger?dataset=".length)}`;
+  const at200 = `/datasets/${"a".repeat(200 - "/datasets/".length)}`;
   assert.equal(at200.length, 200);
   assert.deepEqual(parseAgentNavigation({ navigate: { kind: "route", path: at200 } }), {
     kind: "route",

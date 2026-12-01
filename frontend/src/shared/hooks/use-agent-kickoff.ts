@@ -11,8 +11,7 @@ export interface AgentKickoff {
 
 /**
  * Open an agent chat by itself once per input. `key` names the input the
- * agent should look at (a repository and branch, a tagging session, an
- * interview run) and is `null` while there is nothing to open on; `start`
+ * agent should look at (a repository and branch, or an interview run) and is `null` while there is nothing to open on; `start`
  * runs once per distinct key, `settleMs` after the key stops changing, so a
  * selection that settles in two steps opens one conversation, not two.
  * Re-renders never repeat it, and a key that comes back after `null` does

@@ -45,16 +45,12 @@ export const APP_PAGES: readonly AppPage[] = [
     keywordsKey: "app.shell.search.kw.dashboard",
     sidebar: true,
   },
-  // One entry covers the whole Data hub: the dataset library and the
-  // labeling-session chooser are tabs of the same surface, so both route
-  // prefixes light it up.
   {
     id: "data",
     href: "/datasets",
     label: { key: "sidebar.nav.data" },
     keywordsKey: "app.shell.search.kw.data",
     sidebar: true,
-    match: ["/datasets", "/tagger"],
   },
   {
     id: "submit",
@@ -70,13 +66,6 @@ export const APP_PAGES: readonly AppPage[] = [
     label: { key: "sidebar.nav.explore" },
     keywordsKey: "app.shell.search.kw.explore",
     sidebar: true,
-  },
-  {
-    id: "sessions",
-    href: "/tagger",
-    label: { key: "data.tabs.sessions" },
-    descriptionKey: "app.shell.search.tagging_description",
-    keywordsKey: "app.shell.search.kw.sessions",
   },
   {
     id: "analytics",

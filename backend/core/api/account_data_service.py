@@ -107,9 +107,6 @@ from ..storage.models import (
     SetupBillingPreferenceModel,
     SetupDraftModel,
     SlackConnectionModel,
-    TaggingSessionModel,
-    TaggingSessionShareGrantModel,
-    TaggingSessionShareLinkModel,
     TelemetryEventModel,
     TwoFactorEmailCodeModel,
     UserConnectorModel,
@@ -200,7 +197,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
     encrypted provider keys, and token hashes are all withheld; only the
     non-sensitive fact that each exists (a masked tail, a boolean, a count) is
     reported. Bulk payloads that are recoverable through their own download
-    surface (raw run payloads, raw dataset bytes, raw tagger source rows) are
+    surface (raw run payloads, raw dataset bytes) are
     summarized rather than inlined to keep the bundle bounded.
 
     Args:
@@ -275,26 +272,6 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             "created_at": _iso(dataset.created_at),
         }
         for dataset in datasets
-    ]
-
-    tagging_sessions = session.scalars(
-        select(TaggingSessionModel)
-        .where(TaggingSessionModel.username == username)
-        .order_by(TaggingSessionModel.created_at)
-    ).all()
-    tagging_out = [
-        {
-            "id": tagging.id,
-            "name": tagging.name,
-            "phase": tagging.phase,
-            "row_count": tagging.row_count,
-            "tagged_count": tagging.tagged_count,
-            "config": tagging.config,
-            "annotations": tagging.annotations,
-            "created_at": _iso(tagging.created_at),
-            "updated_at": _iso(tagging.updated_at),
-        }
-        for tagging in tagging_sessions
     ]
 
     conversations = session.scalars(
@@ -581,7 +558,6 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "account": account,
         "optimizations": optimizations,
         "datasets": datasets_out,
-        "tagging_sessions": tagging_out,
         "agent_conversations": conversations_out,
         "artifacts": artifacts_out,
         "setup_draft": setup_draft,
@@ -744,19 +720,6 @@ def delete_account(
     _run_delete(delete(DatasetShareLinkModel).where(DatasetShareLinkModel.created_by == username))
     _run_delete(delete(DatasetShareGrantModel).where(DatasetShareGrantModel.grantee_username == username))
     _run_delete(delete(DatasetShareGrantModel).where(DatasetShareGrantModel.created_by == username))
-
-    session_ids = list(session.scalars(select(TaggingSessionModel.id).where(TaggingSessionModel.username == username)))
-    if session_ids:
-        _run_delete(
-            delete(TaggingSessionShareLinkModel).where(TaggingSessionShareLinkModel.session_id.in_(session_ids))
-        )
-        _run_delete(
-            delete(TaggingSessionShareGrantModel).where(TaggingSessionShareGrantModel.session_id.in_(session_ids))
-        )
-        _run_delete(delete(TaggingSessionModel).where(TaggingSessionModel.id.in_(session_ids)))
-    _run_delete(delete(TaggingSessionShareLinkModel).where(TaggingSessionShareLinkModel.created_by == username))
-    _run_delete(delete(TaggingSessionShareGrantModel).where(TaggingSessionShareGrantModel.grantee_username == username))
-    _run_delete(delete(TaggingSessionShareGrantModel).where(TaggingSessionShareGrantModel.created_by == username))
 
     # Artifacts go before the chats they belong to. The account's rows on
     # artifacts of other accounts (library entries, shares, jobs, grants) go too.

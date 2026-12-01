@@ -16,7 +16,7 @@ from typing import cast
 import pytest
 from gepa.core.state import GEPAState, ValsetEvaluation
 
-from core.constants import OPTIMIZATION_TYPE_BLACKBOX, OPTIMIZATION_TYPE_TAGGING, PROGRESS_CANDIDATE
+from core.constants import OPTIMIZATION_TYPE_BLACKBOX, PROGRESS_CANDIDATE
 from core.service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
 from core.storage import JobStore
 from core.worker import checkpoint_compat
@@ -100,7 +100,6 @@ def test_checkpoints_enabled_for_runs_on_capable_store() -> None:
     """Enabled for black-box runs on a capable store; never for other job kinds or stores."""
     worker = _worker(_CheckpointStore())
     assert worker._checkpoints_enabled(OPTIMIZATION_TYPE_BLACKBOX) is True
-    assert worker._checkpoints_enabled(OPTIMIZATION_TYPE_TAGGING) is False
     assert worker._checkpoints_enabled("run") is False
     assert _worker(object())._checkpoints_enabled(OPTIMIZATION_TYPE_BLACKBOX) is False
 

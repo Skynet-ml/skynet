@@ -960,22 +960,6 @@ def test_chat_outside_the_wizard_opens_the_setup_in_the_same_chat() -> None:
     assert "or from the chat in which the user asked for this setup" in screen_prompt
 
 
-def test_tagging_request_opens_the_tagger_in_the_same_chat() -> None:
-    """A tagging request outside a setup opens the tagger setup beside this chat (SKY-631)."""
-    prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "call ``open_page`` with ``path`` ``/tagger?dataset=<id>``" in prompt
-    assert "``/tagger?new=1``" in prompt
-    # A wizard screen turn runs the screen agent, which has no open_page, so
-    # this rule covers only turns outside a setup. On the PR preview the model
-    # told a dashboard user that a new chat starts, so the rule forbids that.
-    assert "The tagger opens with this same chat beside it, so never say that a new chat starts" in prompt
-    assert "the tagger opens with a new chat" not in prompt
-    # The rule is not about a wizard screen, so it sits before that section
-    # of the prompt, not inside it.
-    assert prompt.index("Starting tagging:") < prompt.index("The wizard screen on view:")
-    assert {"open_page", "list_datasets_for_agent"} <= set(tools_for({}))
-
-
 _FULL_SNAPSHOT: dict[str, Any] = {
     "job_name": "Tickets",
     "job_description": "d",
@@ -2000,22 +1984,10 @@ def test_always_tools_include_discovery_and_post_submit() -> None:
 
 
 def test_read_only_reach_tools_always_available() -> None:
-    """Wallet and tagging-session reads are always-on and never gate."""
+    """The wallet read is always-on and never gates."""
     allowed = tools_for(WizardState())
     assert "get_wallet_for_agent" in allowed
-    assert "list_tagging_sessions_for_agent" in allowed
-    for name in ("get_wallet_for_agent", "list_tagging_sessions_for_agent"):
-        assert _needs_approval(name, "ask") is False
-
-
-def test_tagging_guide_tools_always_available() -> None:
-    """The chat reads a tagging guide freely and saves it with a safe-mutation gate."""
-    allowed = tools_for(WizardState())
-    assert "get_tagging_guide_for_agent" in allowed
-    assert "save_tagging_guide_for_agent" in allowed
-    assert _needs_approval("get_tagging_guide_for_agent", "ask") is False
-    assert _needs_approval("save_tagging_guide_for_agent", "ask") is True
-    assert _needs_approval("save_tagging_guide_for_agent", "auto_safe") is False
+    assert _needs_approval("get_wallet_for_agent", "ask") is False
 
 
 def test_dataset_library_tools_always_available() -> None:
@@ -3921,9 +3893,7 @@ def test_artifact_rule_is_one_section_and_leaves_without_the_tools() -> None:
     assert "* Artifacts:" not in without
     assert "``list_artifacts``" not in without
     section = "* Artifacts:" + with_tools.split("* Artifacts:")[1].split("\n* ")[0] + "\n"
-    # The artifact tools also take the old tagger rule out (SKY-1071).
-    tagging = "* Starting tagging:" + without.split("* Starting tagging:")[1].split("\n* ")[0] + "\n"
-    assert without.replace(tagging, "") == with_tools.replace(section, "")
+    assert without == with_tools.replace(section, "")
 
 
 def test_artifact_rule_says_what_the_issue_asks() -> None:
@@ -4045,19 +4015,15 @@ def test_artifact_rule_states_the_new_column_cap() -> None:
 
 
 def test_label_request_opens_the_labeling_view_when_artifacts_are_on() -> None:
-    """With the artifact tools, a label request makes the kit's labeling view, and no rule opens the tagger (SKY-1071)."""
+    """With the artifact tools, a label request makes the kit's labeling view (SKY-1071)."""
     base = {"list_models_for_agent", "list_datasets_for_agent", "open_page", "update_wizard_state"}
     with_artifacts = " ".join(
         generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base | _ARTIFACT_NAMES).split()
     )
     without = " ".join(generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base).split())
 
-    assert "/tagger?" not in with_artifacts
-    assert "* Starting tagging:" not in with_artifacts
     assert "When the user asks to tag or label a dataset, create a component_view artifact" in with_artifacts
     assert "send the dataset's id from ``list_datasets_for_agent`` as dataset_id" in with_artifacts
-    # The old tagger stays the path while artifacts are off; SKY-1058 removes it.
-    assert "* Starting tagging: when the user asks to tag or label a dataset" in without
     assert "component_view" not in without
 
 
@@ -4073,18 +4039,6 @@ def test_labeling_rule_gives_a_valid_default_view() -> None:
     controls = view["children"][3]["controls"]
     assert controls == [{"column": view["label_column"], "control": "single", "options": controls[0]["options"]}]
     assert "add ai_help and judge children" in text
-
-
-def test_old_tagging_tools_and_prompt_stay() -> None:
-    """The tagging tools and their prompt rules stay in this change (SKY-1047)."""
-    allowed = tools_for(WizardState())
-    assert {
-        "list_tagging_sessions_for_agent",
-        "get_tagging_guide_for_agent",
-        "save_tagging_guide_for_agent",
-    } <= allowed
-    assert "* Starting tagging: when the user asks to tag or label a dataset" in GENERALIST_SYSTEM_PROMPT
-    assert "* A tagging session's labeling guide:" in GENERALIST_SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize("name", ["create_artifact", "rewrite_artifact", "update_artifact"])

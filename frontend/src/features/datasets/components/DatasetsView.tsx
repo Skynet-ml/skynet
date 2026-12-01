@@ -7,7 +7,6 @@ import {
   MagnifyingGlass,
   PencilSimple,
   Table,
-  Tag,
   UploadSimple,
   Users,
 } from "@/shared/ui/icons";
@@ -319,16 +318,6 @@ export function DatasetsView() {
       >
         {soleSelected && (
           <>
-            <SelectionAction
-              label={msg("datasets.action.tag")}
-              onClick={() =>
-                router.push(
-                  `/tagger?dataset=${soleSelected.id}&name=${encodeURIComponent(soleSelected.name)}`,
-                )
-              }
-            >
-              <Tag className="size-4" />
-            </SelectionAction>
             <SelectionAction
               label={msg("datasets.action.edit")}
               onClick={() =>

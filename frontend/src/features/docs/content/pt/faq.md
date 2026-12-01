@@ -30,7 +30,7 @@ Você pode enviar arquivos CSV, JSON, `.xlsx` e `.xls`. Em arquivos Excel, o Sky
 
 ### Os meus dados não têm rótulos. O que posso fazer?
 
-Use o rotulador. Você pode rotular as linhas por conta própria ou deixar um modelo de IA rotulá-las enquanto você revisa o trabalho dele. Veja [Rotular dados com o rotulador](/docs/guides/tagger).
+Peça ao agente para rotular o conjunto de dados. O agente cria uma visualização de rotulagem para ele. Nela, você rotula as linhas por conta própria ou deixa um modelo de IA sugerir rótulos enquanto você os revisa. Veja o [painel do agente](/docs/guides/agent-panel).
 
 ### Quem pode ver as minhas execuções e os meus conjuntos de dados?
 

@@ -1127,7 +1127,7 @@ class Settings(BaseSettings):
         default="",
         description=(
             "LiteLLM model id every agent interview runs when the user picks "
-            "none (onboarding, code interview, tagger dataset interview). Empty "
+            "none (onboarding and code interview). Empty "
             "follows the catalog's measured fastest small featured model."
         ),
     )
@@ -1156,20 +1156,6 @@ class Settings(BaseSettings):
         ),
     )
 
-    tagger_assist_model: str = Field(
-        default="",
-        description=(
-            "LiteLLM model id used by the tagger's AI co-tagging assist "
-            "(interview, calibration predictions, auto-tagging). Empty falls "
-            "back to generalist_agent_model."
-        ),
-    )
-    tagger_assist_base_url: str = Field(
-        default="",
-        description=(
-            "Optional custom base URL for the tagging-assist LM. Empty falls back to generalist_agent_base_url."
-        ),
-    )
     # The backend sends POST {base_url}/embeddings with {model, input}; no model
     # weights are bundled in this repo.
     embeddings_base_url: str = Field(
@@ -1354,7 +1340,7 @@ class Settings(BaseSettings):
         ge=0,
         description=(
             "Minimum spendable balance, in cents, an account must hold before an interactive LLM turn "
-            "(agent chat, interview, tagging) starts. A turn is billed after it finishes, so a "
+            "(agent chat or interview) starts. A turn is billed after it finishes, so a "
             "1-cent balance would otherwise buy an arbitrarily expensive turn. Values below 1 "
             "still require a positive balance."
         ),

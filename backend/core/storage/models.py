@@ -2118,52 +2118,6 @@ class McpRunDraftModel(Base):
     )
 
 
-class TaggingSessionModel(Base):
-    """Persisted text-labeling (tagger) session — one row per saved session.
-
-    Mirrors the in-memory ``useTagger`` hook so a user can resume annotating
-    across refreshes and devices, the way optimizations persist. ``config``,
-    ``columns`` and ``data`` are captured once when annotating begins and are
-    immutable thereafter; ``annotations``, ``current_index`` and ``phase`` (with
-    the denormalized ``tagged_count``) advance as rows are labeled and are the
-    only columns the autosave PUT rewrites, so the large ``data`` TOAST is not
-    re-written on every keystroke. ``row_count``/``tagged_count`` are
-    denormalized so the sidebar list never loads the heavy JSON columns.
-    Ownership is by ``username`` (compared in application code, not a DB FK).
-    """
-
-    __tablename__ = "tagging_sessions"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
-    phase: Mapped[str] = mapped_column(String(20), nullable=False, default="annotating")
-    config: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
-    columns: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
-    data: Mapped[list[dict[str, Any]]] = mapped_column(JSON_STORE, nullable=False, default=list)
-    annotations: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
-    # AI co-tagging state (assist mode, interview, rubric, predictions with
-    # provenance/confidence, review rounds, auto-tag job bookkeeping). NULL for
-    # plain manual sessions; ``annotations`` stays the single source of truth
-    # for final labels regardless of who produced them.
-    assist: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True, default=None)
-    current_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    tagged_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-    __table_args__ = (
-        Index("ix_tagging_sessions_user_updated", "username", "updated_at"),
-        Index("ix_tagging_sessions_user_pinned", "username", "pinned"),
-    )
-
-
 class DatasetModel(Base):
     """One saved dataset in a user's personal library — a single file reference.
 
@@ -2176,7 +2130,7 @@ class DatasetModel(Base):
     dedupe instead of storing a second copy. ``column_schema`` carries the saved
     column roles/kinds/order so picking the dataset in the submit wizard
     pre-fills the column step. ``source`` records the producing surface
-    (``'upload'`` / ``'tagger'`` / ``'optimization'``).
+    (``'upload'`` / ``'optimization'``).
     """
 
     __tablename__ = "datasets"
@@ -2291,73 +2245,6 @@ class DatasetShareGrantModel(Base):
     # The composite PK leads with dataset_id, so "list everything shared with
     # this user" (filtering on grantee_username alone) could not use it.
     __table_args__ = (Index("ix_dataset_share_grants_grantee", "grantee_username"),)
-
-
-class TaggingSessionShareLinkModel(Base):
-    """Per-session sharing config keyed by a public link token.
-
-    Mirrors :class:`DatasetShareLinkModel` for saved tagger sessions: the
-    ``token`` is the unguessable capability embedded in the public
-    ``/tagger/share/<token>`` URL, stored in plaintext because it IS the public
-    identifier, not a credential hash. The active (``revoked_at IS NULL``) row
-    per session holds the config; ``general_access`` and ``general_role`` carry
-    the same semantics as the dataset variant. The ``session_id`` foreign key
-    cascades, so deleting a session removes its link rows automatically.
-    """
-
-    __tablename__ = "tagging_session_share_links"
-
-    token: Mapped[str] = mapped_column(String(48), primary_key=True)
-    session_id: Mapped[str] = mapped_column(
-        String(36),
-        ForeignKey("tagging_sessions.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    general_access: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="restricted", server_default="restricted"
-    )
-    general_role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer", server_default="viewer")
-
-
-class TaggingSessionShareGrantModel(Base):
-    """A single per-user access grant on a shared tagger session.
-
-    Mirrors :class:`DatasetShareGrantModel`: each row invites one
-    ``grantee_username`` to a session with a tier ``role`` (``'viewer'`` /
-    ``'editor'`` / ``'owner'``). The pair ``(session_id, grantee_username)`` is
-    the primary key, so re-inviting a user replaces their grant. The
-    ``session_id`` foreign key cascades, removing grants when the session is
-    deleted.
-    """
-
-    __tablename__ = "tagging_session_share_grants"
-
-    session_id: Mapped[str] = mapped_column(
-        String(36),
-        ForeignKey("tagging_sessions.id", ondelete="CASCADE"),
-        primary_key=True,
-        index=True,
-    )
-    grantee_username: Mapped[str] = mapped_column(String(255), primary_key=True)
-    role: Mapped[str] = mapped_column(String(16), nullable=False)
-    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-    # Set when the grantee removes the item from their own "Shared with me"
-    # view. Access is unchanged; listings skip the row until it is cleared.
-    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-    # The composite PK leads with session_id, so "list everything shared with
-    # this user" (filtering on grantee_username alone) could not use it.
-    __table_args__ = (Index("ix_tagging_session_share_grants_grantee", "grantee_username"),)
 
 
 class ContinuousPlanModel(Base):

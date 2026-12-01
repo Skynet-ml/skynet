@@ -7,7 +7,7 @@
  * what the local Explore page lists and has no other place in the UI.
  */
 
-export type ShareDialogKind = "optimization" | "dataset" | "tagger";
+export type ShareDialogKind = "optimization" | "dataset";
 
 export interface ShareDialogPlan {
   /** Fetch the item's sharing state when the dialog opens. */

@@ -1011,40 +1011,6 @@ export function openedTarget(
   return null;
 }
 
-export interface TaggingGuideView {
-  name: string;
-  question: string;
-  categories: string[];
-  rules: number;
-}
-
-/**
- * ``get_tagging_guide_for_agent`` or ``save_tagging_guide_for_agent``: the guide's main parts.
- *
- * Args:
- *   value: The tool result.
- *
- * Returns:
- *   The session's name, its question, its categories and how many rubric
- *   rules it has, or null for anything else.
- */
-export function taggingGuide(value: unknown): TaggingGuideView | null {
-  const r = asObj(value);
-  if (!r || !str(r.session_id)) return null;
-  const categories = (Array.isArray(r.categories) ? r.categories : []).flatMap((c) => {
-    if (typeof c === "string") return c.trim() ? [c.trim()] : [];
-    const o = asObj(c);
-    const name = str(o?.name) || str(o?.label);
-    return name ? [name] : [];
-  });
-  return {
-    name: str(r.name),
-    question: str(r.question),
-    categories,
-    rules: Array.isArray(r.rubric) ? r.rubric.length : 0,
-  };
-}
-
 /**
  * The ``ascent.toml`` errors and warnings ``check_setup`` found.
  *

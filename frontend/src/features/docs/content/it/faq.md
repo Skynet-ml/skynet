@@ -30,7 +30,7 @@ Puoi caricare file CSV, JSON, `.xlsx` e `.xls`. Per i file Excel, Skynet legge s
 
 ### I miei dati non hanno etichette. Che cosa posso fare?
 
-Usa il tagger. Puoi etichettare le righe da solo, oppure lasciare che un modello IA le etichetti mentre tu ne revisioni il lavoro. Vedi [Etichettare i dati con il tagger](/docs/guides/tagger).
+Chiedi all'agente di etichettare il dataset. L'agente crea una vista di etichettatura per il dataset. Lì etichetti le righe da solo, oppure lasci che un modello IA suggerisca etichette mentre tu le revisioni. Vedi il [pannello dell'agente](/docs/guides/agent-panel).
 
 ### Chi può vedere le mie esecuzioni e i miei dataset?
 
