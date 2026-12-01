@@ -44,9 +44,9 @@ def test_docs_consumes_steer_at_next_metered_step(
 
     monkeypatch.setattr(_ScriptedLM, "__call__", call)
     user = AuthenticatedUser(username="alice", role="user", groups=())
-    events = _events(_client(docs_root, lm, user=user).post(
-        "/docs-agent/ask", json={"question": "balance", "steer_key": "turn"}
-    ))
+    events = _events(
+        _client(docs_root, lm, user=user).post("/docs-agent/ask", json={"question": "balance", "steer_key": "turn"})
+    )
     assert ("steer_ready", {"steer_key": "turn"}) in events
     assert ("steer_applied", {"ids": queued, "text": text}) in events
     assert len(lm.calls) == 2
@@ -67,9 +67,9 @@ def test_docs_empty_inbox_adds_no_model_step(
     monkeypatch.setattr(docs_agent, "get_steer_store", lambda: store, raising=False)
     private = store.post("alice", "turn", "private") if user is None else None
     lm = _ScriptedLM({"text": "Answer."})
-    events = _events(_client(docs_root, lm, user=user).post(
-        "/docs-agent/ask", json={"question": "balance", "steer_key": "turn"}
-    ))
+    events = _events(
+        _client(docs_root, lm, user=user).post("/docs-agent/ask", json={"question": "balance", "steer_key": "turn"})
+    )
     assert any(n == "steer_ready" for n, _ in events) == (user is not None)
     assert not any(n == "steer_applied" for n, _ in events)
     assert len(lm.calls) == 1
@@ -86,9 +86,9 @@ def test_docs_oversize_steer_stays_withdrawable(
     pending = store.post("alice", "turn", "x" * 8001)
     user = AuthenticatedUser(username="alice", role="user", groups=())
     lm = _ScriptedLM({"text": "Answer."})
-    events = _events(_client(docs_root, lm, user=user).post(
-        "/docs-agent/ask", json={"question": "balance", "steer_key": "turn"}
-    ))
+    events = _events(
+        _client(docs_root, lm, user=user).post("/docs-agent/ask", json={"question": "balance", "steer_key": "turn"})
+    )
     assert ("steer_ready", {"steer_key": "turn"}) in events
     assert not any(n == "steer_applied" for n, _ in events)
     assert store.withdraw("alice", "turn", None) == ([pending], [])
@@ -108,9 +108,9 @@ def test_docs_mailbox_error_keeps_existing_answer_step(
     monkeypatch.setattr(docs_agent, "get_steer_store", lambda: store, raising=False)
     user = AuthenticatedUser(username="alice", role="user", groups=())
     lm = _ScriptedLM({"text": "Answer."})
-    events = _events(_client(docs_root, lm, user=user).post(
-        "/docs-agent/ask", json={"question": "balance", "steer_key": "turn"}
-    ))
+    events = _events(
+        _client(docs_root, lm, user=user).post("/docs-agent/ask", json={"question": "balance", "steer_key": "turn"})
+    )
     assert ("steer_ready", {"steer_key": "turn"}) in events
     assert events[-1][0] == "done"
     assert len(lm.calls) == 1
@@ -156,9 +156,9 @@ def test_docs_turn_runs_unsteerable_when_turn_registration_fails(
     monkeypatch.setattr(docs_agent, "get_steer_store", lambda: store, raising=False)
     user = AuthenticatedUser(username="alice", role="user", groups=())
     lm = _ScriptedLM({"text": "Answer."})
-    events = _events(_client(docs_root, lm, user=user).post(
-        "/docs-agent/ask", json={"question": "balance", "steer_key": "turn"}
-    ))
+    events = _events(
+        _client(docs_root, lm, user=user).post("/docs-agent/ask", json={"question": "balance", "steer_key": "turn"})
+    )
     assert not any(n == "steer_ready" for n, _ in events)
     assert events[-1][0] == "done"
     assert len(lm.calls) == 1
@@ -179,9 +179,9 @@ def test_docs_steer_stays_unread_when_delivery_cannot_be_recorded(
     monkeypatch.setattr(docs_agent, "get_steer_store", lambda: store, raising=False)
     user = AuthenticatedUser(username="alice", role="user", groups=())
     lm = _ScriptedLM({"text": "Answer."})
-    events = _events(_client(docs_root, lm, user=user).post(
-        "/docs-agent/ask", json={"question": "balance", "steer_key": "turn"}
-    ))
+    events = _events(
+        _client(docs_root, lm, user=user).post("/docs-agent/ask", json={"question": "balance", "steer_key": "turn"})
+    )
     assert not any(n == "steer_applied" for n, _ in events)
     assert events[-1][0] == "done"
     assert "Focus on run budgets" not in str(lm.calls[0]["messages"])

@@ -36,9 +36,7 @@ def upgrade() -> None:
             ADD COLUMN IF NOT EXISTS pair_index INTEGER
         """
     )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS ix_jobs_parent_optimization_id ON jobs (parent_optimization_id)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS ix_jobs_parent_optimization_id ON jobs (parent_optimization_id)")
 
 
 def downgrade() -> None:
@@ -46,6 +44,4 @@ def downgrade() -> None:
     if op.get_bind().dialect.name != "postgresql":
         return
     op.execute("DROP INDEX IF EXISTS ix_jobs_parent_optimization_id")
-    op.execute(
-        "ALTER TABLE jobs DROP COLUMN IF EXISTS pair_index, DROP COLUMN IF EXISTS parent_optimization_id"
-    )
+    op.execute("ALTER TABLE jobs DROP COLUMN IF EXISTS pair_index, DROP COLUMN IF EXISTS parent_optimization_id")
