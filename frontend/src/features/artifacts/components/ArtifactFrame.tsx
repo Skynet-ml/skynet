@@ -180,6 +180,9 @@ function LiveFrame({
   // A layout effect listens before the browser runs the frame's document, so its ready
   // message cannot come first.
   React.useLayoutEffect(() => {
+    // A moved frame keeps no host: a document.open() can clear the page's leave listener,
+    // so only the move closes an open job question, and a late allow starts no job.
+    if (moved) return;
     // A new document gets a new host, so its rate limit starts again.
     const gone = new AbortController();
     let page = new AbortController();
@@ -215,7 +218,7 @@ function LiveFrame({
       window.removeEventListener("message", listen);
       gone.abort();
     };
-  }, [token, artifactId, api]);
+  }, [token, artifactId, api, moved]);
 
   const waits = scripts && !ready && (loads > lefts || lefts > 0);
   const wait = loads > lefts ? READY_WAIT_MS : LEAVE_WAIT_MS;

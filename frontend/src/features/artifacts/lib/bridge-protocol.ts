@@ -319,7 +319,8 @@ function isConnectorArgs(tool: ConnectorTool, args: unknown): boolean {
 }
 
 function isJobFiles(files: unknown, budget: Budget): boolean {
-  if (!isObj(files)) return false;
+  // A boxed string passes as an object, and the question would list its letters as files.
+  if (!isObj(files) || Object.getPrototypeOf(files) !== Object.prototype) return false;
   const entries = Object.entries(files);
   if (entries.length > MAX_JOB_FILES) return false;
   // Two paths that differ only in case, width or composed accents look the same in the
@@ -385,6 +386,8 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
     (p.tools === undefined ||
       (Array.isArray(p.tools) &&
         p.tools.length <= JOB_TOOLS.length &&
+        // every() skips a hole, which the request then sends as null.
+        Object.keys(p.tools).length === p.tools.length &&
         p.tools.every((tool) => (JOB_TOOLS as readonly unknown[]).includes(tool)))) &&
     (p.model === undefined || isText(p.model, 1, MAX_MODEL_CHARS)) &&
     (p.network === undefined || typeof p.network === "boolean") &&

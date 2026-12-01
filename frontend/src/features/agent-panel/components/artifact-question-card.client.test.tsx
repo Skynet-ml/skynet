@@ -56,6 +56,7 @@ after(() => dom.window.close());
 
 const { createRoot } = await import("react-dom/client");
 const { ArtifactQuestionCard } = await import("./ArtifactQuestionCard");
+const { msg } = await import("@/shared/lib/messages");
 const { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT } = await import("@/features/artifacts");
 
 void test("a question in a hidden chat keeps its choices off until the user can see the end of the request", async () => {
@@ -74,6 +75,12 @@ void test("a question in a hidden chat keeps its choices off until the user can 
   assert.equal(allow.disabled, true);
 
   const box = container.querySelector<HTMLElement>(".overflow-auto")!;
+  // Safari puts no scroll box in the tab order, so a keyboard user needs this one there.
+  assert.equal(box.tabIndex, 0);
+  assert.equal(box.getAttribute("role"), "region");
+  assert.equal(box.getAttribute("aria-label"), question.title);
+  const hint = document.getElementById(box.getAttribute("aria-describedby") ?? "");
+  assert.equal(hint?.textContent, msg("artifacts.question.read_all"));
   Object.defineProperty(box, "clientHeight", { configurable: true, value: 40 });
   Object.defineProperty(box, "scrollHeight", { configurable: true, value: 40 });
   await React.act(async () => observers.forEach((observer) => observer()));

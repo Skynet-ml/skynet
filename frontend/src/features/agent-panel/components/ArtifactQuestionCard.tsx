@@ -136,7 +136,17 @@ const TITLE_FIELD = "title: ";
  * with its number, so its wrapped lines cannot look like a field or a new line. The user must scroll to the
  * end before the choices work.
  */
-function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void }) {
+function QuestionDetail({
+  detail,
+  label,
+  hint,
+  onSeen,
+}: {
+  detail: string;
+  label: string;
+  hint: string | undefined;
+  onSeen: () => void;
+}) {
   const ref = React.useRef<HTMLDivElement | null>(null);
   const check = React.useCallback(() => {
     const box = ref.current;
@@ -156,6 +166,12 @@ function QuestionDetail({ detail, onSeen }: { detail: string; onSeen: () => void
     <div
       ref={ref}
       dir="ltr"
+      // Safari puts no scroll box in the tab order; without focus, a keyboard user could not
+      // scroll to the end, and the choices would stay off.
+      tabIndex={0}
+      role="region"
+      aria-label={label}
+      aria-describedby={hint}
       onScroll={check}
       className="mt-2 max-h-48 overflow-auto rounded-md bg-muted px-2 py-1.5 text-start font-mono text-[0.7rem] leading-snug text-foreground"
     >
@@ -217,6 +233,7 @@ export function ArtifactQuestionCard({
   const [failed, setFailed] = React.useState(false);
   const [seen, setSeen] = React.useState(question.detail === undefined);
   const onSeen = React.useCallback(() => setSeen(true), []);
+  const hintId = React.useId();
 
   const choose = async (choiceId: string | null) => {
     setBusy(choiceId ?? "");
@@ -240,8 +257,19 @@ export function ArtifactQuestionCard({
         <div className="min-w-0 flex-1">
           <div className="text-[0.875rem] font-semibold leading-tight text-foreground">{question.title}</div>
           <div className="mt-1 text-[0.75rem] leading-snug text-muted-foreground">{question.text}</div>
-          {question.detail !== undefined && <QuestionDetail detail={question.detail} onSeen={onSeen} />}
-          {!seen && <p className="mt-1 text-[0.7rem] text-muted-foreground">{msg("artifacts.question.read_all")}</p>}
+          {question.detail !== undefined && (
+            <QuestionDetail
+              detail={question.detail}
+              label={question.title}
+              hint={seen ? undefined : hintId}
+              onSeen={onSeen}
+            />
+          )}
+          {!seen && (
+            <p id={hintId} className="mt-1 text-[0.7rem] text-muted-foreground">
+              {msg("artifacts.question.read_all")}
+            </p>
+          )}
         </div>
       </div>
       {question.choices.length > 0 && (

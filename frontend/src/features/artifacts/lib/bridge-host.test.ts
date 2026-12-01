@@ -173,6 +173,9 @@ describe("parseBridgeMessage", () => {
       ["jobs.start", { kind: "script", command: "sh x", files: { "a//b": "a" } }],
       ["jobs.start", { kind: "script", command: "sh x", files: { "./a": "a" } }],
       ["jobs.start", { kind: "script", command: "sh x", files: { "a/../b": "a" } }],
+      // A hole or a boxed string survives the frame's copy, but the request sends what the user did not see.
+      ["jobs.start", { kind: "agent", prompt: "p", tools: Object.assign([], { 1: "read_file" }) }],
+      ["jobs.start", { kind: "script", command: "sh 0", files: Object("ab") }],
       ["jobs.start", { kind: "script", command: "sh x", files: { "a\\b": "a" } }],
       ["jobs.stop", {}],
       ["jobs.stop", { job_id: "" }],
