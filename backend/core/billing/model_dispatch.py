@@ -606,14 +606,18 @@ class ProviderDispatcher:
                 # One rule (SKY-959): a refusal moves the call on, like a 402
                 # from the provider, and a real error ends it. A refusal is a
                 # budget hold that does not fit (funds or limit, also after
-                # covered work settles), or a later candidate that cannot price the call
-                # (route 0's pricing error means the request itself is bad).
+                # covered work settles), or a later candidate that cannot price the call.
+                # A key's pricing error on route 0 means the request itself is
+                # bad. A managed route 0 (every key is a fallback key) can refuse
+                # what a key serves, such as a slug with no managed twin or a call
+                # with no output limit, so its pricing error is a refusal too.
                 # A transport or ledger error always reaches the guest, so an
                 # earlier refusal never hides it. The code after the loop
                 # decides between the last refusal answer, the first refusal
                 # and a stop of the run.
                 refusal = isinstance(error, BudgetInsufficientError) or (
-                    index > 0 and isinstance(error, UnpricedOperationError)
+                    isinstance(error, UnpricedOperationError)
+                    and (index > 0 or candidate.policy.kind == "managed_model")
                 )
                 if len(routes) == 1 or not refusal:
                     raise
@@ -635,7 +639,10 @@ class ProviderDispatcher:
         ):
             return result
         if budget_error is not None:
-            raise self.runtime.latch_refusal(budget_error) from budget_error
+            stop = self.runtime.latch_refusal(budget_error)
+            if stop is budget_error:
+                raise stop
+            raise stop from budget_error
         raise first_error or UnpricedOperationError("No route candidate answered this request.")
 
     def _paths(self) -> set[str]:

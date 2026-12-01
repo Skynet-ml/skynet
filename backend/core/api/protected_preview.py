@@ -68,6 +68,8 @@ class _PreviewRuntime(BudgetRuntime):
         attempt: int = 0,
         box: str | None = None,
         for_box: str | None = None,
+        latch: bool = True,
+        deadline: float | None = None,
     ) -> OperationSnapshot:
         """Reserve normally while binding opaque operation keys to this preview's receipts.
 
@@ -79,6 +81,8 @@ class _PreviewRuntime(BudgetRuntime):
             attempt: Physical retry counter supplied by the transport.
             box: Box id of the sandbox that makes the call, if any.
             for_box: Box id of the sandbox that waits for that box, if any.
+            latch: Stop the run on a refusal; see :meth:`BudgetRuntime.reserve`.
+            deadline: When waiting for covered work stops; see :meth:`BudgetRuntime.reserve`.
 
         Returns:
             The real ledger reservation, with recovered owners kept distinct.
@@ -91,6 +95,8 @@ class _PreviewRuntime(BudgetRuntime):
             attempt=attempt,
             box=box,
             for_box=for_box,
+            latch=latch,
+            deadline=deadline,
         )
 
 

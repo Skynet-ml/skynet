@@ -634,14 +634,73 @@ def test_a_drained_managed_first_route_still_tries_the_fallback_key(gateway: Mod
     assert [request.headers["authorization"] for request in sent] == ["Bearer sk-fallback"]
 
 
-def test_an_unpriceable_first_route_raises_and_never_tries_the_fallback_key(gateway: ModelGateway) -> None:
-    """A request that route 0 cannot price raises its error, and no other candidate is tried."""
+def test_an_unpriceable_managed_first_route_moves_the_call_to_the_fallback_key(gateway: ModelGateway) -> None:
+    """When every key is a fallback key, a call the managed route cannot price goes to the fallback key."""
     sent = _serve(gateway, _answer_by_key({MANAGED_KEY: 200, "sk-fallback": 200}))
     route, _ = _protect(gateway, [_MANAGED, _key_route("sk-fallback")])
     body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
-    with pytest.raises(ValueError, match="output limit"):
+    assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-fallback"]
+
+
+def test_an_unpriceable_single_managed_route_raises(gateway: ModelGateway) -> None:
+    """A managed route with no other candidate raises the pricing error and sends nothing."""
+    sent = _serve(gateway, _answer_by_key({MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_MANAGED])
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
+    with pytest.raises(UnpricedOperationError, match="output limit"):
         gateway._routes[route["token"]].dispatch("/chat/completions", body)
     assert sent == []
+
+
+def test_an_unknown_managed_first_route_moves_the_call_to_the_fallback_key(gateway: ModelGateway) -> None:
+    """When OpenRouter does not list the managed slug, the fallback key still answers the call."""
+    sent: list[httpx.Request] = []
+    answer = _answer_by_key({"sk-fallback": 200})
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Answer the catalog read with 404 and record each model call."""
+        if request.method == "GET":
+            return httpx.Response(404, json={"error": {"message": "Model not found"}})
+        sent.append(request)
+        return answer(request)
+
+    gateway._client.close()
+    gateway._client = httpx.Client(transport=httpx.MockTransport(provider))
+    route, _ = _protect(gateway, [_MANAGED, _key_route("sk-fallback")])
+    assert _call(gateway, route) == 200
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-fallback"]
+
+
+def test_a_responses_call_without_an_output_limit_moves_to_the_fallback_key(gateway: ModelGateway) -> None:
+    """A Responses call with no output limit, on a model with no verified maximum, goes to the fallback key."""
+    catalog = {
+        **CATALOG,
+        "endpoints": [{k: v for k, v in CATALOG["endpoints"][0].items() if k != "max_completion_tokens"}],
+    }
+    sent: list[httpx.Request] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Answer the catalog read with no verified maximum and the key's call with an answer."""
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": catalog})
+        sent.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp-1",
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    gateway._client.close()
+    gateway._client = httpx.Client(transport=httpx.MockTransport(provider))
+    route, _ = _protect(gateway, [_MANAGED, _key_route("sk-fallback")])
+    body = {"model": route["model"], "input": "hi"}
+    assert gateway._routes[route["token"]].dispatch("/responses", body).status == 200
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-fallback"]
 
 
 @pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.ConnectError("down")])

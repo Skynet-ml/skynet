@@ -999,7 +999,7 @@ class BillingProviderKeyModel(Base):
     # provider's keys first and then the managed route. ``is_required``,
     # ``is_byok_only`` and ``is_exclusive`` forbid the managed route; a
     # fallback key is tried only after the managed route, so it cannot also
-    # forbid that route.
+    # be BYOK only or exclusive.
     is_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     is_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     is_byok_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
