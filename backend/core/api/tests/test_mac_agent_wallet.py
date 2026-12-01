@@ -108,12 +108,13 @@ def test_mac_agent_tool_moves_off_the_local_wallet(monkeypatch: pytest.MonkeyPat
     assert paths["/billing/wallet"]["get"]["operationId"] != "get_wallet_for_agent"
 
 
-def test_hosted_wallet_tool_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The web keeps get_wallet_for_agent on /billing/wallet and has no Mac route."""
+def test_hosted_wallet_tool_reads_the_agent_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The web agent tool reads /billing/wallet/agent; the web wallet page keeps /billing/wallet."""
     paths = _app(local=False, monkeypatch=monkeypatch).openapi()["paths"]
-    assert paths["/billing/wallet"]["get"]["operationId"] == "get_wallet_for_agent"
-    assert paths["/billing/wallet"]["get"]["tags"] == ["agent"]
-    assert "/billing/wallet/agent" not in paths
+    assert paths["/billing/wallet/agent"]["get"]["operationId"] == "get_wallet_for_agent"
+    assert paths["/billing/wallet/agent"]["get"]["tags"] == ["agent"]
+    assert "agent" not in paths["/billing/wallet"]["get"].get("tags", [])
+    assert paths["/billing/wallet"]["get"]["operationId"] != "get_wallet_for_agent"
 
 
 def test_wallet_shows_one_balance_of_grant_and_paid(monkeypatch: pytest.MonkeyPatch) -> None:
