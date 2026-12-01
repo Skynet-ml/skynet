@@ -502,18 +502,18 @@ def test_a_second_claim_of_a_fresh_build_gets_none(engine: Engine) -> None:
     record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
     fresh = datetime.now(UTC) - timedelta(hours=1)
     first = claim_runtime_build(
-        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
     )
     assert first is not None
     assert (
         claim_runtime_build(
-            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
         )
         is None
     )
     assert _count(engine, ArtifactJobModel) == 1
     other = claim_runtime_build(
-        engine, artifact_id=record.id, username=_OWNER, version=2, fresh_after=fresh, retry_code=_RETRY
+        engine, artifact_id=record.id, username=_OWNER, version=2, fresh_after=fresh, retry_codes={_RETRY}
     )
     assert other not in (None, first)
     save_runtime_job(
@@ -526,7 +526,7 @@ def test_a_second_claim_of_a_fresh_build_gets_none(engine: Engine) -> None:
     )
     assert (
         claim_runtime_build(
-            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
         )
         is None
     )
@@ -540,7 +540,7 @@ def test_only_a_transient_failure_lets_the_next_claim_build(engine: Engine, code
     record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
     fresh = datetime.now(UTC) - timedelta(hours=1)
     first = claim_runtime_build(
-        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
     )
     save_runtime_job(
         engine,
@@ -552,7 +552,7 @@ def test_only_a_transient_failure_lets_the_next_claim_build(engine: Engine, code
         error_code=code,
     )
     again = claim_runtime_build(
-        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
     )
     assert (again is not None) == builds
 
@@ -635,10 +635,10 @@ def test_the_first_committed_claim_wins_when_its_clock_is_later(
     monkeypatch.setattr(artifacts_module, "datetime", _Clock)
     fresh = base - timedelta(hours=1)
     first = claim_runtime_build(
-        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
     )
     second = claim_runtime_build(
-        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
     )
     assert first is not None
     assert second is None
@@ -676,7 +676,7 @@ def test_a_stale_build_row_does_not_block_the_claim(engine: Engine) -> None:
         username=_OWNER,
         version=1,
         fresh_after=datetime.now(UTC) - timedelta(hours=1),
-        retry_code=_RETRY,
+        retry_codes={_RETRY},
     )
     with Session(engine) as session:
         session.execute(
@@ -687,7 +687,7 @@ def test_a_stale_build_row_does_not_block_the_claim(engine: Engine) -> None:
         session.commit()
     cutoff = datetime.now(UTC) - timedelta(hours=1)
     assert claim_runtime_build(
-        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=cutoff, retry_code=_RETRY
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=cutoff, retry_codes={_RETRY}
     )
 
 
@@ -707,7 +707,7 @@ def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
     fresh = datetime.now(UTC) - timedelta(hours=1)
     assert (
         claim_runtime_build(
-            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_code=_RETRY
+            engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh, retry_codes={_RETRY}
         )
         is None
     )

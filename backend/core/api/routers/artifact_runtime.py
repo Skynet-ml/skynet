@@ -46,7 +46,7 @@ from .execution_budgets import budget_http_error
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-_FRAME_METHODS = ["GET", "HEAD"]
+_FRAME_METHODS = ["GET"]
 _FRAME_PATH = re.compile(r"/artifacts/[^/]+/runtime/frame/[^/]+/")
 # The raw path keeps its escapes; these characters stay as they are.
 _PATH_SAFE = "/%:@!$&'()*+,;=-._~"

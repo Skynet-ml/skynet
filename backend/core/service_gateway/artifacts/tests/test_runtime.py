@@ -315,8 +315,7 @@ def test_a_bundle_with_no_build_serves_the_tree_with_no_box_and_no_budget(world:
     assert (page.status, page.body, page.headers["content-type"]) == (200, b"<p>static</p>", "text/html; charset=utf-8")
     assert world.runtime.serve(record.id, 1, lambda: record.content, "GET", "missing.js").status == 404
     assert world.runtime.serve(record.id, 1, lambda: record.content, "POST", "").status == 405
-    head = world.runtime.serve(record.id, 1, lambda: record.content, "HEAD", "app.js")
-    assert (head.status, head.body) == (200, b"")
+    assert world.runtime.serve(record.id, 1, lambda: record.content, "HEAD", "app.js").status == 405
     assert world.opener.boxes == []
 
 
@@ -620,6 +619,71 @@ def test_a_packed_output_that_is_not_base64_fails_the_build(world: World, packed
     assert (state.state, state.error_code) == ("build_failed", "artifacts.runtime.build_failed")
     assert state.log_tail is not None
     assert "not base64" in state.log_tail
+
+
+def test_a_build_output_without_an_entry_page_fails_the_build(world: World) -> None:
+    """A build output with no index.html can never open in the frame, so the build fails with a log line."""
+    script = base64.b64encode(b"1").decode()
+    world.opener.answer = lambda _box, command: (
+        CommandResult(0, json.dumps({"main.js": script})) if " pack " in command else CommandResult(0)
+    )
+    record = world.app(BUNDLE)
+    world.open(record)
+    state = world.runtime.state(record, 1, record.content)
+    assert (state.state, state.error_code) == ("build_failed", "artifacts.runtime.build_failed")
+    assert state.log_tail is not None
+    assert "no index.html" in state.log_tail
+
+
+def test_a_deployment_refusal_tries_again_on_the_next_open(world: World) -> None:
+    """A network or image refusal opens no box, so the next open tries again after the deployment changes."""
+    world.opener.error = SandboxSpecError("open network egress is not supported")
+    record = world.app({**BUNDLE, "network": True})
+    world.open(record)
+    assert world.runtime.state(record, 1, record.content).error_code == "artifacts.runtime.network_unsupported"
+    world.opener.error = None
+    world.open(record)
+    assert world.runtime.state(record, 1, record.content).state == "built"
+    image = world.app({**BUNDLE, "image": {"dockerfile": "Dockerfile"}}, _IMAGE_FILES)
+    world.open(image)
+    assert world.runtime.state(image, 1, image.content).error_code == "artifacts.runtime.image_unsupported"
+    world.builder = FakeBuilder(ImageBuildError("failed", log="all", log_tail="RUN apt-get: exit 100"))
+    world.open(image)
+    assert world.builder.builds == 1
+    assert world.runtime.state(image, 1, image.content).error_code == "artifacts.runtime.image_build_failed"
+
+
+def test_the_file_cache_counts_bytes_and_skips_a_large_bundle(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bundle above the byte cap serves uncached; small bundles stay until their bytes pass the cap."""
+    monkeypatch.setattr(runtime, "_KEPT_BUNDLE_BYTES", 100)
+    loads: list[str] = []
+
+    def loader(record: ArtifactRecord) -> Callable[[], str]:
+        """Return a content reader that counts its reads.
+
+        Args:
+            record: The artifact.
+
+        Returns:
+            The reader.
+        """
+
+        def load() -> str:
+            """Count one read and return the content."""
+            loads.append(record.id)
+            return record.content
+
+        return load
+
+    large = world.app({"mode": "bundle"}, {"index.html": "x" * 150})
+    for _ in range(2):
+        assert world.runtime.serve(large.id, 1, loader(large), "GET", "").status == 200
+    assert loads.count(large.id) == 2
+    first = world.app({"mode": "bundle"}, {"index.html": "a" * 60})
+    second = world.app({"mode": "bundle"}, {"index.html": "b" * 60})
+    for record in (first, second, second, first):
+        assert world.runtime.serve(record.id, 1, loader(record), "GET", "").status == 200
+    assert (loads.count(first.id), loads.count(second.id)) == (2, 1)
 
 
 def test_a_kept_file_that_is_not_base64_is_404(world: World) -> None:

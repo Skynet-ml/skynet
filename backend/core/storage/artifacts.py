@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -968,14 +969,20 @@ def save_runtime_job(
 
 
 def claim_runtime_build(
-    engine: Engine, *, artifact_id: str, username: str, version: int, fresh_after: datetime, retry_code: str
+    engine: Engine,
+    *,
+    artifact_id: str,
+    username: str,
+    version: int,
+    fresh_after: datetime,
+    retry_codes: Collection[str],
 ) -> str | None:
     """Claim the build of one version, so two opens in any processes start one paid build.
 
     One transaction locks the artifact row and reads the version's rows. It
     inserts a new "building" row only when no fresh build runs and the newest
     row is not a kept result: a "built" row, or a failure with a code other
-    than ``retry_code``. The lock makes a second opener wait for the first
+    than the ``retry_codes``. The lock makes a second opener wait for the first
     one's commit, so the second sees the first's row, also when the first
     already finished. No clock decides the winner.
 
@@ -985,7 +992,7 @@ def claim_runtime_build(
         username: The artifact's owner.
         version: The version number.
         fresh_after: A "building" row older than this belongs to a stopped process.
-        retry_code: The error code of a failure that the next open builds again.
+        retry_codes: The error codes of failures that the next open builds again.
 
     Returns:
         The new row id when this opener builds, or None when another build
@@ -1017,7 +1024,7 @@ def claim_runtime_build(
             if request.get("runtime") != "build" or request.get("version") != version:
                 continue
             updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
-            kept = newest and status != "building" and error_code != retry_code
+            kept = newest and status != "building" and error_code not in retry_codes
             if kept or (status == "building" and updated >= fresh_after):
                 session.rollback()
                 return None

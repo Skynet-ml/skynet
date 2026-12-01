@@ -136,7 +136,7 @@ def test_open_builds_the_bundle_and_the_frame_path_serves_its_files(harness: _Ha
     assert "allow-same-origin" not in csp
     assert script.headers["access-control-allow-origin"] == "null"
     assert script.headers["referrer-policy"] == "no-referrer"
-    assert harness.client.head(built["frame_path"] + "js/app.js").status_code == 200
+    assert harness.client.head(built["frame_path"] + "js/app.js").status_code == 405
     assert harness.client.get(built["frame_path"] + "missing.js").status_code == 404
 
 
@@ -273,7 +273,7 @@ def test_the_frame_preflight_from_the_null_origin_passes_cors(harness: _Harness)
     answer = client.options("/artifacts/a1/runtime/frame/t/api/items", headers=preflight)
     assert answer.status_code == 204
     assert answer.headers["access-control-allow-origin"] == "null"
-    assert answer.headers["access-control-allow-methods"] == "GET, HEAD"
+    assert answer.headers["access-control-allow-methods"] == "GET"
     assert answer.headers["access-control-allow-headers"] == "content-type"
     assert "access-control-allow-credentials" not in answer.headers
     assert client.options("/artifacts/a1/versions", headers=preflight).status_code == 400

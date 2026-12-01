@@ -76,7 +76,11 @@ MAX_TREE_BYTES = 50 * 1024 * 1024
 BUILD_TIMEOUT_SECONDS = 15 * 60
 # A failure that is not the app's fault; the next open builds the version again.
 _TRANSIENT = "artifacts.runtime.unavailable"
-_KEPT_BUNDLES = 4
+# A deployment refusal opens no paid box and is not the app's fault, so the
+# next open tries again; a change of the deployment then clears it.
+_RETRYABLE = frozenset({_TRANSIENT, "artifacts.runtime.image_unsupported", "artifacts.runtime.network_unsupported"})
+# The served-file cache counts bytes, since one bundle can be as large as the 50 MB tree.
+_KEPT_BUNDLE_BYTES = 32 * 1024 * 1024
 # The kept output of a build sits in one database row, as base64.
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024
 # The ticket is in every URL the frame loads, so it must outlast a long session in one page.
@@ -495,6 +499,7 @@ class ArtifactRuntime:
         # A version's bundle does not change, so a frame's many file requests load and parse it once.
         self._bundles: OrderedDict[tuple[str, int], dict[str, bytes]] = OrderedDict()
         self._loading: dict[tuple[str, int], threading.Lock] = {}
+        self._bundle_bytes = 0
 
     def _protected_box(self, spec: SandboxSpec, budget: BudgetRuntime | None) -> SandboxSession:
         """Open a box on the protected runtime of the runs.
@@ -816,8 +821,8 @@ class ArtifactRuntime:
         stale = self._stale_before()
         if row is not None and row.status == "building" and row.updated_at >= stale:
             return replace(base, state="building")
-        # A transient failure is not the app's fault, so the next open builds again.
-        if row is not None and row.status != "building" and row.error_code != _TRANSIENT:
+        # A transient failure or a deployment refusal is not the app's fault, so the next open builds again.
+        if row is not None and row.status != "building" and row.error_code not in _RETRYABLE:
             return replace(
                 base, state=row.status, error_code=row.error_code, log_tail=(row.result or {}).get("log_tail")
             )
@@ -829,7 +834,7 @@ class ArtifactRuntime:
             username=artifact.username,
             version=version,
             fresh_after=stale,
-            retry_code=_TRANSIENT,
+            retry_codes=_RETRYABLE,
         )
         if job_id is None:
             return replace(base, state="building")
@@ -888,6 +893,11 @@ class ArtifactRuntime:
                 raise RuntimeFailedError(
                     "artifacts.runtime.build_failed", "the packed build output is not base64 text for each file"
                 )
+            # The frame shows the entry page, so a bundle without one can never open.
+            if _ENTRY not in files:
+                raise RuntimeFailedError(
+                    "artifacts.runtime.build_failed", f"the build output has no {_ENTRY} in {app.manifest.output_dir}"
+                )
             return "built", {"files": files}, None
         except RuntimeFailedError as failure:
             return "build_failed", {"log_tail": failure.tail}, failure.code
@@ -922,13 +932,13 @@ class ArtifactRuntime:
             path: The path in the bundle, with its query.
 
         Returns:
-            The file, 404 when it is missing, 405 for a method other than GET
-            and HEAD, or 409 when the version is not built.
+            The file, 404 when it is missing, 405 for a method other than GET,
+            or 409 when the version is not built.
 
         Raises:
             ManifestError: The content is not a valid app.
         """
-        if method not in ("GET", "HEAD"):
+        if method != "GET":
             return FrameResponse(405, b"")
         files = self._bundle_files(artifact_id, version, load)
         if files is None:
@@ -939,7 +949,7 @@ class ArtifactRuntime:
         data = files.get(posixpath.normpath(name))
         if data is None:
             return FrameResponse(404, b"", {"content-type": "text/plain; charset=utf-8"})
-        return FrameResponse(200, b"" if method == "HEAD" else data, {"content-type": _content_type(name)})
+        return FrameResponse(200, data, {"content-type": _content_type(name)})
 
     def _bundle_files(self, artifact_id: str, version: int, load: Callable[[], str]) -> dict[str, bytes] | None:
         """Return the files of a built version by path, from the cache or the store.
@@ -982,10 +992,15 @@ class ArtifactRuntime:
                     if row is None or row.status != "built":
                         return None
                     files = _decoded((row.result or {}).get("files"))
+                size = sum(len(data) for data in files.values())
+                if size > _KEPT_BUNDLE_BYTES:
+                    return files
                 with self._lock:
                     self._bundles[key] = files
-                    while len(self._bundles) > _KEPT_BUNDLES:
-                        self._bundles.popitem(last=False)
+                    self._bundle_bytes += size
+                    while self._bundle_bytes > _KEPT_BUNDLE_BYTES:
+                        _, dropped = self._bundles.popitem(last=False)
+                        self._bundle_bytes -= sum(len(data) for data in dropped.values())
                 return files
             finally:
                 with self._lock:
