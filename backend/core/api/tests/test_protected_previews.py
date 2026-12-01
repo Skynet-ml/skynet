@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from core.api import protected_preview
 from core.api.routers.workflows import create_workflows_router
+from core.billing.byok_vault import ProviderKeyVault
 from core.billing.operation_pricing import ChargePolicy, operation_quote
 from core.billing.runtime import PaidResult, UsagePendingError
 from core.storage.models import BillingCustomerModel, ExecutionBudgetModel, ExecutionOperationModel, JobModel
@@ -260,3 +261,14 @@ def test_pending_preview_replay_does_not_open_another_runtime(previews) -> None:
     assert replay.json()["outputs"] == {"question": "explicit debug value"}
     assert replay.json()["budget"]["reserved_cents"] == "1"
     assert len(state["calls"]) == len(state["bound"]) == 1
+
+
+def test_byok_only_account_refuses_managed_preview_before_dispatch(previews) -> None:
+    """Refuse a managed-model preview when the account turned on BYOK only (SKY-960)."""
+    harness, state = previews
+    ProviderKeyVault(engine=harness.store.engine).set_account_byok_only("alice", True)
+    response = harness.client.post("/workflows/dry-run", json=_workflow_payload())
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "billing.byok_only_managed_model"
+    assert not state["calls"]
+    assert harness.count(ExecutionOperationModel) == 0

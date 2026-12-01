@@ -166,7 +166,8 @@ def better_model(
     no downside, so a plan may try it on its own. Only models the run can pay
     for the way it pays now are considered: the hosted catalog for a managed
     run, the owner's verified connections for a BYOK run. A model on a saved
-    custom endpoint is never switched, and never chosen as a replacement.
+    custom endpoint is never switched, and never chosen as a replacement. A
+    BYOK replacement must be a model that a verified run key serves.
 
     Args:
         job_store: Store whose engine holds the provider connections.
@@ -219,6 +220,16 @@ def better_model(
         and (model.input_cost_per_token or 0.0) <= (now.input_cost_per_token or 0.0)
         and (model.output_cost_per_token or 0.0) <= (now.output_cost_per_token or 0.0)
     ]
+    if current.get("token_source") == "byok":
+        # A key's allowed models can refuse a listed model; a refused pick would fail every retry (SKY-960).
+        better = [
+            model
+            for model in better
+            if any(
+                view.provider == model.byok_provider
+                for view in vault.run_keys(username, verified_only=True, model=model.value)
+            )
+        ]
     if not better:
         return None
     best = max(better, key=lambda model: (model.intelligence_index or 0.0, -(model.input_cost_per_token or 0.0)))

@@ -34,10 +34,12 @@ from core.api.routers import execution_budgets, submissions
 from core.api.routers._helpers import automated_run_ids
 from core.api.routers.continuous import _HISTORY_LIMIT, create_continuous_router
 from core.api.tests.test_protected_submissions import _Gateway, _Harness, _SQLiteJobStore
-from core.billing import budgets
+from core.billing import budgets, byok_vault
 from core.billing.budget_amounts import CENT_SCALE, budget_wallet_hold
 from core.billing.budgets import BudgetService
+from core.billing.byok_vault import ProviderKeyVault
 from core.storage.models import (
+    Base,
     BillingCustomerModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
@@ -2017,6 +2019,23 @@ def test_a_model_on_a_custom_endpoint_is_never_a_replacement(monkeypatch: pytest
     current = {"name": "openrouter/now", "token_source": "byok", "byok_provider": "openrouter"}
 
     better = continuous.better_model(SimpleNamespace(engine=None), "alice", current)
+
+    assert better == {"name": "openrouter/better", "byok_provider": "openrouter"}
+
+
+def test_a_model_no_verified_key_serves_is_never_a_replacement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key's allowed models refuse a better model, so the plan picks the next one the key serves (SKY-960)."""
+    _byok(monkeypatch, {}, {"openrouter/now": 40.0, "openrouter/best": 90.0, "openrouter/better": 60.0})
+    engine = create_engine(f"sqlite:///{tmp_path / 'keys.db'}")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(continuous, "ProviderKeyVault", ProviderKeyVault)
+    monkeypatch.setattr(byok_vault.settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    vault = ProviderKeyVault(engine=engine)
+    with patch("core.billing.byok_vault.httpx.get", return_value=SimpleNamespace(status_code=200, is_success=True)):
+        vault.add_key("alice", "openrouter", "sk-or-synthetic", allowed_models=["openrouter/now", "openrouter/better"])
+    current = {"name": "openrouter/now", "token_source": "byok", "byok_provider": "openrouter"}
+
+    better = continuous.better_model(SimpleNamespace(engine=engine), "alice", current)
 
     assert better == {"name": "openrouter/better", "byok_provider": "openrouter"}
 

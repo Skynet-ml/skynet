@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.routers import managed_inference
 from core.billing import metering
+from core.billing.byok_vault import ProviderKeyVault
 from core.billing.tests.test_protected_dispatch import CATALOG, REQUEST
 from core.local import managed_models
 from core.models import ModelConfig
@@ -131,6 +132,25 @@ def test_zero_wallet_blocks_provider_dispatch(inference: tuple) -> None:
         session.commit()
     assert client.post("/models/inference/v1/chat/completions", json=REQUEST).status_code == 402
     assert requests == []
+
+
+def test_byok_only_account_cannot_spend_managed_inference(inference: tuple) -> None:
+    """Refuse the managed route before any budget or provider call when BYOK only is on (SKY-960).
+
+    Args:
+        inference: Isolated router and provider fixture.
+    """
+    client, engine, requests = inference
+    client.app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        "alice", "user", (), desktop=True
+    )
+    ProviderKeyVault(engine=engine).set_account_byok_only("alice", True)
+    response = client.post("/models/inference/v1/chat/completions", json=REQUEST)
+    assert response.status_code == 400
+    assert response.json()["detail"] == "billing.byok_only_managed_model"
+    assert requests == []
+    with Session(engine) as session:
+        assert session.scalar(select(ExecutionBudgetModel)) is None
 
 
 def test_hosted_inference_is_not_debited_again_locally(monkeypatch: pytest.MonkeyPatch) -> None:

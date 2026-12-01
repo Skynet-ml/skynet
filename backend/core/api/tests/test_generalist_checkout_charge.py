@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
+from ...billing.byok_vault import ProviderKeyVault
 from ...config import settings
 from ...models import ModelConfig
 from ...storage.models import Base
@@ -190,3 +191,24 @@ def test_a_chat_with_files_keeps_its_own_runner(
     _post(engine, {"repository": "acme/shop"})
     assert turn["opened"] == []
     assert turn["charged"] == [files_runner]
+
+
+def test_a_byok_only_account_cannot_start_a_managed_chat_turn(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, turn: dict[str, list[Any]]
+) -> None:
+    """Check that BYOK only refuses a hosted managed turn before any runner, model or charge (SKY-960)."""
+    config = ModelConfig(name="openrouter/acme/agent", token_source="managed")
+    monkeypatch.setattr(agent_mod, "engine_agent_model", lambda store, user, model: model)
+    monkeypatch.setattr(agent_mod, "route_agent_model", lambda picked: config)
+    ProviderKeyVault(engine=engine).set_account_byok_only(_USER, True)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_Store(engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
+    res = TestClient(app).post(
+        "/optimizations/generalist-agent",
+        json={"user_message": "look", "chat_history": [], "wizard_state": {"repository": "acme/shop"}},
+    )
+    assert res.status_code == 400, res.text
+    assert res.json()["detail"] == "billing.byok_only_managed_model"
+    assert turn["opened"] == []
+    assert turn["charged"] == []

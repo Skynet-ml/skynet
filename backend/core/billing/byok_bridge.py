@@ -21,7 +21,7 @@ import re
 from typing import Any
 
 from ..api.errors import DomainError
-from ..constants import TOKEN_SOURCE_BYOK
+from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ..models.common import ModelConfig
 from .byok_upstreams import ProviderUpstream, byok_model_prefix, resolve_upstream
 from .byok_vault import (
@@ -183,6 +183,24 @@ def payload_uses_token_source(payload_dict: dict[str, Any], source: str, *, defa
         True when at least one config uses the requested source.
     """
     return any((cfg.get("token_source") or default_token_source) == source for cfg in _model_config_dicts(payload_dict))
+
+
+def managed_model_names(payload_dict: dict[str, Any], *, default_token_source: str) -> list[str]:
+    """Return the names of the payload's models that run on the managed route.
+
+    Args:
+        payload_dict: Raw run, grid or preview payload.
+        default_token_source: Legacy job-level source used when a config omits it.
+
+    Returns:
+        The model names, in payload order, without repeats.
+    """
+    names = [
+        str(cfg.get("name") or "")
+        for cfg in _model_config_dicts(payload_dict)
+        if (cfg.get("token_source") or default_token_source) == TOKEN_SOURCE_MANAGED
+    ]
+    return list(dict.fromkeys(name for name in names if name))
 
 
 def resolve_byok_model_config(model_config: ModelConfig, *, username: str, vault: ProviderKeyVault) -> ModelConfig:

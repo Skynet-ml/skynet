@@ -24,6 +24,7 @@ import time
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,7 @@ from ..billing import (
 )
 from ..billing.budgets import BudgetService
 from ..billing.byok_bridge import provider_slug_for_model
-from ..billing.byok_vault import byok_provider_for_litellm
+from ..billing.byok_vault import account_byok_only, byok_provider_for_litellm
 from ..billing.data_policy import data_policy_for
 from ..billing.host_agent import (
     attach_host_agent_token,
@@ -1100,6 +1101,11 @@ class BackgroundWorker:
                                 settings.openrouter_api_key.get_secret_value()
                                 if settings.openrouter_api_key is not None
                                 else ""
+                            ),
+                            byok_only=partial(
+                                account_byok_only,
+                                getattr(self._job_store, "engine", None),
+                                execution_payload.username,
                             ),
                         )
                         recorded = self._record_repo_environment(

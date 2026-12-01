@@ -35,6 +35,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
+from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...billing.cli_dispatch import CHAT_TITLE_ROLE, NEXT_PROMPT_ROLE
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
@@ -472,10 +473,13 @@ def _next_prompt_lm(
         ``(lm, token_source)``; ``lm`` is ``None`` when no model can run it.
 
     Raises:
-        DomainError: When the Mac app's pick cannot be routed.
+        DomainError: When the Mac app's pick cannot be routed, or the hosted
+            model needs the managed key and the account turned on BYOK only.
     """
     if not settings.local_mode:
         picked = hosted_suggest_model()
+        # The hosted suggestion model runs only on the managed key (SKY-960).
+        refuse_managed_under_byok_only(getattr(job_store, "engine", None), username, [picked] if picked else [])
         lm = build_hosted_suggest_lm(picked, _SUGGEST_TIMEOUT_SECONDS) if picked else None
         return lm, TOKEN_SOURCE_MANAGED
     picked = engine_agent_model(job_store, username, model)
@@ -1723,6 +1727,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
         Returns:
             The routed model config, with effort and fast mode applied.
+
+        Raises:
+            DomainError: When the turn needs the managed route and the account
+                turned on BYOK only.
         """
         picked = await asyncio.to_thread(engine_agent_model, job_store, username, model)
         # A cold model catalog builds on the calling thread, so the catalog
@@ -1730,6 +1738,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         model_config = await asyncio.to_thread(
             route_local_byok_model, picked, job_store=job_store, username=username
         ) or await asyncio.to_thread(route_agent_model, picked)
+        if model_config.token_source in (None, TOKEN_SOURCE_MANAGED) and model_config.cli_provider is None:
+            # A hosted turn has no route through the user's own key, so BYOK only refuses it (SKY-960).
+            await asyncio.to_thread(
+                refuse_managed_under_byok_only, getattr(job_store, "engine", None), username, [model_config.name]
+            )
         # A CLI takes its own effort ladder, not the catalog's, and with no
         # pick it runs its own default. The CLI dispatcher drops a level or
         # fast mode the model does not take.

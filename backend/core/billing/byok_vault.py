@@ -39,6 +39,7 @@ from ..config import settings
 from ..provider_registry import LITELLM_TO_BYOK_PROVIDER
 from ..storage.models import BillingProviderKeyModel, ModelPrivacyPreferenceModel
 from .byok_upstreams import UPSTREAMS, canonical_base, deepseek_base, validate_custom_base
+from .data_policy import DEFAULT_DATA_POLICY
 from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
 
 # Verification states a stored key can carry. ``unverified`` is the default and
@@ -424,6 +425,22 @@ def account_byok_only(engine: Any, username: str) -> bool:
         return _account_byok_only(session, username)
 
 
+def refuse_managed_under_byok_only(engine: Any, username: str, models: list[str]) -> None:
+    """Refuse managed model calls when the account turned on BYOK only (SKY-960).
+
+    Args:
+        engine: SQLAlchemy engine of the billing tables, or ``None``.
+        username: Account that would pay for the calls.
+        models: Model ids the call would run on Skynet's managed route.
+
+    Raises:
+        DomainError: 400 ``billing.byok_only_managed_model`` when ``models`` is
+            not empty and the account turned on BYOK only.
+    """
+    if models and engine is not None and username and account_byok_only(engine, username):
+        raise DomainError("billing.byok_only_managed_model", status=400, model=", ".join(models))
+
+
 def _check_modes(*, is_fallback: bool, is_byok_only: bool, is_exclusive: bool) -> None:
     """Refuse a fallback key that also forbids the managed route.
 
@@ -705,7 +722,7 @@ class ProviderKeyVault:
             row = session.get(ModelPrivacyPreferenceModel, username)
             if row is None:
                 row = ModelPrivacyPreferenceModel(
-                    username=username, data_policy="deny", byok_only=False, updated_at=now
+                    username=username, data_policy=DEFAULT_DATA_POLICY, byok_only=False, updated_at=now
                 )
                 session.add(row)
             if bool(row.byok_only) != value:
