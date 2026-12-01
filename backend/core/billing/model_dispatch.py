@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import httpx
 
-from .budgets import BudgetInFlightError, BudgetInsufficientError
+from .budgets import BudgetInsufficientError
 from .byok_upstreams import OPENROUTER, ProviderUpstream
 from .data_policy import DataPolicy, apply_data_policy
 from .model_batch import BatchCollector
@@ -35,7 +35,7 @@ from .operation_pricing import (
     json_fingerprint,
     operation_quote,
 )
-from .responses_adapter import price_responses_request, responses_failure, responses_receipt
+from .responses_adapter import _default_output_limit, price_responses_request, responses_failure, responses_receipt
 from .runtime import BudgetRuntime, PaidResult, UsagePendingError
 from .usage_tags import BOX_KEY, FOR_BOX_KEY, header_tags
 
@@ -436,31 +436,28 @@ def batch_rates(quote: OperationQuote) -> tuple[Decimal, Decimal]:
     return exact_nonnegative(pricing.get("prompt", "0")), exact_nonnegative(pricing.get("completion", "0"))
 
 
-def _with_output_limit(path: str, request: Mapping[str, Any], candidate: ProviderDispatcher) -> Mapping[str, Any]:
-    """Give a managed route candidate the output limit that its price hold needs.
+def _fallback_output_limit(request: Mapping[str, Any], catalog: Mapping[str, Any]) -> tuple[int, Mapping[str, Any]]:
+    """Return the output limit for a managed route candidate whose call has none.
 
     A BYOK guest may send a chat call with no output limit, which a BYOK route
     accepts. The managed route prices an upper bound and refuses such a call,
-    so its candidate would never answer (SKY-959). The default is the same one
-    a BYOK Messages call gets.
+    so its candidate would never answer (SKY-959). A small fixed limit would
+    cut a long or reasoning answer short, so the candidate gets the model's
+    verified maximum output, as a Responses call does, and its hold covers
+    that maximum. Only a catalog with no verified maximum gets the BYOK
+    Messages default.
 
     Args:
-        path: The requested API path.
-        request: The body for this candidate.
-        candidate: The route candidate that sends the body.
+        request: The candidate's body, with its provider routing.
+        catalog: The model's verified endpoint prices and limits.
 
     Returns:
-        The body, with ``max_tokens`` added when a managed chat or Messages
-        call has no output limit.
+        The output limit, and the catalog of the endpoints that allow it.
     """
-    if (
-        candidate.policy.kind != "managed_model"
-        or path not in {"/chat/completions", "/messages"}
-        or "max_tokens" in request
-        or "max_completion_tokens" in request
-    ):
-        return request
-    return {**request, "max_tokens": _BYOK_DEFAULT_MAX_TOKENS}
+    try:
+        return _default_output_limit(request, catalog)
+    except UnpricedOperationError:
+        return _BYOK_DEFAULT_MAX_TOKENS, catalog
 
 
 class ProviderDispatcher:
@@ -554,8 +551,7 @@ class ProviderDispatcher:
             httpx.HTTPError: A transport error on any candidate.
             BudgetReached: In a run, when every candidate refused and the first
                 refusal was the budget or the funds.
-            UsagePendingError: When every candidate refused and the first
-                refusal was covered work that had not settled.
+            UsagePendingError: When covered work did not settle in time on a candidate.
         """
         routes = (self, *self.fallbacks)
         if len(routes) > 1:
@@ -568,8 +564,6 @@ class ProviderDispatcher:
             if result is not None and result.status not in SWITCH_STATUSES:
                 break
             routed = request if index == 0 else {**request, "model": candidate.model}
-            if len(routes) > 1:
-                routed = _with_output_limit(path, routed, candidate)
             try:
                 answer = candidate._dispatch_once(
                     path,
@@ -582,18 +576,19 @@ class ProviderDispatcher:
                     attempt=attempt,
                     protocol_headers=protocol_headers,
                     latch=len(routes) == 1,
+                    default_output=len(routes) > 1,
                 )
             except (ValueError, httpx.HTTPError) as error:
                 # One rule (SKY-959): a refusal moves the call on, like a 402
                 # from the provider, and a real error ends it. A refusal is a
-                # budget hold that does not fit now (funds, limit or covered
-                # work), or a later candidate that cannot price the call
+                # budget hold that does not fit (funds or limit, also after
+                # covered work settles), or a later candidate that cannot price the call
                 # (route 0's pricing error means the request itself is bad).
                 # A transport or ledger error always reaches the guest, so an
                 # earlier refusal never hides it. With no answer, the guest
                 # gets the last refusal answer, else the first refusal; only
                 # then does a budget refusal stop the run, as on a one-candidate route.
-                refusal = isinstance(error, (BudgetInsufficientError, BudgetInFlightError)) or (
+                refusal = isinstance(error, BudgetInsufficientError) or (
                     index > 0 and isinstance(error, UnpricedOperationError)
                 )
                 if len(routes) == 1 or not refusal:
@@ -606,8 +601,6 @@ class ProviderDispatcher:
             return result
         if isinstance(first_error, BudgetInsufficientError):
             raise self.runtime.latch_refusal(first_error)
-        if isinstance(first_error, BudgetInFlightError):
-            raise UsagePendingError("Covered work has not settled; no route candidate was admitted.") from first_error
         raise first_error or UnpricedOperationError("No route candidate answered this request.")
 
     def _paths(self) -> set[str]:
@@ -648,6 +641,7 @@ class ProviderDispatcher:
         attempt: int = 0,
         protocol_headers: Mapping[str, str] | None = None,
         latch: bool = True,
+        default_output: bool = False,
     ) -> ModelHTTPResult:
         """Send one request on this route only, after its attempt is fully reserved.
 
@@ -658,6 +652,8 @@ class ProviderDispatcher:
             attempt: Physical retry number within a stable logical operation.
             protocol_headers: Non-secret Anthropic protocol version or beta headers.
             latch: Let a budget refusal stop the run; see ``BudgetRuntime.reserve``.
+            default_output: Give a managed chat or Messages call with no output
+                limit one, as a route candidate needs (SKY-959).
 
         Returns:
             Provider response after its actual charge is settled or held for reconciliation.
@@ -689,6 +685,13 @@ class ProviderDispatcher:
                 routed = mark_prompt_cache(path, routed)
             if self.policy.kind != "byok_model":
                 catalog = fetch_endpoint_prices(self.model, client=self._client)
+                if (
+                    default_output
+                    and path in {"/chat/completions", "/messages"}
+                    and "max_tokens" not in routed
+                    and "max_completion_tokens" not in routed
+                ):
+                    routed["max_tokens"], catalog = _fallback_output_limit(routed, catalog)
                 pricer = {
                     "/responses": price_responses_request,
                     "/embeddings": price_embedding_request,

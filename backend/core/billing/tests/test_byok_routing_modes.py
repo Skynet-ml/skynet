@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -31,6 +32,7 @@ from core.billing.budgets import (
     BudgetConflictError,
     BudgetFencedError,
     BudgetFundingLostError,
+    BudgetInFlightError,
     BudgetService,
 )
 from core.billing.byok_bridge import (
@@ -809,6 +811,23 @@ def test_a_managed_candidate_gets_an_output_limit_when_the_guest_sends_none(gate
     body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}]}
     assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
     assert "max_tokens" not in json.loads(sent[0].content)
+    assert json.loads(sent[1].content)["max_tokens"] == CATALOG["endpoints"][0]["max_completion_tokens"]
+    with Session(gateway.runtime.service._engine) as session:
+        managed = session.scalars(select(ExecutionOperationModel).order_by(ExecutionOperationModel.created_at)).all()[
+            -1
+        ]
+    # The hold covers the whole output that the call may now produce.
+    assert Decimal(managed.price_snapshot["maximum_provider_usd"]) >= Decimal("0.00002") * 4096
+
+
+def test_a_managed_candidate_without_a_verified_output_maximum_gets_the_default_limit(gateway: ModelGateway) -> None:
+    """When the catalog has no output maximum, a managed candidate gets the BYOK Messages default limit."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    endpoint = {key: value for key, value in CATALOG["endpoints"][0].items() if key != "max_completion_tokens"}
+    with patch.dict(CATALOG, {"endpoints": [endpoint]}):
+        route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+        body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}]}
+        assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
     assert json.loads(sent[1].content)["max_tokens"] == 4000
 
 
@@ -871,9 +890,16 @@ def test_owner_routing_never_reaches_a_direct_provider_fallback(gateway: ModelGa
     assert "provider" not in json.loads(sent[1].content)
 
 
-@pytest.fixture
-def run_gateway(tmp_path: Path) -> Iterator[ModelGateway]:
-    """Start a run-phase gateway whose job budget cannot fund the managed route's hold."""
+def _run_gateway(tmp_path: Path, total_cents: int) -> Iterator[ModelGateway]:
+    """Start a run-phase gateway on a job budget of ``total_cents``.
+
+    Args:
+        tmp_path: The test's folder for the SQLite file.
+        total_cents: The budget's limit.
+
+    Yields:
+        The gateway under test.
+    """
     engine = create_engine(f"sqlite:///{tmp_path / 'run.db'}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     with Session(engine) as session:
@@ -882,12 +908,46 @@ def run_gateway(tmp_path: Path) -> Iterator[ModelGateway]:
         )
         session.commit()
     ledger = BudgetService(engine=engine)
-    budget = ledger.create(USER, 1, idempotency_key="run-fixture")
+    budget = ledger.create(USER, total_cents, idempotency_key="run-fixture")
     ledger.attach_to_job(budget.id, USER, "job-run", expected_revision=budget.revision)
     gateway = ModelGateway(BudgetRuntime(ledger, username=USER, budget_id=budget.id, generation=0, phase="run"))
     yield gateway
     gateway.close()
     engine.dispose()
+
+
+@pytest.fixture
+def run_gateway(tmp_path: Path) -> Iterator[ModelGateway]:
+    """Start a run-phase gateway whose job budget cannot fund the managed route's hold."""
+    yield from _run_gateway(tmp_path, 1)
+
+
+@pytest.fixture
+def funded_run_gateway(tmp_path: Path) -> Iterator[ModelGateway]:
+    """Start a run-phase gateway whose job budget funds the managed route's hold."""
+    yield from _run_gateway(tmp_path, 20)
+
+
+def test_a_managed_fallback_waits_out_short_covered_work(funded_run_gateway: ModelGateway) -> None:
+    """Covered work that keeps the managed hold out for a moment delays the fallback; it does not skip it."""
+    gateway = funded_run_gateway
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    reserve = BudgetService.reserve
+    refused: list[str] = []
+
+    def busy_once(service: BudgetService, *args: object, **kwargs: object) -> object:
+        """Keep the first managed hold out as in-flight work would, then admit every hold."""
+        if kwargs["price_snapshot"]["policy"]["kind"] == "managed_model" and not refused:
+            refused.append("managed")
+            raise BudgetInFlightError("Another call holds the run budget.")
+        return reserve(service, *args, **kwargs)
+
+    with patch.object(BudgetService, "reserve", busy_once):
+        assert _call(gateway, route) == 200
+    assert refused == ["managed"]
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-user", f"Bearer {MANAGED_KEY}"]
+    gateway.runtime.stop.check()
 
 
 def test_a_short_run_budget_on_the_fallback_keeps_the_key_refusal_and_the_run(run_gateway: ModelGateway) -> None:
