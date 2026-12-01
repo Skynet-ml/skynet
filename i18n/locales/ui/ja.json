@@ -4352,6 +4352,7 @@
   "agent.tool.counts.total": "{count, plural, other {合計 #}}",
   "agent.tool.file.empty": "空のファイル",
   "agent.tool.file.lines": "{count, plural, other {# 行}}",
+  "agent.tool.file.repeat": "この返信ですでに読み込み済み",
   "agent.tool.folder.editable": "変更可",
   "agent.tool.folder.empty": "空のフォルダー",
   "agent.tool.folder.files": "{count, plural, other {# ファイル}}",

@@ -215,6 +215,21 @@ void describe("tool result cards", () => {
     assert.match(empty, /agent\.tool\.folder\.empty/);
   });
 
+  void it("a repeat repo read in one turn shows a done step that says so", () => {
+    const html = renderOpen(
+      <RepoFileCard
+        call={call(
+          "read_repo_file",
+          { note: "a.py was already read in this turn. Use the text from that read." },
+          { path: "a.py" },
+        )}
+      />,
+    );
+    assert.doesNotMatch(html, /text-\[var\(--danger\)\]|agent_run\.transcript\.tool_failed/);
+    assert.match(html, /agent\.tool\.file\.repeat/);
+    assert.match(html, /a\.py/);
+  });
+
   void it("an old saved repo read with a null result shows a plain done step", () => {
     const file = renderOpen(<RepoFileCard call={call("read_repo_file", null, { path: "a.py" })} />);
     const folder = renderOpen(

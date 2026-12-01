@@ -4352,6 +4352,7 @@
   "agent.tool.counts.total": "{count, plural, other {# au total}}",
   "agent.tool.file.empty": "Fichier vide",
   "agent.tool.file.lines": "{count, plural, one {# ligne} other {# lignes}}",
+  "agent.tool.file.repeat": "Déjà lu plus tôt dans cette réponse",
   "agent.tool.folder.editable": "modifiable",
   "agent.tool.folder.empty": "Dossier vide",
   "agent.tool.folder.files": "{count, plural, one {# fichier} other {# fichiers}}",

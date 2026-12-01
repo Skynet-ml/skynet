@@ -64,7 +64,7 @@ REPO_CHECKOUT_BYTES = LOCAL_FOLDER_READ_BYTES
 REPO_TARBALL_BYTES = MAX_ARCHIVE_BYTES
 
 # A read's result: the text, ``{"error": ...}`` when the read failed, or
-# ``{"note": ...}`` for an empty folder. The chat card reads the key, never the wording.
+# ``{"note": ...}`` for an empty folder or a file this turn already read. The chat card reads the key, never the wording.
 RepoRead = str | dict[str, str]
 
 # What an opening look at a repository reads: what the project says it is,
@@ -267,6 +267,8 @@ class RepoBrowser:
         self._unhidden: tuple[set[str], list[dict[str, Any]], list[tuple[str, str]]] | None = None
         # What the agent opened, in order, so its result can name the files.
         self.files_read: list[str] = []
+        # Files read_repo_file returned this turn: a repeat would put the whole file in every later call again (SKY-796).
+        self._shown: set[str] = set()
 
     def _read_text(self, path: str, limit: int) -> tuple[str, bool]:
         """Read one text file from the repository host.
@@ -500,10 +502,12 @@ class RepoBrowser:
             path: File path inside the repository, exactly as the tree shows it.
 
         Returns:
-            The file's text with line numbers, or ``{"error": ...}`` when it
-            does not exist.
+            The file's text with line numbers, ``{"note": ...}`` when this
+            turn already read it, or ``{"error": ...}`` when it does not exist.
         """
         clean = path.strip().strip("/")
+        if clean in self._shown and clean in self._files:
+            return {"note": f"{clean} was already read in this turn. Use the text from that read."}
 
         def run() -> RepoRead:
             """Fetch the file."""
@@ -518,6 +522,7 @@ class RepoBrowser:
             body = "\n".join(f"{i + 1:>4} {line}" for i, line in enumerate(lines[:FILE_LINES]))
             if clean not in self.files_read:
                 self.files_read.append(clean)
+            self._shown.add(clean)
             return body + ("\n... (file cut here)" if cut else "")
 
         return self._tool(run)

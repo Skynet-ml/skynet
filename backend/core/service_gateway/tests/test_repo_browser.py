@@ -152,6 +152,55 @@ def _with_editable(paths: list[str]) -> RepoBrowser:
     )
 
 
+def test_a_repeat_read_in_one_turn_returns_a_note_and_uses_no_read(monkeypatch) -> None:
+    """A second read of the same file returns a short note, does not read the host, and uses no read (SKY-796)."""
+    reads: list[str] = []
+
+    def fake_read(_token: str, _repo: str, _branch: str, path: str, _max_bytes: int) -> tuple[str, bool]:
+        """Record the read and return one line."""
+        reads.append(path)
+        return f"contents of {path}", False
+
+    monkeypatch.setattr(repo_browser.github, "read_text_file", fake_read)
+    browser = _browser(["evaluation/README.md", "src/app.py"])
+
+    assert browser.read_repo_file("evaluation/README.md") == "   1 contents of evaluation/README.md"
+    spent = browser._reads
+    repeat = browser.read_repo_file("/evaluation/README.md ")
+    assert repeat == {"note": "evaluation/README.md was already read in this turn. Use the text from that read."}
+    assert browser._reads == spent
+    assert reads == ["evaluation/README.md"]
+
+    browser._reads = repo_browser.READS_PER_TURN
+    assert browser.read_repo_file("evaluation/README.md") == repeat
+    assert browser.read_repo_file("src/app.py") == {
+        "error": "Read limit for this turn reached. Work with what you have read, or ask the user."
+    }
+    assert browser.files_read == ["evaluation/README.md"]
+
+
+def test_a_failed_or_hidden_read_is_not_a_repeat(monkeypatch) -> None:
+    """A read that failed is tried again, and a file the draft deletes after a read is missing, not a repeat."""
+    replies: list[Any] = [RuntimeError("502 Bad Gateway"), ("print(1)", False)]
+
+    def flaky_read(*_args: Any) -> tuple[str, bool]:
+        """Fail once like a host read error, then return the file."""
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(repo_browser.github, "read_text_file", flaky_read)
+    browser = _browser(["src/app.py"])
+
+    assert browser.read_repo_file("src/app.py") == {"error": "Could not read it: 502 Bad Gateway"}
+    assert browser.read_repo_file("src/app.py") == "   1 print(1)"
+    browser.hide(["src/app.py"])
+    assert browser.read_repo_file("src/app.py") == {
+        "error": "No file named 'src/app.py' in the repository. Check the tree for the exact path."
+    }
+
+
 def test_read_unmetered_skips_the_read_limit_and_the_read_list(monkeypatch) -> None:
     """An unmetered read works past the read limit, does not use a read, and returns ``None`` for a missing file."""
     reads: list[tuple[str, int]] = []
@@ -543,7 +592,7 @@ def test_a_padded_path_reads_the_stripped_name(tmp_path: Path) -> None:
     browser = LocalFolderBrowser(root)
 
     assert browser.read_repo_file(" notes ") == "   1 plain"
-    assert browser.read_repo_file(" /notes/ ") == "   1 plain"
+    assert LocalFolderBrowser(root).read_repo_file(" /notes/ ") == "   1 plain"
     assert isinstance(browser.list_repo_folder(" dir "), str)
     assert isinstance(_browser(["src/app.py"]).list_repo_folder(" src "), str)
 
