@@ -279,7 +279,7 @@ def test_install_pins_uv_and_warms_the_sdk_environment() -> None:
     assert install is not None
     assert install.startswith('export PATH="$HOME/.local/bin:$PATH"; ')
     assert _version_check(SPEC.binary, OPENHANDS_SDK_VERSION) in install
-    assert "uv==0.9.13" in install
+    assert "uv==0.13.11" in install
     assert "curl" not in install
     assert RUNNER_FILE not in install
     assert install.endswith("""print(m.version("openhands-sdk"))' > /dev/null; }""")

@@ -10,7 +10,7 @@ from ..harnesses import REGISTRY
 # makes a real stdlib venv, and ``pip install`` copies the fake Fabric package
 # into it and logs the requested pins. No network.
 _FAKE_UV = """#!/bin/sh
-if [ "$1" = "--version" ]; then echo "uv 0.13.7 (0123abcd 2026-01-01)"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "uv 0.13.11 (0123abcd 2026-01-01)"; exit 0; fi
 printf '%s\\n' "$*" >> "$FAKE_UV_LOG"
 if [ "$1" = "venv" ]; then exec "$REAL_PYTHON" -m venv --without-pip "$4"; fi
 if [ "$1" = "pip" ]; then

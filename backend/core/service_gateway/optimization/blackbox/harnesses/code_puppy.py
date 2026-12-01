@@ -38,7 +38,7 @@ CODE_PUPPY_PACKAGE = "code-puppy"
 # PyPI ``info.version`` for ``code-puppy`` on 2026-11-08 (MIT).
 CODE_PUPPY_VERSION = "0.0.967"
 # The pinned uv release installs the pinned package; Code Puppy needs Python < 3.15.
-CODE_PUPPY_UV_VERSION = "0.13.7"
+CODE_PUPPY_UV_VERSION = "0.13.11"
 CODE_PUPPY_PYTHON = "3.13"
 # A protected run's relay rewrite expects the gateway URL in every launch file,
 # so the model file ships in the workspace (the bridge keeps launch files out of

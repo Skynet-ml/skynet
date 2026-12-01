@@ -26,7 +26,7 @@ MINI_SWE_AGENT_PACKAGE = "mini-swe-agent"
 # PyPI release 2.4.6 (MIT), 2026-07-23.
 MINI_SWE_AGENT_VERSION = "2.4.6"
 # The same uv and Python pins as the Aider harness, so one image layer serves both.
-MINI_SWE_AGENT_UV_VERSION = "0.13.7"
+MINI_SWE_AGENT_UV_VERSION = "0.13.11"
 MINI_SWE_AGENT_PYTHON = "3.12"
 # mini only bounds LiteLLM from below. The backend locks and runs 1.103.1,
 # which is inside mini's range and is not one of the compromised releases
