@@ -154,7 +154,8 @@ function attr(value: string): string {
 }
 
 function head(token: string | null, style = "", policy = CSP, base = ""): string {
-  // SVG passes no token: it runs no scripts, so it gets no error hook and no bridge client.
+  // A null token adds no error hook and no bridge client. SVG runs no scripts; a diagram
+  // passes null too and adds the error hook itself, since it never calls the bridge.
   return (
     `<!doctype html><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${attr(policy)}">` +
@@ -167,8 +168,9 @@ const DIAGRAM_STYLE =
   "html,body{margin:0;background:#fff}body{display:grid;place-items:center;min-height:100vh}svg{max-width:100%}";
 
 function diagramDocument(source: string, token: string): string {
+  // A diagram never calls the bridge, so it gets the error hook and no bridge client.
   return (
-    `${head(token, DIAGRAM_STYLE)}${MERMAID}` +
+    `${head(null, DIAGRAM_STYLE)}${errorHook(token)}${MERMAID}` +
     `<div id="out"></div><script>` +
     `mermaid.initialize({startOnLoad:false,securityLevel:"strict"});` +
     `mermaid.render("d",${scriptJson(source)}).then(function(r){document.getElementById("out").innerHTML=r.svg},function(e){__skynetError(e&&e.message||e)});` +
