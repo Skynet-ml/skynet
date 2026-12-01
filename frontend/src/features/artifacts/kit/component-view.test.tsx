@@ -1639,4 +1639,25 @@ void describe("the not-labeled filter and rows that have a label (SKY-1073)", ()
     assert.equal(shownRow(view.host), "second row", "the filter turned on again drops the labeled row");
     view.unmount();
   });
+
+  void it("a row labeled in a text field stays under the cursor when the field loses focus", async () => {
+    const content = JSON.stringify({
+      version: 1,
+      label_column: "label",
+      children: [
+        { type: "filter_bar" },
+        { type: "row_viewer" },
+        { type: "label_controls", controls: [{ column: "label", control: "text" }] },
+      ],
+    });
+    const api = fakeApi(ROWS);
+    const view = await mount(api, content);
+    await click(unlabeledFilter(view.host));
+    const field = view.host.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await type(field, "spam");
+    await blur(field);
+    assert.equal(api.rows[0]!.values.label, "spam");
+    assert.equal(shownRow(view.host), "first row", "the row just labeled stays under the cursor");
+    view.unmount();
+  });
 });

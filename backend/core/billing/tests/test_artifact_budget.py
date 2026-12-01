@@ -25,7 +25,9 @@ from core.billing.artifact_budget import (
     set_cap,
 )
 from core.billing.budgets import AccountFundsError, BudgetConflictError, BudgetService
+from core.billing.model_reconciliation import OpenRouterUsageReconciler
 from core.billing.operation_pricing import ChargePolicy
+from core.billing.runtime import UsagePendingError
 from core.billing.tests.test_protected_dispatch import CATALOG
 from core.config import settings
 from core.storage.artifacts import ArtifactStore
@@ -191,6 +193,56 @@ def test_a_call_shows_in_the_wallet_as_artifact_ai_help(engine: Engine) -> None:
     set_cap(BudgetService(engine=engine), ArtifactStore(engine), "alice", artifact_id, 500)
 
     _call(engine, Provider(), artifact_id)
+
+    with Session(engine) as session:
+        descriptions = session.scalars(select(WalletLedgerModel.description)).all()
+    assert descriptions == ["Artifact: AI help"]
+
+
+def test_a_call_that_settles_later_shows_in_the_wallet_as_artifact_ai_help(engine: Engine) -> None:
+    """A call with no usage in its answer settles from reconciliation under the same wallet text (SKY-1073)."""
+    artifact_id = _artifact(engine)
+    set_cap(BudgetService(engine=engine), ArtifactStore(engine), "alice", artifact_id, 500)
+    confirmed = False
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Answer the call with no cost, and the generation lookup with the final cost once it is confirmed."""
+        if request.url.path.endswith("/endpoints"):
+            return httpx.Response(200, json={"data": CATALOG})
+        if request.method == "POST":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gen-later",
+                    "model": MODEL,
+                    "choices": [{"message": {"role": "assistant", "content": "spam"}}],
+                },
+            )
+        if not confirmed:
+            return httpx.Response(404)
+        return httpx.Response(
+            200, json={"data": {"id": "gen-later", "model": MODEL, "total_cost": "0.004", "is_byok": False}}
+        )
+
+    service = BudgetService(engine=engine)
+    record = ArtifactStore(engine).get("alice", artifact_id)
+    with httpx.Client(transport=httpx.MockTransport(provider), trust_env=False) as client:
+        with pytest.raises(UsagePendingError):
+            call_model(
+                service,
+                username="alice",
+                budget_id=record.budget_id,
+                route=MANAGED,
+                model=MODEL,
+                prompt="label this",
+                max_tokens=16,
+                client=client,
+            )
+        with Session(engine) as session:
+            operation_id = session.scalar(select(ExecutionOperationModel.id))
+        reconciler = OpenRouterUsageReconciler(service, lambda owner, digest: MANAGED.api_key)
+        confirmed = True
+        assert reconciler.reconcile(operation_id, "alice", client=client).state == "settled"
 
     with Session(engine) as session:
         descriptions = session.scalars(select(WalletLedgerModel.description)).all()

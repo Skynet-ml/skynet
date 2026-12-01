@@ -389,12 +389,14 @@ function LiveView({
       // A number out of range stays typed and unsaved; the field shows it as invalid.
       const { values, invalid } = splitDrafts(drafts, view.controls, only);
       if (Object.keys(values).length) {
+        // A text or number label column saves here, so it keeps the row as a choice does.
+        if (filter.unlabeled && !isLabeled(current)) setKeptId(current.id);
         data.save(current.id, values);
         dropDrafts(current.id, Object.keys(values));
       }
       return invalid.length === 0;
     },
-    [current, data, drafts, dropDrafts, view.controls],
+    [current, data, drafts, dropDrafts, filter.unlabeled, isLabeled, view.controls],
   );
 
   // A row keeps the revision the user saw while it has typed text.

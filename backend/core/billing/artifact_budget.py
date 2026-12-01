@@ -25,7 +25,14 @@ from sqlalchemy.orm import Session
 
 from ..storage.artifacts import ArtifactStore
 from ..storage.models import BillingCustomerModel
-from .budgets import AccountFundsError, BudgetConflictError, BudgetInsufficientError, BudgetService, BudgetSnapshot
+from .budgets import (
+    ARTIFACT_KEY_PREFIX,
+    AccountFundsError,
+    BudgetConflictError,
+    BudgetInsufficientError,
+    BudgetService,
+    BudgetSnapshot,
+)
 from .data_policy import DataPolicy
 from .model_dispatch import ModelHTTPResult, OpenRouterDispatcher
 from .openrouter_quotes import fetch_endpoint_prices, price_text_request
@@ -34,8 +41,6 @@ from .runtime import BudgetRuntime
 from .service import account_committed_cents, grant_cents
 
 DEFAULT_CAP_CENTS = 500
-# The wallet text of every model call of an artifact; AI help and the judge share it (SKY-1073).
-LEDGER_DESCRIPTION = "Artifact: AI help"
 # A call that waits on other calls of the same artifact gives up quickly; the
 # page can try again, and a request thread does not stay blocked.
 _WAIT_SECONDS = 10.0
@@ -107,7 +112,7 @@ def creation_key(artifact_id: str) -> str:
     Returns:
         A key that is stable across retries, so one artifact gets one budget.
     """
-    return f"artifact:{artifact_id}"
+    return f"{ARTIFACT_KEY_PREFIX}{artifact_id}"
 
 
 def budget_state(snapshot: BudgetSnapshot) -> BudgetState:
@@ -256,13 +261,7 @@ def call_model(
     if budget_id is None:
         raise BudgetNeededError
     runtime = BudgetRuntime(
-        service,
-        username=username,
-        budget_id=budget_id,
-        generation=0,
-        phase="setup",
-        wait_timeout=_WAIT_SECONDS,
-        description=LEDGER_DESCRIPTION,
+        service, username=username, budget_id=budget_id, generation=0, phase="setup", wait_timeout=_WAIT_SECONDS
     )
     dispatcher = OpenRouterDispatcher(
         runtime,
