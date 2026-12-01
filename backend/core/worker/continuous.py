@@ -580,9 +580,13 @@ def _swapped(block: dict[str, Any], better: dict[str, Any]) -> dict[str, Any]:
         better: ``{"name", "byok_provider"}`` of the better model.
 
     Returns:
-        The new block, billed the same way.
+        The new block, billed the same way, without the old model's provider routing.
     """
     swapped = {**block, "name": better["name"]}
+    if swapped["name"] != block.get("name"):
+        # The old routing names hosts for the old model; on a non-OpenRouter key
+        # the submit check refuses it (``submission.byok_route_unsupported``).
+        swapped.pop("provider_routing", None)
     if swapped.get("token_source") == "byok":
         swapped["byok_provider"] = better.get("byok_provider")
     return swapped
