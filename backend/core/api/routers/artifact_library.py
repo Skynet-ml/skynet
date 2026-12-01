@@ -48,7 +48,6 @@ from ..errors import DomainError
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-_SHARE_WINDOW_SECONDS = 3600
 _QUOTED = re.compile(r"""["'`]([^"'`\n]{1,200})["'`]""")
 _CONNECTOR = re.compile(r"""connector\s*:\s*["'`]([A-Za-z0-9_.-]{1,64})["'`]""")
 _NETWORK = re.compile(r"\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|https?://")
@@ -596,10 +595,8 @@ def create_artifact_library_router(*, job_store: Any) -> APIRouter:
             raise _not_found() from None
         except ArtifactTextUnstorableError:
             raise _unstorable() from None
-        except ArtifactShareRateError:
-            raise DomainError(
-                "rate_limit.exceeded", status=429, params={"retry_after": _SHARE_WINDOW_SECONDS}
-            ) from None
+        except ArtifactShareRateError as error:
+            raise DomainError("rate_limit.exceeded", status=429, params={"retry_after": error.retry_after}) from None
         return ShareCreateResponse(result="sent")
 
     @router.get(

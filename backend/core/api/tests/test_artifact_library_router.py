@@ -332,8 +332,9 @@ def test_shares_are_limited_to_twenty_an_hour(harness: _Harness) -> None:
     response = harness.client.post(
         "/artifact-library/shares", json={"artifact_id": artifact_id, "email": _BOB.username}
     )
-    assert response.status_code == 429
-    assert (response.json()["code"], response.json()["params"]) == ("rate_limit.exceeded", {"retry_after": 3600})
+    assert (response.status_code, response.json()["code"]) == (429, "rate_limit.exceeded")
+    # Every share is seconds old, so the wait is close to the whole hour.
+    assert 3500 <= response.json()["params"]["retry_after"] <= 3600
 
 
 def test_owner_stops_a_pending_share(harness: _Harness) -> None:
@@ -405,6 +406,8 @@ def test_accept_makes_an_entry_and_the_first_open_runs_the_setup_stage(harness: 
         session.commit()
     job = {"artifact_id": artifact_id, "kind": "script", "command": "echo hi", "files": {}, "network": True}
     assert harness.client.post("/artifact-jobs", json=job).status_code == 404
+    reshare = {"artifact_id": artifact_id, "email": "someone@example.test"}
+    assert harness.client.post("/artifact-library/shares", json=reshare).status_code == 404
     confirmed = harness.client.post(f"/artifacts/{artifact_id}/setup/confirm", json={"network": False}).json()
     assert (confirmed["state"], confirmed["network_enabled"]) == ("confirmed", False)
     started = harness.client.post("/artifact-jobs", json=job)

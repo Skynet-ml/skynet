@@ -327,13 +327,24 @@ function useJobOutput(jobId: string, active: boolean): [OutputState | null, () =
   const [output, setOutput] = React.useState<OutputState | null>(null);
   const next = React.useRef(0);
   const busy = React.useRef(false);
+  // A read asked while another read runs; it runs when that read ends.
+  const again = React.useRef(false);
+  // The newest read, so a waiting read asks for the job shown now, not the one that started the last read.
+  const latest = React.useRef<() => void>(() => {});
   const read = React.useCallback(() => {
-    if (busy.current) return;
-    busy.current = true;
-    const asked = next.current;
-    readArtifactJobOutput(jobId, asked).then(
-      (piece) => {
+    const readNext = () => {
+      if (busy.current) {
+        again.current = true;
+        return;
+      }
+      busy.current = true;
+      again.current = false;
+      const asked = next.current;
+      const done = () => {
         busy.current = false;
+        if (again.current) latest.current();
+      };
+      readArtifactJobOutput(jobId, asked).then((piece) => {
         next.current = piece.next_offset;
         // The job keeps only a tail: a later start than asked means the part between is gone.
         const gap = piece.offset > asked;
@@ -343,17 +354,25 @@ function useJobOutput(jobId: string, active: boolean): [OutputState | null, () =
           total: piece.total,
           dropped: (prev?.dropped ?? false) || gap,
         }));
-      },
-      () => {
-        busy.current = false;
-      },
-    );
+        done();
+      }, done);
+    };
+    readNext();
   }, [jobId]);
+  React.useEffect(() => {
+    latest.current = read;
+  }, [read]);
   React.useEffect(() => {
     next.current = 0;
     setOutput(null);
     read();
   }, [read]);
+  const wasActive = React.useRef(active);
+  React.useEffect(() => {
+    // The job wrote its last lines between the last poll and its end: read them once.
+    if (wasActive.current && !active) read();
+    wasActive.current = active;
+  }, [active, read]);
   React.useEffect(() => {
     if (!active) return;
     const timer = window.setInterval(() => {

@@ -403,7 +403,7 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
 
         Raises:
             DomainError: 401 with no valid ticket and no session; 404 for
-                another user's artifact or for a page load.
+                another user's artifact, a page load, or a pending setup stage.
         """
         if request.headers.get("sec-fetch-dest") in _PAGE_DESTS:
             raise DomainError("artifacts.not_found", status=404)
@@ -415,7 +415,8 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
                 raise DomainError("artifacts.runtime.ticket", status=401)
             if user.username != owner:
                 raise DomainError("artifacts.not_found", status=404)
-        if head is None:
+        # A shared app serves no file before its receiver confirms the setup stage, as open and status.
+        if head is None or head.setup_state == SETUP_PENDING:
             raise DomainError("artifacts.not_found", status=404)
         if head.kind != "app":
             raise DomainError("artifacts.runtime.not_app", status=422)

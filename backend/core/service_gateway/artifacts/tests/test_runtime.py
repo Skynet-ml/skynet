@@ -430,6 +430,25 @@ def test_a_shared_app_builds_offline_until_its_receiver_turns_the_network_on(wor
     assert [spec.network_disabled for spec in world.opener.specs] == [True, False]
 
 
+def test_a_build_that_failed_offline_builds_again_once_the_receiver_turns_the_network_on(world: World) -> None:
+    """A kept offline failure is not the result after the receiver turns the network on (SKY-1057)."""
+    works = world.opener.answer
+    world.opener.answer = lambda _box, command: (
+        CommandResult(2, "", "fetch failed") if "npm" in command else CommandResult(0)
+    )
+    record = world.app({**BUNDLE, "network": True})
+    offline = replace(record, setup_state="confirmed", network_enabled=False)
+    world.open(offline)
+    assert world.open(offline).state == "build_failed"
+    assert len(world.opener.boxes) == 1
+    online = replace(record, setup_state="confirmed", network_enabled=True)
+    assert world.runtime.state(online, 1, online.content).state == "stopped"
+    world.opener.answer = works
+    assert world.open(online).state == "building"
+    assert world.runtime.state(online, 1, online.content).state == "built"
+    assert [spec.network_disabled for spec in world.opener.specs] == [True, False]
+
+
 def test_an_untyped_network_error_stays_transient(world: World) -> None:
     """A box error that only names the network is transient, so the next open builds the version again."""
     world.opener.error = RuntimeError("Network is unreachable")

@@ -76,22 +76,32 @@ export function endedSince(before: ReadonlySet<string>, items: ReadonlyArray<{ i
   return items.some((item) => before.has(item.id) && !item.active);
 }
 
-// The panes that listen for a card's Details click; a card shows the button only when one does.
-let listening = 0;
+// The panes that listen for a card's Details click, by their root element.
+// A card shows the button only when one of them is not under a `hidden` ancestor.
+const listeners = new Set<{ root?: React.RefObject<HTMLElement | null> }>();
 const subscribers = new Set<() => void>();
 const notify = () => subscribers.forEach((f) => f());
+// UnifiedWizard hides a visited step with the `hidden` attribute, which no React state reports.
+let hiddenWatch: MutationObserver | null = null;
 const subscribe = (f: () => void) => {
   subscribers.add(f);
-  return () => subscribers.delete(f);
+  if (!hiddenWatch && typeof MutationObserver !== "undefined") {
+    hiddenWatch = new MutationObserver(notify);
+    hiddenWatch.observe(document.body, { attributes: true, attributeFilter: ["hidden"], subtree: true });
+  }
+  return () => {
+    subscribers.delete(f);
+    if (subscribers.size === 0) {
+      hiddenWatch?.disconnect();
+      hiddenWatch = null;
+    }
+  };
 };
+const paneOnScreen = () => [...listeners].some((l) => !l.root?.current?.closest("[hidden]"));
 
 /** True while a pane on screen can show a job's details. */
 export function useJobsPaneListening(): boolean {
-  return React.useSyncExternalStore(
-    subscribe,
-    () => listening > 0,
-    () => false,
-  );
+  return React.useSyncExternalStore(subscribe, paneOnScreen, () => false);
 }
 
 // A pane on screen sets this while `openArtifactJob` dispatches.
@@ -233,11 +243,12 @@ export function useArtifactJobs(
       refresh();
     };
     window.addEventListener(ARTIFACT_JOB_OPEN_EVENT, open);
-    listening += 1;
+    const listener = { root };
+    listeners.add(listener);
     notify();
     return () => {
       window.removeEventListener(ARTIFACT_JOB_OPEN_EVENT, open);
-      listening -= 1;
+      listeners.delete(listener);
       notify();
     };
   }, [chat, refresh, root]);

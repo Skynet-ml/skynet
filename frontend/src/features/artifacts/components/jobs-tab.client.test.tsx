@@ -455,3 +455,71 @@ void it("opens the tab on a job from the card's Details button, with LTR output 
   );
   await alone.unmount();
 });
+
+void it("reads the output once more when the job ends, so the last lines and the new total show", async () => {
+  output = { text: "line 1\n", offset: 0, next_offset: 7, total: 7 };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const show = (status: string) =>
+    act(async () =>
+      root.render(
+        <JobsTab
+          jobs={[job("j1", { status }) as never]}
+          runs={[]}
+          detailId="j1"
+          onDetail={() => {}}
+          onChanged={() => {}}
+        />,
+      ),
+    );
+  await show("running");
+  await flush();
+  assert.equal(host.querySelector("pre")?.textContent, "line 1\n");
+  const reads = () => calls.filter((c) => c.url.includes("/artifact-jobs/j1/output")).length;
+  const before = reads();
+
+  output = { text: "line 2\n", offset: 7, next_offset: 14, total: 20 };
+  await show("completed");
+  await flush();
+  assert.equal(reads(), before + 1);
+  assert.ok(calls.some((c) => c.url.includes("/artifact-jobs/j1/output?offset=7")));
+  assert.equal(host.querySelector("pre")?.textContent, "line 1\nline 2\n");
+  assert.ok(
+    [...host.querySelectorAll("button")].some((b) => b.textContent === msg("artifacts.jobs_tab.load_more")),
+    "Load more shows for the new total",
+  );
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+void it("shows the card's Details button only while the listening pane is not under a hidden ancestor", async () => {
+  jobs = [job("j1")];
+  const call = {
+    id: "t1",
+    tool: "job_start",
+    reason: "",
+    status: "done",
+    startedAt: 0,
+    endedAt: 1,
+    payload: { result: job("j1") },
+  };
+  const view = await mount(
+    <>
+      <div data-step="hidden-step" hidden>
+        <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />
+      </div>
+      <ArtifactJobCard call={call as never} />
+    </>,
+  );
+  const hasDetails = () =>
+    [...view.host.querySelectorAll("button")].some((b) => b.textContent === msg("artifacts.jobs_tab.details"));
+  assert.equal(hasDetails(), false, "a pane in a hidden step does not count");
+  await act(async () => view.host.querySelector("[data-step]")!.removeAttribute("hidden"));
+  await flush();
+  assert.equal(hasDetails(), true, "the pane on screen counts");
+  await act(async () => view.host.querySelector("[data-step]")!.setAttribute("hidden", ""));
+  await flush();
+  assert.equal(hasDetails(), false);
+  await view.unmount();
+});

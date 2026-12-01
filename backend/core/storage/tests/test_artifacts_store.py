@@ -1307,8 +1307,14 @@ def test_share_rate_limit_and_unknown_email(engine: Engine) -> None:
     page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="x")
     for index in range(MAX_SHARES_PER_HOUR):
         library.share(_OWNER, page.id, email=f"nobody{index}@example.test", columns=[])
-    with pytest.raises(ArtifactShareRateError):
+    with Session(engine) as session:
+        oldest = session.scalars(select(ArtifactShareModel).order_by(ArtifactShareModel.created_at)).first()
+        oldest.created_at = datetime.now(UTC) - timedelta(minutes=40)
+        session.commit()
+    with pytest.raises(ArtifactShareRateError) as refused:
         library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    # The wait ends when the oldest share in the hour leaves it, in about 20 minutes.
+    assert 1190 <= refused.value.retry_after <= 1200
     assert library.received(_OTHER) == []
     assert len(library.sent(_OWNER, page.id)) == MAX_SHARES_PER_HOUR
 
@@ -1352,7 +1358,7 @@ def test_the_owner_sees_a_decline_as_an_unknown_email(engine: Engine) -> None:
 
 
 def test_a_save_of_shared_code_keeps_its_sharer(engine: Engine) -> None:
-    """Shared code saves only after its setup, and every entry it reaches opens with the setup stage."""
+    """Shared code saves and shares only after its setup, and every entry it reaches opens with the setup stage."""
     _receiver(engine)
     artifacts = ArtifactStore(engine)
     library = ArtifactLibraryStore(engine)
@@ -1362,7 +1368,10 @@ def test_a_save_of_shared_code_keeps_its_sharer(engine: Engine) -> None:
     opened, _ = library.open(_OTHER, shared.id, conversation_id="chat-other", dataset_id=None)
     with pytest.raises(ArtifactSetupPendingError):
         library.save(_OTHER, opened.id, columns=[])
+    with pytest.raises(ArtifactSetupPendingError):
+        library.share(_OTHER, opened.id, email=_OWNER, columns=[])
     library.confirm_setup(_OTHER, opened.id, network=False)
+    assert library.share(_OTHER, opened.id, email=_OWNER, columns=[]).status == "pending"
     own = artifacts.create(_OTHER, conversation_id="chat-other", kind="html", title="mine", content="y")
     own_entry = library.save(_OTHER, own.id, columns=[])
     assert own_entry.shared_by is None

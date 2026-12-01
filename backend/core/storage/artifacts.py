@@ -865,6 +865,15 @@ class ArtifactLibraryFullError(Exception):
 class ArtifactShareRateError(Exception):
     """The account sent :data:`MAX_SHARES_PER_HOUR` shares in the last hour."""
 
+    def __init__(self, retry_after: int) -> None:
+        """Keep the wait until the oldest share in the window leaves it.
+
+        Args:
+            retry_after: The seconds until the next share can go, at least 1.
+        """
+        super().__init__(retry_after)
+        self.retry_after = retry_after
+
 
 class ArtifactNotShareableError(ValueError):
     """The artifact's kind cannot be a labeling UI, so no share takes it."""
@@ -1363,7 +1372,8 @@ class ArtifactLibraryStore:
             The share.
 
         Raises:
-            ArtifactNotFoundError: When the artifact does not exist for this owner.
+            ArtifactNotFoundError: When the artifact does not exist for this owner,
+                or (as :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
             ArtifactNotShareableError: When the artifact's kind cannot be a labeling UI.
             ArtifactShareRateError: When the owner sent the most shares in the last hour.
             ArtifactTextUnstorableError: When the email holds a NUL or a lone surrogate.
@@ -1372,17 +1382,21 @@ class ArtifactLibraryStore:
         _check_storable(address, *columns)
         with Session(self._engine) as session:
             artifact = self._artifacts._owned(session, username, artifact_id)
+            # A receiver passes code on only after the setup stage, as a save does.
+            if artifact.setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
             if artifact.kind not in SHAREABLE_KINDS:
                 raise ArtifactNotShareableError
             _lock_user_library(session, username)
             now = datetime.now(UTC)
-            sent = session.scalar(
-                select(func.count())
-                .select_from(ArtifactShareModel)
-                .where(ArtifactShareModel.created_by == username, ArtifactShareModel.created_at > now - _HOUR)
-            )
+            sent, oldest = session.execute(
+                select(func.count(), func.min(ArtifactShareModel.created_at)).where(
+                    ArtifactShareModel.created_by == username, ArtifactShareModel.created_at > now - _HOUR
+                )
+            ).one()
             if (sent or 0) >= MAX_SHARES_PER_HOUR:
-                raise ArtifactShareRateError
+                oldest = oldest if oldest.tzinfo else oldest.replace(tzinfo=UTC)
+                raise ArtifactShareRateError(max(1, math.ceil((oldest + _HOUR - now).total_seconds())))
             known = session.scalar(select(UserModel.email).where(UserModel.email == address)) is not None
             row = ArtifactShareModel(
                 id=str(uuid4()),
@@ -2639,15 +2653,16 @@ class RuntimeJobRecord:
 
 @dataclass(frozen=True)
 class ArtifactHead:
-    """The owner, kind and newest version of an artifact, with no content."""
+    """The owner, kind, newest version and setup state of an artifact, with no content."""
 
     username: str
     kind: str
     latest_version: int
+    setup_state: str | None = None
 
 
 def artifact_head(engine: Engine, artifact_id: str) -> ArtifactHead | None:
-    """Return the owner, kind and newest version of an artifact, for a route that has no session to name one.
+    """Return the owner, kind, newest version and setup state of an artifact, for a route with no session.
 
     The frame route reads this on every file request, so it leaves out the content.
 
@@ -2662,9 +2677,9 @@ def artifact_head(engine: Engine, artifact_id: str) -> ArtifactHead | None:
         return None
     with Session(engine) as session:
         row = session.execute(
-            select(ArtifactModel.username, ArtifactModel.kind, ArtifactModel.latest_version).where(
-                ArtifactModel.id == artifact_id
-            )
+            select(
+                ArtifactModel.username, ArtifactModel.kind, ArtifactModel.latest_version, ArtifactModel.setup_state
+            ).where(ArtifactModel.id == artifact_id)
         ).first()
     return None if row is None else ArtifactHead(*row)
 
@@ -2780,6 +2795,7 @@ def claim_runtime_build(
     version: int,
     fresh_after: datetime,
     retry_codes: Collection[str],
+    network: bool = False,
 ) -> str | None:
     """Claim the build of one version, so two opens in any processes start one paid build.
 
@@ -2797,6 +2813,8 @@ def claim_runtime_build(
         version: The version number.
         fresh_after: A "building" row older than this belongs to a stopped process.
         retry_codes: The error codes of failures that the next open builds again.
+        network: Whether this build has the network. A failure kept with the
+            other network setting is not kept for this build (SKY-1057).
 
     Returns:
         The new row id when this opener builds, or None when another build
@@ -2828,7 +2846,8 @@ def claim_runtime_build(
             if request.get("runtime") != "build" or request.get("version") != version:
                 continue
             updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
-            kept = newest and status != "building" and error_code not in retry_codes
+            other_network = status != "built" and bool(request.get("network", False)) != network
+            kept = newest and status != "building" and error_code not in retry_codes and not other_network
             if kept or (status == "building" and updated >= fresh_after):
                 session.rollback()
                 return None
@@ -2837,7 +2856,7 @@ def claim_runtime_build(
         row = ArtifactJobModel(
             artifact_id=artifact_id,
             username=username,
-            request={"runtime": "build", "version": version},
+            request={"runtime": "build", "version": version, "network": network},
             status="building",
             created_at=now,
             updated_at=now,

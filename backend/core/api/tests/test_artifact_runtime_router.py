@@ -184,6 +184,16 @@ def test_a_shared_app_waiting_for_its_setup_stage_does_not_open(harness: _Harnes
     assert harness.opener.specs == []
 
 
+def test_the_frame_of_a_shared_app_waiting_for_its_setup_stage_is_404(harness: _Harness) -> None:
+    """The owner's session gets no file of a shared app before the setup stage is confirmed (SKY-1057)."""
+    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
+    with Session(harness.store.engine) as session:
+        session.get(ArtifactModel, artifact_id).setup_state = SETUP_PENDING
+        session.commit()
+    response = harness.client.get(f"/artifacts/{artifact_id}/runtime/frame/none/")
+    assert (response.status_code, response.json()["code"]) == (404, "artifacts.not_found")
+
+
 def test_the_owner_session_loads_the_frame_with_no_ticket(harness: _Harness) -> None:
     """The owner's session works in place of a ticket, for the latest version."""
     artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
