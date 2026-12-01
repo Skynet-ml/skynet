@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -832,28 +832,6 @@ class RuntimeJobRecord:
     updated_at: datetime
 
 
-def _to_runtime_job(row: ArtifactJobModel) -> RuntimeJobRecord:
-    """Convert a job row to a runtime record.
-
-    Args:
-        row: The row.
-
-    Returns:
-        The record, with an aware ``updated_at``; SQLite drops the zone.
-    """
-    updated = row.updated_at if row.updated_at.tzinfo else row.updated_at.replace(tzinfo=UTC)
-    return RuntimeJobRecord(
-        id=row.id,
-        artifact_id=row.artifact_id,
-        username=row.username,
-        status=row.status,
-        request=dict(row.request or {}),
-        result=row.result,
-        error_code=row.error_code,
-        updated_at=updated,
-    )
-
-
 def artifact_owner(engine: Engine, artifact_id: str) -> str | None:
     """Return the owner of an artifact, for a route that has no session to name one.
 
@@ -870,7 +848,9 @@ def artifact_owner(engine: Engine, artifact_id: str) -> str | None:
         return session.scalar(select(ArtifactModel.username).where(ArtifactModel.id == artifact_id))
 
 
-def find_runtime_job(engine: Engine, artifact_id: str, runtime: str, version: int) -> RuntimeJobRecord | None:
+def find_runtime_job(
+    engine: Engine, artifact_id: str, runtime: str, version: int, *, with_result: bool = False
+) -> RuntimeJobRecord | None:
     """Return the newest runtime row of one kind for one version of an artifact.
 
     Args:
@@ -878,21 +858,42 @@ def find_runtime_job(engine: Engine, artifact_id: str, runtime: str, version: in
         artifact_id: The artifact.
         runtime: The row kind; ``build`` for a build.
         version: The version number.
+        with_result: Load the result of a built row too. It holds the whole
+            packed bundle, so a state read leaves it out.
 
     Returns:
-        The newest matching row, or None.
+        The newest matching row, or None. A built row read without
+        ``with_result`` has no result.
     """
     with Session(engine) as session:
-        # The scan reads no result column: a built row's result holds the whole bundle.
         rows = session.execute(
-            select(ArtifactJobModel.id, ArtifactJobModel.request)
+            select(
+                ArtifactJobModel.id,
+                ArtifactJobModel.username,
+                ArtifactJobModel.status,
+                ArtifactJobModel.request,
+                ArtifactJobModel.error_code,
+                ArtifactJobModel.updated_at,
+            )
             .where(ArtifactJobModel.artifact_id == artifact_id)
             .order_by(ArtifactJobModel.created_at.desc())
         ).all()
-        for job_id, request in rows:
-            if (request or {}).get("runtime") == runtime and (request or {}).get("version") == version:
-                row = session.get(ArtifactJobModel, job_id)
-                return _to_runtime_job(row) if row is not None else None
+        for job_id, username, status, request, error_code, updated in rows:
+            if (request or {}).get("runtime") != runtime or (request or {}).get("version") != version:
+                continue
+            result = None
+            if with_result or status != "built":
+                result = session.scalar(select(ArtifactJobModel.result).where(ArtifactJobModel.id == job_id))
+            return RuntimeJobRecord(
+                id=job_id,
+                artifact_id=artifact_id,
+                username=username,
+                status=status,
+                request=dict(request or {}),
+                result=result,
+                error_code=error_code,
+                updated_at=updated if updated.tzinfo else updated.replace(tzinfo=UTC),
+            )
     return None
 
 
@@ -945,9 +946,10 @@ def claim_runtime_build(
 ) -> str | None:
     """Claim the build of one version, so two opens in any processes start one paid build.
 
-    Each opener inserts its own "building" row and commits it. Then the
-    oldest fresh "building" row of the version wins. Every opener sees the
-    same oldest row, so only one of them builds. A loser deletes its row.
+    One transaction locks the artifact row, looks for a fresh "building" row
+    of the version, and inserts a new one only when there is none. The lock
+    makes a second opener wait for the first one's commit, so the second
+    sees the first's row. No clock decides the winner.
 
     Args:
         engine: The engine that holds the artifact tables.
@@ -960,24 +962,36 @@ def claim_runtime_build(
         The new row id when this opener builds, or None when another build
         runs or the artifact is gone.
     """
-    request = {"runtime": "build", "version": version}
-    job_id = save_runtime_job(engine, artifact_id=artifact_id, username=username, request=request, status="building")
     with Session(engine) as session:
-        rows = session.execute(
-            select(ArtifactJobModel.id, ArtifactJobModel.request, ArtifactJobModel.updated_at)
-            .where(ArtifactJobModel.artifact_id == artifact_id, ArtifactJobModel.status == "building")
-            .order_by(ArtifactJobModel.created_at, ArtifactJobModel.id)
-        ).all()
-        for row_id, row_request, updated in rows:
-            updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
-            if (row_request or {}).get("runtime") != "build" or (row_request or {}).get("version") != version:
-                continue
-            if updated < fresh_after:
-                continue
-            if row_id == job_id:
-                return job_id
-            session.execute(delete(ArtifactJobModel).where(ArtifactJobModel.id == job_id))
-            session.commit()
+        # A no-op write takes the row lock on PostgreSQL and the write lock on SQLite.
+        locked = session.execute(
+            update(ArtifactModel)
+            .where(ArtifactModel.id == artifact_id)
+            .values(latest_version=ArtifactModel.latest_version)
+        )
+        if locked.rowcount == 0:
+            session.rollback()
             return None
-    # The artifact's delete removed the new row, so nothing builds.
-    return None
+        rows = session.execute(
+            select(ArtifactJobModel.request, ArtifactJobModel.updated_at).where(
+                ArtifactJobModel.artifact_id == artifact_id, ArtifactJobModel.status == "building"
+            )
+        ).all()
+        for row_request, updated in rows:
+            updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
+            request = row_request or {}
+            if request.get("runtime") == "build" and request.get("version") == version and updated >= fresh_after:
+                session.rollback()
+                return None
+        now = datetime.now(UTC)
+        row = ArtifactJobModel(
+            artifact_id=artifact_id,
+            username=username,
+            request={"runtime": "build", "version": version},
+            status="building",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        session.commit()
+        return row.id

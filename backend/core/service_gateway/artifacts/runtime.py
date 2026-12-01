@@ -946,7 +946,7 @@ class ArtifactRuntime:
             if files is not None:
                 self._bundles.move_to_end(key)
                 return files
-        row = find_runtime_job(self._engine, artifact_id, "build", version)
+        row = find_runtime_job(self._engine, artifact_id, "build", version, with_result=True)
         if row is None or row.status != "built":
             return None
         files = (row.result or {}).get("files", {})

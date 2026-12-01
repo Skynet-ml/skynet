@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import Engine, create_engine, func, select
@@ -17,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...api import account_data_service
 from ...api.account_data_service import delete_account, export_account
+from .. import artifacts as artifacts_module
 from ..artifacts import (
     MAX_CONTENT_BYTES,
     MAX_STORAGE_ARTIFACT_BYTES,
@@ -514,6 +516,60 @@ def test_the_oldest_fresh_build_row_wins_the_claim(engine: Engine) -> None:
     assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
 
 
+def test_the_first_committed_claim_wins_when_its_clock_is_later(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A claim that commits first wins, also with a later timestamp than the second claim (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    base = datetime.now(UTC)
+    times = iter([base + timedelta(minutes=5), base])
+
+    class _Clock(datetime):
+        """Return the next scripted time."""
+
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+            """Return the next scripted time.
+
+            Args:
+                tz: The zone (unused; the times are UTC).
+
+            Returns:
+                The time.
+            """
+            return next(times)
+
+    monkeypatch.setattr(artifacts_module, "datetime", _Clock)
+    fresh = base - timedelta(hours=1)
+    first = claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
+    second = claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
+    assert first is not None
+    assert second is None
+    assert _count(engine, ArtifactJobModel) == 1
+
+
+def test_a_state_read_leaves_out_the_bundle_of_a_built_row(engine: Engine) -> None:
+    """A built row's result holds the whole bundle, so only a read that asks for it loads it (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    build = {"runtime": "build", "version": 1}
+    save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request=build,
+        status="built",
+        result={"files": {"index.html": "aGk="}},
+    )
+    state = find_runtime_job(engine, record.id, "build", 1)
+    assert state is not None
+    assert (state.status, state.result) == ("built", None)
+    full = find_runtime_job(engine, record.id, "build", 1, with_result=True)
+    assert full is not None
+    assert full.result == {"files": {"index.html": "aGk="}}
+
+
 def test_a_stale_build_row_does_not_block_the_claim(engine: Engine) -> None:
     """A "building" row older than the cutoff belongs to a stopped process, so a new build wins (SKY-1055)."""
     store = ArtifactStore(engine)
@@ -533,7 +589,7 @@ def test_a_stale_build_row_does_not_block_the_claim(engine: Engine) -> None:
 
 
 def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
-    """A change to a row the artifact's delete removed adds nothing (SKY-1055)."""
+    """A change to a row the artifact's delete removed adds nothing, and the claim builds nothing (SKY-1055)."""
     store = ArtifactStore(engine)
     record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
     build = {"runtime": "build", "version": 1}
@@ -544,4 +600,7 @@ def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
     assert artifact_owner(engine, "bad\x00") is None
     again = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="built", job_id=job)
     assert again == job
+    assert _count(engine, ArtifactJobModel) == 0
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh) is None
     assert _count(engine, ArtifactJobModel) == 0

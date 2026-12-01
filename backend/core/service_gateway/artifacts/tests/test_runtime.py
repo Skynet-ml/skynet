@@ -582,10 +582,10 @@ def test_a_built_bundle_reads_its_output_once(world: World, monkeypatch: pytest.
     reads: list[str] = []
     real = runtime.find_runtime_job
 
-    def counted(*args: Any) -> Any:
+    def counted(*args: Any, **kwargs: Any) -> Any:
         """Count the store reads."""
         reads.append(args[2])
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(runtime, "find_runtime_job", counted)
     for path in ("", "js/app.js", "js/app.js"):
