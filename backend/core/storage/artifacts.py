@@ -2854,7 +2854,8 @@ def claim_runtime_build(
             if request.get("runtime") != "build" or request.get("version") != version:
                 continue
             updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
-            other_network = status != "built" and bool(request.get("network", False)) != network
+            # A row from before SKY-1057 has no network key and counts as a match.
+            other_network = status != "built" and "network" in request and bool(request["network"]) != network
             kept = newest and status != "building" and error_code not in retry_codes and not other_network
             if kept or (status == "building" and updated >= fresh_after):
                 session.rollback()

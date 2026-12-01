@@ -449,6 +449,23 @@ def test_a_build_that_failed_offline_builds_again_once_the_receiver_turns_the_ne
     assert [spec.network_disabled for spec in world.opener.specs] == [True, False]
 
 
+def test_a_failed_build_from_before_the_network_key_stays_kept(world: World) -> None:
+    """A failed row with no network key stays the result of a network app and starts no box (SKY-1057)."""
+    record = world.app({**BUNDLE, "network": True})
+    request = {"runtime": "build", "version": 1}
+    save_runtime_job(
+        world.engine,
+        artifact_id=record.id,
+        username="alice",
+        request=request,
+        status="build_failed",
+        error_code="artifacts.runtime.build_failed",
+    )
+    assert world.runtime.state(record, 1, record.content).state == "build_failed"
+    assert world.open(record).state == "build_failed"
+    assert world.opener.boxes == []
+
+
 def test_an_untyped_network_error_stays_transient(world: World) -> None:
     """A box error that only names the network is transient, so the next open builds the version again."""
     world.opener.error = RuntimeError("Network is unreachable")

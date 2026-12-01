@@ -1535,6 +1535,32 @@ def test_only_a_transient_failure_lets_the_next_claim_build(engine: Engine, code
     assert (again is not None) == builds
 
 
+def test_a_legacy_failed_build_without_network_stays_kept(engine: Engine) -> None:
+    """A kept failure from before SKY-1057 has no network key and refuses a network claim (SKY-1057)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request={"runtime": "build", "version": 1},
+        status="build_failed",
+        error_code="artifacts.runtime.build_failed",
+    )
+    again = claim_runtime_build(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        version=1,
+        fresh_after=fresh,
+        retry_codes={_RETRY},
+        network=True,
+    )
+    assert again is None
+    assert _count(engine, ArtifactJobModel) == 1
+
+
 def test_a_change_survives_a_delete_after_any_read(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """A row that the artifact's delete removes during the change raises no error (SKY-1055)."""
     store = ArtifactStore(engine)

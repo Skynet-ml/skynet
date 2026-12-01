@@ -351,6 +351,8 @@ def _other_network(row: RuntimeJobRecord, network: bool) -> bool:
 
     A receiver can turn a shared app's network on after a build failed
     without it, so that failure must not stay the version's result (SKY-1057).
+    A row from before SKY-1057 has no network key; it counts as a match, so
+    a kept failure stays kept and no paid build starts again.
 
     Args:
         row: The version's newest build row.
@@ -359,7 +361,9 @@ def _other_network(row: RuntimeJobRecord, network: bool) -> bool:
     Returns:
         True for a failure kept under the other network setting.
     """
-    return row.status not in ("built", "building") and bool(row.request.get("network", False)) != network
+    return (
+        row.status not in ("built", "building") and "network" in row.request and bool(row.request["network"]) != network
+    )
 
 
 def _ticket_key(settings: Settings) -> bytes:
