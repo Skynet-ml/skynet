@@ -4846,5 +4846,9 @@
   "artifacts.question.connector.allow": "Autoriser pour cet artefact",
   "artifacts.question.connector.deny": "Refuser",
   "artifacts.question.connector.tool.browse": "lister les fichiers",
-  "artifacts.question.connector.tool.preview": "aperçu des lignes"
+  "artifacts.question.connector.tool.preview": "aperçu des lignes",
+  "artifacts.kind.app": "Application web",
+  "artifacts.runtime.building": "Construction de l’application…",
+  "artifacts.runtime.network_on": "Réseau activé",
+  "artifacts.runtime.network_on_hint": "La compilation de l’application peut accéder à Internet."
 }

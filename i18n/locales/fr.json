@@ -490,6 +490,16 @@
     "artifacts.bridge.model_pending": "Le coût d’un appel précédent au modèle n’est pas encore réglé. Réessayez dans un instant.",
     "artifacts.bridge.model_refused": "Le fournisseur du modèle a refusé l’appel.",
     "artifacts.bridge.connector_grant_needed": "Autorisez cet artefact à utiliser {connector_name} dans le chat, puis réutilisez l’artefact.",
-    "artifacts.bridge.connector_bad_args": "Les arguments ne conviennent pas à l’outil {tool}."
+    "artifacts.bridge.connector_bad_args": "Les arguments ne conviennent pas à l’outil {tool}.",
+    "artifacts.runtime.not_app": "Cet artefact n’est pas une application.",
+    "artifacts.runtime.invalid_manifest": "Le manifeste de l’application n’est pas valide : {reason}",
+    "artifacts.runtime.budget_needed": "Cette application n’a pas de budget. Définissez un plafond dans le chat, puis rouvrez l’application.",
+    "artifacts.runtime.cap_reached": "Cette application a dépensé {spent_cents} centimes de son plafond de {cap_cents} centimes. Augmentez le plafond dans le chat, puis rouvrez l’application.",
+    "artifacts.runtime.unavailable": "L’application n’est pas disponible pour le moment. Réessayez.",
+    "artifacts.runtime.ticket": "Le lien de l’application a expiré. Rouvrez l’application.",
+    "artifacts.runtime.build_failed": "La construction de l’application a échoué. Envoyez le journal à l’agent pour la corriger.",
+    "artifacts.runtime.image_build_failed": "La construction de l’image de l’application a échoué. Envoyez le journal à l’agent pour la corriger.",
+    "artifacts.runtime.image_unsupported": "Ce serveur ne peut pas construire d’image personnalisée pour l’application.",
+    "artifacts.runtime.network_unsupported": "Ce serveur ne peut pas donner accès au réseau à l’application."
   }
 }

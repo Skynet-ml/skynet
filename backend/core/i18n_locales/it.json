@@ -490,6 +490,16 @@
     "artifacts.bridge.model_pending": "Il costo di una chiamata precedente al modello non è ancora saldato. Riprova tra un momento.",
     "artifacts.bridge.model_refused": "Il fornitore del modello ha rifiutato la chiamata.",
     "artifacts.bridge.connector_grant_needed": "Consenti nella chat a questo artefatto di usare {connector_name}, poi usa di nuovo l’artefatto.",
-    "artifacts.bridge.connector_bad_args": "Gli argomenti non sono adatti allo strumento {tool}."
+    "artifacts.bridge.connector_bad_args": "Gli argomenti non sono adatti allo strumento {tool}.",
+    "artifacts.runtime.not_app": "Questo artefatto non è un’app.",
+    "artifacts.runtime.invalid_manifest": "Il manifesto dell’app non è valido: {reason}",
+    "artifacts.runtime.budget_needed": "Questa app non ha un budget. Imposta un limite nella chat, poi riapri l’app.",
+    "artifacts.runtime.cap_reached": "Questa app ha speso {spent_cents} centesimi del suo limite di {cap_cents} centesimi. Alza il limite nella chat, poi riapri l’app.",
+    "artifacts.runtime.unavailable": "L’app non è disponibile ora. Riprova.",
+    "artifacts.runtime.ticket": "Il link dell’app è scaduto. Riapri l’app.",
+    "artifacts.runtime.build_failed": "La build dell’app non è riuscita. Invia il log all’agente per correggerla.",
+    "artifacts.runtime.image_build_failed": "La build dell’immagine dell’app non è riuscita. Invia il log all’agente per correggerla.",
+    "artifacts.runtime.image_unsupported": "Questo server non può creare un’immagine personalizzata per l’app.",
+    "artifacts.runtime.network_unsupported": "Questo server non può dare all’app l’accesso alla rete."
   }
 }

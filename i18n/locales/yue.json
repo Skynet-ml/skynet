@@ -490,6 +490,16 @@
     "artifacts.bridge.model_pending": "之前一次模型呼叫嘅費用仲未結算。請稍後再試。",
     "artifacts.bridge.model_refused": "模型供應商拒絕咗呢次呼叫。",
     "artifacts.bridge.connector_grant_needed": "喺對話入面允許呢個成品用 {connector_name}，然後再用一次成品。",
-    "artifacts.bridge.connector_bad_args": "啲參數唔啱 {tool} 工具。"
+    "artifacts.bridge.connector_bad_args": "啲參數唔啱 {tool} 工具。",
+    "artifacts.runtime.not_app": "呢個成品唔係應用程式。",
+    "artifacts.runtime.invalid_manifest": "應用程式嘅設定檔唔啱：{reason}",
+    "artifacts.runtime.budget_needed": "呢個應用程式冇預算。喺對話入面設定一個上限，然後再開一次應用程式。",
+    "artifacts.runtime.cap_reached": "呢個應用程式用咗 {spent_cents} 仙，上限係 {cap_cents} 仙。喺對話入面提高上限，然後再開一次應用程式。",
+    "artifacts.runtime.unavailable": "應用程式而家用唔到。請再試。",
+    "artifacts.runtime.ticket": "應用程式嘅連結過咗期。再開一次應用程式。",
+    "artifacts.runtime.build_failed": "應用程式建立失敗。將記錄傳畀助理去修正。",
+    "artifacts.runtime.image_build_failed": "應用程式嘅映像建立失敗。將記錄傳畀助理去修正。",
+    "artifacts.runtime.image_unsupported": "呢部伺服器唔可以為應用程式建立自訂映像。",
+    "artifacts.runtime.network_unsupported": "呢部伺服器唔可以俾應用程式上網。"
   }
 }

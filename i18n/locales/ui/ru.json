@@ -4846,5 +4846,9 @@
   "artifacts.question.connector.allow": "Разрешить для этого артефакта",
   "artifacts.question.connector.deny": "Отклонить",
   "artifacts.question.connector.tool.browse": "список файлов",
-  "artifacts.question.connector.tool.preview": "предпросмотр строк"
+  "artifacts.question.connector.tool.preview": "предпросмотр строк",
+  "artifacts.kind.app": "Веб-приложение",
+  "artifacts.runtime.building": "Сборка приложения…",
+  "artifacts.runtime.network_on": "Сеть включена",
+  "artifacts.runtime.network_on_hint": "Сборка приложения может обращаться к интернету."
 }

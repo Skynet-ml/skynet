@@ -4846,5 +4846,9 @@
   "artifacts.question.connector.allow": "Дозволити для цього артефакту",
   "artifacts.question.connector.deny": "Відхилити",
   "artifacts.question.connector.tool.browse": "список файлів",
-  "artifacts.question.connector.tool.preview": "попередній перегляд рядків"
+  "artifacts.question.connector.tool.preview": "попередній перегляд рядків",
+  "artifacts.kind.app": "Вебзастосунок",
+  "artifacts.runtime.building": "Збирання застосунку…",
+  "artifacts.runtime.network_on": "Мережу ввімкнено",
+  "artifacts.runtime.network_on_hint": "Збірка застосунку може звертатися до інтернету."
 }
