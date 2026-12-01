@@ -156,7 +156,7 @@ def test_routing_off_openrouter_or_on_embeddings_is_refused_by_the_route(databas
     """A route cannot carry routing to a host or protocol that does not read it."""
     with httpx.Client() as client:
         common = {"api_key": "private", "model": "fixture/text", "role": "task", "client": client}
-        with pytest.raises(UnpricedOperationError):
+        with pytest.raises(UnpricedOperationError) as off_openrouter:
             OpenRouterDispatcher(
                 _runtime(database),
                 **common,
@@ -164,7 +164,7 @@ def test_routing_off_openrouter_or_on_embeddings_is_refused_by_the_route(databas
                 upstream=UPSTREAMS["anthropic"],
                 provider_routing={"only": ["x"]},
             )
-        with pytest.raises(UnpricedOperationError):
+        with pytest.raises(UnpricedOperationError) as on_embeddings:
             OpenRouterDispatcher(
                 _runtime(database),
                 **common,
@@ -172,6 +172,8 @@ def test_routing_off_openrouter_or_on_embeddings_is_refused_by_the_route(databas
                 embeddings=True,
                 provider_routing={"only": ["x"]},
             )
+    assert off_openrouter.value.code == "submission.byok_route_unsupported"
+    assert on_embeddings.value.code == "submission.byok_route_unsupported"
 
 
 def test_scorer_model_route_sends_the_routing(database: Engine) -> None:  # noqa: F811
