@@ -46,6 +46,11 @@ _GRID_MODEL_LIST_KEYS = ("generation_models", "reflection_models", "extra_reflec
 # it before the guest sees the config.
 BYOK_ROUTES_KEY = "_skynet_byok_routes"
 
+# ``extra`` field of an in-process config that lists the allowed models of the
+# key it carries (SKY-960). A side call on another model reads it, so the key
+# never carries a model it does not allow. ``build_language_model`` pops it.
+BYOK_ALLOWED_MODELS_KEY = "_skynet_byok_allowed_models"
+
 # Vault slug -> the vendor name OpenRouter uses for the same lab's models. The
 # managed catalog keeps no such map. Hosts (Groq, Together, Fireworks and the
 # like) and Meta name models in their own way, so they get no managed route.
@@ -212,7 +217,9 @@ def resolve_byok_model_config(model_config: ModelConfig, *, username: str, vault
         vault: Encrypted connection vault.
 
     Returns:
-        A copied config carrying the decrypted runtime key and endpoint.
+        A copied config carrying the decrypted runtime key and endpoint, and
+        the key's allowed models under :data:`BYOK_ALLOWED_MODELS_KEY` when
+        the key does not serve every model.
 
     Raises:
         ValueError: When a BYOK config has no verified matching connection.
@@ -224,12 +231,16 @@ def resolve_byok_model_config(model_config: ModelConfig, *, username: str, vault
         prefix = provider_slug_for_model(model_config.normalized_identifier())
         if prefix is not None:
             provider = byok_provider_for_litellm(prefix)
-    if not provider or not vault.has_verified_connection(username, provider, model_config.normalized_identifier()):
+    name = model_config.normalized_identifier()
+    if not provider or not vault.has_verified_connection(username, provider, name):
         raise ValueError(provider)
     payload = {"model_config": model_config.model_dump(mode="json")}
     inject_byok_connections(payload, username=username, vault=vault)
     # An in-process ``dspy.LM`` sends with its own key and never switches.
     payload["model_config"]["extra"].pop(BYOK_ROUTES_KEY, None)
+    run_key = next((key for key in vault.run_keys(username, model=name) if key.provider == provider), None)
+    if run_key is not None and run_key.allowed_models is not None:
+        payload["model_config"]["extra"][BYOK_ALLOWED_MODELS_KEY] = list(run_key.allowed_models)
     return ModelConfig.model_validate(payload["model_config"])
 
 

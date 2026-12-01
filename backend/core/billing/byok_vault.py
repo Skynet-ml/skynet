@@ -383,6 +383,19 @@ def clean_allowed_models(models: list[str] | None) -> list[str] | None:
     return cleaned
 
 
+def serves_model(allowed_models: list[str] | None, model: str) -> bool:
+    """Return whether a key with these allowed models may carry calls for a model.
+
+    Args:
+        allowed_models: The key's allowed models, or ``None`` for every model.
+        model: The model id.
+
+    Returns:
+        True when the key serves every model or the model is in the list.
+    """
+    return allowed_models is None or _model_id(model) in allowed_models
+
+
 def _serves(row: BillingProviderKeyModel, model: str | None) -> bool:
     """Return whether a key may carry calls for a model.
 
@@ -394,7 +407,7 @@ def _serves(row: BillingProviderKeyModel, model: str | None) -> bool:
         True when no model is given, the key serves every model, or the
         model is in the key's allowed models.
     """
-    return model is None or row.allowed_models is None or _model_id(model) in row.allowed_models
+    return model is None or serves_model(row.allowed_models, model)
 
 
 def _account_byok_only(session: Session, username: str) -> bool:

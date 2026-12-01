@@ -17,6 +17,13 @@ def _stop_started_patches() -> Iterator[None]:
     patch.stopall()
 
 
+@pytest.fixture(autouse=True)
+def _byok_only_off() -> Iterator[None]:
+    """Keep the account BYOK only switch off, since the stand-in engines hold no account rows."""
+    with patch("core.worker.engine.account_byok_only", return_value=False):
+        yield
+
+
 class FakeJobStore:
     """Worker-tier subset of the JobStore protocol backed by in-memory dicts.
 

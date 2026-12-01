@@ -151,6 +151,18 @@ const MAX_ALLOWED_MODELS = 100;
 const MAX_MODEL_ID_LENGTH = 255;
 
 /**
+ * Catalog key of the allowed-models placeholder for a provider. OpenRouter
+ * routes need the "openrouter/" prefix, so its example shows that prefix.
+ */
+export function allowedModelsPlaceholderKey(
+  slug: string,
+): "settings.keys.allowed_models_placeholder_openrouter" | "settings.keys.allowed_models_placeholder" {
+  return slug === "openrouter"
+    ? "settings.keys.allowed_models_placeholder_openrouter"
+    : "settings.keys.allowed_models_placeholder";
+}
+
+/**
  * Read an allowed-models field: ids split on commas or new lines, cleaned as
  * the server's `_model_id` does (spaces, then "/" at both ends), without
  * repeats. Empty means every model (`null`); `undefined` means the list

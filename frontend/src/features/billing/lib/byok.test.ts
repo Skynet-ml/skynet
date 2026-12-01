@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { joinInFlight, parseAllowedModels, runKeysByProvider, swapWithNeighbour } from "./byok.ts";
+import {
+  allowedModelsPlaceholderKey,
+  joinInFlight,
+  parseAllowedModels,
+  runKeysByProvider, swapWithNeighbour } from "./byok.ts";
 
 function deferred(): { promise: Promise<void>; resolve: () => void; reject: (e: Error) => void } {
   let resolve!: () => void;
@@ -127,4 +131,9 @@ void test("parseAllowedModels: limits each id to 255 code points", () => {
   assert.deepEqual(parseAllowedModels(emoji.repeat(255)), [emoji.repeat(255)]);
   assert.equal(parseAllowedModels(emoji.repeat(256)), undefined);
   assert.equal(parseAllowedModels("a".repeat(256)), undefined);
+});
+
+void test("allowedModelsPlaceholderKey: an OpenRouter key shows the openrouter/ example", () => {
+  assert.equal(allowedModelsPlaceholderKey("openrouter"), "settings.keys.allowed_models_placeholder_openrouter");
+  assert.equal(allowedModelsPlaceholderKey("openai"), "settings.keys.allowed_models_placeholder");
 });

@@ -172,7 +172,7 @@ def create_model_privacy_router(*, job_store) -> APIRouter:
         "/account/byok-routing", response_model=ByokRouting, summary="Turn the caller's BYOK only switch on or off"
     )
     def put_byok_routing(body: ByokOnlyUpdate, user: AuthenticatedUserDep) -> ByokRouting:
-        """Store the caller's BYOK only switch; it applies to runs submitted afterwards.
+        """Store the caller's BYOK only switch; it also stops queued managed runs at their next start.
 
         Args:
             body: The new switch state.

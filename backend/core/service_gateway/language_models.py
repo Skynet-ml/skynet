@@ -17,6 +17,7 @@ import httpx
 import litellm
 
 from ..api.model_catalog import default_effort_for
+from ..billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from ..billing.cli_dispatch import CLI_EFFORT_KEY, local_subscription_route
 from ..billing.model_gateway import ROUTE_KEY, raise_gateway_stop
 from ..billing.operation_pricing import UnpricedOperationError
@@ -595,6 +596,7 @@ def build_language_model(config: ModelConfig, *, disable_cache: bool = False) ->
     if config.max_tokens is not None:
         lm_kwargs["max_tokens"] = config.max_tokens
     lm_kwargs.update(config.extra)
+    lm_kwargs.pop(BYOK_ALLOWED_MODELS_KEY, None)
     hosted_inference = bool(lm_kwargs.pop(HOSTED_INFERENCE_KEY, False))
     if hosted_inference:
         lm_kwargs["model"] = f"litellm_proxy/{model_name.removeprefix('openrouter/')}"

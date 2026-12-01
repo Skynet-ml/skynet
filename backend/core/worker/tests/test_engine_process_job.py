@@ -21,6 +21,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import SecretStr
 
 from core.api.errors import DomainError
 from core.billing.host_agent import host_proposer
@@ -917,6 +918,51 @@ def test_gateway_domain_failure_has_plain_detail(worker: BackgroundWorker, store
         worker._process_job("gateway-domain", 0)
     gateway.protect_payload.assert_called_once()
     assert store._jobs["gateway-domain"]["message"] == DomainError("submission.byok_novelty_unsupported").detail
+
+
+@pytest.mark.parametrize("source", ["managed", "byok"])
+def test_byok_only_turned_on_after_submit_stops_a_managed_run_at_start(
+    worker: BackgroundWorker, store: FakeJobStore, source: str
+) -> None:
+    """A queued run with a managed model fails before the gateway; a BYOK run goes on (SKY-960)."""
+    payload = copy.deepcopy(_BLACKBOX_PAYLOAD)
+    payload["reflection_model_config"]["token_source"] = source
+    store.engine = MagicMock()
+    store.seed_job(
+        "byok-only",
+        payload=payload,
+        payload_overview={**_BLACKBOX_OVERVIEW, "token_source": source},
+        execution_budget_id="budget",
+        execution_budget_generation=0,
+    )
+    worker.enqueue_job("byok-only")
+    gateway = MagicMock()
+    gateway.protect_payload.side_effect = DomainError("submission.byok_novelty_unsupported")
+    with (
+        patch("core.worker.engine.notify_job_completed"),
+        patch("core.worker.engine.record_server_event"),
+        patch("core.worker.engine.validate_blackbox_payload"),
+        patch("core.worker.engine.account_byok_only", return_value=True),
+        patch("core.worker.engine.inject_byok_connections"),
+        patch("core.worker.engine.OpenRouterKeyProvisioner"),
+        patch("core.worker.engine.settings.openrouter_api_key", SecretStr("managed-fixture")),
+        patch("core.worker.engine.ModelGateway", return_value=gateway),
+        patch("core.worker.engine.BudgetService"),
+        patch("core.worker.engine.BudgetRuntime"),
+        patch("core.worker.engine.bind_protected_sandbox"),
+        patch("core.worker.engine.protected_image", return_value=None),
+        patch("core.worker.engine.resolve_execution_credentials", side_effect=lambda payload, **kwargs: payload),
+        patch.object(worker, "_close_budget_gateway", return_value=(None, None)),
+    ):
+        worker._process_job("byok-only", 0)
+    assert store._jobs["byok-only"]["status"] == "failed"
+    if source == "managed":
+        gateway.protect_payload.assert_not_called()
+        expected = DomainError("billing.byok_only_managed_model", status=400, model="gpt-4o").detail
+    else:
+        gateway.protect_payload.assert_called_once()
+        expected = DomainError("submission.byok_novelty_unsupported").detail
+    assert store._jobs["byok-only"]["message"] == expected
 
 
 def _fail_protected_run(

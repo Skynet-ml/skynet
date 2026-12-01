@@ -46,6 +46,7 @@ import { useByokKeys, type ByokKey } from "../providers/byok-provider";
 import { formatResetDate } from "../lib/wallet";
 import {
   BYOK_PROVIDERS,
+  allowedModelsPlaceholderKey,
   parseAllowedModels,
   swapWithNeighbour,
   type ByokProviderInfo,
@@ -214,11 +215,13 @@ function AccountByokOnlySwitch() {
 function KeyRoutingControls({
   keyRouting,
   nameId,
+  providerSlug,
 }: {
   keyRouting: ByokKeyRouting;
   nameId: string;
+  providerSlug: string;
 }) {
-  const { changeKey } = React.useContext(ByokRoutingContext)!;
+  const { routing, changeKey } = React.useContext(ByokRoutingContext)!;
   const [busy, setBusy] = React.useState(false);
   const saved = (keyRouting.allowed_models ?? []).join(", ");
   const [models, setModels] = React.useState(saved);
@@ -226,7 +229,8 @@ function KeyRoutingControls({
   const modelsId = React.useId();
   const fallbackHintId = React.useId();
   const parsed = parseAllowedModels(models);
-  const fallbackBlocked = blocksFallback(keyRouting.mode);
+  const accountByokOnly = routing?.byok_only === true;
+  const fallbackBlocked = accountByokOnly || blocksFallback(keyRouting.mode);
 
   const save = async (changes: ByokKeyRoutingChanges, toastSuccess = false) => {
     if (busy) return;
@@ -290,7 +294,11 @@ function KeyRoutingControls({
       </div>
       {fallbackBlocked && (
         <span id={fallbackHintId} className="text-[0.6875rem] text-muted-foreground/70">
-          {msg("settings.keys.fallback_blocked")}
+          {msg(
+            accountByokOnly
+              ? "settings.keys.fallback_blocked_account"
+              : "settings.keys.fallback_blocked",
+          )}
         </span>
       )}
       <div className="flex flex-col gap-1">
@@ -301,7 +309,7 @@ function KeyRoutingControls({
           id={modelsId}
           dir="ltr"
           autoComplete="off"
-          placeholder={msg("settings.keys.allowed_models_placeholder")}
+          placeholder={msg(allowedModelsPlaceholderKey(providerSlug))}
           value={models}
           disabled={busy}
           aria-invalid={parsed === undefined}
@@ -635,7 +643,9 @@ function SavedKeyItem({
         )}
       </div>
 
-      {!editing && keyRouting && <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />}
+      {!editing && keyRouting && (
+        <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} providerSlug={provider.slug} />
+      )}
 
       {editing && (
         <KeyForm

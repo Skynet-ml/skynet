@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
 from core.billing import byok_vault
+from core.billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY, resolve_byok_model_config
 from core.billing.byok_upstreams import UPSTREAMS, resolve_upstream
 from core.billing.byok_vault import (
     _PROVIDER_PROBES,
@@ -40,6 +41,7 @@ from core.billing.byok_vault import (
 )
 from core.billing.mcp_broker import _pinned_address
 from core.config import app_env, settings
+from core.models.common import ModelConfig
 from core.storage.models import Base, BillingProviderKeyModel
 
 
@@ -991,6 +993,21 @@ def test_a_key_with_allowed_models_serves_only_those_models(engine: object, veri
     assert for_b.secret == "sk-test-bbbb2222"
     assert [key.secret for key in for_b.plan.keys] == ["sk-test-bbbb2222"]
     assert vault.has_verified_connection("u", "openai", model="/openai/gpt-4o-mini/") is True
+
+
+def test_resolved_config_carries_its_key_allowed_models(engine: object, verified_probe: None) -> None:
+    """An in-process config lists its own key's allowed models, so side calls can check them (SKY-960)."""
+    vault = ProviderKeyVault(engine=engine)
+    vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
+    vault.add_key("u", "openai", "sk-test-bbbb2222")
+    limited = resolve_byok_model_config(
+        ModelConfig(name="openai/gpt-4o", token_source="byok"), username="u", vault=vault
+    )
+    open_key = resolve_byok_model_config(ModelConfig(name="openai/o3", token_source="byok"), username="u", vault=vault)
+    assert limited.extra["api_key"] == "sk-test-aaaa1111"
+    assert limited.extra[BYOK_ALLOWED_MODELS_KEY] == ["openai/gpt-4o"]
+    assert open_key.extra["api_key"] == "sk-test-bbbb2222"
+    assert BYOK_ALLOWED_MODELS_KEY not in open_key.extra
 
 
 def test_no_key_for_the_model_resolves_to_none(engine: object, verified_probe: None) -> None:
