@@ -30,7 +30,6 @@ import {
   ValidateDatasetCard,
 } from "./SetupToolCards";
 import { SubmitSummaryCard } from "./SubmitSummaryCard";
-import { TaggingSessionsCard } from "./TaggingSessionsCard";
 import {
   CreatedRepoCard,
   GithubToolCard,
@@ -46,7 +45,6 @@ import {
   SettingValuesCard,
   SetupCheckCard,
   StatusCountsCard,
-  TaggingGuideCard,
   ToolCardBoundary,
   UsageStatsCard,
   WebPagesCard,
@@ -132,7 +130,6 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   list_repo_folder: "read",
   write_workspace_file: "act",
   edit_workspace_file: "act",
-  save_tagging_guide_for_agent: "act",
   create_github_repository_connectors_github_repos_post: "act",
   search_repositories: "search",
   search_code: "search",
@@ -546,10 +543,6 @@ const RENDERERS: Record<string, ToolRenderer> = {
     card: (call) => <WalletCard call={call} />,
   },
 
-  list_tagging_sessions_for_agent: {
-    card: (call) => <TaggingSessionsCard call={call} />,
-  },
-
   update_wizard_state: {
     card: (call) => <WizardWriteCard call={call} />,
   },
@@ -679,8 +672,6 @@ const RENDERERS: Record<string, ToolRenderer> = {
     summary: (call) => argStr(call, "tab", "path") || null,
   },
 
-  get_tagging_guide_for_agent: { card: (call) => <TaggingGuideCard call={call} /> },
-  save_tagging_guide_for_agent: { card: (call) => <TaggingGuideCard call={call} /> },
   create_github_repository_connectors_github_repos_post: {
     card: (call) => <CreatedRepoCard call={call} />,
     summary: (call) => argStr(call, "name") || null,

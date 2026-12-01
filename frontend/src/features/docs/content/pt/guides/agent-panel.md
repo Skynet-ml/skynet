@@ -29,7 +29,6 @@ O agente pode ler:
 - As suas execuções, os logs delas e os resultados de teste delas.
 - Análises e o saldo da sua carteira.
 - Os conjuntos de dados da sua biblioteca e os resultados da pesquisa pública.
-- As suas sessões de marcação (somente leitura).
 - Os conjuntos de dados de exemplo, o catálogo de motores e o catálogo de otimizadores.
 
 O agente também pode agir. As ações seguras incluem:

@@ -29,7 +29,6 @@ El agente puede leer:
 - Tus ejecuciones, sus registros y sus resultados de prueba.
 - Las analíticas y el saldo de tu monedero.
 - Los conjuntos de datos de tu biblioteca y los resultados de búsqueda públicos.
-- Tus sesiones de etiquetado (solo lectura).
 - Los conjuntos de datos de ejemplo, el catálogo de motores y el catálogo de optimizadores.
 
 El agente también puede actuar. Las acciones seguras incluyen:

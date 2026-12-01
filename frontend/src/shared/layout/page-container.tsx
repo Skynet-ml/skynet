@@ -4,10 +4,8 @@ import { cn } from "@/shared/lib/utils";
 
 /**
  * The app shell's standard page box: capped width, centered, with the shared
- * fluid inline padding. The shell wraps every route in it except /tagger,
- * whose surfaces pick their own width per phase — the session chooser renders
- * the capped box (identical geometry to /datasets, so the Data hub tabs never
- * shift between tabs) while the annotation surfaces render it `full`.
+ * fluid inline padding. The shell wraps every route in it except the
+ * full-screen chat.
  *
  * The `.mx-auto.max-w-7xl` media rules in globals.css key off the capped
  * variant's classes; padding stays inline-style so those rules can widen the

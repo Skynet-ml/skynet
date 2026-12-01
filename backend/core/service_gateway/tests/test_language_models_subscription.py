@@ -150,7 +150,7 @@ def test_streamed_subscription_turn_bills_nothing(tmp_path: Path, monkeypatch: p
 
     LiteLLM rebuilds a streamed call's usage from the chunks: it keeps
     ``cost`` (the list price) and drops the gateway's ``token_source`` mark.
-    Agent, interview, tagger and serve turns all stream.
+    Agent, interview and serve turns all stream.
     """
     answer = "[[ ## answer ## ]]\npong\n\n[[ ## completed ## ]]"
     fake_cli(tmp_path, "claude", printing({**CLAUDE_SUCCESS, "result": answer}))

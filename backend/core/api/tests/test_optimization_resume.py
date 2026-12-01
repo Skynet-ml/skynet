@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ...config import settings
-from ...constants import OPTIMIZATION_TYPE_BLACKBOX, OPTIMIZATION_TYPE_TAGGING, WORKER_RESTART_CAUSE
+from ...constants import OPTIMIZATION_TYPE_BLACKBOX, WORKER_RESTART_CAUSE
 from ...storage.tests import test_remote_jobstore
 from ...storage.tests.test_remote_jobstore import SQLiteJobStore, _fund_checkpoint, _fund_without_checkpoint
 from ..auth import AuthenticatedUser
@@ -494,8 +494,10 @@ def test_a_stored_run_with_no_target_reads_as_a_text_run_and_never_resumes(
     assert "Every run now optimizes a repository" in resp.json()["detail"]
 
 
-def test_resume_skips_the_retired_target_rule_for_a_tagging_job(client: TestClient, store: _BaseFakeJobStore) -> None:
-    """A tagging job with no repository target stays resumable, and resume answers 404, never 409 (SKY-834).
+def test_resume_skips_the_retired_target_rule_for_another_job_type(
+    client: TestClient, store: _BaseFakeJobStore
+) -> None:
+    """A job of another type with no repository target stays resumable, and resume answers 404, never 409 (SKY-834).
 
     The route hides every job that is not a black-box run, so the retired-target rule must skip such a job.
 
@@ -504,15 +506,15 @@ def test_resume_skips_the_retired_target_rule_for_a_tagging_job(client: TestClie
         store: Fake job store.
     """
     store.seed_job(
-        "tag1",
+        "other1",
         status="failed",
         username="alice",
         payload={"rows": [{"text": "hello"}]},
-        payload_overview={"optimization_type": OPTIMIZATION_TYPE_TAGGING},
+        payload_overview={"optimization_type": "future_internal_job"},
     )
-    store.save_gepa_checkpoint("tag1", b"GEPA-STATE", iteration=7)
-    assert is_resumable(store, store.get_job("tag1"))
-    resp = client.post("/optimizations/tag1/resume")
+    store.save_gepa_checkpoint("other1", b"GEPA-STATE", iteration=7)
+    assert is_resumable(store, store.get_job("other1"))
+    resp = client.post("/optimizations/other1/resume")
     assert resp.status_code == 404, resp.text
 
 

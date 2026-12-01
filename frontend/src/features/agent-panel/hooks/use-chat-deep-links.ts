@@ -21,7 +21,7 @@ export interface ChatDeepLinkArgs {
  * opens a blank one.
  *
  * The panel mounts in the app shell, but the links count only on /chat:
- * other pages use the same params for their own links (``/tagger?new=1``).
+ * other pages can use the same params for their own links.
  * Each param goes from the URL at once, so a refresh or back-nav does not
  * act on it again. The chat mark clears once the param is gone, so the same
  * chat can open again.

@@ -1097,7 +1097,7 @@ def test_the_edge_case_drops_score_nodes_without_a_measured_score(tmp_path: Path
 
 
 def _artifact_job(**overrides: Any) -> HardeningJob:
-    """Build a new job that keeps an artifact, as a create with ``artifacts_enabled`` on does.
+    """Build a new job that keeps an artifact, as every create does.
 
     Args:
         **overrides: Other ``new_job`` arguments.
@@ -1144,7 +1144,7 @@ def test_views_come_after_every_judge_so_their_cost_never_stops_a_judge(tmp_path
 
 
 def test_a_job_without_an_artifact_never_asks_for_a_view(tmp_path: Path) -> None:
-    """With ``artifacts_enabled`` off at create, the loop runs as before and pays for no view (SKY-1056)."""
+    """A job stored with no artifact runs the loop as before and pays for no view (SKY-1056)."""
     claim = Candidate(kind="case", patch_diff="p1", why_md="w1", edge_case=_EDGE)
     runner = FakeRunner([[(claim, _EXPLOIT)]])
     job = _run(_job(), runner, tmp_path)

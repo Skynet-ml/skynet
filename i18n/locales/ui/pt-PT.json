@@ -7,7 +7,6 @@
   "app.shell.search.kw.privacy": "privacidade dados notificações e-mail análises limpar cache exportar meus dados eliminar conta privacy notifications analytics cache export delete account",
   "app.shell.search.kw.providers": "provedores chaves de API chave própria URL base providers keys BYOK OpenAI Anthropic Gemini Google Groq Mistral Together DeepSeek xAI OpenRouter",
   "app.shell.search.kw.security": "segurança dois fatores autenticador códigos de recuperação chaves de acesso códigos por e-mail login security 2FA TOTP recovery passkey login",
-  "app.shell.search.kw.tagging": "marcação rotulagem rótulos assistida por IA marcação automática modelo predefinido tagging labels autotag model",
   "app.shell.search.kw.usage": "uso gastos custo dólares gastos tokens execuções por modelo atividade usage spend cost tokens",
   "app.shell.search.kw.wizard": "otimização assistente geração de código conjunto de dados divisão modelos optimization wizard split pip models",
   "common.empty": "—",

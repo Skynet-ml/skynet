@@ -93,10 +93,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 > [!WARNING]
 > 使用 **完全访问** 时，CLI 可以读取、更改和删除你有权访问的任何文件，并且可以访问网络。即使使用 **仅限工作区**，Claude 的 acceptEdits 模式也不会隔离网络。
 
-### 在应用中标注
-
-在 Mac 应用中使用 AI 标注需要你自己的提供商密钥。请在 **你自己的密钥** 下选择模型。请参阅[使用标注工具标注数据](/docs/guides/tagger)。
-
 ## 关联到你的 Skynet 账户
 
 你可以在没有账户的情况下使用应用，为此请点击 **Use without signing in**。要与你的托管账户同步，请关联应用。

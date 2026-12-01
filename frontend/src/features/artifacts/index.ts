@@ -12,7 +12,6 @@ export {
   publishArtifactDraft,
 } from "./hooks/use-artifacts";
 export { openArtifactJob, refreshArtifactJobs, useJobsPaneListening } from "./hooks/use-artifact-jobs";
-export { useArtifactsEnabled } from "./hooks/use-artifacts-enabled";
 export { getArtifactJob, setArtifactBudget, stopArtifactJob } from "./lib/api";
 export {
   ARTIFACT_BUDGET_EVENT,

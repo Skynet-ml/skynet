@@ -93,10 +93,6 @@ Le paramètre **Exécuter le proposeur sur ma CLI** détermine où s'exécute l'
 > [!WARNING]
 > Avec **Accès complet**, la CLI peut lire, modifier et supprimer tous les fichiers auxquels vous avez accès, et accéder au réseau. Le mode acceptEdits de Claude n'isole pas le réseau, même avec **Espace de travail uniquement**.
 
-### Étiquetage dans l'app
-
-L'étiquetage par IA dans l'app Mac nécessite votre propre clé de fournisseur. Choisissez un modèle sous **Votre propre clé**. Voir [Annoter des données avec l'outil d'annotation](/docs/guides/tagger).
-
 ## Associer votre compte Skynet
 
 Vous pouvez utiliser l'app sans compte. Cliquez pour cela sur **Use without signing in**. Pour synchroniser avec votre compte hébergé, associez l'app.

@@ -1,7 +1,7 @@
 """Tests for the artifact job routes (SKY-1053).
 
 The routes run on in-memory SQLite with foreign keys on, as in Postgres. The
-tests cover the rollout switch, the start that returns at once, each typed
+tests cover the start that returns at once, each typed
 start error (both running-job limits, the 6-hour limit, the budget states),
 stop, output, messages and the owner check.
 """
@@ -23,7 +23,6 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.artifact_budget import ModelRoute
 from ...billing.operation_pricing import ChargePolicy
-from ...config import settings
 from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
 from ...storage.artifacts import MAX_JOBS_PER_ARTIFACT, MAX_JOBS_PER_USER, ArtifactJobStore
@@ -129,23 +128,13 @@ class _Harness:
 
 
 @pytest.fixture
-def harness(monkeypatch: pytest.MonkeyPatch) -> _Harness:
-    """Build a harness with the switch on.
-
-    Args:
-        monkeypatch: Pytest monkeypatch.
+def harness() -> _Harness:
+    """Build a harness.
 
     Returns:
         The harness.
     """
-    monkeypatch.setattr(settings, "artifacts_enabled", True)
     return _Harness()
-
-
-def test_job_routes_are_404_when_the_switch_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the switch off, the router has no routes."""
-    monkeypatch.setattr(settings, "artifacts_enabled", False)
-    assert create_artifact_jobs_router(job_store=_MemStore()).routes == []
 
 
 def test_start_returns_the_queued_job_at_once(harness: _Harness) -> None:

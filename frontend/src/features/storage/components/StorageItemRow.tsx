@@ -5,7 +5,6 @@ import Link from "next/link";
 import {
   Database,
   FileText,
-  Tag,
   ChatText,
   Sparkle,
   Trash,
@@ -41,11 +40,6 @@ const TYPE_META: Record<
     icon: Database,
     label: "storage.type.dataset",
     href: (id) => `/datasets?open=${id}`,
-  },
-  tagging_session: {
-    icon: Tag,
-    label: "storage.type.tagging_session",
-    href: (id) => `/tagger/${id}`,
   },
   chat: {
     icon: ChatText,

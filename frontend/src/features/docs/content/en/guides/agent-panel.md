@@ -29,7 +29,6 @@ The agent can read:
 - Your runs, their logs and their test results.
 - Analytics and your wallet balance.
 - Your library datasets and public search results.
-- Your tagging sessions (read only).
 - The sample datasets, the engine catalog and the optimizer catalog.
 
 The agent can also act. Safe actions include:

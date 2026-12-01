@@ -30,7 +30,7 @@ You can upload CSV, JSON, `.xlsx` and `.xls` files. For Excel files, Skynet read
 
 ### My data has no labels. What can I do?
 
-Use the tagger. You can label rows yourself, or let an AI model label them while you review its work. See [Label data with the tagger](/docs/guides/tagger).
+Ask the agent to label the dataset. The agent makes a labeling view for it. There you label rows yourself, or let an AI model suggest labels while you review them. See [Agent panel](/docs/guides/agent-panel).
 
 ### Who can see my runs and datasets?
 

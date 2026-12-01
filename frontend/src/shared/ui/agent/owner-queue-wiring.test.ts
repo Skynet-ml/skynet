@@ -114,15 +114,6 @@ for (const failure of ["replacement", "network"] as const) {
   });
 }
 
-test("R3 a completed tagger still accepts a queued correction", () => {
-  const sent: string[] = [];
-  const options = expression("src/features/tagger/components/TaggerInterview.tsx", "useSteerQueue", {
-    busy: false, done: true, error: null, onStop: () => {}, onSend: (text: string) => sent.push(text),
-  });
-  assert.equal(options.send("correct this contract"), true);
-  assert.deepEqual(sent, ["correct this contract"]);
-});
-
 for (const ready of ["matching", "wrong", "absent"] as const) {
   test(`docs opens a channel only for a ${ready} safe-boundary announcement`, async () => {
     const store = new SteerQueue();
@@ -312,15 +303,6 @@ test("R2 a missing generalist session preserves queued input", () => {
   const callbackBody = /queue\.setSend\(\(text\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
   const send = new Function("sessionsRef", "requestRun", "key", `return (text) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
   assert.equal(send("keep"), false);
-});
-
-test("R3 a completed tagger interview can resume for a queued send", () => {
-  let sent = false;
-  const options = expression("src/features/tagger/components/TaggerInterview.tsx", "useSteerQueue", {
-    busy: false, done: true, error: null, onStop: () => {}, onSend: () => { sent = true; },
-  });
-  assert.equal(options.send("keep"), true);
-  assert.equal(sent, true);
 });
 
 test("R3 a changed draft does not retain the old length alert", () => {

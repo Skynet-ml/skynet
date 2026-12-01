@@ -21,16 +21,10 @@ import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-// The page asks the server once whether artifacts are on (SKY-1056). Answer "off" here:
-// a test must never reach the network.
-const requests: string[] = [];
+// A test must never reach the network.
 globalThis.fetch = ((input: RequestInfo | URL) => {
   const url = String(input instanceof Request ? input.url : input);
-  requests.push(url);
-  if (!url.includes("/account/experience")) return Promise.reject(new Error(`unexpected request: ${url}`));
-  return Promise.resolve(
-    new Response(JSON.stringify({ artifacts_enabled: false }), { headers: { "content-type": "application/json" } }),
-  );
+  return Promise.reject(new Error(`unexpected request: ${url}`));
 }) as typeof fetch;
 const {
   HardenTree,
@@ -604,24 +598,6 @@ void describe("HardenSessionDrawer keys after a verdict", () => {
       // From the last card, it wraps to the first.
       await click(toReview(true));
       assert.equal(active(), "a");
-    } finally {
-      await React.act(async () => root.unmount());
-    }
-  });
-
-  void it("keeps today's cards and buttons while artifacts are off, even for a job with an artifact", async () => {
-    const { root, toReview, click } = await reviewPage([exploit({ id: "c1", session: 1 })], {
-      artifact: ARTIFACT,
-    });
-    try {
-      // Let the switch's answer arrive, so the check sees the page after it reads "off".
-      await React.act(async () => new Promise<void>((r) => setTimeout(r, 0)));
-      assert.ok(requests.some((u) => u.includes("/account/experience")));
-      await click(toReview(false));
-      assert.equal(document.querySelector("iframe"), null);
-      assert.equal(document.querySelector("[data-hardening-bar]"), null);
-      const buttons = [...document.querySelectorAll('[data-exploit="c1"] button')].map((b) => b.textContent);
-      assert.deepEqual(buttons, ["submit.v2.harden.exploit.confirm", "submit.v2.harden.exploit.reject"]);
     } finally {
       await React.act(async () => root.unmount());
     }

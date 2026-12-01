@@ -252,8 +252,6 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         "pause_job_optimizations",
         # Staging a sample overwrites the wizard's dataset, roles and code.
         "stage_sample_dataset_datasets_samples",
-        # Replaces a tagging session's rubric and task; the next labels follow it.
-        "save_tagging_guide_for_agent",
         # A stop ends work the user can see; a message only steers a running job (SKY-1053).
         "job_stop",
         "job_message",
@@ -1494,14 +1492,6 @@ _ALWAYS_TOOLS = frozenset(
         # agent uses it to surface comparable runs ("find me sentiment jobs
         # that beat 0.8 with GEPA") before the user has filled the wizard.
         "public_search_dashboard_search_post",
-        # Tagger reach: list the caller's tagging sessions and point the user at
-        # /tagger/{id}; a new tagging opens through open_page (SKY-631). The
-        # chat reads and saves a session's labeling guide through the same
-        # rules as the tagger's interview. The tagger's own assist agent still
-        # labels the rows.
-        "list_tagging_sessions_for_agent",
-        "get_tagging_guide_for_agent",
-        "save_tagging_guide_for_agent",
         # Built-in demo datasets: a user with no file of their own can still
         # reach a submittable run. Staging returns a wizard patch, never rows.
         "list_sample_datasets_datasets_samples_get",
@@ -1537,7 +1527,7 @@ _POST_SUBMIT_TOOLS = frozenset(
     }
 )
 # The artifact routes of SKY-1046. Only the chat with no wizard screen gets
-# them, and only while ``artifacts_enabled`` is on (SKY-1047).
+# them (SKY-1047).
 _ARTIFACT_TOOLS = frozenset(
     {
         "create_artifact",
@@ -1632,9 +1622,7 @@ def tools_for(state: WizardState) -> set[str]:
     Returns:
         The set of MCP tool names allowed for this wizard state.
     """
-    allowed = set(_ALWAYS_TOOLS) | set(_POST_SUBMIT_TOOLS)
-    if settings.artifacts_enabled:
-        allowed |= _ARTIFACT_TOOLS
+    allowed = set(_ALWAYS_TOOLS) | set(_POST_SUBMIT_TOOLS) | _ARTIFACT_TOOLS
     if _dataset_ready(state):
         allowed |= _DATASET_READY_TOOLS
     # A repository run often has no dataset, and the static code check reads
@@ -2960,9 +2948,9 @@ def job_notices_block(target: FeedbackTarget | None) -> str:
 
     Returns:
         A ``<job_notices>`` block and a blank line, or an empty string when
-        no job ended or artifacts are off.
+        no job ended.
     """
-    if target is None or not settings.artifacts_enabled:
+    if target is None:
         return ""
     try:
         jobs = ArtifactJobStore(target.engine).take_notices(target.username, target.conversation_id)
@@ -3051,25 +3039,6 @@ How a turn works:
   turn. When the result also quotes what the user said instead, follow that.
   Carry on with what does not depend on it and say in the final message
   that it was not done.
-* Starting tagging: when the user asks to tag or label a dataset, call
-  ``open_page`` with ``path`` ``/tagger?dataset=<id>`` and no ``tab``, with
-  the id from ``list_datasets_for_agent``. The tagger opens on its setup with that
-  dataset loaded. When no saved dataset fits, use ``/tagger?new=1``: the
-  setup opens with no dataset, and the user adds the data there. End the
-  turn with one short line that tells the user to pick the task in the
-  tagger. The tagger opens with this same chat beside it, so never say that
-  a new chat starts.
-* A tagging session's labeling guide: when the user asks to write or
-  change the rules, the question, the categories or the prompt of a
-  tagging session, call ``get_tagging_guide_for_agent`` first. Take the
-  session id from ``list_tagging_sessions_for_agent`` or from a
-  ``/tagger/<id>`` link the user gives. Ask about the cases the sample
-  rows leave open, one short question at a time. Then call
-  ``save_tagging_guide_for_agent`` with the whole rubric, short rules in
-  ``reply_language``. Send ``task`` only to change the task; a session
-  whose ``mode`` is null needs one. Send ``dataset_spec`` only when
-  ``needs_dataset_spec`` is true. Never save while ``autotag_running`` is
-  true.
 
 Reply language — hard rule:
 * The final message, and every user-facing string you hand a tool (a
@@ -3257,8 +3226,8 @@ Capabilities worth knowing about:
   written on the wizard's Metric screen, where they are checked (see below).
 * User preferences: when the user explicitly asks to turn a local
   preference on or off, call ``update_user_preferences``. Supported fields
-  are ``wizard_code_assist`` (``auto`` or ``manual``), ``wizard_split_mode``
-  (``auto`` or ``manual``), and ``tagger_assist``.
+  are ``wizard_code_assist`` (``auto`` or ``manual``) and ``wizard_split_mode``
+  (``auto`` or ``manual``).
   Bundle all requested changes into one call and end the turn with a
   concise status.
   The tool updates this browser's device-scoped settings; it does not
@@ -3344,10 +3313,60 @@ Capabilities worth knowing about:
   page with layout and interaction; svg for a static graphic; diagram
   for a flow, a sequence or a structure as diagram text; react for an
   interactive view with state; component_view for a view built only
-  from the Skynet component kit; app for a full application with its
-  own server.
+  from the Skynet component kit; app for a static web bundle of many
+  files.
+  A component_view is JSON, not code: ``{"version": 1, "title",
+  "label_column", "children": [...]}``. Each child has a ``type``:
+  group (direction row or column, children), row_viewer (fields:
+  column, format text, long_text, json or image_url, label),
+  label_controls (controls: column, control single, multi, text,
+  number or yes_no, label, options for single and multi, min and max
+  for number), progress, filter_bar, data_table (columns, page_size),
+  ai_help (model, instructions) or judge (model, prompt, sample_size).
+  No other type or key is valid. The view reads the bound dataset and
+  writes each control's column itself. A view with a progress, ai_help
+  or judge child needs at least one label_controls control. label_column
+  is optional; when you set it, it must be the column of one of the
+  view's controls. With no label_column, the first control's column
+  marks a row as labeled. Required: type, children (top level and
+  group), controls, model, each control's column and control, and each
+  field's column. Defaults: direction column, format text. options is
+  required for single and multi and not valid on other controls; min
+  and max are valid only on number. Limits: version, when set, is 1.
+  Each text (title, label_column, column, label, model, option,
+  data_table column) is not blank and has at most 255 characters;
+  ai_help instructions and the judge prompt are not blank and have at
+  most 20000. Each
+  list (children, controls, fields, columns, options) has 1 to 200
+  items. options has at most 50 items. The options of a control, and
+  the columns of a data_table, are all different. No two controls in
+  the view write the same column. Each row_viewer field shows a
+  different column. page_size is an integer 1 to 200 (default 25).
+  sample_size is an integer 1 to 100 (default 20). min and max are
+  finite numbers, and min is at most max. The tree is at most 8 levels
+  deep and has at most 200 nodes (fields and columns do not count). The
+  pane reports the first error with its path and one code: json,
+  not_object, version, unknown_component, unknown_prop, missing_prop,
+  bad_prop, duplicate_column, no_controls or too_large.
+  An app is JSON ``{"manifest": {...}, "files": {"<path>": "<text>"}}``
+  with no other top-level key. The manifest keys are mode, build,
+  output_dir, image and network; any other key is rejected. mode is
+  bundle (the default). build is a shell command. network is true or
+  false (default false); the build runs with no network unless the
+  manifest sets "network": true. image is basic (the default) or
+  ``{"dockerfile": "<path>"}`` with that Dockerfile in files, and a
+  Dockerfile needs a build command. files holds at least one path to
+  text, at most 50 MB in total, and no path is both a file and a
+  folder. Each path and output_dir is relative and stays in the tree:
+  no leading /, no .., no backslash. The sandbox runs the build command
+  once for each version, for at most 15 minutes, and keeps output_dir
+  (default dist), at most 10 MB, which needs an index.html. With no
+  build command, the files are the bundle, and output_dir (default .)
+  needs an index.html. An app has no server and opens
+  no port. Its page gets data only through the bridge, and its assets
+  use relative paths (./app.js, never /app.js).
   A page gets Skynet data only through the bridge API on
-  ``window.skynet``. Only html and react pages can call it. These are
+  ``window.skynet``. Only html, react and app pages can call it. These are
   its only calls. Each returns a Promise; a failed call rejects with an
   Error whose ``code`` names the reason (for example
   no_dataset, conflict, budget_needed, cap_reached, no_credit) and whose
@@ -3362,7 +3381,8 @@ Capabilities worth knowing about:
     (1 to 500 rows; rev from the read; values maps a column to its new
     value, and a new column is added) and returns ``{written, columns,
     created_columns, revs}``; revs maps each row id to its new rev for
-    the next write. The write is all or nothing: a row that changed
+    the next write. One call adds at most 20 new columns; columns the
+    dataset has do not count. The write is all or nothing: a row that changed
     after the read fails it with conflict, and ``detail`` holds its
     row_id, current (all its values now) and rev.
   - ``window.skynet.storage.get(key)`` returns ``{key, found, value}``.
@@ -3408,12 +3428,24 @@ Capabilities worth knowing about:
   - ``window.skynet.jobs.list()`` returns this artifact's jobs, newest
     first, each with status, progress, summary and cost_cents.
   Never call the network from
-  artifact code (no fetch, no request to an outside URL); an app calls
-  only its own server. To bind a
+  artifact code (no fetch, no request to an outside URL). To bind a
   dataset, send its id from ``list_datasets_for_agent`` as dataset_id
   when you create the artifact. Only a dataset with the owner role
-  binds; a dataset shared with the user does not. For labeling and data
-  views, write an html or react page. Labels are dataset columns that a run can read.
+  binds; a dataset shared with the user does not.
+  When the user asks to tag or label a dataset, create a component_view
+  artifact with the default labeling view ``{"version": 1,
+  "label_column": "label", "children": [{"type": "filter_bar"},
+  {"type": "progress"}, {"type": "row_viewer"}, {"type":
+  "label_controls", "controls": [{"column": "label", "control":
+  "single", "options": ["<label 1>", "<label 2>"]}]}]}``, with the
+  user's distinct labels as options. When the user names no labels,
+  ask for them in one short question first. To have a model suggest and check labels, add
+  ai_help and judge children with an exact model slug. To bind the
+  data, send the dataset's id from ``list_datasets_for_agent`` as
+  dataset_id; when no saved dataset fits, create the view with no
+  dataset, and the view asks the user for one. For other data views,
+  write a component_view when the kit fits, or else an html or react
+  page. Labels are dataset columns that a run can read.
   Every page supports Hebrew and right-to-left text: set the text
   direction from the language, use start and end in place of left and
   right, and keep code left-to-right. Never put a secret, a token, a

@@ -913,7 +913,7 @@ function NavItem({
   tooltipSide: "left" | "right";
   /** ``data-setup`` anchor for the entry a first-login setup stop points at. */
   setupAnchor?: string;
-  resume?: { kind: "tagger" | "optimization"; detailBase: string };
+  resume?: { kind: "optimization"; detailBase: string };
   /** Opens the entry in place of its link, as a new optimization offers a left setup. */
   onStart?: () => void;
 }) {

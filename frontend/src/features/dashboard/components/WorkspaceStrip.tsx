@@ -3,7 +3,7 @@
 import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import { Fragment, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
-import { CaretRight, Coins, Database, Tag } from "@/shared/ui/icons";
+import { CaretRight, Coins, Database } from "@/shared/ui/icons";
 import { formatCentsUsd, LinkAccountPrompt, useBalance } from "@/features/billing";
 import { useSettingsModal } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
@@ -15,7 +15,7 @@ import { cn } from "@/shared/lib/utils";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { useWorkspaceSummary } from "../hooks/use-workspace-summary";
 
-/** Chrome shared by the three workspace sections: icon tile, title, count, body. */
+/** Chrome shared by the workspace sections: icon tile, title, count, body. */
 function WorkspaceSection({
   icon,
   title,
@@ -145,14 +145,6 @@ function BalanceSectionSkeleton() {
 export function WorkspaceStripSkeleton() {
   return (
     <div className="flex flex-col border-t border-border/50 first:border-t-0 lg:flex-row lg:items-stretch">
-      {/* Most accounts have no labeling sessions, so this reserves the one-line
-          EmptyHint; two session rows would leave 80px to collapse on load. */}
-      <SectionSkeleton>
-        <div className="flex h-4 items-center">
-          <Skeleton width={136} height={12} containerClassName="leading-none" />
-        </div>
-      </SectionSkeleton>
-      <SectionDivider />
       <SectionSkeleton>
         <RowSkeleton nameWidth={112} link />
         <RowSkeleton nameWidth={144} link />
@@ -170,7 +162,7 @@ export function WorkspaceStripSkeleton() {
 /**
  * The workspace band of the dashboard's summary card (rendered under the
  * KPI band), surfacing the surfaces the run-centric dashboard predates:
- * labeling sessions, the dataset library (with its storage meter), and the
+ * the dataset library (with its storage meter) and the
  * wallet balance, as divider-separated sections. Every section is one cheap,
  * mostly-cached call — the band renders nothing for a section whose fetch
  * failed rather than blocking the page. While a fetch is in flight the band
@@ -178,7 +170,7 @@ export function WorkspaceStripSkeleton() {
  * instead of the strip popping in.
  */
 export function WorkspaceStrip() {
-  const { tagging, datasets, loading } = useWorkspaceSummary();
+  const { datasets, loading } = useWorkspaceSummary();
   const { shownWallet, shown } = useBalance();
   const activity = shownWallet?.usage ?? [];
   const walletLoading = shown.loading;
@@ -187,7 +179,7 @@ export function WorkspaceStrip() {
   const locale = getActiveIntlLocale();
 
   if (loading) return <WorkspaceStripSkeleton />;
-  if (!tagging && !datasets && walletLoading) return null;
+  if (!datasets && walletLoading) return null;
 
   const usagePct = datasets
     ? Math.min(
@@ -197,30 +189,6 @@ export function WorkspaceStrip() {
     : 0;
 
   const sections: ReactElement[] = [];
-  if (tagging) {
-    sections.push(
-      <WorkspaceSection
-        key="tagging"
-        icon={<Tag className="size-3.5" aria-hidden="true" />}
-        title={msg("dashboard.workspace.tagging.title")}
-        count={tagging.total}
-        href="/tagger"
-      >
-        {tagging.recent.length === 0 ? (
-          <EmptyHint text={msg("dashboard.workspace.tagging.cta")} />
-        ) : (
-          tagging.recent.map((s) => (
-            <ItemRow
-              key={s.id}
-              href={`/tagger/${s.id}`}
-              name={s.name}
-              meta={`${s.tagged_count}/${s.row_count}`}
-            />
-          ))
-        )}
-      </WorkspaceSection>,
-    );
-  }
   if (datasets) {
     sections.push(
       <WorkspaceSection

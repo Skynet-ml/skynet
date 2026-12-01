@@ -20,7 +20,6 @@ const {
   setupCheck,
   statRows,
   statusCounts,
-  taggingGuide,
   webLinks,
   linkHref,
   stripTruncated,
@@ -518,20 +517,6 @@ void test("an opened page reads a settings tab or a route", () => {
   assert.equal(openedTarget({}), null);
 });
 
-void test("a tagging guide reads its name, question, categories and rule count", () => {
-  assert.deepEqual(
-    taggingGuide({
-      session_id: "s1",
-      name: "Tickets",
-      question: "Is it urgent?",
-      categories: ["yes", { name: "no" }, ""],
-      rubric: [{}, {}],
-    }),
-    { name: "Tickets", question: "Is it urgent?", categories: ["yes", "no"], rules: 2 },
-  );
-  assert.equal(taggingGuide({ name: "x" }), null);
-});
-
 void test("a setup check reads its errors with their level, line and place", () => {
   assert.deepEqual(
     setupCheck({
@@ -796,7 +781,6 @@ void test("every parser returns its empty value for garbage input and does not t
       g && typeof g === "object" && !Array.isArray(g) && "x" in g ? [["x", "1"]] : [],
     );
     assert.equal(openedTarget(g), null);
-    assert.equal(taggingGuide(g), null);
     assert.equal(setupCheck(g), null);
   }
 });

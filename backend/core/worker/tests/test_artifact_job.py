@@ -459,7 +459,6 @@ def test_the_worker_stop_ends_the_artifact_jobs(monkeypatch: pytest.MonkeyPatch)
     ended: list[Any] = []
     db = object()
     monkeypatch.setattr(engine_module, "stop_artifact_jobs", ended.append)
-    monkeypatch.setattr(engine_module.settings, "artifacts_enabled", True)
     fake = type(
         "FakeWorker",
         (),

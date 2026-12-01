@@ -1,28 +1,23 @@
 """Tests for the artifact routes (SKY-1046).
 
 The routes run on in-memory SQLite with foreign keys on, as in Postgres. The
-tests cover the rollout switch, owner isolation, every route, the 1 MB limit,
-the exact-match update, chat deletion, the ``agent`` tag and the
-``artifacts_enabled`` field of the experience profile.
+tests cover owner isolation, every route, the 1 MB limit, the exact-match
+update, chat deletion and the ``agent`` tag.
 """
 
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from fastmcp import Client, FastMCP
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...config import Settings, settings
-from ...registry.core import ServiceRegistry
 from ...storage.artifacts import MAX_CONTENT_BYTES
 from ...storage.models import (
     AgentConversationModel,
@@ -33,8 +28,6 @@ from ...storage.models import (
     DatasetShareGrantModel,
 )
 from ...storage.remote import RemoteDBJobStore
-from .. import mcp_mount
-from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers.agent_history import create_agent_history_router
@@ -164,84 +157,6 @@ def harness() -> _Harness:
         The harness.
     """
     return _Harness()
-
-
-@pytest.fixture
-def app_without_artifacts(monkeypatch: pytest.MonkeyPatch) -> tuple[FastAPI, list[FastMCP]]:
-    """Build the full app with the artifact switch off.
-
-    Args:
-        monkeypatch: Pytest monkeypatch.
-
-    Returns:
-        The app, and the FastMCP server that ``/mcp`` projects from it.
-    """
-    monkeypatch.setattr(settings, "artifacts_enabled", False)
-    servers: list[FastMCP] = []
-    real_from_fastapi = mcp_mount.FastMCP.from_fastapi
-
-    def _spy(*args: object, **kwargs: object) -> FastMCP:
-        """Keep the FastMCP server that the mount builds.
-
-        Args:
-            args: Positional arguments of ``from_fastapi``.
-            kwargs: Keyword arguments of ``from_fastapi``.
-
-        Returns:
-            The server.
-        """
-        server = real_from_fastapi(*args, **kwargs)
-        servers.append(server)
-        return server
-
-    monkeypatch.setattr(mcp_mount.FastMCP, "from_fastapi", _spy)
-    with patch("core.api.app.get_job_store"), patch("core.api.app.get_worker"):
-        app = create_app(registry=ServiceRegistry())
-    return app, servers
-
-
-async def test_mcp_lists_no_artifact_tool_when_the_switch_is_off(
-    app_without_artifacts: tuple[FastAPI, list[FastMCP]],
-) -> None:
-    """With the switch off, ``/mcp`` does not list the artifact tools."""
-    _app, servers = app_without_artifacts
-    async with Client(servers[0]) as client:
-        names = {tool.name for tool in await client.list_tools()}
-    assert names
-    assert names.isdisjoint(_ROUTES.values())
-
-
-def test_openapi_has_no_artifact_path_when_the_switch_is_off(
-    app_without_artifacts: tuple[FastAPI, list[FastMCP]],
-) -> None:
-    """With the switch off, the OpenAPI schema has no artifact route."""
-    app, _servers = app_without_artifacts
-    assert [path for path in app.openapi()["paths"] if path.startswith("/artifacts")] == []
-
-
-def test_every_method_is_404_when_the_switch_is_off(app_without_artifacts: tuple[FastAPI, list[FastMCP]]) -> None:
-    """With the switch off, every method on an artifact path answers 404, never 405 or 422."""
-    app, _servers = app_without_artifacts
-    client = TestClient(app)
-    aid = "a" * 36
-    requests = [
-        ("POST", "/artifacts"),
-        ("PATCH", "/artifacts"),
-        ("GET", "/artifacts"),
-        ("PUT", f"/artifacts/{aid}"),
-        ("GET", f"/artifacts/{aid}"),
-        ("DELETE", f"/artifacts/{aid}"),
-        ("GET", f"/artifacts/{aid}/rewrite"),
-        ("POST", f"/artifacts/{aid}/rewrite"),
-        ("POST", f"/artifacts/{aid}/update"),
-        ("GET", f"/artifacts/{aid}/versions"),
-        ("GET", f"/artifacts/{aid}/versions/1"),
-    ]
-    statuses = [
-        client.request(method, path, content="{not json", headers={"content-type": "application/json"}).status_code
-        for method, path in requests
-    ]
-    assert statuses == [404] * len(requests)
 
 
 def test_create_get_and_list(harness: _Harness) -> None:
@@ -436,30 +351,3 @@ def test_routes_are_agent_tools() -> None:
             assert "agent" in operation["tags"]
             found[(method.upper(), path)] = operation["operationId"]
     assert found == _ROUTES
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-def test_experience_profile_reports_the_switch(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch, enabled: bool
-) -> None:
-    """``GET /account/experience`` returns ``artifacts_enabled``."""
-    monkeypatch.setattr(settings, "artifacts_enabled", enabled)
-    response = harness.client.get("/account/experience")
-    assert response.status_code == 200
-    assert response.json()["artifacts_enabled"] is enabled
-
-
-@pytest.mark.parametrize(
-    ("environment", "explicit", "enabled"),
-    [("staging", None, True), ("production", None, False), ("", None, False), ("staging", "false", False)],
-)
-def test_switch_default_is_on_only_on_staging(
-    monkeypatch: pytest.MonkeyPatch, environment: str, explicit: str | None, enabled: bool
-) -> None:
-    """Staging turns the switch on by default; other environments keep it off; an explicit value wins."""
-    monkeypatch.setenv("APP_ENVIRONMENT", environment)
-    if explicit is None:
-        monkeypatch.delenv("ARTIFACTS_ENABLED", raising=False)
-    else:
-        monkeypatch.setenv("ARTIFACTS_ENABLED", explicit)
-    assert Settings(_env_file=None).artifacts_enabled is enabled

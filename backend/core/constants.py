@@ -107,9 +107,6 @@ OPTIMIZATION_TYPE_BLACKBOX = "blackbox"
 # SKY-656 migration deleted the retired DSPy runs, the only ``"workflow"`` rows.
 PAYLOAD_OVERVIEW_COMPOSITION = "composition"
 COMPOSITION_SINGLE = "single"
-# Tagger bulk auto-tag jobs: claimed by the same worker fleet but run in the
-# worker thread (no subprocess) — see core.worker.tagging_job.
-OPTIMIZATION_TYPE_TAGGING = "tagging_autotag"
 
 # Token source modes. "managed" bills the Skynet balance; "byok" runs on the user's
 # own provider key and is never billed.

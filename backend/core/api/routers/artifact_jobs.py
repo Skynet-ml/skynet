@@ -13,7 +13,6 @@ The pane's background tab (SKY-1069) reads ``job_list`` with a chat filter
 and the untagged ``GET /artifact-jobs/runs``, the optimization runs of the
 same chat. Runs and jobs are separate objects with separate actions.
 
-The router has no routes while ``artifacts_enabled`` is off.
 Hidden from the public Scalar reference.
 """
 
@@ -347,7 +346,7 @@ def list_jobs(
 
 
 def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
-    """Build the artifact job routes, or an empty router while ``artifacts_enabled`` is off.
+    """Build the artifact job routes.
 
     Args:
         job_store: Storage backend whose ``engine`` holds the artifact tables.
@@ -356,8 +355,6 @@ def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
         The router.
     """
     router = APIRouter()
-    if not settings.artifacts_enabled:
-        return router
     engine = job_store.engine
     jobs = ArtifactJobStore(engine)
 

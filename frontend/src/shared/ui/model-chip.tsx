@@ -110,7 +110,7 @@ export function ModelChip({
       : config.token_source
         ? msg(config.token_source === "byok" ? "billing.mode.byok" : "subscription.mode")
         : null;
-  // A config that carries only a model id (e.g. the tagger's tagging model)
+  // A config that carries only a model id
   // lists no parameters: a made-up temperature would read as a real setting.
   const details = (
     [

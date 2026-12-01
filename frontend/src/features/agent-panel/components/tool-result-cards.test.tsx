@@ -330,7 +330,6 @@ void describe("tool result cards", () => {
     assert.equal(count(en["agent.tool.file.lines"], 1), "1 line");
     assert.equal(count(en["agent.tool.file.lines"], 2), "2 lines");
     assert.equal(count(en["agent.tool.folder.files"], 1), "1 file");
-    assert.equal(count(en["agent.tool.tagging_guide.categories"], 1), "1 category");
     assert.equal(count(en["agent.tool.runs.count"], 1), "1 optimization");
     assert.equal(count(en["agent.tool.runs.count"], 3), "3 optimizations");
     const ru = catalog("ru");
