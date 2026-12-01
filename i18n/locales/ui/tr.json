@@ -234,6 +234,7 @@
   "submit.v2.harden.error.no_managed_models": "Yönetilen modeller şu anda kullanılamıyor, bu yüzden sağlamlaştırma başlayamıyor. Daha sonra yeniden deneyin.",
   "submit.v2.harden.error.byok_missing": "Metriğiniz kendi anahtarınızı kullanıyor, ancak kayıtlı geçerli bir anahtar yok. Anahtarı Ayarlar'da yeniden kaydedin, sonra yeniden deneyin.",
   "submit.v2.harden.error.byok_not_served": "Metriğiniz kendi anahtarınızı kullanıyor, ancak bu anahtarı şu anda kullanamıyoruz. Daha sonra yeniden deneyin.",
+  "submit.v2.harden.error.byok_only": "Yalnızca BYOK açık, bu yüzden sağlamlaştırma yönetilen modelleri kullanamaz. Ayarlar'da Yalnızca BYOK'u kapatıp yeniden deneyin.",
   "submit.v2.harden.error.runner_failed": "Tur beklenmeyen bir hata yüzünden durdu. Turu yeniden deneyin.",
   "submit.v2.harden.error.unknown": "Bu turda bir sorun oluştu. Turu yeniden deneyin.",
   "submit.v2.harden.stale_title": "metric.py değişti",

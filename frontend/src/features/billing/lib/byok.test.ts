@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { joinInFlight, runKeysByProvider, swapWithNeighbour } from "./byok.ts";
+import { joinInFlight, parseAllowedModels, runKeysByProvider, swapWithNeighbour } from "./byok.ts";
 
 function deferred(): { promise: Promise<void>; resolve: () => void; reject: (e: Error) => void } {
   let resolve!: () => void;
@@ -92,4 +92,39 @@ void test("swapWithNeighbour: no neighbour or unknown id gives null", () => {
   assert.equal(swapWithNeighbour(keys, "a", -1), null);
   assert.equal(swapWithNeighbour(keys, "a", 1), null);
   assert.equal(swapWithNeighbour(keys, "nope", 1), null);
+});
+
+void test("parseAllowedModels: an empty field means every model", () => {
+  assert.equal(parseAllowedModels(""), null);
+  assert.equal(parseAllowedModels(" ,\n , "), null);
+});
+
+void test("parseAllowedModels: trims spaces and splits on commas and new lines", () => {
+  assert.deepEqual(parseAllowedModels("  openai/gpt-5 ,\n anthropic/claude  "), ["openai/gpt-5", "anthropic/claude"]);
+});
+
+void test("parseAllowedModels: strips \"/\" at both ends, as the server does", () => {
+  assert.deepEqual(parseAllowedModels("/openai/gpt-5/, //x//"), ["openai/gpt-5", "x"]);
+});
+
+void test("parseAllowedModels: refuses an id that is only \"/\"", () => {
+  assert.equal(parseAllowedModels("/"), undefined);
+  assert.equal(parseAllowedModels("openai/gpt-5, //"), undefined);
+});
+
+void test("parseAllowedModels: removes repeats after cleaning", () => {
+  assert.deepEqual(parseAllowedModels("openai/gpt-5, /openai/gpt-5/, openai/gpt-5 "), ["openai/gpt-5"]);
+});
+
+void test("parseAllowedModels: counts the 100 cap after the dedupe", () => {
+  const hundred = Array.from({ length: 100 }, (_, i) => `m/${i}`);
+  assert.equal(parseAllowedModels([...hundred, "/m/0/", "m/1"].join(","))?.length, 100);
+  assert.equal(parseAllowedModels([...hundred, "m/100"].join(",")), undefined);
+});
+
+void test("parseAllowedModels: limits each id to 255 code points", () => {
+  const emoji = "\u{1F600}";
+  assert.deepEqual(parseAllowedModels(emoji.repeat(255)), [emoji.repeat(255)]);
+  assert.equal(parseAllowedModels(emoji.repeat(256)), undefined);
+  assert.equal(parseAllowedModels("a".repeat(256)), undefined);
 });

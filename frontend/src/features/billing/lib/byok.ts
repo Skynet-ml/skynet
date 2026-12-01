@@ -146,3 +146,29 @@ export function swapWithNeighbour(keys: OrderedKey[], id: string, step: -1 | 1):
     return k.id;
   });
 }
+
+const MAX_ALLOWED_MODELS = 100;
+const MAX_MODEL_ID_LENGTH = 255;
+
+/**
+ * Read an allowed-models field: ids split on commas or new lines, cleaned as
+ * the server's `_model_id` does (spaces, then "/" at both ends), without
+ * repeats. Empty means every model (`null`); `undefined` means the list
+ * breaks the server's limits, for example an id that is only "/".
+ */
+export function parseAllowedModels(text: string): string[] | null | undefined {
+  const cleaned = text
+    .split(/[,\n]/)
+    .map((id) => id.trim())
+    .filter(Boolean)
+    .map((id) => id.replace(/^\/+|\/+$/g, ""));
+  if (cleaned.length === 0) return null;
+  const ids = [...new Set(cleaned)];
+  if (
+    ids.length > MAX_ALLOWED_MODELS ||
+    ids.some((id) => id.length === 0 || [...id].length > MAX_MODEL_ID_LENGTH)
+  ) {
+    return undefined;
+  }
+  return ids;
+}

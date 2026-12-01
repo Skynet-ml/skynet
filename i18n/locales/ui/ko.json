@@ -234,6 +234,7 @@
   "submit.v2.harden.error.no_managed_models": "지금은 관리형 모델을 사용할 수 없어 하드닝을 시작할 수 없습니다. 나중에 다시 시도하세요.",
   "submit.v2.harden.error.byok_missing": "메트릭이 내 키를 사용하지만 저장된 유효한 키가 없습니다. 설정에서 키를 다시 저장한 다음 다시 시도하세요.",
   "submit.v2.harden.error.byok_not_served": "메트릭이 내 키를 사용하지만 지금은 그 키를 사용할 수 없습니다. 나중에 다시 시도하세요.",
+  "submit.v2.harden.error.byok_only": "BYOK 전용이 켜져 있어 하드닝에서 관리형 모델을 사용할 수 없습니다. 설정에서 BYOK 전용을 끈 뒤 다시 시도하세요.",
   "submit.v2.harden.error.runner_failed": "예기치 않은 오류로 라운드가 중단되었습니다. 라운드를 다시 시도하세요.",
   "submit.v2.harden.error.unknown": "이 라운드에서 문제가 발생했습니다. 라운드를 다시 시도하세요.",
   "submit.v2.harden.stale_title": "metric.py가 변경되었습니다",

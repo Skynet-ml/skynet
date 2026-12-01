@@ -234,6 +234,7 @@
   "submit.v2.harden.error.no_managed_models": "託管模型而家用唔到，所以加固開始唔到。請稍後再試。",
   "submit.v2.harden.error.byok_missing": "你嘅指標用緊你自己嘅密鑰，但係冇儲存到可用嘅密鑰。請喺設定入面再儲存一次密鑰，然後重試。",
   "submit.v2.harden.error.byok_not_served": "你嘅指標用緊你自己嘅密鑰，但係我哋而家用唔到嗰條密鑰。請稍後再試。",
+  "submit.v2.harden.error.byok_only": "已開咗只用 BYOK，所以加固用唔到託管模型。請喺設定度熄咗只用 BYOK，再試一次。",
   "submit.v2.harden.error.runner_failed": "呢一輪因為意料之外嘅錯誤停咗。請重試呢一輪。",
   "submit.v2.harden.error.unknown": "呢一輪出咗問題。請重試呢一輪。",
   "submit.v2.harden.stale_title": "metric.py 改咗",

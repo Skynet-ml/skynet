@@ -46,6 +46,7 @@ import { useByokKeys, type ByokKey } from "../providers/byok-provider";
 import { formatResetDate } from "../lib/wallet";
 import {
   BYOK_PROVIDERS,
+  parseAllowedModels,
   swapWithNeighbour,
   type ByokProviderInfo,
   type KeyStatus,
@@ -124,35 +125,10 @@ function useOpenRouterFinishFragment(): boolean {
 }
 
 const KEY_MODES: ByokKeyMode[] = ["prefer", "required", "byok_only", "exclusive"];
-const MAX_ALLOWED_MODELS = 100;
-const MAX_MODEL_ID_LENGTH = 255;
 
 /** True when the mode forbids the managed route, so the key cannot be a fallback. */
 function blocksFallback(mode: ByokKeyMode): boolean {
   return mode === "byok_only" || mode === "exclusive";
-}
-
-/**
- * Read an allowed-models field: ids split on commas or new lines, cleaned as
- * the server's `_model_id` does (spaces, then "/" at both ends), without
- * repeats. Empty means every model (`null`); `undefined` means the list
- * breaks the server's limits, for example an id that is only "/".
- */
-function parseAllowedModels(text: string): string[] | null | undefined {
-  const cleaned = text
-    .split(/[,\n]/)
-    .map((id) => id.trim())
-    .filter(Boolean)
-    .map((id) => id.replace(/^\/+|\/+$/g, ""));
-  if (cleaned.length === 0) return null;
-  const ids = [...new Set(cleaned)];
-  if (
-    ids.length > MAX_ALLOWED_MODELS ||
-    ids.some((id) => id.length === 0 || [...id].length > MAX_MODEL_ID_LENGTH)
-  ) {
-    return undefined;
-  }
-  return ids;
 }
 
 interface ByokRoutingValue {

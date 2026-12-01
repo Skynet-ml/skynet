@@ -234,6 +234,7 @@
   "submit.v2.harden.error.no_managed_models": "I modelli gestiti non sono disponibili al momento, quindi il rafforzamento non può partire. Riprova più tardi.",
   "submit.v2.harden.error.byok_missing": "La tua metrica usa la tua chiave, ma non è salvata nessuna chiave valida. Salva di nuovo la chiave nelle impostazioni, poi riprova.",
   "submit.v2.harden.error.byok_not_served": "La tua metrica usa la tua chiave, ma al momento non possiamo usare quella chiave. Riprova più tardi.",
+  "submit.v2.harden.error.byok_only": "Solo BYOK è attivo, quindi il rafforzamento non può usare i modelli gestiti. Disattiva Solo BYOK nelle Impostazioni e riprova.",
   "submit.v2.harden.error.runner_failed": "Il round si è fermato per un errore imprevisto. Ripeti il round.",
   "submit.v2.harden.error.unknown": "Qualcosa è andato storto in questo round. Ripeti il round.",
   "submit.v2.harden.stale_title": "metric.py è cambiato",

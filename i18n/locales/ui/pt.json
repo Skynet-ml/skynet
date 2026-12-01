@@ -234,6 +234,7 @@
   "submit.v2.harden.error.no_managed_models": "Os modelos gerenciados não estão disponíveis agora, então o reforço não pode começar. Tente de novo mais tarde.",
   "submit.v2.harden.error.byok_missing": "Sua métrica usa sua própria chave, mas nenhuma chave válida está salva. Salve a chave de novo nas configurações e tente outra vez.",
   "submit.v2.harden.error.byok_not_served": "Sua métrica usa sua própria chave, mas não conseguimos usar essa chave agora. Tente de novo mais tarde.",
+  "submit.v2.harden.error.byok_only": "Apenas BYOK está ativado, então o reforço não pode usar modelos gerenciados. Desative Apenas BYOK nas Configurações e tente de novo.",
   "submit.v2.harden.error.runner_failed": "A rodada parou por causa de um erro inesperado. Repita a rodada.",
   "submit.v2.harden.error.unknown": "Algo deu errado nesta rodada. Repita a rodada.",
   "submit.v2.harden.stale_title": "metric.py mudou",
