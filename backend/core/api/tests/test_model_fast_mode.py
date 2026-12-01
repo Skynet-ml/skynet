@@ -14,8 +14,10 @@ from core.api.routers.models import create_models_router
 from core.api.tests.conftest import bypass_auth
 from core.billing.cli_dispatch import CLI_FAST_KEY
 from core.billing.openrouter_quotes import price_text_request
+from core.billing.provider_routing import ProviderRoutingError
 from core.billing.tests.test_openrouter_quotes import FAST_CATALOG, POLICY, REQUEST
 from core.models import ModelConfig
+from core.models.common import ProviderRouting
 
 MODEL = "openrouter/anthropic/claude-opus-5.5"
 
@@ -120,7 +122,7 @@ def test_priority_preserves_credentials_and_reserves_priority_prices(
 
 @pytest.mark.parametrize("provider", [{"only": ["other"]}, {"ignore": ["anthropic"]}])
 def test_priority_respects_existing_provider_restrictions(provider: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep fast mode from overriding provider restrictions.
+    """Refuse fast mode, before any call, when a provider restriction excludes every priority endpoint.
 
     Args:
         provider: An existing restriction that excludes the priority endpoint.
@@ -128,7 +130,26 @@ def test_priority_respects_existing_provider_restrictions(provider: dict, monkey
     """
     monkeypatch.setattr(fast, "fast_providers", lambda model: ("anthropic/fast",))
     config = ModelConfig(name=MODEL, extra={"extra_body": {"provider": provider}})
-    assert fast.with_fast_mode(config, True) is config
+    with pytest.raises(ProviderRoutingError, match="fast mode"):
+        fast.with_fast_mode(config, True)
+
+
+def test_fast_mode_takes_the_intersection_with_provider_routing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Send only the priority endpoints that the model's provider routing allows, and keep its sort.
+
+    Args:
+        monkeypatch: Supply priority metadata without a network call.
+    """
+    monkeypatch.setattr(fast, "fast_providers", lambda model: ("anthropic/fast", "google-vertex/fast"))
+    routing = ProviderRouting(only=["anthropic"], sort="latency")
+    result = fast.with_fast_mode(ModelConfig(name=MODEL, provider_routing=routing), True)
+    assert result.extra["extra_body"]["provider"] == {
+        "only": ["anthropic/fast"],
+        "sort": "latency",
+        "allow_fallbacks": False,
+    }
+    with pytest.raises(ProviderRoutingError, match="none of the fast mode providers"):
+        fast.with_fast_mode(ModelConfig(name=MODEL, provider_routing=ProviderRouting(only=["together"])), True)
 
 
 def test_off_unsupported_and_cli_modes(monkeypatch: pytest.MonkeyPatch) -> None:
