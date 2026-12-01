@@ -12,6 +12,8 @@ export const BRIDGE_REQUEST = "skynet-bridge-request";
 export const BRIDGE_RESPONSE = "skynet-bridge-response";
 /** The window event that asks the chat a question for an artifact. */
 export const ARTIFACT_QUESTION_EVENT = "skynet:artifact-question";
+/** The window event that closes an open question; its detail is the question's id. */
+export const ARTIFACT_QUESTION_CLOSE_EVENT = "skynet:artifact-question-close";
 /** The window event that asks the chat for an artifact's budget cap (SKY-1050). */
 export const ARTIFACT_BUDGET_EVENT = "skynet:artifact-budget";
 
@@ -50,6 +52,19 @@ const MAX_ESTIMATE_ROWS = 100_000;
 const MAX_CONNECTOR_CHARS = 64;
 const MAX_REF_CHARS = 2048;
 const MAX_SEARCH_CHARS = 200;
+// The same limits as the job routes take (SKY-1053).
+const MAX_JOB_TITLE_CHARS = 200;
+const MAX_JOB_COMMAND_CHARS = 4000;
+const MAX_JOB_PROMPT_CHARS = 20_000;
+const MAX_JOB_PATH_CHARS = 255;
+const MAX_JOB_FILES = 50;
+const MAX_JOB_FILE_CHARS = 256 * 1024;
+const MAX_JOB_FILES_CHARS = 1024 * 1024;
+const MIN_JOB_SECONDS = 10;
+const MAX_JOB_SECONDS = 21_600;
+/** The sandbox tools an agent job may get (SKY-1053). */
+export const JOB_TOOLS = ["run_command", "read_file", "write_file"] as const;
+export type JobTool = (typeof JOB_TOOLS)[number];
 /** The read tools of a connector that an artifact may run (SKY-1052). */
 export const CONNECTOR_TOOLS = ["browse", "preview"] as const;
 export type ConnectorTool = (typeof CONNECTOR_TOOLS)[number];
@@ -62,6 +77,9 @@ export const BRIDGE_METHODS = [
   "model.call",
   "model.estimate",
   "connectors.call",
+  "jobs.start",
+  "jobs.stop",
+  "jobs.list",
 ] as const;
 export type BridgeMethod = (typeof BRIDGE_METHODS)[number];
 
@@ -83,6 +101,8 @@ export type BridgeErrorCode =
   | "connector_denied"
   | "not_connected"
   | "reconnect_required"
+  | "job_limit"
+  | "job_denied"
   | "failed";
 
 export interface BridgeRowWrite {
@@ -100,6 +120,26 @@ export interface BridgeParams {
   "model.call": { model: string; prompt: string; max_tokens?: number };
   "model.estimate": { model: string; prompt: string; rows?: number; max_tokens?: number };
   "connectors.call": { connector: string; tool: ConnectorTool; args?: Record<string, unknown> };
+  "jobs.start": JobSpec;
+  "jobs.stop": { job_id: string };
+  "jobs.list": Record<string, never>;
+}
+
+/** A background job to start, as the job routes take it (SKY-1053). */
+export interface JobSpec {
+  kind: "script" | "agent";
+  title?: string;
+  /** The shell command of a script job. */
+  command?: string;
+  /** The files a script job gets, by relative path. */
+  files?: Record<string, string>;
+  /** The task of an agent job. */
+  prompt?: string;
+  tools?: JobTool[];
+  model?: string;
+  /** Let the job reach the network; off by default. */
+  network?: boolean;
+  max_seconds?: number;
 }
 
 export type BridgeRequest = {
@@ -117,6 +157,8 @@ export interface BridgeError {
   cap_cents?: number;
   /** For a connector the user did not connect, or must connect again: its name or slug. */
   connector?: string;
+  /** For a job limit: the most running jobs of the artifact or of the user. */
+  max?: number;
 }
 
 /** A cost range in cents; a BYOK call has no Skynet model fee. */
@@ -154,12 +196,56 @@ export interface ArtifactQuestion {
   artifactId: string;
   title: string;
   text: string;
+  /** Exact data the user must see in full, such as a job's command; shown as code. */
+  detail?: string;
   choices: Array<{ id: string; label: string }>;
   /**
    * Act on the user's choice; null when the user dismisses the question.
    * Resolves to false when the action failed, so the card stays.
    */
   choose: (choiceId: string | null) => Promise<boolean>;
+}
+
+/** One line of a question's detail: a field, or one line of a value under its mark. */
+export interface DetailRow {
+  /** True for a line of a value, which the card shows inside a bordered block. */
+  value: boolean;
+  /** The spaces before the value's mark. */
+  indent: number;
+  /**
+   * True for a line of the prompt: natural text, which the card shows with its own
+   * direction. Every other line shows in logical order, so RTL letters cannot reorder it.
+   */
+  prose: boolean;
+  /**
+   * The line's number in its value, from 1; 0 for a field line. The card shows it
+   * beside the first part of the line only, so a wrapped part cannot pass for a new line.
+   */
+  line: number;
+  text: string;
+}
+
+/**
+ * Split a question's detail into its field lines and its marked value lines.
+ *
+ * Args:
+ *   detail: The detail text; a value line is spaces, U+2502 and a space, then the value.
+ *
+ * Returns:
+ *   One row for each line.
+ */
+export function detailRows(detail: string): DetailRow[] {
+  let field = "";
+  let number = 0;
+  return detail.split("\n").map((line) => {
+    const marked = /^( *)\u2502 (.*)$/s.exec(line);
+    if (!marked) {
+      if (!line.startsWith(" ")) field = line;
+      number = 0;
+      return { value: false, indent: 0, prose: false, line: 0, text: line };
+    }
+    return { value: true, indent: marked[1]!.length, prose: field === "prompt:", line: ++number, text: marked[2]! };
+  });
 }
 
 type Obj = Record<string, unknown>;
@@ -232,6 +318,32 @@ function isConnectorArgs(tool: ConnectorTool, args: unknown): boolean {
   );
 }
 
+function isJobFiles(files: unknown, budget: Budget): boolean {
+  // A boxed string passes as an object, and the question would list its letters as files.
+  if (!isObj(files) || Object.getPrototypeOf(files) !== Object.prototype) return false;
+  const entries = Object.entries(files);
+  if (entries.length > MAX_JOB_FILES) return false;
+  // Two paths that differ only in case, width or composed accents look the same in the
+  // start question, so the user could not tell which file the command runs (SKY-1053).
+  const seen = new Set<string>();
+  let total = 0;
+  return entries.every(([path, text]) => {
+    const look = path.normalize("NFKC").toLowerCase();
+    if (seen.has(look)) return false;
+    seen.add(look);
+    // The paths the job routes refuse; a request they refuse must not reach the user's question.
+    const badPath = path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..");
+    return (
+      isText(path, 1, MAX_JOB_PATH_CHARS) &&
+      !badPath &&
+      typeof text === "string" &&
+      text.length <= MAX_JOB_FILE_CHARS &&
+      (total += text.length) <= MAX_JOB_FILES_CHARS &&
+      (budget.chars -= text.length) >= 0
+    );
+  });
+}
+
 const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
   "data.read": (p) =>
     hasOnly(p, ["limit", "offset"]) &&
@@ -262,7 +374,34 @@ const PARAMS: Record<BridgeMethod, (params: Obj, budget: Budget) => boolean> = {
     isText(p.connector, 1, MAX_CONNECTOR_CHARS) &&
     (CONNECTOR_TOOLS as readonly unknown[]).includes(p.tool) &&
     (p.args === undefined || isConnectorArgs(p.tool as ConnectorTool, p.args)),
+  "jobs.start": (p, budget) =>
+    hasOnly(p, ["kind", "title", "command", "files", "prompt", "tools", "model", "network", "max_seconds"]) &&
+    // A field of the other kind never runs, so the question must not show it next to the real task.
+    ((p.kind === "script" && hasOnly(p, ["kind", "title", "command", "files", "network", "max_seconds"])) ||
+      (p.kind === "agent" && hasOnly(p, ["kind", "title", "prompt", "tools", "model", "network", "max_seconds"]))) &&
+    // The backend refuses a job with no task (artifact_jobs.py), so the user must not approve one.
+    (p.kind === "script" ? hasTask(p.command) : hasTask(p.prompt) && p.model !== undefined) &&
+    (p.title === undefined || isText(p.title, 0, MAX_JOB_TITLE_CHARS)) &&
+    (p.command === undefined || isText(p.command, 0, MAX_JOB_COMMAND_CHARS)) &&
+    (p.files === undefined || isJobFiles(p.files, budget)) &&
+    (p.prompt === undefined || isText(p.prompt, 0, MAX_JOB_PROMPT_CHARS)) &&
+    (p.tools === undefined ||
+      (Array.isArray(p.tools) &&
+        p.tools.length <= JOB_TOOLS.length &&
+        // every() skips a hole, which the request then sends as null.
+        Object.keys(p.tools).length === p.tools.length &&
+        p.tools.every((tool) => (JOB_TOOLS as readonly unknown[]).includes(tool)))) &&
+    (p.model === undefined || isText(p.model, 1, MAX_MODEL_CHARS)) &&
+    (p.network === undefined || typeof p.network === "boolean") &&
+    (p.max_seconds === undefined || isInt(p.max_seconds, MIN_JOB_SECONDS, MAX_JOB_SECONDS)),
+  // The id goes into a URL path, where "." and ".." would move the call to another route.
+  "jobs.stop": (p) => hasOnly(p, ["job_id"]) && isText(p.job_id, 1, MAX_ID_CHARS) && /^[\w-]+$/.test(p.job_id),
+  "jobs.list": (p) => hasOnly(p, []),
 };
+
+function hasTask(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "";
+}
 
 function isMethod(value: unknown): value is BridgeMethod {
   return typeof value === "string" && (BRIDGE_METHODS as readonly string[]).includes(value);

@@ -12,6 +12,7 @@ import { hostOf } from "../lib/tool-results";
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
 import { listenForBudgetQuestions } from "./ArtifactBudgetCard";
 import { ArtifactCard } from "./ArtifactCard";
+import { ArtifactJobCard } from "./ArtifactJobCard";
 import { ArtifactQuestionSlot } from "./ArtifactQuestionCard";
 import { GithubReposCard } from "./GithubReposCard";
 import { JobSummaryCard } from "./JobSummaryCard";
@@ -101,6 +102,11 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   pause_job_optimizations: "act",
   resume_job_optimizations: "act",
   restart_job_optimizations: "act",
+  job_start: "act",
+  job_stop: "act",
+  job_message: "act",
+  job_list: "read",
+  job_output: "read",
   submit_unified_run_optimize_post: "act",
   update_user_preferences: "act",
   update_wizard_state: "act",
@@ -679,6 +685,11 @@ const RENDERERS: Record<string, ToolRenderer> = {
     card: (call) => <CreatedRepoCard call={call} />,
     summary: (call) => argStr(call, "name") || null,
   },
+  job_start: {
+    card: (call) => <ArtifactJobCard call={call} />,
+    summary: (call) => argStr(call, "title") || null,
+  },
+  artifact_job_notice: { card: (call) => <ArtifactJobCard call={call} /> },
 };
 
 const GUARDED = new Map<string, ToolRenderer>();

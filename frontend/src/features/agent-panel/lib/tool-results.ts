@@ -1062,3 +1062,70 @@ export function setupCheck(
   if (!r || typeof r.ok !== "boolean") return null;
   return { ok: r.ok, errors: readTomlDiagnostics(r.errors), omitted: num(r.errors_omitted) ?? 0 };
 }
+
+export type ArtifactJobStatus = "queued" | "running" | "completed" | "failed" | "stopped";
+const JOB_STATUSES: readonly string[] = ["queued", "running", "completed", "failed", "stopped"];
+
+/** A background job of an artifact, as the job tools and the chat notice return it (SKY-1053). */
+export interface ArtifactJobView {
+  id: string;
+  kind: "script" | "agent";
+  title: string;
+  status: ArtifactJobStatus;
+  /** Why the job ended, such as ``cap_reached``; null while it runs. */
+  reason: string | null;
+  network: boolean;
+  progress: { text: string; done: number | null; total: number | null } | null;
+  summary: string;
+  costCents: number | null;
+  /** False while billing can still change the cost, also after the job ended. */
+  costFinal: boolean;
+}
+
+/**
+ * Read a background job from a job tool's result.
+ *
+ * Args:
+ *   value: The result of ``job_start``, ``job_stop`` or a job's chat notice.
+ *
+ * Returns:
+ *   The job, or null when the result is not one job (an error, a refusal).
+ */
+export function artifactJob(value: unknown): ArtifactJobView | null {
+  const obj = asObj(value);
+  const id = str(obj?.id);
+  if (!obj || !id || !JOB_STATUSES.includes(str(obj.status))) return null;
+  const progress = asObj(obj.progress);
+  const status = str(obj.status) as ArtifactJobStatus;
+  return {
+    id,
+    kind: obj.kind === "agent" ? "agent" : "script",
+    title: str(obj.title),
+    status,
+    reason: str(obj.reason) || null,
+    network: obj.network === true,
+    progress: progress && str(progress.text)
+      ? { text: str(progress.text), done: num(progress.done), total: num(progress.total) }
+      : null,
+    summary: str(obj.summary),
+    costCents: num(obj.cost_cents),
+    // A job that ended with no flag ended before costs settled later; the backend counts it as final too.
+    costFinal: !isActiveJob(status) && obj.cost_final !== false,
+  };
+}
+
+/** Whether a job can still change: it waits in the queue or runs. */
+export function isActiveJob(status: ArtifactJobStatus): boolean {
+  return status === "queued" || status === "running";
+}
+
+/** Whether the job card must read the job again: it can still run, or billing can still change its cost. */
+export function jobCanChange(job: ArtifactJobView): boolean {
+  return isActiveJob(job.status) || !job.costFinal;
+}
+
+/** Whether a failed job read can never succeed again: the job is gone, or the user lost access to it. */
+export function isLostJob(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 404 || status === 403;
+}

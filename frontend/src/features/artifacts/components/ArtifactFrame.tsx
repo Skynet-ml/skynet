@@ -18,7 +18,14 @@ import {
   openArtifactRuntime,
   setArtifactBudget,
 } from "../lib/api";
-import { askChatForGrant, createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "../lib/bridge-host";
+import {
+  askChatForGrant,
+  askChatForJobStart,
+  createBridgeHost,
+  type BridgeApi,
+  type ConnectorGrantRequest,
+  type JobStartRequest,
+} from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
 import { appDocument, frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
@@ -75,6 +82,19 @@ function askForConnector(request: ConnectorGrantRequest): Promise<boolean> {
     grant: grantArtifactConnector,
     text: msg,
   });
+}
+
+/**
+ * Ask in the chat whether the artifact may start one background job (SKY-1053).
+ *
+ * Args:
+ *   request: The artifact and the job it asks to start.
+ *
+ * Returns:
+ *   True for an allow; false for a deny, a dismiss, or no answer in time.
+ */
+function askForJobStart(request: JobStartRequest): Promise<boolean> {
+  return askChatForJobStart(request, { text: msg });
 }
 
 /**
@@ -171,7 +191,12 @@ function LiveFrame({
   // A layout effect listens before the browser runs the frame's document, so its ready
   // message cannot come first.
   React.useLayoutEffect(() => {
+    // A moved frame keeps no host: a document.open() can clear the page's leave listener,
+    // so only the move closes an open job question, and a late allow starts no job.
+    if (moved) return;
     // A new document gets a new host, so its rate limit starts again.
+    const gone = new AbortController();
+    let page = new AbortController();
     const bridge = createBridgeHost({
       token,
       artifactId,
@@ -179,6 +204,10 @@ function LiveFrame({
       api,
       onNoDataset: (id) => void askForDataset(id),
       onGrant: askForConnector,
+      // Routes of another host (SKY-1056) have no artifact row to run a job on; it asks nothing.
+      onJobStart: api === bridgeApi ? askForJobStart : undefined,
+      signal: gone.signal,
+      pageSignal: () => page.signal,
       leaves: () => counts.current.lefts,
     });
     const listen = (event: MessageEvent) => {
@@ -186,6 +215,8 @@ function LiveFrame({
       if (event.source !== ref.current?.contentWindow) return;
       if (isFrameReady(event.data, token)) return setReady(true);
       if (isFrameLeft(event.data, token)) {
+        page.abort();
+        page = new AbortController();
         setReady(false);
         return setLefts(++counts.current.lefts);
       }
@@ -194,8 +225,11 @@ function LiveFrame({
       else void bridge(event);
     };
     window.addEventListener("message", listen);
-    return () => window.removeEventListener("message", listen);
-  }, [token, artifactId, api]);
+    return () => {
+      window.removeEventListener("message", listen);
+      gone.abort();
+    };
+  }, [token, artifactId, api, moved]);
 
   const waits = scripts && !ready && (loads > lefts || lefts > 0);
   const wait = loads > lefts ? READY_WAIT_MS : LEAVE_WAIT_MS;

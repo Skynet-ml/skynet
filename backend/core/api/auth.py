@@ -218,17 +218,18 @@ def _account_exists(session: Session, username: str) -> bool:
     return session.scalar(select(UserModel.email).where(UserModel.email == username)) is not None
 
 
-def _require_account(request: Request, username: str) -> None:
-    """Refuse a session JWT whose account no longer exists.
+def require_account(request: Request, username: str) -> None:
+    """Refuse a session JWT or a job token whose account no longer exists.
 
     Session JWTs are stateless: the frontend keeps minting them for a browser
     that signed in before the account was deleted. Checking the ``users`` row
     here, in the one shared auth dependency, makes every authenticated route
-    refuse a deleted account (SKY-150).
+    refuse a deleted account (SKY-150). The artifact bridge runs the same
+    check for a background job's token (SKY-1053).
 
     Args:
         request: Incoming request, used to reach ``app.state.job_store``.
-        username: Identity from the verified JWT.
+        username: Identity from the verified JWT, or the owner of the job token.
 
     Raises:
         DomainError: 500 when the store is unavailable; 401
@@ -355,7 +356,7 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
         username = str(payload.get("name") or payload.get("email") or payload.get("sub") or "").strip().lower()
         if not username:
             raise DomainError("auth.invalid_token", status=401)
-        _require_account(request, username)
+        require_account(request, username)
         role = str(payload.get("role") or "user").strip().lower()
         user = AuthenticatedUser(
             username=username,

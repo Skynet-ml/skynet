@@ -2,7 +2,7 @@
  * The bridge's client: an inline script for the artifact's frame (SKY-1049).
  * It gives the artifact's code `window.skynet.data`,
  * `window.skynet.storage`, `window.skynet.model` (SKY-1050) and
- * `window.skynet.connectors` (SKY-1052). Each call posts one request to the parent with the
+ * `window.skynet.connectors` (SKY-1052) and `window.skynet.jobs` (SKY-1053). Each call posts one request to the parent with the
  * document's token and waits for the answer with the same id. The script
  * holds no credential and no API address; the host makes every request.
  */
@@ -48,7 +48,8 @@ export function bridgeClient(tokenJson: string): string {
     `data:Object.freeze({read:function(o){return call("data.read",o)},writeColumns:function(rows){return call("data.write_columns",{rows:rows})}}),` +
     `storage:Object.freeze({get:function(k){return call("storage.get",{key:k})},set:function(k,v){return call("storage.set",{key:k,value:v})}}),` +
     `model:Object.freeze({call:function(o){return call("model.call",o)},estimate:function(o){return call("model.estimate",o)}}),` +
-    `connectors:Object.freeze({call:function(o){return call("connectors.call",o,${CONNECTOR_TIMEOUT_MS})}})` +
+    `connectors:Object.freeze({call:function(o){return call("connectors.call",o,${CONNECTOR_TIMEOUT_MS})}}),` +
+    `jobs:Object.freeze({start:function(o){return call("jobs.start",o,${CONNECTOR_TIMEOUT_MS})},stop:function(id){return call("jobs.stop",{job_id:id})},list:function(){return call("jobs.list")}})` +
     `});})()</script>`
   );
 }

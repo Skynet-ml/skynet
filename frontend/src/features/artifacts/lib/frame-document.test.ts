@@ -308,6 +308,28 @@ test("an artifact that replaces Promise or setTimeout gets no source with the br
   window.close();
 });
 
+test("a job start waits as long as a connector call, so the user has time to answer the start question", () => {
+  const waits: number[] = [];
+  const dom = new JSDOM(frameDocument("html", "<p>x</p>", "t1")?.doc ?? "", {
+    runScripts: "dangerously",
+    beforeParse(window) {
+      const real = window.setTimeout.bind(window);
+      window.setTimeout = ((handler: () => void, ms?: number) => {
+        waits.push(ms ?? 0);
+        return real(handler, ms);
+      }) as typeof window.setTimeout;
+    },
+  });
+  const window = dom.window as unknown as {
+    skynet: { jobs: { start: (spec: unknown) => Promise<unknown> }; storage: { get: (key: string) => Promise<unknown> } };
+    close: () => void;
+  };
+  void window.skynet.jobs.start({ kind: "script", command: "ls" }).catch(() => undefined);
+  void window.skynet.storage.get("k").catch(() => undefined);
+  assert.deepEqual(waits.slice(-2), [600_000, 30_000]);
+  window.close();
+});
+
 test("the svg frame, which runs no scripts, carries no hook script", () => {
   assert.doesNotMatch(frameDocument("svg", "<svg></svg>", "t1")?.doc ?? "", /<script/);
 });

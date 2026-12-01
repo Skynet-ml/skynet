@@ -67,6 +67,7 @@ const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard
 const { useArtifactsEnabled } = await import("../hooks/use-artifacts-enabled");
 const { AppFrame, ArtifactFrame } = await import("./ArtifactFrame");
 const { FRAME_ERROR, FRAME_LEFT, FRAME_READY } = await import("../lib/frame-document");
+const { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT, BRIDGE_REQUEST } = await import("../lib/bridge-protocol");
 const { ArtifactCode, ArtifactPreview } = await import("./renderers");
 const { ArtifactHeader } = await import("./ArtifactHeader");
 
@@ -1529,6 +1530,37 @@ void it("a preview that moves its frame to another page loses the frame and repo
   // New content gets a new frame.
   await view.render(frame("<p>fixed"));
   assert.ok(view.host.querySelector("iframe"));
+  await view.unmount();
+});
+
+void it("a frame that moves to another page closes its open job question", async () => {
+  // A document.open() clears the page's leave listener, so no leave message comes before the move.
+  const asked: string[] = [];
+  const closed: string[] = [];
+  const onAsk = (event: Event) => asked.push((event as CustomEvent<{ id: string }>).detail.id);
+  const onClose = (event: Event) => closed.push((event as CustomEvent<string>).detail);
+  window.addEventListener(ARTIFACT_QUESTION_EVENT, onAsk);
+  window.addEventListener(ARTIFACT_QUESTION_CLOSE_EVENT, onClose);
+  const view = await mount(
+    <ArtifactFrame kind="html" content="<p>x" title="T" artifactId="a1" onError={() => {}} />,
+  );
+  await flush();
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  const token = /,T="([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")?.[1];
+  const post = (data: unknown) =>
+    act(async () => {
+      window.dispatchEvent(new dom.window.MessageEvent("message", { data, source: iframe.contentWindow }));
+    });
+  await post({ type: FRAME_READY, token });
+  await post({ type: BRIDGE_REQUEST, token, id: "r1", method: "jobs.start", params: { kind: "script", command: "ls" } });
+  assert.equal(asked.length, 1, "the start asks in the chat");
+  await act(async () => void iframe.dispatchEvent(new dom.window.Event("load")));
+  await flush();
+  assert.equal(view.host.querySelector("iframe"), null, "the frame goes");
+  assert.deepEqual(closed, asked, "the question closes with the frame");
+  window.removeEventListener(ARTIFACT_QUESTION_EVENT, onAsk);
+  window.removeEventListener(ARTIFACT_QUESTION_CLOSE_EVENT, onClose);
   await view.unmount();
 });
 

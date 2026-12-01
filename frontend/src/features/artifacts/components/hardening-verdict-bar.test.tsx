@@ -163,6 +163,9 @@ void it("the hardening routes serve the session's nodes and refuse every other m
     api.modelCall("hardening:e1", { model: "m", prompt: "p" }),
     api.modelEstimate("hardening:e1", { model: "m", prompt: "p" }),
     api.connectorCall("hardening:e1", { connector: "github", tool: "browse", args: {} }),
+    api.jobStart("hardening:e1", { kind: "script", command: "true" }),
+    api.jobStop("hardening:e1", "j"),
+    api.jobList("hardening:e1"),
   ];
   for (const call of refused) await assert.rejects(call, { status: 403 });
   assert.equal(((await hardeningBridgeApi(null).dataRead("x", { limit: 5 })) as { total: number }).total, 0);

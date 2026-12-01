@@ -7,12 +7,14 @@ the Postgres cascade.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, Update, create_engine, func, select
+from sqlalchemy import Engine, Update, create_engine, event, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -20,16 +22,26 @@ from ...api import account_data_service
 from ...api.account_data_service import delete_account, export_account
 from .. import artifacts as artifacts_module
 from ..artifacts import (
+    JOB_HEARTBEAT_TIMEOUT_SECONDS,
+    JOB_NOTICE_TOOL,
     MAX_CONTENT_BYTES,
+    MAX_JOB_OUTPUT_CHARS,
+    MAX_JOBS_PER_ARTIFACT,
+    MAX_JOBS_PER_USER,
     MAX_STORAGE_ARTIFACT_BYTES,
     MAX_STORAGE_VALUE_BYTES,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
     ArtifactHead,
+    ArtifactJobLimitError,
+    ArtifactJobNotFoundError,
+    ArtifactJobStateError,
+    ArtifactJobStore,
     ArtifactNotFoundError,
     ArtifactStorageLimitError,
     ArtifactStore,
     ArtifactTextUnstorableError,
+    _lock_user_jobs,
     artifact_head,
     claim_runtime_build,
     delete_conversation_artifacts,
@@ -38,6 +50,7 @@ from ..artifacts import (
 )
 from ..models import (
     AgentConversationModel,
+    AgentMessageModel,
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
@@ -46,6 +59,7 @@ from ..models import (
     ArtifactStorageModel,
     ArtifactVersionModel,
     Base,
+    ExecutionOperationModel,
 )
 
 _OWNER = "owner@example.test"
@@ -464,6 +478,497 @@ def test_storage_refuses_text_that_postgres_cannot_hold(engine: Engine) -> None:
     with pytest.raises(ArtifactTextUnstorableError):
         store.storage_set(_OWNER, record.id, "k", {"bad\x00": 1})
     assert _count(engine, ArtifactStorageModel) == 0
+
+
+_SCRIPT = {"kind": "script", "title": "t", "network": False, "max_seconds": 60, "command": "echo hi", "files": {}}
+_AGENT = {"kind": "agent", "title": "t", "network": False, "max_seconds": 60, "prompt": "p", "tools": [], "model": "m"}
+
+
+def _artifact(engine: Engine, username: str = _OWNER, chat: str = "chat-owner") -> str:
+    """Create one artifact for a job test.
+
+    Args:
+        engine: The engine.
+        username: The owner.
+        chat: The owner's chat.
+
+    Returns:
+        The artifact id.
+    """
+    return ArtifactStore(engine).create(username, conversation_id=chat, kind="app", title="t", content="x").id
+
+
+def _notices(engine: Engine) -> list[AgentMessageModel]:
+    """Read the job notice messages.
+
+    Args:
+        engine: The engine.
+
+    Returns:
+        The notice rows.
+    """
+    with Session(engine) as session:
+        rows = session.scalars(select(AgentMessageModel)).all()
+        return [row for row in rows if (row.tool_calls or [{}])[0].get("tool") == JOB_NOTICE_TOOL]
+
+
+def test_job_goes_queued_running_completed_with_one_notice(engine: Engine) -> None:
+    """A job moves queued, running, completed, and its end writes one chat notice."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    assert job.status == "queued"
+    claimed = jobs.claim()
+    assert claimed is not None
+    running, token = claimed
+    assert running.status == "running"
+    assert token.startswith("skyj_")
+    assert jobs.claim() is None
+    jobs.progress(job.id, "half", 1, 2)
+    assert jobs.get(_OWNER, job.id).progress == {"text": "half", "done": 1, "total": 2}
+    done = jobs.finish(job.id, "completed", summary="ok", cost_cents=3)
+    assert done is not None
+    assert (done.status, done.summary, done.cost_cents) == ("completed", "ok", 3)
+    jobs.finish(job.id, "failed")
+    assert jobs.get(_OWNER, job.id).status == "completed"
+    notices = _notices(engine)
+    assert len(notices) == 1
+    assert (notices[0].role, notices[0].conversation_id) == ("assistant", "chat-owner")
+    assert notices[0].tool_calls[0]["payload"]["result"]["status"] == "completed"
+
+
+def test_job_fails_with_a_reason(engine: Engine) -> None:
+    """A failed job keeps its reason."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    jobs.finish(job.id, "failed", reason="exit_code")
+    assert (jobs.get(_OWNER, job.id).status, jobs.get(_OWNER, job.id).reason) == ("failed", "exit_code")
+
+
+def test_stop_ends_the_job_and_a_late_finish_keeps_the_stop(engine: Engine) -> None:
+    """A stop ends the job at once; the worker's later finish only adds the cost."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    stopped = jobs.stop(_OWNER, job.id)
+    assert (stopped.status, stopped.reason) == ("stopped", "stopped_by_user")
+    assert jobs.heartbeat(job.id) == "stopped"
+    jobs.finish(job.id, "completed", cost_cents=7)
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.cost_cents) == ("stopped", 7)
+    assert len(_notices(engine)) == 1
+
+
+def test_stop_of_a_queued_job_never_runs_it(engine: Engine) -> None:
+    """A stopped queued job is never claimed."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.stop(_OWNER, job.id)
+    assert jobs.claim() is None
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
+def test_an_unstorable_artifact_id_finds_no_job(engine: Engine, bad: str) -> None:
+    """A NUL or a lone surrogate in the artifact id is not found, and never reaches the driver."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    for call in (lambda: jobs.get(_OWNER, job.id, bad), lambda: jobs.stop(_OWNER, job.id, bad)):
+        with pytest.raises(ArtifactJobNotFoundError):
+            call()
+
+
+def test_another_account_cannot_see_or_stop_a_job(engine: Engine) -> None:
+    """Every call on another account's job is not found."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    for call in (
+        lambda: jobs.get(_OTHER, job.id),
+        lambda: jobs.stop(_OTHER, job.id),
+        lambda: jobs.output(_OTHER, job.id, 0, 10),
+        lambda: jobs.queue_message(_OTHER, job.id, "x"),
+    ):
+        with pytest.raises(ArtifactJobNotFoundError):
+            call()
+    with pytest.raises(ArtifactNotFoundError):
+        jobs.create(_OTHER, job.artifact_id, _SCRIPT)
+    assert jobs.list_jobs(_OTHER) == []
+
+
+def test_artifact_limit_refuses_the_fourth_active_job(engine: Engine) -> None:
+    """An artifact runs at most three active jobs; an ended job frees a place."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    created = [jobs.create(_OWNER, artifact_id, _SCRIPT) for _ in range(MAX_JOBS_PER_ARTIFACT)]
+    with pytest.raises(ArtifactJobLimitError) as caught:
+        jobs.create(_OWNER, artifact_id, _SCRIPT)
+    assert (caught.value.scope, caught.value.limit) == ("artifact", 3)
+    jobs.stop(_OWNER, created[0].id)
+    jobs.create(_OWNER, artifact_id, _SCRIPT)
+
+
+def test_user_limit_refuses_the_eleventh_active_job(engine: Engine) -> None:
+    """A user runs at most ten active jobs across artifacts."""
+    jobs = ArtifactJobStore(engine)
+    for _ in range(MAX_JOBS_PER_USER // 2):
+        artifact_id = _artifact(engine)
+        jobs.create(_OWNER, artifact_id, _SCRIPT)
+        jobs.create(_OWNER, artifact_id, _SCRIPT)
+    with pytest.raises(ArtifactJobLimitError) as caught:
+        jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    assert (caught.value.scope, caught.value.limit) == ("user", 10)
+    jobs.create(_OTHER, _artifact(engine, _OTHER, "chat-other"), _SCRIPT)
+
+
+def test_a_start_on_postgres_takes_the_users_job_lock() -> None:
+    """Two starts of one user on two artifacts wait for each other, so both cannot pass the user limit."""
+    statements: list[tuple[str, dict[str, str]]] = []
+
+    class FakeSession:
+        """A Postgres session that records its statements."""
+
+        def get_bind(self) -> object:
+            """Give a Postgres bind."""
+            return type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
+
+        def execute(self, statement: object, params: dict[str, str]) -> None:
+            """Record the statement."""
+            statements.append((str(statement), params))
+
+    _lock_user_jobs(FakeSession(), _OWNER)  # type: ignore[arg-type]
+    assert statements == [
+        ("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))", {"key": f"artifact-jobs:{_OWNER}"})
+    ]
+
+
+def test_a_start_on_sqlite_takes_no_advisory_lock(engine: Engine) -> None:
+    """SQLite has no advisory locks; its single writer already serializes the starts."""
+    with Session(engine) as session:
+        _lock_user_jobs(session, _OWNER)
+
+
+def test_token_belongs_to_one_running_job_and_expires_with_it(engine: Engine) -> None:
+    """The token finds its job only while it runs and only with the right secret."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    claimed = jobs.claim()
+    assert claimed is not None
+    _, token = claimed
+    found = jobs.for_token(token)
+    assert found is not None
+    assert found.id == job.id
+    assert jobs.for_token(token + "x") is None
+    assert jobs.for_token(f"skyj_{job.id}.wrong") is None
+    assert jobs.for_token("skyl_abc") is None
+    jobs.finish(job.id, "completed")
+    assert jobs.for_token(token) is None
+
+
+def test_heartbeat_loss_fails_the_job_as_worker_lost(engine: Engine) -> None:
+    """A running job with no heartbeat for five minutes fails as worker_lost, and nothing reruns it."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    assert jobs.sweep_stale(datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS - 30)) == []
+    assert jobs.sweep_stale(datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)) == [job.id]
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.reason) == ("failed", "worker_lost")
+    assert jobs.claim() is None
+    assert len(_notices(engine)) == 1
+
+
+def _operation(engine: Engine, operation_id: str, cents: int, state: str = "settled") -> None:
+    """Write one usage record on the shared budget.
+
+    Args:
+        engine: The engine.
+        operation_id: The record id.
+        cents: The record's actual spend.
+        state: The billing state.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.merge(
+            ExecutionOperationModel(
+                id=operation_id,
+                budget_id="budget-1",
+                operation_key=operation_id,
+                attempt=0,
+                generation=0,
+                phase="setup",
+                cost_kind="sandbox",
+                request_fingerprint="f",
+                admission_fingerprint="f",
+                price_snapshot={},
+                state=state,
+                max_units=10 * 10**9,
+                max_wallet_units=10 * 10**9,
+                actual_units=cents * 10**9,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+
+
+def test_two_jobs_on_one_budget_each_show_only_their_own_cost(engine: Engine) -> None:
+    """Each job's cost is the sum of its own usage records, not the budget's spend."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    first = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    second = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.claim()
+    jobs.claim()
+    _operation(engine, "op-a", 3)
+    _operation(engine, "op-b", 5)
+    jobs.record_operation(first.id, "op-a")
+    jobs.record_operation(first.id, "op-a")
+    jobs.record_operation(second.id, "op-b")
+    assert (jobs.cost(first.id), jobs.cost(second.id)) == (3, 5)
+    # The worker passes the budget-wide spend; the job's own records replace it.
+    jobs.finish(first.id, "completed", cost_cents=8)
+    jobs.finish(second.id, "completed", cost_cents=8)
+    assert (jobs.get(_OWNER, first.id).cost_cents, jobs.get(_OWNER, second.id).cost_cents) == (3, 5)
+
+
+def test_a_stop_then_the_workers_end_writes_the_final_cost_into_the_one_notice(engine: Engine) -> None:
+    """The stop's notice shows a cost that can still change; the worker's end writes the final cost into it."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 2, state="dispatched")
+    jobs.record_operation(job.id, "op-a")
+    stopped = jobs.stop(_OWNER, job.id)
+    assert (stopped.cost_cents, stopped.cost_final) == (2, False)
+    [notice] = _notices(engine)
+    assert notice.tool_calls[0]["payload"]["result"]["cost_final"] is False
+    _operation(engine, "op-a", 6)
+    jobs.finish(job.id, "completed")
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.cost_cents, after.cost_final) == ("stopped", 6, True)
+    [notice] = _notices(engine)
+    view = notice.tool_calls[0]["payload"]["result"]
+    assert (view["status"], view["cost_cents"], view["cost_final"]) == ("stopped", 6, True)
+
+
+def test_a_lost_job_gets_its_settled_cost_after_the_sweep(engine: Engine) -> None:
+    """Usage still open at the sweep keeps the cost open; the next cost pass writes the final cost."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 1, state="dispatched")
+    jobs.record_operation(job.id, "op-a")
+    late = datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)
+    assert jobs.sweep_stale(late) == [job.id]
+    assert (jobs.get(_OWNER, job.id).cost_cents, jobs.get(_OWNER, job.id).cost_final) == (1, False)
+    assert jobs.settle_costs(late) == []
+    _operation(engine, "op-a", 9)
+    assert jobs.settle_costs(late) == [job.id]
+    after = jobs.get(_OWNER, job.id)
+    assert (after.cost_cents, after.cost_final) == (9, True)
+    [notice] = _notices(engine)
+    assert notice.tool_calls[0]["payload"]["result"]["cost_cents"] == 9
+    assert notice.tool_calls[0]["payload"]["result"]["cost_final"] is True
+    assert jobs.settle_costs(late) == []
+
+
+def test_a_stopped_job_whose_worker_died_is_swept_and_its_cost_ends(engine: Engine) -> None:
+    """A job stopped while it ran, with no worker end, is swept so its box closes and its cost ends."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    jobs.stop(_OWNER, job.id)
+    late = datetime.now(UTC) + timedelta(seconds=JOB_HEARTBEAT_TIMEOUT_SECONDS + 30)
+    assert jobs.sweep_stale(late) == [job.id]
+    after = jobs.get(_OWNER, job.id)
+    assert (after.status, after.reason, after.cost_final) == ("stopped", "stopped_by_user", True)
+    assert jobs.sweep_stale(late) == []
+    assert len(_notices(engine)) == 1
+
+
+def test_usage_that_billing_never_settles_counts_as_final_after_an_hour(engine: Engine) -> None:
+    """The cards stop asking for a cost that billing does not settle within an hour of the job's end."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.claim()
+    _operation(engine, "op-a", 1, state="pending")
+    jobs.record_operation(job.id, "op-a")
+    jobs.finish(job.id, "completed")
+    assert jobs.get(_OWNER, job.id).cost_final is False
+    assert jobs.settle_costs(datetime.now(UTC) + timedelta(hours=2)) == [job.id]
+    assert jobs.get(_OWNER, job.id).cost_final is True
+
+
+def test_output_keeps_the_tail_with_absolute_offsets(engine: Engine) -> None:
+    """The output keeps its last part, and a reader behind the tail starts at the tail."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    jobs.append_output(job.id, "a" * MAX_JOB_OUTPUT_CHARS)
+    jobs.append_output(job.id, "bcd")
+    text, start, end, total = jobs.output(_OWNER, job.id, 0, 5)
+    assert (text, start, end, total) == ("aaaaa", 3, 8, MAX_JOB_OUTPUT_CHARS + 3)
+    text, start, end, total = jobs.output(_OWNER, job.id, total - 3, 100)
+    assert (text, end) == ("bcd", total)
+
+
+def test_messages_reach_a_running_agent_job_once(engine: Engine) -> None:
+    """A message goes to an active agent job once; a script job refuses it."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    agent = jobs.create(_OWNER, artifact_id, _AGENT)
+    script = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.queue_message(_OWNER, agent.id, "hello")
+    assert jobs.take_messages(agent.id) == ["hello"]
+    assert jobs.take_messages(agent.id) == []
+    with pytest.raises(ArtifactJobStateError):
+        jobs.queue_message(_OWNER, script.id, "x")
+    jobs.stop(_OWNER, agent.id)
+    with pytest.raises(ArtifactJobStateError):
+        jobs.queue_message(_OWNER, agent.id, "x")
+
+
+def test_notices_reach_the_agent_once(engine: Engine) -> None:
+    """The agent reads each ended job of its chat once, and never a running one."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    ended = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.stop(_OWNER, ended.id)
+    assert [job.id for job in jobs.take_notices(_OWNER, "chat-owner")] == [ended.id]
+    assert jobs.take_notices(_OWNER, "chat-owner") == []
+    assert jobs.take_notices(_OTHER, "chat-owner") == []
+
+
+@contextmanager
+def _loaded_outputs(rows: list[bool], column: str = "result") -> Iterator[None]:
+    """Record, for each job row the store loads, whether it loaded the output too.
+
+    Args:
+        rows: The list that gets one entry for each loaded row.
+        column: The column to check; the output is in ``result``.
+
+    Yields:
+        Nothing; the listener runs until the block ends.
+    """
+
+    def on_load(target: ArtifactJobModel, _context: object) -> None:
+        """Record one loaded row.
+
+        Args:
+            target: The loaded row.
+            _context: The query context.
+        """
+        rows.append(column in target.__dict__)
+
+    event.listen(ArtifactJobModel, "load", on_load)
+    try:
+        yield
+    finally:
+        event.remove(ArtifactJobModel, "load", on_load)
+
+
+def test_job_lists_and_notices_read_no_output(engine: Engine) -> None:
+    """A list, a read and a notice pass load no output, and a delivered notice loads no row."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    job = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    assert jobs.claim() is not None
+    jobs.append_output(job.id, "x" * 1000)
+    jobs.progress(job.id, "half", 1, 2)
+    jobs.finish(job.id, "completed", summary="ok")
+    assert [record.id for record in jobs.take_notices(_OWNER, "chat-owner")] == [job.id]
+    rows: list[bool] = []
+    with _loaded_outputs(rows):
+        listed = jobs.list_jobs(_OWNER, artifact_id)
+        read = jobs.get(_OWNER, job.id)
+        assert jobs.take_notices(_OWNER, "chat-owner") == []
+    assert rows == [False, False]
+    assert (listed[0].progress, listed[0].summary) == ({"text": "half", "done": 1, "total": 2}, "ok")
+    assert (read.progress, read.summary) == ({"text": "half", "done": 1, "total": 2}, "ok")
+
+
+def test_app_build_rows_are_not_background_jobs(engine: Engine) -> None:
+    """An app build shares the job table (SKY-1055), but no job list, read or stop sees it."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    job = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    build = save_runtime_job(
+        engine,
+        artifact_id=artifact_id,
+        username=_OWNER,
+        request={"runtime": "build", "version": 1},
+        status="build_failed",
+    )
+    assert [record.id for record in jobs.list_jobs(_OWNER)] == [job.id]
+    assert [record.id for record in jobs.list_jobs(_OWNER, artifact_id)] == [job.id]
+    with pytest.raises(ArtifactJobNotFoundError):
+        jobs.get(_OWNER, build)
+    with pytest.raises(ArtifactJobNotFoundError):
+        jobs.stop(_OWNER, build)
+
+
+def test_job_lists_and_notices_read_no_files(engine: Engine) -> None:
+    """A list, a read and a notice pass load no request, which can hold 1 MB of files."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    job = jobs.create(_OWNER, artifact_id, {**_SCRIPT, "network": True, "files": {"a.sh": "x" * 1000}})
+    assert jobs.claim() is not None
+    jobs.finish(job.id, "completed", summary="ok")
+    rows: list[bool] = []
+    with _loaded_outputs(rows, "request"):
+        listed = jobs.list_jobs(_OWNER, artifact_id)
+        read = jobs.get(_OWNER, job.id)
+        taken = jobs.take_notices(_OWNER, "chat-owner")
+    assert rows == [False, False, False]
+    for record in (*listed, read, *taken):
+        assert (record.kind, record.title, record.network, record.max_seconds) == ("script", "t", True, 60)
+
+
+def test_job_calls_of_a_running_job_read_no_files(engine: Engine) -> None:
+    """The token check, the heartbeat, output, progress and messages never read the request's files."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), {**_AGENT, "tools": ["read_file"]})
+    claimed = jobs.claim()
+    assert claimed is not None
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
+        """Keep one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL.
+            *_args: The parameters, the context and the many flag.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        record = jobs.for_token(claimed[1])
+        jobs.heartbeat(job.id)
+        jobs.append_output(job.id, "x")
+        jobs.progress(job.id, "half")
+        jobs.queue_message(_OWNER, job.id, "hi")
+        jobs.take_messages(job.id)
+        jobs.output(_OWNER, job.id, 0, 10)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    # A whole-column read names the column alone; a key read passes it to a JSON function.
+    assert [s for s in statements if re.search(r"artifact_jobs\.request(?!, \?)", s)] == []
+    assert record is not None
+    assert (record.kind, record.title, record.network, record.max_seconds) == ("agent", "t", False, 60)
+
+
+def test_deleting_the_artifact_deletes_its_jobs(engine: Engine) -> None:
+    """A deleted artifact takes its job rows, so the worker's heartbeat sees no job."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    job = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    jobs.claim()
+    ArtifactStore(engine).delete(_OWNER, artifact_id)
+    assert jobs.heartbeat(job.id) is None
+    assert jobs.finish(job.id, "completed") is None
+    assert _count(engine, ArtifactJobModel) == 0
 
 
 def test_runtime_rows_find_the_newest_row_of_a_version(engine: Engine) -> None:
