@@ -533,7 +533,7 @@ def model(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Provider:
     monkeypatch.setattr(settings, "usage_markup", 1.0)
     monkeypatch.setattr(artifact_jobs, "require_known_model", lambda _model: None)
     monkeypatch.setattr(artifact_jobs, "data_policy_for", lambda _username: None)
-    monkeypatch.setattr(artifact_jobs, "own_openrouter_key", lambda _engine, _username: None)
+    monkeypatch.setattr(artifact_jobs, "own_openrouter_key", lambda _engine, _username, _model: None)
 
     def client(timeout: float | None = None) -> httpx.Client:
         """Send to the mock provider and record the timeout that the route asked for.
@@ -636,14 +636,25 @@ def test_an_empty_wallet_gets_the_no_credit_error(harness: _Harness, model: _Pro
 def test_a_byok_call_spends_nothing_from_the_cap(
     harness: _Harness, model: _Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A caller with an own key pays the provider directly; the cap spend stays at zero."""
-    monkeypatch.setattr(artifact_jobs, "own_openrouter_key", lambda _engine, _username: "own-key")
+    """A caller with an own key pays the provider directly; the cap spend stays at zero.
+
+    The lookup gets the called model, so a key whose allowed models exclude it is not used (SKY-960).
+    """
+    looked_up: list[str] = []
+
+    def own_key(_engine: object, _username: str, model_id: str) -> str:
+        """Record the model the lookup checks and return the own key."""
+        looked_up.append(model_id)
+        return "own-key"
+
+    monkeypatch.setattr(artifact_jobs, "own_openrouter_key", own_key)
     artifact_id = harness.artifact()
     harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 1})
     response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
     assert response.status_code == 200, response.text
     assert response.json()["spent_cents"] == 0
     assert model.posts[0].headers["authorization"] == "Bearer own-key"
+    assert set(looked_up) == {"openrouter/fixture/text"}
 
 
 def test_the_estimate_makes_no_paid_call(harness: _Harness, model: _Provider) -> None:

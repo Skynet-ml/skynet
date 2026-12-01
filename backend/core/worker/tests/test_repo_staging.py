@@ -2821,6 +2821,24 @@ def test_a_watch_without_the_managed_key_fails_setup(tmp_path: Path) -> None:
     assert "_skynet_evaluator_route" not in payload
 
 
+def test_a_watch_on_a_byok_only_account_fails_setup(tmp_path: Path) -> None:
+    """BYOK only forbids the managed watch hook, so the run stops before any paid call (SKY-960).
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    payload, staged = _ruled_binding(tmp_path, ("Do not hardcode answers.",), watch=True)
+    gateway = _Gateway()
+
+    with pytest.raises(ConstraintsError, match="BYOK only"):
+        repo_staging.bind_repo_scorer(
+            payload, staged, gateway, owner_id="job-1", managed_key="managed-key", byok_only=lambda: True
+        )
+
+    assert gateway.boxes == []
+    assert "_skynet_evaluator_route" not in payload
+
+
 def test_a_constraints_file_without_rules_blocks_without_judge_models(tmp_path: Path) -> None:
     """Path rules alone still get the fixed block message, and no hook model is registered or paid for.
 

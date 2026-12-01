@@ -9,6 +9,7 @@ const HARDENING_ERROR_KEYS = new Map<string, string>([
   ["hardening.no_managed_models", "submit.v2.harden.error.no_managed_models"],
   ["hardening.byok_missing", "submit.v2.harden.error.byok_missing"],
   ["hardening.byok_not_served", "submit.v2.harden.error.byok_not_served"],
+  ["hardening.byok_only", "submit.v2.harden.error.byok_only"],
   ["hardening.runner_failed", "submit.v2.harden.error.runner_failed"],
 ]);
 

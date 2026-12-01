@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
 from ...billing.budgets import MAX_CENTS, BudgetError, BudgetService
+from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...billing.data_policy import data_policy_for
 from ...billing.model_dispatch import OpenRouterDispatcher
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
@@ -46,11 +47,13 @@ def create_managed_inference_router(*, job_store: Any) -> APIRouter:
 
         Raises:
             HTTPException: When hosted inference, pricing, or account funds are unavailable.
+            DomainError: When the account turned on BYOK only (SKY-960).
         """
         if settings.local_mode or settings.openrouter_api_key is None:
             raise HTTPException(503, "Managed inference is unavailable on this server.")
         model = str(body.get("model") or "").removeprefix("openrouter/")
         require_known_model(f"openrouter/{model}")
+        refuse_managed_under_byok_only(job_store.engine, user.username, [f"openrouter/{model}"])
         service = BudgetService(engine=job_store.engine)
         budget = None
         try:

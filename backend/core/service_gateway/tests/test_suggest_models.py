@@ -7,6 +7,7 @@ import pytest
 from core.api import suggest_model
 from core.api.model_catalog import CatalogModel, ModelCatalogResponse
 from core.billing import cli_dispatch
+from core.billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from core.constants import TOKEN_SOURCE_BYOK
 from core.local.cli_catalog import cli_model_arg
 from core.models import ModelConfig
@@ -137,6 +138,25 @@ def test_byok_suggestion_runs_on_the_scored_pick_on_the_key(
     assert config.max_tokens == 60
     # The user's key must never reach the managed gateway.
     assert config.base_url is None
+
+
+@pytest.mark.parametrize(("allowed", "suggests"), [(["openrouter/acme/tiny"], True), ([AGENT_MODEL], False)])
+def test_byok_suggestion_runs_only_on_a_model_the_key_allows(
+    built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch, allowed: list[str], suggests: bool
+) -> None:
+    """A key that does not allow the scored pick gives no suggestion model (SKY-960)."""
+    monkeypatch.setattr(generalist, "byok_suggest_model", lambda: "openrouter/acme/tiny")
+    turn = ModelConfig(
+        name=AGENT_MODEL,
+        token_source=TOKEN_SOURCE_BYOK,
+        byok_provider="openrouter",
+        extra={"api_key": "sk-or-fake", BYOK_ALLOWED_MODELS_KEY: allowed},
+    )
+
+    lm = generalist.build_local_suggest_lm(turn, 12.0)
+
+    assert (lm is not None) is suggests
+    assert [config.name for config in built] == (["openrouter/acme/tiny"] if suggests else [])
 
 
 @pytest.mark.parametrize(

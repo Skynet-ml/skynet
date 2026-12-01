@@ -35,6 +35,7 @@ from ...storage.models import (
     DesktopLinkCodeModel,
     DesktopLinkModel,
     DesktopTokenModel,
+    ModelPrivacyPreferenceModel,
     UserModel,
 )
 from .. import auth as auth_mod
@@ -47,6 +48,7 @@ from ..errors import DomainError
 from ..routers import desktop_link
 from ..routers.api_tokens import create_api_tokens_router
 from ..routers.desktop_link import create_desktop_link_router
+from ..routers.model_privacy import create_model_privacy_router
 
 _SessionUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 _SyncDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("sync"))]
@@ -542,6 +544,19 @@ def test_sync_token_is_refused_on_excluded_routes(harness: Any) -> None:
     assert _code(response) == "auth.desktop_token_not_allowed"
 
 
+def test_sync_token_cannot_change_byok_only(harness: Any) -> None:
+    """A ``sync`` access token cannot turn the account's BYOK only switch on or off (SKY-960)."""
+    client, engine, _ = harness
+    client.app.include_router(create_model_privacy_router(job_store=_Store(engine)))
+    pair = _link(client)
+    client.app.dependency_overrides.clear()
+    response = client.put("/account/byok-routing", json={"byok_only": True}, headers=_bearer(pair["access_token"]))
+    assert response.status_code == 401
+    assert _code(response) == "auth.desktop_token_not_allowed"
+    with Session(engine) as session:
+        assert session.get(ModelPrivacyPreferenceModel, "alice@example.test") is None
+
+
 def test_allowlisted_route_needs_the_sync_scope(harness: Any) -> None:
     """A link without ``sync`` gets 403 on an allowlisted route."""
     client, _, _ = harness
@@ -603,6 +618,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/oauth/consent", False),
     ("/secrets", False),
     ("/telemetry/summary", False),
+    ("/account/byok-routing", False),
     ("/account/export", False),
     ("/account/delete", False),
     ("/agent/protected-settings", False),

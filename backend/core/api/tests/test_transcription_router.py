@@ -279,11 +279,11 @@ def billing_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     Base.metadata.drop_all(engine)
 
 
-def _save_key(engine: Any, provider: str, secret: str, api_base: str | None = None) -> None:
-    """Store and verify a BYOK key for the test user without a network probe."""
+def _save_key(engine: Any, provider: str, secret: str, api_base: str | None = None) -> Any:
+    """Store and verify a BYOK key for the test user without a network probe, and return its view."""
     ok = SimpleNamespace(status_code=200, is_success=True)
     with patch("core.billing.byok_vault.httpx.get", return_value=ok):
-        ProviderKeyVault(engine=engine).save_key(_USER.username, provider, secret, api_base=api_base)
+        return ProviderKeyVault(engine=engine).save_key(_USER.username, provider, secret, api_base=api_base)
 
 
 def _seen_keys(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -338,3 +338,29 @@ def test_groq_byok_key_no_longer_serves_dictation(monkeypatch: pytest.MonkeyPatc
     keys = _seen_keys(monkeypatch)
     assert _post_audio(_client(_BillingStore(billing_engine))).status_code == 200
     assert keys == ["sk-or-platform"]
+
+
+def test_openrouter_key_that_excludes_the_dictation_model_is_not_used(
+    monkeypatch: pytest.MonkeyPatch, billing_engine: Any
+) -> None:
+    """A key whose allowed models exclude the dictation model stays unused (SKY-960)."""
+    view = _save_key(billing_engine, "openrouter", "sk-or-own")
+    ProviderKeyVault(engine=billing_engine).update_key(_USER.username, view.id, allowed_models=["openrouter/other/x"])
+    keys = _seen_keys(monkeypatch)
+    assert _post_audio(_client(_BillingStore(billing_engine))).status_code == 200
+    assert keys == ["sk-or-platform"]
+
+
+def test_byok_only_without_a_serving_key_refuses_dictation(
+    monkeypatch: pytest.MonkeyPatch, billing_engine: Any
+) -> None:
+    """BYOK only refuses dictation when no key serves its model, and never uses the platform key (SKY-960)."""
+    view = _save_key(billing_engine, "openrouter", "sk-or-own")
+    vault = ProviderKeyVault(engine=billing_engine)
+    vault.update_key(_USER.username, view.id, allowed_models=["openrouter/other/x"])
+    vault.set_account_byok_only(_USER.username, True)
+    keys = _seen_keys(monkeypatch)
+    response = _post_audio(_client(_BillingStore(billing_engine)))
+    assert response.status_code == 400
+    assert response.json()["code"] == "billing.byok_only_managed_model"
+    assert keys == []

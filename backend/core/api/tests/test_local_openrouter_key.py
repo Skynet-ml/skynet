@@ -410,7 +410,9 @@ def test_key_deleted_between_reads_gives_one_clean_message(
     """
     store = SimpleNamespace(engine=_engine())
     _save(_client(store))
-    monkeypatch.setattr(byok_vault.ProviderKeyVault, "resolve_connection", lambda self, username, provider, **_: None)
+    monkeypatch.setattr(
+        byok_vault.ProviderKeyVault, "resolve_connection", lambda self, username, provider, *_, **__: None
+    )
 
     with pytest.raises(DomainError) as caught:
         model_router.route_local_byok_model("", job_store=store, username=_USER)

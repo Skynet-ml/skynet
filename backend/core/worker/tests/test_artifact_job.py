@@ -893,7 +893,7 @@ def test_open_job_box_gives_an_agent_job_its_model_call(engine: Engine, monkeypa
     monkeypatch.setattr(artifact_job, "RemoteSandboxRuntime", FakeRemote)
     monkeypatch.setattr(artifact_job, "OpenRouterDispatcher", dispatcher)
     monkeypatch.setattr(artifact_jobs_router, "require_known_model", lambda _model: None)
-    monkeypatch.setattr(artifact_jobs_router, "own_openrouter_key", lambda _engine, _username: "own-key")
+    monkeypatch.setattr(artifact_jobs_router, "own_openrouter_key", lambda _engine, _username, _model: "own-key")
     box = artifact_job.open_job_box(engine, Settings(app_environment="staging"), record, token)
     assert box.chat is not None
     assert dispatchers[0]["model"] == "m"
@@ -932,7 +932,7 @@ def test_open_job_box_closes_the_gateway_when_the_model_call_cannot_start(
     )
     monkeypatch.setattr(artifact_job, "OpenRouterDispatcher", broken)
     monkeypatch.setattr(artifact_jobs_router, "require_known_model", lambda _model: None)
-    monkeypatch.setattr(artifact_jobs_router, "own_openrouter_key", lambda _engine, _username: "own-key")
+    monkeypatch.setattr(artifact_jobs_router, "own_openrouter_key", lambda _engine, _username, _model: "own-key")
     with pytest.raises(RuntimeError):
         artifact_job.open_job_box(engine, Settings(app_environment="staging"), record, token)
     assert gateways[0].closed
