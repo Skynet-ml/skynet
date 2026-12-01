@@ -3921,7 +3921,9 @@ def test_artifact_rule_is_one_section_and_leaves_without_the_tools() -> None:
     assert "* Artifacts:" not in without
     assert "``list_artifacts``" not in without
     section = "* Artifacts:" + with_tools.split("* Artifacts:")[1].split("\n* ")[0] + "\n"
-    assert without == with_tools.replace(section, "")
+    # The artifact tools also take the old tagger rule out (SKY-1071).
+    tagging = "* Starting tagging:" + without.split("* Starting tagging:")[1].split("\n* ")[0] + "\n"
+    assert without.replace(tagging, "") == with_tools.replace(section, "")
 
 
 def test_artifact_rule_says_what_the_issue_asks() -> None:
@@ -3943,7 +3945,6 @@ def test_artifact_rule_says_what_the_issue_asks() -> None:
     for block in ("bound dataset", "storage"):
         assert block in text
     assert "Never call the network from artifact code" in text
-    assert "For labeling and data views, write an html or react page." in text
     assert "Only a dataset with the owner role binds" in text
     assert "Hebrew and right-to-left" in text
     assert "Never put a secret" in text
@@ -4041,6 +4042,37 @@ def test_artifact_rule_states_the_new_column_cap() -> None:
     text = " ".join(section.split())
 
     assert f"One call adds at most {MAX_NEW_COLUMNS} new columns; columns the dataset has do not count." in text
+
+
+def test_label_request_opens_the_labeling_view_when_artifacts_are_on() -> None:
+    """With the artifact tools, a label request makes the kit's labeling view, and no rule opens the tagger (SKY-1071)."""
+    base = {"list_models_for_agent", "list_datasets_for_agent", "open_page", "update_wizard_state"}
+    with_artifacts = " ".join(
+        generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base | _ARTIFACT_NAMES).split()
+    )
+    without = " ".join(generalist_module.callable_rules(GENERALIST_SYSTEM_PROMPT, base).split())
+
+    assert "/tagger?" not in with_artifacts
+    assert "* Starting tagging:" not in with_artifacts
+    assert "When the user asks to tag or label a dataset, create a component_view artifact" in with_artifacts
+    assert "send the dataset's id from ``list_datasets_for_agent`` as dataset_id" in with_artifacts
+    # The old tagger stays the path while artifacts are off; SKY-1058 removes it.
+    assert "* Starting tagging: when the user asks to tag or label a dataset" in without
+    assert "component_view" not in without
+
+
+def test_labeling_rule_gives_a_valid_default_view() -> None:
+    """The labeling view in the prompt is the kit's default view and uses only kit components (SKY-1071)."""
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+    view = json.loads(text.split("the default labeling view ``")[1].split("``")[0])
+
+    assert view["version"] == 1
+    assert [child["type"] for child in view["children"]] == ["filter_bar", "progress", "row_viewer", "label_controls"]
+    assert set(_kit_names("COMPONENT_TYPES")) >= {child["type"] for child in view["children"]}
+    controls = view["children"][3]["controls"]
+    assert controls == [{"column": view["label_column"], "control": "single", "options": controls[0]["options"]}]
+    assert "add ai_help and judge children" in text
 
 
 def test_old_tagging_tools_and_prompt_stay() -> None:

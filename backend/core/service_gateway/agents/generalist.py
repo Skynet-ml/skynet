@@ -3409,8 +3409,21 @@ Capabilities worth knowing about:
   artifact code (no fetch, no request to an outside URL). To bind a
   dataset, send its id from ``list_datasets_for_agent`` as dataset_id
   when you create the artifact. Only a dataset with the owner role
-  binds; a dataset shared with the user does not. For labeling and data
-  views, write an html or react page. Labels are dataset columns that a run can read.
+  binds; a dataset shared with the user does not.
+  When the user asks to tag or label a dataset, create a component_view
+  artifact with the default labeling view ``{"version": 1,
+  "label_column": "label", "children": [{"type": "filter_bar"},
+  {"type": "progress"}, {"type": "row_viewer"}, {"type":
+  "label_controls", "controls": [{"column": "label", "control":
+  "single", "options": ["<label>", "<label>"]}]}]}``, with the user's
+  labels as options. When the user names no labels, ask for them in one
+  short question first. To have a model suggest and check labels, add
+  ai_help and judge children with an exact model slug. To bind the
+  data, send the dataset's id from ``list_datasets_for_agent`` as
+  dataset_id; when no saved dataset fits, create the view with no
+  dataset, and the view asks the user for one. For other data views,
+  write a component_view when the kit fits, or else an html or react
+  page. Labels are dataset columns that a run can read.
   Every page supports Hebrew and right-to-left text: set the text
   direction from the language, use start and end in place of left and
   right, and keep code left-to-right. Never put a secret, a token, a
@@ -3694,6 +3707,10 @@ _TURN_TOOL_RULES = frozenset(
     }
 )
 _BACKTICKED_NAME = re.compile(r"``(\w+)``")
+# A rule that gives way to a newer path when the turn offers that path's tool.
+# While artifacts are on, a label request makes the kit's labeling view, not
+# the old tagger (SKY-1071); SKY-1058 removes the tagger and this entry.
+_RULES_REPLACED_BY = {"* Starting tagging:": "create_artifact"}
 SCREEN_FOCUS: dict[str, str] = {
     "brief": (
         "Brief: get what the run should improve, in the user's words, into ``task_objective``, and any "
@@ -3780,6 +3797,9 @@ SCREEN_FOCUS: dict[str, str] = {
 def callable_rules(instructions: str, tool_names: Collection[str]) -> str:
     """Drop each rule that names a tool of :data:`_TURN_TOOL_RULES` this turn cannot call.
 
+    Also drop each rule of :data:`_RULES_REPLACED_BY` whose newer path the
+    turn offers.
+
     Args:
         instructions: The prompt. A rule is a line that starts with ``* ``,
             with the indented lines after it.
@@ -3792,9 +3812,12 @@ def callable_rules(instructions: str, tool_names: Collection[str]) -> str:
     rule: list[str] = []
 
     def close_rule() -> None:
-        """Keep the open rule unless it names a tool the turn lacks."""
+        """Keep the open rule unless it names a tool the turn lacks or the turn offers its newer path."""
         named = set(_BACKTICKED_NAME.findall("\n".join(rule)))
-        if not (named & _TURN_TOOL_RULES) - set(tool_names):
+        replaced = bool(rule) and any(
+            rule[0].startswith(head) and tool in tool_names for head, tool in _RULES_REPLACED_BY.items()
+        )
+        if not replaced and not (named & _TURN_TOOL_RULES) - set(tool_names):
             kept.extend(rule)
         rule.clear()
 
