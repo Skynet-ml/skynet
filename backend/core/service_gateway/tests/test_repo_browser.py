@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import os
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,10 @@ from ..agents.repo_browser import (
     FolderReadRefusedError,
     LocalFolderBrowser,
     RepoBrowser,
+    RepoCheckoutError,
+    checkout_fetcher,
+    checkout_tarball,
+    fetch_repo_tarball,
     read_folder_text,
 )
 
@@ -611,3 +617,225 @@ def test_a_git_source_names_itself_a_repository_and_a_local_one_a_folder() -> No
     assert _browser([]).read_repo_file("a.py") == {
         "error": "No file named 'a.py' in the repository. Check the tree for the exact path."
     }
+
+
+def _tarball(members: list[tarfile.TarInfo], data: dict[str, bytes]) -> bytes:
+    """Build a gzip tar archive from raw members, as a hostile or odd host could send it.
+
+    Args:
+        members: The members, in order.
+        data: Maps a file member's name to its bytes.
+
+    Returns:
+        The archive.
+    """
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": "abc"}) as tar:
+        for member in members:
+            body = data.get(member.name)
+            if body is not None:
+                member.size = len(body)
+            tar.addfile(member, io.BytesIO(body) if body is not None else None)
+    return out.getvalue()
+
+
+def _member(name: str, kind: bytes = tarfile.REGTYPE, *, mode: int = 0o644, link: str = "") -> tarfile.TarInfo:
+    """Build one tar member.
+
+    Args:
+        name: The member's path.
+        kind: The member's tar type.
+        mode: The member's mode bits.
+        link: The link target, for a link.
+
+    Returns:
+        The member.
+    """
+    info = tarfile.TarInfo(name)
+    info.type, info.mode, info.linkname = kind, mode, link
+    return info
+
+
+def _unpacked(archive: bytes) -> dict[str, tuple[bytes, int] | None]:
+    """Read a checkout archive.
+
+    Args:
+        archive: The archive from :func:`checkout_tarball`.
+
+    Returns:
+        Maps each path to its bytes and mode, or None for a folder.
+    """
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        return {
+            m.name: (tar.extractfile(m).read(), m.mode) if m.isfile() else None  # type: ignore[union-attr]
+            for m in tar
+        }
+
+
+def test_a_checkout_keeps_only_folders_and_files_inside_the_top_folder() -> None:
+    """Check that the top folder goes, a script keeps its run bit, and links and escaping paths are dropped."""
+    archive = _tarball(
+        [
+            _member("acme-shop-abc/", tarfile.DIRTYPE, mode=0o775),
+            _member("acme-shop-abc/src/", tarfile.DIRTYPE),
+            _member("acme-shop-abc/src/app.py"),
+            _member("acme-shop-abc/run.sh", mode=0o4755),
+            _member("acme-shop-abc/passwd", tarfile.SYMTYPE, link="/etc/passwd"),
+            _member("acme-shop-abc/hard", tarfile.LNKTYPE, link="acme-shop-abc/src/app.py"),
+            _member("acme-shop-abc/../evil.txt"),
+            _member("/abs.txt"),
+        ],
+        {
+            "acme-shop-abc/src/app.py": b"print(1)",
+            "acme-shop-abc/run.sh": b"#!/bin/sh",
+            "acme-shop-abc/../evil.txt": b"x",
+            "/abs.txt": b"x",
+        },
+    )
+    assert _unpacked(checkout_tarball(archive)) == {
+        "src": None,
+        "src/app.py": (b"print(1)", 0o644),
+        "run.sh": (b"#!/bin/sh", 0o755),
+    }
+
+
+def _stream_bytes(archive: bytes) -> int:
+    """Return the unpacked bytes that a tar read uses up to the end of its last member.
+
+    Args:
+        archive: A gzip tar archive.
+
+    Returns:
+        The offset after the last member's data.
+    """
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        tar.getmembers()
+        return tar.offset
+
+
+def test_a_checkout_above_the_workspace_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that an archive whose unpacked stream passes the cap gives a clear error, and one at the cap passes."""
+    archive = _tarball([_member("top/a.bin"), _member("top/b.bin")], {"top/a.bin": b"a" * 600, "top/b.bin": b"b" * 400})
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", _stream_bytes(archive))
+    assert set(_unpacked(checkout_tarball(archive))) == {"a.bin", "b.bin"}
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", _stream_bytes(archive) - 1)
+    with pytest.raises(RepoCheckoutError, match="too large for the chat workspace"):
+        checkout_tarball(archive)
+
+
+def test_a_checkout_of_empty_entries_counts_their_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that folders and dropped links with no file bytes still count against the size cap."""
+    members = [_member(f"top/d{i}/", tarfile.DIRTYPE) for i in range(50)]
+    members += [_member(f"top/l{i}", tarfile.SYMTYPE, link="/etc/passwd") for i in range(50)]
+    archive = _tarball(members, {})
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 10_000)
+    with pytest.raises(RepoCheckoutError, match="too large for the chat workspace"):
+        checkout_tarball(archive)
+
+
+def test_a_checkout_above_the_entry_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that an archive with more entries than the cap gives a clear error, and one at the cap passes."""
+    archive = _tarball([_member("top/", tarfile.DIRTYPE), _member("top/a"), _member("top/b")], {"top/a": b"a"})
+    monkeypatch.setattr(repo_browser, "FOLDER_ENTRIES_MAX", 3)
+    assert set(_unpacked(checkout_tarball(archive))) == {"a", "b"}
+    monkeypatch.setattr(repo_browser, "FOLDER_ENTRIES_MAX", 2)
+    with pytest.raises(RepoCheckoutError, match="more than 2 entries"):
+        checkout_tarball(archive)
+
+
+def test_a_checkout_read_keeps_no_member_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the read clears each member it reads, so a long archive does not fill memory."""
+    archive = _tarball([_member(f"top/f{i}") for i in range(20)], {})
+    sizes: list[int] = []
+    read = tarfile.TarFile.next
+
+    def spy_next(tar: tarfile.TarFile) -> tarfile.TarInfo | None:
+        """Record how many members the read holds, then read the next one."""
+        if isinstance(tar.fileobj, tarfile._Stream):
+            sizes.append(len(tar.members))
+        return read(tar)
+
+    monkeypatch.setattr(tarfile.TarFile, "next", spy_next)
+    assert len(_unpacked(checkout_tarball(archive))) == 20
+    assert sizes
+    assert max(sizes) <= 1
+
+
+def test_a_checkout_that_is_not_an_archive_is_refused() -> None:
+    """Check that bytes that are not a gzip tar give a clear error."""
+    with pytest.raises(RepoCheckoutError, match="not readable"):
+        checkout_tarball(b"<html>rate limited</html>")
+
+
+def test_the_tarball_download_names_the_ref_and_refuses_a_cut_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the tarball URL for a branch with a slash and for the default branch, and the compressed cap."""
+    calls: list[tuple[str, dict[str, str], int]] = []
+    cut: list[bool] = [False]
+
+    def download(url: str, *, provider: str, headers: dict[str, str], max_bytes: int) -> tuple[bytes, bool]:
+        """Record the request.
+
+        Args:
+            url: The URL.
+            provider: Not used.
+            headers: The headers.
+            max_bytes: The download cap.
+
+        Returns:
+            Fake bytes, cut when the test says so.
+        """
+        calls.append((url, headers, max_bytes))
+        return b"tar", cut[0]
+
+    monkeypatch.setattr(repo_browser.transport, "download", download)
+    assert fetch_repo_tarball("tok", "acme/shop", "feature/x") == b"tar"
+    assert fetch_repo_tarball(None, "acme/shop", "") == b"tar"
+    assert [url for url, _, _ in calls] == [
+        "https://api.github.com/repos/acme/shop/tarball/feature%2Fx",
+        "https://api.github.com/repos/acme/shop/tarball",
+    ]
+    assert calls[0][1]["Authorization"] == "Bearer tok"
+    assert "Authorization" not in calls[1][1]
+    assert calls[0][2] == repo_drafts.MAX_ARCHIVE_BYTES
+    cut[0] = True
+    with pytest.raises(RepoCheckoutError, match="too large for the chat workspace"):
+        fetch_repo_tarball("tok", "acme/shop", "main")
+    with pytest.raises(RepoCheckoutError, match="GitHub did not send"):
+        fetch_repo_tarball("tok", "not a repo", "main")
+
+
+def test_a_checkout_fetch_reads_a_public_repository_when_the_token_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a token lookup failure downloads anonymously, and the token is read only when the fetch runs."""
+    seen: list[dict[str, str]] = []
+    reads: list[int] = []
+
+    def download(url: str, *, provider: str, headers: dict[str, str], max_bytes: int) -> tuple[bytes, bool]:
+        """Record the headers and send a small tarball.
+
+        Args:
+            url: Not used.
+            provider: Not used.
+            headers: The headers.
+            max_bytes: Not used.
+
+        Returns:
+            The archive.
+        """
+        seen.append(headers)
+        return _tarball([_member("top/a.txt")], {"top/a.txt": b"a"}), False
+
+    def broken_token() -> str:
+        """Fail like a vault outage.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        reads.append(1)
+        raise RuntimeError("vault down")
+
+    monkeypatch.setattr(repo_browser.transport, "download", download)
+    fetch = checkout_fetcher(broken_token, "acme/shop", "main")
+    assert reads == []
+    assert _unpacked(fetch()) == {"a.txt": (b"a", 0o644)}
+    assert reads == [1]
+    assert "Authorization" not in seen[0]

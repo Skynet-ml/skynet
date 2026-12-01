@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gzip
+import io
 import math
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 from collections.abc import Iterator
@@ -22,6 +25,7 @@ from core.billing.pricing import cents_for_usage
 from core.billing.vercel_usage import sandbox_hold_cents
 from core.sandbox.environment import ExecResult
 from core.service_gateway.agents import attachment_sandbox as module
+from core.service_gateway.agents import repo_browser
 from core.service_gateway.agents.attachment_sandbox import (
     EXEC_COMMAND_TOOL,
     WRITE_STDIN_TOOL,
@@ -55,6 +59,8 @@ class FakeBox:
         self.files: dict[str, str] = {}
         self.written: dict[str, bytes] = {}
         self.commands: list[str] = []
+        # Each checkout archive the box unpacked, decoded from its uploaded parts.
+        self.archives: list[bytes] = []
         self.gate: asyncio.Event | None = None
         self.dead = False
 
@@ -86,6 +92,16 @@ class FakeBox:
             The result.
         """
         self.commands.append(command)
+        if "tar -xzf" in command:
+            parts = sorted(k for k in self.files if k.startswith(".skynet-upload/repo."))
+            archive = base64.b64decode("".join(self.files.pop(k) for k in parts))
+            self.archives.append(archive)
+            self.written = {k: v for k, v in self.written.items() if not k.startswith("repo/")}
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+                for member in tar:
+                    if member.isfile():
+                        self.written[f"repo/{member.name}"] = tar.extractfile(member).read()  # type: ignore[union-attr]
+            return ExecResult(exit_code=0, stdout="", stderr="")
         if "base64 -d" in command:
             media_id = command.split(".skynet-upload/")[1].split(".")[0]
             target = command.split("> ")[1].split(" &&")[0].strip("'")
@@ -962,3 +978,514 @@ def test_web_command_output_streams_between_tool_start_and_tool_end() -> None:
     assert returned - outputs[0][0] > 0.2
     assert result.endswith("Process exited with code 0\nOutput:\none\ntwo\n")
     assert events[-1][1]["data"]["result"] == result
+
+
+TOKEN = "ghp_secret_token_value"
+
+
+def github_tarball(files: dict[str, bytes]) -> bytes:
+    """Build a tarball shaped like GitHub's: a global header and one top folder.
+
+    Args:
+        files: Maps paths in the repository to their bytes.
+
+    Returns:
+        The gzip tar archive.
+    """
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": "abc123"}) as tar:
+        for path, data in files.items():
+            info = tarfile.TarInfo(f"acme-shop-abc123/{path}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+@pytest.fixture
+def github(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Serve fake GitHub tarballs to the checkout download, and record each request.
+
+    Args:
+        monkeypatch: Replaces the download.
+
+    Returns:
+        ``refs`` maps a ref to its files; ``calls`` holds each request's URL and headers.
+    """
+    fake: dict[str, Any] = {"refs": {"main": {"README.md": b"hello"}}, "calls": []}
+
+    def download(url: str, *, provider: str, headers: dict[str, str], max_bytes: int) -> tuple[bytes, bool]:
+        """Return the ref's tarball.
+
+        Args:
+            url: The tarball URL; it ends with the ref.
+            provider: Not used.
+            headers: The request headers.
+            max_bytes: Not used.
+
+        Returns:
+            The archive, not cut.
+        """
+        fake["calls"].append((url, headers))
+        return github_tarball(fake["refs"][url.rsplit("/", 1)[1]]), False
+
+    monkeypatch.setattr(repo_browser.transport, "download", download)
+    return fake
+
+
+def _set_repo(runner: Any, ref: str) -> None:
+    """Choose ``acme/shop`` at ``ref`` as the runner's checkout, with the test token.
+
+    Args:
+        runner: A command runner.
+        ref: The branch.
+    """
+    runner.set_repo(f"acme/shop@{ref}", repo_browser.checkout_fetcher(lambda: TOKEN, "acme/shop", ref))
+
+
+def test_the_first_command_finds_the_checkout_and_the_token_never_enters_the_box(
+    monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]
+) -> None:
+    """Check that the first command sees ``repo/`` at the chosen ref, and no part of the box holds the token."""
+    specs: list[Any] = []
+    boxes: list[FakeBox] = []
+
+    def create_environment(_kind: str, spec: Any) -> FakeBox:
+        """Record the box's spec and open a fake box.
+
+        Args:
+            _kind: The provider.
+            spec: The box's spec, with its env.
+
+        Returns:
+            The box.
+        """
+        specs.append(spec)
+        boxes.append(FakeBox())
+        return boxes[-1]
+
+    monkeypatch.setattr(module, "create_environment", create_environment)
+    runner = SandboxCommandRunner("chat-1", lambda skip: (set(), []))
+    _set_repo(runner, "main")
+    result = runner.exec_command("cat repo/README.md")
+    assert "ran: cat repo/README.md" in result
+    assert boxes[0].written == {"repo/README.md": b"hello"}
+    assert boxes[0].commands.index(next(c for c in boxes[0].commands if "tar -xzf" in c)) == 0
+    [(url, headers)] = github["calls"]
+    assert url == "https://api.github.com/repos/acme/shop/tarball/main"
+    assert headers["Authorization"] == f"Bearer {TOKEN}"
+    unpacked = [gzip.decompress(archive) for archive in boxes[0].archives]
+    box_text = [*boxes[0].files.values(), *boxes[0].commands, result, repr(specs), repr(boxes[0].written)]
+    assert all(TOKEN not in text for text in box_text)
+    assert all(TOKEN.encode() not in data for data in [*unpacked, *boxes[0].archives])
+    assert "Note:" not in result
+    runner.close()
+
+
+def test_an_oversize_repository_gives_a_clear_error_and_no_partial_copy(
+    monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]
+) -> None:
+    """Check that a ref above the workspace cap copies no file, removes the old ref, and says why once."""
+    boxes: list[FakeBox] = []
+    runner = make_runner([], boxes, Clock())
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert boxes[0].written == {"repo/README.md": b"hello"}
+    github["refs"]["big"] = {"a.bin": b"a" * 600, "b.bin": b"b" * 600}
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 1000)
+    _set_repo(runner, "big")
+    result = runner.exec_command("ls repo")
+    assert result.startswith("Note: the repository checkout is not in the workspace at repo/:")
+    assert "too large for the chat workspace" in result
+    assert boxes[0].written == {}
+    assert len(boxes[0].archives) == 1
+    assert not [k for k in boxes[0].files if k.startswith(".skynet-upload/repo.")]
+    assert "Note:" not in runner.exec_command("ls repo")
+    assert len(github["calls"]) == 2
+    runner.close()
+
+
+def test_a_failed_download_shows_no_detail_from_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a download error says only that GitHub sent nothing, and the command still runs."""
+
+    def download(*_args: Any, **_kwargs: Any) -> tuple[bytes, bool]:
+        """Fail like GitHub does for a missing ref.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise repo_browser.DomainError("connectors.not_found", status=404)
+
+    monkeypatch.setattr(repo_browser.transport, "download", download)
+    boxes: list[FakeBox] = []
+    runner = make_runner([], boxes, Clock())
+    _set_repo(runner, "gone")
+    result = runner.exec_command("ls")
+    assert "GitHub did not send acme/shop at gone." in result
+    assert "ran: ls" in result
+    assert not any(k.startswith("repo/") for k in boxes[0].written)
+    runner.close()
+
+
+def test_a_reopened_box_gets_the_checkout_again(github: dict[str, Any]) -> None:
+    """Check that a new box copies the checkout in again, and a box that holds it does not."""
+    clock = Clock()
+    boxes: list[FakeBox] = []
+    runner = make_runner([], boxes, clock)
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert len(github["calls"]) == 1
+    clock.now = runner._reopen_after + 1
+    runner.exec_command("true")
+    assert len(boxes) == 2
+    assert boxes[1].written == {"repo/README.md": b"hello"}
+    assert len(github["calls"]) == 2
+    runner.close()
+
+
+def test_a_new_ref_replaces_the_checkout(github: dict[str, Any]) -> None:
+    """Check that a new ref leaves no file of the old ref in ``repo/``."""
+    github["refs"]["dev"] = {"src/app.py": b"print(1)"}
+    boxes: list[FakeBox] = []
+    runner = make_runner([ChatFile("m1", "a.txt", b"a")], boxes, Clock())
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    _set_repo(runner, "dev")
+    runner.exec_command("true")
+    assert boxes[0].written == {"attachments/m1/a.txt": b"a", "repo/src/app.py": b"print(1)"}
+    assert github["calls"][-1][0].endswith("/tarball/dev")
+    runner.close()
+
+
+def test_the_mac_workspace_gets_the_checkout_at_repo(tmp_path: Path, github: dict[str, Any]) -> None:
+    """Check that the Mac runner unpacks the ref at ``<workspace>/repo`` and never follows a link there."""
+    workspace = tmp_path / "ws"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert (workspace / "repo" / "README.md").read_bytes() == b"hello"
+    shutil.rmtree(workspace / "repo")
+    # A command can put a link at repo/; the next checkout replaces the link, not the folder it names.
+    (workspace / "repo").symlink_to(outside)
+    github["refs"]["dev"] = {"src/app.py": b"print(1)"}
+    _set_repo(runner, "dev")
+    runner.exec_command("true")
+    assert not (workspace / "repo").is_symlink()
+    assert sorted(p.name for p in (workspace / "repo").rglob("*")) == ["app.py", "src"]
+    assert (outside / "keep.txt").read_text() == "keep"
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
+    runner.close()
+
+
+def test_the_mac_checkout_unpacks_outside_the_workspace_and_never_follows_a_raced_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, github: dict[str, Any]
+) -> None:
+    """Check that the unpack folder is private and outside the workspace, and a link raced in at repo/ is never followed."""
+    workspace = tmp_path / "ws"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    unpacked: list[tuple[Path, int]] = []
+    extract = tarfile.TarFile.extractall
+
+    def spy_extract(tar: tarfile.TarFile, path: str | Path, *args: Any, **kwargs: Any) -> None:
+        """Record where the checkout unpacks, then unpack it."""
+        unpacked.append((Path(path), Path(path).stat().st_mode & 0o777))
+        extract(tar, path, *args, **kwargs)
+
+    remove = module._remove_repo_at
+
+    def race_a_link(fd: int) -> None:
+        """Remove repo/, then plant a link there, as a command could between the removal and the move."""
+        remove(fd)
+        (workspace / "repo").symlink_to(outside)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", spy_extract)
+    monkeypatch.setattr(module, "_remove_repo_at", race_a_link)
+    _set_repo(runner, "main")
+    result = runner.exec_command("true")
+    [(folder, mode)] = unpacked
+    assert folder.parent == tmp_path
+    assert mode == 0o700
+    # The move refuses to put a folder over the link, so the copy fails safe and the next turn tries again.
+    assert "the repository checkout is not in the workspace" in result
+    # The cleanup removal races a link in again; the link stays a link, and nothing goes into its target.
+    assert (workspace / "repo").is_symlink()
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
+    monkeypatch.setattr(module, "_remove_repo_at", remove)
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert (workspace / "repo" / "README.md").read_bytes() == b"hello"
+    runner.close()
+
+
+def test_an_oversize_repository_leaves_no_mac_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, github: dict[str, Any]
+) -> None:
+    """Check that an oversize ref on the Mac leaves no ``repo/`` and no temp folder, and says why."""
+    workspace = tmp_path / "ws"
+    runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    github["refs"]["big"] = {"a.bin": b"a" * 2000}
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 1000)
+    _set_repo(runner, "big")
+    result = runner.exec_command("true")
+    assert "too large for the chat workspace" in result
+    assert not [p.name for p in workspace.iterdir() if p.name == "repo"]
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
+    runner.close()
+
+
+@on_mac
+def test_a_sandboxed_mac_command_reads_the_checkout(tmp_path: Path, github: dict[str, Any]) -> None:
+    """Check that the first Seatbelt command reads the checkout, and its writes still stay in the workspace."""
+    runner = module._LocalFilesRunner(tmp_path / "ws", lambda skip: (set(), []))
+    _set_repo(runner, "main")
+    assert "hello" in runner.exec_command("cat repo/README.md", yield_time_ms=5000)
+    outside = tmp_path / "outside.txt"
+    runner.exec_command(f"echo x > {outside}", yield_time_ms=5000)
+    assert not outside.exists()
+    runner.close()
+
+
+def test_a_cleared_repository_leaves_the_box_and_a_new_box_does_not_download_it(github: dict[str, Any]) -> None:
+    """Check that ``set_repo(None, None)`` removes ``repo/``, and a reopened box gets no checkout."""
+    clock = Clock()
+    boxes: list[FakeBox] = []
+    runner = make_runner([ChatFile("m1", "a.txt", b"a")], boxes, clock)
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert "repo/README.md" in boxes[0].written
+    runner.set_repo(None, None)
+    result = runner.exec_command("ls")
+    assert "Note:" not in result
+    assert boxes[0].written == {"attachments/m1/a.txt": b"a"}
+    clock.now = runner._reopen_after + 1
+    runner.exec_command("true")
+    assert len(boxes) == 2
+    assert boxes[1].written == {"attachments/m1/a.txt": b"a"}
+    assert len(github["calls"]) == 1
+    runner.close()
+
+
+def test_a_cleared_repository_leaves_the_mac_workspace(tmp_path: Path, github: dict[str, Any]) -> None:
+    """Check that ``set_repo(None, None)`` removes the Mac ``repo/``, and nothing downloads it again."""
+    workspace = tmp_path / "ws"
+    runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert (workspace / "repo" / "README.md").exists()
+    runner.set_repo(None, None)
+    assert "Note:" not in runner.exec_command("true")
+    assert not (workspace / "repo").exists()
+    assert not (workspace / ".skynet-checkout").exists()
+    runner.exec_command("true")
+    assert len(github["calls"]) == 1
+    runner.close()
+
+
+def test_a_mac_workspace_from_before_a_restart_loses_its_old_checkout(tmp_path: Path, github: dict[str, Any]) -> None:
+    """Check that a new Mac runner removes a ``repo/`` that an earlier app process left, when no repository is chosen."""
+    workspace = tmp_path / "ws"
+    old = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    _set_repo(old, "main")
+    old.exec_command("true")
+    assert (workspace / "repo").is_dir()
+    runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    runner.set_repo(None, None)
+    runner.exec_command("true")
+    assert not (workspace / "repo").exists()
+    runner.close()
+
+
+def test_a_mac_restart_keeps_a_repo_folder_the_agent_made(tmp_path: Path) -> None:
+    """Check that a new Mac runner with no checkout keeps a ``repo/`` that no checkout put there."""
+    workspace = tmp_path / "ws"
+    (workspace / "repo").mkdir(parents=True)
+    (workspace / "repo" / "mine.txt").write_text("mine")
+    runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
+    runner.set_repo(None, None)
+    runner.exec_command("true")
+    assert (workspace / "repo" / "mine.txt").read_text() == "mine"
+    runner.close()
+
+
+def test_a_ref_too_large_is_not_downloaded_again(monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]) -> None:
+    """Check that an oversize ref downloads once, its note shows each turn, and a new box does not fetch it."""
+    clock = Clock()
+    boxes: list[FakeBox] = []
+    runner = make_runner([], boxes, clock)
+    github["refs"]["big"] = {"a.bin": b"a" * 20_000}
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 10_000)
+    _set_repo(runner, "big")
+    assert "too large for the chat workspace" in runner.exec_command("true")
+    _set_repo(runner, "big")
+    assert "too large for the chat workspace" in runner.exec_command("true")
+    clock.now = runner._reopen_after + 1
+    _set_repo(runner, "big")
+    runner.exec_command("true")
+    assert len(boxes) == 2
+    assert len(github["calls"]) == 1
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert boxes[1].written == {"repo/README.md": b"hello"}
+    runner.close()
+
+
+def test_a_new_repository_drops_the_old_refusal_note(monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]) -> None:
+    """Check that a refused ref's note, which no command took, does not show after the chat picks another ref."""
+    boxes: list[FakeBox] = []
+    runner = make_runner([], boxes, Clock())
+    github["refs"]["big"] = {"a.bin": b"a" * 20_000}
+    monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 10_000)
+    _set_repo(runner, "big")
+    assert "too large for the chat workspace" in runner.exec_command("true")
+    _set_repo(runner, "big")
+    _set_repo(runner, "main")
+    assert "Note:" not in runner.exec_command("true")
+    assert boxes[0].written == {"repo/README.md": b"hello"}
+    runner.close()
+
+
+def test_a_short_outage_is_tried_again_next_turn(monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]) -> None:
+    """Check that a GitHub server error is tried once each turn, not once each command and not never."""
+    download = repo_browser.transport.download
+    failures = [repo_browser.DomainError("connectors.provider_error", status=502)]
+
+    def flaky(*args: Any, **kwargs: Any) -> tuple[bytes, bool]:
+        """Fail once like a GitHub outage, then serve the tarball.
+
+        Returns:
+            The archive, not cut.
+
+        Raises:
+            DomainError: On the first call.
+        """
+        if failures:
+            github["calls"].append(("failed", {}))
+            raise failures.pop()
+        return download(*args, **kwargs)
+
+    monkeypatch.setattr(repo_browser.transport, "download", flaky)
+    boxes: list[FakeBox] = []
+    runner = make_runner([], boxes, Clock())
+    _set_repo(runner, "main")
+    assert "GitHub did not send" in runner.exec_command("true")
+    runner.exec_command("true")
+    assert len(github["calls"]) == 1
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert boxes[0].written == {"repo/README.md": b"hello"}
+    assert len(github["calls"]) == 2
+    runner.close()
+
+
+@pytest.mark.parametrize("token", ["tok", None])
+def test_a_missing_ref_is_tried_again_each_turn(monkeypatch: pytest.MonkeyPatch, token: str | None) -> None:
+    """Check that a 404 is tried again on the next turn, so a ref pushed or shared later still checks out."""
+    calls: list[str] = []
+
+    def download(url: str, **_kwargs: Any) -> tuple[bytes, bool]:
+        """Fail like GitHub does for a missing ref.
+
+        Args:
+            url: The tarball URL.
+
+        Raises:
+            DomainError: Always.
+        """
+        calls.append(url)
+        raise repo_browser.DomainError("connectors.not_found", status=404)
+
+    monkeypatch.setattr(repo_browser.transport, "download", download)
+    runner = make_runner([], [], Clock())
+    for _ in range(2):
+        runner.set_repo("acme/shop@gone", repo_browser.checkout_fetcher(lambda: token, "acme/shop", "gone"))
+        assert "GitHub did not send acme/shop at gone." in runner.exec_command("true")
+        runner.exec_command("true")
+    assert len(calls) == 2
+    runner.close()
+
+
+def test_the_checkout_downloads_before_the_box_starts(monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]) -> None:
+    """Check that a new box starts only after the backend has the archive, so no box time pays for the download."""
+    seen: list[int] = []
+    boxes: list[FakeBox] = []
+
+    def factory(_conversation_id: str) -> FakeBox:
+        """Record how many downloads ran before this box, and open it.
+
+        Args:
+            _conversation_id: Not used.
+
+        Returns:
+            The box.
+        """
+        seen.append(len(github["calls"]))
+        boxes.append(FakeBox())
+        return boxes[-1]
+
+    runner = SandboxCommandRunner("chat-1", lambda skip: (set(), []), environment_factory=factory, clock=Clock())
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert seen == [1]
+    assert boxes[0].written == {"repo/README.md": b"hello"}
+    runner.close()
+
+
+def test_a_large_checkout_uploads_in_parts_that_decode_as_one(
+    monkeypatch: pytest.MonkeyPatch, github: dict[str, Any]
+) -> None:
+    """Check that a checkout above one part goes up in several small uploads, and the box gets the same files."""
+    monkeypatch.setattr(module, "_UPLOAD_PART_CHARS", 64)
+    payload = bytes(range(256)) * 20
+    github["refs"]["main"] = {"blob.bin": payload}
+    uploads: list[int] = []
+    boxes: list[FakeBox] = []
+    runner = make_runner([], boxes, Clock())
+    upload = FakeBox.upload_files
+
+    async def counted(box: FakeBox, files: dict[str, str]) -> None:
+        """Record each upload's size, then keep its files.
+
+        Args:
+            box: The box.
+            files: Maps paths to their text.
+        """
+        uploads.append(sum(len(text) for text in files.values()))
+        await upload(box, files)
+
+    monkeypatch.setattr(FakeBox, "upload_files", counted)
+    _set_repo(runner, "main")
+    runner.exec_command("true")
+    assert len(uploads) > 1
+    assert max(uploads) <= 64
+    assert boxes[0].written == {"repo/blob.bin": payload}
+    runner.close()
+
+
+def test_an_older_python_checks_each_mac_entry_by_hand(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, github: dict[str, Any]
+) -> None:
+    """Check that, with no tar ``data`` filter, the Mac checkout still unpacks, and a link entry is refused."""
+    monkeypatch.delattr(tarfile, "data_filter")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    module._put_local_repo(workspace, repo_browser.checkout_tarball(github_tarball({"a/b.txt": b"x"})))
+    assert (workspace / "repo" / "a" / "b.txt").read_bytes() == b"x"
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        link = tarfile.TarInfo("evil")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc"
+        tar.addfile(link)
+    with pytest.raises(repo_browser.RepoCheckoutError):
+        module._put_local_repo(workspace, out.getvalue())
+    assert (workspace / "repo" / "a" / "b.txt").read_bytes() == b"x"
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
