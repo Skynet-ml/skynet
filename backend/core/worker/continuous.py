@@ -33,7 +33,9 @@ from sqlalchemy.orm import Session
 
 from ..api.auth import AuthenticatedUser
 from ..api.errors import DomainError
+from ..api.model_billing import routes_through_openrouter
 from ..api.model_catalog import CatalogModel, _reasoning_match_key, get_catalog_cached
+from ..api.model_fast_mode import openrouter_endpoints
 from ..api.observability import advisory_lock
 from ..api.routers.billing import _byok_catalog_for_user
 from ..api.routers.submissions import _BLACKBOX_WORKFLOW, submit_repo_payload
@@ -43,11 +45,12 @@ from ..billing.budget_amounts import budget_wallet_hold
 from ..billing.budgets import BudgetError, BudgetService
 from ..billing.operation_pricing import json_fingerprint
 from ..billing.protected_credentials import scrub_execution_credentials
+from ..billing.provider_routing import provider_body
 from ..billing.service import StripeBillingService
 from ..constants import PAYLOAD_OVERVIEW_NAME
 from ..models import BlackboxRunRequest
 from ..models.blackbox import STORED_PAYLOAD_CONTEXT
-from ..models.common import OptimizationStatus
+from ..models.common import ModelConfig, OptimizationStatus, ProviderRouting
 from ..service_gateway.optimization.blackbox.repo_constraints import MINIMIZE
 from ..service_gateway.optimization.blackbox.service import legacy_case_splits
 from ..storage.models import ContinuousCycleModel, ContinuousPlanModel, ExecutionBudgetModel
@@ -291,7 +294,11 @@ def tried_models(plan: ContinuousPlanModel) -> list[str]:
 
 
 def find_better_models(
-    job_store: Any, plan: ContinuousPlanModel, models: dict[str, Any], pick_model: ModelPicker
+    job_store: Any,
+    plan: ContinuousPlanModel,
+    models: dict[str, Any],
+    pick_model: ModelPicker,
+    blocked: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Find a better, untried model for every role the plan's switches turn on.
 
@@ -300,6 +307,7 @@ def find_better_models(
         plan: The plan.
         models: The current version's ``models`` block.
         pick_model: Finds a better model for one role.
+        blocked: Collects the better models that the owner's provider routing leaves no host for.
 
     Returns:
         ``{role: {"name", "byok_provider"}}`` for each role that has one.
@@ -314,6 +322,13 @@ def find_better_models(
             continue
         skip = frozenset(item.split(":", 1)[1] for item in tried if item.startswith(f"{role}:"))
         while (better := pick_model(job_store, plan.username, current, skip)) is not None:
+            if _routing_blocked(current, better):
+                # The owner's ``ignore`` list stays on the new model (SKY-1078), so a model it
+                # cannot reach is never picked; the next best gets its turn.
+                if blocked is not None and better["name"] not in blocked:
+                    blocked.append(better["name"])
+                skip |= {better["name"]}
+                continue
             candidate = {**swapped, role: {**current, "name": better["name"]}}
             if not _mixed_billing(candidate):
                 found[role] = better
@@ -322,6 +337,45 @@ def find_better_models(
             # Submission refuses one model id under two billing sources, so the next best gets its turn.
             skip |= {better["name"]}
     return found
+
+
+# BYOK vault slug -> OpenRouter host slug, only where the two differ
+# (https://openrouter.ai/api/v1/providers). A Gemini API key is Google AI Studio.
+_OPENROUTER_HOSTS = {
+    "google": "google-ai-studio",
+    "moonshot": "moonshotai",
+    "zai": "z-ai",
+    "gmi": "gmicloud",
+    "friendliai": "friendli",
+}
+
+
+def _routing_blocked(block: dict[str, Any], better: dict[str, Any]) -> bool:
+    """Say whether the owner's ``ignore`` list leaves a better model no host to call.
+
+    Args:
+        block: The role's current model block.
+        better: ``{"name", "byok_provider"}`` of the better model.
+
+    Returns:
+        ``True`` when every host that serves the better model on its new route is ignored.
+    """
+    ignored = {host.lower() for host in (block.get("provider_routing") or {}).get("ignore") or []}
+    if not ignored:
+        return False
+    config = ModelConfig.model_validate({**_swapped(block, better), "provider_routing": None})
+    if routes_through_openrouter(config):
+        # Every listed endpoint counts, also one that is down now: the check asks what
+        # ``ignore`` excludes, not what is healthy. A failed lookup lists none, so the
+        # swap goes ahead and OpenRouter applies ``ignore`` itself, as on every call.
+        model = "openrouter/" + config.name.removeprefix("openrouter/")
+        hosts = tuple(endpoint["tag"] for endpoint in openrouter_endpoints(model))
+    else:
+        # A direct key calls only its own provider. ``ignore`` names OpenRouter hosts.
+        vault = config.byok_provider or byok_provider_for_litellm(provider_slug_for_model(config.name) or "")
+        hosts = (_OPENROUTER_HOSTS.get(vault, vault),)
+    # A tag such as ``deepinfra/fp8`` is one of the ``deepinfra`` host's endpoints.
+    return bool(hosts) and all(host.lower() in ignored or host.split("/")[0].lower() in ignored for host in hosts)
 
 
 def _mixed_billing(models: dict[str, Any]) -> bool:
@@ -605,15 +659,24 @@ def _swapped(block: dict[str, Any], better: dict[str, Any]) -> dict[str, Any]:
         better: ``{"name", "byok_provider"}`` of the better model.
 
     Returns:
-        The new block, billed the same way, without the old model's provider routing.
+        The new block, billed the same way, with the owner's routing rules but not the old model's hosts.
     """
     swapped = {**block, "name": better["name"]}
-    if swapped["name"] != block.get("name"):
-        # The old routing names hosts for the old model; on a non-OpenRouter key
-        # the submit check refuses it (``submission.byok_route_unsupported``).
-        swapped.pop("provider_routing", None)
     if swapped.get("token_source") == "byok":
         swapped["byok_provider"] = better.get("byok_provider")
+    if swapped["name"] != block.get("name"):
+        # ``order`` and ``only`` name hosts of the old model. ``ignore``, ``allow_fallbacks``
+        # and ``sort`` are the owner's rules for any model, so they stay (SKY-1078).
+        kept = {
+            key: value for key, value in (block.get("provider_routing") or {}).items() if key not in {"order", "only"}
+        }
+        swapped.pop("provider_routing", None)
+        # Only OpenRouter reads routing, and submission refuses it on any other route
+        # (``submission.byok_route_unsupported``); ``_routing_blocked`` checks ``ignore`` there.
+        if provider_body(ProviderRouting.model_validate(kept)) and routes_through_openrouter(
+            ModelConfig.model_validate(swapped)
+        ):
+            swapped["provider_routing"] = kept
     return swapped
 
 
@@ -823,11 +886,12 @@ def process_cycle(
             return
         previous = cycle.snapshot or {}
         current_models = run_models(incumbent["payload"])
+        blocked: list[str] = []
         if "new_models" in previous:
             # A retry replays the first attempt's run, so its idempotency key meets the same request.
             new_models = previous["new_models"]
         else:
-            new_models = find_better_models(job_store, plan, current_models, pick_model)
+            new_models = find_better_models(job_store, plan, current_models, pick_model, blocked)
         if missing := sorted(role for role in new_models if not (current_models.get(role) or {}).get("name")):
             # Only a retry can name a role the incumbent lacks; uncaught, it would stay ``checking``.
             _fail_cycle(
@@ -849,6 +913,10 @@ def process_cycle(
                 gate = PAUSE_FUNDS
         if gate is None and plan.status == PLAN_PAUSED and plan.pause_reason in SYSTEM_PAUSES:
             plan.status, plan.pause_reason = PLAN_ACTIVE, None
+        if not new_models and blocked:
+            reason = f"the provider routing ignore list leaves no host for {', '.join(blocked)}"
+            _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.run_rejected", reason=reason)
+            return
         if not new_models:
             _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_unchanged")
             return
