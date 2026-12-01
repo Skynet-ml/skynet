@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.tool.browse": "फ़ाइलों की सूची",
   "artifacts.question.connector.tool.preview": "पंक्तियों का पूर्वावलोकन",
   "artifacts.kind.app": "वेब ऐप",
-  "artifacts.runtime.starting": "ऐप शुरू हो रहा है…",
   "artifacts.runtime.building": "ऐप बन रहा है…",
   "artifacts.runtime.network_on": "नेटवर्क चालू",
-  "artifacts.runtime.network_on_hint": "यह ऐप इंटरनेट तक पहुँच सकता है।",
-  "artifacts.runtime.idle_stopped": "ऐप 10 मिनट तक उपयोग न होने के बाद रुक गया।",
-  "artifacts.runtime.open_again": "फिर से खोलें"
+  "artifacts.runtime.network_on_hint": "ऐप का बिल्ड इंटरनेट तक पहुँच सकता है।"
 }

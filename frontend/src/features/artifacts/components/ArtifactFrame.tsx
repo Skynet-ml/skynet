@@ -20,7 +20,7 @@ import {
 } from "../lib/api";
 import { askChatForGrant, createBridgeHost, type BridgeApi, type ConnectorGrantRequest } from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
-import { frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
+import { appDocument, frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
 
 function newToken(): string {
@@ -246,16 +246,14 @@ export function FrameLoading({ label }: { label: string }) {
   );
 }
 
-// The pane asks for the state of a build or a start this often.
+// The pane asks for the state of a build this often.
 const RUNTIME_POLL_MS = 2000;
-// A shown server can stop (idle, cap, a newer version), so the pane checks it now and then.
-const LIVE_POLL_MS = 30000;
 // A raise of a spent cap adds the same amount as the default first cap.
 const RAISE_CENTS = 500;
 
 type AppView =
   | { kind: "wait"; label: MessageKey }
-  | { kind: "frame"; src: string }
+  | { kind: "frame"; doc: string; token: string }
   | { kind: "error"; text: string; action: { label: string; run: () => Promise<unknown> } | null };
 
 /**
@@ -281,10 +279,11 @@ function usd(cents: number): string {
 }
 
 /**
- * The frame of an app artifact (SKY-1055). It builds the bundle or starts the
- * server of the version the pane shows, then loads the API's frame path. The
- * path never holds the sandbox address. The frame has no `allow-same-origin`,
- * and the frame route sends the same sandbox in its policy.
+ * The frame of an app artifact (SKY-1055). It builds the static bundle of the
+ * version the pane shows, then shows the bundle's `index.html` in the same
+ * sandboxed frame as an html artifact. No server runs: the page loads its
+ * other files from the API's frame route, and its data calls go through the
+ * bridge. The frame has no `allow-same-origin`.
  */
 export function AppFrame({
   artifactId,
@@ -299,7 +298,7 @@ export function AppFrame({
 }) {
   const [view, setView] = React.useState<AppView>({
     kind: "wait",
-    label: "artifacts.runtime.starting",
+    label: "artifacts.loading",
   });
   const [attempt, setAttempt] = React.useState(0);
   const onErrorRef = React.useRef(onError);
@@ -311,7 +310,7 @@ export function AppFrame({
     if (!artifactId) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // Two panes on two versions of one server would restart each other forever.
+    // A build that a stopped process left behind shows "stopped" once it is stale; one new open builds again.
     let reopened = false;
     const again = (run: () => Promise<unknown>) => async () => {
       try {
@@ -321,7 +320,7 @@ export function AppFrame({
         return fail(error);
       }
       if (!live) return;
-      setView({ kind: "wait", label: "artifacts.runtime.starting" });
+      setView({ kind: "wait", label: "artifacts.loading" });
       setAttempt((n) => n + 1);
     };
     const fail = (error: unknown) => {
@@ -359,30 +358,24 @@ export function AppFrame({
     };
     const show = (sha: string, fromStatus: boolean) => (state: ArtifactRuntimeState) => {
       if (!live) return;
-      if (state.frame_path) {
-        // Each answer holds a new ticket; a new src would reload the app, so the first one stays.
-        const src = apiUrl(state.frame_path);
-        setView((old) => (old.kind === "frame" ? old : { kind: "frame", src }));
+      if (state.frame_path && state.entry_html !== null) {
+        // The page's relative URLs resolve against the bundle's frame route.
+        const base = new URL(apiUrl(state.frame_path), window.location.href).href;
+        const token = newToken();
+        setView({ kind: "frame", doc: appDocument(state.entry_html, base, token), token });
         // An empty message clears an earlier failure notice of this version.
         onErrorRef.current("");
-        if (state.mode === "server") watch(sha);
         return;
       }
-      if (state.state === "starting" || state.state === "building") {
-        setView({
-          kind: "wait",
-          label:
-            state.state === "building"
-              ? "artifacts.runtime.building"
-              : "artifacts.runtime.starting",
-        });
+      if (state.state === "building") {
+        setView({ kind: "wait", label: "artifacts.runtime.building" });
         timer = setTimeout(
           () => void artifactRuntimeStatus(artifactId, sha).then(show(sha, true), fail),
           RUNTIME_POLL_MS,
         );
         return;
       }
-      // A server that stopped while the pane waited starts again; open never answers "stopped".
+      // Open never answers "stopped"; a status answers it for a build that went stale.
       if (state.state === "stopped" && fromStatus && !reopened) {
         reopened = true;
         return void openArtifactRuntime(artifactId, sha).then(show(sha, false), fail);
@@ -400,37 +393,13 @@ export function AppFrame({
         text,
         action: { label: msg("artifacts.retry"), run: again(async () => {}) },
       });
-      // Only a failed build or start is the app's fault, so only those go to the agent.
+      // Only a failed build is the app's fault, so only that goes to the agent.
       if (
         state.error_code === "artifacts.runtime.build_failed" ||
-        state.error_code === "artifacts.runtime.image_build_failed" ||
-        state.error_code === "artifacts.runtime.start_failed"
+        state.error_code === "artifacts.runtime.image_build_failed"
       ) {
         onErrorRef.current(state.log_tail ? `${text}\n\n${state.log_tail}` : text);
       }
-    };
-    // The check of a shown server has its own handler: an idle stop must not open a new paid box by itself.
-    const watch = (sha: string) => {
-      const check = () =>
-        void artifactRuntimeStatus(artifactId, sha).then(
-          (state) => {
-            if (!live) return;
-            if (state.frame_path) return watch(sha);
-            if (state.state === "stopped" && !state.error_code) {
-              return setView({
-                kind: "error",
-                text: msg("artifacts.runtime.idle_stopped"),
-                action: { label: msg("artifacts.runtime.open_again"), run: again(async () => {}) },
-              });
-            }
-            show(sha, true)(state);
-          },
-          // A failed check keeps the working frame and checks again later.
-          () => {
-            if (live) watch(sha);
-          },
-        );
-      timer = setTimeout(check, LIVE_POLL_MS);
     };
     void sha256Hex(content)
       .then((sha) => openArtifactRuntime(artifactId, sha).then(show(sha, false)))
@@ -450,15 +419,16 @@ export function AppFrame({
   }
   if (view.kind === "frame") {
     return (
-      <div className="relative h-full min-h-0 w-full bg-white">
-        <iframe
-          title={title}
-          src={view.src}
-          sandbox="allow-scripts allow-forms"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 size-full border-0"
-        />
-      </div>
+      <LiveFrame
+        key={view.token}
+        doc={view.doc}
+        scripts
+        token={view.token}
+        title={title}
+        onError={onError}
+        artifactId={artifactId}
+        api={bridgeApi}
+      />
     );
   }
   if (view.kind === "wait") {

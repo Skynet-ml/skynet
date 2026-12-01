@@ -495,12 +495,9 @@
     "artifacts.runtime.invalid_manifest": "Манифест приложения недействителен: {reason}",
     "artifacts.runtime.budget_needed": "У этого приложения нет бюджета. Задайте лимит в чате, затем снова откройте приложение.",
     "artifacts.runtime.cap_reached": "Это приложение потратило {spent_cents} центов из лимита {cap_cents} центов. Повысьте лимит в чате, затем снова откройте приложение.",
-    "artifacts.runtime.limit_reached": "У вас уже работает приложений: {limit}. Закройте одно и повторите попытку.",
     "artifacts.runtime.unavailable": "Приложение сейчас недоступно. Повторите попытку.",
     "artifacts.runtime.ticket": "Срок действия ссылки на приложение истёк. Снова откройте приложение.",
-    "artifacts.runtime.too_large": "Запрос к приложению превышает допустимый размер.",
     "artifacts.runtime.build_failed": "Сборка приложения не удалась. Отправьте журнал агенту, чтобы он её исправил.",
-    "artifacts.runtime.start_failed": "Сервер приложения не запустился. Отправьте журнал агенту, чтобы он его исправил.",
     "artifacts.runtime.image_build_failed": "Сборка образа приложения не удалась. Отправьте журнал агенту, чтобы он её исправил.",
     "artifacts.runtime.image_unsupported": "Этот сервер не может собрать собственный образ для приложения.",
     "artifacts.runtime.network_unsupported": "Этот сервер не может дать приложению доступ к сети."

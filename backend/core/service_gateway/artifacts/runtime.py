@@ -1,15 +1,14 @@
-"""Run the app kind of artifact in a sandbox (SKY-1055).
+"""Build the app kind of artifact in a sandbox (SKY-1055).
 
 An ``app`` artifact's content is JSON: a ``manifest`` and a ``files`` tree of
-text files. The manifest picks one of two modes:
+text files. An app is a static bundle. A sandbox runs the build command once
+for each version, and Skynet keeps the output with the version. With no build
+command, the tree itself is the bundle and Skynet opens no sandbox. No box
+runs a server and no box opens a port.
 
-- ``bundle``: a sandbox runs the build command once for each version, and
-  Skynet keeps the output with the version and serves it to the frame. With
-  no build command, Skynet serves the tree itself and opens no sandbox.
-- ``server``: opening the artifact starts the start command in a sandbox,
-  and Skynet proxies the frame's requests to it. The browser never gets the
-  sandbox address. Skynet runs each request inside the box against
-  ``127.0.0.1``, because the box exposes no port.
+The pane shows the bundle's ``index.html`` in its sandboxed frame, as it shows
+an html artifact, and the frame loads the other files of the bundle from the
+frame route. The frame's data calls go through the artifact bridge.
 
 Boxes come from the protected runtime of the runs, so local mode uses the
 local Docker provider and every other deployment uses Vercel. The network is
@@ -17,9 +16,8 @@ off unless the manifest asks for it. Each box runs on the artifact's budget
 (SKY-1050), so its sandbox time is metered on the same path as a run's. A
 bespoke image builds on the image build path of the runs.
 
-A live server stops after ten minutes with no request; the next open starts
-it again. Only the process that started a server holds its session, so the
-sweep also stops, by tag, the servers that a restarted process left behind.
+The build claim is a database row, so two opens in two API processes never
+start two paid builds of one version.
 """
 
 from __future__ import annotations
@@ -31,18 +29,16 @@ import json
 import logging
 import mimetypes
 import posixpath
-import re
 import shlex
 import tempfile
 import threading
 import time
-import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import unquote
 
 from ...billing.artifact_budget import BudgetNeededError, CapReachedError, budget_state, has_funds
@@ -51,7 +47,6 @@ from ...billing.operation_pricing import ChargePolicy, image_build_usd, operatio
 from ...billing.protected_execution import protected_image
 from ...billing.runtime import BudgetRuntime, PaidResult
 from ...config import Settings
-from ...sandbox import sweep
 from ...sandbox.bridge import protected_runtime
 from ...sandbox.image_build import (
     CODEBUILD_PLATFORM,
@@ -66,11 +61,9 @@ from ...sandbox.image_build import (
 from ...sandbox.image_registry import image_owner, image_registry
 from ...storage.artifacts import (
     ArtifactRecord,
-    artifact_owner,
+    claim_runtime_build,
     find_runtime_job,
-    live_runtime_jobs,
     save_runtime_job,
-    touch_runtime_job,
 )
 from ...worker.repo_staging import _still_held, image_builder
 from ..optimization.blackbox.sandbox_contract import JOB_TAG, SandboxSession, SandboxSpec, UserImage
@@ -79,85 +72,27 @@ logger = logging.getLogger(__name__)
 
 MAX_TREE_BYTES = 50 * 1024 * 1024
 BUILD_TIMEOUT_SECONDS = 15 * 60
-IDLE_SECONDS = 10 * 60
 # A failure that is not the app's fault; the next open builds the version again.
 _TRANSIENT = "artifacts.runtime.unavailable"
 _KEPT_BUNDLES = 4
-MAX_SERVERS_PER_USER = 3
-# A box ends at this age; the next open after that starts a new one.
-SERVER_LIFETIME_SECONDS = 60 * 60
-START_TIMEOUT_SECONDS = 60
 # The kept output of a build sits in one database row, as base64.
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024
-MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-MAX_REQUEST_BYTES = 2 * 1024 * 1024
-REQUEST_TIMEOUT_SECONDS = 55
-# The ticket is in every URL of the frame, so it must outlast a long session in one page.
+# The ticket is in every URL the frame loads, so it must outlast a long session in one page.
 TICKET_SECONDS = 4 * 60 * 60
-SWEEP_SECONDS = 60
-# A request writes its time to the row at most this often, so a page that loads many files writes once.
-TOUCH_SECONDS = 30
+_ENTRY = "index.html"
 _LOG_TAIL_CHARS = 4000
 _APP_DIR = "app"
 _HELPER = ".skynet_runtime.py"
 _OUTPUT = ".skynet_output.json"
-_SERVER_LOG = ".skynet_server.log"
 _BUILD_LOG = ".skynet_build.log"
 # The app's commands run as the same user as the helper and can replace it, so
 # the box itself cuts every output the API reads to a size and to ASCII text.
 _ASCII = "LC_ALL=C tr -c '\\11\\12\\15\\40-\\176' '?'"
-_SERVER_LOG_TAIL = f"tail -c {_LOG_TAIL_CHARS} {_SERVER_LOG} | {_ASCII}"
-# The helper's exit code when nothing listens on the port: the server process ended.
-_REFUSED = 4
-_MANIFEST_KEYS = frozenset({"mode", "build", "output_dir", "start", "port", "image", "network"})
-# Only these request headers reach the app; credentials and cookies never do. Range stays out:
-# a partial answer needs Content-Range, and the body cut at MAX_RESPONSE_BYTES would break it.
-_FORWARD_HEADERS = ("accept", "accept-language", "content-type", "if-none-match", "if-modified-since")
-_RETURN_HEADERS = frozenset({"content-type", "content-language", "etag", "last-modified", "location"})
-# A URL scheme, as RFC 3986 defines it; a relative redirect has none.
-_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_MANIFEST_KEYS = frozenset({"mode", "build", "output_dir", "image", "network"})
 
-Mode = Literal["bundle", "server"]
-
-# The helper runs inside the box. It is the box's only way to the server, and
-# it follows no redirect, so a request never leaves ``127.0.0.1``.
+# The helper runs inside the box and packs the build output for the API.
 _HELPER_SOURCE = r"""
-import base64, http.client, json, os, sys, time
-
-
-def probe(port, seconds):
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request("GET", "/")
-            conn.getresponse().read(1)
-            return 0
-        except Exception:
-            time.sleep(0.5)
-    return 1
-
-
-def fetch(port, path, limit):
-    with open(path) as handle:
-        req = json.load(handle)
-    os.remove(path)
-    body = base64.b64decode(req["body"]) if req["body"] else None
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=req["timeout"])
-    try:
-        conn.connect()
-    except ConnectionRefusedError:
-        return 4
-    conn.request(req["method"], req["path"], body=body, headers=req["headers"])
-    res = conn.getresponse()
-    data = res.read(limit + 1)
-    print(json.dumps({
-        "status": res.status,
-        "headers": res.getheaders(),
-        "body": base64.b64encode(data[:limit]).decode(),
-        "truncated": len(data) > limit,
-    }))
-    return 0
+import base64, json, os, sys
 
 
 def pack(root, out, limit):
@@ -177,8 +112,8 @@ def pack(root, out, limit):
                 print("output is larger than the limit", file=sys.stderr)
                 return 3
             files[os.path.relpath(full, root).replace(os.sep, "/")] = base64.b64encode(data).decode()
-    if not files:
-        print(f"the output folder {root} is empty after the build", file=sys.stderr)
+    if "index.html" not in files:
+        print(f"the output folder {root} has no index.html after the build", file=sys.stderr)
         return 3
     with open(out, "w") as handle:
         json.dump(files, handle)
@@ -186,11 +121,7 @@ def pack(root, out, limit):
 
 
 if __name__ == "__main__":
-    mode = sys.argv[1]
-    if mode == "probe":
-        sys.exit(probe(int(sys.argv[2]), float(sys.argv[3])))
-    if mode == "fetch":
-        sys.exit(fetch(int(sys.argv[2]), sys.argv[3], int(sys.argv[4])))
+    # The build command passes the verb ``pack`` first.
     sys.exit(pack(sys.argv[2], sys.argv[3], int(sys.argv[4])))
 """
 
@@ -208,19 +139,15 @@ class ManifestError(ValueError):
         self.reason = reason
 
 
-class RuntimeLimitError(Exception):
-    """The user already has the most live servers."""
-
-
 class RuntimeFailedError(Exception):
-    """A typed failure of a build or a start."""
+    """A typed failure of a build."""
 
     def __init__(self, code: str, tail: str = "") -> None:
         """Keep the error code and the log tail.
 
         Args:
             code: An ``artifacts.runtime.*`` error code.
-            tail: The end of the build or server log.
+            tail: The end of the build log.
         """
         super().__init__(code)
         self.code = code
@@ -229,13 +156,10 @@ class RuntimeFailedError(Exception):
 
 @dataclass(frozen=True)
 class Manifest:
-    """How an app artifact builds and runs."""
+    """How an app artifact builds."""
 
-    mode: Mode
     build: str | None = None
     output_dir: str = "."
-    start: str | None = None
-    port: int | None = None
     dockerfile: str | None = None
     network: bool = False
 
@@ -254,7 +178,6 @@ class RuntimeState:
 
     state: str
     version: int
-    mode: Mode
     network: bool
     error_code: str | None = None
     log_tail: str | None = None
@@ -267,26 +190,6 @@ class FrameResponse:
     status: int
     body: bytes
     headers: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass
-class _Live:
-    """One server that this process started."""
-
-    job_id: str
-    username: str
-    artifact_id: str
-    version: int
-    tag: str
-    port: int
-    network: bool
-    budget_id: str | None
-    state: str = "starting"
-    session: SandboxSession | None = None
-    error_code: str | None = None
-    tail: str = ""
-    last_used: float = field(default_factory=time.monotonic)
-    last_touch: float = field(default_factory=time.monotonic)
 
 
 def _safe_path(value: object, what: str, *, allow_dot: bool = False) -> str:
@@ -373,9 +276,9 @@ def parse_app(content: str) -> AppSource:
     both = sorted(folders & set(files))
     if both:
         raise ManifestError(f"the file {both[0]} is also a folder in the tree")
-    mode = raw.get("mode")
-    if mode not in ("bundle", "server"):
-        raise ManifestError("mode must be bundle or server")
+    # A server would need an open port in the box, and no box opens one.
+    if raw.get("mode", "bundle") != "bundle":
+        raise ManifestError("an app is a static bundle; mode must be bundle")
     build = _command(raw.get("build"), "build")
     network = raw.get("network", False)
     if not isinstance(network, bool):
@@ -388,22 +291,12 @@ def parse_app(content: str) -> AppSource:
         dockerfile = _safe_path(image["dockerfile"], "image.dockerfile")
         if dockerfile not in files:
             raise ManifestError(f"the Dockerfile {dockerfile} is not in the tree")
-    if mode == "bundle":
-        if "start" in raw or "port" in raw:
-            raise ManifestError("a bundle has no start command and no port")
-        output = _safe_path(raw.get("output_dir", "dist" if build else "."), "output_dir", allow_dot=True)
-        if build is None and dockerfile is not None:
-            raise ManifestError("a bundle with a Dockerfile needs a build command")
-        return AppSource(Manifest("bundle", build, output, dockerfile=dockerfile, network=network), files)
-    if "output_dir" in raw:
-        raise ManifestError("a server has no output_dir")
-    start = _command(raw.get("start"), "start")
-    if start is None:
-        raise ManifestError("a server needs a start command")
-    port = raw.get("port")
-    if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
-        raise ManifestError("port must be a number from 1024 to 65535")
-    return AppSource(Manifest("server", build, start=start, port=port, dockerfile=dockerfile, network=network), files)
+    output = _safe_path(raw.get("output_dir", "dist" if build else "."), "output_dir", allow_dot=True)
+    if build is None and dockerfile is not None:
+        raise ManifestError("an app with a Dockerfile needs a build command")
+    if build is None and (_ENTRY if output == "." else posixpath.join(output, _ENTRY)) not in files:
+        raise ManifestError(f"an app with no build command needs {_ENTRY} in output_dir")
+    return AppSource(Manifest(build, output, dockerfile=dockerfile, network=network), files)
 
 
 def _ticket_key(settings: Settings) -> bytes:
@@ -534,28 +427,6 @@ def _tail(*texts: str) -> str:
     return log_tail("\n".join(text for text in texts if text))[-_LOG_TAIL_CHARS:]
 
 
-def _app_location(value: str, base: str) -> str | None:
-    """Keep a redirect from the app only when it stays inside the frame.
-
-    Browsers drop spaces and control characters from a URL and read a
-    backslash as a slash, so either one can turn a path into another host.
-
-    Args:
-        value: The app's ``Location`` header.
-        base: The frame's path prefix.
-
-    Returns:
-        The path under the frame's prefix, the relative value as it is, or
-        None when the value can lead out of the frame.
-    """
-    if "\\" in value or any(ord(char) <= 0x20 or ord(char) == 0x7F for char in value):
-        return None
-    if value.startswith("/"):
-        # An absolute path in the app is relative to the frame's prefix, not the API root.
-        return None if value.startswith("//") else base.rstrip("/") + value
-    return None if _SCHEME.match(value) else value
-
-
 def _content_type(path: str) -> str:
     """Guess the content type of a served file.
 
@@ -570,7 +441,7 @@ def _content_type(path: str) -> str:
 
 
 class ArtifactRuntime:
-    """Builds, starts, proxies and stops the app artifacts of this process."""
+    """Builds the app artifacts and serves their built files."""
 
     def __init__(
         self,
@@ -580,7 +451,6 @@ class ArtifactRuntime:
         open_box: Callable[[SandboxSpec, BudgetRuntime | None], SandboxSession] | None = None,
         builder: Callable[[], ImageBuilder | None] | None = None,
         spawn: Callable[[Callable[[], None]], None] | None = None,
-        stop_tag: Callable[[str], int | None] | None = None,
     ) -> None:
         """Bind the runtime to the store and the deployment.
 
@@ -590,8 +460,7 @@ class ArtifactRuntime:
             settings: The app settings.
             open_box: Opens a box for a spec on a budget; the protected runtime when None.
             builder: Returns the image builder; the runs' builder when None.
-            spawn: Runs a start or a build in the background; a daemon thread when None.
-            stop_tag: Stops the boxes with a tag; the sandbox sweep when None.
+            spawn: Runs a build in the background; a daemon thread when None.
         """
         self._store = job_store
         self._engine = job_store.engine
@@ -599,13 +468,9 @@ class ArtifactRuntime:
         self._open_box = open_box or self._protected_box
         self._builder = builder or (lambda: image_builder(settings))
         self._spawn = spawn or (lambda work: threading.Thread(target=work, daemon=True).start())
-        self._stop_tag = stop_tag or self._sweep_tag
         self._lock = threading.Lock()
-        self._live: dict[str, _Live] = {}
-        self._builds: set[tuple[str, int]] = set()
         # Built bundles do not change, so a frame's many file requests decode the output once.
         self._bundles: OrderedDict[tuple[str, int], dict[str, Any]] = OrderedDict()
-        self._sweeper: threading.Thread | None = None
 
     def _protected_box(self, spec: SandboxSpec, budget: BudgetRuntime | None) -> SandboxSession:
         """Open a box on the protected runtime of the runs.
@@ -624,19 +489,6 @@ class ArtifactRuntime:
         if image is None:
             raise RuntimeFailedError("artifacts.runtime.unavailable")
         return protected_runtime(self._settings, image=image, budget=budget).open(spec)
-
-    def _sweep_tag(self, tag: str) -> int | None:
-        """Stop the boxes with one tag on this deployment's provider.
-
-        Args:
-            tag: The box tag.
-
-        Returns:
-            The number of boxes stopped.
-        """
-        return sweep.stop_sandboxes_by_tag(
-            [tag], local_mode=self._settings.local_mode, docker_bin=self._settings.docker_bin
-        )
 
     def _budget(self, artifact: ArtifactRecord) -> BudgetRuntime:
         """Return the artifact's budget runtime for sandbox time.
@@ -874,6 +726,20 @@ class ArtifactRuntime:
         if not result.ok:
             raise RuntimeFailedError("artifacts.runtime.build_failed", _tail(result.stdout, result.stderr))
 
+    @staticmethod
+    def _stale_before() -> datetime:
+        """Return the time before which a "building" row is a lost build.
+
+        A build that runs ends by the image build timeout, the build timeout
+        and the box's lifetime, so an older "building" row belongs to a
+        process that stopped.
+
+        Returns:
+            The cutoff.
+        """
+        limit = BuildLimits.from_settings().timeout_seconds + BUILD_TIMEOUT_SECONDS + 600
+        return datetime.now(UTC) - timedelta(seconds=limit)
+
     def state(self, artifact: ArtifactRecord, version: int, content: str) -> RuntimeState:
         """Read the state of one version with no side effect.
 
@@ -889,29 +755,18 @@ class ArtifactRuntime:
             ManifestError: The content is not a valid app.
         """
         app = parse_app(content)
-        base = RuntimeState("stopped", version, app.manifest.mode, app.manifest.network)
-        if app.manifest.mode == "bundle":
-            if app.manifest.build is None:
-                return replace(base, state="built")
-            row = find_runtime_job(self._engine, artifact.id, "build", version)
-            with self._lock:
-                running = (artifact.id, version) in self._builds
-            # A restart leaves its build "building"; "stopped" makes the pane open it again.
-            if row is None or (row.status == "building" and not running):
-                return replace(base, state="stopped")
-            tail = (row.result or {}).get("log_tail")
-            return replace(base, state=row.status, error_code=row.error_code, log_tail=tail)
-        with self._lock:
-            live = self._live.get(artifact.id)
-            if live is not None and live.version == version:
-                return replace(base, state=live.state, error_code=live.error_code, log_tail=live.tail or None)
-        row = find_runtime_job(self._engine, artifact.id, "server", version)
-        if row is None or row.status != "stopped":
+        base = RuntimeState("built", version, app.manifest.network)
+        if app.manifest.build is None:
             return base
-        return replace(base, error_code=row.error_code, log_tail=(row.result or {}).get("log_tail"))
+        row = find_runtime_job(self._engine, artifact.id, "build", version)
+        # A stopped process leaves its build "building"; "stopped" makes the pane open it again.
+        if row is None or (row.status == "building" and row.updated_at < self._stale_before()):
+            return replace(base, state="stopped")
+        tail = (row.result or {}).get("log_tail")
+        return replace(base, state=row.status, error_code=row.error_code, log_tail=tail)
 
     def open(self, artifact: ArtifactRecord, version: int, content: str) -> RuntimeState:
-        """Start the build or the server of one version, or return the one that runs.
+        """Start the build of one version once, or return its kept state.
 
         Args:
             artifact: The artifact.
@@ -919,61 +774,34 @@ class ArtifactRuntime:
             content: The version's content.
 
         Returns:
-            The state after the call: ``building`` or ``starting`` while the
-            background work runs.
+            The state after the call: ``building`` while the build runs.
 
         Raises:
             ManifestError: The content is not a valid app.
             BudgetNeededError: The artifact has no budget yet.
             AccountFundsError: The account has no funds for a budget.
             CapReachedError: The budget is spent to its cap.
-            RuntimeLimitError: The user already has the most live servers.
         """
         app = parse_app(content)
-        self.start_sweeper()
-        if app.manifest.mode == "bundle":
-            return self._open_bundle(artifact, version, app)
-        return self._open_server(artifact, version, app)
-
-    def _open_bundle(self, artifact: ArtifactRecord, version: int, app: AppSource) -> RuntimeState:
-        """Start the build of a version once, or return its kept state.
-
-        Args:
-            artifact: The artifact.
-            version: The version number.
-            app: The app.
-
-        Returns:
-            The build state.
-        """
-        base = RuntimeState("built", version, "bundle", app.manifest.network)
+        base = RuntimeState("built", version, app.manifest.network)
         if app.manifest.build is None:
             return base
-        key = (artifact.id, version)
-        # The key is taken before the row is read, so two opens never start two paid builds.
-        with self._lock:
-            if key in self._builds:
-                return replace(base, state="building")
-            self._builds.add(key)
-        try:
-            row = find_runtime_job(self._engine, artifact.id, "build", version)
-            # A "building" row is stale here: this process holds the key. A transient
-            # failure is not the app's fault, so the next open builds again.
-            if row is not None and row.status != "building" and row.error_code != _TRANSIENT:
-                with self._lock:
-                    self._builds.discard(key)
-                return replace(
-                    base, state=row.status, error_code=row.error_code, log_tail=(row.result or {}).get("log_tail")
-                )
-            budget = self._budget(artifact)
-            request = {"runtime": "build", "version": version}
-            job_id = save_runtime_job(
-                self._engine, artifact_id=artifact.id, username=artifact.username, request=request, status="building"
+        row = find_runtime_job(self._engine, artifact.id, "build", version)
+        stale = self._stale_before()
+        if row is not None and row.status == "building" and row.updated_at >= stale:
+            return replace(base, state="building")
+        # A transient failure is not the app's fault, so the next open builds again.
+        if row is not None and row.status != "building" and row.error_code != _TRANSIENT:
+            return replace(
+                base, state=row.status, error_code=row.error_code, log_tail=(row.result or {}).get("log_tail")
             )
-        except BaseException:
-            with self._lock:
-                self._builds.discard(key)
-            raise
+        budget = self._budget(artifact)
+        request = {"runtime": "build", "version": version}
+        job_id = claim_runtime_build(
+            self._engine, artifact_id=artifact.id, username=artifact.username, version=version, fresh_after=stale
+        )
+        if job_id is None:
+            return replace(base, state="building")
 
         def work() -> None:
             """Build the version and keep its output or its failure."""
@@ -982,22 +810,16 @@ class ArtifactRuntime:
             except Exception:
                 logger.exception("An artifact build failed to run")
                 status, result, code = "build_failed", {"log_tail": ""}, _TRANSIENT
-            # The key is held until the row is final: a free key with a "building" row reads
-            # as a restart's stale build, and the next open would pay for a second build.
-            try:
-                save_runtime_job(
-                    self._engine,
-                    artifact_id=artifact.id,
-                    username=artifact.username,
-                    request=request,
-                    status=status,
-                    job_id=job_id,
-                    result=result,
-                    error_code=code,
-                )
-            finally:
-                with self._lock:
-                    self._builds.discard(key)
+            save_runtime_job(
+                self._engine,
+                artifact_id=artifact.id,
+                username=artifact.username,
+                request=request,
+                status=status,
+                job_id=job_id,
+                result=result,
+                error_code=code,
+            )
 
         self._spawn(work)
         return replace(base, state="building")
@@ -1036,326 +858,41 @@ class ArtifactRuntime:
         finally:
             session.close()
 
-    def _open_server(self, artifact: ArtifactRecord, version: int, app: AppSource) -> RuntimeState:
-        """Start the server of a version, or return the one that runs.
+    def entry(self, artifact: ArtifactRecord, version: int, content: str) -> str | None:
+        """Return the bundle's ``index.html`` of a built version, which the pane shows in its frame.
 
         Args:
             artifact: The artifact.
             version: The version number.
-            app: The app.
+            content: The version's content.
 
         Returns:
-            The server state.
+            The page's text, or None when the version is not built.
+
+        Raises:
+            ManifestError: The content is not a valid app.
         """
-        base = RuntimeState("starting", version, "server", app.manifest.network)
-        if (running := self._running(artifact.id, version)) is not None:
-            return replace(base, state=running)
-        budget = self._budget(artifact)
-        tag = f"artifact-server-{uuid.uuid4().hex}"
-        request = {"runtime": "server", "version": version, "tag": tag}
-        port = app.manifest.port or 0
-        entry = _Live("", artifact.username, artifact.id, version, tag, port, app.manifest.network, artifact.budget_id)
-        # The check and the reservation share one lock hold, so two opens cannot pass the
-        # limit together or start two servers for one artifact.
-        with self._lock:
-            live = self._live.get(artifact.id)
-            if live is not None and live.version == version and live.state in ("starting", "live"):
-                live.last_used = time.monotonic()
-                return replace(base, state=live.state)
-            mine = {
-                held.artifact_id
-                for held in self._live.values()
-                if held.username == artifact.username
-                and held.artifact_id != artifact.id
-                and held.state in ("starting", "live")
-            }
-            if len(mine) >= MAX_SERVERS_PER_USER:
-                raise RuntimeLimitError
-            old = self._live.pop(artifact.id, None)
-            self._live[artifact.id] = entry
-        try:
-            if old is not None:
-                self._retire(old, None)
-            # One server per artifact: any other live row of it is a restart's orphan. Rows of
-            # the user's other artifacts stay; a concurrent open may have just saved one.
-            for row in live_runtime_jobs(self._engine, username=artifact.username):
-                if row.artifact_id != artifact.id:
-                    continue
-                # A newer open of another version may hold the slot and its row by now.
-                with self._lock:
-                    held = any(other.tag == (row.request or {}).get("tag") for other in self._live.values())
-                if not held:
-                    self._stop_row(row.id, row.request, row.artifact_id, row.username)
-            job_id = save_runtime_job(
-                self._engine, artifact_id=artifact.id, username=artifact.username, request=request, status="starting"
-            )
-        except BaseException:
-            with self._lock:
-                if self._live.get(artifact.id) is entry:
-                    del self._live[artifact.id]
-            raise
-        with self._lock:
-            entry.job_id = job_id
+        app = parse_app(content)
+        answer = self._serve_bundle(artifact, version, app, "GET", _ENTRY)
+        return answer.body.decode("utf-8", "replace") if answer.status == 200 else None
 
-        def work() -> None:
-            """Start the server and wait until it answers."""
-            try:
-                session = self._open(tag, job_id, app, budget, SERVER_LIFETIME_SECONDS)
-            except RuntimeFailedError as failure:
-                self._fail(entry, failure)
-                return
-            except Exception:
-                logger.exception("An artifact server failed to start")
-                self._fail(entry, RuntimeFailedError("artifacts.runtime.unavailable"))
-                return
-            with self._lock:
-                entry.session = session
-                current = self._live.get(artifact.id) is entry
-            if not current:
-                # A newer open replaced this server while its box opened.
-                session.close()
-                return
-            try:
-                if app.manifest.build:
-                    self._run_build(session, app.manifest.build)
-                start = shlex.quote(app.manifest.start or "")
-                session.run(f"cd {_APP_DIR} && (nohup sh -c {start} > ../{_SERVER_LOG} 2>&1 &)", timeout_seconds=30)
-                ready = session.run(
-                    f"python3 {_HELPER} probe {port} {START_TIMEOUT_SECONDS} > /dev/null 2>&1",
-                    timeout_seconds=START_TIMEOUT_SECONDS + 15,
-                )
-                if not ready.ok:
-                    log = session.run(_SERVER_LOG_TAIL, timeout_seconds=30)
-                    raise RuntimeFailedError("artifacts.runtime.start_failed", _tail(log.stdout))
-            except RuntimeFailedError as failure:
-                self._fail(entry, failure)
-                return
-            except Exception:
-                logger.exception("An artifact server failed to start")
-                self._fail(entry, RuntimeFailedError("artifacts.runtime.unavailable"))
-                return
-            with self._lock:
-                current = self._live.get(artifact.id) is entry
-                if current:
-                    entry.state = "live"
-                    entry.last_used = time.monotonic()
-            if not current:
-                session.close()
-                return
-            save_runtime_job(
-                self._engine,
-                artifact_id=artifact.id,
-                username=artifact.username,
-                request=request,
-                status="live",
-                job_id=job_id,
-            )
-
-        self._spawn(work)
-        with self._lock:
-            return replace(base, state=entry.state, error_code=entry.error_code, log_tail=entry.tail or None)
-
-    def _running(self, artifact_id: str, version: int) -> str | None:
-        """Mark a server of this version used, and return its state, when it starts or runs.
-
-        Args:
-            artifact_id: The artifact.
-            version: The version number.
-
-        Returns:
-            ``starting`` or ``live``, or None when no such server runs here.
-        """
-        with self._lock:
-            live = self._live.get(artifact_id)
-            if live is None or live.version != version or live.state not in ("starting", "live"):
-                return None
-            live.last_used = time.monotonic()
-            return live.state
-
-    def _fail(self, entry: _Live, failure: RuntimeFailedError) -> None:
-        """Stop a server whose start failed, and keep why.
-
-        Args:
-            entry: The server.
-            failure: The typed failure.
-        """
-        with self._lock:
-            entry.state = "failed"
-            entry.error_code = failure.code
-            entry.tail = failure.tail
-            session, entry.session = entry.session, None
-        if session is not None:
-            session.close()
-        self._save_stopped(entry, failure.code, failure.tail)
-
-    def _save_stopped(self, entry: _Live, code: str | None, tail: str = "") -> None:
-        """Mark a server's row stopped.
-
-        Args:
-            entry: The server.
-            code: Why it stopped, or None for an idle stop.
-            tail: The end of its log.
-        """
-        save_runtime_job(
-            self._engine,
-            artifact_id=entry.artifact_id,
-            username=entry.username,
-            request={"runtime": "server", "version": entry.version, "tag": entry.tag},
-            status="stopped",
-            job_id=entry.job_id,
-            result={"log_tail": tail} if tail else None,
-            error_code=code,
-        )
-
-    def _stop_row(self, job_id: str, request: Mapping[str, Any], artifact_id: str, username: str) -> None:
-        """Stop the boxes of a server row that no session here holds, and mark it stopped.
-
-        Args:
-            job_id: The row.
-            request: The row's request, which names the box tag.
-            artifact_id: The artifact.
-            username: The owner.
-        """
-        tag = request.get("tag")
-        if isinstance(tag, str):
-            try:
-                self._stop_tag(tag)
-            except Exception:
-                logger.exception("The sweep of artifact server %s failed", job_id)
-        save_runtime_job(
-            self._engine,
-            artifact_id=artifact_id,
-            username=username,
-            request=dict(request),
-            status="stopped",
-            job_id=job_id,
-        )
-
-    def stop(self, artifact_id: str, code: str | None = None, *, entry: _Live | None = None) -> None:
-        """Stop the server of an artifact that this process started.
-
-        Args:
-            artifact_id: The artifact.
-            code: Why it stopped, or None for an idle stop.
-            entry: Stop only this server; a newer server of the artifact keeps running.
-        """
-        with self._lock:
-            current = self._live.get(artifact_id)
-            if current is None or (entry is not None and current is not entry):
-                return
-            del self._live[artifact_id]
-        self._retire(current, code)
-
-    def _retire(self, entry: _Live, code: str | None) -> None:
-        """Close the box of a server that left the registry, and mark its row stopped.
-
-        Args:
-            entry: The server, already out of the registry.
-            code: Why it stopped, or None for an idle stop.
-        """
-        with self._lock:
-            session, entry.session = entry.session, None
-            failed = entry.state == "failed"
-            entry.state = "stopped"
-        if session is not None:
-            try:
-                session.close()
-            except Exception:
-                logger.exception("An artifact server did not close")
-        # A failed start already saved its row with the failure code and log tail.
-        if not failed and entry.job_id:
-            self._save_stopped(entry, code)
-
-    def sweep(self, *, now: float | None = None) -> int:
-        """Stop idle servers, servers whose artifact is gone and servers a restart left behind.
-
-        Args:
-            now: The monotonic time; the clock when None.
-
-        Returns:
-            The number of servers stopped.
-        """
-        clock = time.monotonic() if now is None else now
-        with self._lock:
-            entries = list(self._live.values())
-        stopped = 0
-        for entry in entries:
-            gone = artifact_owner(self._engine, entry.artifact_id) is None
-            # A start ends by its own build and probe timeouts, so only a live server goes idle.
-            if gone or (entry.state == "live" and clock - entry.last_used > IDLE_SECONDS):
-                if gone:
-                    with self._lock:
-                        if self._live.get(entry.artifact_id) is not entry:
-                            continue
-                        del self._live[entry.artifact_id]
-                        session, entry.session = entry.session, None
-                    if session is not None:
-                        session.close()
-                    else:
-                        self._stop_tag(entry.tag)
-                else:
-                    with self._lock:
-                        if self._live.get(entry.artifact_id) is not entry:
-                            continue
-                    self.stop(entry.artifact_id, entry=entry)
-                stopped += 1
-        with self._lock:
-            held = {entry.tag for entry in self._live.values()}
-        cutoff = datetime.now(UTC) - timedelta(seconds=IDLE_SECONDS)
-        for row in live_runtime_jobs(self._engine):
-            if (row.request or {}).get("tag") not in held and row.updated_at < cutoff:
-                self._stop_row(row.id, row.request, row.artifact_id, row.username)
-                stopped += 1
-        return stopped
-
-    def start_sweeper(self) -> None:
-        """Start the background sweep of this process once; a second call does nothing."""
-        with self._lock:
-            if self._sweeper is not None and self._sweeper.is_alive():
-                return
-
-            def loop() -> None:
-                """Sweep once a minute while the process runs."""
-                while True:
-                    time.sleep(SWEEP_SECONDS)
-                    try:
-                        self.sweep()
-                    except Exception:
-                        logger.exception("The artifact server sweep failed")
-
-            self._sweeper = threading.Thread(target=loop, name="artifact-runtime-sweep", daemon=True)
-            self._sweeper.start()
-
-    def serve(
-        self,
-        artifact: ArtifactRecord,
-        version: int,
-        content: str,
-        method: str,
-        path: str,
-        headers: Mapping[str, str],
-        body: bytes,
-        base: str,
-    ) -> FrameResponse:
-        """Answer one frame request from a built bundle or a live server.
+    def serve(self, artifact: ArtifactRecord, version: int, content: str, method: str, path: str) -> FrameResponse:
+        """Answer one request of the frame with a file of the built bundle.
 
         Args:
             artifact: The artifact.
             version: The version the ticket opens.
             content: The version's content.
             method: The HTTP method.
-            path: The path in the app, with its query.
-            headers: The request headers.
-            body: The request body.
-            base: The frame's path prefix, for a redirect inside the app.
+            path: The path in the bundle, with its query.
 
         Returns:
-            The response; 409 when the version is not built or not live.
+            The response; 409 when the version is not built.
+
+        Raises:
+            ManifestError: The content is not a valid app.
         """
-        app = parse_app(content)
-        if app.manifest.mode == "bundle":
-            return self._serve_bundle(artifact, version, app, method, path)
-        return self._proxy(artifact, version, method, path, headers, body, base)
+        return self._serve_bundle(artifact, version, parse_app(content), method, path)
 
     def _serve_bundle(
         self, artifact: ArtifactRecord, version: int, app: AppSource, method: str, path: str
@@ -1418,120 +955,3 @@ class ArtifactRuntime:
             while len(self._bundles) > _KEPT_BUNDLES:
                 self._bundles.popitem(last=False)
         return files
-
-    def _proxy(
-        self,
-        artifact: ArtifactRecord,
-        version: int,
-        method: str,
-        path: str,
-        headers: Mapping[str, str],
-        body: bytes,
-        base: str,
-    ) -> FrameResponse:
-        """Run one request against the live server, inside its box.
-
-        Args:
-            artifact: The artifact.
-            version: The version.
-            method: The HTTP method.
-            path: The path in the app, with its query.
-            headers: The request headers.
-            body: The request body.
-            base: The frame's path prefix.
-
-        Returns:
-            The server's response, 409 when it is not live or its process ended, or 502 when the request failed.
-        """
-        with self._lock:
-            entry = self._live.get(artifact.id)
-            if entry is None or entry.version != version or entry.state != "live" or entry.session is None:
-                return FrameResponse(409, b"")
-            session = entry.session
-            now = time.monotonic()
-            entry.last_used = now
-            touch = now - entry.last_touch > TOUCH_SECONDS
-            if touch:
-                entry.last_touch = now
-        if touch:
-            touch_runtime_job(self._engine, entry.job_id)
-        if len(body) > MAX_REQUEST_BYTES:
-            return FrameResponse(413, b"")
-        forwarded = {name: value for name, value in headers.items() if name.lower() in _FORWARD_HEADERS}
-        request = {
-            "method": method,
-            "path": "/" + path.lstrip("/"),
-            "headers": forwarded,
-            "body": base64.b64encode(body).decode() if body else "",
-            "timeout": REQUEST_TIMEOUT_SECONDS,
-        }
-        name = f".skynet_req_{uuid.uuid4().hex}.json"
-        try:
-            session.write_files({name: json.dumps(request)})
-            result = session.run(
-                # Base64 makes the body a third larger; the headers fit in the rest.
-                _bounded(
-                    f"python3 {_HELPER} fetch {entry.port} {name} {MAX_RESPONSE_BYTES}",
-                    2 * MAX_RESPONSE_BYTES,
-                    f"{name}.out",
-                ),
-                timeout_seconds=REQUEST_TIMEOUT_SECONDS + 5,
-            )
-        except Exception as error:
-            self._lost(entry, error)
-            return FrameResponse(409, b"")
-        if result.exit_code == _REFUSED:
-            # A crashed server would stay "live" and answer 502 forever; failed lets the pane start it again.
-            try:
-                tail = _tail(session.run(_SERVER_LOG_TAIL, timeout_seconds=30).stdout)
-            except Exception:
-                tail = ""
-            self._fail(entry, RuntimeFailedError("artifacts.runtime.start_failed", tail))
-            return FrameResponse(409, b"")
-        if not result.ok:
-            return FrameResponse(502, b"")
-        try:
-            answer = json.loads(result.stdout.strip().splitlines()[-1])
-            data = base64.b64decode(answer["body"])
-            status = int(answer["status"])
-            pairs = answer.get("headers", [])
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-            return FrameResponse(502, b"")
-        # The app can replace the helper, so the answer's shape is not trusted.
-        if not 100 <= status <= 599 or not isinstance(pairs, list):
-            return FrameResponse(502, b"")
-        kept: dict[str, str] = {}
-        for pair in pairs:
-            if not isinstance(pair, list) or len(pair) != 2:
-                continue
-            key, value = str(pair[0]).lower(), str(pair[1])
-            if key not in _RETURN_HEADERS or "\r" in value or "\n" in value:
-                continue
-            if key == "location":
-                location = _app_location(value, base)
-                if location is None:
-                    continue
-                value = location
-            kept[key] = value
-        return FrameResponse(status, data, kept)
-
-    def _lost(self, entry: _Live, error: BaseException) -> None:
-        """Stop a server whose box no longer answers, and keep why.
-
-        A box at its budget cap ends at its funded limit, so a failed call
-        with a spent budget is the cap stop.
-
-        Args:
-            entry: The server.
-            error: The failure of the call into the box.
-        """
-        logger.info("An artifact server stopped answering: %s", error)
-        code = "artifacts.runtime.unavailable"
-        if entry.budget_id is not None:
-            try:
-                state = budget_state(BudgetService(engine=self._engine).get(entry.budget_id, entry.username))
-                if state.spent_cents >= state.cap_cents:
-                    code = "artifacts.runtime.cap_reached"
-            except Exception:
-                logger.exception("The budget of a stopped artifact server did not load")
-        self.stop(entry.artifact_id, code, entry=entry)

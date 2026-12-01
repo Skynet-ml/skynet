@@ -49,29 +49,6 @@ def stop_job_sandboxes(job_id: str, *, local_mode: bool, docker_bin: str) -> int
     return sync_bridge.run(functools.partial(sweep, job_id, **options))
 
 
-def stop_sandboxes_by_tag(tags: list[str], *, local_mode: bool, docker_bin: str) -> int:
-    """Stop the boxes of several tags, so one failed tag does not keep the others running.
-
-    The artifact runtime (SKY-1055) uses this for the servers that a
-    restarted process left behind.
-
-    Args:
-        tags: The box tags to stop.
-        local_mode: Sweep the local Docker provider instead of Vercel.
-        docker_bin: The Docker CLI path; only the Docker provider uses it.
-
-    Returns:
-        The number of boxes stopped.
-    """
-    stopped = 0
-    for tag in tags:
-        try:
-            stopped += stop_job_sandboxes(tag, local_mode=local_mode, docker_bin=docker_bin) or 0
-        except Exception:
-            logger.exception("The sandbox sweep of tag %s failed", tag)
-    return stopped
-
-
 def remove_idle_sandbox_networks(docker_bin: str) -> int:
     """Remove the local Docker sandbox networks that no container uses.
 

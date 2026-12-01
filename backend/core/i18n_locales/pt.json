@@ -495,12 +495,9 @@
     "artifacts.runtime.invalid_manifest": "O manifesto do aplicativo não é válido: {reason}",
     "artifacts.runtime.budget_needed": "Este aplicativo não tem orçamento. Defina um limite no chat e depois abra o aplicativo de novo.",
     "artifacts.runtime.cap_reached": "Este aplicativo gastou {spent_cents} centavos do seu limite de {cap_cents} centavos. Aumente o limite no chat e depois abra o aplicativo de novo.",
-    "artifacts.runtime.limit_reached": "Você já tem {limit} aplicativos em execução. Feche um e tente de novo.",
     "artifacts.runtime.unavailable": "O aplicativo não está disponível agora. Tente de novo.",
     "artifacts.runtime.ticket": "O link do aplicativo expirou. Abra o aplicativo de novo.",
-    "artifacts.runtime.too_large": "A solicitação ao aplicativo passa do limite de tamanho.",
     "artifacts.runtime.build_failed": "O build do aplicativo falhou. Envie o log ao agente para corrigi-lo.",
-    "artifacts.runtime.start_failed": "O servidor do aplicativo não iniciou. Envie o log ao agente para corrigi-lo.",
     "artifacts.runtime.image_build_failed": "O build da imagem do aplicativo falhou. Envie o log ao agente para corrigi-lo.",
     "artifacts.runtime.image_unsupported": "Este servidor não consegue criar uma imagem personalizada para o aplicativo.",
     "artifacts.runtime.network_unsupported": "Este servidor não consegue dar acesso à rede ao aplicativo."

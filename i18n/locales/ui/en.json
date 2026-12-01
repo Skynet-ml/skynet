@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.deny": "Deny",
   "artifacts.question.connector.tool.browse": "list files",
   "artifacts.question.connector.tool.preview": "preview rows",
-  "artifacts.runtime.starting": "Starting the app…",
   "artifacts.runtime.building": "Building the app…",
   "artifacts.runtime.network_on": "Network on",
-  "artifacts.runtime.network_on_hint": "This app can reach the internet.",
-  "artifacts.runtime.idle_stopped": "The app stopped after 10 minutes with no use.",
-  "artifacts.runtime.open_again": "Open again"
+  "artifacts.runtime.network_on_hint": "The app's build can reach the internet."
 }

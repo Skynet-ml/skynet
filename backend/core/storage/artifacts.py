@@ -812,16 +812,15 @@ class ArtifactStore:
             session.commit()
 
 
-# The app runtime (SKY-1055) keeps its builds and live servers as
-# ``artifact_jobs`` rows. Each row's request names its ``runtime``, so the
-# background jobs of other issues can share the table. Its statuses never use
-# ``queued`` or ``running``, which those jobs use.
-RUNTIME_LIVE_STATUSES = ("starting", "live")
+# The app runtime (SKY-1055) keeps its builds as ``artifact_jobs`` rows. Each
+# row's request names its ``runtime``, so the background jobs of other issues
+# can share the table. Its statuses never use ``queued`` or ``running``, which
+# those jobs use.
 
 
 @dataclass(frozen=True)
 class RuntimeJobRecord:
-    """One build or live server of an app artifact."""
+    """One build of an app artifact."""
 
     id: str
     artifact_id: str
@@ -877,7 +876,7 @@ def find_runtime_job(engine: Engine, artifact_id: str, runtime: str, version: in
     Args:
         engine: The engine that holds the artifact tables.
         artifact_id: The artifact.
-        runtime: ``build`` or ``server``.
+        runtime: The row kind; ``build`` for a build.
         version: The version number.
 
     Returns:
@@ -941,33 +940,44 @@ def save_runtime_job(
         return row.id
 
 
-def touch_runtime_job(engine: Engine, job_id: str) -> None:
-    """Record a request to a live server, so the idle sweep keeps it.
+def claim_runtime_build(
+    engine: Engine, *, artifact_id: str, username: str, version: int, fresh_after: datetime
+) -> str | None:
+    """Claim the build of one version, so two opens in any processes start one paid build.
+
+    Each opener inserts its own "building" row and commits it. Then the
+    oldest fresh "building" row of the version wins. Every opener sees the
+    same oldest row, so only one of them builds. A loser deletes its row.
 
     Args:
         engine: The engine that holds the artifact tables.
-        job_id: The server's row.
-    """
-    with Session(engine) as session:
-        row = session.get(ArtifactJobModel, job_id)
-        if row is not None:
-            row.updated_at = datetime.now(UTC)
-            session.commit()
-
-
-def live_runtime_jobs(engine: Engine, *, username: str | None = None) -> list[RuntimeJobRecord]:
-    """Return the servers that are starting or live, of one user or of every user.
-
-    Args:
-        engine: The engine that holds the artifact tables.
-        username: The owner, or None for every owner.
+        artifact_id: The artifact.
+        username: The artifact's owner.
+        version: The version number.
+        fresh_after: A "building" row older than this belongs to a stopped process.
 
     Returns:
-        The rows whose request is a server and whose status is starting or live.
+        The new row id when this opener builds, or None when another build
+        runs or the artifact is gone.
     """
-    query = select(ArtifactJobModel).where(ArtifactJobModel.status.in_(RUNTIME_LIVE_STATUSES))
-    if username is not None:
-        query = query.where(ArtifactJobModel.username == username)
+    request = {"runtime": "build", "version": version}
+    job_id = save_runtime_job(engine, artifact_id=artifact_id, username=username, request=request, status="building")
     with Session(engine) as session:
-        rows = session.scalars(query)
-        return [_to_runtime_job(row) for row in rows if (row.request or {}).get("runtime") == "server"]
+        rows = session.execute(
+            select(ArtifactJobModel.id, ArtifactJobModel.request, ArtifactJobModel.updated_at)
+            .where(ArtifactJobModel.artifact_id == artifact_id, ArtifactJobModel.status == "building")
+            .order_by(ArtifactJobModel.created_at, ArtifactJobModel.id)
+        ).all()
+        for row_id, row_request, updated in rows:
+            updated = updated if updated.tzinfo else updated.replace(tzinfo=UTC)
+            if (row_request or {}).get("runtime") != "build" or (row_request or {}).get("version") != version:
+                continue
+            if updated < fresh_after:
+                continue
+            if row_id == job_id:
+                return job_id
+            session.execute(delete(ArtifactJobModel).where(ArtifactJobModel.id == job_id))
+            session.commit()
+            return None
+    # The artifact's delete removed the new row, so nothing builds.
+    return None

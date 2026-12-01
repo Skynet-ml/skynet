@@ -495,12 +495,9 @@
     "artifacts.runtime.invalid_manifest": "קובץ ההגדרות של האפליקציה לא תקין: {reason}",
     "artifacts.runtime.budget_needed": "לאפליקציה הזו אין תקציב. יש לקבוע תקרה, ואז לפתוח אותה שוב.",
     "artifacts.runtime.cap_reached": "האפליקציה הוציאה {spent_cents} סנט מתוך תקרה של {cap_cents} סנט. יש להעלות את התקרה בצ'אט, ואז לפתוח אותה שוב.",
-    "artifacts.runtime.limit_reached": "כבר פועלות {limit} אפליקציות שלך. יש לסגור אחת, ואז לנסות שוב.",
     "artifacts.runtime.unavailable": "האפליקציה לא זמינה כרגע. יש לנסות שוב.",
     "artifacts.runtime.ticket": "הקישור לאפליקציה פג. יש לפתוח אותה שוב.",
-    "artifacts.runtime.too_large": "הבקשה לאפליקציה גדולה מהמגבלה.",
     "artifacts.runtime.build_failed": "בניית האפליקציה נכשלה. יש לשלוח את היומן לסוכן כדי לתקן אותה.",
-    "artifacts.runtime.start_failed": "שרת האפליקציה לא עלה. יש לשלוח את היומן לסוכן כדי לתקן אותו.",
     "artifacts.runtime.image_build_failed": "בניית האימג' של האפליקציה נכשלה. יש לשלוח את היומן לסוכן כדי לתקן אותה.",
     "artifacts.runtime.image_unsupported": "השרת הזה לא יכול לבנות אימג' מותאם לאפליקציה.",
     "artifacts.runtime.network_unsupported": "השרת הזה לא יכול לתת לאפליקציה גישה לרשת."

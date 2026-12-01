@@ -495,12 +495,9 @@
     "artifacts.runtime.invalid_manifest": "應用程式嘅設定檔唔啱：{reason}",
     "artifacts.runtime.budget_needed": "呢個應用程式冇預算。喺對話入面設定一個上限，然後再開一次應用程式。",
     "artifacts.runtime.cap_reached": "呢個應用程式用咗 {spent_cents} 仙，上限係 {cap_cents} 仙。喺對話入面提高上限，然後再開一次應用程式。",
-    "artifacts.runtime.limit_reached": "你已經有 {limit} 個應用程式喺度行緊。閂咗其中一個，然後再試。",
     "artifacts.runtime.unavailable": "應用程式而家用唔到。請再試。",
     "artifacts.runtime.ticket": "應用程式嘅連結過咗期。再開一次應用程式。",
-    "artifacts.runtime.too_large": "傳畀應用程式嘅要求超過咗大小上限。",
     "artifacts.runtime.build_failed": "應用程式建立失敗。將記錄傳畀助理去修正。",
-    "artifacts.runtime.start_failed": "應用程式嘅伺服器冇啟動到。將記錄傳畀助理去修正。",
     "artifacts.runtime.image_build_failed": "應用程式嘅映像建立失敗。將記錄傳畀助理去修正。",
     "artifacts.runtime.image_unsupported": "呢部伺服器唔可以為應用程式建立自訂映像。",
     "artifacts.runtime.network_unsupported": "呢部伺服器唔可以俾應用程式上網。"

@@ -8,7 +8,7 @@ the Postgres cascade.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import Engine, create_engine, func, select
@@ -28,11 +28,10 @@ from ..artifacts import (
     ArtifactStore,
     ArtifactTextUnstorableError,
     artifact_owner,
+    claim_runtime_build,
     delete_conversation_artifacts,
     find_runtime_job,
-    live_runtime_jobs,
     save_runtime_job,
-    touch_runtime_job,
 )
 from ..models import (
     AgentConversationModel,
@@ -493,39 +492,56 @@ def test_runtime_rows_find_the_newest_row_of_a_version(engine: Engine) -> None:
     assert row.updated_at.tzinfo is not None
 
 
-def test_live_runtime_rows_are_the_starting_and_live_servers(engine: Engine) -> None:
-    """Only server rows that start or run count, per owner or for every owner (SKY-1055)."""
-    store = ArtifactStore(engine)
-    mine = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
-    theirs = store.create(_OTHER, conversation_id="chat-other", kind="app", title="t", content="{}")
-    server = {"runtime": "server", "version": 1, "tag": "t"}
-    live = save_runtime_job(engine, artifact_id=mine.id, username=_OWNER, request=server, status="live")
-    save_runtime_job(engine, artifact_id=mine.id, username=_OWNER, request=server, status="stopped")
-    save_runtime_job(engine, artifact_id=mine.id, username=_OWNER, request={"runtime": "build"}, status="building")
-    other = save_runtime_job(engine, artifact_id=theirs.id, username=_OTHER, request=server, status="starting")
-    assert [row.id for row in live_runtime_jobs(engine, username=_OWNER)] == [live]
-    assert {row.id for row in live_runtime_jobs(engine)} == {live, other}
-
-
-def test_touch_moves_the_time_and_a_deleted_row_is_kept_out(engine: Engine) -> None:
-    """A touch moves ``updated_at``; a change to a row the delete removed adds nothing (SKY-1055)."""
+def test_the_oldest_fresh_build_row_wins_the_claim(engine: Engine) -> None:
+    """The first opener builds; a second opener of the same version deletes its row (SKY-1055)."""
     store = ArtifactStore(engine)
     record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
-    server = {"runtime": "server", "version": 1}
-    job = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=server, status="live")
-    before = find_runtime_job(engine, record.id, "server", 1)
-    touch_runtime_job(engine, job)
-    after = find_runtime_job(engine, record.id, "server", 1)
-    assert before is not None
-    assert after is not None
-    assert after.updated_at >= before.updated_at
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    first = claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
+    assert first is not None
+    assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh) is None
+    assert _count(engine, ArtifactJobModel) == 1
+    other = claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=2, fresh_after=fresh)
+    assert other not in (None, first)
+    save_runtime_job(
+        engine,
+        artifact_id=record.id,
+        username=_OWNER,
+        request={"runtime": "build", "version": 1},
+        status="built",
+        job_id=first,
+    )
+    assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=fresh)
+
+
+def test_a_stale_build_row_does_not_block_the_claim(engine: Engine) -> None:
+    """A "building" row older than the cutoff belongs to a stopped process, so a new build wins (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    old = claim_runtime_build(
+        engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=datetime.now(UTC) - timedelta(hours=1)
+    )
+    with Session(engine) as session:
+        session.execute(
+            ArtifactJobModel.__table__.update()
+            .where(ArtifactJobModel.id == old)
+            .values(created_at=datetime(2020, 1, 1, tzinfo=UTC), updated_at=datetime(2020, 1, 1, tzinfo=UTC))
+        )
+        session.commit()
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
+    assert claim_runtime_build(engine, artifact_id=record.id, username=_OWNER, version=1, fresh_after=cutoff)
+
+
+def test_a_change_to_a_deleted_row_is_kept_out(engine: Engine) -> None:
+    """A change to a row the artifact's delete removed adds nothing (SKY-1055)."""
+    store = ArtifactStore(engine)
+    record = store.create(_OWNER, conversation_id="chat-owner", kind="app", title="t", content="{}")
+    build = {"runtime": "build", "version": 1}
+    job = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="building")
     assert artifact_owner(engine, record.id) == _OWNER
     store.delete(_OWNER, record.id)
     assert artifact_owner(engine, record.id) is None
     assert artifact_owner(engine, "bad\x00") is None
-    again = save_runtime_job(
-        engine, artifact_id=record.id, username=_OWNER, request=server, status="stopped", job_id=job
-    )
+    again = save_runtime_job(engine, artifact_id=record.id, username=_OWNER, request=build, status="built", job_id=job)
     assert again == job
     assert _count(engine, ArtifactJobModel) == 0
-    touch_runtime_job(engine, job)

@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.tool.browse": "列出文件",
   "artifacts.question.connector.tool.preview": "预览行",
   "artifacts.kind.app": "Web 应用",
-  "artifacts.runtime.starting": "正在启动应用…",
   "artifacts.runtime.building": "正在构建应用…",
   "artifacts.runtime.network_on": "网络已开启",
-  "artifacts.runtime.network_on_hint": "此应用可以访问互联网。",
-  "artifacts.runtime.idle_stopped": "应用在 10 分钟无人使用后已停止。",
-  "artifacts.runtime.open_again": "再次打开"
+  "artifacts.runtime.network_on_hint": "应用的构建可以访问互联网。"
 }

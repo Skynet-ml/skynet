@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.tool.browse": "listar archivos",
   "artifacts.question.connector.tool.preview": "vista previa de filas",
   "artifacts.kind.app": "Aplicación web",
-  "artifacts.runtime.starting": "Iniciando la aplicación…",
   "artifacts.runtime.building": "Compilando la aplicación…",
   "artifacts.runtime.network_on": "Red activada",
-  "artifacts.runtime.network_on_hint": "Esta aplicación puede acceder a internet.",
-  "artifacts.runtime.idle_stopped": "La aplicación se detuvo tras 10 minutos sin uso.",
-  "artifacts.runtime.open_again": "Abrir de nuevo"
+  "artifacts.runtime.network_on_hint": "La compilación de la aplicación puede acceder a internet."
 }

@@ -178,31 +178,3 @@ def test_production_never_loads_the_docker_provider(monkeypatch: pytest.MonkeyPa
     assert sweep.stop_job_sandboxes("job-1", local_mode=True, docker_bin="docker") is None
     assert sweep.remove_idle_sandbox_networks("docker") == 0
     assert fake.calls == []
-
-
-def test_sweep_by_tag_stops_the_other_tags_after_one_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failed tag is logged, and the next tags still stop."""
-    calls: list[str] = []
-
-    def fake_stop(tag: str, *, local_mode: bool, docker_bin: str) -> int | None:
-        """Fail for one tag and count one box for the others.
-
-        Args:
-            tag: The tag.
-            local_mode: Unused.
-            docker_bin: Unused.
-
-        Returns:
-            One box, or None when the provider skips the sweep.
-
-        Raises:
-            RuntimeError: For the tag ``bad``.
-        """
-        calls.append(tag)
-        if tag == "bad":
-            raise RuntimeError("provider down")
-        return None if tag == "skipped" else 1
-
-    monkeypatch.setattr(sweep, "stop_job_sandboxes", fake_stop)
-    assert sweep.stop_sandboxes_by_tag(["a", "bad", "skipped", "b"], local_mode=False, docker_bin="docker") == 2
-    assert calls == ["a", "bad", "skipped", "b"]

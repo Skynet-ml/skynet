@@ -81,15 +81,16 @@ export function isArtifactKind(value: unknown): value is ArtifactKind {
 
 /** The state of one version of an app artifact, from the runtime routes (SKY-1055). */
 export interface ArtifactRuntimeState {
-  state: "starting" | "live" | "building" | "built" | "build_failed" | "stopped" | "failed";
+  state: "building" | "built" | "build_failed" | "stopped";
   version: number;
-  mode: "bundle" | "server";
   network: boolean;
   error_code: string | null;
-  /** The end of the build or server log after a failure. */
+  /** The end of the build log after a failure. */
   log_tail: string | null;
-  /** The API path the frame loads, once the version is built or live. It never holds the sandbox address. */
+  /** The API path of the built bundle's files, with a short ticket. The frame's relative URLs resolve against it. */
   frame_path: string | null;
+  /** The built bundle's `index.html`, which the pane shows in its sandboxed frame. */
+  entry_html: string | null;
 }
 
 /** Whether an app artifact's manifest turns on its network. Content that does not parse has none. */

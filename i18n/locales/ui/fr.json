@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.tool.browse": "lister les fichiers",
   "artifacts.question.connector.tool.preview": "aperçu des lignes",
   "artifacts.kind.app": "Application web",
-  "artifacts.runtime.starting": "Démarrage de l’application…",
   "artifacts.runtime.building": "Construction de l’application…",
   "artifacts.runtime.network_on": "Réseau activé",
-  "artifacts.runtime.network_on_hint": "Cette application peut accéder à Internet.",
-  "artifacts.runtime.idle_stopped": "L’application s’est arrêtée après 10 minutes sans utilisation.",
-  "artifacts.runtime.open_again": "Rouvrir"
+  "artifacts.runtime.network_on_hint": "La compilation de l’application peut accéder à Internet."
 }

@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.deny": "דחייה",
   "artifacts.question.connector.tool.browse": "רשימת קבצים",
   "artifacts.question.connector.tool.preview": "תצוגה מקדימה של שורות",
-  "artifacts.runtime.starting": "מפעילים את האפליקציה…",
   "artifacts.runtime.building": "בונים את האפליקציה…",
   "artifacts.runtime.network_on": "רשת פעילה",
-  "artifacts.runtime.network_on_hint": "לאפליקציה הזו יש גישה לאינטרנט.",
-  "artifacts.runtime.idle_stopped": "האפליקציה נעצרה אחרי 10 דקות בלי שימוש.",
-  "artifacts.runtime.open_again": "פתיחה מחדש"
+  "artifacts.runtime.network_on_hint": "תהליך הבנייה של האפליקציה יכול לגשת לאינטרנט."
 }

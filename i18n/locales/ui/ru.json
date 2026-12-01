@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.tool.browse": "список файлов",
   "artifacts.question.connector.tool.preview": "предпросмотр строк",
   "artifacts.kind.app": "Веб-приложение",
-  "artifacts.runtime.starting": "Запуск приложения…",
   "artifacts.runtime.building": "Сборка приложения…",
   "artifacts.runtime.network_on": "Сеть включена",
-  "artifacts.runtime.network_on_hint": "У этого приложения есть доступ к интернету.",
-  "artifacts.runtime.idle_stopped": "Приложение остановилось после 10 минут без использования.",
-  "artifacts.runtime.open_again": "Открыть снова"
+  "artifacts.runtime.network_on_hint": "Сборка приложения может обращаться к интернету."
 }

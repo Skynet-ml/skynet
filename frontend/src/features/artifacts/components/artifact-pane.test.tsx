@@ -58,6 +58,7 @@ const {
   "../hooks/use-artifacts"
 );
 const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { apiUrl } = await import("@/shared/lib/api");
 const { PaneHost } = await import("./PaneHost");
 const CHANGES_TEXT = "changes-pane";
 // The tab row's select buttons; each close button carries an aria-label.
@@ -1809,50 +1810,46 @@ void it("a header title with no letter leaves the title group in the UI directio
   await view.unmount();
 });
 
-// SKY-1055: an idle stop of a shown server must not open a new paid box by itself.
-void it("a shown server that stops idle offers Open again and opens only on a click", async () => {
+// SKY-1055: an app is a static bundle. The pane shows its index.html in the html sandbox, with no server and no frame src.
+void it("a built app shows its bundle in a srcdoc frame with scripts and no same origin", async () => {
   const realTimeout = globalThis.setTimeout;
-  // The live check waits 30 seconds; the test runs it at once.
+  // The build poll waits 2 seconds; the test runs it at once.
   globalThis.setTimeout = ((f: () => void, ms?: number) =>
     realTimeout(f, (ms ?? 0) >= 2000 ? 1 : ms)) as typeof setTimeout;
   const calls: string[] = [];
-  let stopped = true;
-  const live = {
-    state: "live",
+  const built = {
+    state: "built",
     version: 1,
-    mode: "server",
     network: false,
     error_code: null,
     log_tail: null,
-    frame_path: "/artifacts/a1/frame/t/",
+    frame_path: "/artifacts/a1/runtime/frame/t/",
+    entry_html: '<div id="root"></div><script src="./app.js"></script>',
   };
   respond = (url: string) => {
     if (url.includes("/runtime/open")) {
       calls.push("open");
-      return Promise.resolve(Response.json(live));
+      return Promise.resolve(Response.json({ ...built, state: "building", frame_path: null, entry_html: null }));
     }
     if (url.includes("/runtime/status")) {
       calls.push("status");
-      // After the reopen the server stays live, so the next check keeps the frame.
-      return Promise.resolve(Response.json(stopped ? { ...live, state: "stopped", frame_path: null } : live));
+      return Promise.resolve(Response.json(built));
     }
     return RESPOND(url);
   };
   try {
     const view = await mount(<AppFrame artifactId="a1" content="{}" title="App" onError={() => {}} />);
-    for (let i = 0; i < 50 && !view.host.querySelector('[role="alert"]'); i++) await flush();
-    const alert = view.host.querySelector('[role="alert"]');
-    assert.ok(alert, "the pane shows the idle stop");
-    assert.match(alert.textContent ?? "", new RegExp(msg("artifacts.runtime.idle_stopped")));
-    for (let i = 0; i < 5; i++) await flush();
-    assert.deepEqual(calls, ["open", "status"], "no open and no more checks after the idle stop");
-    const button = alert.querySelector("button");
-    assert.equal(button?.textContent, msg("artifacts.runtime.open_again"));
-    stopped = false;
-    await act(async () => void button?.click());
     for (let i = 0; i < 50 && !view.host.querySelector("iframe"); i++) await flush();
-    assert.ok(view.host.querySelector("iframe"), "the click opens the app again");
-    assert.equal(calls.filter((c) => c === "open").length, 2);
+    const frame = view.host.querySelector("iframe");
+    assert.ok(frame, "the pane shows the built bundle");
+    assert.deepEqual(calls, ["open", "status"]);
+    assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+    assert.equal(frame.getAttribute("src"), null, "the frame loads no page from the API");
+    const doc = frame.getAttribute("srcdoc") ?? "";
+    assert.ok(doc.includes('<div id="root"></div>'), "the frame holds the bundle's index.html");
+    const base = new URL(apiUrl(built.frame_path), window.location.href).href;
+    assert.ok(doc.includes(`<base href="${base}">`), "relative URLs resolve against the bundle's frame route");
+    assert.ok(doc.includes(`connect-src ${base}`), "the page may fetch only the bundle's own files");
     await view.unmount();
   } finally {
     globalThis.setTimeout = realTimeout;

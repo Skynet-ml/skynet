@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.tool.browse": "dosyaları listele",
   "artifacts.question.connector.tool.preview": "satır önizlemesi",
   "artifacts.kind.app": "Web uygulaması",
-  "artifacts.runtime.starting": "Uygulama başlatılıyor…",
   "artifacts.runtime.building": "Uygulama derleniyor…",
   "artifacts.runtime.network_on": "Ağ açık",
-  "artifacts.runtime.network_on_hint": "Bu uygulama internete erişebilir.",
-  "artifacts.runtime.idle_stopped": "Uygulama 10 dakika kullanılmadığı için durdu.",
-  "artifacts.runtime.open_again": "Yeniden aç"
+  "artifacts.runtime.network_on_hint": "Uygulamanın derlemesi internete erişebilir."
 }

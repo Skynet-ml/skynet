@@ -2,7 +2,7 @@
 
 The routes run on in-memory SQLite with a fake box, so no test opens a
 sandbox. The tests cover the session check of the frame path, the budget
-states, the server limit, the frame ticket and the frame's headers.
+states, the built page, the frame ticket and the frame's headers.
 """
 
 from __future__ import annotations
@@ -11,12 +11,8 @@ import asyncio
 import hashlib
 import inspect
 import re
-import threading
-import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 
-import anyio
-import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,8 +26,8 @@ from ...billing.budgets import BudgetService
 from ...config import settings
 from ...i18n_en import ENGLISH_MESSAGES
 from ...i18n_keys import I18nKey
-from ...service_gateway.artifacts.runtime import ArtifactRuntime, FrameResponse
-from ...service_gateway.artifacts.tests.test_runtime import BUNDLE, SERVER, MemStore, Opener, app_content
+from ...service_gateway.artifacts.runtime import ArtifactRuntime
+from ...service_gateway.artifacts.tests.test_runtime import BUNDLE, MemStore, Opener, app_content
 from ...storage.artifacts import ArtifactStore
 from ...storage.models import AgentConversationModel, BillingCustomerModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -53,7 +49,6 @@ class _Harness:
         self.artifacts = ArtifactStore(self.store.engine)
         self.opener = Opener()
         self.runtime = ArtifactRuntime(self.store, settings, open_box=self.opener, spawn=lambda work: work())
-        self.runtime.start_sweeper = lambda: None  # type: ignore[method-assign]
         self.user: AuthenticatedUser | None = _ALICE
         self.app = FastAPI()
         self.app.include_router(create_artifact_runtime_router(job_store=self.store, runtime=self.runtime))
@@ -118,34 +113,45 @@ def test_the_routes_are_absent_when_the_switch_is_off(monkeypatch: pytest.Monkey
     assert create_artifact_runtime_router(job_store=MemStore()).routes == []
 
 
-def test_open_starts_the_server_and_the_frame_path_proxies_it(harness: _Harness) -> None:
-    """Open returns a live state with a ticketed path; the frame loads it with no session."""
-    artifact_id = harness.app_artifact(SERVER)
+def test_open_builds_the_bundle_and_the_frame_path_serves_its_files(harness: _Harness) -> None:
+    """Open builds the bundle; the built state carries the page and a ticketed path that needs no session."""
+    artifact_id = harness.app_artifact(BUNDLE)
     opened = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={})
     assert opened.status_code == 200, opened.text
     body = opened.json()
-    assert (body["state"], body["mode"], body["network"], body["version"]) == ("live", "server", False, 1)
-    assert body["frame_path"].startswith(f"/artifacts/{artifact_id}/runtime/frame/1.")
-    assert "sandbox" not in body["frame_path"]
+    assert (body["state"], body["network"], body["version"]) == ("building", False, 1)
+    assert (body["frame_path"], body["entry_html"]) == (None, None)
+    assert "mode" not in body
+    built = harness.client.get(f"/artifacts/{artifact_id}/runtime/status").json()
+    assert (built["state"], built["entry_html"]) == ("built", "<h1>built</h1>")
+    assert built["frame_path"].startswith(f"/artifacts/{artifact_id}/runtime/frame/1.")
     harness.user = None
-    page = harness.client.get(
-        body["frame_path"] + "page",
-        headers={"Cookie": "a=b", "Authorization": "Bearer user-token"},
-        follow_redirects=False,
+    script = harness.client.get(
+        built["frame_path"] + "js/app.js", headers={"Cookie": "a=b", "Sec-Fetch-Dest": "script"}
     )
-    assert (page.status_code, page.content) == (302, b"proxied")
-    assert page.headers["location"] == body["frame_path"] + "next"
-    assert "set-cookie" not in page.headers
-    csp = page.headers["content-security-policy"]
+    assert (script.status_code, script.content) == (200, b"1")
+    assert "set-cookie" not in script.headers
+    csp = script.headers["content-security-policy"]
     assert csp.startswith("sandbox allow-scripts allow-forms; frame-ancestors ")
-    assert "default-src *" not in csp
-    assert page.headers["referrer-policy"] == "no-referrer"
-    assert harness.opener.boxes[0].requests[0]["headers"] == {"accept": "*/*"}
+    assert "allow-same-origin" not in csp
+    assert script.headers["access-control-allow-origin"] == "null"
+    assert script.headers["referrer-policy"] == "no-referrer"
+    assert harness.client.head(built["frame_path"] + "js/app.js").status_code == 200
+    assert harness.client.get(built["frame_path"] + "missing.js").status_code == 404
+
+
+def test_the_frame_path_takes_only_get_and_head(harness: _Harness) -> None:
+    """The frame serves files only; no other method reaches the runtime."""
+    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
+    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
+    harness.user = None
+    for method in ("POST", "PUT", "DELETE", "PATCH"):
+        assert harness.client.request(method, frame_path, content=b"x").status_code == 405
 
 
 def test_the_frame_path_without_a_ticket_or_a_session_is_401(harness: _Harness) -> None:
     """A frame request with no valid ticket and no session gets 401."""
-    artifact_id = harness.app_artifact(SERVER)
+    artifact_id = harness.app_artifact(BUNDLE)
     harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={})
     harness.user = None
     response = harness.client.get(f"/artifacts/{artifact_id}/runtime/frame/1.9999999999.forged/")
@@ -155,8 +161,8 @@ def test_the_frame_path_without_a_ticket_or_a_session_is_401(harness: _Harness) 
 
 def test_the_frame_path_for_another_users_artifact_is_404(harness: _Harness) -> None:
     """Bob's session gets 404 on Alice's app, also with Alice's ticket for another artifact."""
-    artifact_id = harness.app_artifact(SERVER)
-    other_id = harness.app_artifact(SERVER)
+    artifact_id = harness.app_artifact(BUNDLE)
+    other_id = harness.app_artifact({"mode": "bundle"}, budget=False)
     ticket = harness.client.post(f"/artifacts/{other_id}/runtime/open", json={}).json()["frame_path"].split("/")[-2]
     harness.user = _BOB
     response = harness.client.get(f"/artifacts/{artifact_id}/runtime/frame/{ticket}/")
@@ -175,7 +181,7 @@ def test_the_owner_session_loads_the_frame_with_no_ticket(harness: _Harness) -> 
 
 def test_open_without_a_budget_asks_for_one(harness: _Harness) -> None:
     """No budget answers 409 with the default cap; an empty wallet answers 402."""
-    artifact_id = harness.app_artifact(SERVER, budget=False)
+    artifact_id = harness.app_artifact(BUNDLE, budget=False)
     response = harness.client.post(f"/artifacts/{artifact_id}/runtime/open")
     assert (response.status_code, response.json()["code"]) == (409, "artifacts.runtime.budget_needed")
     assert response.json()["params"] == {"default_cap_cents": 500}
@@ -189,7 +195,7 @@ def test_open_without_a_budget_asks_for_one(harness: _Harness) -> None:
 
 def test_open_at_the_cap_is_402_with_the_spend(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     """A spent budget refuses the start with the spend and the cap."""
-    artifact_id = harness.app_artifact(SERVER)
+    artifact_id = harness.app_artifact(BUNDLE)
     monkeypatch.setattr(
         "core.service_gateway.artifacts.runtime.budget_state",
         lambda _snapshot: type("S", (), {"cap_cents": 500, "spent_cents": 500})(),
@@ -199,23 +205,18 @@ def test_open_at_the_cap_is_402_with_the_spend(harness: _Harness, monkeypatch: p
     assert response.json()["params"] == {"spent_cents": 500, "cap_cents": 500}
 
 
-def test_the_fourth_server_is_429(harness: _Harness) -> None:
-    """A user runs at most three servers."""
-    ids = [harness.app_artifact(SERVER) for _ in range(4)]
-    for artifact_id in ids[:3]:
-        assert harness.client.post(f"/artifacts/{artifact_id}/runtime/open").json()["state"] == "live"
-    response = harness.client.post(f"/artifacts/{ids[3]}/runtime/open")
-    assert (response.status_code, response.json()["code"]) == (429, "artifacts.runtime.limit_reached")
-    assert response.json()["params"] == {"limit": 3}
-
-
 def test_an_invalid_manifest_and_another_kind_are_422(harness: _Harness) -> None:
     """The manifest reason reaches the caller; a kind other than app is refused."""
     bad = harness.app_artifact({"mode": "server"}, budget=False)
     response = harness.client.post(f"/artifacts/{bad}/runtime/open")
     assert (response.status_code, response.json()["code"]) == (422, "artifacts.runtime.invalid_manifest")
-    assert response.json()["params"] == {"reason": "a server needs a start command"}
-    html = harness.app_artifact(SERVER, budget=False, kind="html")
+    assert response.json()["params"] == {"reason": "an app is a static bundle; mode must be bundle"}
+    no_page = harness.app_artifact({"mode": "bundle"}, budget=False)
+    harness.artifacts.rewrite("alice", no_page, content=app_content({}, {"app.js": "1"}))
+    response = harness.client.post(f"/artifacts/{no_page}/runtime/open")
+    assert (response.status_code, response.json()["code"]) == (422, "artifacts.runtime.invalid_manifest")
+    assert response.json()["params"] == {"reason": "an app with no build command needs index.html in output_dir"}
+    html = harness.app_artifact(BUNDLE, budget=False, kind="html")
     response = harness.client.get(f"/artifacts/{html}/runtime/status")
     assert (response.status_code, response.json()["code"]) == (422, "artifacts.runtime.not_app")
 
@@ -231,7 +232,7 @@ def test_status_and_open_pick_the_version_by_its_hash(harness: _Harness) -> None
     built = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={"sha256": digest}).json()
     assert (built["version"], built["state"]) == (1, "building")
     after = harness.client.get(f"/artifacts/{artifact_id}/runtime/status", params={"sha256": digest}).json()
-    assert after["state"] == "built"
+    assert (after["state"], after["entry_html"]) == ("built", "<h1>built</h1>")
     assert after["frame_path"].startswith(f"/artifacts/{artifact_id}/runtime/frame/1.")
     harness.user = None
     page = harness.client.get(after["frame_path"])
@@ -253,17 +254,9 @@ def test_every_runtime_error_code_has_english_text() -> None:
         inspect.getmodule(ArtifactRuntime)  # type: ignore[arg-type]
     )
     codes = set(_ERROR_CODE.findall(source))
-    assert {"artifacts.runtime.budget_needed", "artifacts.runtime.start_failed"} <= codes
+    assert {"artifacts.runtime.budget_needed", "artifacts.runtime.build_failed"} <= codes
     keys = {member.value for member in I18nKey}
     assert sorted(code for code in codes if code not in ENGLISH_MESSAGES or code not in keys) == []
-
-
-def test_the_proxy_keeps_the_escapes_of_the_path(harness: _Harness) -> None:
-    """An encoded space, ``?`` or ``/`` reaches the app as it was sent."""
-    artifact_id = harness.app_artifact(SERVER)
-    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
-    harness.client.get(frame_path + "files/a%20b%3Fc%2Fd.txt?x=1", follow_redirects=False)
-    assert harness.opener.boxes[0].requests[0]["path"] == "/files/a%20b%3Fc%2Fd.txt?x=1"
 
 
 def test_the_frame_preflight_from_the_null_origin_passes_cors(harness: _Harness) -> None:
@@ -274,25 +267,16 @@ def test_the_frame_preflight_from_the_null_origin_passes_cors(harness: _Harness)
     client = TestClient(app)
     preflight = {
         "Origin": "null",
-        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Method": "GET",
         "Access-Control-Request-Headers": "content-type",
     }
     answer = client.options("/artifacts/a1/runtime/frame/t/api/items", headers=preflight)
     assert answer.status_code == 204
     assert answer.headers["access-control-allow-origin"] == "null"
-    assert "POST" in answer.headers["access-control-allow-methods"]
+    assert answer.headers["access-control-allow-methods"] == "GET, HEAD"
     assert answer.headers["access-control-allow-headers"] == "content-type"
     assert "access-control-allow-credentials" not in answer.headers
     assert client.options("/artifacts/a1/versions", headers=preflight).status_code == 400
-
-
-def test_the_router_starts_the_sweep_without_an_open(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A new process sweeps the servers a restart left, even when no app opens."""
-    monkeypatch.setattr(settings, "artifacts_enabled", True)
-    started: list[bool] = []
-    monkeypatch.setattr(ArtifactRuntime, "start_sweeper", lambda _self: started.append(True))
-    create_artifact_runtime_router(job_store=MemStore())
-    assert started == [True]
 
 
 @pytest.mark.parametrize("ticket", ["1.99999999999.%C3%A9", "1." + "9" * 5000 + ".abc", "%C2%B2.9999999999.x"])
@@ -305,52 +289,13 @@ def test_a_malformed_ticket_without_a_session_is_401(harness: _Harness, ticket: 
 
 
 def test_a_top_level_page_load_of_the_frame_is_404(harness: _Harness) -> None:
-    """The frame serves inside the pane's iframe only, never as a page on the API's domain."""
+    """The frame serves only the files the pane's page loads, never a page on the API's domain."""
     artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
     frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
     harness.user = None
-    page = harness.client.get(frame_path, headers={"Sec-Fetch-Dest": "document"})
-    assert page.status_code == 404
-    assert harness.client.get(frame_path, headers={"Sec-Fetch-Dest": "iframe"}).status_code == 200
-
-
-def test_one_user_holds_a_few_frame_threads_at_most(harness: _Harness) -> None:
-    """Slow proxied calls of one user wait for each other and leave the shared threadpool free."""
-    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
-    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
-    lock = threading.Lock()
-    running: list[int] = [0, 0]
-
-    def slow_serve(*_values: object) -> object:
-        """Count the calls that run at the same time."""
-        with lock:
-            running[0] += 1
-            running[1] = max(running)
-        time.sleep(0.05)
-        with lock:
-            running[0] -= 1
-        return FrameResponse(200, b"ok", {})
-
-    harness.runtime.serve = slow_serve  # type: ignore[method-assign]
-
-    async def burst() -> list[int]:
-        """Send many frame requests at once."""
-        transport = httpx.ASGITransport(app=harness.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            codes: list[int] = []
-
-            async def one() -> None:
-                """Send one request."""
-                codes.append((await client.get(frame_path)).status_code)
-
-            async with anyio.create_task_group() as group:
-                for _ in range(artifact_runtime.FRAME_CALLS_PER_USER * 3):
-                    group.start_soon(one)
-            return codes
-
-    codes = anyio.run(burst)
-    assert codes == [200] * artifact_runtime.FRAME_CALLS_PER_USER * 3
-    assert running[1] == artifact_runtime.FRAME_CALLS_PER_USER
+    for dest in ("document", "iframe", "frame", "embed", "object"):
+        assert harness.client.get(frame_path, headers={"Sec-Fetch-Dest": dest}).status_code == 404
+    assert harness.client.get(frame_path, headers={"Sec-Fetch-Dest": "empty"}).status_code == 200
 
 
 def test_the_frame_reads_the_owner_off_the_event_loop(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -371,82 +316,3 @@ def test_the_frame_reads_the_owner_off_the_event_loop(harness: _Harness, monkeyp
     harness.user = None
     harness.client.get(f"/artifacts/{harness.app_artifact(BUNDLE)}/runtime/frame/garbage/")
     assert on_loop == [False]
-
-
-@pytest.mark.parametrize("length", [str(artifact_runtime.MAX_REQUEST_BYTES + 1), "\u00b2", "9" * 5000])
-def test_a_large_content_length_is_413_before_the_body_is_read(harness: _Harness, length: str) -> None:
-    """A declared length above the limit, or not ASCII digits, fails before the route reads the body."""
-    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
-    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
-    reads: list[bool] = []
-    sent: list[dict] = []
-
-    async def receive() -> dict:
-        """Record a body read."""
-        reads.append(True)
-        return {"type": "http.request", "body": b"x", "more_body": len(reads) < 3}
-
-    async def send(message: dict) -> None:
-        """Keep the answer."""
-        sent.append(message)
-
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": "POST",
-        "scheme": "http",
-        "server": ("test", 80),
-        "path": frame_path,
-        "raw_path": frame_path.encode(),
-        "query_string": b"",
-        "root_path": "",
-        "headers": [(b"host", b"test"), (b"content-length", length.encode("latin-1"))],
-    }
-    anyio.run(harness.app, scope, receive, send)
-    assert sent[0]["status"] == 413
-    assert b"artifacts.runtime.too_large" in sent[1]["body"]
-    assert reads == []
-
-
-def test_a_chunked_body_over_the_limit_stops_at_the_limit(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A body with no length gets 413 once the count passes the limit, and the rest stays unread."""
-    monkeypatch.setattr(artifact_runtime, "MAX_REQUEST_BYTES", 10)
-    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
-    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
-    yielded: list[int] = []
-
-    async def chunks() -> AsyncIterator[bytes]:
-        """Yield many small chunks and count them."""
-        for _ in range(100):
-            yielded.append(1)
-            yield b"12345"
-
-    async def post() -> httpx.Response:
-        """Send the chunked body."""
-        transport = httpx.ASGITransport(app=harness.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            return await client.post(frame_path, content=chunks())
-
-    response = anyio.run(post)
-    assert (response.status_code, response.json()["code"]) == (413, "artifacts.runtime.too_large")
-    assert len(yielded) < 100
-
-
-def test_a_body_at_the_limit_reaches_the_app_intact(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A body of exactly the limit passes whole; one more byte is 413."""
-    monkeypatch.setattr(artifact_runtime, "MAX_REQUEST_BYTES", 10)
-    artifact_id = harness.app_artifact({"mode": "bundle"}, budget=False)
-    frame_path = harness.client.post(f"/artifacts/{artifact_id}/runtime/open", json={}).json()["frame_path"]
-    bodies: list[bytes] = []
-
-    def record_serve(*values: object) -> FrameResponse:
-        """Keep the body the route sends on."""
-        bodies.append(values[6])  # type: ignore[arg-type]
-        return FrameResponse(200, b"ok", {})
-
-    harness.runtime.serve = record_serve  # type: ignore[method-assign]
-    assert harness.client.post(frame_path, content=b"0123456789").status_code == 200
-    assert bodies == [b"0123456789"]
-    assert harness.client.post(frame_path, content=b"01234567890").status_code == 413
-    assert bodies == [b"0123456789"]

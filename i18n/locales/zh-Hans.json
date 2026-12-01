@@ -495,12 +495,9 @@
     "artifacts.runtime.invalid_manifest": "应用清单无效：{reason}",
     "artifacts.runtime.budget_needed": "此应用没有预算。请在聊天中设置上限，然后再次打开应用。",
     "artifacts.runtime.cap_reached": "此应用已花费 {spent_cents} 美分，上限为 {cap_cents} 美分。请在聊天中提高上限，然后再次打开应用。",
-    "artifacts.runtime.limit_reached": "你已有 {limit} 个应用在运行。请关闭一个，然后重试。",
     "artifacts.runtime.unavailable": "应用现在不可用。请重试。",
     "artifacts.runtime.ticket": "应用链接已过期。请再次打开应用。",
-    "artifacts.runtime.too_large": "发送给应用的请求超过大小限制。",
     "artifacts.runtime.build_failed": "应用构建失败。请把日志发送给智能体来修复。",
-    "artifacts.runtime.start_failed": "应用服务器没有启动。请把日志发送给智能体来修复。",
     "artifacts.runtime.image_build_failed": "应用镜像构建失败。请把日志发送给智能体来修复。",
     "artifacts.runtime.image_unsupported": "此服务器无法为应用构建自定义镜像。",
     "artifacts.runtime.network_unsupported": "此服务器无法为应用开启网络访问。"

@@ -1,25 +1,24 @@
-"""Routes that build, start and serve the app kind of artifact (SKY-1055). [INTERNAL]
+"""Routes that build and serve the app kind of artifact (SKY-1055). [INTERNAL]
 
-``open`` starts the build of a bundle or the server of an app, on the
-artifact's budget. ``status`` reads the state. The frame path serves the built
-bundle, or proxies one request to the live server inside its box.
+``open`` starts the build of an app's static bundle, on the artifact's
+budget. ``status`` reads the state. Once the version is built, both return
+the bundle's ``index.html``, which the pane shows in its sandboxed frame. The
+frame path serves the bundle's other files to that frame. No sandbox runs a
+server, and no request reaches a sandbox.
 
-The frame's requests carry no session: an iframe cannot send the bearer. The
-open route returns a frame path with a short signed ticket for the owner, one
-artifact and one version. A frame request with no valid ticket needs the
-session: 401 without one, 404 for another user's artifact. The browser never
-gets the sandbox address, and the proxy sends no user credential to the app.
+The frame's requests carry no session: a sandboxed frame cannot send the
+bearer. The open route returns a frame path with a short signed ticket for the
+owner, one artifact and one version. A frame request with no valid ticket
+needs the session: 401 without one, 404 for another user's artifact.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-from functools import partial
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
@@ -31,12 +30,9 @@ from ...billing.artifact_budget import DEFAULT_CAP_CENTS, BudgetNeededError, Cap
 from ...billing.budgets import AccountFundsError, BudgetError
 from ...config import settings
 from ...service_gateway.artifacts.runtime import (
-    MAX_REQUEST_BYTES,
-    MAX_SERVERS_PER_USER,
     ArtifactRuntime,
     ManifestError,
     RuntimeFailedError,
-    RuntimeLimitError,
     RuntimeState,
     check_ticket,
     make_ticket,
@@ -48,14 +44,13 @@ from .execution_budgets import budget_http_error
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-_FRAME_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+_FRAME_METHODS = ["GET", "HEAD"]
 _FRAME_PATH = re.compile(r"/artifacts/[^/]+/runtime/frame/[^/]+/")
-# The raw path keeps its escapes; these characters pass to the app as they are.
+# The raw path keeps its escapes; these characters stay as they are.
 _PATH_SAFE = "/%:@!$&'()*+,;=-._~"
-# A proxied call can hold a thread for a minute, so frame calls get their own threads
-# and each user gets a few of them; the API's shared threadpool stays free.
-FRAME_THREADS = 16
-FRAME_CALLS_PER_USER = 6
+# The pane shows the bundle's page in its own frame, so the frame route serves only the
+# files that page loads. A page load of the route would run the user's HTML on the API's domain.
+_PAGE_DESTS = frozenset({"document", "iframe", "frame", "embed", "object"})
 
 
 def frame_user(request: Request, authorization: str | None = Header(default=None)) -> AuthenticatedUser | None:
@@ -89,22 +84,25 @@ class RuntimeOpenRequest(BaseModel):
 
 # The state of one version of an app artifact.
 class RuntimeStateResponse(BaseModel):
-    state: Literal["starting", "live", "building", "built", "build_failed", "stopped", "failed"]
+    state: Literal["building", "built", "build_failed", "stopped"]
     version: int
-    mode: Literal["bundle", "server"]
-    network: bool = Field(description="Whether the app's box has network access.")
+    network: bool = Field(description="Whether the app's build box has network access.")
     error_code: str | None = None
-    log_tail: str | None = Field(default=None, description="The end of the build or server log after a failure.")
+    log_tail: str | None = Field(default=None, description="The end of the build log after a failure.")
     frame_path: str | None = Field(
-        default=None, description="The API path the frame loads, once the version is built or live."
+        default=None, description="The API path of the bundle's files, once the version is built."
+    )
+    entry_html: str | None = Field(
+        default=None, description="The bundle's index.html, which the pane shows, once the version is built."
     )
 
 
 def _frame_headers() -> dict[str, str]:
     """Return the headers of every frame response.
 
-    The sandbox keeps the page off the API origin, so its scripts cannot
-    read the API's storage, and only the frontend may frame it.
+    The sandbox keeps a file that a browser shows as a page off the API
+    origin, so its scripts cannot read the API's storage, and only the
+    frontend may frame it.
 
     Returns:
         The headers.
@@ -115,7 +113,7 @@ def _frame_headers() -> dict[str, str]:
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
         "Cache-Control": "no-store",
-        # The sandboxed page has an opaque origin; this lets its own fetch calls read the answer.
+        # The pane's frame has an opaque origin; this lets its module scripts and fetch calls load a file.
         "Access-Control-Allow-Origin": "null",
     }
 
@@ -194,10 +192,6 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
         return router
     artifacts = ArtifactStore(job_store.engine)
     apps = runtime or ArtifactRuntime(job_store, settings)
-    # A restart leaves live rows and boxes behind; the sweep stops them even when no app opens.
-    apps.start_sweeper()
-    frame_threads = CapacityLimiter(FRAME_THREADS)
-    user_calls: dict[str, CapacityLimiter] = {}
 
     def _app(username: str, artifact_id: str) -> ArtifactRecord:
         """Load the user's app artifact.
@@ -237,18 +231,26 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
                 return version.number, version.content
         raise DomainError("artifacts.not_found", status=404)
 
-    def _response(record: ArtifactRecord, state: RuntimeState) -> RuntimeStateResponse:
-        """Add the frame path to a state that the frame can load.
+    def _response(record: ArtifactRecord, state: RuntimeState, content: str) -> RuntimeStateResponse:
+        """Add the frame path and the bundle's page to a built state.
 
         Args:
             record: The artifact.
             state: The state.
+            content: The version's content.
 
         Returns:
             The response.
+
+        Raises:
+            DomainError: 503 when the deployment cannot sign a ticket.
         """
-        frame_path = None
-        if state.state in ("live", "built"):
+        frame_path = entry = None
+        if state.state == "built":
+            entry = apps.entry(record, state.version, content)
+            if entry is None:
+                # The kept output can go between the state read and this read: the artifact's delete.
+                raise DomainError("artifacts.not_found", status=404)
             try:
                 ticket = make_ticket(settings, record.username, record.id, state.version)
             except RuntimeFailedError:
@@ -257,11 +259,11 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
         return RuntimeStateResponse(
             state=state.state,  # type: ignore[arg-type]
             version=state.version,
-            mode=state.mode,
             network=state.network,
             error_code=state.error_code,
             log_tail=state.log_tail,
             frame_path=frame_path,
+            entry_html=entry,
         )
 
     def _invalid(error: ManifestError) -> DomainError:
@@ -279,12 +281,12 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
         "/artifacts/{artifact_id}/runtime/open",
         response_model=RuntimeStateResponse,
         operation_id="artifact_runtime_open",
-        summary="Build or start one version of an app artifact",
+        summary="Build one version of an app artifact",
     )
     def open_runtime(
         artifact_id: str, user: AuthenticatedUserDep, body: RuntimeOpenRequest | None = None
     ) -> RuntimeStateResponse:
-        """Start the build or the server of the version the pane shows.
+        """Start the build of the version the pane shows.
 
         Args:
             artifact_id: The artifact.
@@ -292,13 +294,13 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
             body: The version the pane shows.
 
         Returns:
-            The state, with the frame path once the frame can load it.
+            The state, with the frame path and the page once the version is built.
 
         Raises:
             DomainError: 404 for a missing or foreign artifact; 422 for a
                 kind other than app or an invalid manifest; 409
                 ``artifacts.runtime.budget_needed`` with no budget; 402 with
-                no funds or at the cap; 429 at the server limit.
+                no funds or at the cap.
         """
         record = _app(user.username, artifact_id)
         number, content = _version(record, body.sha256 if body else None)
@@ -316,11 +318,9 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
             raise DomainError(
                 "artifacts.runtime.cap_reached", status=402, spent_cents=error.spent_cents, cap_cents=error.cap_cents
             ) from None
-        except RuntimeLimitError:
-            raise DomainError("artifacts.runtime.limit_reached", status=429, limit=MAX_SERVERS_PER_USER) from None
         except BudgetError as error:
             raise budget_http_error(error) from error
-        return _response(record, state)
+        return _response(record, state, content)
 
     @router.get(
         "/artifacts/{artifact_id}/runtime/status",
@@ -341,7 +341,7 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
             sha256: The SHA-256 of the content the pane shows, or None for the latest.
 
         Returns:
-            The state, with the frame path once the frame can load it.
+            The state, with the frame path and the page once the version is built.
 
         Raises:
             DomainError: 404 for a missing or foreign artifact; 422 for a kind other than app.
@@ -352,35 +352,33 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
             state = apps.state(record, number, content)
         except ManifestError as error:
             raise _invalid(error) from None
-        return _response(record, state)
+        return _response(record, state, content)
 
     @router.api_route(
         "/artifacts/{artifact_id}/runtime/frame/{ticket}/{path:path}",
         methods=_FRAME_METHODS,
         operation_id="artifact_runtime_frame",
-        summary="Serve one request of the app frame",
+        summary="Serve one file of an app's built bundle",
         include_in_schema=False,
     )
     async def frame(artifact_id: str, ticket: str, path: str, request: Request, user: FrameUserDep) -> Response:
-        """Serve the built bundle, or proxy the request to the live server.
+        """Serve one file of the built bundle to the pane's frame.
 
         Args:
             artifact_id: The artifact.
             ticket: The frame ticket from the open route.
-            path: The path in the app.
+            path: The path in the bundle.
             request: The request.
             user: The session user, or None for a frame request.
 
         Returns:
-            The app's answer, with the frame's security headers.
+            The file, with the frame's security headers.
 
         Raises:
             DomainError: 401 with no valid ticket and no session; 404 for
-                another user's artifact; 413 for a body above the limit.
+                another user's artifact or for a page load.
         """
-        # The frame opens only in the pane: a top-level page load would serve the user's
-        # HTML as a page on the API's domain.
-        if request.headers.get("sec-fetch-dest") == "document":
+        if request.headers.get("sec-fetch-dest") in _PAGE_DESTS:
             raise DomainError("artifacts.not_found", status=404)
         owner = await run_in_threadpool(artifact_owner, job_store.engine, artifact_id)
         version = check_ticket(settings, ticket, owner, artifact_id) if owner is not None else None
@@ -401,41 +399,12 @@ def create_artifact_runtime_router(*, job_store: Any, runtime: ArtifactRuntime |
             )
         except ArtifactNotFoundError:
             raise DomainError("artifacts.not_found", status=404) from None
-        # Check the size before and during the read, so an oversized or chunked body never sits whole in memory.
-        length = request.headers.get("content-length", "")
-        if length and (
-            not (length.isascii() and length.isdigit()) or len(length) > 20 or int(length) > MAX_REQUEST_BYTES
-        ):
-            raise DomainError("artifacts.runtime.too_large", status=413)
-        received = bytearray()
-        async for chunk in request.stream():
-            received += chunk
-            if len(received) > MAX_REQUEST_BYTES:
-                raise DomainError("artifacts.runtime.too_large", status=413)
-        body = bytes(received)
-        # ``request.url`` rebuilds the URL from the decoded path, so an escaped "?" would move into the query.
-        query = request.scope.get("query_string", b"").decode("latin-1")
-        base = f"/artifacts/{artifact_id}/runtime/frame/{ticket}/"
-        serve = partial(
-            apps.serve,
-            record,
-            version,
-            content,
-            request.method,
-            _app_path(request, path) + (f"?{query}" if query else ""),
-            dict(request.headers),
-            body,
-            base,
-        )
-        calls = user_calls.setdefault(username, CapacityLimiter(FRAME_CALLS_PER_USER))
         try:
-            async with calls:
-                answer = await to_thread.run_sync(serve, limiter=frame_threads)
+            answer = await run_in_threadpool(
+                apps.serve, record, version, content, request.method, _app_path(request, path)
+            )
         except ManifestError as error:
             raise _invalid(error) from None
-        finally:
-            if calls.borrowed_tokens == 0 and calls.statistics().tasks_waiting == 0:
-                user_calls.pop(username, None)
         return Response(content=answer.body, status_code=answer.status, headers={**answer.headers, **_frame_headers()})
 
     return router

@@ -495,12 +495,9 @@
     "artifacts.runtime.invalid_manifest": "앱 매니페스트가 올바르지 않습니다: {reason}",
     "artifacts.runtime.budget_needed": "이 앱에는 예산이 없습니다. 채팅에서 한도를 설정한 다음 앱을 다시 여세요.",
     "artifacts.runtime.cap_reached": "이 앱은 한도 {cap_cents}센트 중 {spent_cents}센트를 사용했습니다. 채팅에서 한도를 올린 다음 앱을 다시 여세요.",
-    "artifacts.runtime.limit_reached": "이미 앱 {limit}개가 실행 중입니다. 하나를 닫은 다음 다시 시도하세요.",
     "artifacts.runtime.unavailable": "지금은 앱을 사용할 수 없습니다. 다시 시도하세요.",
     "artifacts.runtime.ticket": "앱 링크가 만료되었습니다. 앱을 다시 여세요.",
-    "artifacts.runtime.too_large": "앱으로 보내는 요청이 크기 한도를 넘었습니다.",
     "artifacts.runtime.build_failed": "앱 빌드에 실패했습니다. 로그를 에이전트에게 보내 수정하게 하세요.",
-    "artifacts.runtime.start_failed": "앱 서버가 시작되지 않았습니다. 로그를 에이전트에게 보내 수정하게 하세요.",
     "artifacts.runtime.image_build_failed": "앱 이미지 빌드에 실패했습니다. 로그를 에이전트에게 보내 수정하게 하세요.",
     "artifacts.runtime.image_unsupported": "이 서버는 앱용 사용자 지정 이미지를 빌드할 수 없습니다.",
     "artifacts.runtime.network_unsupported": "이 서버는 앱에 네트워크 접근을 줄 수 없습니다."

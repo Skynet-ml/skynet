@@ -4775,10 +4775,7 @@
   "artifacts.question.connector.tool.browse": "列出檔案",
   "artifacts.question.connector.tool.preview": "預覽資料列",
   "artifacts.kind.app": "網上應用程式",
-  "artifacts.runtime.starting": "啟動緊應用程式…",
   "artifacts.runtime.building": "建立緊應用程式…",
   "artifacts.runtime.network_on": "網絡已開",
-  "artifacts.runtime.network_on_hint": "呢個應用程式可以連上互聯網。",
-  "artifacts.runtime.idle_stopped": "應用程式冇人用 10 分鐘，所以停咗。",
-  "artifacts.runtime.open_again": "再開一次"
+  "artifacts.runtime.network_on_hint": "應用程式嘅建置可以連上互聯網。"
 }
