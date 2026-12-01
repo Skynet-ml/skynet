@@ -17,6 +17,7 @@ the stored job overview keeps the ``strip_api_key`` invariant.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..api.errors import DomainError
@@ -41,9 +42,29 @@ _GRID_MODEL_LIST_KEYS = ("generation_models", "reflection_models", "extra_reflec
 
 # ``extra`` field that carries a BYOK model's route candidates, in order, to the
 # protected model gateway (SKY-959). Each entry is a key (``api_key``,
-# ``base_url``, ``params``) or the managed route (``managed``, ``model``). The
-# gateway pops it before the guest sees the config.
+# ``base_url``) or the managed route (``managed``, ``model``). The gateway pops
+# it before the guest sees the config.
 BYOK_ROUTES_KEY = "_skynet_byok_routes"
+
+# Vault slug -> the vendor name OpenRouter uses for the same lab's models. The
+# managed catalog keeps no such map. Hosts (Groq, Together, Fireworks and the
+# like) and Meta name models in their own way, so they get no managed route.
+_OPENROUTER_VENDORS = {
+    "openai": "openai",
+    "anthropic": "anthropic",
+    "google": "google",
+    "xai": "x-ai",
+    "deepseek": "deepseek",
+    "mistral": "mistralai",
+    "moonshot": "moonshotai",
+    "cohere": "cohere",
+    "minimax": "minimax",
+    "zai": "z-ai",
+}
+# LiteLLM's Anthropic ids carry a date or ``-latest`` and dash versions
+# (``claude-sonnet-4-5-20250929``); OpenRouter writes ``claude-sonnet-4.5``.
+_ANTHROPIC_SUFFIX_RE = re.compile(r"-(?:\d{8}|latest)$")
+_ANTHROPIC_VERSION_RE = re.compile(r"(?<=\d)-(?=\d(?:-|$))")
 
 
 # The route list is a tuple of this type, never a plain list. Client JSON can
@@ -358,25 +379,20 @@ def _route_candidates(
                 continue
             prefix = byok_model_prefix(name, configured_provider, custom=upstream.slug == "custom")
             if byok_upstream_routable(prefix, provider, upstream):
-                entries.append(
-                    {
-                        "api_key": connection.secret,
-                        "base_url": connection.api_base,
-                        "params": safe_connection_params(connection.params),
-                    }
-                )
+                entries.append({"api_key": connection.secret, "base_url": connection.api_base})
         return entries
 
     routes = keys(plan.keys)
     # A custom endpoint serves its own models, which the managed catalog does not name.
-    if plan.managed and not custom:
-        routes.append({"managed": True, "model": _managed_model(name, provider, configured_provider)})
+    managed_model = None if custom or not plan.managed else _managed_model(name, provider, configured_provider)
+    if managed_model is not None:
+        routes.append({"managed": True, "model": managed_model})
     routes += keys(plan.fallbacks)
     return ByokRoutes(routes) if len(routes) > 1 else None
 
 
-def _managed_model(name: str, provider: str, configured_provider: str | None) -> str:
-    """Return the managed catalog slug for a BYOK model.
+def _managed_model(name: str, provider: str, configured_provider: str | None) -> str | None:
+    """Return the OpenRouter slug of a BYOK model, for its managed route.
 
     Args:
         name: The model config's name.
@@ -384,12 +400,17 @@ def _managed_model(name: str, provider: str, configured_provider: str | None) ->
         configured_provider: The config's explicit ``byok_provider``, if any.
 
     Returns:
-        The ``provider/model`` slug the managed route prices and sends.
+        The ``vendor/model`` slug the managed route prices and sends, or
+        ``None`` when the provider has no known OpenRouter vendor name.
     """
     stripped = name.strip().strip("/")
     if provider == "openrouter":
         return stripped.removeprefix("openrouter/")
     prefix = byok_model_prefix(stripped, configured_provider)
-    if prefix is None:
-        return f"{provider}/{stripped}"
-    return f"{byok_provider_for_litellm(prefix)}/{stripped.split('/', 1)[1]}"
+    vendor = _OPENROUTER_VENDORS.get(byok_provider_for_litellm(prefix) if prefix else provider)
+    if vendor is None:
+        return None
+    model = (stripped.split("/", 1)[1] if prefix else stripped).lower()
+    if vendor == "anthropic":
+        model = _ANTHROPIC_VERSION_RE.sub(".", _ANTHROPIC_SUFFIX_RE.sub("", model))
+    return f"{vendor}/{model}"

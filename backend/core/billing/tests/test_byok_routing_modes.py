@@ -30,6 +30,7 @@ from core.billing.budgets import BudgetService
 from core.billing.byok_bridge import (
     BYOK_ROUTES_KEY,
     ByokRoutes,
+    _managed_model,
     attach_byok_routes,
     inject_byok_connections,
     resolve_byok_model_config,
@@ -50,7 +51,7 @@ CATALOG = {
             "tag": "fixture",
             "provider_name": "Fixture",
             "context_length": 1000,
-            "max_completion_tokens": 1000,
+            "max_completion_tokens": 4096,
             "pricing": {"prompt": "0.00001", "completion": "0.00002"},
         }
     ],
@@ -159,12 +160,20 @@ def test_only_fallback_keys_still_resolve(vault: ProviderKeyVault) -> None:
     assert [key.secret for key in resolved.plan.fallbacks] == ["sk-test-ffff0000"]
 
 
-def test_verified_only_plan_skips_unverified_later_keys(vault: ProviderKeyVault) -> None:
-    """The gate's plan holds only verified keys after the verified run key."""
+def test_the_plan_skips_unverified_later_keys(vault: ProviderKeyVault) -> None:
+    """The run and its preflight plan the same keys: later keys must be verified in both."""
     _add(vault, "sk-test-aaaa1111")
     with patch.object(httpx, "get", lambda *a, **k: SimpleNamespace(status_code=500, is_success=False)):
         _add(vault, "sk-test-bbbb2222")
     assert [key.secret for key in _plan(vault, verified_only=True).keys] == ["sk-test-aaaa1111"]
+    assert [key.secret for key in _plan(vault).keys] == ["sk-test-aaaa1111"]
+
+
+def test_an_unverified_run_key_stays_in_the_run_plan(vault: ProviderKeyVault) -> None:
+    """Without ``verified_only`` the run key keeps its old rule; it need not be verified."""
+    with patch.object(httpx, "get", lambda *a, **k: SimpleNamespace(status_code=500, is_success=False)):
+        _add(vault, "sk-test-aaaa1111")
+    _add(vault, "sk-test-bbbb2222")
     assert [key.secret for key in _plan(vault).keys] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
 
 
@@ -225,6 +234,38 @@ def test_the_bridge_attaches_candidates_in_route_order(vault: ProviderKeyVault) 
         "sk-test-ffff0000",
     ]
     assert routes[2]["managed"] is True
+
+
+@pytest.mark.parametrize(
+    ("name", "provider", "expected"),
+    [
+        ("xai/grok-4.7", "xai", "x-ai/grok-4.7"),
+        ("mistral/mistral-large-2411", "mistral", "mistralai/mistral-large-2411"),
+        ("anthropic/claude-sonnet-4-5-20250929", "anthropic", "anthropic/claude-sonnet-4.5"),
+        ("anthropic/claude-3-5-haiku-latest", "anthropic", "anthropic/claude-3.5-haiku"),
+        ("anthropic/claude-sonnet-4", "anthropic", "anthropic/claude-sonnet-4"),
+        ("gemini/gemini-2.5-pro", "google", "google/gemini-2.5-pro"),
+        ("openai/gpt-5", "openai", "openai/gpt-5"),
+        ("openrouter/x-ai/grok-4.7", "openrouter", "x-ai/grok-4.7"),
+        ("together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo", "together", None),
+        ("fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct", "fireworks", None),
+        ("meta_llama/Llama-4-Maverick-17B-128E-Instruct-FP8", "meta", None),
+    ],
+)
+def test_the_managed_route_uses_the_openrouter_model_name(name: str, provider: str, expected: str | None) -> None:
+    """The managed candidate names the model as OpenRouter does, or is left out with no known name."""
+    assert _managed_model(name, provider, None) == expected
+
+
+def test_the_bridge_adds_no_managed_route_without_an_openrouter_name(vault: ProviderKeyVault) -> None:
+    """A host's model with no OpenRouter name gets its keys only."""
+    vault.add_key(USER, "together", "sk-test-aaaa1111")
+    vault.add_key(USER, "together", "sk-test-bbbb2222")
+    name = "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo"
+    payload = {"model_config": {"name": name, "token_source": "byok", "extra": {}}}
+    inject_byok_connections(payload, username=USER, vault=vault)
+    routes = payload["model_config"]["extra"][BYOK_ROUTES_KEY]
+    assert [route.get("api_key") for route in routes] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
 
 
 def test_the_bridge_attaches_nothing_for_one_required_key(vault: ProviderKeyVault) -> None:
@@ -382,7 +423,7 @@ def _key_route(secret: str) -> dict:
     Returns:
         The candidate entry.
     """
-    return {"api_key": secret, "base_url": None, "params": {}}
+    return {"api_key": secret, "base_url": None}
 
 
 _MANAGED = {"managed": True, "model": "openai/fixture/text"}
@@ -555,3 +596,44 @@ def test_an_unaffordable_managed_route_keeps_the_key_refusal(gateway: ModelGatew
     body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
     assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 401
     assert len(sent) == 1
+
+
+def test_a_failed_managed_first_route_still_tries_the_fallback_key(gateway: ModelGateway) -> None:
+    """With only a fallback key, a managed route that cannot price the call does not end it."""
+    sent = _serve(gateway, _answer_by_key({MANAGED_KEY: 200, "sk-fallback": 200}))
+    route, _ = _protect(gateway, [_MANAGED, _key_route("sk-fallback")])
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
+    assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-fallback"]
+
+
+def test_a_route_that_no_candidate_can_serve_raises_the_first_error(gateway: ModelGateway) -> None:
+    """When every candidate fails before sending, the guest gets the first error, not a silent answer."""
+    _serve(gateway, _answer_by_key({}))
+    route, _ = _protect(gateway, [_MANAGED, _key_route("sk-fallback")])
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10**9}
+    with (
+        patch.object(httpx.Client, "stream", side_effect=httpx.ConnectError("down")),
+        pytest.raises(ValueError, match="output limit"),
+    ):
+        gateway._routes[route["token"]].dispatch("/chat/completions", body)
+
+
+def test_a_request_outside_the_route_never_moves_to_a_candidate(gateway: ModelGateway) -> None:
+    """A model that the first route does not serve is refused before any candidate."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 200, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    body = {"model": "openai/other", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10}
+    with pytest.raises(ValueError, match="scoped route"):
+        gateway._routes[route["token"]].dispatch("/chat/completions", body)
+    assert sent == []
+
+
+def test_a_managed_candidate_gets_an_output_limit_when_the_guest_sends_none(gateway: ModelGateway) -> None:
+    """A BYOK call with no output limit can still be priced, and answered, on the managed route."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 401, MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user"), _MANAGED])
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}]}
+    assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
+    assert "max_tokens" not in json.loads(sent[0].content)
+    assert json.loads(sent[1].content)["max_tokens"] == 4000

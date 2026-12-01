@@ -1008,7 +1008,8 @@ class ProviderKeyVault:
         Picks the first enabled key by ``sort_order`` that is not a fallback
         key, and decrypts it in memory only. Disabled and deleted keys are never
         used. The result's ``plan`` holds every key the run may try, in order,
-        and whether the managed route is allowed (SKY-959). Used by the run pipeline
+        and whether the managed route is allowed (SKY-959). The plan's other keys
+        are always verified ones. Used by the run pipeline
         (BYOK bridge) to authenticate a job against the user's own key and
         endpoint; never exposed through the HTTP surface.
 
@@ -1035,7 +1036,10 @@ class ProviderKeyVault:
             # One strict key keeps the whole provider off the managed route:
             # keys are per provider, so its models are this provider's models.
             managed = not any(item.is_required or item.is_byok_only or item.is_exclusive for item in enabled)
-            members = [item for item in enabled if not verified_only or item.status == STATUS_VERIFIED]
+            # Later keys must be verified whatever ``verified_only`` says, so a
+            # run tries the same keys its preflight checked. Only the run key
+            # keeps the caller's rule.
+            members = [item for item in enabled if item is row or item.status == STATUS_VERIFIED]
             stored = [
                 (bool(item.is_fallback), item.secret_ciphertext, item.api_base, dict(item.params or {}))
                 for item in members
@@ -1061,7 +1065,8 @@ class ProviderKeyVault:
             (fallbacks if fallback else keys).append(connection)
             if position == chosen:
                 run = connection
-        assert run is not None
+        if run is None:
+            raise DomainError("billing.byok_key_undecryptable", status=409, provider=provider)
         plan = RoutePlan(keys=tuple(keys), fallbacks=tuple(fallbacks), managed=managed)
         return ResolvedConnection(
             provider=provider, secret=run.secret, api_base=run.api_base, params=run.params, plan=plan

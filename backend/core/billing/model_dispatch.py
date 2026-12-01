@@ -435,6 +435,33 @@ def batch_rates(quote: OperationQuote) -> tuple[Decimal, Decimal]:
     return exact_nonnegative(pricing.get("prompt", "0")), exact_nonnegative(pricing.get("completion", "0"))
 
 
+def _with_output_limit(path: str, request: Mapping[str, Any], candidate: ProviderDispatcher) -> Mapping[str, Any]:
+    """Give a managed route candidate the output limit that its price hold needs.
+
+    A BYOK guest may send a chat call with no output limit, which a BYOK route
+    accepts. The managed route prices an upper bound and refuses such a call,
+    so its candidate would never answer (SKY-959). The default is the same one
+    a BYOK Messages call gets.
+
+    Args:
+        path: The requested API path.
+        request: The body for this candidate.
+        candidate: The route candidate that sends the body.
+
+    Returns:
+        The body, with ``max_tokens`` added when a managed chat or Messages
+        call has no output limit.
+    """
+    if (
+        candidate.policy.kind != "managed_model"
+        or path not in {"/chat/completions", "/messages"}
+        or "max_tokens" in request
+        or "max_completion_tokens" in request
+    ):
+        return request
+    return {**request, "max_tokens": _BYOK_DEFAULT_MAX_TOKENS}
+
+
 class ProviderDispatcher:
     """Keep credentials and the spending ledger outside optimizer-controlled code."""
 
@@ -511,27 +538,74 @@ class ProviderDispatcher:
         Returns:
             The first answer that is not a switch status, or the last refusal.
         """
-        result = self._dispatch_once(
-            path, request, operation_key=operation_key, attempt=attempt, protocol_headers=protocol_headers
-        )
-        for index, candidate in enumerate(self.fallbacks):
-            if result.status not in SWITCH_STATUSES:
+        routes = (self, *self.fallbacks)
+        if len(routes) > 1:
+            # The scope check runs before any candidate, so a request that this
+            # route cannot serve never moves to a candidate that could.
+            self._check_scope(path, request)
+        result: ModelHTTPResult | None = None
+        first_error: Exception | None = None
+        for index, candidate in enumerate(routes):
+            if result is not None and result.status not in SWITCH_STATUSES:
                 break
+            routed = request if index == 0 else {**request, "model": candidate.model}
+            if len(routes) > 1:
+                routed = _with_output_limit(path, routed, candidate)
             try:
                 answer = candidate._dispatch_once(
                     path,
-                    {**request, "model": candidate.model},
-                    operation_key=f"{operation_key}:fallback:{index}" if operation_key is not None else None,
+                    routed,
+                    operation_key=(
+                        f"{operation_key}:fallback:{index - 1}"
+                        if index and operation_key is not None
+                        else operation_key
+                    ),
                     attempt=attempt,
                     protocol_headers=protocol_headers,
                 )
             except (ValueError, httpx.HTTPError) as error:
+                if len(routes) == 1:
+                    raise
                 # A candidate that cannot price, afford or reach this request
-                # is skipped; the guest keeps the refusal it already has.
+                # is skipped, the first one too, so a managed first route never
+                # hides the user's fallback key. The guest keeps the refusal it
+                # already has; the first error is raised only when no candidate answers.
                 logger.warning("Skipping a %s route candidate for %s: %s", self.role, self.model, error)
+                first_error = first_error or error
                 continue
             result = answer
-        return result
+        if result is not None:
+            return result
+        raise first_error or UnpricedOperationError("No route candidate answered this request.")
+
+    def _paths(self) -> set[str]:
+        """Return the API paths this route serves.
+
+        Returns:
+            The permitted paths for this route's upstream, policy and kind.
+        """
+        paths = {"/embeddings"} if self.embeddings and self.upstream.embeddings else set(self.upstream.paths)
+        if self.embeddings and not self.upstream.embeddings:
+            paths = set()
+        if not self.embeddings and self.policy.kind == "managed_model" and self.upstream == OPENROUTER:
+            paths.update({"/messages", "/decisions"})
+        return paths
+
+    def _check_scope(self, path: str, request: Mapping[str, Any]) -> None:
+        """Refuse a request for another model or an API path this route does not serve.
+
+        Args:
+            path: The requested API path.
+            request: The request body.
+
+        Raises:
+            UnpricedOperationError: When the path or model is outside this route.
+        """
+        if path not in self._paths() or request.get("model") != self.model:
+            raise UnpricedOperationError(
+                "This scoped route cannot dispatch a different model or API operation.",
+                code="submission.byok_route_unsupported",
+            )
 
     def _dispatch_once(
         self,
@@ -554,16 +628,7 @@ class ProviderDispatcher:
         Returns:
             Provider response after its actual charge is settled or held for reconciliation.
         """
-        paths = {"/embeddings"} if self.embeddings and self.upstream.embeddings else set(self.upstream.paths)
-        if self.embeddings and not self.upstream.embeddings:
-            paths = set()
-        if not self.embeddings and self.policy.kind == "managed_model" and self.upstream == OPENROUTER:
-            paths.update({"/messages", "/decisions"})
-        if path not in paths or request.get("model") != self.model:
-            raise UnpricedOperationError(
-                "This scoped route cannot dispatch a different model or API operation.",
-                code="submission.byok_route_unsupported",
-            )
+        self._check_scope(path, request)
         if self.policy.kind == "managed_model" and excluded_from_managed(self.model):
             return ModelHTTPResult(403, "application/json", managed_model_refusal(self.model))
         if self._refusal is not None:

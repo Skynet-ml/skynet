@@ -1596,7 +1596,7 @@ class ModelGateway:
 
     @staticmethod
     def _route_candidates(
-        config: Mapping[str, Any], model: str, routes: list[Any], *, managed_key: str
+        config: Mapping[str, Any], model: str, routes: ByokRoutes, *, managed_key: str
     ) -> list[RouteCandidate]:
         """Turn the bridge's candidate list into the route's candidates, in order.
 
