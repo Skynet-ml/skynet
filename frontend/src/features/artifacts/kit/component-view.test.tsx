@@ -1610,3 +1610,109 @@ void it("the model prompt names a number control's single limit", () => {
   assert.match(atLeast, /a number of at least 0/);
   assert.match(atMost, /a number of at most 5/);
 });
+
+// SKY-1072: the dataset lock takes one writer at a time (NOWAIT), so a second write
+// at the same time gets 409 artifacts.bridge.busy.
+const BUSY = { status: 409, code: "artifacts.bridge.busy" };
+
+/** Make the fake bridge reject a write that starts while another write runs. */
+function oneWriterAtATime(api: ReturnType<typeof fakeApi>) {
+  const write = api.writeColumns;
+  const state = { active: 0, overlaps: 0, release: () => {} };
+  let gate = new Promise<void>((resolve) => (state.release = resolve));
+  api.writeColumns = async (id, writes) => {
+    if (state.active > 0) {
+      state.overlaps += 1;
+      throw BUSY;
+    }
+    state.active += 1;
+    try {
+      await gate;
+      return await write(id, writes);
+    } finally {
+      state.active -= 1;
+    }
+  };
+  return {
+    state,
+    open: () => {
+      state.release();
+      gate = Promise.resolve();
+    },
+  };
+}
+
+void it("two quick labels on adjacent rows both save, one write at a time", async () => {
+  const api = fakeApi(ROWS);
+  const lock = oneWriterAtATime(api);
+  const view = await mount(api);
+  await press(view.host, "1");
+  await press(view.host, "j");
+  await press(view.host, "2");
+  lock.open();
+  await settle();
+  assert.equal(lock.state.overlaps, 0, "a write never starts while another write runs");
+  assert.equal(api.rows[0]!.values.label, "spam");
+  assert.equal(api.rows[1]!.values.label, "ham");
+  assert.ok(!text(view.host).includes(msg("artifacts.kit.save.failed")), "no save failed");
+  assert.ok(!text(view.host).includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })), "no save failed");
+  view.unmount();
+});
+
+void it("a save that finds the dataset busy tries again and saves", async () => {
+  const api = fakeApi(ROWS);
+  const view = await mount(api);
+  api.writeError = BUSY;
+  await press(view.host, "1");
+  for (let i = 0; i < 40 && api.rows[0]!.values.label !== "spam"; i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  }
+  assert.equal(api.writes.length, 2, "the busy write went out again");
+  assert.equal(api.rows[0]!.values.label, "spam");
+  view.unmount();
+});
+
+void it("a save that stays busy stops after three retries, and the next row still saves", async () => {
+  const api = fakeApi(ROWS);
+  const write = api.writeColumns;
+  api.writeColumns = async (id, writes) => {
+    if (writes.some((w) => w.id === 1)) {
+      api.writes.push(writes);
+      throw BUSY;
+    }
+    return write(id, writes);
+  };
+  // Run the retry waits at once, and keep them to check the back-off.
+  const realSetTimeout = globalThis.setTimeout;
+  const waits: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms && ms >= 250) {
+      waits.push(ms);
+      return realSetTimeout(fn, 0);
+    }
+    return realSetTimeout(fn, ms);
+  }) as typeof setTimeout;
+  try {
+    const view = await mount(api);
+    await press(view.host, "1");
+    await press(view.host, "j");
+    await press(view.host, "2");
+    for (let i = 0; i < 20 && api.rows[1]!.values.label !== "ham"; i++) await settle();
+    await settle();
+    const firstRow = api.writes.filter((w) => w.some((r) => r.id === 1));
+    assert.equal(firstRow.length, 4, "the first write and three retries, then no more");
+    assert.deepEqual(waits, [250, 500, 1_000]);
+    assert.equal(api.rows[0]!.values.label, null);
+    assert.equal(api.rows[1]!.values.label, "ham", "the next row saves after the failed one");
+    const banner = view.host.querySelector('[role="alert"]');
+    assert.ok(banner?.textContent?.includes(formatMsg("artifacts.kit.save.failed_rows", { n: 1 })));
+    await press(view.host, "k");
+    assert.equal(shownRow(view.host), "first row");
+    assert.ok(text(view.host).includes(msg("artifacts.kit.save.busy")), "the row says the dataset is busy");
+    view.unmount();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
