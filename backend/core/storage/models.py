@@ -2145,7 +2145,7 @@ class DatasetModel(Base):
     dedupe instead of storing a second copy. ``column_schema`` carries the saved
     column roles/kinds/order so picking the dataset in the submit wizard
     pre-fills the column step. ``source`` records the producing surface
-    (``'upload'`` / ``'optimization'``).
+    (``'upload'`` / ``'optimization'``); old rows may still hold ``'tagger'``.
     """
 
     __tablename__ = "datasets"

@@ -856,27 +856,6 @@
    }
   },
   {
-   "name": "list_tagging_sessions_for_agent",
-   "description": "Return the caller's sessions, pinned first then newest activity.",
-   "parameters": {
-    "type": "object",
-    "properties": {
-     "limit": {
-      "type": "integer",
-      "maximum": 200.0,
-      "minimum": 1.0,
-      "default": 100
-     },
-     "offset": {
-      "type": "integer",
-      "minimum": 0.0,
-      "default": 0
-     }
-    },
-    "required": []
-   }
-  },
-  {
    "name": "pause_job_optimizations",
    "description": "Suspend a running optimization at its last checkpoint so it can be resumed.",
    "parameters": {
@@ -4394,17 +4373,6 @@
        }
       ],
       "description": "Whether dataset splits should be selected automatically."
-     },
-     "tagger_assist": {
-      "anyOf": [
-       {
-        "type": "boolean"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "description": "Enable AI-assisted tagging in new labeling sessions."
      }
     },
     "required": []
@@ -4884,7 +4852,6 @@
    "list_jobs_optimizations_get",
    "list_models_for_agent",
    "list_sample_datasets_datasets_samples_get",
-   "list_tagging_sessions_for_agent",
    "public_search_dashboard_search_post",
    "rename_job_optimizations",
    "request_user_dataset_datasets_request_upload_post",

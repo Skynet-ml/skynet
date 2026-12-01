@@ -4,8 +4,8 @@
 (no wall-clock reads, no randomness): "now" is fixed at ``2026-09-20T09:00:00Z``.
 The state mirrors the real Skynet backend the agent tools act on -- jobs, the
 dataset library and sample catalog, the model catalog, wallet, the
-public-search corpus, blackbox engines, discovery endpoints, tagging sessions and
-user preferences.
+public-search corpus, blackbox engines, discovery endpoints and user
+preferences.
 
 :func:`make_job` builds one job dict with sensible defaults; :func:`add_job`
 stores one into a live world during a task's ``setup()``. Both are documented for
@@ -863,55 +863,6 @@ def _blackbox() -> dict[str, Any]:
         "upstream_revision": "gepa-2026.08",
         "engines": engines,
     }
-
-
-# --- Tagging sessions ------------------------------------------------------
-
-
-def _tagging_sessions() -> list[dict[str, Any]]:
-    """Return the tagging sessions (two owned by dana, one shared in by noa)."""
-    return [
-        {
-            "id": "tag_0001",
-            "name": "support-tickets labeling",
-            "phase": "annotating",
-            "row_count": 120,
-            "tagged_count": 84,
-            "pinned": True,
-            "created_at": "2026-08-09T08:00:00Z",
-            "updated_at": "2026-09-18T12:00:00Z",
-            "mode": "auto",
-            "source_name": "support-tickets.csv",
-            "owner_username": DANA,
-        },
-        {
-            "id": "tag_0002",
-            "name": "sentiment gold set",
-            "phase": "review",
-            "row_count": 200,
-            "tagged_count": 200,
-            "pinned": False,
-            "created_at": "2026-08-13T09:00:00Z",
-            "updated_at": "2026-08-30T16:00:00Z",
-            "mode": "manual",
-            "source_name": "ביקורות-לקוחות.csv",
-            "owner_username": DANA,
-        },
-        {
-            "id": "tag_0003",
-            "name": "noa triage set",
-            "phase": "annotating",
-            "row_count": 90,
-            "tagged_count": 30,
-            "pinned": False,
-            "created_at": "2026-08-28T09:00:00Z",
-            "updated_at": "2026-09-05T10:00:00Z",
-            "mode": "auto",
-            "source_name": "noa-triage.csv",
-            "owner_username": NOA,
-            "shared_with": {DANA: "viewer"},
-        },
-    ]
 
 
 # --- Per-example test results & results ------------------------------------
@@ -2100,7 +2051,7 @@ def base_state() -> dict[str, Any]:
         A dict with all top-level sections the tools read and write: ``user``,
         ``users``, ``jobs``, ``datasets``, ``samples``, ``staged``, ``models``,
         ``endpoints``, ``registry``, ``wallet``, ``search_corpus``,
-        ``blackbox``, ``tagging_sessions``, ``preferences``, ``wizard``,
+        ``blackbox``, ``preferences``, ``wizard``,
         ``ui_cards`` and ``faults``. No wall-clock or random values are used.
     """
     return {
@@ -2125,14 +2076,12 @@ def base_state() -> dict[str, Any]:
         "wallet": _wallet(),
         "search_corpus": _search_corpus(),
         "blackbox": _blackbox(),
-        "tagging_sessions": _tagging_sessions(),
         "preferences": {
             "advanced_mode": False,
             "expand_advanced": False,
             "lite_mode": False,
             "wizard_code_assist": "auto",
             "wizard_split_mode": "auto",
-            "tagger_assist": True,
         },
         "storage": {"used_bytes": 219400, "quota_bytes": 1073741824},
         "wizard": {},

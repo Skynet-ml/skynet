@@ -95,8 +95,7 @@ does not either.
 | `wallet` | dict | `paid_balance_cents`, `free_grant`, `ledger` (§5) |
 | `search_corpus` | list | 16 public-gallery jobs (14 public + 2 private) (§5) |
 | `blackbox` | dict | engine catalog + Auto-recipe availability (§5) |
-| `tagging_sessions` | list | 3 sessions (§5) |
-| `preferences` | dict | 7 client preference flags |
+| `preferences` | dict | 5 client preference flags |
 | `storage` | dict | `used_bytes`, `quota_bytes` |
 | `wizard` | dict | submission wizard state; empty at start, grows via patches |
 | `ui_cards` | list | chat UI cards appended by `request_*` tools; empty at start |
@@ -233,23 +232,17 @@ public set: maya, noa, ravid.
 default/Auto-recipe blackbox submit is runnable. Naming `autosaddler` on a submit
 raises 422.
 
-### Tagging sessions (`tagging_sessions`)
-
-`tag_0001` "support-tickets labeling" (dana, **pinned**), `tag_0002` "sentiment
-gold set" (dana), `tag_0003` "noa triage set" (noa, `shared_with={dana: viewer}`).
-`list_tagging_sessions` returns pinned first, then newest `updated_at`.
-
 ### Preferences (`preferences`)
 
 `advanced_mode`, `expand_advanced`, `lite_mode` (bool), `wizard_code_assist`,
-`wizard_split_mode` (str, default `"auto"`), `tagger_assist` (bool, True).
+`wizard_split_mode` (str, default `"auto"`).
 `update_user_preferences` merges these and rejects unknown keys (422).
 
 ---
 
 ## 6. Tools
 
-All 45 tools, grouped by handler module. "M" = registered `mutates=True`.
+All 44 tools, grouped by handler module. "M" = registered `mutates=True`.
 
 ### `jobs.py` — optimizations (21)
 
@@ -296,7 +289,7 @@ filters. Averages use only successful runs' improvements.
 | `get_registry_snapshot_registry_get` | | sorted modules/metrics/optimizers |
 | `update_user_preferences` | | merge preference flags (422 on unknown key) |
 
-### `datasets.py` — datasets & staging (9)
+### `datasets.py` — datasets & staging (8)
 
 | tool | M | behavior |
 |------|---|----------|
@@ -306,7 +299,6 @@ filters. Averages use only successful runs' improvements.
 | `profile_datasets_profile_post` | | profile + recommended split plan; 422 no rows / 404 bad staged id |
 | `validate_datasets_validate_post` | | validate split fractions vs row_count; fractions must sum to 1.0 and each split ≥ 1 |
 | `set_column_roles_datasets_column_roles_post` | | validate roles → `column_mapping` wizard patch; 422 unknown column/role/no input/output |
-| `list_tagging_sessions_for_agent` | | sessions, pinned first then newest |
 | `request_user_dataset_datasets_request_upload_post` | | append a dataset-upload UI card |
 | `request_user_dataset_from_library` | | append a saved-dataset picker card |
 

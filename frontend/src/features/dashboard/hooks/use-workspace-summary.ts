@@ -53,17 +53,20 @@ export function useWorkspaceSummary(): WorkspaceSummary {
   useEffect(() => {
     if (status === "loading") return;
     let cancelled = false;
-    void Promise.allSettled([listDatasets()]).then(([library]) => {
-      if (cancelled) return;
-      if (library.status === "fulfilled") {
+    void (async () => {
+      try {
+        const library = await listDatasets();
+        if (cancelled) return;
         setDatasets({
-          total: library.value.datasets.length,
-          recent: [...library.value.datasets].sort(byRecency).slice(0, RECENT_LIMIT),
-          usage: library.value.usage,
+          total: library.datasets.length,
+          recent: [...library.datasets].sort(byRecency).slice(0, RECENT_LIMIT),
+          usage: library.usage,
         });
+      } catch {
+        // Fail soft: the datasets card stays empty instead of blanking the strip.
       }
-      setLoading(false);
-    });
+      if (!cancelled) setLoading(false);
+    })();
     return () => {
       cancelled = true;
     };

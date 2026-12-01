@@ -1,10 +1,10 @@
 """Run the SKY-1058 migration on seeded rows in a real PostgreSQL database.
 
-The migration deletes the auto-tag jobs with their rows and drops the three
-tagging tables. Its downgrade creates the tables again, empty. Only
-PostgreSQL runs it, so this module needs a disposable database in
-``APP_BUDGET_TEST_DB_URL`` and skips without one. Each test works in its
-own schema and drops it afterwards. Never point the URL at staging or
+The migration deletes the auto-tag jobs with their rows and keeps the three
+tagging tables, which old pods still read during the rollout. Its downgrade
+does nothing. Only PostgreSQL runs it, so this module needs a disposable
+database in ``APP_BUDGET_TEST_DB_URL`` and skips without one. Each test works
+in its own schema and drops it afterwards. Never point the URL at staging or
 production.
 """
 
@@ -19,7 +19,7 @@ from uuid import uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import Connection, create_engine, inspect, text
+from sqlalchemy import Connection, create_engine, text
 
 from ...config import app_env
 from ..models import Base
@@ -30,7 +30,9 @@ pytestmark = pytest.mark.skipif(
     reason="Set APP_BUDGET_TEST_DB_URL to an explicitly disposable PostgreSQL database.",
 )
 
-_MIGRATION = Path(__file__).resolve().parents[3] / "alembic" / "versions" / "d8513deb266f_drop_tagging_tables.py"
+_MIGRATION = (
+    Path(__file__).resolve().parents[3] / "alembic" / "versions" / "d8513deb266f_delete_tagging_autotag_jobs.py"
+)
 
 _TAGGING_TABLES = ("tagging_sessions", "tagging_session_share_links", "tagging_session_share_grants")
 _JOB_ID_TABLES = (
@@ -43,7 +45,6 @@ _JOB_ID_TABLES = (
     "run_folder_items",
     "gepa_checkpoints",
 )
-_DEAD = ("autotag-one", "autotag-two")
 _LIVE = ("repo-run", "untyped-run")
 
 
@@ -53,7 +54,7 @@ def _load_migration() -> ModuleType:
     Returns:
         The migration module.
     """
-    spec = importlib.util.spec_from_file_location("sky1058_drop_tagging_tables", _MIGRATION)
+    spec = importlib.util.spec_from_file_location("sky1058_delete_tagging_autotag_jobs", _MIGRATION)
     assert spec
     assert spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -100,9 +101,35 @@ def conn() -> Iterator[Connection]:
                     """
                 )
             )
+            # The ORM no longer has the tagging tables, but staging still has them.
+            connection.execute(
+                text("CREATE TABLE tagging_sessions (id VARCHAR(36) PRIMARY KEY, username VARCHAR(255) NOT NULL)")
+            )
+            connection.execute(
+                text(
+                    """
+                    CREATE TABLE tagging_session_share_links (
+                        token VARCHAR(48) PRIMARY KEY,
+                        session_id VARCHAR(36) NOT NULL REFERENCES tagging_sessions(id) ON DELETE CASCADE,
+                        created_by VARCHAR(255) NOT NULL
+                    )
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    CREATE TABLE tagging_session_share_grants (
+                        session_id VARCHAR(36) NOT NULL REFERENCES tagging_sessions(id) ON DELETE CASCADE,
+                        grantee_username VARCHAR(255) NOT NULL,
+                        role VARCHAR(16) NOT NULL,
+                        created_by VARCHAR(255) NOT NULL,
+                        PRIMARY KEY (session_id, grantee_username)
+                    )
+                    """
+                )
+            )
         with engine.connect() as connection:
-            # The ORM no longer has the tagging tables; the downgrade builds the old shape.
-            _run(connection, "downgrade")
             yield connection
     finally:
         engine.dispose()
@@ -175,8 +202,8 @@ def _ids(connection: Connection, table: str) -> set[str]:
     return {row[0] for row in connection.execute(text(f"SELECT DISTINCT optimization_id FROM {table}"))}
 
 
-def test_upgrade_deletes_the_autotag_jobs_and_drops_the_tagging_tables(conn: Connection) -> None:
-    """Delete every auto-tag job row, keep the live jobs and their rows, and drop the tagging tables."""
+def test_upgrade_deletes_the_autotag_jobs_and_keeps_the_tagging_tables(conn: Connection) -> None:
+    """Delete every auto-tag job row, keep the live jobs and their rows, and keep the tagging tables."""
     _seed(conn)
 
     _run(conn, "upgrade")
@@ -186,11 +213,11 @@ def test_upgrade_deletes_the_autotag_jobs_and_drops_the_tagging_tables(conn: Con
     for table in _JOB_ID_TABLES:
         assert _ids(conn, table) == live, table
     for table in _TAGGING_TABLES:
-        assert not inspect(conn).has_table(table), table
+        assert conn.execute(text(f"SELECT count(*) FROM {table}")).scalar() == 1, table
 
 
-def test_upgrade_runs_twice_and_downgrade_creates_the_empty_tables(conn: Connection) -> None:
-    """Run the upgrade again with no change, then create the empty tables with their old shape."""
+def test_upgrade_runs_twice_and_downgrade_changes_nothing(conn: Connection) -> None:
+    """Run the upgrade again with no change, then run the downgrade with no change."""
     _seed(conn)
     _run(conn, "upgrade")
 
@@ -198,15 +225,6 @@ def test_upgrade_runs_twice_and_downgrade_creates_the_empty_tables(conn: Connect
     assert _ids(conn, "jobs") == set(_LIVE)
 
     _run(conn, "downgrade")
-    inspector = inspect(conn)
-    for table in _TAGGING_TABLES:
-        assert inspector.has_table(table), table
-        assert conn.execute(text(f"SELECT count(*) FROM {table}")).scalar() == 0, table
-    assert {column["name"] for column in inspector.get_columns("tagging_sessions")} >= {"assist", "pinned"}
-    assert {column["name"] for column in inspector.get_columns("tagging_session_share_grants")} >= {"hidden_at"}
-    assert {index["name"] for index in inspector.get_indexes("tagging_sessions")} == {
-        "ix_tagging_sessions_username",
-        "ix_tagging_sessions_user_updated",
-        "ix_tagging_sessions_user_pinned",
-    }
     assert _ids(conn, "jobs") == set(_LIVE)
+    for table in _TAGGING_TABLES:
+        assert conn.execute(text(f"SELECT count(*) FROM {table}")).scalar() == 1, table
