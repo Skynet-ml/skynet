@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from ..billing.byok_bridge import BYOK_ROUTES_KEY, payload_uses_token_source
+from ..billing.byok_upstreams import OPENROUTER, resolve_upstream
+from ..billing.operation_pricing import UnpricedOperationError
+from ..billing.provider_routing import provider_body, without_provider
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
 from ..local.cli_catalog import parse_subscription_model_id
@@ -55,6 +58,25 @@ def request_model_configs(
     ]
 
 
+def routes_through_openrouter(config: ModelConfig) -> bool:
+    """Report whether a model's calls go to OpenRouter, the only host that reads ``provider`` routing.
+
+    Args:
+        config: A model config with its normalized ``token_source``.
+
+    Returns:
+        True for a managed model and for a BYOK model on an OpenRouter key.
+    """
+    if config.token_source == TOKEN_SOURCE_MANAGED:
+        return True
+    if config.token_source != TOKEN_SOURCE_BYOK:
+        return False
+    try:
+        return resolve_upstream(config.model_dump()) == OPENROUTER
+    except UnpricedOperationError:
+        return False
+
+
 def normalize_model_token_sources(
     payload: BlackboxRunRequest,
 ) -> tuple[list[ModelConfig], dict[str, str]]:
@@ -72,7 +94,8 @@ def normalize_model_token_sources(
         The model configs and their normalized model-to-source billing map.
 
     Raises:
-        DomainError: When one model id is assigned conflicting sources.
+        DomainError: When one model id is assigned conflicting sources, or a
+            model sets ``provider_routing`` but its calls do not go to OpenRouter.
     """
     configs = request_model_configs(payload)
     sources: dict[str, str] = {}
@@ -90,6 +113,10 @@ def normalize_model_token_sources(
             config.extra.pop(field, None)
         if source == TOKEN_SOURCE_MANAGED:
             config.byok_provider = None
+        if provider_body(config.provider_routing) and not routes_through_openrouter(config):
+            raise DomainError("submission.byok_route_unsupported", status=422)
+        # Only provider_routing sets OpenRouter's provider field, never a raw extra_body (SKY-961).
+        config.extra = without_provider(config.extra)
         model = config.normalized_identifier()
         existing = sources.get(model)
         if existing is not None and existing != source:

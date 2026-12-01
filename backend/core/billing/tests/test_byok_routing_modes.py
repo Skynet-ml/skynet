@@ -677,3 +677,62 @@ def test_a_managed_candidate_gets_an_output_limit_when_the_guest_sends_none(gate
     assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
     assert "max_tokens" not in json.loads(sent[0].content)
     assert json.loads(sent[1].content)["max_tokens"] == 4000
+
+
+_ROUTING = {"order": ["fixture"], "allow_fallbacks": False}
+
+
+def _protect_routed(gateway: ModelGateway, provider: str, routes: list[dict]) -> dict:
+    """Protect a BYOK task model that sets owner provider routing (SKY-961) and return its route.
+
+    Args:
+        gateway: The gateway under test.
+        provider: The BYOK provider of the model config.
+        routes: The candidate list the bridge would attach.
+
+    Returns:
+        The guest route.
+    """
+    payload = {
+        "model_config": {
+            "name": "openai/fixture/text",
+            "token_source": "byok",
+            "byok_provider": provider,
+            "provider_routing": dict(_ROUTING),
+            "extra": {"api_key": routes[0].get("api_key", ""), BYOK_ROUTES_KEY: ByokRoutes(routes)},
+        }
+    }
+    return gateway.protect_payload(payload, managed_key=MANAGED_KEY)["model_config"]["extra"][ROUTE_KEY]
+
+
+def _owner_fields(request: httpx.Request) -> dict:
+    """Return the owner's routing fields from a request's ``provider`` body.
+
+    Args:
+        request: One provider POST.
+
+    Returns:
+        The ``provider`` fields that ``_ROUTING`` sets.
+    """
+    provider = json.loads(request.content)["provider"]
+    return {name: provider.get(name) for name in _ROUTING}
+
+
+def test_owner_routing_reaches_the_managed_fallback(gateway: ModelGateway) -> None:
+    """An OpenRouter key and its managed fallback both send the owner's provider routing."""
+    sent = _serve(gateway, _answer_by_key({"sk-or-user": 429, MANAGED_KEY: 200}))
+    route = _protect_routed(gateway, "openrouter", [_key_route("sk-or-user"), _MANAGED])
+    assert _call(gateway, route) == 200
+    assert [request.headers["authorization"] for request in sent] == ["Bearer sk-or-user", f"Bearer {MANAGED_KEY}"]
+    # The managed route narrows the routing further with its data policy and quote.
+    assert [_owner_fields(request) for request in sent] == [_ROUTING, _ROUTING]
+
+
+def test_owner_routing_never_reaches_a_direct_provider_fallback(gateway: ModelGateway) -> None:
+    """A direct-provider fallback key is built without routing, so it gets no provider field."""
+    sent = _serve(gateway, _answer_by_key({MANAGED_KEY: 429, "sk-fallback": 200}))
+    route = _protect_routed(gateway, "openai", [_MANAGED, _key_route("sk-fallback")])
+    assert _call(gateway, route) == 200
+    assert _owner_fields(sent[0]) == _ROUTING
+    assert str(sent[1].url).startswith("https://api.openai.com")
+    assert "provider" not in json.loads(sent[1].content)

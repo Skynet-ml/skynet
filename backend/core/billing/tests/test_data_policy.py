@@ -58,6 +58,13 @@ def test_setting_overrides_guest_routing(policy: str, expected: dict) -> None:
     assert apply_data_policy(guest, policy)["provider"] == expected  # type: ignore[arg-type]
 
 
+def test_policy_keeps_the_users_provider_routing() -> None:
+    """Keep a model's order, sort, only, ignore and fallbacks, and add only the data fields (SKY-961)."""
+    routing = {"order": ["a"], "only": ["a", "b"], "ignore": ["c"], "allow_fallbacks": False, "sort": "price"}
+    routed = apply_data_policy({**REQUEST, "provider": routing}, "zdr")
+    assert routed["provider"] == {**routing, "data_collection": "deny", "zdr": True}
+
+
 def test_managed_dispatch_sends_the_policy_and_names_the_setting_on_refusal(database: Engine) -> None:  # noqa: F811
     """Send data_collection upstream and turn OpenRouter's account-centric 404 into guidance."""
     sent = []

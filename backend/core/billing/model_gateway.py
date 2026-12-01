@@ -23,6 +23,7 @@ from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
 from ..local.cli_catalog import CliProvider, parse_subscription_model_id
+from ..models.common import ProviderRouting
 from ..storage.run_call_store import call_candidate_key
 from .budgets import BudgetError, BudgetInsufficientError, settled_charges
 from .byok_bridge import BYOK_ROUTES_KEY, ByokRoutes
@@ -57,6 +58,7 @@ from .protected_credentials import (
     SCORER_URL_REF_FIELD,
     SCORER_URL_REVISION_FIELD,
 )
+from .provider_routing import provider_body
 from .remote_evaluator import RemoteEvaluatorBroker, RemoteEvaluatorTransportError
 from .runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
 from .signals import BudgetReached
@@ -681,6 +683,7 @@ class ModelGateway:
         parent_only: bool = False,
         upstream: ProviderUpstream = OPENROUTER,
         fallbacks: Sequence[RouteCandidate] = (),
+        provider_routing: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         """Register one fixed role without exposing its provider credential.
 
@@ -696,6 +699,9 @@ class ModelGateway:
             fallbacks: The role's next candidates, tried in order when this
                 route refuses a call (SKY-959). A candidate that cannot be
                 built is left out.
+            provider_routing: The owner's OpenRouter ``provider`` body for this
+                model. Each OpenRouter candidate gets it, the managed fallback
+                too; a direct-provider fallback never does.
 
         Returns:
             Scoped guest route containing no upstream credential.
@@ -708,11 +714,19 @@ class ModelGateway:
             batch=batch,
             embeddings=embeddings,
             upstream=upstream,
+            provider_routing=provider_routing,
         )
         candidates = []
         for candidate in fallbacks:
             try:
-                candidates.append(self._dispatcher(role=role, embeddings=embeddings, **candidate._asdict()))
+                candidates.append(
+                    self._dispatcher(
+                        role=role,
+                        embeddings=embeddings,
+                        provider_routing=provider_routing if candidate.upstream == OPENROUTER else None,
+                        **candidate._asdict(),
+                    )
+                )
             except UnpricedOperationError as error:
                 logger.warning("Leaving a %s route candidate out of the %s route: %s", role, model, error)
         dispatcher.fallbacks = tuple(candidates)
@@ -733,6 +747,7 @@ class ModelGateway:
         upstream: ProviderUpstream,
         batch: bool = False,
         embeddings: bool = False,
+        provider_routing: dict[str, Any] | None = None,
     ) -> OpenRouterDispatcher:
         """Build the dispatcher for one route candidate.
 
@@ -744,6 +759,7 @@ class ModelGateway:
             upstream: Fixed provider endpoint and permitted protocols.
             batch: Send chat calls through half-price OpenRouter batches.
             embeddings: Serve only ``/embeddings`` instead of chat.
+            provider_routing: The owner's OpenRouter ``provider`` body (SKY-961).
 
         Returns:
             The dispatcher, not yet registered under a token.
@@ -795,6 +811,7 @@ class ModelGateway:
             ),
             embeddings=embeddings,
             upstream=upstream,
+            provider_routing=provider_routing,
         )
 
     def register_subscription(self, model: str, cli: CliProvider, role: str) -> dict[str, str]:
@@ -1534,7 +1551,15 @@ class ModelGateway:
             # Popped before the scrub: the candidates carry keys the guest must
             # never see, and the scrub would leave the list's other fields.
             routes = extra.pop(BYOK_ROUTES_KEY, None)
+            routing = config.get("provider_routing")
+            # The route forces the routing onto every call; guest bodies never carry it (SKY-961).
+            provider = provider_body(ProviderRouting.model_validate(routing)) if isinstance(routing, dict) else {}
             if source == "subscription":
+                if provider:
+                    raise UnpricedOperationError(
+                        "Provider routing works only on OpenRouter chat routes.",
+                        code="submission.byok_route_unsupported",
+                    )
                 route = self._register_subscription_config(config, role)
                 cleaned = scrub_model_config(config)
                 config.clear()
@@ -1567,6 +1592,7 @@ class ModelGateway:
                 batch=batched,
                 upstream=upstream,
                 fallbacks=candidates[1:],
+                provider_routing=provider,
             )
             if upstream.slug == "custom":
                 route["byok_custom_endpoint"] = True

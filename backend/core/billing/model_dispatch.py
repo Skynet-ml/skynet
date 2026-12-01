@@ -479,6 +479,7 @@ class ProviderDispatcher:
         data_policy: DataPolicy | None = None,
         embeddings: bool = False,
         upstream: ProviderUpstream = OPENROUTER,
+        provider_routing: Mapping[str, Any] | None = None,
     ) -> None:
         """Bind one model role to a trusted transport and pricing policy.
 
@@ -496,10 +497,16 @@ class ProviderDispatcher:
             embeddings: Serve only ``/embeddings`` for an embeddings model,
                 instead of the chat protocols.
             upstream: Fixed provider endpoint and permitted protocols.
+            provider_routing: The owner's OpenRouter ``provider`` body for this
+                model, forced onto every chat request (SKY-961).
         """
         self.runtime = runtime
         if upstream != OPENROUTER and policy.kind != "byok_model":
             raise UnpricedOperationError("Only BYOK routes can use a non-OpenRouter provider.")
+        if provider_routing and (upstream != OPENROUTER or embeddings):
+            raise UnpricedOperationError(
+                "Provider routing works only on OpenRouter chat routes.", code="submission.byok_route_unsupported"
+            )
         self._api_key = api_key
         self.model = model
         self.role = role
@@ -511,6 +518,7 @@ class ProviderDispatcher:
         self._data_policy = data_policy if upstream == OPENROUTER else None
         self.embeddings = embeddings
         self.upstream = upstream
+        self._provider_routing = dict(provider_routing) if provider_routing else None
         # The role's next candidates, in order: other BYOK keys or the managed
         # route. ModelGateway.register sets them once every candidate is built.
         self.fallbacks: tuple[ProviderDispatcher, ...] = ()
@@ -650,7 +658,13 @@ class ProviderDispatcher:
                 raise UnpricedOperationError("A model attempt identity cannot be reused for a different request.")
             priced = cached[1]
         else:
-            routed = dict(request) if self._data_policy is None else apply_data_policy(request, self._data_policy)
+            routed = dict(request)
+            if self._provider_routing is not None:
+                # Guest code (proposer CLIs, scorers) builds its own bodies, so the owner's
+                # routing replaces any guest provider field here, before the quote (SKY-961).
+                routed["provider"] = dict(self._provider_routing)
+            if self._data_policy is not None:
+                routed = apply_data_policy(routed, self._data_policy)
             if self.upstream.slug == "openrouter":
                 routed = mark_prompt_cache(path, routed)
             if self.policy.kind != "byok_model":
