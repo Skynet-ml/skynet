@@ -81,7 +81,9 @@ from core.sandbox.image_registry import EcrRegistry, ImageRegistryError, Registr
 from core.sandbox.providers import vercel
 from core.sandbox.services import ComposeService
 from core.service_gateway.optimization.blackbox import repo_workspace, runner
+from core.service_gateway.optimization.blackbox.harness import reads_harness_dir
 from core.service_gateway.optimization.blackbox.harness_bridge import hidden_hashes
+from core.service_gateway.optimization.blackbox.harnesses import REGISTRY
 from core.service_gateway.optimization.blackbox.protocol import METRIC_ERROR, RUN_FAILED_STATUS
 from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_constraints import (
@@ -819,6 +821,57 @@ def test_every_run_takes_a_reasoning_effort_and_refuses_proposer_mcp(
         _stage_with(_PROPOSER_MCP, monkeypatch, payload=payload)
 
     assert (caught.value.section, caught.value.key) == ("proposer", "mcp")
+
+
+def test_a_shinka_agent_run_keeps_its_proposer_mcp_servers_without_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ShinkaEvolve's agent editor loads [proposer] mcp itself, so only a server with headers is refused (SKY-1090).
+
+    Args:
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    payload = {
+        **_payload("c" * 40),
+        "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE},
+        "shinka": {"editor": "agent"},
+    }
+
+    _, staged = _stage_with(_PROPOSER_MCP, monkeypatch, payload=payload)
+    staged.cleanup()
+
+    with pytest.raises(
+        ConstraintsError, match=r"^ShinkaEvolve does not support \[proposer\] mcp servers with headers"
+    ) as caught:
+        _stage_with(_PROPOSER_HEADED_MCP, monkeypatch, payload=payload)
+
+    assert (caught.value.section, caught.value.key) == ("proposer", "mcp")
+
+
+@pytest.mark.parametrize("harness", sorted(REGISTRY))
+def test_staging_accepts_a_registered_harness_only_when_its_launch_reads_the_harness_folder(
+    harness: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A harness that reads its config from its working directory would fail every paid step (SKY-1090).
+
+    Args:
+        harness: A registered harness id.
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    payload = {
+        **_payload("c" * 40),
+        "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
+        "proposer": {"harness": harness},
+    }
+
+    if reads_harness_dir(REGISTRY[harness]):
+        _, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
+        staged.cleanup()
+        return
+    with pytest.raises(
+        ConstraintsError, match=f"^The {harness} proposer harness cannot run as a harness step"
+    ) as caught:
+        _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
+
+    assert (caught.value.section, caught.value.key) == ("proposer", "harness")
 
 
 @pytest.mark.parametrize(

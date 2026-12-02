@@ -36,7 +36,7 @@ from ....models.blackbox import (
     BLACKBOX_HARNESS_OPENHANDS_SDK,
     BLACKBOX_HARNESS_QWEN_CODE,
 )
-from .harnesses import HarnessSpec
+from .harnesses import REGISTRY, HarnessSpec
 from .harnesses.base import _GUARD_CODEX_COPY as _GUARD_CODEX_COPY
 from .harnesses.base import _GUARD_PI_ARG as _GUARD_PI_ARG
 from .harnesses.base import _PROMPT_ARG as _PROMPT_ARG
@@ -131,6 +131,39 @@ def harness_step_mcp_unsupported(name: str) -> str:
     )
 
 
+def reads_harness_dir(spec: HarnessSpec) -> bool:
+    """Tell whether a harness launch reads its files from ``$APP_HARNESS_DIR``, so it can run as a harness step.
+
+    The step writes the launch files under ``$APP_HARNESS_DIR`` (SKY-1090). A launch that still reads them from
+    its working directory would start with no config, so every step of a paid run would fail. Each harness
+    turns on here by itself when its launch moves to the folder.
+
+    Args:
+        spec: The registered harness.
+
+    Returns:
+        True when the launch's run command names ``$APP_HARNESS_DIR``.
+    """
+    launch = spec.launch("model", GatewayConfig(url="http://gateway.invalid", api_key="key"), reasoning_effort=None)
+    return ENV_HARNESS_DIR in launch.run_command
+
+
+def harness_step_unsupported(name: str) -> str:
+    """Explain that a registered harness cannot run as a harness step yet (SKY-1090).
+
+    Args:
+        name: The harness id, such as ``aider``.
+
+    Returns:
+        The message, which names the cause and the fix.
+    """
+    ready = [spec_id for spec_id, spec in REGISTRY.items() if reads_harness_dir(spec)]
+    return (
+        f"The {name} proposer harness cannot run as a harness step yet, because it does not read its config "
+        f"from ${ENV_HARNESS_DIR}. Use one of these harnesses: {', '.join(ready)}, or [proposer] entry in ascent.toml."
+    )
+
+
 # The slots that the step writer fills from the box environment. The launch gets the parent's gateway URL and
 # key; the box reaches the model through its own proxy URL and key, and the step log must never hold a key.
 _KEY_SLOT = f"@@{ENV_API_KEY}@@"
@@ -205,7 +238,8 @@ def _with_relay_config(command: str, files: dict[str, str], gateway: GatewayConf
         f".replace({_URL_SLOT!r},os.environ.get({ENV_GATEWAY_URL!r},''))\n"
         "    path.write_text(text,encoding='utf-8')\n"
     )
-    return f"python3 -I -c {shlex.quote(writer)} {shlex.quote(json.dumps(slotted))} && {command}"
+    # The writer is its own line, so its failure stops the script whatever operators the command uses.
+    return f"python3 -I -c {shlex.quote(writer)} {shlex.quote(json.dumps(slotted))} || exit $?\n{command}"
 
 
 def _escape(value: str) -> str:

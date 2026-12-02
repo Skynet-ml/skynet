@@ -12,7 +12,9 @@ import logging
 import os
 import subprocess
 import tempfile
+import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -944,6 +946,50 @@ def test_propose_in_lab_keeps_the_setup_output_across_two_rounds(tmp_path: Path)
     assert last2 is not None
     assert box.trees[last][".autoresearch/notebook.md"] == b"# notes\nseen\n"
     assert box.trees[last2][".autoresearch/notebook.md"] == b"# notes 2\nseen\n"
+    assert sum("mkdir deps" in command for command in box.commands) == 1
+
+
+def test_two_lanes_that_propose_at_the_same_time_run_the_setup_once(tmp_path: Path) -> None:
+    """Auto's lanes share one proposer from their own threads, so a slow setup still runs once."""
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0\n"})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command='cat "$ASCENT_TASK" >> main.py'),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="managed-key"),
+        budget_route=None,
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "sleep 0.3 && mkdir deps"]},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+        proposer=loop_tools.HarnessProposer(),
+    )
+    start = threading.Barrier(2)
+
+    def lane(task: str) -> str:
+        """Propose once, after the other lane is ready.
+
+        Args:
+            task: The task text.
+
+        Returns:
+            The version tree.
+        """
+        start.wait()
+        return ctx.propose(task, seed)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        versions = list(pool.map(lane, ["a\n", "b\n"]))
+
+    assert [box.trees[version] for version in versions] == [{"main.py": b"v0\na\n"}, {"main.py": b"v0\nb\n"}]
     assert sum("mkdir deps" in command for command in box.commands) == 1
 
 

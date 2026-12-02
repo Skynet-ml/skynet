@@ -48,6 +48,8 @@ from .harness import (
     ENV_REASONING_EFFORT,
     harness_entry,
     harness_step_mcp_unsupported,
+    harness_step_unsupported,
+    reads_harness_dir,
 )
 from .harnesses import REGISTRY
 from .native_engines import log_event
@@ -526,8 +528,9 @@ def unsupported_proposer_settings(
     """List the proposer settings that the harness step would drop, so staging and the engine refuse the same ones.
 
     The harness step (SKY-1090) runs any registered harness, or the contract file's ``[proposer] entry`` as the
-    ``custom`` harness, with the run's reasoning effort. In v1 it gives the agent no ``[proposer] mcp`` servers and
-    no ``[proposer] services`` relay.
+    ``custom`` harness, with the run's reasoning effort. A registered harness runs only when its launch reads its
+    config from ``$APP_HARNESS_DIR``. In v1 the step gives the agent no ``[proposer] mcp`` servers and no
+    ``[proposer] services`` relay.
 
     Args:
         proposer: The run's proposer settings.
@@ -545,7 +548,12 @@ def unsupported_proposer_settings(
             ("install_command", proposer.install_command),
             # Local mode fills in a host CLI for a subscription model; the step runs the harness in a box.
             ("host_cli", proposer.host_cli and not proposer.host_cli_auto),
-            ("harness", proposer.harness != BLACKBOX_HARNESS_CUSTOM and proposer.harness not in REGISTRY),
+            # A harness that reads its config from its working directory would start every step with none.
+            (
+                "harness",
+                proposer.harness != BLACKBOX_HARNESS_CUSTOM
+                and (proposer.harness not in REGISTRY or not reads_harness_dir(REGISTRY[proposer.harness])),
+            ),
             ("mcp", mcp_servers),
             ("services", services),
         )
@@ -613,6 +621,8 @@ def refuse_unsupported_proposer(options: NativeOptions, engine: str, *, file_pro
     )
     if refused == ["mcp"]:
         raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
+    if "harness" in refused and options.proposer.harness in REGISTRY:
+        raise ServiceError(harness_step_unsupported(options.proposer.harness))
     if refused:
         raise ServiceError(
             f"{engine} runs its proposer as one harness step, so it cannot apply these settings: "
@@ -1009,6 +1019,9 @@ class HarnessProposer:
         self._costs: dict[str | None, float] = {}
         # Auto's lanes share this object and call it from their own threads.
         self._lock = threading.Lock()
+        # Binds the file proposer and builds a setup base one lane at a time, so two lanes never run the paid
+        # [proposer] setup twice. The agent steps still run in parallel.
+        self._setup_lock = threading.Lock()
 
     def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
         """Run the agent once on ``tree`` and return the tree it leaves.
@@ -1056,8 +1069,10 @@ class HarnessProposer:
             ServiceError: When the run is not a repository run, names ``[proposer] mcp`` servers, names an unknown
                 harness, or its ``[proposer] setup`` fails.
         """
-        file = self._bind(ctx)
-        start = put_lab(ctx, file.base(tree), lab, {**lab_files, TASK_FILE: task_text.encode("utf-8")})
+        with self._setup_lock:
+            file = self._bind(ctx)
+            base = file.base(tree)
+        start = put_lab(ctx, base, lab, {**lab_files, TASK_FILE: task_text.encode("utf-8")})
         # A box step commits no cost, so the spend is the drop of the run budget's room around the step. Each
         # room read is a committed step, so a resume replays the same two values and gets the same cost.
         room = ctx.remaining_cost_usd() if ctx.remaining_cost_usd is not None else None
