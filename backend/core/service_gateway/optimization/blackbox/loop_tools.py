@@ -56,7 +56,6 @@ from .native_engines import log_event
 from .native_runtime import NativeOptions
 from .protocol import TOO_DEEP_ARGUMENTS, EngineContext, EvalServer, FileTooLargeError, ModelReply
 from .sandbox_contract import CommandResult
-from .upstream import AUTO_ENGINES
 
 # Each command output goes into every later prompt of the session, so a fixed cut keeps the prompts, and the
 # prompt hashes that a replay checks, bounded. The cut counts each stream's bytes in the prompt as the session
@@ -509,15 +508,19 @@ HARNESS_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_
 
 
 def runs_harness_step(engine: str | None) -> bool:
-    """Tell whether a run has an engine that writes its versions as harness steps.
+    """Tell whether a run takes the harness step's settings: a ``[proposer] entry``, a harness and its commands.
+
+    An Auto run takes none yet: its ShinkaEvolve lane fails at start with a ``[proposer] entry``, and its GEPA and
+    AutoSaddler lanes ignore the settings. Its AutoResearch and Meta-Harness lanes still run the default harness.
+    SKY-1097 (Auto lanes) turns the settings on for Auto.
 
     Args:
         engine: The single run's engine, or ``None`` for an Auto run.
 
     Returns:
-        True when the engine, or one of the Auto lanes, is in :data:`HARNESS_STEP_ENGINES`.
+        True when the single run's engine is in :data:`HARNESS_STEP_ENGINES`.
     """
-    return any(name in HARNESS_STEP_ENGINES for name in (AUTO_ENGINES if engine is None else (engine,)))
+    return engine in HARNESS_STEP_ENGINES
 
 
 def dropped_loop_settings(proposer: BlackboxProposer, engine: str | None) -> list[str]:
@@ -776,6 +779,13 @@ class FileProposer:
             spec = REGISTRY.get(harness)
             if spec is None:
                 raise ServiceError(f"The proposer harness '{harness}' is not a known harness.")
+            if options.budget_route is None or not options.gateway.api_key:
+                # The box gets ASCENT_MODEL_KEY only from the run's budget route, and a harness with no key fails
+                # each step after its box starts. A custom entry may call no model, so it still runs without one.
+                raise ServiceError(
+                    f"The {harness} proposer harness needs the run's model route, but this run has none."
+                    " Start a new run."
+                )
             try:
                 self._entry = harness_entry(spec, str(options.model or ""), options.gateway, effort)
             except ValueError as error:
@@ -927,11 +937,14 @@ class FileProposer:
         script = "\n".join(
             [
                 *self._exports,
-                "paths=$(mktemp) || exit 1",
-                f'{listing} > "$paths"',
+                # Each stage writes a file and checks its own exit code: in a pipe without pipefail, a failed
+                # first stage gives the next one an empty listing, and the check would pass.
+                "paths=$(mktemp) && after=$(mktemp) && new=$(mktemp) || exit 1",
+                f'{listing} > "$paths" || exit $?',
                 f"{shlex.join(self._setup_argv)} || exit $?",
-                f'{listing} | python3 -I -c {shlex.quote(_NEW_ROOTS)} "$paths"'
-                f" | python3 -I -c {shlex.join([_KNOWN_ROOTS, *self._roots])}",
+                f'{listing} > "$after" || exit $?',
+                f'python3 -I -c {shlex.quote(_NEW_ROOTS)} "$paths" < "$after" > "$new" || exit $?',
+                f'python3 -I -c {shlex.join([_KNOWN_ROOTS, *self._roots])} < "$new"',
             ]
         )
         try:
@@ -1013,11 +1026,12 @@ class FileProposer:
         script = "\n".join(
             [
                 *self._exports,
-                "paths=$(mktemp) || exit 1",
-                f'{listing} > "$paths"',
+                "paths=$(mktemp) && after=$(mktemp) || exit 1",
+                f'{listing} > "$paths" || exit $?',
                 f"{shlex.join(self._setup_argv)} || exit $?",
-                f"mkdir -p {lab}",
-                f'{listing} | python3 -I -c {shlex.quote(_NEW_ROOTS)} "$paths" > {lab}/{_SETUP_ROOTS}',
+                f"mkdir -p {lab} || exit $?",
+                f'{listing} > "$after" || exit $?',
+                f'python3 -I -c {shlex.quote(_NEW_ROOTS)} "$paths" < "$after" > {lab}/{_SETUP_ROOTS}',
             ]
         )
         try:

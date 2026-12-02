@@ -465,6 +465,10 @@ def test_staging_refuses_a_file_that_asks_for_more(
     assert not workdirs[0].exists()
 
 
+# Auto runs no harness step yet (SKY-1097), so the tests of the step's own rules use a single AutoResearch run.
+_AUTORESEARCH = {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH}
+
+
 def test_the_runs_own_proposer_replaces_the_files_command(monkeypatch: pytest.MonkeyPatch) -> None:
     """A request that names a proposer keeps it, and the run record notes the replacement.
 
@@ -472,7 +476,7 @@ def test_the_runs_own_proposer_replaces_the_files_command(monkeypatch: pytest.Mo
         monkeypatch: Pytest fixture for the fake fetch.
     """
     files = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n[proposer]\nentry = ["node", "agent.js"]\n'}
-    payload = {**_payload("c" * 40), "proposer": {"harness": "codex"}}
+    payload = {**_payload("c" * 40), "strategy": _AUTORESEARCH, "proposer": {"harness": "codex"}}
 
     staged_payload, staged = _stage_with(files, monkeypatch, payload=payload)
     staged.cleanup()
@@ -514,7 +518,7 @@ def test_a_run_command_or_install_command_fails_the_setup_check(
     files = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n[proposer]\nentry = ["node", "agent.js"]\n'}
 
     with pytest.raises(ConstraintsError, match="one harness step") as caught:
-        _stage_with(files, monkeypatch, payload={**_payload("c" * 40), "proposer": proposer})
+        _stage_with(files, monkeypatch, payload={**_payload("c" * 40), "strategy": _AUTORESEARCH, "proposer": proposer})
 
     assert caught.value.key == next(iter(proposer))
 
@@ -539,7 +543,6 @@ _ENTRY_ONLY = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n[propo
     [
         {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
         {"mode": "single", "engine": BLACKBOX_ENGINE_META_HARNESS},
-        {"mode": "auto"},
     ],
 )
 def test_a_run_that_writes_harness_steps_passes_the_setup_check_with_a_files_proposer(
@@ -564,7 +567,7 @@ def test_a_run_that_writes_harness_steps_passes_the_setup_check_with_a_files_pro
 
 
 @pytest.mark.parametrize(
-    "engine", ["gepa", "best_of_n", "autosaddler", BLACKBOX_ENGINE_SHINKA_EVOLVE], ids=lambda engine: engine
+    "engine", ["gepa", "best_of_n", "autosaddler", BLACKBOX_ENGINE_SHINKA_EVOLVE, "auto"], ids=lambda engine: engine
 )
 @pytest.mark.parametrize(
     ("files", "proposer", "key"),
@@ -584,14 +587,17 @@ def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
 ) -> None:
     """An engine with its own proposer would ignore the step or fail at start, so staging refuses it (SKY-1090).
 
+    Auto runs no harness step yet: its ShinkaEvolve lane fails at start with an entry. SKY-1097 turns it on.
+
     Args:
-        engine: The single run's engine, which runs no harness step.
+        engine: The single run's engine, or ``auto`` for an Auto run, which runs no harness step.
         files: The repository files.
         proposer: The run's own proposer settings, if any.
         key: The refused key in the contract file's proposer section.
         monkeypatch: Pytest fixture for the fake fetch.
     """
-    payload: dict[str, Any] = {**_payload("c" * 40), "strategy": {"mode": "single", "engine": engine}}
+    strategy = {"mode": "auto"} if engine == "auto" else {"mode": "single", "engine": engine}
+    payload: dict[str, Any] = {**_payload("c" * 40), "strategy": strategy}
     if proposer is not None:
         payload["proposer"] = proposer
 
@@ -732,6 +738,7 @@ _STEP_REFUSALS = [
         BLACKBOX_ENGINE_SHINKA_EVOLVE,
         BLACKBOX_ENGINE_AUTORESEARCH,
         BLACKBOX_ENGINE_META_HARNESS,
+        "auto",
     ],
 )
 @pytest.mark.parametrize(("proposer", "files", "setting", "message"), _STEP_REFUSALS)
@@ -745,15 +752,21 @@ def test_every_engine_refuses_each_setting_that_the_harness_step_does_not_run(
 ) -> None:
     """Refuse every proposer setting that the harness step does not run, before paid work (SKY-1090).
 
+    An engine with no harness step gets the engine refusal first, so the run never gets a harness fix that its
+    engine cannot run.
+
     Args:
-        engine: A single engine.
+        engine: A single engine, or ``auto`` for an Auto run.
         proposer: The request's proposer settings.
         files: The fetched tree, or the default tree when empty.
         setting: The name that the refusal must give.
-        message: A part of the refusal.
+        message: A part of the refusal on an engine that runs the harness step.
         monkeypatch: Pytest fixture for the fake fetch.
     """
-    payload = {**_payload("c" * 40), "strategy": {"mode": "single", "engine": engine}, "proposer": proposer}
+    strategy = {"mode": "auto"} if engine == "auto" else {"mode": "single", "engine": engine}
+    payload = {**_payload("c" * 40), "strategy": strategy, "proposer": proposer}
+    if engine not in (BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS):
+        message = "runs its own proposer, so it cannot run these proposer settings"
 
     with pytest.raises(ConstraintsError, match=message) as caught:
         _stage_with(files or {"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
@@ -798,13 +811,13 @@ _PROPOSER_HEADED_MCP = {
 def test_a_headed_proposer_mcp_server_fails_the_setup_check(
     strategy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Refuse a [proposer] mcp server with headers before paid work: the harness step loads none (SKY-1090).
+    """Refuse a [proposer] mcp server with headers before paid work: neither run loads it (SKY-1090).
 
     Args:
         strategy: The run's strategy.
         monkeypatch: Pytest fixture for the fake fetch.
     """
-    with pytest.raises(ConstraintsError, match="cannot load the \\[proposer\\] mcp servers") as caught:
+    with pytest.raises(ConstraintsError, match="runs its own proposer") as caught:
         _stage_with(_PROPOSER_HEADED_MCP, monkeypatch, {**_payload("c" * 40), **strategy})
 
     assert (caught.value.section, caught.value.key) == ("proposer", "mcp")
@@ -852,7 +865,9 @@ def test_every_run_takes_a_reasoning_effort_and_refuses_proposer_mcp(
     _, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
     staged.cleanup()
 
-    with pytest.raises(ConstraintsError, match="cannot load the \\[proposer\\] mcp servers") as caught:
+    # Auto runs no harness step yet, so it gets the engine refusal (SKY-1097 turns the step on).
+    message = "runs its own proposer" if strategy["mode"] == "auto" else "cannot load the \\[proposer\\] mcp servers"
+    with pytest.raises(ConstraintsError, match=message) as caught:
         _stage_with(_PROPOSER_MCP, monkeypatch, payload=payload)
 
     assert (caught.value.section, caught.value.key) == ("proposer", "mcp")

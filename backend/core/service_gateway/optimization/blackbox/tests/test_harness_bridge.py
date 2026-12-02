@@ -35,6 +35,7 @@ from ..harness_bridge import (
     result_document,
     run_session,
 )
+from ..harness_capture import snapshot_session
 
 _PLAIN = {"run_command": 'cat "$ASCENT_TASK"', "output_format": "plain", "files": {}, "env": {}}
 
@@ -1614,6 +1615,93 @@ def test_run_session_sets_the_harness_folder_outside_the_workspace(tmp_path: Pat
     assert not (workspace / "pi").exists()
     legacy = {**_PLAIN, "run_command": "cat .app/config", "files": {".app/config": "OLD"}}
     assert run_session(legacy, workspace=workspace, prompt="go", model="m1", session_dir=session).text == "OLD"
+
+
+class _MemoryTrees:
+    """Keep the blobs and trees of a capture in memory, so a test can read the captured paths."""
+
+    def __init__(self) -> None:
+        """Start with no objects."""
+        self.objects: dict[str, Any] = {}
+
+    def put_blob(self, run_id: str, data: bytes) -> str:
+        """Store one file.
+
+        Args:
+            run_id: The owning job, not used.
+            data: The file bytes.
+
+        Returns:
+            The blob id.
+        """
+        object_id = f"b{len(self.objects)}"
+        self.objects[object_id] = data
+        return object_id
+
+    def put_tree(self, run_id: str, entries: list[Any]) -> str:
+        """Store one folder.
+
+        Args:
+            run_id: The owning job, not used.
+            entries: The folder's entries.
+
+        Returns:
+            The tree id.
+        """
+        object_id = f"t{len(self.objects)}"
+        self.objects[object_id] = list(entries)
+        return object_id
+
+    def paths(self, tree_id: str, prefix: str = "") -> set[str]:
+        """List the file paths under a tree.
+
+        Args:
+            tree_id: The tree.
+            prefix: The tree's path, with a trailing slash.
+
+        Returns:
+            The file paths.
+        """
+        found: set[str] = set()
+        for entry in self.objects[tree_id]:
+            if entry.mode == "tree":
+                found |= self.paths(entry.object_id, f"{prefix}{entry.name}/")
+            else:
+                found.add(prefix + entry.name)
+        return found
+
+
+@pytest.mark.parametrize(
+    ("launch_file", "run_command"),
+    [("pi/models.json", 'pi --models "$APP_HARNESS_DIR/pi/models.json"'), (".app/codex/config.toml", "codex")],
+    ids=["contract", "legacy"],
+)
+def test_a_repository_file_at_a_launch_path_stays_in_the_capture_when_the_launch_reads_the_harness_folder(
+    tmp_path: Path, launch_file: str, run_command: str
+) -> None:
+    """Capture a repository file at a launch path when the launch writes it under ``$APP_HARNESS_DIR`` (SKY-1090).
+
+    A legacy launch writes the file into the workspace, so the capture leaves it out, as before.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        launch_file: The launch's file path, which the repository also holds.
+        run_command: The launch's run command.
+    """
+    workspace, session = tmp_path / "work", tmp_path / "home" / harness_bridge.SESSIONS_DIR / "s1"
+    (workspace / launch_file).parent.mkdir(parents=True)
+    (workspace / launch_file).write_text("REPO", encoding="utf-8")
+    session.mkdir(parents=True)
+    proposer = {**_PLAIN, "run_command": run_command, "files": {launch_file: "LAUNCH"}}
+    trees: Any = _MemoryTrees()
+
+    snapshot = snapshot_session(trees, "job", workspace, session, proposer=proposer, route_key="fake-route-key")
+
+    captured = trees.paths(snapshot.tree_id)
+    assert (launch_file in captured) is (harness_bridge.HARNESS_DIR_ENV in run_command)
+    assert harness_bridge.workspace_files(proposer) == (
+        [] if harness_bridge.HARNESS_DIR_ENV in run_command else [launch_file]
+    )
 
 
 @pytest.mark.parametrize("ending", ["normal", "failure"])

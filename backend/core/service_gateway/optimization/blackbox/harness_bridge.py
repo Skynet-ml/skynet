@@ -418,8 +418,23 @@ def contained_path(root: Path, relative_path: str) -> Path:
     return target
 
 
+def reads_harness_dir(proposer: dict[str, Any]) -> bool:
+    """Tell whether a launch reads its files from ``$APP_HARNESS_DIR``, outside the workspace (SKY-1090).
+
+    Args:
+        proposer: Serialized harness launch.
+
+    Returns:
+        True when the launch's run command names ``$APP_HARNESS_DIR``.
+    """
+    return HARNESS_DIR_ENV in str(proposer.get("run_command") or "")
+
+
 def workspace_files(proposer: dict[str, Any]) -> list[str]:
     """List the files :func:`run_session` writes into the agent's workspace.
+
+    A launch that reads ``$APP_HARNESS_DIR`` gets its files there, so a repository file at the same path
+    (``pi/models.json``) stays in the captured tree.
 
     Args:
         proposer: Serialized harness launch.
@@ -429,7 +444,7 @@ def workspace_files(proposer: dict[str, Any]) -> list[str]:
     """
     if not proposer:
         return []
-    paths = [str(path) for path in (proposer.get("files") or {})]
+    paths = [] if reads_harness_dir(proposer) else [str(path) for path in (proposer.get("files") or {})]
     instructions = proposer.get("instructions_file")
     if instructions and instructions != "CLAUDE.md":
         paths.append(str(instructions))
@@ -2426,7 +2441,7 @@ def run_session(
         # A launch that follows the SKY-1090 contract names $APP_HARNESS_DIR and reads its files there, so no
         # config enters the repository tree. The other harnesses still read their files from the workspace
         # until each one moves to the contract.
-        files_root = harness_dir if HARNESS_DIR_ENV in str(proposer.get("run_command") or "") else workspace
+        files_root = harness_dir if reads_harness_dir(proposer) else workspace
         for relative_path, content in (proposer.get("files") or {}).items():
             target = contained_path(files_root, relative_path)
             target.parent.mkdir(parents=True, exist_ok=True)

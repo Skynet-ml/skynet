@@ -1204,14 +1204,16 @@ def _run_repository_job(
     return gateway, publish, staged
 
 
-@pytest.mark.parametrize(("engine", "runs"), [("gepa", False), ("best_of_n", False), ("autoresearch", True)])
+@pytest.mark.parametrize(
+    ("engine", "runs"), [("gepa", False), ("best_of_n", False), ("auto", False), ("autoresearch", True)]
+)
 def test_a_stored_job_with_a_files_proposer_runs_only_on_an_engine_with_a_harness_step(
     engine: str, runs: bool, worker: BackgroundWorker, store: FakeJobStore
 ) -> None:
     """A stored job with ``[proposer] entry`` fails before the loop when its engine runs no harness step (SKY-1090).
 
     Args:
-        engine: The single run's engine.
+        engine: The single run's engine, or ``auto`` for an Auto run, which runs no harness step yet (SKY-1097).
         runs: Whether the engine runs the file's command as its harness step.
         worker: The worker under test.
         store: The fake job store that holds the run.
@@ -1230,7 +1232,7 @@ def test_a_stored_job_with_a_files_proposer_runs_only_on_an_engine_with_a_harnes
         """
         payload["target"]["repo"][engine_module.ENVIRONMENT_KEY] = {}
         payload[REPO_SNAPSHOT_KEY] = {"file_proposer": True}
-        payload["strategy"] = {"mode": "single", "engine": engine}
+        payload["strategy"] = {"mode": "auto"} if engine == "auto" else {"mode": "single", "engine": engine}
         return payload, staged
 
     _gateway, publish, _staged = _run_repository_job(

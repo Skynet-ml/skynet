@@ -774,7 +774,7 @@ def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_rout
 def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_without_the_lab() -> None:
     """The default proposer is Pi: one step runs it over the task, and one ``rm`` removes the propose folder."""
     commands = _Commands()
-    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"))
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
 
     tree = loop_tools.HarnessProposer()(ctx, "Make it faster.", "parent")  # type: ignore[arg-type]
 
@@ -789,7 +789,9 @@ def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_withou
 
 def test_ctx_propose_gives_back_the_parent_when_the_step_fails() -> None:
     """A failed step leaves no version, so the engine gets the tree it gave."""
-    ctx = _harness_ctx(_Commands({"export ASCENT_MODEL": CommandResult(1)}), repo_seed=RepoSeed(tree_id="seed"))
+    ctx = _harness_ctx(
+        _Commands({"export ASCENT_MODEL": CommandResult(1)}), repo_seed=RepoSeed(tree_id="seed"), budget_route={}
+    )
 
     assert loop_tools.HarnessProposer()(ctx, "task", "parent") == "parent"  # type: ignore[arg-type]
 
@@ -798,13 +800,14 @@ def test_ctx_propose_gives_back_the_parent_when_the_step_fails() -> None:
     ("repo_seed", "budget_route", "message"),
     [
         (None, None, "needs a repository run"),
+        (RepoSeed(tree_id="seed"), None, "needs the run's model route"),
         (RepoSeed(tree_id="seed"), {MCP_RELAY_ROUTE_KEY: {"servers": [{"name": "docs"}]}}, "mcp"),
     ],
 )
 def test_ctx_propose_refuses_a_run_that_the_step_cannot_serve(
     repo_seed: RepoSeed | None, budget_route: object, message: str
 ) -> None:
-    """With no repository, or with MCP servers, the first call fails before any box.
+    """With no repository, no model route for the harness key, or MCP servers, the first call fails before any box.
 
     Args:
         repo_seed: The run's repository seed.
@@ -1258,6 +1261,44 @@ def test_a_setup_that_changes_a_file_of_an_unknown_tree_is_refused(tmp_path: Pat
     assert file.base(seed) != seed
 
     with pytest.raises(ServiceError, match=r"changed or removed files of the repository: main\.py\. "):
+        file.base(other)
+
+
+def test_a_failed_listing_check_fails_the_setup_over_an_unknown_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed first check of the setup's new paths fails the setup; it never passes an empty list on (SKY-1090).
+
+    Args:
+        tmp_path: The folder for the box's trees.
+        monkeypatch: Makes the new-path check fail after the seed's setup.
+    """
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0"})
+    other = box.store({"main.py": b"v1"})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/l"]},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: [] if executable else sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+    )
+    file = loop_tools.FileProposer(ctx, options, ".lab")  # type: ignore[arg-type]
+    file.base(seed)
+    monkeypatch.setattr(loop_tools, "_NEW_ROOTS", "import sys; sys.exit(5)")
+
+    with pytest.raises(ServiceError, match="failed with exit code 5"):
         file.base(other)
 
 
