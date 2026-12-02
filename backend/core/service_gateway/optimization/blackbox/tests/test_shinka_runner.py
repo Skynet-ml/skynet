@@ -2967,7 +2967,7 @@ def test_the_text_command_editor_reports_a_failed_attempt(reply: dict[str, Any],
 
 
 def test_a_repair_of_a_failed_version_is_a_harness_step_too(tmp_path: Path) -> None:
-    """Write upstream's fix-mode repair with the command editor, from the fix prompt without its answer format (SKY-1095).
+    """Write upstream's fix-mode repair as a harness step, from the fix prompt without its answer format (SKY-1095).
 
     Args:
         tmp_path: Run folder.
