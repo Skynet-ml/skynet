@@ -6,9 +6,18 @@ database, no tree store and no subprocess.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
-from collections.abc import Mapping
+import os
+import subprocess
+import tempfile
+import threading
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -18,7 +27,13 @@ from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.sandbox.grants import Grant
 from core.sandbox.trees import BoxFailureError, TreeRejectedError
 from core.service_gateway.optimization.blackbox import loop_tools
-from core.service_gateway.optimization.blackbox.protocol import FileTooLargeError, RepoSeed
+from core.service_gateway.optimization.blackbox.harness import harness_step_mcp_unsupported, harness_step_unsupported
+from core.service_gateway.optimization.blackbox.protocol import (
+    EngineContext,
+    FileTooLargeError,
+    RepoSeed,
+    step_entry_refusal,
+)
 from core.service_gateway.optimization.blackbox.sandbox_contract import CommandResult
 
 _LAB = ".autoresearch"
@@ -113,7 +128,7 @@ def _proposer(
         read_file=lambda tree, path, limit=None: b"",
         list_files=lambda tree, path="", executable=False: [],
     )
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"),
         reasoning_effort=None,
@@ -611,111 +626,810 @@ def test_a_setup_output_that_rm_cannot_remove_gives_its_own_error() -> None:
 
 
 @pytest.mark.parametrize(
-    ("file_proposer", "harness", "says", "never"),
+    ("proposer", "refused"),
     [
-        (True, BLACKBOX_HARNESS_CUSTOM, "runs the [proposer] entry command of the contract file", "built-in"),
-        (False, "codex", "in the worker engine loop runs only its built-in proposer", "[proposer] entry"),
+        (BlackboxProposer(), []),
+        (BlackboxProposer(harness="codex"), []),
+        (BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"), []),
+        (BlackboxProposer(harness="codex", run_command="my-agent"), ["run_command"]),
+        (BlackboxProposer(install_command="npm ci"), ["install_command"]),
+        (BlackboxProposer(host_cli="codex"), ["host_cli"]),
+        (BlackboxProposer(host_cli="codex", host_cli_auto=True), []),
+        (BlackboxProposer.model_construct(harness="nope"), ["harness"]),
     ],
 )
-def test_the_proposer_refusal_says_which_proposer_the_engine_runs(
-    file_proposer: bool, harness: str, says: str, never: str
+def test_the_harness_step_refuses_only_the_settings_that_it_drops(
+    proposer: BlackboxProposer, refused: list[str]
 ) -> None:
-    """With the file's command, the engine runs that command, so the refusal does not say "built-in proposer".
+    """Every registered harness and the custom entry run as the step; a command for a built-in harness does not.
 
     Args:
-        file_proposer: Whether the file's command runs.
-        harness: The proposer harness that the engine accepts in that case.
-        says: The text that the message holds.
-        never: The text that the message does not hold.
+        proposer: The run's proposer settings.
+        refused: The settings that the step refuses.
     """
+    assert loop_tools.unsupported_proposer_settings(proposer) == refused
+
+
+def test_the_harness_step_refuses_mcp_servers_and_services() -> None:
+    """In v1 the step gives the agent no MCP servers and no service relay, so both fail the run."""
+    names = loop_tools.unsupported_proposer_settings(BlackboxProposer(), mcp_servers=True, services=True)
+
+    assert names == ["mcp", "services"]
+
+
+def test_a_harness_step_with_only_mcp_servers_gets_the_mcp_message() -> None:
+    """The MCP refusal names the harness and tells the user to remove the servers."""
     options = SimpleNamespace(
-        proposer=BlackboxProposer(
-            harness=harness, run_command="my-agent" if file_proposer else None, install_command="npm ci"
-        ),
-        budget_route=None,
+        proposer=BlackboxProposer(),
+        budget_route={MCP_RELAY_ROUTE_KEY: {"servers": [{"name": "docs"}]}},
         reasoning_effort=None,
     )
 
     with pytest.raises(ServiceError) as error:
-        loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=file_proposer)  # type: ignore[arg-type]
+        loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)  # type: ignore[arg-type]
 
-    assert f"AutoResearch {says}, so it cannot apply these settings: install_command." in str(error.value)
-    assert never not in str(error.value)
+    assert str(error.value) == harness_step_mcp_unsupported("pi")
 
 
-@pytest.mark.parametrize(("auto", "refused"), [(True, False), (False, True)])
-def test_only_a_host_cli_that_the_user_picked_is_refused(auto: bool, refused: bool) -> None:
-    """Local mode fills in a host CLI for a subscription model, and the loop calls that model itself, so it runs.
-
-    Args:
-        auto: Whether local mode filled in the host CLI.
-        refused: Whether the engine loop refuses the run.
-    """
+def test_a_harness_step_refusal_names_the_settings() -> None:
+    """A refused setting other than MCP names every refused setting."""
     options = SimpleNamespace(
-        proposer=BlackboxProposer(harness="codex", host_cli="codex", host_cli_auto=auto),
-        budget_route=None,
+        proposer=BlackboxProposer(install_command="npm ci"), budget_route=None, reasoning_effort=None
+    )
+
+    with pytest.raises(
+        ServiceError, match=r"^AutoResearch runs its proposer as one harness step, .*: install_command\."
+    ):
+        loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)  # type: ignore[arg-type]
+
+
+def test_a_not_ready_harness_with_services_gets_one_refusal_that_names_both() -> None:
+    """A not-ready harness and services fail in one message, with the harness explanation."""
+    options: Any = SimpleNamespace(
+        proposer=BlackboxProposer(harness="aider"),
+        budget_route={MCP_RELAY_ROUTE_KEY: {"services": [{"name": "maps"}]}},
         reasoning_effort=None,
     )
 
-    if refused:
-        with pytest.raises(ServiceError, match="cannot apply these settings: host_cli"):
-            loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
-    else:
+    with pytest.raises(ServiceError) as error:
+        loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)
+
+    assert str(error.value).startswith(
+        "AutoResearch runs its proposer as one harness step, so it cannot apply these settings: harness, services."
+    )
+    assert str(error.value).endswith(harness_step_unsupported("aider"))
+
+
+@pytest.mark.parametrize(
+    ("options", "refused"),
+    [
+        (SimpleNamespace(proposer=BlackboxProposer(), budget_route=None, reasoning_effort=None), None),
+        (
+            SimpleNamespace(proposer=BlackboxProposer(harness="codex"), budget_route=None, reasoning_effort=None),
+            "harness",
+        ),
+        (SimpleNamespace(proposer=BlackboxProposer(), budget_route=None, reasoning_effort="high"), "reasoning_effort"),
+        (
+            SimpleNamespace(
+                proposer=BlackboxProposer(),
+                budget_route={MCP_RELAY_ROUTE_KEY: {"servers": [], "services": ["judge"]}},
+                reasoning_effort=None,
+            ),
+            None,
+        ),
+    ],
+)
+def test_the_tool_loop_runs_only_its_built_in_proposer(options: SimpleNamespace, refused: str | None) -> None:
+    """With no repository harness step, the tool loop runs, reads the services and refuses every other choice.
+
+    Args:
+        options: The run's native options.
+        refused: The refused setting, or ``None`` when the run goes on.
+    """
+    if refused is None:
+        loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
+        return
+    with pytest.raises(ServiceError, match=rf"in the worker engine loop does not read these settings: .*{refused}"):
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("engine", ["best_of_n", "gepa", "autoresearch", "meta_harness"])
-def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused(engine: str) -> None:
-    """A stored proposer from before SKY-1034 loads with its cap keys, and no engine refuses them.
-
-    Args:
-        engine: The engine whose supported settings apply.
-    """
+def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() -> None:
+    """A stored proposer from before SKY-1034 loads with its cap keys, and the step does not refuse them."""
     proposer = BlackboxProposer.model_validate({"max_tool_calls": 50, "max_no_eval_seconds": 600})
 
-    names = loop_tools.unsupported_proposer_settings(proposer, supports=loop_tools.proposer_support(engine))
-
-    assert names == []
+    assert loop_tools.unsupported_proposer_settings(proposer) == []
     assert "max_tool_calls" not in proposer.model_dump()
     assert "max_no_eval_seconds" not in proposer.model_dump()
 
 
-@pytest.mark.parametrize(("file_proposer", "refused"), [(True, True), (False, False)])
-def test_proposer_services_are_refused_only_when_the_file_command_runs(file_proposer: bool, refused: bool) -> None:
-    """The file's command gets no relay token and no service list, so ``[proposer] services`` with it fails the run.
+def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_route: object = None) -> Any:
+    """Build an engine context for :class:`loop_tools.HarnessProposer` over the fake command call.
 
     Args:
-        file_proposer: Whether the file's command runs.
-        refused: Whether the services fail the run.
+        commands: The fake command call.
+        repo_seed: The run's repository seed, or ``None``.
+        budget_route: The run's budget route.
+
+    Returns:
+        The context.
     """
+    puts: list[tuple[dict[str, bytes], str]] = []
+
+    def put_files(files: dict[str, bytes], parent: str) -> str:
+        """Record one tree write.
+
+        Args:
+            files: The files to write.
+            parent: The tree they go over.
+
+        Returns:
+            A fixed tree id.
+        """
+        puts.append((files, parent))
+        return "start"
+
     options = SimpleNamespace(
-        proposer=BlackboxProposer(
-            harness=BLACKBOX_HARNESS_CUSTOM if file_proposer else "codex",
-            run_command="my-agent" if file_proposer else None,
-        ),
-        budget_route={MCP_RELAY_ROUTE_KEY: {"token": "t", "servers": [], "services": ["judge"]}},
+        model="openrouter/m",
+        proposer=BlackboxProposer(),
         reasoning_effort=None,
+        gateway=SimpleNamespace(url="https://gw.example/v1", api_key="managed-key"),
+        budget_route=budget_route,
+        repo={"file_proposer": True, "proposer_setup": [], "proposer_hosts": []},
+    )
+    return SimpleNamespace(
+        repo_seed=repo_seed,
+        native_options=options,
+        run_command=commands,
+        put_files=put_files,
+        puts=puts,
+        remaining_cost_usd=None,
+        read_file=lambda tree, path, limit=None: b"",
+        list_files=lambda tree, path="", executable=False: [],
     )
 
-    if not refused:
-        loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=file_proposer)  # type: ignore[arg-type]
-        return
-    with pytest.raises(ServiceError) as error:
-        loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=file_proposer)  # type: ignore[arg-type]
-    assert "cannot apply these settings: services." in str(error.value)
+
+def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_without_the_lab() -> None:
+    """The default proposer is Pi: one step runs it over the task, and one ``rm`` removes the propose folder."""
+    commands = _Commands()
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+
+    tree = loop_tools.HarnessProposer()(ctx, "Make it faster.", "parent")  # type: ignore[arg-type]
+
+    assert tree == "after"
+    assert ctx.puts == [({f"{loop_tools.PROPOSE_LAB}/{loop_tools.TASK_FILE}": b"Make it faster."}, "parent")]
+    steps = [command for command, _ in commands.calls if "--mode json" in command]
+    assert len(steps) == 1
+    assert f'export APP_HARNESS_DIR="$PWD/{loop_tools.PROPOSE_LAB}/harness"' in steps[0]
+    assert "managed-key" not in steps[0]
+    assert commands.calls[-1][0] == f"rm -rf -- {loop_tools.PROPOSE_LAB}"
 
 
-@pytest.mark.parametrize("engine", ["AutoResearch", "Meta-Harness"])
-def test_a_tool_loop_lane_accepts_the_loop_settings_of_the_other_lane(engine: str) -> None:
-    """Accept every Auto loop setting at engine start, because each Auto lane gets the whole proposer (SKY-728).
+def test_ctx_propose_gives_back_the_parent_when_the_step_fails() -> None:
+    """A failed step leaves no version, so the engine gets the tree it gave."""
+    ctx = _harness_ctx(
+        _Commands({"export ASCENT_MODEL": CommandResult(1)}), repo_seed=RepoSeed(tree_id="seed"), budget_route={}
+    )
+
+    assert loop_tools.HarnessProposer()(ctx, "task", "parent") == "parent"  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("repo_seed", "budget_route", "message"),
+    [
+        (None, None, "needs a repository run"),
+        (RepoSeed(tree_id="seed"), None, "needs the run's model route"),
+        (RepoSeed(tree_id="seed"), {MCP_RELAY_ROUTE_KEY: {"servers": [{"name": "docs"}]}}, "mcp"),
+    ],
+)
+def test_ctx_propose_refuses_a_run_that_the_step_cannot_serve(
+    repo_seed: RepoSeed | None, budget_route: object, message: str
+) -> None:
+    """With no repository, no model route for the harness key, or MCP servers, the first call fails before any box.
 
     Args:
-        engine: The engine's display name.
+        repo_seed: The run's repository seed.
+        budget_route: The run's budget route.
+        message: Text of the error.
     """
-    options = SimpleNamespace(
-        proposer=BlackboxProposer(max_candidates_per_iter=5, ralph=False),
+    commands = _Commands()
+    ctx = _harness_ctx(commands, repo_seed=repo_seed, budget_route=budget_route)
+
+    with pytest.raises(ServiceError, match=message):
+        loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+    assert commands.calls == []
+
+
+class _DirBox:
+    """Run box commands in real bash over a temp folder, with trees kept as path-to-bytes maps."""
+
+    def __init__(self, root: Path) -> None:
+        """Start with no trees.
+
+        Args:
+            root: A temp folder for the command folders.
+        """
+        self.root = root
+        self.trees: dict[str, dict[str, bytes]] = {}
+        self.commands: list[str] = []
+
+    def store(self, files: dict[str, bytes]) -> str:
+        """Keep a tree and return its content id.
+
+        Args:
+            files: The tree's files.
+
+        Returns:
+            The tree id; equal files give an equal id.
+        """
+        tree_id = hashlib.sha256(json.dumps(sorted((k, v.hex()) for k, v in files.items())).encode()).hexdigest()[:12]
+        self.trees[tree_id] = dict(files)
+        return tree_id
+
+    def run(
+        self,
+        tree: str,
+        command: str,
+        grants: tuple[Grant, ...] = (),
+        *,
+        timeout_seconds: float | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> tuple[CommandResult, str]:
+        """Write the tree to a folder, run the command there and read the folder back.
+
+        Args:
+            tree: The tree the command starts from.
+            command: The shell command.
+            grants: Not used.
+            timeout_seconds: Not used.
+            env: The command's extra environment.
+
+        Returns:
+            The result and the tree that the command left.
+        """
+        del grants, timeout_seconds
+        self.commands.append(command)
+        work = Path(tempfile.mkdtemp(dir=self.root))
+        for path, data in self.trees[tree].items():
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            (work / path).write_bytes(data)
+        done = subprocess.run(
+            ["bash", "-c", command],
+            cwd=work,
+            env={"PATH": os.environ["PATH"], **(env or {})},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        files = {str(p.relative_to(work)): p.read_bytes() for p in work.rglob("*") if p.is_file()}
+        return CommandResult(done.returncode, stdout=done.stdout, stderr=done.stderr), self.store(files)
+
+    def put_files(self, files: Mapping[str, bytes], parent: str) -> str:
+        """Write files over a tree.
+
+        Args:
+            files: The files by path.
+            parent: The tree.
+
+        Returns:
+            The new tree id.
+        """
+        return self.store({**self.trees[parent], **files})
+
+    def read_file(self, tree: str, path: str, limit: int | None = None) -> bytes | None:
+        """Read one file of a tree.
+
+        Args:
+            tree: The tree.
+            path: The file path.
+            limit: Not used.
+
+        Returns:
+            The bytes, or ``None`` when the file is missing.
+        """
+        return self.trees[tree].get(path)
+
+
+def test_propose_in_lab_keeps_the_setup_output_across_two_rounds(tmp_path: Path) -> None:
+    """The second round starts on the first version with the setup's ``deps/``, and no version holds a lab."""
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0\n"})
+    entry = (
+        'test -f deps/lib || exit 9; cat "$ASCENT_TASK" >> main.py; '
+        'echo seen >> .autoresearch/notebook.md; mkdir -p "$APP_HARNESS_DIR"; echo cfg > "$APP_HARNESS_DIR/c"'
+    )
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command=entry),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="managed-key"),
         budget_route=None,
-        reasoning_effort=None,
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/lib"]},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+        proposer=loop_tools.HarnessProposer(),
     )
 
-    loop_tools.refuse_unsupported_proposer(options, engine)  # type: ignore[arg-type]
+    first, last = ctx.propose_in_lab("r1\n", seed, ".autoresearch", {"notebook.md": b"# notes\n"})
+    second, last2 = ctx.propose_in_lab("r2\n", first, ".autoresearch", {"notebook.md": b"# notes 2\n"})
+
+    assert box.trees[first] == {"main.py": b"v0\nr1\n"}
+    assert box.trees[second] == {"main.py": b"v0\nr1\nr2\n"}
+    assert last is not None
+    assert last2 is not None
+    assert box.trees[last][".autoresearch/notebook.md"] == b"# notes\nseen\n"
+    assert box.trees[last2][".autoresearch/notebook.md"] == b"# notes 2\nseen\n"
+    assert sum("mkdir deps" in command for command in box.commands) == 1
+
+
+def test_two_lanes_that_propose_at_the_same_time_run_the_setup_once(tmp_path: Path) -> None:
+    """Auto's lanes share one proposer from their own threads, so a slow setup still runs once."""
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0\n"})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command='cat "$ASCENT_TASK" >> main.py'),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="managed-key"),
+        budget_route=None,
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "sleep 0.3 && mkdir deps"]},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+        proposer=loop_tools.HarnessProposer(),
+    )
+    start = threading.Barrier(2)
+
+    def lane(task: str) -> str:
+        """Propose once, after the other lane is ready.
+
+        Args:
+            task: The task text.
+
+        Returns:
+            The version tree.
+        """
+        start.wait()
+        return ctx.propose(task, seed)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        versions = list(pool.map(lane, ["a\n", "b\n"]))
+
+    assert [box.trees[version] for version in versions] == [{"main.py": b"v0\na\n"}, {"main.py": b"v0\nb\n"}]
+    assert sum("mkdir deps" in command for command in box.commands) == 1
+
+
+def test_propose_in_lab_gives_back_the_parent_and_no_last_tree_when_the_step_fails(tmp_path: Path) -> None:
+    """A failed step leaves no version and no notes."""
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0"})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="exit 3"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={"file_proposer": True},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+        proposer=loop_tools.HarnessProposer(),
+    )
+
+    assert ctx.propose_in_lab("t", seed, ".autoresearch", {}) == (seed, None)
+
+
+def _cost_ctx(
+    tmp_path: Path, rooms: list[float], entry: str, wrap: Callable[[_DirBox], Any] | None = None
+) -> tuple[EngineContext, str]:
+    """Build a repository-run context whose budget room reads come from ``rooms``, in order.
+
+    Args:
+        tmp_path: The temp folder.
+        rooms: The committed room values, one for each read.
+        entry: The custom harness entry.
+        wrap: Builds the context's box command call from the box; ``None`` runs the box itself.
+
+    Returns:
+        The context and its seed tree.
+    """
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0\n"})
+    reads = iter(rooms)
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command=entry),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={"file_proposer": True},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run if wrap is None else wrap(box),
+        put_files=box.put_files,
+        read_file=box.read_file,
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+        proposer=loop_tools.HarnessProposer(),
+        remaining_cost_usd=lambda: next(reads),
+    )
+    return ctx, seed
+
+
+def test_each_propose_step_reports_its_spend_by_session_and_a_failure_counts_too(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The spend is the room drop across the step, summed by label; a failed step logs its label."""
+    ctx, seed = _cost_ctx(tmp_path, [10.0, 7.5, 7.5, 7.0], "test -f stop && exit 3; echo r >> main.py")
+
+    ctx.propose("t", seed, session="explore")
+    assert ctx.put_files is not None
+    with caplog.at_level(logging.WARNING):
+        failed = ctx.propose_in_lab("t", ctx.put_files({"stop": b""}, seed), ".lab", {}, session="exploit")
+
+    assert failed[1] is None
+    assert ctx.propose_cost_usd("explore") == pytest.approx(2.5)
+    assert ctx.propose_cost_usd("exploit") == pytest.approx(0.5)
+    assert ctx.propose_cost_usd() == pytest.approx(3.0)
+    assert ctx.propose_cost_usd("other") == 0.0
+    assert any("session exploit" in record.getMessage() for record in caplog.records)
+
+
+def test_a_resumed_run_gets_the_same_propose_cost_without_running_the_agent_again(tmp_path: Path) -> None:
+    """A replay returns each committed step and room read, so the cost repeats and no agent step runs."""
+    committed: list[tuple[str, tuple[CommandResult, str]]] = []
+
+    def record(box: _DirBox) -> Callable[..., tuple[CommandResult, str]]:
+        """Run each command in the box and commit its result, as the first run does.
+
+        Args:
+            box: The first run's box.
+
+        Returns:
+            The box command call.
+        """
+
+        def run(tree: str, command: str, *args: Any, **kwargs: Any) -> tuple[CommandResult, str]:
+            """Run the command and commit its result.
+
+            Args:
+                tree: The start tree.
+                command: The command.
+                *args: The grants.
+                **kwargs: The timeout and env.
+
+            Returns:
+                The result and the tree.
+            """
+            result = box.run(tree, command, *args, **kwargs)
+            committed.append((command, result))
+            return result
+
+        return run
+
+    replays = iter(committed)
+
+    def replay(box: _DirBox) -> Callable[..., tuple[CommandResult, str]]:
+        """Give back each committed step and run nothing, as a resume does.
+
+        Args:
+            box: The resumed run's box; not used.
+
+        Returns:
+            The box command call.
+        """
+        del box
+
+        def run(tree: str, command: str, *args: Any, **kwargs: Any) -> tuple[CommandResult, str]:
+            """Return the committed result of the same step.
+
+            Args:
+                tree: The start tree.
+                command: The command.
+                *args: Not used.
+                **kwargs: Not used.
+
+            Returns:
+                The committed result and tree.
+            """
+            del tree, args, kwargs
+            command_then, result = next(replays)
+            assert command == command_then
+            return result
+
+        return run
+
+    first, seed = _cost_ctx(tmp_path, [4.0, 3.25], "echo r >> main.py", record)
+    version = first.propose("t", seed, session="s")
+    resumed, resumed_seed = _cost_ctx(tmp_path, [4.0, 3.25], "echo r >> main.py", replay)
+
+    assert resumed_seed == seed
+    assert resumed.propose("t", seed, session="s") == version
+    assert resumed.propose_cost_usd("s") == first.propose_cost_usd("s") == pytest.approx(0.75)
+    assert next(replays, None) is None
+
+
+def test_a_tree_that_no_session_left_gets_the_setup_output_and_its_version_drops_it(tmp_path: Path) -> None:
+    """Best-of-N's patched seed or a continuation's tree is unknown to the proposer, so the setup runs over it once."""
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0\n"})
+    patched = box.store({"main.py": b"patched\n"})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(
+            harness=BLACKBOX_HARNESS_CUSTOM, run_command="test -f deps/lib || exit 9; echo r >> main.py"
+        ),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/lib"]},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+        proposer=loop_tools.HarnessProposer(),
+    )
+
+    first = ctx.propose("t", patched)
+    second = ctx.propose("t", patched)
+
+    assert box.trees[first] == {"main.py": b"patched\nr\n"}
+    assert second == first
+    assert sum("mkdir deps" in command for command in box.commands) == 2
+
+
+def test_a_setup_that_adds_a_new_top_path_on_an_unknown_tree_is_refused(tmp_path: Path) -> None:
+    """A path that the seed's setup did not add would enter every version, so the run stops."""
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0"})
+    other = box.store({"main.py": b"v1", "flag": b""})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={
+            "file_proposer": True,
+            "proposer_setup": [
+                "sh",
+                "-c",
+                "mkdir deps && echo x > deps/l; if [ -f flag ]; then mkdir more && echo y > more/f; fi",
+            ],
+        },
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+    )
+    file = loop_tools.FileProposer(ctx, options, ".lab")  # type: ignore[arg-type]
+
+    assert file.base(seed) != seed
+
+    with pytest.raises(ServiceError, match="did not add on the seed: more"):
+        file.base(other)
+
+
+def test_a_setup_that_changes_a_file_of_an_unknown_tree_is_refused(tmp_path: Path) -> None:
+    """The setup over a tree that no session left gets the same check as on the seed (SKY-1090).
+
+    Args:
+        tmp_path: The folder for the box's trees.
+    """
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0"})
+    other = box.store({"main.py": b"v1", "flag": b""})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={
+            "file_proposer": True,
+            "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/l; if [ -f flag ]; then echo z > main.py; fi"],
+        },
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: [] if executable else sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+    )
+    file = loop_tools.FileProposer(ctx, options, ".lab")  # type: ignore[arg-type]
+
+    assert file.base(seed) != seed
+
+    with pytest.raises(ServiceError, match=r"changed or removed files of the repository: main\.py\. "):
+        file.base(other)
+
+
+def test_a_failed_listing_check_fails_the_setup_over_an_unknown_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed first check of the setup's new paths fails the setup; it never passes an empty list on (SKY-1090).
+
+    Args:
+        tmp_path: The folder for the box's trees.
+        monkeypatch: Makes the new-path check fail after the seed's setup.
+    """
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0"})
+    other = box.store({"main.py": b"v1"})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/l"]},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: [] if executable else sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+    )
+    file = loop_tools.FileProposer(ctx, options, ".lab")  # type: ignore[arg-type]
+    file.base(seed)
+    monkeypatch.setattr(loop_tools, "_NEW_ROOTS", "import sys; sys.exit(5)")
+
+    with pytest.raises(ServiceError, match="failed with exit code 5"):
+        file.base(other)
+
+
+_BEFORE = {"main.py": ("file", "a"), "run.sh": ("exec", "b"), "docs/x.md": ("file", "c")}
+
+
+@pytest.mark.parametrize(
+    ("after", "allowed", "reason"),
+    [
+        ({**_BEFORE, "main.py": ("file", "z")}, None, None),
+        ({**_BEFORE, "link": ("symlink", "docs")}, None, "symlink entry at `link`"),
+        ({**_BEFORE, "main.py": ("symlink", "a")}, None, "symlink entry at `main.py`"),
+        ({**_BEFORE, "vendor/lib": ("commit", "d")}, None, "commit entry at `vendor/lib`"),
+        ({**_BEFORE, "empty": ("tree", "e")}, None, "tree entry at `empty`"),
+        ({**_BEFORE, "main.py": ("exec", "a")}, lambda path: path != "main.py", "changed `main.py`"),
+        ({**_BEFORE, "main.py": ("exec", "a")}, None, None),
+        ({k: v for k, v in _BEFORE.items() if k != "docs/x.md"}, lambda path: not path.startswith("docs/"), "docs"),
+        ({k: v for k, v in _BEFORE.items() if k != "main.py"}, lambda path: not path.startswith("docs/"), None),
+    ],
+    ids=[
+        "content",
+        "new-symlink",
+        "file-to-symlink",
+        "gitlink",
+        "empty-folder",
+        "mode-only-at-a-refused-path",
+        "mode-only-allowed",
+        "delete-at-a-refused-path",
+        "delete-allowed",
+    ],
+)
+def test_step_entry_refusal_reads_the_mode_of_every_entry(
+    after: dict[str, tuple[str, str]], allowed: Callable[[str], bool] | None, reason: str | None
+) -> None:
+    """A link, a gitlink, an empty folder and a mode-only change show in the entries, not in the blob ids.
+
+    Args:
+        after: The step's version entries.
+        allowed: The engine's path rule.
+        reason: A part of the expected reason, or ``None`` when the change is allowed.
+    """
+    refusal = step_entry_refusal(_BEFORE, after, allowed)
+
+    if reason is None:
+        assert refusal is None
+    else:
+        assert refusal is not None
+        assert reason in refusal
+
+
+class _FixedProposer:
+    """Give back a fixed version and last tree, with no box."""
+
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
+        """Return the version.
+
+        Args:
+            ctx: Not used.
+            task_text: Not used.
+            tree: Not used.
+            session: Not used.
+
+        Returns:
+            The fixed version.
+        """
+        return "linked"
+
+    def in_lab(
+        self,
+        ctx: EngineContext,
+        task_text: str,
+        tree: str,
+        lab: str,
+        lab_files: Mapping[str, bytes],
+        *,
+        session: str | None = None,
+    ) -> tuple[str, str | None]:
+        """Return the version and a last tree.
+
+        Args:
+            ctx: Not used.
+            task_text: Not used.
+            tree: Not used.
+            lab: Not used.
+            lab_files: Not used.
+            session: Not used.
+
+        Returns:
+            The fixed version and last tree.
+        """
+        return "linked", "last"
+
+    def cost_usd(self, session: str | None = None) -> float:
+        """Return no spend.
+
+        Args:
+            session: Not used.
+
+        Returns:
+            0.0.
+        """
+        return 0.0
+
+
+def test_ctx_propose_and_propose_in_lab_drop_a_version_that_leaves_a_symlink() -> None:
+    """The context checks the entries of every version, so both calls give back the parent."""
+    entries = {"seed": {"main.py": ("file", "a")}, "linked": {"main.py": ("file", "a"), "l": ("symlink", "x")}}
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir="",
+        proposer=_FixedProposer(),
+        tree_entries=entries.__getitem__,
+    )
+
+    assert ctx.propose("t", "seed") == "seed"
+    assert ctx.propose_in_lab("t", "seed", ".lab", {}) == ("seed", None)
+    assert ctx.propose_cost_usd() == 0.0
