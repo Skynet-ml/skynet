@@ -176,9 +176,10 @@ U+2066 to U+2069), because they can hide what a command does.
   runs out of time, the run stops, and the message names the command and
   its output.
 - A tree that no command left, such as the patched seed of Best-of-N or the
-  seed tree of a continued run, has no `setup` files yet. `setup` runs once
-  more over that tree. There it must add the same top-level paths as on the
-  first version, or the run stops.
+  seed tree of a continued run, has no `setup` files yet. When the first
+  `setup` added top-level paths, `setup` runs once more over that tree.
+  There it must add no top-level path that the first `setup` did not add,
+  or the run stops.
 - `setup` can only add new files and folders. If it changes or removes a
   file of the repository, the run stops. The message names the command and
   the changed files, because the change would join every version. If
