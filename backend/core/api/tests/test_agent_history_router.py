@@ -723,6 +723,21 @@ def test_a_chat_with_no_environment_writes_reads_and_edits_scratch_files() -> No
     assert _scratch(store, "c-1") == {"notes/plan.md": "step two\n"}
 
 
+def test_fork_copies_the_scratch_files_of_a_chat_with_no_environment() -> None:
+    """A fork reads and edits the scratch files that its copied turns name; the source keeps its own."""
+    client, store = _client(_ALICE)
+    _seed(store, ("src", "alice"))
+    assert ScratchFiles(store.engine, "src").write("notes/plan.md", "step one\n") is None
+
+    fork = client.post("/agent/conversations/src/fork", json={"user_turns": 0})
+
+    assert fork.status_code == 200, fork.text
+    fork_id = fork.json()["id"]
+    assert _scratch(store, fork_id) == {"notes/plan.md": "step one\n"}
+    assert ScratchFiles(store.engine, fork_id).write("notes/plan.md", "step two\n") is None
+    assert _scratch(store, "src") == {"notes/plan.md": "step one\n"}
+
+
 def test_a_folder_pick_carries_the_scratch_files_and_keeps_the_folders_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

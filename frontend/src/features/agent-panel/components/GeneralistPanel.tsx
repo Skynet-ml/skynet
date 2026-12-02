@@ -22,6 +22,7 @@ import {
   GitFork,
   PencilSimple,
   Plus,
+  Wallet,
 } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
@@ -30,7 +31,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { TooltipButton, TooltipShortcuts, commandKey } from "@/shared/ui/tooltip-button";
 
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
-import { ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
+import { CHAT_ERROR_ICON_BUTTON_CLASS, ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { CAPACITY_ERROR_CODE, capacityRetryDelay } from "@/shared/ui/agent/capacity-retry";
 import { ReconnectingNotice } from "@/shared/ui/agent/reconnecting-notice";
 import { ModelChangedNotice } from "@/shared/ui/agent/chat-notices";
@@ -1743,6 +1745,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                             agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
                               ? undefined
                               : agent.retry
+                          }
+                          action={
+                            agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (
+                              <RetryIconButton
+                                label={msg("billing.action.add_funds")}
+                                icon={Wallet}
+                                onClick={() => openSettingsTo("billing")}
+                                className={CHAT_ERROR_ICON_BUTTON_CLASS}
+                              />
+                            ) : undefined
                           }
                         />
                       )}

@@ -40,6 +40,7 @@ from ...storage.artifacts import delete_conversation_artifacts
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
+    AgentScratchFileModel,
     ChatMediaModel,
     JobModel,
 )
@@ -607,6 +608,19 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     created_at=m.created_at,
                 )
                 for m in kept
+            )
+            # The scratch store keys on the chat id, so the fork gets its own
+            # copies of the files that its copied turns can name.
+            session.add_all(
+                AgentScratchFileModel(
+                    conversation_id=row.id,
+                    path=scratch.path,
+                    content=scratch.content,
+                    updated_at=scratch.updated_at,
+                )
+                for scratch in session.scalars(
+                    select(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == source.id)
+                ).all()
             )
             session.commit()
             session.refresh(row)
