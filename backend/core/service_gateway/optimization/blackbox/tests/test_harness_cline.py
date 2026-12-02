@@ -44,7 +44,9 @@ def test_launch_files_live_in_the_harness_folder_and_hold_no_key() -> None:
 
     assert launch.files == {
         CLINE_BASE_URL_FILE: _GATEWAY.url,
-        CLINE_MCP_SETTINGS_FILE: '{"mcpServers": {"docs": {"type": "streamableHttp", "url": "https://gw.example/v1/mcp/docs"}}}',
+        CLINE_MCP_SETTINGS_FILE: (
+            '{"mcpServers": {"docs": {"type": "streamableHttp", "url": "https://gw.example/v1/mcp/docs"}}}'
+        ),
     }
     assert list(launch.files) == ["cline/base_url", "cline/mcp_settings.json"]
     assert '--baseurl "$(cat "$APP_HARNESS_DIR/cline/base_url")"' in launch.run_command
