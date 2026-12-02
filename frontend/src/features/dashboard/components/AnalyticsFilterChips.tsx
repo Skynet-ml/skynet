@@ -7,6 +7,24 @@ import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import type { UseAnalyticsFiltersReturn } from "../hooks/use-analytics-filters";
 
+const DATE_FORMAT: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", year: "numeric" };
+
+/**
+ * Label the date filter's chip, as the range picker shows the same days.
+ *
+ * A bare ISO day parses as UTC midnight, which is the day before west of UTC,
+ * so each day is read as local midnight.
+ */
+export function filterDateLabel(date: string | null, dateTo: string | null, locale: string): string {
+  const day = (iso: string) => new Date(`${iso}T00:00:00`);
+  if (date) {
+    return dateTo && dateTo !== date
+      ? new Intl.DateTimeFormat(locale, DATE_FORMAT).formatRange(day(date), day(dateTo))
+      : day(date).toLocaleDateString(locale, DATE_FORMAT);
+  }
+  return dateTo ? `… – ${day(dateTo).toLocaleDateString(locale, DATE_FORMAT)}` : "";
+}
+
 export function AnalyticsFilterChips({
   filters,
   sessionUser,
@@ -39,19 +57,7 @@ export function AnalyticsFilterChips({
   } = filters;
   if (!hasFilters) return null;
 
-  const locale = getActiveIntlLocale();
-  const dateFormat: Intl.DateTimeFormatOptions = {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  };
-  const dateLabel = date
-    ? dateTo && dateTo !== date
-      ? new Intl.DateTimeFormat(locale, dateFormat).formatRange(new Date(date), new Date(dateTo))
-      : new Date(date).toLocaleDateString(locale, dateFormat)
-    : dateTo
-      ? `… – ${new Date(dateTo).toLocaleDateString(locale, dateFormat)}`
-      : "";
+  const dateLabel = filterDateLabel(date, dateTo, getActiveIntlLocale());
   const bucketClearLabel = msg("auto.features.dashboard.components.analyticstab.literal.2");
   const clearAllLabel = msg("auto.features.dashboard.components.analyticstab.3");
 

@@ -43,6 +43,7 @@ const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { RangeControl } = await import("./AnalyticsParts");
 const { useAnalyticsFilters } = await import("../hooks/use-analytics-filters");
+const { filterDateLabel } = await import("./AnalyticsFilterChips");
 type Filters = ReturnType<typeof useAnalyticsFilters>;
 
 after(() => dom.window.close());
@@ -131,5 +132,17 @@ void test("a picked day sets a custom range in the filters and a preset clears i
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
+  }
+});
+
+void test("the date chip shows the picked days, also west of UTC", () => {
+  const previous = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  try {
+    assert.equal(filterDateLabel("2026-03-05", "2026-03-10", "en-US"), "Mar 5\u2009–\u200910, 2026");
+    assert.equal(filterDateLabel("2026-03-05", null, "en-US"), "Mar 5, 2026");
+    assert.equal(filterDateLabel(null, "2026-03-10", "en-US"), "… – Mar 10, 2026");
+  } finally {
+    process.env.TZ = previous;
   }
 });
