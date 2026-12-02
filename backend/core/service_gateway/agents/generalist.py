@@ -106,7 +106,7 @@ from .github_mcp import github_repo_tools, tool_from_mcp
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
-from .scratch_tools import SCRATCH_PROMPT, SCRATCH_TOOLS, scratch_tools
+from .scratch_tools import EDIT_SCRATCH_TOOL, SCRATCH_PROMPT, SCRATCH_TOOLS, WRITE_SCRATCH_TOOL, scratch_tools
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .tool_output import ToolOutputStream, tool_stream
@@ -275,7 +275,20 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
 # never the user's repository. A Mac command can also read the user's files.
 # ``write_stdin`` asks too: a command that started in another trust mode, such
 # as a shell, would otherwise take new input with no prompt after a switch to Ask.
-_ASK_FILE_TOOLS: frozenset[str] = frozenset({WRITE_FILE_TOOL, EDIT_FILE_TOOL, EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL})
+# The scratch writes ask too: a later folder pick copies the scratch files into the user's project.
+# ``set_environment`` changes the chat's stored environment, as ``update_wizard_state`` changes the setup's.
+SET_ENVIRONMENT_TOOL = "set_environment"
+_ASK_FILE_TOOLS: frozenset[str] = frozenset(
+    {
+        WRITE_FILE_TOOL,
+        EDIT_FILE_TOOL,
+        EXEC_COMMAND_TOOL,
+        WRITE_STDIN_TOOL,
+        WRITE_SCRATCH_TOOL,
+        EDIT_SCRATCH_TOOL,
+        SET_ENVIRONMENT_TOOL,
+    }
+)
 
 # "Allow for this chat" never covers these (SKY-706). Each call starts a paid
 # run, or (``change_setting``) can switch the assistant engine or the data
@@ -2002,7 +2015,6 @@ _ASK_SCREEN_MOVES: frozenset[str] = frozenset({CONTINUE_TOOL, GO_BACK_TOOL})
 # SKY-755: a review on each setup step would show a card to a no-credit account.
 _UNREVIEWED_SCREEN_TOOLS: frozenset[str] = frozenset().union(*_SCREEN_ALLOWED_TOOLS.values()) | _ASK_SCREEN_MOVES
 ASK_USER_TOOL = "ask_user"
-SET_ENVIRONMENT_TOOL = "set_environment"
 _MAX_SCREEN_NOTES = 10
 _MAX_NOTE_CHARS = 1000
 # A go-back request becomes the earlier screen agent's opening message, so it

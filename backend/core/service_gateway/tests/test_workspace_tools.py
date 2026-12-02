@@ -38,6 +38,7 @@ from core.service_gateway.agents.generalist import (
     VALIDATE_CODE_TOOL,
     ApprovalRegistry,
     WizardState,
+    _needs_approval,
     _screen_problems,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
@@ -46,6 +47,7 @@ from core.service_gateway.agents.generalist import (
     screen_tools,
     tools_for,
 )
+from core.service_gateway.agents.scratch_tools import EDIT_SCRATCH_TOOL, WRITE_SCRATCH_TOOL
 from core.service_gateway.agents.workspace_tools import (
     ASCENT_TOML_EXAMPLE,
     EDIT_FILE_TOOL,
@@ -2940,3 +2942,11 @@ async def test_the_folder_listings_leave_out_the_deleted_files_and_the_folders_t
     assert "app.py" not in overview
     assert "README.md" not in overview
     assert "No folder named 'src'" in folder["error"]
+
+
+@pytest.mark.parametrize("name", [WRITE_SCRATCH_TOOL, EDIT_SCRATCH_TOOL, "set_environment"])
+def test_scratch_writes_and_environment_changes_ask_only_in_ask_mode(name: str) -> None:
+    """A scratch file can reach the user's folder on a later pick, so Ask mode shows a card for it."""
+    assert _needs_approval(name, "ask") is True
+    assert _needs_approval(name, "auto_safe") is False
+    assert _needs_approval(name, "yolo") is False
