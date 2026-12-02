@@ -18,7 +18,7 @@ Skynet покращує код, який у вас уже є, або код, я�
 
 ## Один продукт, багато рушіїв
 
-**Auto** — типовий вибір для кожного запуску. Він пробує GEPA, AutoResearch, Meta-Harness, AutoSaddler і ShinkaEvolve, а потім продовжує GEPA з найкращої версії. Ви також можете обрати один рушій: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler або ShinkaEvolve. Прочитайте [Як працює оптимізація](/docs/concepts/optimization) і [Рушії](/docs/concepts/engines).
+**Auto** — типовий вибір для кожного запуску. Він пробує GEPA, AutoResearch і ShinkaEvolve, а потім продовжує GEPA з найкращої версії. Ви також можете обрати один рушій: GEPA, Best-of-N, AutoResearch або ShinkaEvolve. Прочитайте [Як працює оптимізація](/docs/concepts/optimization) і [Рушії](/docs/concepts/engines).
 
 ## Як працює запуск
 

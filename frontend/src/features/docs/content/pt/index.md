@@ -18,7 +18,7 @@ Toda execução usa o mesmo contrato. O seu avaliador define `score(repo_path, c
 
 ## Um produto, vários motores
 
-O **Auto** é o padrão de toda execução. Ele testa GEPA, AutoResearch, Meta-Harness, AutoSaddler e ShinkaEvolve e depois continua o GEPA a partir da melhor versão. Você também pode escolher um motor: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler ou ShinkaEvolve. Leia [Como a otimização funciona](/docs/concepts/optimization) e [Motores](/docs/concepts/engines).
+O **Auto** é o padrão de toda execução. Ele testa GEPA, AutoResearch e ShinkaEvolve e depois continua o GEPA a partir da melhor versão. Você também pode escolher um motor: GEPA, Best-of-N, AutoResearch ou ShinkaEvolve. Leia [Como a otimização funciona](/docs/concepts/optimization) e [Motores](/docs/concepts/engines).
 
 ## Como funciona uma execução
 

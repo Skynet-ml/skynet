@@ -81,14 +81,13 @@ void describe("BlackboxConfigCard proposer rows", () => {
       },
     });
     for (const key of [
-      "submit.blackbox.proposer.max_candidates",
       "submit.blackbox.proposer.ralph",
       "optimization.config.proposer_install",
       "optimization.config.proposer_run",
     ]) {
       assert.match(html, new RegExp(key.replaceAll(".", "\\.")));
     }
-    assert.doesNotMatch(html, /proposer_idle|max_tool_calls/);
+    assert.doesNotMatch(html, /proposer_idle|max_tool_calls|max_candidates/);
     assert.doesNotMatch(html, /submit\.blackbox\.review\.proposer</);
     const named = renderOptimizationTab({ proposer: { harness: "codex", ralph: true } });
     assert.match(named, /submit\.blackbox\.review\.proposer</);

@@ -18,7 +18,7 @@ Skynet 會改良你手上已經有嘅程式碼，或者佢幫你寫嘅程式碼�
 
 ## 一個產品，好多個引擎
 
-**Auto** 係每次運行嘅預設選項。佢會試 GEPA、AutoResearch、Meta-Harness、AutoSaddler 同 ShinkaEvolve，然後由最好嗰個版本繼續行 GEPA。你亦都可以揀一個引擎：GEPA、Best-of-N、AutoResearch、Meta-Harness、AutoSaddler 或者 ShinkaEvolve。睇吓 [最佳化點樣運作](/docs/concepts/optimization) 同 [引擎](/docs/concepts/engines)。
+**Auto** 係每次運行嘅預設選項。佢會試 GEPA、AutoResearch 同 ShinkaEvolve，然後由最好嗰個版本繼續行 GEPA。你亦都可以揀一個引擎：GEPA、Best-of-N、AutoResearch 或者 ShinkaEvolve。睇吓 [最佳化點樣運作](/docs/concepts/optimization) 同 [引擎](/docs/concepts/engines)。
 
 ## 一次運行點樣進行
 

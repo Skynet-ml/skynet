@@ -1,4 +1,4 @@
-An engine is the search method that proposes new versions of your repository. Skynet has six native engines and **Auto**. Every engine works on repositories. This page says what each one does, when to pick it, and which settings it has.
+An engine is the search method that proposes new versions of your repository. Skynet has four native engines and **Auto**. Every engine works on repositories. This page says what each one does, when to pick it, and which settings it has.
 
 Read [How optimization works](/docs/concepts/optimization) first if you do not know which engine fits your task.
 
@@ -10,8 +10,6 @@ Read [How optimization works](/docs/concepts/optimization) first if you do not k
 | GEPA         | No                                 | No                     |
 | Best-of-N    | No                                 | No                     |
 | AutoResearch | Yes                                | No                     |
-| Meta-Harness | Yes                                | Yes                    |
-| AutoSaddler  | Yes                                | Yes                    |
 | ShinkaEvolve | No. It has its own editor setting. | Yes                    |
 
 The wizard marks GEPA and Auto as optimizers that use the feedback text from your scorer.
@@ -20,7 +18,7 @@ The wizard marks GEPA and Auto as optimizers that use the feedback text from you
 
 Auto is the default for every run. It works in two phases:
 
-1. It explores with GEPA, AutoResearch, Meta-Harness, AutoSaddler and ShinkaEvolve.
+1. It explores with GEPA, AutoResearch and ShinkaEvolve.
 2. It continues GEPA from the best version that the exploration found.
 
 **Pick it when** you do not know which engine fits. This is the best place to start.
@@ -43,18 +41,6 @@ A coding agent runs research rounds. It edits, scores and keeps what helps until
 
 **Pick it when** a good change needs several steps of investigation.
 
-## Meta-Harness
-
-A coding agent proposes a batch of candidates each iteration. It uses the full history of candidates and scores.
-
-**Pick it when** you want an agent that learns from the history of all earlier attempts. Use **Candidates per iteration** to set the batch size.
-
-## AutoSaddler
-
-A coding agent reads the feedback from your scorer and patches the version. Skynet keeps only patches that a new scorer run confirms.
-
-**Pick it when** your scorer feedback points to clear, local defects.
-
 ## ShinkaEvolve
 
 "Evolves many versions in parallel islands and learns which models improve them most." It is an evolutionary search over a population of candidates, with mutations and crossovers that a model writes.
@@ -68,7 +54,7 @@ A coding agent reads the feedback from your scorer and patches the version. Skyn
 | Setting         | Default | Range                                                       |
 | --------------- | ------- | ----------------------------------------------------------- |
 | Max scorer runs | 200     | 1 to 100000                              |
-| Max iterations  | Off     | 1 to 1000. Only Meta-Harness, AutoSaddler and ShinkaEvolve. |
+| Max iterations  | Off     | 1 to 1000. Only ShinkaEvolve. |
 
 One scorer run is one call of your scorer on one case. The final re-score of the starting version and the winner does not count against **Max scorer runs**.
 
@@ -76,12 +62,11 @@ One scorer run is one call of your scorer on one case. The final re-score of the
 
 Every step that writes a candidate is a coding agent step. The agent runs in the sandbox. Pi is the default agent.
 
-These settings apply to AutoResearch, Meta-Harness and AutoSaddler. Each agent offers only the reasoning efforts it supports.
+These settings apply to AutoResearch. Each agent offers only the reasoning efforts it supports.
 
 | Setting                      | Default | Range                                            |
 | ---------------------------- | ------- | ------------------------------------------------ |
 | Coding agent                 | Pi      | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, Custom command |
-| Candidates per iteration     | 3       | 1 to 8. |
 
 ### ShinkaEvolve settings
 

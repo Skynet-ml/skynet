@@ -61,7 +61,7 @@ import {
   meanOf,
   type AgentRunSummary,
   type PendingCase,
-} from "../lib/meta-harness";
+} from "../lib/climb";
 import { agentRunStatusKey, agentRunSucceeded } from "./AgentRunViewer";
 import { caseShade } from "../lib/case-shade";
 import { CaseResult, RenderFigure } from "./CaseResult";

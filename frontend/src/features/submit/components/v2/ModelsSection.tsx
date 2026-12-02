@@ -7,7 +7,6 @@ import { resolveOptimizer } from "@/shared/types/unified-run";
 import { HarnessLogo } from "@/shared/ui/harness-logo";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { AddModelButton, ModelChip } from "@/shared/ui/model-chip";
-import { NumberInput } from "@/shared/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -54,7 +53,6 @@ import {
   harnessPickerValue,
   pickHarness,
   proposerHeader,
-  proposerKnobs,
   usesNativeProposer,
 } from "../../lib/engine-contract";
 import { keepEconomy } from "../../lib/model-config";
@@ -108,7 +106,6 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
     state.optimizer;
   const resolved = resolveOptimizer(choice);
   const nativeProposer = usesNativeProposer(choice);
-  const knobs = proposerKnobs(choice);
   const extraModels = takesExtraModels(choice);
   const showShinka = resolved === "shinka_evolve" || resolved === "auto";
   const taskLabel = t("submit.v2.optimizer.models.task.label");
@@ -388,30 +385,6 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
                 </SelectContent>
               </Select>
             </Field>
-            {knobs.candidates && (
-              <Field
-                label={t("submit.v2.optimizer.proposer.candidates")}
-                htmlFor="v2-proposer-candidates"
-                tip="submit.blackbox.proposer_candidates"
-              >
-                <NumberInput
-                  id="v2-proposer-candidates"
-                  value={
-                    proposer.max_candidates_per_iter ??
-                    DEFAULT_PROPOSER.max_candidates_per_iter ??
-                    ""
-                  }
-                  onChange={(value) => updateProposer({ max_candidates_per_iter: value })}
-                  onClear={() =>
-                    updateProposer({
-                      max_candidates_per_iter: DEFAULT_PROPOSER.max_candidates_per_iter,
-                    })
-                  }
-                  min={1}
-                  max={8}
-                />
-              </Field>
-            )}
             {isLocalMode() && (
               <Field label={msg("host_agent.cli.label")} htmlFor="v2-proposer-host-cli">
                 <Select

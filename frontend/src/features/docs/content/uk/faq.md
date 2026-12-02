@@ -10,7 +10,7 @@ Skynet — це платформа, яка оптимізує репозитор
 
 Skynet — це Optimize Anything: кожен запуск оптимізує репозиторій. Використайте репозиторій GitHub, GitLab або Bitbucket, який у вас уже є, або дозвольте Skynet створити новий на основі вашого завдання й даних. Код може використовувати будь-яку бібліотеку.
 
-Кожен рушій працює з репозиторіями: GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler і ShinkaEvolve.
+Кожен рушій працює з репозиторіями: GEPA, Best-of-N, AutoResearch і ShinkaEvolve.
 
 **Auto** — типовий вибір. Він досліджує кількома рушіями, а потім продовжує GEPA з найкращої версії. Прочитайте [Як працює оптимізація](/docs/concepts/optimization) і [Рушії](/docs/concepts/engines).
 

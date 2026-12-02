@@ -1,6 +1,6 @@
 /*
  * Mounts the candidate climb in jsdom.
- * meta-harness-climb.render.test.ts runs this file through jiti inside
+ * climb-chart.render.test.ts runs this file through jiti inside
  * `npm run test:unit`. To run it by hand from frontend/:
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
@@ -61,9 +61,9 @@ registerHooks({
 });
 
 const { createRoot } = await import("react-dom/client");
-const { MetaHarnessClimb } = await import("./MetaHarnessClimb");
+const { ClimbChart } = await import("./ClimbChart");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { buildClimb, CLIMB_LAYOUT } = await import("../lib/meta-harness");
+const { buildClimb, CLIMB_LAYOUT } = await import("../lib/climb");
 
 after(() => dom.window.close());
 
@@ -91,7 +91,7 @@ void test("a node with only a ring has a click area as large as the node, and a 
   await React.act(async () =>
     root.render(
       <TooltipProvider>
-        <MetaHarnessClimb
+        <ClimbChart
           model={buildClimb([seed(0), seed(1), seed(2)], [])}
           live={false}
           selectedId={null}

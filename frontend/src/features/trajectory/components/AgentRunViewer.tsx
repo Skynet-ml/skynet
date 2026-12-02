@@ -34,7 +34,7 @@ import {
   AGENT_RUN_STATUS_FAILED,
   AGENT_RUN_STATUS_RUNNING,
   type AgentRunSummary,
-} from "../lib/meta-harness";
+} from "../lib/climb";
 import { displayCandidateId, displayCaseId } from "../lib/types";
 import { AgentRunTranscript } from "./AgentRunTranscript";
 import { underlineTabStyle, Stat } from "./run-stat";
@@ -58,7 +58,7 @@ interface RunOutcome {
 function agentRunPhaseText(run: Pick<AgentRunSummary, "phase" | "trial">): string {
   if (run.phase === AGENT_RUN_PHASE_BASELINE) return msg("agent_run.phase.baseline");
   if (run.phase === AGENT_RUN_PHASE_FINAL) return msg("agent_run.phase.final");
-  return formatMsg("meta_harness.version", { id: displayCandidateId(String(run.trial ?? 0)) });
+  return formatMsg("climb.version", { id: displayCandidateId(String(run.trial ?? 0)) });
 }
 
 export function agentRunStatusKey(run: RunOutcome): MessageKey {

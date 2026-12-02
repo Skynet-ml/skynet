@@ -198,13 +198,13 @@ export const OVERVIEW_FIXTURES: OverviewFixture[] = [
     expect: finished,
   },
   {
-    name: "oa-meta-harness-code",
-    job: blackboxJob("meta_harness", {
+    name: "oa-autoresearch-code",
+    job: blackboxJob("autoresearch", {
       seed_candidate: { "agent.py": "def solve(ticket):\n    return 'bug'\n" },
       best_candidate: { "agent.py": "def solve(ticket):\n    return classify(ticket)\n" },
       versions: [],
     }),
-    payload: blackboxPayload("meta_harness"),
+    payload: blackboxPayload("autoresearch"),
     scorePoints: BLACKBOX_SERIES,
     expect: { ...finished, climb: true },
   },
@@ -212,13 +212,6 @@ export const OVERVIEW_FIXTURES: OverviewFixture[] = [
     name: "oa-autoresearch",
     job: blackboxJob("autoresearch"),
     payload: blackboxPayload("autoresearch"),
-    scorePoints: BLACKBOX_SERIES,
-    expect: { ...finished, climb: true },
-  },
-  {
-    name: "oa-autosaddler",
-    job: blackboxJob("autosaddler"),
-    payload: blackboxPayload("autosaddler"),
     scorePoints: BLACKBOX_SERIES,
     expect: { ...finished, climb: true },
   },
@@ -272,12 +265,12 @@ export const OVERVIEW_FIXTURES: OverviewFixture[] = [
   },
   {
     name: "oa-repo",
-    job: blackboxJob("meta_harness", {
+    job: blackboxJob("autoresearch", {
       seed_candidate: { repo: "seed" },
       best_candidate: { repo: "best" },
       versions: [],
     }),
-    payload: blackboxPayload("meta_harness", {
+    payload: blackboxPayload("autoresearch", {
       recipe: "repo",
       repo_url: "https://github.com/acme/agent",
     }),

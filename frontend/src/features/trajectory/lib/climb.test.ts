@@ -19,7 +19,7 @@ import {
   pendingCases,
   scopeToVersionLane,
   type AgentRunSummary,
-} from "./meta-harness.ts";
+} from "./climb.ts";
 
 function event(name: string, metrics: Record<string, unknown> = {}): ProgressEvent {
   return { timestamp: "2026-01-01T00:00:00Z", event: name, metrics };
@@ -175,20 +175,19 @@ describe("engineOfLatestLane", () => {
     const events = [
       event("lane_started", { engine: "gepa", phase: "explore" }),
       event("candidate", { candidate_id: "0", lane_index: 0 }),
-      event("lane_started", { engine: "meta_harness", phase: "continue" }),
+      event("lane_started", { engine: "shinka_evolve", phase: "continue" }),
       event("case_scored", { trial: 0, example_id: "0", score: 1, total: 2, lane_index: 1 }),
     ];
-    assert.equal(engineOfLatestLane(events), "meta_harness");
-    assert.equal(climbEngineOf(events, "gepa", "gepa"), "meta_harness");
+    assert.equal(engineOfLatestLane(events), "shinka_evolve");
+    assert.equal(climbEngineOf(events, "gepa", "gepa"), "shinka_evolve");
   });
 
   it("falls back to the result's engine, then the strategy's, without lane events", () => {
     assert.equal(engineOfLatestLane([]), null);
-    assert.equal(climbEngineOf([], "meta_harness", null), "meta_harness");
-    assert.equal(climbEngineOf([], null, "autosaddler"), "autosaddler");
+    assert.equal(climbEngineOf([], null, "autoresearch"), "autoresearch");
     assert.equal(climbEngineOf([], "shinka_evolve", "gepa"), "shinka_evolve");
     assert.equal(climbEngineOf([], "autoresearch", "gepa"), "autoresearch");
-    assert.equal(climbEngineOf([], "gepa", "meta_harness"), null);
+    assert.equal(climbEngineOf([], "gepa", "shinka_evolve"), null);
     assert.equal(climbEngineOf([], "best_of_n", null), null);
     assert.equal(climbEngineOf([], null, null), null);
   });

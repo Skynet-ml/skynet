@@ -18,7 +18,7 @@ Skynet улучшает код, который у вас уже есть, или
 
 ## Один продукт, много движков
 
-**Auto** — вариант по умолчанию для каждого запуска. Он пробует GEPA, AutoResearch, Meta-Harness, AutoSaddler и ShinkaEvolve, затем продолжает GEPA с лучшей версии. Вы также можете выбрать один движок: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler или ShinkaEvolve. Прочитайте [Как работает оптимизация](/docs/concepts/optimization) и [Движки](/docs/concepts/engines).
+**Auto** — вариант по умолчанию для каждого запуска. Он пробует GEPA, AutoResearch и ShinkaEvolve, затем продолжает GEPA с лучшей версии. Вы также можете выбрать один движок: GEPA, Best-of-N, AutoResearch или ShinkaEvolve. Прочитайте [Как работает оптимизация](/docs/concepts/optimization) и [Движки](/docs/concepts/engines).
 
 ## Как проходит запуск
 

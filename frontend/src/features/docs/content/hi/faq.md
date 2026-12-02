@@ -10,7 +10,7 @@ Skynet एक प्लेटफ़ॉर्म है जो आपके अ�
 
 Skynet, Optimize Anything है: हर रन एक रिपॉज़िटरी को ऑप्टिमाइज़ करता है। अपनी मौजूदा GitHub, GitLab या Bitbucket रिपॉज़िटरी इस्तेमाल करें, या Skynet को अपने टास्क और डेटा से एक नई रिपॉज़िटरी बनाने दें। कोड कोई भी लाइब्रेरी इस्तेमाल कर सकता है।
 
-हर इंजन रिपॉज़िटरी पर काम करता है: GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler और ShinkaEvolve।
+हर इंजन रिपॉज़िटरी पर काम करता है: GEPA, Best-of-N, AutoResearch और ShinkaEvolve।
 
 **Auto** डिफ़ॉल्ट है। यह कई इंजनों से खोज करता है, फिर सबसे अच्छे संस्करण से GEPA जारी रखता है। [ऑप्टिमाइज़ेशन कैसे काम करता है](/docs/concepts/optimization) और [इंजन](/docs/concepts/engines) पढ़ें।
 

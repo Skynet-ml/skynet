@@ -227,8 +227,8 @@ Applies to every `backend/` file you touch (not `.venv/`, `__pycache__/` or
 - **DSPy is not an artifact type.** It is only a library that a user's
   repository (or Skynet's own agents) can use.
 - **Engines.** The native engines come from the pinned upstream GEPA
-  implementation and include GEPA, Best-of-N and Meta-Harness, plus Skynet's
-  own AutoResearch and the pinned AutoSaddler and ShinkaEvolve packages.
+  implementation and include GEPA and Best-of-N, plus Skynet's own
+  AutoResearch and the pinned ShinkaEvolve package.
   `Auto` composes eligible engines without redefining their algorithms.
 - The **sandbox component** is the production execution boundary for user
   code. Vercel Sandbox is its most mature provider today. Other providers

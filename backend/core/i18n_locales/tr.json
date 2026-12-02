@@ -226,8 +226,6 @@
     "dataset.split.rationale.best_of_n.pooled": "Veri kümesi çok küçük ({total} örnek). Best-of-N hiç eğitim yapmaz — her öneriyi tek bir küme üzerinde puanlar — bu yüzden tüm örnekler o kümeye gider ve bu küme aynı zamanda holdout olarak kullanılır.",
     "dataset.split.rationale.large": "Veri kümesi büyük ({total} örnek). Doğrulama {val_count} örnekle, test {test_count} örnekle sınırlandırıldı — optimizasyon süresini boşa harcamadan kararlı puanlar için yeterli.",
     "dataset.split.rationale.medium": "Veri kümesi orta boyutta ({total} örnek). 60/20/20 bölmesi kullanılıyor — üç kümenin her biri için yeterli örnek var.",
-    "dataset.split.rationale.meta_harness.holdout": "Meta-Harness ajanı eğitim ve doğrulama vakalarında aynı şekilde çalıştırır; bu yüzden ikisi birleştirilir: {train_count} örnek optimizasyonu yürütür ve {test_count} örnek kazananı doğrulamak için test olarak ayrılır.",
-    "dataset.split.rationale.meta_harness.pooled": "Veri kümesi çok küçük ({total} örnek). Meta-Harness ajanı eğitim ve doğrulama vakalarında aynı şekilde çalıştırır; bu yüzden tüm örnekler tek bir havuza gider ve bu havuz aynı zamanda holdout olarak kullanılır.",
     "dataset.split.rationale.small": "Veri kümesi küçük ({total} örnek). GEPA'nın aday başına kararlı bir puan elde etmesi için %80'i eğitime ve %20'si doğrulamaya ayrıldı; ayrı bir test kümesi için yeterli örnek yok.",
     "dataset.split.rationale.tiny": "Veri kümesi çok küçük ({total} örnek). Ayrı doğrulama/test kümeleri için yeterli değil — GEPA tüm örnekler üzerinde eğitim yapacak ve optimizasyon sırasında bunları değerlendirici olarak yeniden kullanacak.",
     "filter.invalid_optimization_type": "Geçersiz optimizasyon türü filtresi '{value}'. İzin verilen değerler: {allowed}",

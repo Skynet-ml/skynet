@@ -38,7 +38,7 @@ def test_vercel_is_the_only_proposer_runtime() -> None:
     assert request.proposer_runtime == "vercel"
 
 
-@pytest.mark.parametrize("engine", ["meta_harness", "autoresearch"])
+@pytest.mark.parametrize("engine", ["shinka_evolve", "autoresearch"])
 @pytest.mark.parametrize("runtime", ["worker", "vercel"])
 def test_native_engine_normalizes_legacy_runtime_without_requiring_agent_target(engine: str, runtime: str) -> None:
     """Run legacy and current inputs in Vercel while keeping evaluation independent.
@@ -64,8 +64,6 @@ def test_unknown_proposer_runtime_is_rejected() -> None:
 @pytest.mark.parametrize(
     ("strategy", "supported"),
     [
-        ({"mode": "single", "engine": "meta_harness"}, True),
-        ({"mode": "single", "engine": "autosaddler"}, True),
         ({"mode": "single", "engine": "shinka_evolve"}, True),
         ({"mode": "single", "engine": "autoresearch"}, False),
         ({"mode": "single", "engine": "gepa"}, False),
@@ -73,7 +71,7 @@ def test_unknown_proposer_runtime_is_rejected() -> None:
         ({"mode": "auto"}, False),
     ],
 )
-def test_iteration_limit_requires_single_meta_harness(strategy: dict[str, str], supported: bool) -> None:
+def test_iteration_limit_requires_single_shinka_evolve(strategy: dict[str, str], supported: bool) -> None:
     """Reject iteration limits that the selected upstream recipe cannot honor.
 
     Args:
@@ -85,7 +83,7 @@ def test_iteration_limit_requires_single_meta_harness(strategy: dict[str, str], 
         request = BlackboxRunRequest.model_validate(payload)
         assert request.budget.max_iterations == 3
     else:
-        with pytest.raises(ValidationError, match="iteration limit is only supported by single Meta-Harness"):
+        with pytest.raises(ValidationError, match="iteration limit is only supported by single ShinkaEvolve"):
             BlackboxRunRequest.model_validate(payload)
 
     payload["budget"]["max_iterations"] = None
@@ -187,11 +185,18 @@ def test_repo_run_rejects_a_single_engine_that_does_not_edit_a_checkout(monkeypa
         BlackboxRunRequest.model_validate(_repo_request(strategy={"mode": "single", "engine": "best_of_n"}))
 
 
-@pytest.mark.parametrize("engine", ["gepa", "best_of_n", "meta_harness", "autosaddler"])
+@pytest.mark.parametrize("engine", ["gepa", "best_of_n", "autoresearch", "shinka_evolve"])
 def test_repo_run_accepts_every_checkout_editing_engine(engine: str) -> None:
     """Every single engine drives a coding agent through the checkout."""
     request = BlackboxRunRequest.model_validate(_repo_request(strategy={"mode": "single", "engine": engine}))
     assert request.strategy.engine == engine
+
+
+@pytest.mark.parametrize("engine", ["meta_harness", "autosaddler"])
+def test_a_removed_engine_gets_a_clear_error(engine: str) -> None:
+    """A request that names a removed engine says the engine is gone and names the engines that stay (SKY-1105)."""
+    with pytest.raises(ValidationError, match=r"engines are removed\. Choose GEPA, Best-of-N, AutoResearch"):
+        BlackboxRunRequest.model_validate(_repo_request(strategy={"mode": "single", "engine": engine}))
 
 
 def test_repo_run_rejects_a_multi_part_seed() -> None:

@@ -250,94 +250,6 @@ function AutoResearchBanner() {
   );
 }
 
-// Meta-Harness leaves the model alone and has an agent rewrite the code around
-// it: the tools it may call, its retry policy, and the glue between them.
-function MetaHarnessBanner() {
-  return (
-    <BannerFrame>
-      <GBox x={8} y={30} w={30} h={28} accent />
-      <GDot cx={17} cy={41} r={2.5} />
-      <GDot cx={29} cy={41} r={2.5} />
-      <GBar x={15} y={49} w={16} />
-      <GWire d="M38 44 H56" />
-      <GArrow x={60} y={44} dir="right" />
-      <GFrame x={62} y={6} w={166} h={76} />
-      <GBox x={70} y={14} w={44} h={60} />
-      <GBar x={76} y={22} w={28} />
-      <GBar x={80} y={29} w={24} accent />
-      <GBar x={80} y={36} w={18} />
-      <GBar x={76} y={43} w={30} />
-      <GBar x={80} y={50} w={22} accent />
-      <GBar x={80} y={57} w={16} />
-      <GBar x={76} y={64} w={24} />
-      <GWire d="M114 44 H138" />
-      <GBox x={138} y={32} w={36} h={24} />
-      <GBar x={145} y={41} w={22} />
-      <GBar x={145} y={47} w={14} />
-      <GWire d="M174 38 H184 C190 38 190 22 196 22" />
-      <GBox x={196} y={13} w={26} h={18} />
-      <path
-        d="M205 26 L213 18 M211 17 a3 3 0 1 0 3 3"
-        fill="none"
-        stroke="var(--foreground)"
-        strokeOpacity={0.4}
-        strokeWidth={1.25}
-        strokeLinecap="round"
-      />
-      <GWire d="M174 50 H184 C190 50 190 64 196 64" />
-      <path
-        d="M216 64 a7 7 0 1 1 -2 -5"
-        fill="none"
-        stroke="var(--primary)"
-        strokeOpacity={0.8}
-        strokeWidth={1.5}
-        strokeLinecap="round"
-      />
-      <GArrow x={215} y={57} dir="up" />
-    </BannerFrame>
-  );
-}
-
-// AutoSaddler circles one candidate through critique, patch and re-score; the
-// score trail on the right climbs with every lap.
-function AutoSaddlerBanner() {
-  return (
-    <BannerFrame>
-      <GBox x={8} y={34} w={26} h={20} />
-      <GBar x={13} y={41} w={16} />
-      <GBar x={13} y={46} w={10} />
-      <GWire d="M34 44 H56" />
-      <GArrow x={60} y={44} dir="right" />
-      <path
-        d="M100 9 A35 35 0 1 1 99.9 9"
-        fill="none"
-        stroke="var(--foreground)"
-        strokeOpacity={0.22}
-        strokeWidth={1.25}
-        strokeDasharray="3 3"
-      />
-      <GArrow x={133} y={56} dir="down" />
-      <GArrow x={67} y={56} dir="up" />
-      <GArrow x={100} y={79} dir="left" />
-      <GBox x={84} y={33} w={32} h={22} accent />
-      <GBar x={90} y={40} w={20} />
-      <GBar x={90} y={46} w={14} />
-      <GNote x={88} y={0} w={24} h={16} />
-      <GBar x={92} y={5} w={14} />
-      <GBar x={92} y={10} w={10} />
-      <GBox x={124} y={58} w={24} h={16} />
-      <GBar x={129} y={63} w={14} accent />
-      <GBar x={129} y={68} w={9} />
-      <GBox x={52} y={58} w={24} h={16} />
-      <GChart x={57} y={71} heights={[4, 7, 10]} accentLast />
-      <GWire d="M150 44 H164" dashed />
-      <GArrow x={168} y={44} dir="right" />
-      <GChart x={174} y={74} heights={[10, 18, 24, 32, 40, 48]} accentLast />
-      <GWire d="M172 76 H212" />
-    </BannerFrame>
-  );
-}
-
 // ShinkaEvolve keeps islands of candidates; each generation an LLM mutates
 // the survivors, selection drops the weak ones, and islands swap migrants.
 function ShinkaEvolveBanner() {
@@ -404,7 +316,5 @@ const ENGINE_BANNERS: Record<string, ComponentType> = {
   gepa: GepaBanner,
   best_of_n: BestOfNBanner,
   autoresearch: AutoResearchBanner,
-  meta_harness: MetaHarnessBanner,
-  autosaddler: AutoSaddlerBanner,
   shinka_evolve: ShinkaEvolveBanner,
 };

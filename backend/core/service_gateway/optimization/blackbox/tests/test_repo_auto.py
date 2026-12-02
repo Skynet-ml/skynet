@@ -78,7 +78,7 @@ class RepoFixtureEngine:
 
 
 def score(candidate: str, example: Any = None) -> tuple[float, dict[str, Any]]:
-    """Rank Meta-Harness's patch first.
+    """Rank ShinkaEvolve's patch first.
 
     Args:
         candidate: The patch under test.
@@ -87,7 +87,7 @@ def score(candidate: str, example: Any = None) -> tuple[float, dict[str, Any]]:
     Returns:
         Deterministic score and empty feedback.
     """
-    return (1.0 if "meta_harness" in candidate else 0.5), {}
+    return (1.0 if "shinka_evolve" in candidate else 0.5), {}
 
 
 def _native() -> NativeOptions:
@@ -119,7 +119,7 @@ def test_repository_run_with_auto_passes_validation() -> None:
     assert request.strategy.mode == "auto"
 
 
-def test_auto_on_a_repository_explores_five_lanes_then_continues_gepa_from_the_winner(
+def test_auto_on_a_repository_explores_three_lanes_then_continues_gepa_from_the_winner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every explore lane gets the repository options; GEPA continues from the winning patch.
@@ -136,15 +136,15 @@ def test_auto_on_a_repository_explores_five_lanes_then_continues_gepa_from_the_w
         BlackboxStrategy(), Task(""), server, make_ctx(str(tmp_path), native_options=_native()), caps=CAPS
     )
 
-    assert len(AUTO_ENGINES) == 5
-    assert [lane.phase for lane in lanes] == ["explore"] * 5 + ["continue"]
-    assert sorted(lane.engine for lane in lanes[:5]) == sorted(AUTO_ENGINES)
-    explore, continuation = RepoFixtureEngine.calls[:5], RepoFixtureEngine.calls[5]
+    assert len(AUTO_ENGINES) == 3
+    assert [lane.phase for lane in lanes] == ["explore"] * 3 + ["continue"]
+    assert sorted(lane.engine for lane in lanes[:3]) == sorted(AUTO_ENGINES)
+    explore, continuation = RepoFixtureEngine.calls[:3], RepoFixtureEngine.calls[3]
     assert all(call["seed"] == "" for call in explore)
     assert all(call["repo"] == REPO for call in RepoFixtureEngine.calls)
     assert continuation["name"] == "gepa"
-    assert continuation["seed"] == _patch("meta_harness")
-    assert result.best_candidate == _patch("meta_harness")
+    assert continuation["seed"] == _patch("shinka_evolve")
+    assert result.best_candidate == _patch("shinka_evolve")
     assert result.best_score == 1.0
 
 
@@ -157,4 +157,4 @@ def test_gepa_refuses_a_repository_run_off_the_engine_loop(tmp_path: Path) -> No
     server = EvalServer(score, max_evals=2)
 
     with pytest.raises(ServiceError, match="only on the worker engine loop"):
-        GepaEngine().run(Task(_patch("meta_harness")), server, make_ctx(str(tmp_path), native_options=_native()))
+        GepaEngine().run(Task(_patch("shinka_evolve")), server, make_ctx(str(tmp_path), native_options=_native()))

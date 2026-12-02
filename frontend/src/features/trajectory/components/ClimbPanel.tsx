@@ -24,12 +24,12 @@ import {
   pendingCases,
   scopeToVersionLane,
   type AgentRunSummary,
-} from "../lib/meta-harness";
+} from "../lib/climb";
 import { displayCandidateId, type BlackboxTrajectoryContext } from "../lib/types";
 import { rememberTrajectoryView } from "../lib/climb-view-hint";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { AgentRunViewer } from "./AgentRunViewer";
-import { MetaHarnessClimb } from "./MetaHarnessClimb";
+import { ClimbChart } from "./ClimbChart";
 import { TimelineScrubber } from "./TimelineScrubber";
 import { TrajectoryDrawer, type DrawerSelection } from "./TrajectoryDrawer";
 import { candidateWindow } from "../lib/replay";
@@ -37,7 +37,7 @@ import { candidateWindow } from "../lib/replay";
 const NEWEST_HIGHLIGHT_MS = 2200;
 
 function versionText(index: number): string {
-  return formatMsg("meta_harness.version", { id: displayCandidateId(String(index)) });
+  return formatMsg("climb.version", { id: displayCandidateId(String(index)) });
 }
 
 function versionTick(index: number): string {
@@ -48,17 +48,16 @@ function isLive(job: OptimizationStatusResponse): boolean {
   return job.status === "running" || job.status === "validating" || job.status === "pending";
 }
 
-// Each climbing engine explains its own loop; Meta-Harness keeps the default.
+// Each climbing engine explains its own loop.
 const ENGINE_EXPLAINERS: Record<string, MessageKey> = {
-  autoresearch: "meta_harness.explainer.autoresearch",
-  autosaddler: "meta_harness.explainer.autosaddler",
-  shinka_evolve: "meta_harness.explainer.shinka_evolve",
+  autoresearch: "climb.explainer.autoresearch",
+  shinka_evolve: "climb.explainer.shinka_evolve",
 };
 
-export interface MetaHarnessPanelProps {
+export interface ClimbPanelProps {
   job: OptimizationStatusResponse;
-  // The hill-climbing engine that produced the versions: meta_harness,
-  // autoresearch, autosaddler or shinka_evolve.
+  // The hill-climbing engine that produced the versions: autoresearch or
+  // shinka_evolve.
   engine: string;
   // Run configuration of the black-box run, forwarded to the drawer so it
   // names versions by kind and shows per-case scores only when cases exist.
@@ -70,14 +69,13 @@ export interface MetaHarnessPanelProps {
 }
 
 /**
- * Run view of a hill-climbing lane (Meta-Harness, AutoResearch, AutoSaddler,
- * ShinkaEvolve).
+ * Run view of a hill-climbing lane (AutoResearch, ShinkaEvolve).
  * The engine rewrites the best version so far and scores every candidate on
  * all cases, so the run is a climb rather than a tree: the chart lays versions out in scoring order
  * with the best so far as a staircase, and a version's drawer shows how it did
  * case by case, each score opening the agent run behind it.
  */
-export function MetaHarnessPanel({ job, engine, blackbox, source, replay = false }: MetaHarnessPanelProps) {
+export function ClimbPanel({ job, engine, blackbox, source, replay = false }: ClimbPanelProps) {
   const live = isLive(job);
   const optimizationId = job.optimization_id;
   const minimize = minimizesRun(job);
@@ -160,7 +158,7 @@ export function MetaHarnessPanel({ job, engine, blackbox, source, replay = false
     if (newest === undefined) return;
     setNewestId(newest.candidate_id);
     if (liveRegionRef.current !== null) {
-      liveRegionRef.current.textContent = msg("meta_harness.live.new_version");
+      liveRegionRef.current.textContent = msg("climb.live.new_version");
     }
     if (newestTimerRef.current !== null) clearTimeout(newestTimerRef.current);
     newestTimerRef.current = setTimeout(() => setNewestId(null), NEWEST_HIGHLIGHT_MS);
@@ -233,7 +231,7 @@ export function MetaHarnessPanel({ job, engine, blackbox, source, replay = false
 
   if (hidden) return null;
 
-  const versionCount = formatMsg("meta_harness.header.versions", {
+  const versionCount = formatMsg("climb.header.versions", {
     n: fullModel.versions.length,
   });
 
@@ -248,9 +246,13 @@ export function MetaHarnessPanel({ job, engine, blackbox, source, replay = false
           <div className="min-w-0 space-y-1">
             <CardTitle className="text-base flex min-w-0 items-center gap-2">
               <TrendUp className="size-4" aria-hidden="true" />
-              <HelpTip text={msg(ENGINE_EXPLAINERS[engine] ?? "meta_harness.explainer")}>
-                {msg("meta_harness.panel.title")}
-              </HelpTip>
+              {ENGINE_EXPLAINERS[engine] ? (
+                <HelpTip text={msg(ENGINE_EXPLAINERS[engine])}>
+                  {msg("climb.panel.title")}
+                </HelpTip>
+              ) : (
+                msg("climb.panel.title")
+              )}
             </CardTitle>
           </div>
           {live && (
@@ -271,13 +273,13 @@ export function MetaHarnessPanel({ job, engine, blackbox, source, replay = false
               value={versionFilter}
               onChange={setVersionFilter}
               isLive={live}
-              label={msg("meta_harness.scrubber.label")}
+              label={msg("climb.scrubber.label")}
               stepText={versionText}
               liveText={msg("trajectory.scrubber.live")}
               tickText={versionTick}
             />
           ) : null}
-          <MetaHarnessClimb
+          <ClimbChart
             model={model}
             live={live}
             selectedId={selectedId}

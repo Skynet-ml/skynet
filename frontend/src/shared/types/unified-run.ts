@@ -9,8 +9,6 @@ export type OptimizerChoice =
   | "gepa"
   | "best_of_n"
   | "autoresearch"
-  | "meta_harness"
-  | "autosaddler"
   | "shinka_evolve";
 export type OptimizerFamily = "auto" | "blackbox";
 
@@ -18,15 +16,13 @@ export const BLACKBOX_OPTIMIZERS = [
   "gepa",
   "best_of_n",
   "autoresearch",
-  "meta_harness",
-  "autosaddler",
   "shinka_evolve",
 ] as const;
 // "auto" counts because its resolution consumes feedback text.
 const FEEDBACK_OPTIMIZERS: ReadonlySet<string> = new Set(["gepa", "auto"]);
 export const MIN_PAIRS_FOR_HELD_OUT = 5;
 
-/** The optimizer choices a repository run accepts: Auto and the six repository engines. */
+/** The optimizer choices a repository run accepts: Auto and the four repository engines. */
 export function optimizersFor(): OptimizerChoice[] {
   return ["auto", ...BLACKBOX_OPTIMIZERS];
 }

@@ -162,26 +162,23 @@ U+2066 to U+2069), because they can hide what a command does.
   A setting of that proposer that the engine does not apply fails the setup
   check (see "What fails the setup check").
 - `setup` without `entry` fails the setup check.
-- Only a single AutoResearch or Meta-Harness run can use `entry` today.
+- Only a single AutoResearch run can use `entry` today.
   Every other run with `entry` fails the setup check, and the message names
-  `[proposer] entry`. This includes a single GEPA, Best-of-N, AutoSaddler or
-  ShinkaEvolve run, and every Auto run. GEPA, Best-of-N and AutoSaddler ran
+  `[proposer] entry`. This includes a single GEPA, Best-of-N or
+  ShinkaEvolve run, and every Auto run. GEPA and Best-of-N ran
   the command in a native box, and every run now uses the worker's engine
   loop (SKY-728). SKY-828 brings the command back to those engines. The
-  notes below about GEPA, Best-of-N and AutoSaddler apply from then.
+  notes below about GEPA and Best-of-N apply from then.
 - `setup` runs once in each proposer box, in the repository checkout where
   the command runs, before the first proposer session, also in a protected
   run. The run keeps a copy of the files that `setup` adds in the git
   folder, also the files that `.gitignore` names (such as `node_modules/`).
-  GEPA and Best-of-N reset the checkout before and after each version, and
-  AutoSaddler gives each session a new worktree. Each later session gets the
+  GEPA and Best-of-N reset the checkout before and after each version. Each later session gets the
   kept copy back, and `setup` does not run again. A file of the version at
   the same path stays, and the copy does not replace it. The copy keeps
-  symbolic links as links. A file that holds the absolute path of the first
-  checkout (for example a Python virtual environment) can fail in an
-  AutoSaddler worktree, because each worktree has a different path. The copy
+  symbolic links as links. The copy
   uses disk space in the box, and each later session spends time to copy it.
-  The files it adds never join a version. In GEPA, Best-of-N and AutoSaddler,
+  The files it adds never join a version. In GEPA and Best-of-N,
   it has 30 minutes, but never more than the time that the proposer session
   has left: the setup time counts inside the session's time limit. If it fails
   or runs out of time, the run stops, and the message names the command and
@@ -195,18 +192,18 @@ U+2066 to U+2069), because they can hide what a command does.
   The same applies to the new files of the version that git does not track
   yet (GEPA and Best-of-N): if `setup` changes or removes one, the run stops.
   If `setup` makes a commit or checks out another commit, the run stops too.
-- In GEPA, Best-of-N and AutoSaddler, a file or folder name that `setup`
+- In GEPA and Best-of-N, a file or folder name that `setup`
   adds must be UTF-8. It cannot hold a control character (such as a new
   line) or end in a space. The run cannot keep such a name out of the
   versions, so the run stops, and the message names the file. AutoResearch
-  and Meta-Harness keep any UTF-8 name out of the versions. A name that is
+  keeps any UTF-8 name out of the versions. A name that is
   not UTF-8 stops the run there, because the run cannot store it.
 - The command runs in the proposer's box, under the `[proposer]` rules. Its
   working directory is the repository checkout. It gets the absolute task file path in
   `ASCENT_TASK`, the model in `ASCENT_MODEL`, the model relay in
   `ASCENT_MODEL_URL` and the relay key in `ASCENT_MODEL_KEY`. The arguments run exactly as written: `{model}` and the
-  other custom-harness placeholders stay plain text. In GEPA, Best-of-N and
-  AutoSaddler, the files it changes are the new version.
+  other custom-harness placeholders stay plain text. In GEPA and Best-of-N,
+  the files it changes are the new version.
 - ShinkaEvolve refuses `entry` today. The command may reach a model only on
   your own model key, never on Skynet's key, and its box has no such model
   route until a metered relay lands. Its command support is on the worker's
@@ -215,22 +212,19 @@ U+2066 to U+2069), because they can hide what a command does.
   repository carry over to each command box: the box is disposable, and the
   tree is the truth. If `setup` changes or removes a file of the repository,
   the run stops, and the message names the files.
-- The command runs only in a repository checkout. AutoSaddler also starts
-  reflect sessions in a plain folder, which edit no repository. The default
-  proposer agent answers those sessions, without `setup`, and the box
-  installs that agent beside your command.
+- The command runs only in a repository checkout.
 - The run record names the command in a note: "The run uses the proposer
   command in the contract file: ...". The run page shows the command as the
   proposer.
-- AutoResearch and Meta-Harness run the command on the worker's engine
+- AutoResearch runs the command on the worker's engine
   loop, in a single run. The engine runs the command once for
   each new version, over the parent version's tree. The engine keeps its own
-  search and lab state. `ASCENT_TASK` names `.autoresearch/ascent-task.md`
-  or `.meta-harness/ascent-task.md`. The file holds the goal, the past
+  search and lab state. `ASCENT_TASK` names `.autoresearch/ascent-task.md`.
+  The file holds the goal, the past
   versions, their scores and the lab notes. The tree that the command
   leaves, without the lab folder and without the files that `setup` added,
   is the new version, and the engine scores it. `setup` runs once for each
-  engine, over the first version, before the first command. If `setup`
+  run, over the first version, before the first command. If `setup`
   changes or removes a file of the repository, the run stops, and the
   message names the command and the changed files. If the run cannot remove
   the files that `setup` added (for example, a read-only folder), the run
@@ -238,15 +232,14 @@ U+2066 to U+2069), because they can hide what a command does.
   `setup` that runs out of time stops the run. An `entry` command that runs
   out of time gives no version. A command that fails gives no version: it is
   a failed attempt, not a failed run. AutoResearch then ends the run,
-  because a round with no version ends it. Meta-Harness goes on to its next
-  iteration. In these two engines, the command gets `ASCENT_TASK` and
+  because a round with no version ends it. In this engine, the command gets `ASCENT_TASK` and
   `ASCENT_MODEL`. In a protected run, `setup` and the command also get the
   model relay in `ASCENT_MODEL_URL` and the run's scoped key in
   `ASCENT_MODEL_KEY`. Their output shows `[redacted]` in place of the key.
   Skynet redacts only values of 8 or more characters, so a short value
   cannot change other output. A run that is not protected gets no model
   relay and no key. The engine loop does not give the command `[proposer]
-  services` or a reasoning effort. So a single run of these engines with
+  services` or a reasoning effort. So a single AutoResearch run with
   `entry` and one of these settings fails the setup check. The message
   names the setting.
 - ShinkaEvolve cannot use the command, because it writes versions with its
@@ -1369,8 +1362,7 @@ feedback. A version with a case that has no score has no score itself:
 - Every engine applies this rule during the search too. The version never
   replaces a version that has a score and never leads the frontier. It can
   still be a parent for the next step in two cases. GEPA always starts from
-  the starting version, also when that version failed a case. AutoSaddler
-  keeps every parent when the `[run]` entry of every accepted version failed.
+  the starting version, also when that version failed a case.
 - A metric error is different during the search. The metric fails, not your
   program, so the case gets the version's mean over its other cases. A metric
   that fails one case for every version then still lets the search rank the
@@ -1402,7 +1394,7 @@ catch the failure in the program, as above, and let the metric score it.
 | `[paths] editable` | The parent checks every version before it is scored or published. A path outside the approved editable paths fails the setup check. |
 | `[paths] protected` | The parent rejects a version that changes a protected path, in its patch or while its code runs. A write that the code undoes before it exits also counts. The rejection names the path and the rule, with secret values hidden. `ascent.toml` itself is always protected and hidden. |
 | `[proposer] network` | The proposer's box reaches the model relay and nothing else, except the hosts below. With no `network` key, it also reaches the package registries: `pypi.org`, `files.pythonhosted.org` and `registry.npmjs.org`. `network = []` gives the relay only. `network = ["docs.python.org"]` gives the relay, the registries and that host. The run record shows the effective hosts under `roles`. |
-| `[proposer] entry`, `[proposer] setup` | The command runs as the run's proposer, in the proposer's box, in the repository checkout, under the `[proposer]` rules. The repository files that `entry` and `setup` name by exact path are protected. Put the proposer's folder in `[paths] protected` to protect the files that it imports. A proposer that the run names replaces it. Only a single AutoResearch or Meta-Harness run can use it today; every other run refuses it. |
+| `[proposer] entry`, `[proposer] setup` | The command runs as the run's proposer, in the proposer's box, in the repository checkout, under the `[proposer]` rules. The repository files that `entry` and `setup` name by exact path are protected. Put the proposer's folder in `[paths] protected` to protect the files that it imports. A proposer that the run names replaces it. Only a single AutoResearch run can use it today; every other run refuses it. |
 | `[setup] command` | Runs once on the starting commit, in its own box, with package-registry network and no secrets. No version runs in that box. |
 | `[metric] setup` | Runs once in the metric setup box, in the folder of the metric files, with package-registry network and no secrets. No version file is in that box. A failure stops the run before the first version. |
 | `[run] network`, `[metric] network` | The candidate box or the metric box reaches only these hosts, besides the relay. With no `network` key, or `network = []`, the box is offline except for the relay. |
@@ -1430,7 +1422,7 @@ catch the failure in the program, as above, and let the metric score it.
   or a part with a control character, or that contains `__ASCENT_MODEL_KEY__`
   or an older key token. A `setup` without `entry`. An `entry` together with
   `[proposer] mcp`. An `entry` in any run that is not a single AutoResearch
-  or Meta-Harness run.
+  run.
 - A proposer setting that the run's engine does not apply (SKY-728). Every
   run uses the worker's engine loop, and each engine runs only its built-in
   proposer there. The setup check refuses these settings before paid work,
@@ -1438,19 +1430,19 @@ catch the failure in the program, as above, and let the metric score it.
   - Every engine refuses a `harness` other than the default (such as
     `opencode`, `pi` or `aider`), a `run_command`, an `install_command` and
     a `host_cli` in the run request.
-  - GEPA, Best-of-N and AutoSaddler make model calls only. They also refuse
+  - GEPA and Best-of-N make model calls only. They also refuse
     `[proposer] mcp` and `[proposer] services`. They apply the reasoning
     effort.
-  - Only AutoResearch applies `ralph`, and only Meta-Harness applies
-    `max_candidates_per_iter`. Auto applies both. Every other engine refuses
-    a value other than the default (`ralph = true`,
-    `max_candidates_per_iter = 3`).
+  - Only AutoResearch, and Auto, which runs an AutoResearch lane, apply
+    `ralph`. Every other engine refuses a value other than the default
+    (`ralph = true`). No engine applies `max_candidates_per_iter` (SKY-1105),
+    so every engine refuses a value other than the default (`3`).
   - ShinkaEvolve refuses the same settings as GEPA. With the `agent`
     editor, it applies `[proposer] mcp` and the reasoning effort, and it
     refuses `[proposer] services`. It does not support a `[proposer] mcp`
     server with `headers` yet, so it refuses one. MCP servers with no
     headers still work. SKY-840 lifts this limit.
-  - AutoResearch and Meta-Harness, and Auto, which runs their lanes, apply
+  - AutoResearch, and Auto, which runs its lane, apply
     `[proposer] services`. They refuse `[proposer] mcp` and a reasoning
     effort.
   - A run has no tool-call cap, no run deadline and no no-score time
@@ -1519,13 +1511,13 @@ mcp = "eval/.mcp.json"
 - There are no default services. A role gets only the services that its own
   `services` list names. `[run]`, `[metric]` and `[proposer]` can have a
   `services` list now. In a `[target.<name>]`, it fails the setup check.
-- Only the AutoResearch and Meta-Harness tool loops (also in Auto) reach
+- Only the AutoResearch tool loop (also in Auto) reaches
   the services of `[proposer] services`. Skynet checks each call against the
   proposer's own list, fills the secrets in the parent, and returns
   redirects without following them. Every other engine refuses
   `[proposer] services` at the setup check (see "What fails the setup
-  check"). The `[proposer] entry` command of AutoResearch and Meta-Harness
-  does not get the services. A single run of these engines with `entry` and
+  check"). The `[proposer] entry` command of AutoResearch
+  does not get the services. A single AutoResearch run with `entry` and
   `[proposer] services` fails the setup check, and the message names
   `services`.
 - `[proposer]`, `[run]`, `[metric]` and each `[target.<name>]` can name a
@@ -1621,8 +1613,7 @@ Skynet enforces them in three places:
    your brief. You cannot do this action. Do not repeat it, because it
    wastes time." This is
    the same for the parent's check and for the sandbox's early checks:
-   AutoResearch `eval.sh`, Meta-Harness `save.sh` and its candidate check, the
-   AutoSaddler verifier, and the ShinkaEvolve file-edit check (model and agent
+   AutoResearch `eval.sh` and the ShinkaEvolve file-edit check (model and agent
    editors). A blocked version uses no scoring budget.
 2. **Judge during the run.** About every 15 agent actions, a fast judge model
    reads the recent actions and the current diff against the rules. When it
@@ -1653,8 +1644,6 @@ characters, the version gets a scoring error. It is not marked illegal.
 
 Limits:
 
-- A Meta-Harness `save.sh` block reaches the run log when the agent's
-  session turn ends, not at the moment of the block.
 - A ShinkaEvolve agent-editor block also arrives when the agent's session
   ends. The whole version is refused, and the block text is the version's
   error, which ShinkaEvolve keeps as the failed attempt's message.

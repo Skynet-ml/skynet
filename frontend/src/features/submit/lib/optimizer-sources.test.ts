@@ -38,8 +38,6 @@ void test("only real optimizer choices carry sources", () => {
 void test("each optimizer links its verified primary source", () => {
   const urls = (id: Parameters<typeof optimizerSources>[0]) => optimizerSources(id).map((s) => s.url);
   assert.deepEqual(urls("gepa"), ["https://arxiv.org/abs/2507.19457"]);
-  assert.deepEqual(urls("meta_harness"), ["https://arxiv.org/abs/2603.28052"]);
-  assert.deepEqual(urls("autosaddler"), ["https://arxiv.org/abs/2608.23041"]);
   assert.deepEqual(urls("shinka_evolve"), ["https://arxiv.org/abs/2509.19349"]);
   assert.deepEqual(urls("autoresearch"), ["https://github.com/karpathy/autoresearch"]);
 });

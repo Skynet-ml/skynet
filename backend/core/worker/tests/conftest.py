@@ -9,12 +9,12 @@ from unittest.mock import patch
 
 import pytest
 
-from core.models.blackbox import BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS
+from core.models.blackbox import BLACKBOX_ENGINE_AUTORESEARCH
 from core.service_gateway.optimization.blackbox import loop_tools
 
 # The engine waves add engines to the harness-step set (SKY-1093 to SKY-1095), so the tests that need an engine
 # with no harness step pin the set to the engines that run one today.
-PINNED_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS})
+PINNED_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH})
 
 
 @pytest.fixture(autouse=True)

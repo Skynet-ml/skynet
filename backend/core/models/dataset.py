@@ -99,7 +99,7 @@ class ProfileDatasetRequest(BaseModel):
     engine: str | None = Field(
         default=None,
         description=(
-            "Black-box engine the split will feed (``best_of_n``, ``meta_harness``, ...). "
+            "Black-box engine the split will feed (``best_of_n``, ``shinka_evolve``, ...). "
             "Shifts the recommended fractions towards the sets that engine actually scores on; "
             "omit for the GEPA-tuned default."
         ),

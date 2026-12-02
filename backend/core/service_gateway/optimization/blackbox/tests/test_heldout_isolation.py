@@ -27,11 +27,9 @@ from ...unified.split import CaseSplits, split_cases
 from .. import repo_tree
 from .. import service as service_mod
 from ..autoresearch import AutoResearchEngine
-from ..autosaddler import AutoSaddlerEngine
 from ..best_of_n import BestOfNEngine
 from ..gepa_engine import GepaEngine
 from ..harness import GatewayConfig
-from ..meta_harness import MetaHarnessEngine
 from ..protocol import Result, Task
 from ..shinka_evolve import ShinkaEvolveEngine
 from .mocks import FakeReflectionLM
@@ -44,8 +42,6 @@ _ENGINE_CLASSES = (
     GepaEngine,
     BestOfNEngine,
     AutoResearchEngine,
-    MetaHarnessEngine,
-    AutoSaddlerEngine,
     ShinkaEvolveEngine,
 )
 
@@ -294,9 +290,7 @@ def _assert_search_is_clean(
     [
         {"mode": "single", "engine": "gepa"},
         {"mode": "single", "engine": "best_of_n"},
-        {"mode": "single", "engine": "meta_harness"},
         {"mode": "single", "engine": "autoresearch"},
-        {"mode": "single", "engine": "autosaddler"},
         {"mode": "single", "engine": "shinka_evolve"},
         {"mode": "auto"},
     ],

@@ -2333,10 +2333,10 @@ class _RepoLane:
 
 
 class _LaneKillModel(_Model):
-    """A fake model that kills the worker in the Meta-Harness lane's call."""
+    """A fake model that kills the worker in the ShinkaEvolve lane's call."""
 
     def __call__(self, prompt: str | list[dict[str, Any]], tools: Any) -> ModelReply:
-        """Answer one prompt, or kill the worker for the Meta-Harness lane.
+        """Answer one prompt, or kill the worker for the ShinkaEvolve lane.
 
         Args:
             prompt: The prompt text.
@@ -2346,9 +2346,9 @@ class _LaneKillModel(_Model):
             The reply and its cost in cents.
 
         Raises:
-            _WorkerDiedError: In the Meta-Harness lane's call.
+            _WorkerDiedError: In the ShinkaEvolve lane's call.
         """
-        if "meta_harness" in str(prompt):
+        if "shinka_evolve" in str(prompt):
             raise _WorkerDiedError
         return super().__call__(prompt, tools)
 
@@ -2390,7 +2390,7 @@ def test_a_killed_auto_repo_run_resumes_on_the_host_and_repeats_no_lane_call(
     first_model = _LaneKillModel()
     events = _host(payload, owner, engine, tmp_path, generation=1, model=first_model)
     assert [event["type"] for event in events][-1] == "error"
-    lanes = [name for name in AUTO_ENGINES if name != "meta_harness"]
+    lanes = [name for name in AUTO_ENGINES if name != "shinka_evolve"]
     assert sorted(first_model.prompts) == sorted(f"write explore-{name}-0" for name in lanes)
     first_calls = list(_FakeRepoScorer.calls)
     assert len(first_calls) == len(lanes)
@@ -2410,7 +2410,7 @@ def test_a_killed_auto_repo_run_resumes_on_the_host_and_repeats_no_lane_call(
         **{("explore", name): per_lane for name in AUTO_ENGINES},
         ("continue", "gepa"): BlackboxBudget().max_scorer_runs - len(AUTO_ENGINES) * per_lane,
     }
-    assert model.prompts == ["write explore-meta_harness-0", "write continue-gepa"]
+    assert model.prompts == ["write explore-shinka_evolve-0", "write continue-gepa"]
     assert not set(_FakeRepoScorer.calls[len(first_calls) :]) & set(first_calls)
     assert _steps(engine)[:2] == [("command", 1), ("command", 2)]
 
@@ -2620,14 +2620,12 @@ def test_the_host_checks_that_the_run_replayed_every_step(
     assert len(finishes) == 1
 
 
-@pytest.mark.parametrize("engine_name", ["autoresearch", "meta_harness"])
 def test_a_loop_routed_run_with_an_entry_runs_the_contract_files_command(
-    engine_name: str, owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real engine on the loop runs the ``[proposer] entry`` command, not its built-in tool loop (SKY-816).
 
     Args:
-        engine_name: The engine that runs on the loop.
         owner: Alice, her budget id and the budget generation.
         engine: The database.
         tmp_path: Pytest's temporary folder.
@@ -2637,7 +2635,7 @@ def test_a_loop_routed_run_with_an_entry_runs_the_contract_files_command(
     real_strategy = service.run_strategy
     payload = _host_payload(owner, tmp_path, monkeypatch)
     monkeypatch.setattr(service, "run_strategy", real_strategy)
-    payload["strategy"] = {"mode": "single", "engine": engine_name}
+    payload["strategy"] = {"mode": "single", "engine": "autoresearch"}
     # Repository staging sets these from the contract file's ``[proposer] entry``.
     payload["proposer"] = {"harness": "custom", "run_command": "printf x >> src/app.py"}
     payload["_repo_snapshot"] = {**payload["_repo_snapshot"], "file_proposer": True}

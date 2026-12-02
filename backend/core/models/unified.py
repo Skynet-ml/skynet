@@ -25,8 +25,6 @@ OptimizerChoice = Literal[
     "gepa",
     "best_of_n",
     "autoresearch",
-    "meta_harness",
-    "autosaddler",
     "shinka_evolve",
 ]
 OptimizerFamily = Literal["auto", "blackbox"]
@@ -34,8 +32,6 @@ BLACKBOX_OPTIMIZERS: tuple[str, ...] = (
     "gepa",
     "best_of_n",
     "autoresearch",
-    "meta_harness",
-    "autosaddler",
     "shinka_evolve",
 )
 # "auto" is listed because the black-box Auto strategy continues with GEPA,

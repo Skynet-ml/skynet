@@ -1,14 +1,12 @@
 import type { ComponentType } from "react";
 
 import {
-  ArrowsClockwise,
   Cube,
   DiceFive,
   GitBranch,
   MagicWand,
   Robot,
   SquaresFour,
-  Wrench,
 } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 
@@ -17,8 +15,6 @@ const OPTIMIZER_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   gepa: GitBranch,
   best_of_n: DiceFive,
   autoresearch: Robot,
-  meta_harness: Wrench,
-  autosaddler: ArrowsClockwise,
   shinka_evolve: SquaresFour,
 };
 
