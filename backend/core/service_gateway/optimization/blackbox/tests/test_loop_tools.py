@@ -775,7 +775,7 @@ def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() ->
     ids=["pi", "codex", "entry"],
 )
 def test_a_best_of_n_run_takes_a_harness_proposer_choice(proposer: BlackboxProposer) -> None:
-    """Best-of-N writes each sample as a harness step, so staging gives it no "runs its own proposer" refusal (SKY-1094).
+    """Best-of-N writes each sample as a harness step, so staging gives it no "runs its own proposer" refusal.
 
     Args:
         proposer: The run's harness choice, or the contract file's ``[proposer] entry`` as the custom harness.
