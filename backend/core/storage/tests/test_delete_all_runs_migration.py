@@ -69,10 +69,12 @@ _SIDE_TABLES = (
 def engine() -> Iterator[Engine]:
     """Yield an engine on a fresh schema made from the ORM models, dropped after."""
     schema = f"sky1089_test_{uuid4().hex}"
-    admin = create_engine(TEST_DB_URL)
+    url = TEST_DB_URL
+    assert url is not None  # pytestmark skips the module without a URL.
+    admin = create_engine(url)
     with admin.begin() as setup:
         setup.execute(text(f'CREATE SCHEMA "{schema}"'))
-    schema_engine = create_engine(TEST_DB_URL, connect_args={"options": f"-csearch_path={schema},public"})
+    schema_engine = create_engine(url, connect_args={"options": f"-csearch_path={schema},public"})
     try:
         Base.metadata.create_all(schema_engine)
         yield schema_engine
@@ -265,7 +267,9 @@ def _snapshot(connection: Connection) -> dict[str, object]:
         "operation": connection.execute(
             text("SELECT state FROM execution_operations WHERE id = 'op-reserved'")
         ).scalar_one(),
-        "packs": dict(connection.execute(text("SELECT pack_key, needs_rewrite FROM storage_packs")).all()),
+        "packs": {
+            row[0]: row[1] for row in connection.execute(text("SELECT pack_key, needs_rewrite FROM storage_packs"))
+        },
         "notifications": {row[0] for row in connection.execute(text("SELECT id FROM notifications"))},
     }
 
@@ -557,7 +561,7 @@ def test_upgrade_ends_in_flight_lease_slices_and_model_calls(conn: Connection) -
         text("SELECT id, state, reserved_units, wallet_reserved_units FROM execution_budgets ORDER BY id")
     ).all()
     assert [tuple(row) for row in budgets] == [("budget", "closed", 13, 4), ("budget-b", "closed", 0, 0)]
-    states = dict(conn.execute(text("SELECT id, state FROM execution_operations")).all())
+    states = {row[0]: row[1] for row in conn.execute(text("SELECT id, state FROM execution_operations"))}
     assert states == {
         "op-reserved": "released",
         "lease-dispatched": "settled",
