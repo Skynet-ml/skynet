@@ -14,7 +14,7 @@ import pytest
 from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESS_OPENHANDS
 
-from ..harness import GatewayConfig, build_launch, harness_entry
+from ..harness import GatewayConfig, build_launch, harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY, HarnessSpec
 from ..harnesses.openhands import (
     OPENHANDS_BASE_URL_FILE,
@@ -64,7 +64,7 @@ def _run_entry(spec: HarnessSpec, tmp_path: Path, effort: str | None) -> tuple[s
     script = harness_entry(spec, "m", _GATEWAY, effort)
     install = f"{{ {launch.install_command}; }} || exit $?\n"
     assert install in script
-    assert script.endswith(f" && {launch.run_command}\n")
+    assert script.endswith(f" || exit $?\n{launch.run_command}\n")
     dump = tmp_path / "env.json"
     dry = script.replace(install, "").removesuffix(f"{launch.run_command}\n") + (
         f"python3 -c 'import json,os; print(json.dumps(dict(os.environ)))' > {shlex.quote(str(dump))}\n"
@@ -117,3 +117,8 @@ def test_harness_entry_writes_the_base_url_under_the_harness_folder(tmp_path: Pa
     assert env["OPENAI_API_KEY"] == ""
     with pytest.raises(ServiceError, match="max"):
         harness_entry(SPEC, "m", _GATEWAY, "max")
+
+
+def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
+    """The OpenHands launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept the harness (SKY-1090)."""
+    assert reads_harness_dir(SPEC)

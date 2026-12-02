@@ -13,7 +13,7 @@ from core.models.blackbox import (
     BlackboxProposer,
 )
 
-from ..harness import harness_entry
+from ..harness import harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.mini_swe_agent import (
     MINI_SWE_AGENT_CONFIG_FILE,
@@ -85,3 +85,8 @@ def test_harness_entry_writes_the_config_under_the_harness_folder(tmp_path: Path
     assert env["MSWEA_CONFIGURED"] == "true"
     with pytest.raises(ServiceError, match="ultra"):
         harness_entry(SPEC, "m", _GATEWAY, "ultra")
+
+
+def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
+    """The mini-swe-agent launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept the harness (SKY-1090)."""
+    assert reads_harness_dir(SPEC)

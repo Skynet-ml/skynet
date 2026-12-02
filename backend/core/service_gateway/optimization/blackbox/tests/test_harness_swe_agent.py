@@ -15,7 +15,7 @@ import pytest
 from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESS_SWE_AGENT, BLACKBOX_HARNESSES
 
-from ..harness import harness_entry
+from ..harness import harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.swe_agent import (
     _PROBE,
@@ -251,3 +251,8 @@ def test_harness_entry_writes_the_base_url_under_the_harness_folder(tmp_path: Pa
     assert env["OPENAI_API_KEY"] == ""
     with pytest.raises(ServiceError, match="ultra"):
         harness_entry(SPEC, "m", _GATEWAY, "ultra")
+
+
+def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
+    """The SWE-agent launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept the harness (SKY-1090)."""
+    assert reads_harness_dir(SPEC)

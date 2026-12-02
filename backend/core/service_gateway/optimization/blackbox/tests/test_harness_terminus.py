@@ -16,7 +16,7 @@ import pytest
 from core.api.model_catalog import REASONING_EFFORTS
 from core.exceptions import ServiceError
 
-from ..harness import GatewayConfig, harness_entry
+from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_output, parse_pi_output
 from ..harnesses import REGISTRY
 from ..harnesses.base import _version_check
@@ -544,8 +544,11 @@ def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: 
     (bin_dir / "uv").chmod(0o755)
     cache = tmp_path / "uv-cache"
 
+    install = SPEC.launch("m", _GATEWAY).install_command
+    assert install is not None
+
     result = subprocess.run(
-        ["bash", "-c", SPEC.launch("m", _GATEWAY).install_command],
+        ["bash", "-c", install],
         env={"PATH": os.defpath, "HOME": str(tmp_path), "UV_OFFLINE": "1", "FAKE_UV_CACHE": str(cache)},
         capture_output=True,
         text=True,
@@ -555,3 +558,8 @@ def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: 
 
     assert result.returncode == 0, result.stderr
     assert cache.exists()
+
+
+def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
+    """The Terminus launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept the harness (SKY-1090)."""
+    assert reads_harness_dir(SPEC)

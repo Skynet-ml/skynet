@@ -12,7 +12,7 @@ import pytest
 
 from core.exceptions import ServiceError
 
-from ..harness import GatewayConfig, harness_entry
+from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_pi_output
 from ..harnesses import REGISTRY
 from ..harnesses.base import _version_check
@@ -205,7 +205,7 @@ def _fake_sdk(root: Path) -> Path:
 
 
 def _run_runner(
-    tmp_path: Path, launch_files: dict[str, str], workspace_files: dict[str, str] | None = None, **env: str
+    tmp_path: Path, launch_files: dict[str, str], env: dict[str, str], workspace_files: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess:
     """Run the generated runner with the current Python against the fake SDK.
 
@@ -215,8 +215,8 @@ def _run_runner(
     Args:
         tmp_path: Test directory; the workspace, harness folder and fake SDK live under it.
         launch_files: Generated launch files to write into the harness folder.
+        env: Extra environment variables.
         workspace_files: Files to write into the workspace.
-        **env: Extra environment variables.
 
     Returns:
         The finished process.
@@ -339,7 +339,7 @@ def test_runner_sends_the_effort_in_the_extra_body_for_gpt5_ids(tmp_path: Path, 
     record = tmp_path / "record.json"
 
     result = _run_runner(
-        tmp_path, launch.files, **{**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)}
+        tmp_path, launch.files, {**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)}
     )
 
     assert result.returncode == 0, result.stderr
@@ -360,7 +360,7 @@ def test_runner_sends_no_effort_without_a_choice(tmp_path: Path) -> None:
     record = tmp_path / "record.json"
 
     result = _run_runner(
-        tmp_path, launch.files, **{**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)}
+        tmp_path, launch.files, {**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)}
     )
 
     assert result.returncode == 0, result.stderr
@@ -430,7 +430,7 @@ def test_runner_sends_the_turn_to_the_gateway_and_prints_a_pi_event(tmp_path: Pa
     result = _run_runner(
         tmp_path,
         launch.files,
-        **{
+        {
             **launch.env,
             "ASCENT_TASK": str(prompt),
             "OPENAI_API_KEY": "leaked-direct-key",
@@ -492,8 +492,8 @@ def test_runner_gives_the_candidate_instructions_to_the_agent(tmp_path: Path) ->
     result = _run_runner(
         tmp_path,
         launch.files,
+        {**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)},
         {launch.instructions_file: candidate},
-        **{**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)},
     )
 
     assert result.returncode == 0, result.stderr
@@ -511,9 +511,7 @@ def test_runner_refuses_without_the_gateway_token(tmp_path: Path) -> None:
     launch = SPEC.launch("m", _GATEWAY)
     record = tmp_path / "record.json"
 
-    result = _run_runner(
-        tmp_path, launch.files, **{**launch.env, "ASCENT_MODEL_KEY": "", "FAKE_SDK_RECORD": str(record)}
-    )
+    result = _run_runner(tmp_path, launch.files, {**launch.env, "ASCENT_MODEL_KEY": "", "FAKE_SDK_RECORD": str(record)})
 
     assert result.returncode != 0
     assert "gateway" in result.stderr
@@ -579,8 +577,11 @@ def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: 
     (bin_dir / "uv").chmod(0o755)
     cache = tmp_path / "uv-cache"
 
+    install = SPEC.launch("m", _GATEWAY).install_command
+    assert install is not None
+
     result = subprocess.run(
-        ["bash", "-c", SPEC.launch("m", _GATEWAY).install_command],
+        ["bash", "-c", install],
         env={"PATH": os.defpath, "HOME": str(tmp_path), "UV_OFFLINE": "1", "FAKE_UV_CACHE": str(cache)},
         capture_output=True,
         text=True,
@@ -590,3 +591,8 @@ def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: 
 
     assert result.returncode == 0, result.stderr
     assert cache.exists()
+
+
+def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
+    """The OpenHands SDK launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept the harness (SKY-1090)."""
+    assert reads_harness_dir(SPEC)
