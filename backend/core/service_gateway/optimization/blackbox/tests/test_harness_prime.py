@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from core.models.blackbox import BLACKBOX_HARNESS_PRIME
 
-from ..harness import GatewayConfig
+from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry
 from ..harnesses import REGISTRY
 from ..harnesses.pi import PI_EFFORTS
 from ..harnesses.prime import SPEC
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="k")
-_MODELS_FILE = ".app/prime/models.json"
+_MODELS_FILE = "prime/models.json"
 
 
 def test_spec_declares_the_pi_thinking_levels() -> None:
@@ -51,3 +54,43 @@ def test_no_effort_keeps_the_prime_agent_default(effort: str | None) -> None:
     assert "thinkingLevelMap" not in entry
     assert entry["reasoning"] is False
     assert '--model "$ASCENT_MODEL"' in launch.run_command
+
+
+_ENTRY_GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="gw-parent-key")
+_BOX_URL = "http://127.0.0.1:9/v1"
+
+
+def test_harness_entry_installs_prime_and_reads_its_models_from_the_harness_folder(tmp_path: Path) -> None:
+    """The step installs Prime Agent, writes models.json under the harness folder with the box URL, and holds no key.
+
+    Args:
+        tmp_path: The folder that stands in for ``$APP_HARNESS_DIR``.
+    """
+    launch = build_launch(SPEC, "m", _ENTRY_GATEWAY, "high")
+    script = harness_entry(SPEC, "m", _ENTRY_GATEWAY, "high")
+
+    assert f"{{ {launch.install_command}; }} || exit $?" in script
+    assert _ENTRY_GATEWAY.api_key not in script
+    assert list(launch.files) == [_MODELS_FILE]
+    assert 'PRIME_AGENT_CODING_AGENT_DIR="$APP_HARNESS_DIR/prime" ' in launch.run_command
+
+    env = {"PATH": os.environ["PATH"], "APP_HARNESS_DIR": str(tmp_path), "ASCENT_MODEL_URL": _BOX_URL}
+    subprocess.run(
+        ["sh", "-c", _with_relay_config("true", launch.files, _ENTRY_GATEWAY)], env=env, check=True, timeout=30
+    )
+    provider = json.loads((tmp_path / _MODELS_FILE).read_text(encoding="utf-8"))["providers"]["app"]
+    assert provider["baseUrl"] == _BOX_URL
+    assert provider["models"][0]["thinkingLevelMap"] == {"high": "high"}
+
+
+@pytest.mark.parametrize("effort", SPEC.supported_efforts)
+def test_harness_entry_passes_each_declared_effort_to_prime(effort: str) -> None:
+    """Each declared level reaches the step script's run as its own Prime Agent level.
+
+    Prime Agent itself refuses no level, so submit refuses an undeclared one through ``supported_efforts``.
+
+    Args:
+        effort: A declared Skynet level.
+    """
+    level = "off" if effort == "none" else effort
+    assert f'--model "$ASCENT_MODEL:{level}"' in harness_entry(SPEC, "m", _ENTRY_GATEWAY, effort)

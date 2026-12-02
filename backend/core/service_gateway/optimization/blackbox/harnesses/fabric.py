@@ -18,7 +18,7 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_FABRIC
 from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
-from .base import ENV_API_KEY, PROVIDER, GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import ENV_API_KEY, ENV_HARNESS_DIR, PROVIDER, GatewayConfig, HarnessLaunch, _base_env, _version_check
 from .codex import _MCP_STARTUP_TIMEOUT_SEC
 
 FABRIC_VERSION = "0.5.0"
@@ -38,7 +38,8 @@ FABRIC_UV_SHA256 = {
     "aarch64": "8df6512348fef63198c105f57bf413bb87b90ecef431663e1ad838906be38929",
 }
 FABRIC_PYTHON = "3.12"
-FABRIC_CONFIG_FILE = ".app/fabric/config.json"
+# Relative to the harness folder, so the config never enters the tree (SKY-1101).
+FABRIC_CONFIG_FILE = "fabric/config.json"
 # The Codex adapter reads a custom provider's key from the variable that
 # ``api_key_env`` names and passes that one variable through to Codex. The
 # runner path puts no rule on the name, so it reads the gateway token directly.
@@ -361,7 +362,8 @@ def _fabric_launch(
         run_command=(
             # ``&&`` and not ``;``: the protected relay rewrite goes in front with
             # ``&&``, and a failed rewrite must stop the run before Fabric starts.
-            f"{_FABRIC_PATH} && OPENAI_API_KEY= fabric -I -c {shlex.quote(_FABRIC_RUN_SCRIPT)} {FABRIC_CONFIG_FILE}"
+            f"{_FABRIC_PATH} && OPENAI_API_KEY= fabric -I -c {shlex.quote(_FABRIC_RUN_SCRIPT)} "
+            f'"${ENV_HARNESS_DIR}/{FABRIC_CONFIG_FILE}"'
         ),
         env=_base_env(model, gateway),
         parse_output=parse_plain_output,

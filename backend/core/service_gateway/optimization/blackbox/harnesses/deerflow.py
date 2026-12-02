@@ -13,7 +13,16 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_DEERFLOW
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import ENV_API_KEY, ENV_PROMPT_FILE, GatewayConfig, HarnessLaunch, _base_env, _temp_root, _version_check
+from .base import (
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_PROMPT_FILE,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _temp_root,
+    _version_check,
+)
 
 HARNESS_ID = BLACKBOX_HARNESS_DEERFLOW
 DEERFLOW_REPO = "https://github.com/bytedance/deer-flow.git"
@@ -30,10 +39,11 @@ _REPO_DIR = f"{_HOME_DIR}/deer-flow"
 _VENV_DIR = f"{_HOME_DIR}/venv"
 _VENV_PYTHON = f"{_VENV_DIR}/bin/python"
 _REF_MARKER = "deerflow-ref"
-STATE_DIR = ".app/deerflow"
+# Relative to the harness folder, so the config and runner never enter the tree (SKY-1101).
+STATE_DIR = "deerflow"
 CONFIG_FILE = f"{STATE_DIR}/config.json"
 RUNNER_FILE = f"{STATE_DIR}/run_agent.py"
-_RUNNER = f'"{_VENV_PYTHON}" {RUNNER_FILE}'
+_RUNNER = f'"{_VENV_PYTHON}" "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
 # DeerFlow writes config.yaml, threads and checkpoints under these roots. They
 # live outside the workspace, so none of it enters a version patch. The trap
 # removes them when the run's shell exits and keeps the runner's exit status,
@@ -104,7 +114,7 @@ import os
 import sys
 from pathlib import Path
 
-CONFIG_FILE = Path({config_file!r})
+CONFIG_FILE = Path(os.environ[{env_harness_dir!r}]) / {config_file!r}
 GATEWAY_URL = {gateway_url!r}
 DIRECT_ROUTES = {direct_routes!r}
 # DeerFlow reads these before the project root, so a host value would load
@@ -348,6 +358,7 @@ def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
     """
     return _RUNNER_SCRIPT.format(
         config_file=CONFIG_FILE,
+        env_harness_dir=ENV_HARNESS_DIR,
         gateway_url=gateway_url,
         direct_routes=tuple(_NO_DIRECT_KEYS),
         env_api_key=ENV_API_KEY,

@@ -18,7 +18,16 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_HERMES
 from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
-from .base import _PROMPT_ARG, ENV_API_KEY, ENV_MODEL, GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import (
+    _PROMPT_ARG,
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_MODEL,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _version_check,
+)
 
 HERMES_PACKAGE = "hermes-agent"
 # PyPI release of NousResearch/hermes-agent (MIT), checked on 2026-11-08.
@@ -47,10 +56,11 @@ UV_WHEEL_SHA256 = (
     "b460ca5f5951b2370b422d7984f180c864113746e24c5f080232d3f1d8e9fe4e",
 )
 _UV_REQUIREMENT = f"uv=={UV_VERSION} " + " ".join(f"--hash=sha256:{digest}" for digest in UV_WHEEL_SHA256)
-# The gateway URL lives in these files rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches both.
-HERMES_CONFIG_FILE = ".app/hermes/config.yaml"
-HERMES_BASE_URL_FILE = ".app/hermes/base_url"
+# The gateway URL lives in these files rather than on the command line, so the
+# proposer step's run-time substitution of the box URL reaches both. The paths
+# are relative to the harness folder, so no config enters the tree (SKY-1101).
+HERMES_CONFIG_FILE = "hermes/config.yaml"
+HERMES_BASE_URL_FILE = "hermes/base_url"
 HERMES_PROVIDER = "custom:runtime"
 # ``uv tool install`` puts its binaries here.
 _HERMES_PATH = 'export PATH="$HOME/.local/bin:$PATH"'
@@ -315,9 +325,9 @@ def _hermes_launch(
         f"{_HERMES_PATH}; {_MCP_CHECK if mcp_servers else ''}"
         'export HERMES_HOME="$(mktemp -d)" && '
         "trap 'rm -rf \"$HERMES_HOME\"' EXIT && "
-        f'cp {HERMES_CONFIG_FILE} "$HERMES_HOME/config.yaml" && '
+        f'cp "${ENV_HARNESS_DIR}/{HERMES_CONFIG_FILE}" "$HERMES_HOME/config.yaml" && '
         f'printf {shlex.quote(_UPDATE_CHECK_CACHE)} "$(date +%s)" > "$HERMES_HOME/.update_check" && '
-        f'OPENAI_API_KEY="${ENV_API_KEY}" OPENAI_BASE_URL="$(cat {HERMES_BASE_URL_FILE})" '
+        f'OPENAI_API_KEY="${ENV_API_KEY}" OPENAI_BASE_URL="$(cat "${ENV_HARNESS_DIR}/{HERMES_BASE_URL_FILE}")" '
         f'hermes --yolo chat --query={_PROMPT_ARG} -Q --model "${ENV_MODEL}" --provider {HERMES_PROVIDER} < /dev/null'
     )
     return HarnessLaunch(

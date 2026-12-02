@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESSES
 
+from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry
 from ..harnesses import REGISTRY
 from ..harnesses.hermes import (
     _WHEEL_FETCH,
+    HERMES_BASE_URL_FILE,
+    HERMES_CONFIG_FILE,
     HERMES_VERSION,
     SPEC,
 )
@@ -75,3 +83,58 @@ def test_spec_declares_only_the_skynet_effort_levels() -> None:
     """Submit sees the seven Skynet levels Hermes accepts; ``ultra`` is not one of them."""
     assert SPEC.supported_efforts == ("none", "minimal", "low", "medium", "high", "xhigh", "max")
     assert "ultra" not in SPEC.supported_efforts
+
+
+_GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="gw-parent-key")
+_BOX_URL = "http://127.0.0.1:9/v1"
+
+
+def _write_step_files(tmp_path: Path, effort: str | None) -> None:
+    """Run the proposer step's file writer for one Hermes launch with a fake box URL and key.
+
+    Args:
+        tmp_path: The folder that stands in for ``$APP_HARNESS_DIR``.
+        effort: The run's reasoning effort.
+    """
+    launch = build_launch(SPEC, "m", _GATEWAY, effort)
+    env = {"PATH": os.environ["PATH"], "APP_HARNESS_DIR": str(tmp_path), "ASCENT_MODEL_URL": _BOX_URL}
+    subprocess.run(["sh", "-c", _with_relay_config("true", launch.files, _GATEWAY)], env=env, check=True, timeout=30)
+
+
+def test_harness_entry_installs_hermes_and_reads_its_config_from_the_harness_folder(tmp_path: Path) -> None:
+    """The step installs Hermes, writes its config under the harness folder with the box URL, and holds no key."""
+    launch = build_launch(SPEC, "m", _GATEWAY, None)
+    script = harness_entry(SPEC, "m", _GATEWAY, None)
+
+    assert f"{{ {launch.install_command}; }} || exit $?" in script
+    assert _GATEWAY.api_key not in script
+    assert set(launch.files) == {HERMES_CONFIG_FILE, HERMES_BASE_URL_FILE}
+    assert f'cp "$APP_HARNESS_DIR/{HERMES_CONFIG_FILE}" ' in launch.run_command
+    assert f'"$(cat "$APP_HARNESS_DIR/{HERMES_BASE_URL_FILE}")"' in launch.run_command
+    assert 'OPENAI_API_KEY="$ASCENT_MODEL_KEY"' in launch.run_command
+
+    _write_step_files(tmp_path, None)
+    assert (tmp_path / HERMES_BASE_URL_FILE).read_text(encoding="utf-8").strip() == _BOX_URL
+    config = json.loads((tmp_path / HERMES_CONFIG_FILE).read_text(encoding="utf-8"))
+    assert config["custom_providers"][0]["base_url"] == _BOX_URL
+
+
+@pytest.mark.parametrize("effort", SPEC.supported_efforts)
+def test_harness_entry_passes_each_declared_effort_to_hermes(tmp_path: Path, effort: str) -> None:
+    """Each declared level reaches the written Hermes config unchanged.
+
+    Args:
+        tmp_path: The stand-in harness folder.
+        effort: A declared Skynet level.
+    """
+    harness_entry(SPEC, "m", _GATEWAY, effort)
+    _write_step_files(tmp_path, effort)
+
+    config = json.loads((tmp_path / HERMES_CONFIG_FILE).read_text(encoding="utf-8"))
+    assert config["agent"]["reasoning_effort"] == effort
+
+
+def test_harness_entry_refuses_an_effort_hermes_does_not_declare() -> None:
+    """An undeclared level stops the step build instead of a run with another effort."""
+    with pytest.raises(ServiceError, match="ultra"):
+        harness_entry(SPEC, "m", _GATEWAY, "ultra")
