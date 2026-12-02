@@ -125,8 +125,9 @@ def _aider_install() -> str:
 def _aider_config(gateway: GatewayConfig, reasoning_effort: str | None) -> str:
     """Build Aider's YAML config for a non-interactive run against the gateway.
 
-    The gateway URL lives in this file rather than on the command line, so a
-    protected run's relay rewrite reaches it. The key stays in the environment.
+    The gateway URL lives in this file rather than on the command line, so the
+    step's file writer replaces it with ``$ASCENT_MODEL_URL``; the step does
+    not change the run command. The key stays in the environment.
 
     Args:
         gateway: Gateway URL and key.

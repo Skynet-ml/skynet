@@ -41,9 +41,9 @@ CODE_PUPPY_VERSION = "0.0.967"
 # The pinned uv release installs the pinned package; Code Puppy needs Python < 3.15.
 CODE_PUPPY_UV_VERSION = "0.13.11"
 CODE_PUPPY_PYTHON = "3.13"
-# A protected run's relay rewrite expects the gateway URL in every launch file,
-# so the model file ships as a launch file in the harness folder, which the step
-# keeps out of every version (SKY-1099). It holds no key.
+# The step's file writer replaces the gateway URL with ``$ASCENT_MODEL_URL``
+# only in launch files, so the model file ships as a launch file in the harness
+# folder, which the step keeps out of every version (SKY-1099). It holds no key.
 CODE_PUPPY_MODELS_FILE = "code_puppy/extra_models.json"
 # Code Puppy 0.0.967 loads MCP servers from ``$XDG_CONFIG_HOME/code_puppy/
 # mcp_servers.json`` and starts only the servers that
@@ -74,10 +74,10 @@ _USAGE_FILE = '"$_cp_dir/usage.json"'
 # ``$XDG_CACHE_HOME/code_puppy/autosaves``; the usage file gives the tokens and
 # one Pi ``tool_execution_start`` line per tool call, so the bridge's cost and
 # tool-call stops read them. The answer line comes first, because a stop
-# signals the whole group while the script prints. A script in ``files`` would
-# land in the working directory that the harness can edit and would go through
-# a protected run's relay rewrite, so it runs inline (``python3 -I -c '...'``)
-# and must hold no single quote.
+# signals the whole group while the script prints. The step's file writer
+# replaces the gateway URL in each launch file, and this script must not
+# change, so it runs inline (``python3 -I -c '...'``) and not from ``files``.
+# It must hold no single quote.
 CODE_PUPPY_TO_PI = """import glob
 import json
 import os
@@ -129,8 +129,8 @@ sys.stdout.write("\\n".join(lines) + "\\n")
 # ``./.env`` into the environment over the inherited value, so a candidate
 # repo's ``.env`` could replace a fixed name. The model launch file in the
 # harness folder holds this placeholder; each run exports the token under a
-# random name and rewrites the placeholder to it in the XDG copy. The token never goes into a file, and
-# a repo ``.env`` cannot know the name.
+# random name and rewrites the placeholder to it in the XDG copy. The token
+# never goes into a file, and a repo ``.env`` cannot know the name.
 _CUSTOM_API_KEY_ENV = "CODE_PUPPY_API_KEY"
 # The pipeline's status is ``tr``'s, so a missing ``od`` or ``/dev/urandom``
 # would leave the fixed name ``CP_KEY_`` that a repo ``.env`` can know. The

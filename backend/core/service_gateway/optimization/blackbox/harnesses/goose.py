@@ -39,10 +39,10 @@ GOOSE_SHA256 = {
     "x86_64": "6c3a05e30e1a425dc06a410dbe24b3f3697c9721b1ea2340434ddda6b64267ae",
     "aarch64": "00a32522f0421ed72fc06f36bfc44c8e51cffefb4daf22a81bb84ccd29d1a1ce",
 }
-# The gateway URL lives in this file rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches it. Launch file
-# paths are relative to the harness folder, which the step keeps out of every
-# version (SKY-1099).
+# The gateway URL lives in this file rather than on the command line, so the
+# step's file writer replaces it with ``$ASCENT_MODEL_URL``; the step does not
+# change the run command. Launch file paths are relative to the harness
+# folder, which the step keeps out of every version (SKY-1099).
 GOOSE_BASE_URL_FILE = "goose/base_url"
 # The [proposer] MCP relay urls, one per line, for the same reason (SKY-620).
 GOOSE_MCP_URLS_FILE = "goose/mcp_urls"
@@ -160,8 +160,9 @@ def _goose_launch(
     # Each MCP server is a ``--with-streamable-http-extension`` flag, not a
     # config ``extensions`` entry: config extensions need the profile, and
     # ``--no-profile`` also skips the plugin MCP servers that a workspace can
-    # declare. The urls come from a launch file, the only place the protected
-    # relay rewrite reaches, one per line. A quoted name has no whitespace, so
+    # declare. The urls come from a launch file, one per line, because the
+    # step's file writer replaces the gateway URL only in launch files, not in
+    # the run command. A quoted name has no whitespace, so
     # goose reads the whole line as the url. Goose 1.57.0 only prints an
     # extension that fails to start and has no option to fail the run (SKY-620).
     mcp_urls = [f"{gateway.url}/mcp/{quote(name, safe='')}" for name in mcp_servers]

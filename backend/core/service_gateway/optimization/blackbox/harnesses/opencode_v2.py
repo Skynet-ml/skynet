@@ -7,7 +7,8 @@ config with the native openai-compatible package, effort as the
 --format json --auto``. Harbor installs the npm package and passes the
 config in ``OPENCODE_CONFIG_CONTENT``; Skynet pins one GitHub release, checks
 its sha256 digest, and writes the config to a launch file in the harness
-folder, so a protected run's relay rewrite reaches the gateway URL.
+folder, so the step's file writer replaces the gateway URL with
+``$ASCENT_MODEL_URL``; the step does not change the run command.
 """
 
 from __future__ import annotations
@@ -90,7 +91,8 @@ _ENV = {
 # them, so an inherited key never gives OpenCode a route around the gateway.
 # A protected sandbox has no internet route, so the models.dev fetch is off.
 # V2 merges ``OPENCODE_CONFIG`` and ``OPENCODE_CONFIG_CONTENT`` into the
-# workspace config, so an inherited one could add a provider. An empty
+# run's config, so an inherited one could add a provider (the run command
+# sets both values again). An empty
 # object, not an empty string, because V2 parses any set content as JSON.
 # An inherited ``OPENCODE_CONFIG_DIR`` would move the global config dir.
 # Both project-disable flags are true, so no repository config file reaches
