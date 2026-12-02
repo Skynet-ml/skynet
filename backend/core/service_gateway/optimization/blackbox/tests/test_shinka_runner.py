@@ -2623,7 +2623,7 @@ def test_the_command_editor_files_the_tree_the_command_leaves_as_the_child(tmp_p
 @pytest.mark.parametrize(
     ("reply", "error"),
     [
-        ({"error": "The [proposer] entry command failed with exit code 3."}, "exit code 3"),
+        ({"error": "The harness step failed or changed no file."}, "failed or changed no file"),
         ({"files": {"src/util.py": 7}}, "malformed version"),
         ({"files": {"../escape.py": "x"}}, "'../escape.py' is outside the repository"),
         ({"files": {"/abs/x": "x"}}, "'/abs/x' is outside the repository"),
@@ -2838,10 +2838,10 @@ def test_the_local_embedder_gives_fixed_vectors_in_every_process() -> None:
 
 
 @pytest.mark.parametrize("settings", [{"editor": "agent", "novelty": True}, {"novelty": True}, {"editor": "agent"}, {}])
-def test_on_the_engine_loop_execute_installs_the_loop_agent_editor_and_the_local_embedder(
+def test_on_the_engine_loop_execute_installs_the_command_editor_and_the_local_embedder(
     settings: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Write versions through the worker's agent session and embed locally, only when the run asks (SKY-830).
+    """Write every version with the worker's harness step, and embed locally only when the run asks (SKY-1095).
 
     Args:
         settings: The run's ShinkaEvolve settings, over the defaults.
@@ -2882,18 +2882,15 @@ def test_on_the_engine_loop_execute_installs_the_loop_agent_editor_and_the_local
         )
     )
 
-    if settings.get("editor") == "agent":
-        assert [type(editor) for editor in editors] == [shinka_runner.LoopAgentEditor]
-    else:
-        assert editors == []
+    assert [type(editor) for editor in editors] == [shinka_runner.CommandEditor]
     if settings.get("novelty"):
         assert isinstance(runners[0].embedding_client, shinka_runner.LocalEmbedder)
     else:
         assert not hasattr(runners[0], "embedding_client")
 
 
-def _install_loop_agent_editor(tmp_path: Path, mailbox: _ProposalMailbox) -> Any:
-    """Make a stand-in upstream runner write each text version with the loop's agent editor.
+def _install_text_command_editor(tmp_path: Path, mailbox: _ProposalMailbox) -> Any:
+    """Make a stand-in upstream runner write each text version with the command editor.
 
     Args:
         tmp_path: Run folder.
@@ -2902,7 +2899,7 @@ def _install_loop_agent_editor(tmp_path: Path, mailbox: _ProposalMailbox) -> Any
     Returns:
         The runner.
     """
-    editor = shinka_runner.LoopAgentEditor(mailbox, tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=None)
+    editor = shinka_runner.CommandEditor(mailbox, tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=None)
     runner = SimpleNamespace(
         llm=SimpleNamespace(get_kwargs=lambda model_sample_probs=None: {"model_name": _EDITOR_MODEL}),
         llm_selection=_Selection(),
@@ -2910,6 +2907,7 @@ def _install_loop_agent_editor(tmp_path: Path, mailbox: _ProposalMailbox) -> Any
             task_sys_msg="TASK",
             use_text_feedback=True,
             sample=lambda **_: ("TASK", "Current program\n\n# Task\nRewrite it.", "full"),
+            sample_fix=lambda **_: ("TASK", "Failed program\n\nError: boom\n\n# Task\n\nAnalyze it.", "fix"),
         ),
         results_dir=str(tmp_path / "results"),
     )
@@ -2917,8 +2915,8 @@ def _install_loop_agent_editor(tmp_path: Path, mailbox: _ProposalMailbox) -> Any
     return runner
 
 
-def test_the_loop_agent_editor_files_the_text_version_the_session_leaves(tmp_path: Path) -> None:
-    """Send a text parent as ``program.md``, and file the session's ``program.md`` with its name and tool use (SKY-830).
+def test_the_command_editor_files_the_text_version_the_harness_step_leaves(tmp_path: Path) -> None:
+    """Send a text parent as ``program.md``, and file the step's ``program.md`` with its name and tool use (SKY-1095).
 
     Args:
         tmp_path: Run folder.
@@ -2932,38 +2930,97 @@ def test_the_loop_agent_editor_files_the_text_version_the_session_leaves(tmp_pat
             "tool_calls": 7,
         }
     )
-    runner = _install_loop_agent_editor(tmp_path, mailbox)
+    runner = _install_text_command_editor(tmp_path, mailbox)
 
     patch, meta, success = asyncio.run(runner._run_patch_async(SimpleNamespace(code=parent), [], [], 3))
 
     assert success is True
     [(kind, fields)] = mailbox.requests
-    assert (kind, fields["files"]) == ("agent", {"program.md": parent})
+    assert (kind, fields["files"]) == ("propose", {"program.md": parent})
     assert "+Answer in one line." in patch
     assert (tmp_path / "results" / "gen_3" / "main.md").read_text() == child
     assert (meta["patch_name"], meta["patch_description"], meta["tool_calls"]) == ("shorter", "Ask for one line.", 7)
-    assert "tool_cap_reached" not in meta
+    assert meta["patch_type"] == "agent"
 
 
 @pytest.mark.parametrize(
     ("reply", "error"),
     [
-        ({"files": {"notes.txt": "x"}}, "The agent editor left no program.md."),
-        ({"files": {".git/config": "x"}}, "The agent editor may not write Git metadata: '.git/config'."),
-        ({"error": "The agent editor's model call failed: boom"}, "The agent editor's model call failed: boom"),
+        ({"files": {"notes.txt": "x"}}, "The harness step left no program.md."),
+        ({"files": {".git/config": "x"}}, "The harness step may not write Git metadata: '.git/config'."),
+        ({"error": "The harness step failed or changed no file."}, "The harness step failed or changed no file."),
     ],
 )
-def test_the_loop_agent_editor_reports_a_failed_attempt(reply: dict[str, Any], error: str, tmp_path: Path) -> None:
-    """Hand upstream a failed attempt, named for the agent editor, when the session left no usable version.
+def test_the_text_command_editor_reports_a_failed_attempt(reply: dict[str, Any], error: str, tmp_path: Path) -> None:
+    """Hand upstream a failed attempt, named for the harness step, when the step left no usable version.
 
     Args:
         reply: The worker's reply.
         error: The attempt's error.
         tmp_path: Run folder.
     """
-    runner = _install_loop_agent_editor(tmp_path, _ProposalMailbox(reply))
+    runner = _install_text_command_editor(tmp_path, _ProposalMailbox(reply))
 
     patch, meta, success = asyncio.run(runner._run_patch_async(SimpleNamespace(code="Answer briefly.\n"), [], [], 1))
 
     assert (patch, success, meta["last_error_msg"]) == (None, False, error)
     assert not (tmp_path / "results" / "gen_1").exists()
+
+
+def test_a_repair_of_a_failed_version_is_a_harness_step_too(tmp_path: Path) -> None:
+    """Write upstream's fix-mode repair with the command editor, from the fix prompt without its answer format (SKY-1095).
+
+    Args:
+        tmp_path: Run folder.
+    """
+    parent = shinka_runner.pack_program("Answer briefly.")
+    child = shinka_runner.pack_program("Answer in one line.")
+    mailbox = _ProposalMailbox({"files": {"program.md": child}})
+    runner = _install_text_command_editor(tmp_path, mailbox)
+
+    patch, meta, success = asyncio.run(runner._run_fix_patch_async(SimpleNamespace(code=parent), [], 4))
+
+    assert success is True
+    [(kind, fields)] = mailbox.requests
+    assert (kind, fields["files"]) == ("propose", {"program.md": parent})
+    assert "Error: boom" in fields["task"]
+    assert "Analyze it." not in fields["task"]
+    assert "+Answer in one line." in patch
+    assert meta["patch_type"] == "fix"
+    assert (tmp_path / "results" / "gen_4" / "main.md").read_text() == child
+
+
+def test_a_repository_fix_prompt_loses_its_file_block_answer_format(tmp_path: Path) -> None:
+    """Strip the bundle's file-block answer format from a repository fix prompt: the step edits files (SKY-1095).
+
+    Args:
+        tmp_path: Run folder.
+    """
+    _, bundle = _repo(tmp_path)
+    editor = shinka_runner.CommandEditor(
+        _ProposalMailbox({}), tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=bundle
+    )
+    answer = shinka_bundle._OPEN_FORMAT.format(files=shinka_bundle.MAX_OPEN_FILES, rounds=shinka_bundle.OPEN_ROUNDS)
+    sampler = SimpleNamespace(
+        sample_fix=lambda **_: ("TASK" + answer + shinka_bundle._FULL_FORMAT, "The version failed: boom", "fix")
+    )
+
+    prompt = editor.fix_prompt(sampler, SimpleNamespace(code=""), [])
+
+    assert prompt.startswith("TASK\n\nThe version failed: boom")
+    assert shinka_bundle._FULL_FORMAT.strip() not in prompt
+
+
+def test_agent_prompt_drops_upstreams_fix_format(monkeypatch: Any) -> None:
+    """Cut a text fix prompt at upstream's fix answer format, as at its full-rewrite format (SKY-1095).
+
+    Args:
+        monkeypatch: Supplies upstream's fix format.
+    """
+    monkeypatch.setattr(shinka_runner, "FIX_SYS_FORMAT", "\nFix the {language} program. Use <CODE>.")
+    system = "TASK\n\nFix the markdown program. Use <CODE>."
+
+    prompt = shinka_runner.agent_prompt(system, "Failed program.\n\n# Task\n\nFix it.", repo=False)
+
+    assert "<CODE>" not in prompt
+    assert prompt.startswith("TASK\n\nFailed program.")
