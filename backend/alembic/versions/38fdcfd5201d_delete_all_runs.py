@@ -14,8 +14,9 @@ once, and the window is the rollout time.
 The steps follow the app's run delete (``delete_run_rows``,
 ``mark_run_packs`` and ``BudgetService.close_for_deleted_jobs``):
 
-- Each budget of a job is closed and detached, and its unstarted holds are
-  released, so no money stays held. ``wallet_ledger`` and
+- Each budget of a job is closed and detached. Its unstarted holds are
+  released, and its in-flight lease slices and model calls are ended (see
+  ``_close_budgets``), so no money stays held. ``wallet_ledger`` and
   ``execution_budgets`` are billing records, so they keep their rows.
 - Each pack that a step points at gets ``needs_rewrite``, so the compactor
   removes the step bytes from packs that tree objects also use.
@@ -71,29 +72,26 @@ def _has_table(table: str) -> bool:
     return sa.inspect(op.get_bind()).has_table(table)
 
 
-def _close_budgets() -> None:
-    """Release the holds of every job's budget, then close and detach those budgets.
+def _end_operations(budgets: str, where: str, *, minus_actual: bool, state: str) -> None:
+    """Take the held units of the matching operations off their budgets, then set their state.
 
-    This is ``BudgetService.close_for_deleted_jobs`` in SQL, as in
-    ``f3a9c2d81b56``. A reserved operation never started, so its units go back
-    to the budget and the wallet reserve. Dispatched work keeps its coverage
-    until its usage reconciles. A blocked budget keeps its state and reason.
+    Args:
+        budgets: SQL that selects the IDs of the budgets to change.
+        where: SQL condition that selects the operations.
+        minus_actual: Keep the actual usage held, and take off only the rest of the hold.
+        state: The new operation state.
     """
-    if not (_has_table("execution_budgets") and _has_table("execution_operations")):
-        return
-    budgets = "SELECT id FROM execution_budgets WHERE job_id IN (SELECT optimization_id FROM jobs)"
-    # Each UPDATE below reads a new snapshot. A reserve() locks the wallet and the budget, not the job, so
-    # without these locks a reserve could commit between the UPDATEs and leave its units held for good.
-    op.execute(f"{budgets} ORDER BY id FOR UPDATE")
+    units = "max_units - actual_units" if minus_actual else "max_units"
+    wallet_units = "max_wallet_units - actual_wallet_units" if minus_actual else "max_wallet_units"
     op.execute(
         f"""
         UPDATE execution_budgets AS budget
         SET reserved_units = budget.reserved_units - held.units,
             wallet_reserved_units = budget.wallet_reserved_units - held.wallet_units
         FROM (
-            SELECT budget_id, SUM(max_units) AS units, SUM(max_wallet_units) AS wallet_units
+            SELECT budget_id, SUM({units}) AS units, SUM({wallet_units}) AS wallet_units
             FROM execution_operations
-            WHERE state = 'reserved' AND budget_id IN ({budgets})
+            WHERE budget_id IN ({budgets}) AND {where}
             GROUP BY budget_id
         ) AS held
         WHERE budget.id = held.budget_id
@@ -101,10 +99,51 @@ def _close_budgets() -> None:
     )
     op.execute(
         f"""
-        UPDATE execution_operations SET state = 'released', updated_at = now()
-        WHERE state = 'reserved' AND budget_id IN ({budgets})
+        UPDATE execution_operations SET state = '{state}', updated_at = now()
+        WHERE budget_id IN ({budgets}) AND {where}
         """
     )
+
+
+def _close_budgets() -> None:
+    """End the holds of every job's budget, then close and detach those budgets.
+
+    This is ``BudgetService.close_for_deleted_jobs`` in SQL, as in
+    ``f3a9c2d81b56``, plus the parts of ``fence_generation`` and
+    ``release_unconfirmed`` that a deleted job needs. With no job row, no
+    recovery fence runs, so the migration ends the holds that only a fence or
+    the old worker would end:
+
+    - A reserved operation never started. Its units go back to the budget and
+      the wallet reserve, and it becomes ``released``.
+    - A dispatched or pending ``agent_lease`` slice is settled at its last
+      settle, as the fence does. A slice with a refused settle stays for
+      review, as in the fence.
+    - A dispatched model call is released at its last known usage, as
+      ``release_unconfirmed`` does. The model sweep never releases a
+      dispatched call. If an old worker is still alive and its call returns,
+      its settle finds a released operation, and Skynet absorbs that cost.
+    - A pending model call stays: the model sweep settles or releases it.
+    - Sandbox operations stay: provider reconciliation settles them. ``tool``
+      operations stay too, as ``close_for_deleted_jobs`` leaves them.
+
+    A blocked budget keeps its state and reason.
+    """
+    if not all(_has_table(t) for t in ("execution_budgets", "execution_operations", "execution_usage_evidence")):
+        return
+    budgets = "SELECT id FROM execution_budgets WHERE job_id IN (SELECT optimization_id FROM jobs)"
+    # Each UPDATE below reads a new snapshot. A reserve() locks the wallet and the budget, not the job, so
+    # without these locks a reserve could commit between the UPDATEs and leave its units held for good.
+    op.execute(f"{budgets} ORDER BY id FOR UPDATE")
+    _end_operations(budgets, "state = 'reserved'", minus_actual=False, state="released")
+    _end_operations(
+        budgets,
+        "cost_kind = 'agent_lease' AND state IN ('dispatched', 'pending') "
+        "AND id NOT IN (SELECT operation_id FROM execution_usage_evidence WHERE issue IS NOT NULL)",
+        minus_actual=True,
+        state="settled",
+    )
+    _end_operations(budgets, "cost_kind = 'model' AND state = 'dispatched'", minus_actual=True, state="released")
     op.execute(
         f"""
         UPDATE execution_budgets
@@ -131,6 +170,9 @@ def upgrade() -> None:
         return
     # Lock the jobs before any budget, as the app does (job, wallet, budget; SKY-733). EXCLUSIVE also
     # conflicts with a worker's SELECT ... FOR UPDATE, so the migration waits for that worker to commit.
+    # The lock wait has a limit: while this LOCK waits behind a long transaction, every new write to jobs waits
+    # behind it too (as in core/storage/migrate.py). The limit also covers the budget locks below.
+    op.execute("SET LOCAL lock_timeout = '30s'")
     op.execute("LOCK TABLE jobs IN EXCLUSIVE MODE")
     _close_budgets()
     _mark_packs()
@@ -146,6 +188,8 @@ def upgrade() -> None:
                 f"DELETE FROM {table} WHERE optimization_id IS NOT NULL "
                 "AND optimization_id NOT IN (SELECT optimization_id FROM jobs)"
             )
+    # One transaction runs every pending revision (env.py), so the later ones get their usual lock wait back.
+    op.execute("SET LOCAL lock_timeout = DEFAULT")
 
 
 def downgrade() -> None:

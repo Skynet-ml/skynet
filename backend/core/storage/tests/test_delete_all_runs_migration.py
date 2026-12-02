@@ -454,3 +454,116 @@ def test_upgrade_waits_for_a_worker_that_holds_a_job_row(conn: Connection, engin
     assert not thread.is_alive()
     assert errors == []
     assert _count(conn, "jobs") == 0
+
+
+def _operation(op_id: str, budget_id: str, cost_kind: str, state: str, held: tuple[int, int, int, int]) -> dict:
+    """Return an ``execution_operations`` row.
+
+    Args:
+        op_id: Operation ID, also its key.
+        budget_id: Budget of the operation.
+        cost_kind: ``agent_lease``, ``model`` or ``sandbox``.
+        state: Operation state.
+        held: Max units, max wallet units, actual units and actual wallet units.
+
+    Returns:
+        The row.
+    """
+    now = datetime.now(UTC)
+    max_units, max_wallet_units, actual_units, actual_wallet_units = held
+    return {
+        "id": op_id,
+        "budget_id": budget_id,
+        "operation_key": op_id,
+        "attempt": 1,
+        "generation": 0,
+        "phase": "run",
+        "cost_kind": cost_kind,
+        "request_fingerprint": "r",
+        "admission_fingerprint": "a",
+        "price_snapshot": {},
+        "state": state,
+        "max_units": max_units,
+        "max_wallet_units": max_wallet_units,
+        "actual_units": actual_units,
+        "actual_wallet_units": actual_wallet_units,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+def test_upgrade_ends_in_flight_lease_slices_and_model_calls(conn: Connection) -> None:
+    """Settle lease slices and release dispatched model calls; leave work that reconciliation still settles."""
+    _seed(conn)
+    tables = Base.metadata.tables
+    now = datetime.now(UTC)
+    # Budget "budget" already holds 10 and 4 for op-reserved. The three new operations there must stay held.
+    # Budget "budget-b" holds only work that the migration ends: 4 + 5 + 3 units and 2 + 2 + 1 wallet units.
+    conn.execute(
+        tables["execution_budgets"].insert(),
+        [
+            {
+                "id": "budget-b",
+                "username": "u",
+                "creation_key": "budget-b",
+                "creation_fingerprint": "f",
+                "total_cents": 100,
+                "state": "open",
+                "job_id": "run-b",
+                "reserved_units": 12,
+                "wallet_reserved_units": 5,
+                "created_at": now,
+                "updated_at": now,
+            }
+        ],
+    )
+    conn.execute(
+        tables["execution_operations"].insert(),
+        [
+            _operation("lease-dispatched", "budget-b", "agent_lease", "dispatched", (6, 3, 2, 1)),
+            _operation("lease-pending", "budget-b", "agent_lease", "pending", (5, 2, 0, 0)),
+            _operation("model-dispatched", "budget-b", "model", "dispatched", (3, 1, 0, 0)),
+            _operation("model-pending", "budget", "model", "pending", (2, 1, 0, 0)),
+            _operation("sandbox-dispatched", "budget", "sandbox", "dispatched", (7, 2, 0, 0)),
+            _operation("lease-refused", "budget", "agent_lease", "pending", (4, 1, 0, 0)),
+        ],
+    )
+    conn.execute(
+        tables["execution_usage_evidence"].insert(),
+        [
+            {
+                "id": "evidence-refused",
+                "operation_id": "lease-refused",
+                "evidence_key": "refused",
+                "fingerprint": "f",
+                "actual_units": 0,
+                "actual_wallet_units": 0,
+                "billed_cents": 0,
+                "final": False,
+                "issue": "funding_lost",
+                "evidence": {},
+                "created_at": now,
+            }
+        ],
+    )
+    conn.execute(
+        text("UPDATE execution_budgets SET reserved_units = 23, wallet_reserved_units = 8 WHERE id = 'budget'")
+    )
+    conn.commit()
+
+    _upgrade(conn)
+
+    budgets = conn.execute(
+        text("SELECT id, state, reserved_units, wallet_reserved_units FROM execution_budgets ORDER BY id")
+    ).all()
+    assert [tuple(row) for row in budgets] == [("budget", "closed", 13, 4), ("budget-b", "closed", 0, 0)]
+    states = dict(conn.execute(text("SELECT id, state FROM execution_operations")).all())
+    assert states == {
+        "op-reserved": "released",
+        "lease-dispatched": "settled",
+        "lease-pending": "settled",
+        "model-dispatched": "released",
+        "model-pending": "pending",
+        "sandbox-dispatched": "dispatched",
+        "lease-refused": "pending",
+    }
