@@ -703,6 +703,23 @@ class ListFiles(Protocol):
         ...
 
 
+class Propose(Protocol):
+    """Runs the run's coding agent once on a repository tree (SKY-1090)."""
+
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str) -> str:
+        """Let the coding agent edit ``tree`` for ``task_text`` and return the tree it leaves.
+
+        Args:
+            ctx: The engine's context; the call runs its step through ``ctx.run_command``.
+            task_text: The full task prompt for the agent.
+            tree: The repository tree the agent starts from.
+
+        Returns:
+            The edited tree, or ``tree`` when the step fails.
+        """
+        ...
+
+
 @dataclass
 class EngineContext:
     """Run-scoped resources every engine receives alongside the task."""
@@ -736,6 +753,32 @@ class EngineContext:
     log_owner: str | None = None
     # Commits ``work()``'s JSON object as one step under ``key``; a resume gives the committed object back.
     record_step: Callable[[Mapping[str, Any], Callable[[], dict[str, Any]]], dict[str, Any]] | None = None
+    # The run's harness proposer (SKY-1090). ``service.py`` sets it for repository runs. ``dataclasses.replace``
+    # keeps the same object, so every lane of one run shares its one-time harness setup.
+    proposer: Propose | None = None
+
+    def propose(self, task_text: str, tree: str) -> str:
+        """Run the run's coding agent once and return the tree it leaves (SKY-1090).
+
+        The agent is the run's registered harness (Pi by default) or the user's ``[proposer] entry``. It runs
+        in the repository root of ``tree`` as one committed ``run_command`` step, with the scoped gateway key,
+        the model proxy and the run's grants, so a resume replays the step and gets the same tree. The task
+        file, the harness config and the setup output stay out of the returned tree. A failed step (non-zero
+        exit or timeout) logs a warning and returns ``tree`` unchanged, so the engine can go on.
+
+        Args:
+            task_text: The full task prompt for the agent.
+            tree: The repository tree the agent starts from.
+
+        Returns:
+            The edited tree, or ``tree`` when the step fails or the agent changes nothing.
+
+        Raises:
+            RuntimeError: When the run has no harness proposer (not a repository run).
+        """
+        if self.proposer is None:
+            raise RuntimeError("This run has no harness proposer; ctx.propose needs a repository run.")
+        return self.proposer(self, task_text, tree)
 
 
 class Engine(Protocol):

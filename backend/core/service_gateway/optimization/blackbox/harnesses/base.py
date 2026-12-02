@@ -16,6 +16,11 @@ ENV_GATEWAY_URL = "ASCENT_MODEL_URL"
 ENV_API_KEY = "ASCENT_MODEL_KEY"
 ENV_PROMPT_FILE = "ASCENT_TASK"
 ENV_ANSWER_FILE = "APP_ANSWER_FILE"
+# The folder that a harness step writes ``HarnessLaunch.files`` into (SKY-1090). The proposer step puts it under its
+# lab folder, which leaves every version, so the agent's config never enters the repository tree.
+ENV_HARNESS_DIR = "APP_HARNESS_DIR"
+# A custom ``[proposer] entry`` command reads the run's reasoning effort here; a built-in harness gets it in its launch.
+ENV_REASONING_EFFORT = "APP_REASONING_EFFORT"
 
 Usage = dict[str, int]
 OutputParser = Callable[[str], tuple[str | None, Usage]]
@@ -92,7 +97,18 @@ class GatewayConfig:
 
 @dataclass(frozen=True)
 class HarnessLaunch:
-    """Everything a sandbox needs to run one harness on one case."""
+    """Everything a sandbox needs to run one harness step.
+
+    The contract that ``harness.harness_entry`` reads (SKY-1090):
+
+    * ``files`` keys are paths relative to ``$APP_HARNESS_DIR`` (:data:`ENV_HARNESS_DIR`), never to the
+      repository root. ``run_command`` and ``install_command`` read them through that variable.
+    * The file text, the commands and ``env`` may hold the gateway URL and key that the launch got. The step
+      replaces them at run time with the box's ``ASCENT_MODEL_URL`` and ``ASCENT_MODEL_KEY``, so the step log
+      never holds the key.
+    * ``run_command`` reads its prompt from the file that ``$ASCENT_TASK`` names, edits the files in its
+      working directory (the repository root) and exits 0 on success.
+    """
 
     instructions_file: str
     run_command: str

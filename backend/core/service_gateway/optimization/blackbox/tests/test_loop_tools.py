@@ -115,7 +115,8 @@ def _proposer(
     )
     options = SimpleNamespace(
         model="m",
-        proposer=BlackboxProposer(run_command="my-agent"),
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"),
+        reasoning_effort=None,
         gateway=SimpleNamespace(url=gateway, api_key=budget_route["token"] if budget_route else "managed-key"),
         budget_route=budget_route,
         repo={"file_proposer": True, "proposer_setup": setup or [], "proposer_hosts": hosts or []},
