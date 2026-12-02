@@ -485,7 +485,7 @@ def test_staging_refuses_a_file_that_asks_for_more(
     assert not workdirs[0].exists()
 
 
-# Auto runs no harness step yet (SKY-1097), so the tests of the step's own rules use a single AutoResearch run.
+# The tests of the step's own rules use a single AutoResearch run, so they do not depend on the Auto lane set.
 _AUTORESEARCH = {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH}
 
 
@@ -608,7 +608,7 @@ def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
 ) -> None:
     """An engine with its own proposer would ignore the step or fail at start, so staging refuses it (SKY-1090).
 
-    Auto runs no harness step yet: its ShinkaEvolve lane fails at start with an entry. SKY-1097 turns it on.
+    Auto runs no harness step only while the pinned set leaves out one of its lane engines.
 
     Args:
         engine: The single run's engine, or ``auto`` for an Auto run, which runs no harness step.
