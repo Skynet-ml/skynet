@@ -78,7 +78,7 @@ Auto — вариант по умолчанию для каждого запус
 
 | Настройка                              | По умолчанию | Диапазон                                         |
 | -------------------------------------- | ------------ | ------------------------------------------------ |
-| Агент-программист                      | Codex        | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Custom command |
+| Агент-программист                      | Pi           | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, Custom command |
 | Кандидатов за итерацию                 | 3            | От 1 до 8. |
 
 ### Настройки ShinkaEvolve
