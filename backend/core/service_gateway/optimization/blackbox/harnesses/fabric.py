@@ -222,8 +222,8 @@ def _uv_install() -> str:
         f"{pattern}) a={arch}; s={FABRIC_UV_SHA256[arch]};;"
         for pattern, arch in (("x86_64|amd64", "x86_64"), ("aarch64|arm64", "aarch64"))
     )
-    # ``|| r=$?`` keeps the cleanup after a failed download, and no EXIT trap
-    # replaces the caller's. The step script stops on a nonzero install status.
+    # ``|| r=$?`` keeps the ``rm -rf "$d"`` cleanup after a failed step. The
+    # install then exits with that status, and the step script stops on it.
     return (
         f'case "$(uname -m)" in {arch_cases} *) echo "fabric: unsupported architecture" >&2; exit 1;; esac; '
         'f="uv-$a-unknown-linux-musl.tar.gz"; d="$(mktemp -d)"; r=0; '

@@ -212,10 +212,10 @@ def _hermes_install() -> str:
         "python3 -m pip install -q --disable-pip-version-check --no-deps --only-binary :all: "
         '--require-hashes --target "$d/uv" -r "$d/uv.txt" && u="$d/uv/bin/uv"; }; }'
     )
-    # The step script stops on a nonzero install status, so the install records
-    # its status with ``|| r=$?`` and removes the download folder before it
-    # fails, rather than with an EXIT trap that would replace the caller's. The
-    # ``mcp`` extra brings the MCP SDK: without it Hermes skips every
+    # The run command sets its own EXIT trap, which would replace one set here,
+    # so the install removes the download folder itself: ``|| r=$?`` keeps the
+    # cleanup after a failed step, and the install then exits with that status.
+    # The ``mcp`` extra brings the MCP SDK: without it Hermes skips every
     # ``mcp_servers`` entry with no error (SKY-620).
     return (
         f"{_HERMES_PATH}; {_version_check('hermes', HERMES_VERSION_TOKEN)} || {{ "
