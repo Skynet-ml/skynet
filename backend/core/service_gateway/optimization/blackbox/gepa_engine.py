@@ -5,11 +5,10 @@ the job-log logger and the stop-at-score stopper — on GEPA's defaults; the
 eval server is the single scoring path, exactly like upstream ``gepa.oa``.
 
 A run on the worker engine loop (SKY-720) runs GEPA in the worker, and every
-candidate write is one harness step through ``ctx.propose`` (SKY-1093). A
-repository version is a tree id, and the harness edits the parent tree. A text
-version goes into a file of a new tree, the harness edits that file, and the
-engine reads the file back as the new text. Each harness step is committed, so
-a resumed run replays GEPA to the same population.
+repository version is one harness step through ``ctx.propose`` (SKY-1093). A
+version is a tree id, and the harness edits the parent tree. Each harness step
+is committed, so a resumed run replays GEPA to the same population. A text run
+keeps GEPA's reflection model.
 """
 
 from __future__ import annotations
@@ -52,8 +51,6 @@ from .upstream import GEPA_SOURCE
 
 logger = logging.getLogger(__name__)
 _FEEDBACK_RECORDS = 5
-# The file that holds a text version while the harness edits it.
-_TEXT_FILE = "candidate.txt"
 # The seed patch goes into the seed tree under this name for one step, and the step removes it.
 _SEED_PATCH = ".skynet-gepa-seed.patch"
 _Found = TypeVar("_Found")
@@ -146,7 +143,7 @@ class GepaEngine:
         if server.remaining <= 0:
             return Result(best_candidate=start or "", best_score=None, total_evals=0)
         repo = ctx.native_options is not None and ctx.native_options.repo is not None
-        if repo and (proposer is None or proposer.seed is None):
+        if repo and proposer is None:
             raise ServiceError("GEPA runs a repository only on the worker engine loop.")
         run_dir = str(Path(ctx.run_dir) / self.name)
         if proposer is not None:
@@ -169,9 +166,9 @@ class GepaEngine:
                 run_dir=run_dir,
                 seed=ctx.seed,
                 max_metric_calls=server.remaining,
-                # GEPA's cost stopper does not read the harness step's cost, so on the loop the run budget and the
-                # model route's cap bound the proposer's spend, and GEPA's reflection cost cap is off (SKY-1093).
-                max_reflection_cost=None if proposer is not None else ctx.proposer_token_budget_usd,
+                # On the loop GEPA's cost stopper reads the proposer's ``total_cost``: the cost of this lane's
+                # harness steps. So an Auto lane stops at its share of the proposer budget (SKY-1093).
+                max_reflection_cost=ctx.proposer_token_budget_usd,
                 # ``batch_evaluator`` is GEPA's only scoring path here, and it
                 # scores a batch itself. GEPA's own pool would only nest a second pool over it.
                 parallel=False,
@@ -330,10 +327,10 @@ class GepaEngine:
 
 
 class _HarnessProposer:
-    """GEPA ``custom_candidate_proposer`` that writes each new version with one harness step.
+    """GEPA ``custom_candidate_proposer`` that writes each new repository version with one harness step.
 
-    A repository version is a tree id, and the harness edits the parent tree. A text version goes into
-    ``_TEXT_FILE`` in a new tree, the harness edits that file, and the file's new text is the new version.
+    A version is a tree id, and the harness edits the parent tree. Only repository runs use it; a text run
+    keeps ``_LaneReflection``.
     """
 
     def __init__(self, ctx: EngineContext, task: Task) -> None:
@@ -343,25 +340,36 @@ class _HarnessProposer:
             ctx: The loop's engine context, with the run's harness proposer.
             task: The task, for its seed, goal and background.
         """
+        assert ctx.repo_seed is not None
         self.ctx = ctx
-        self.seed: RepoSeed | None = ctx.repo_seed
+        self.seed: RepoSeed = ctx.repo_seed
         self.task = task
         self.failure: Exception | None = None
+        # Auto gives each lane its own run folder, so this label keys the lane's own harness steps.
+        self.session = f"gepa:{ctx.run_dir}"
+
+    @property
+    def total_cost(self) -> float:
+        """Return the USD cost of this proposer's harness steps, which GEPA's reflection cost stopper reads.
+
+        Returns:
+            The summed cost of the steps with this proposer's session label.
+        """
+        return self.ctx.propose_cost_usd(self.session)
 
     @classmethod
     def bind(cls, ctx: EngineContext, task: Task) -> _HarnessProposer | None:
-        """Return a proposer when the context comes from an engine loop that runs harness steps.
+        """Return a proposer when the context is a repository run on an engine loop that runs harness steps.
 
         Args:
             ctx: The engine context.
             task: The task.
 
         Returns:
-            The proposer, or ``None`` when the context has no harness proposer or lacks a call the version kind
-            needs.
+            The proposer, or ``None`` for a text run, or when the context has no harness proposer or lacks a call
+            that the proposer needs.
         """
-        calls = (ctx.list_files, ctx.tree_entries) if ctx.repo_seed is not None else (ctx.put_files, ctx.read_file)
-        if ctx.proposer is None or any(call is None for call in calls):
+        if ctx.repo_seed is None or ctx.proposer is None or ctx.list_files is None or ctx.tree_entries is None:
             return None
         return cls(ctx, task)
 
@@ -374,16 +382,14 @@ class _HarnessProposer:
         resume makes the same choice.
 
         Returns:
-            The task's seed text in text mode. For a repository, the task's seed tree id, the seed patch applied
-            to the run's seed tree, or the run's seed tree when the task's seed is empty.
+            The task's seed tree id, the seed patch applied to the run's seed tree, or the run's seed tree when
+            the task's seed is empty.
 
         Raises:
-            ServiceError: When a repository task's seed is not empty, is not a tree that the run can see, and is
+            ServiceError: When the task's seed is not empty, is not a tree that the run can see, and is
                 not a patch that applies to the run's seed tree within the path rules.
         """
         seed = self.task.seed_candidate
-        if self.seed is None:
-            return seed
         if seed is None or seed == "":
             return self.seed.tree_id
         assert self.ctx.list_files is not None
@@ -407,7 +413,6 @@ class _HarnessProposer:
             ServiceError: When the loop cannot run a command, the patch does not apply, or it changes a path
                 that the path rules protect.
         """
-        assert self.seed is not None
         if self.ctx.run_command is None or self.ctx.put_files is None:
             raise ServiceError("The GEPA seed is not a version of this run.")
         base = self.ctx.put_files({_SEED_PATCH: with_git_headers(patch).encode()}, self.seed.tree_id)
@@ -434,7 +439,7 @@ class _HarnessProposer:
         """Write one new version of each component GEPA asks to change, each with one harness step.
 
         Args:
-            candidate: The parent version: a tree id, or the text of each component.
+            candidate: The parent version's tree id, under its component name.
             reflective_dataset: Per-component records of the cases GEPA reflects on.
             components_to_update: The components GEPA asks to change.
             **_: GEPA's other proposer arguments, not used.
@@ -450,13 +455,9 @@ class _HarnessProposer:
         if self.failure is not None:
             raise self.failure
         try:
-            keys = components_to_update or list(candidate)[:1]
-            if self.seed is not None:
-                key = keys[0]
-                new_tree = self.repository(candidate[key], reflective_dataset.get(key) or [])
-                return {} if new_tree is None else {key: new_tree}
-            texts = {key: self.text(candidate[key], reflective_dataset.get(key) or []) for key in keys}
-            return {key: text for key, text in texts.items() if text is not None}
+            key = (components_to_update or list(candidate)[:1])[0]
+            new_tree = self.repository(candidate[key], reflective_dataset.get(key) or [])
+            return {} if new_tree is None else {key: new_tree}
         except Exception as error:
             # GEPA logs every proposer error and retries the proposal, which pays for the harness step again and
             # hides a bug, so each error ends the run. A replay raises the committed error at the same step, so a
@@ -476,7 +477,7 @@ class _HarnessProposer:
         Returns:
             The new tree id, or ``None`` when the step changed nothing or broke a path rule.
         """
-        new_tree = self.ctx.propose(self.brief(records), parent)
+        new_tree = self.ctx.propose(self.brief(records), parent, session=self.session)
         if new_tree == parent:
             return None
         changed, refusal = self.changed(parent, new_tree)
@@ -510,28 +511,6 @@ class _HarnessProposer:
             refusal = " ".join([refusal, *problems])
         return changed, refusal
 
-    def text(self, parent: str, records: list[dict[str, Any]]) -> str | None:
-        """Put the parent text in a file, let the harness edit the file, and read the file back as the new text.
-
-        Args:
-            parent: The parent version's text of one component.
-            records: GEPA's reflective records for the cases this proposal targets.
-
-        Returns:
-            The new text, or ``None`` when the step removed the file or left the text as it was.
-        """
-        assert self.ctx.put_files is not None
-        assert self.ctx.read_file is not None
-        tree = self.ctx.put_files({_TEXT_FILE: parent.encode()}, None)
-        new_tree = self.ctx.propose(self.brief(records), tree)
-        if new_tree == tree:
-            return None
-        data = self.ctx.read_file(new_tree, _TEXT_FILE)
-        if data is None:
-            return None
-        text = data.decode("utf-8", errors="replace")
-        return text if text != parent else None
-
     def brief(self, records: list[dict[str, Any]]) -> str:
         """Brief one harness step: the goal, what it may change, and how the current version scored.
 
@@ -541,34 +520,24 @@ class _HarnessProposer:
         Returns:
             The task text of the harness step.
         """
-        if self.seed is None:
-            lines = [
-                "You are improving a text.",
-                "",
-                f"Goal: {self.task.objective or 'raise the score the evaluator gives this text.'}",
-            ]
-        else:
-            lines = [
-                "You are improving a code repository.",
-                "",
-                f"Goal: {self.task.objective or 'raise the score the evaluator gives this repository.'}",
-            ]
+        lines = [
+            "You are improving a code repository.",
+            "",
+            f"Goal: {self.task.objective or 'raise the score the evaluator gives this repository.'}",
+        ]
         if self.task.background:
             lines += ["", "Background:", self.task.background]
-        if self.seed is None:
-            lines += ["", f"The file `{_TEXT_FILE}` holds the current text. Edit only that file, in place."]
-        else:
-            # A hidden path must not reach the proposer, also when the repository rules name it (SKY-353).
-            editable = ", ".join(
-                "the whole repository" if p == "." else f"`{p}`" for p in self.seed.editable_paths if not self.hidden(p)
-            )
-            lines += ["", f"You may change: {editable or 'nothing'}. Leave everything else as it is."]
-            constrained = [path for path in self.seed.constrained_paths if not self.hidden(path)]
-            readonly = [path for path in self.seed.readonly_paths if not self.hidden(path)]
-            if constrained:
-                lines.append("The repository rules protect: " + ", ".join(constrained) + ".")
-            if readonly:
-                lines.append("Submodules and Git LFS files stay as fetched: " + ", ".join(readonly) + ".")
+        # A hidden path must not reach the proposer, also when the repository rules name it (SKY-353).
+        editable = ", ".join(
+            "the whole repository" if p == "." else f"`{p}`" for p in self.seed.editable_paths if not self.hidden(p)
+        )
+        lines += ["", f"You may change: {editable or 'nothing'}. Leave everything else as it is."]
+        constrained = [path for path in self.seed.constrained_paths if not self.hidden(path)]
+        readonly = [path for path in self.seed.readonly_paths if not self.hidden(path)]
+        if constrained:
+            lines.append("The repository rules protect: " + ", ".join(constrained) + ".")
+        if readonly:
+            lines.append("Submodules and Git LFS files stay as fetched: " + ", ".join(readonly) + ".")
         lines += ["", "How the current version scored, with the scorer's feedback and each named score's feedback:"]
         lines += [f"{index}. {record_text(record)}" for index, record in enumerate(records[:_FEEDBACK_RECORDS], 1)]
         if not records:
@@ -585,7 +554,6 @@ class _HarnessProposer:
         Returns:
             The reason, or ``None`` when the path is editable.
         """
-        assert self.seed is not None
         parts = path.split("/")
         # A case-insensitive file system writes ``.GIT/config`` into the ``.git`` folder.
         if path.startswith("/") or any(part in ("", ".", "..") or part.casefold() == ".git" for part in parts):
@@ -617,7 +585,6 @@ class _HarnessProposer:
         Returns:
             Whether the path is hidden.
         """
-        assert self.seed is not None
         return hashed_kind(self.seed.hidden_hashes, path) is not None
 
 

@@ -762,7 +762,7 @@ class _FakeTrees:
         self.bases.append(tree_id)
         files = dict(self.trees[tree_id])
         if self.edits is None:
-            edit: Any = {path: files[path] + "x" for path in ("answer.txt", gepa_mod._TEXT_FILE) if path in files}
+            edit: Any = {path: files[path] + "x" for path in ("answer.txt",) if path in files}
         else:
             edit = self.edits.pop(0)
         if isinstance(edit, Exception):
@@ -837,7 +837,7 @@ class _FakeTrees:
 
         Args:
             tmp_path: The run folder.
-            **overrides: Other context fields; ``repo_seed=None`` gives a text run.
+            **overrides: Other context fields.
 
         Returns:
             The context.
@@ -1031,73 +1031,6 @@ def test_a_hidden_path_outside_the_editable_paths_gets_the_answer_of_any_other_p
         assert hidden_note.replace(hidden, "<path>") == plain_note.replace(plain, "<path>")
 
 
-def test_a_text_version_goes_through_a_file_that_the_harness_edits(tmp_path: Path) -> None:
-    """The text goes into a file of a new tree, the harness edits it, and the engine reads the file back.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    fake = _FakeTrees([{gepa_mod._TEXT_FILE: "new text"}, {gepa_mod._TEXT_FILE: "second"}])
-    proposer = _bind(fake.ctx(tmp_path, repo_seed=None), Task("old text", objective="Be clear."))
-
-    new = proposer({"a": "old text", "b": "other"}, {"a": [], "b": []}, ["a", "b"])
-
-    assert new == {"a": "new text", "b": "second"}
-    assert [fake.trees[base] for base in fake.bases] == [
-        {gepa_mod._TEXT_FILE: "old text"},
-        {gepa_mod._TEXT_FILE: "other"},
-    ]
-    assert fake.tasks[0].startswith("You are improving a text.")
-    assert f"The file `{gepa_mod._TEXT_FILE}` holds the current text." in fake.tasks[0]
-    assert "Goal: Be clear." in fake.tasks[0]
-
-
-@pytest.mark.parametrize(
-    "edit",
-    [{}, {gepa_mod._TEXT_FILE: "old text"}, {gepa_mod._TEXT_FILE: None}, {gepa_mod._TEXT_FILE: None, "other.txt": "x"}],
-)
-def test_a_text_step_that_keeps_or_removes_the_file_gives_no_version(edit: dict[str, Any], tmp_path: Path) -> None:
-    """A step that leaves the text as it was, or removes its file, gives GEPA no version.
-
-    Args:
-        edit: The step's edit.
-        tmp_path: Pytest's temporary folder.
-    """
-    fake = _FakeTrees([edit])
-    proposer = _bind(fake.ctx(tmp_path, repo_seed=None), Task("old text"))
-
-    assert proposer({"a": "old text"}, {"a": []}, ["a"]) == {}
-    assert proposer.failure is None
-
-
-def test_a_text_run_on_the_loop_writes_each_version_with_a_harness_step(tmp_path: Path) -> None:
-    """GEPA improves a text with harness steps only: the context's reflection model is never called.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    fake = _FakeTrees()
-
-    def no_model(prompt: Any) -> str:
-        """Fail the test: GEPA must not call the reflection model on the loop.
-
-        Args:
-            prompt: Not used.
-
-        Raises:
-            AssertionError: Always.
-        """
-        raise AssertionError("GEPA called the reflection model")
-
-    server = EvalServer(lambda candidate, case: (float(len(str(candidate))), {}), max_evals=20)
-    ctx = fake.ctx(tmp_path, repo_seed=None, lm=no_model)
-
-    result = GepaEngine().run(Task("a", cases=list(_CASES)), server, ctx)
-
-    assert str(result.best_candidate).startswith("ax")
-    assert fake.tasks
-
-
 @pytest.mark.parametrize("error", [LoopStoppedError("Run run-1 is closed."), TypeError("a bug"), KeyError("x")])
 def test_an_error_in_a_harness_step_ends_the_run_and_is_not_retried(error: Exception, tmp_path: Path) -> None:
     """GEPA logs a proposer's error and retries it, so the proposer keeps the error and the engine raises it.
@@ -1138,8 +1071,10 @@ def test_a_component_that_the_parent_lacks_is_kept_as_the_failure(tmp_path: Path
     assert fake.tasks == []
 
 
-def test_the_reflection_cost_cap_is_off_on_the_harness_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """GEPA's cost stopper does not read a harness step's cost, so the cap is off on the loop and kept off it.
+def test_the_reflection_cost_cap_reads_the_lane_harness_cost(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """GEPA keeps its reflection cost cap on the loop, and its cost stopper reads this lane's harness steps.
+
+    An Auto lane gets a share of the proposer budget, so the lane must stop at that share (SKY-1093).
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
@@ -1159,13 +1094,58 @@ def test_the_reflection_cost_cap_is_off_on_the_harness_path(monkeypatch: pytest.
         configs.append(kwargs["config"])
         raise BudgetExhaustedError
 
+    class Harness:
+        """Harness proposer fake that records each step's session label and costs by label."""
+
+        def __init__(self, fake: _FakeTrees) -> None:
+            """Keep the fake tree store.
+
+            Args:
+                fake: The fake tree store that runs each step.
+            """
+            self.fake = fake
+            self.sessions: list[str | None] = []
+
+        def __call__(self, ctx: Any, task: str, tree_id: str, *, session: str | None = None) -> str:
+            """Run one step and record its label.
+
+            Args:
+                ctx: Not used.
+                task: The task text of the step.
+                tree_id: The parent tree.
+                session: The step's label.
+
+            Returns:
+                The edited tree.
+            """
+            self.sessions.append(session)
+            return self.fake.propose(task, tree_id)
+
+        def cost_usd(self, session: str | None = None) -> float:
+            """Return a cost only for this lane's label, so a sum over every step would show.
+
+            Args:
+                session: The label to sum.
+
+            Returns:
+                0.25 for this lane's label, else 9.0.
+            """
+            return 0.25 if session == f"gepa:{tmp_path}" else 9.0
+
     monkeypatch.setattr(gepa_mod, "optimize_anything", exhausted)
     server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
-    GepaEngine().run(Task("", cases=list(_CASES)), server, _FakeTrees().ctx(tmp_path, proposer_token_budget_usd=0.1))
+    fake = _FakeTrees()
+    harness = Harness(fake)
+    ctx = fake.ctx(tmp_path, proposer=harness, proposer_token_budget_usd=0.1)
+    GepaEngine().run(Task("", cases=list(_CASES)), server, ctx)
     GepaEngine().run(Task("a", cases=list(_CASES)), server, make_ctx(str(tmp_path), proposer_token_budget_usd=0.1))
 
-    assert configs[0].engine.max_reflection_cost is None
-    assert isinstance(configs[0].reflection.custom_candidate_proposer, gepa_mod._HarnessProposer)
+    assert configs[0].engine.max_reflection_cost == 0.1
+    proposer = configs[0].reflection.custom_candidate_proposer
+    assert isinstance(proposer, gepa_mod._HarnessProposer)
+    assert proposer.total_cost == 0.25
+    proposer({"c": fake.seed}, {"c": []}, ["c"])
+    assert harness.sessions == [f"gepa:{tmp_path}"]
     assert configs[1].engine.max_reflection_cost == 0.1
     assert configs[1].reflection.custom_candidate_proposer is None
 
