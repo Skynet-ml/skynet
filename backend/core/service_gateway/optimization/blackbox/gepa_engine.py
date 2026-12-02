@@ -169,8 +169,8 @@ class GepaEngine:
                 run_dir=run_dir,
                 seed=ctx.seed,
                 max_metric_calls=server.remaining,
-                # A harness step reports no cost to the engine, so on the loop the run budget and the model
-                # route's cap bound the proposer's spend, and GEPA's reflection cost cap is off (SKY-1093).
+                # GEPA's cost stopper does not read the harness step's cost, so on the loop the run budget and the
+                # model route's cap bound the proposer's spend, and GEPA's reflection cost cap is off (SKY-1093).
                 max_reflection_cost=None if proposer is not None else ctx.proposer_token_budget_usd,
                 # ``batch_evaluator`` is GEPA's only scoring path here, and it
                 # scores a batch itself. GEPA's own pool would only nest a second pool over it.

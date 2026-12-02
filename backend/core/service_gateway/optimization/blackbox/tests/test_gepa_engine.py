@@ -1139,7 +1139,7 @@ def test_a_component_that_the_parent_lacks_is_kept_as_the_failure(tmp_path: Path
 
 
 def test_the_reflection_cost_cap_is_off_on_the_harness_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A harness step reports no cost, so GEPA gets no reflection cost cap on the loop, and keeps it off the loop.
+    """GEPA's cost stopper does not read a harness step's cost, so the cap is off on the loop and kept off it.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
