@@ -1631,8 +1631,8 @@ class CommandEditor:
             patch_dir: Upstream's generation folder; the new version is written there.
 
         Returns:
-            ``cost``, ``tool_calls``, ``name`` and ``description`` (no cost: the worker bills the step, and
-            the engine adds its spend to the run's model cost), and either ``code``, ``patch``, ``patch_path``
+            ``cost`` (always 0.0: the worker bills the step, and the engine adds its spend to the run's model
+            cost), ``tool_calls``, ``name`` and ``description``, and either ``code``, ``patch``, ``patch_path``
             and ``changed`` for a new version or ``error`` when there is none.
 
         Raises:
@@ -1745,10 +1745,10 @@ class CommandEditor:
             try:
                 edited = (workspace / _AGENT_PROGRAM_FILE).read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                raise ValueError(f"The agent left no readable {_AGENT_PROGRAM_FILE}: {exc}") from exc
+                raise ValueError(f"The harness step left no readable {_AGENT_PROGRAM_FILE}: {exc}") from exc
             code = pack_program(unpack_program(edited, self.part_names))
             if code == parent_code:
-                raise ValueError("The agent left the program unchanged.")
+                raise ValueError("The harness step left the program unchanged.")
             original = f"original.{_LANGUAGE_EXT}"
             patch = "".join(
                 difflib.unified_diff(

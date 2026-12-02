@@ -436,8 +436,8 @@ def test_the_scorer_takes_each_request_out_of_the_queue_once_it_handles_it(tmp_p
     assert list((tmp_path / "queue/requests").iterdir()) == []
 
 
-def test_lineage_reporter_adds_the_agents_tool_calls_to_each_version(tmp_path: Path) -> None:
-    """Sum every agent session spent on a generation into that version's progress line.
+def test_lineage_reporter_adds_the_harness_steps_tool_calls_to_each_version(tmp_path: Path) -> None:
+    """Sum every harness step spent on a generation into that version's progress line.
 
     Args:
         tmp_path: Directory for a stand-in program database.
