@@ -10,6 +10,7 @@ if (window.location.protocol === "file:") {
     copy: (text: string) => ipcRenderer.invoke("onboarding:copy", text),
     fit: (height: number) => ipcRenderer.invoke("onboarding:fit", height),
     openLogs: () => ipcRenderer.invoke("onboarding:open-logs"),
+    copyLogs: () => ipcRenderer.invoke("onboarding:copy-logs"),
     openDockerDownload: () => ipcRenderer.invoke("onboarding:open-docker"),
     signIn: () => ipcRenderer.invoke("onboarding:sign-in"),
     onState: (listener: (state: unknown) => void) => {

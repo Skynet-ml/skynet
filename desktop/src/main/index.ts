@@ -7,6 +7,7 @@ import { HostedLinkClient, type LinkCheck, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, probeClis, probeDocker, readCliLimits, searchDirs } from "./cli-detect";
 import { allocatePorts, type PortPlan } from "./ports";
+import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import { databaseUrl, removeSandboxContainers, startPostgres, stopPostgres, type DockerCtx } from "./postgres";
 import { ensureSandboxImage } from "./sandbox-image";
@@ -778,6 +779,19 @@ ipcMain.handle("onboarding:fit", (_event, height: unknown) => {
   win.setPosition(before.x, y);
 });
 ipcMain.handle("onboarding:open-logs", () => shell.openPath(logsDir));
+// The main process reads the logs and writes the clipboard, so the page never
+// gets file access and the report is masked before it leaves the app.
+ipcMain.handle("onboarding:copy-logs", () => {
+  clipboard.writeText(
+    buildLogReport({
+      logsDir,
+      version: app.getVersion(),
+      platform: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
+      step: state.step,
+      error: state.error,
+    }),
+  );
+});
 ipcMain.handle("onboarding:sign-in", () => {
   void signIn();
 });

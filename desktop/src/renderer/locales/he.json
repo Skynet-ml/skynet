@@ -45,5 +45,6 @@
   "action.retry": "לנסות שוב",
   "action.copy": "העתקה",
   "action.copied": "הועתק",
+  "action.copy_logs": "העתקת היומנים",
   "action.logs": "לפתיחת היומנים"
 }

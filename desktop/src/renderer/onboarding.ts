@@ -45,6 +45,7 @@ interface Bridge {
   copy(text: string): Promise<void>;
   fit(height: number): Promise<void>;
   openLogs(): Promise<void>;
+  copyLogs(): Promise<void>;
   openDockerDownload(): Promise<void>;
   signIn(): Promise<void>;
   onState(listener: (state: State) => void): () => void;
@@ -108,6 +109,61 @@ function command(text: string, label?: string): HTMLElement {
   copy.classList.add("btn-small");
   const row = el("div", { className: "cmd" }, [el("code", { text, dir: "ltr" }), copy]);
   return label ? el("div", { className: "cmd-group" }, [el("div", { className: "cmd-label", text: label }), row]) : row;
+}
+
+const ICONS = {
+  copy: [
+    "M8 8h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1z",
+    "M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3",
+  ],
+  check: ["M20 6 9 17l-5-5"],
+  folder: ["M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
+};
+
+function icon(paths: string[]): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/** A square icon button; its label shows as a tooltip and names it for screen readers. */
+function iconButton(label: string, paths: string[], onClick: (b: HTMLButtonElement) => void): HTMLButtonElement {
+  const b = el("button", { className: "icon-btn" }, [icon(paths)]);
+  b.type = "button";
+  b.dataset.tip = label;
+  b.setAttribute("aria-label", label);
+  b.addEventListener("click", () => onClick(b));
+  return b;
+}
+
+/**
+ * The error text with two icon buttons on its side: copy the error and the log
+ * tails as one report to paste into a coding agent, and open the logs folder.
+ */
+function errorBox(error: string, bridge: Bridge): HTMLElement {
+  const copy = iconButton(t("action.copy_logs"), ICONS.copy, (b) => {
+    void bridge.copyLogs().then(() => {
+      b.replaceChildren(icon(ICONS.check));
+      b.dataset.tip = t("action.copied");
+      setTimeout(() => {
+        b.replaceChildren(icon(ICONS.copy));
+        b.dataset.tip = t("action.copy_logs");
+      }, 1500);
+    });
+  });
+  const open = iconButton(t("action.logs"), ICONS.folder, () => void bridge.openLogs());
+  // The error text is English, so the box keeps the left-to-right layout in Hebrew too.
+  return el("div", { className: "error-box", dir: "ltr" }, [
+    el("pre", { className: "error-text", text: error }),
+    el("div", { className: "error-tools" }, [copy, open]),
+  ]);
 }
 
 type RowStatus = "ok" | "fail" | "active" | "pending";
@@ -271,8 +327,12 @@ function panelBody(state: State): Node[] {
     case "ready":
       break;
     case "error":
-      if (state.error) nodes.push(el("pre", { className: "detail detail-error", text: state.error, dir: "ltr" }));
-      nodes.push(actions(button(t("action.retry"), "primary", () => void bridge.recheck()), button(t("action.logs"), "secondary", () => void bridge.openLogs())));
+      nodes.push(errorBox(state.error ?? "", bridge));
+      nodes.push(
+        el("div", { className: "actions actions-full" }, [
+          button(t("action.retry"), "primary", () => void bridge.recheck()),
+        ]),
+      );
       break;
   }
   return nodes;
