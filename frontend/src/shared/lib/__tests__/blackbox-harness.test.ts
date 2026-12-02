@@ -24,6 +24,7 @@ const {
   harnessEfforts,
   harnessLabel,
   keepHarnessEffort,
+  showsDefaultHarness,
 } = await import("../blackbox-harness.ts");
 
 const REPO = new URL("../../../../../", import.meta.url);
@@ -67,6 +68,27 @@ test("Pi is the default harness: the picker offers it first, with Pi's effort le
     "xhigh",
     "max",
   ]);
+});
+
+// The UI shows DEFAULT_HARNESS where the server default runs, so the two must
+// agree. This fails until SKY-1090 makes Pi the backend default: that keeps
+// this PR from merging before it.
+test("the UI default harness is the backend's BlackboxProposer default", () => {
+  const models = read("backend/core/models/blackbox.py");
+  const proposer = models.slice(models.indexOf("class BlackboxProposer("));
+  const constant = proposer.match(/^ {4}harness: str = (BLACKBOX_HARNESS_\w+)$/m)?.[1];
+  const id = models.match(new RegExp(`^${constant} = "(\\w+)"$`, "m"))?.[1];
+  assert.equal(id, DEFAULT_HARNESS);
+});
+
+test("the default harness shows only when no host CLI or repository command replaces it", () => {
+  const unset = { max_candidates_per_iter: 3, ralph: true };
+  const command = ["bash", "propose.sh"];
+  assert.equal(showsDefaultHarness(unset, null), true);
+  assert.equal(showsDefaultHarness(unset, []), true);
+  // The repository's [proposer] entry runs under every engine, Auto included.
+  assert.equal(showsDefaultHarness(unset, command), false);
+  assert.equal(showsDefaultHarness({ ...unset, host_cli: "codex" }, null), false);
 });
 
 test("every harness has a label in the base and English catalogs", () => {

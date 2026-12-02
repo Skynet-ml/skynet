@@ -22,6 +22,7 @@ import {
   harnessEfforts,
   harnessLabel,
   keepHarnessEffort,
+  showsDefaultHarness,
 } from "@/shared/lib/blackbox-harness";
 import {
   SandboxProviderIcon,
@@ -128,9 +129,8 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
         nativeProposer,
       );
   const header = proposerHeader(proposer);
-  // An unset harness still sends none, so the server default runs: Pi from
-  // SKY-1090 on. A file command or a host CLI takes its place instead.
-  const showsDefaultAgent = !offeredCommand && !proposer.host_cli;
+  // An unset harness still sends none, so the server default runs: Pi from SKY-1090 on.
+  const showsDefaultAgent = showsDefaultHarness(proposer, proposerCommand);
   const defaultAgent = (logoSize: number) => (
     <>
       <HarnessLogo harness={DEFAULT_PROPOSER.harness} size={logoSize} />
