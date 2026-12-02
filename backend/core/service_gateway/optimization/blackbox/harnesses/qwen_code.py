@@ -21,14 +21,24 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_QWEN_CODE
 from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
-from .base import _PROMPT_ARG, ENV_API_KEY, ENV_MODEL, GatewayConfig, HarnessLaunch, _base_env, _npm_install
+from .base import (
+    _PROMPT_ARG,
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_MODEL,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _npm_install,
+)
 
 # npm registry ``dist-tags.latest`` for ``@qwen-code/qwen-code`` on 2026-11-10 (Apache-2.0).
 QWEN_CODE_VERSION = "0.27.2"
 QWEN_CODE_PACKAGE = "@qwen-code/qwen-code"
 # The gateway URL lives in this file rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches it.
-QWEN_CODE_BASE_URL_FILE = ".app/qwen/base_url"
+# protected run's relay rewrite of generated files reaches it. Both paths are
+# relative to the harness folder of the proposer step, outside the tree (SKY-1090).
+QWEN_CODE_BASE_URL_FILE = "qwen/base_url"
 # Qwen Code 0.27.2 takes the base URL of the ``modelProviders`` entry it picks
 # for a model over OPENAI_BASE_URL. The main model is not the only one: the
 # ``fastModel``, ``compactionModel``, ``visionModel``, ``imageModel``,
@@ -47,7 +57,7 @@ QWEN_CODE_BASE_URL_FILE = ".app/qwen/base_url"
 # main model, so no helper model can name another entry. The file holds the
 # gateway URL as text, like the base URL file, so a protected run's relay
 # rewrite reaches it and both base URLs stay the same.
-QWEN_CODE_SETTINGS_FILE = ".app/qwen/settings.json"
+QWEN_CODE_SETTINGS_FILE = "qwen/settings.json"
 # Qwen Code 0.27.2's ``AuthType`` values. ``registerModelProvidersHotReload``
 # reloads the merged ``modelProviders`` with the startup ``providerProtocol``
 # map, so a reload can register entries only under these keys; the registry
@@ -259,10 +269,10 @@ def _qwen_code_launch(
         f"for f in {files}; do "
         f'if [ -e ".qwen/$f" ] || [ -L ".qwen/$f" ]; then mv ".qwen/$f" "{_STASH_DIR}/$f" || exit 1; fi; '
         "done && "
-        f'cp {QWEN_CODE_SETTINGS_FILE} "$QWEN_HOME/system-settings.json" && '
+        f'cp "${ENV_HARNESS_DIR}/{QWEN_CODE_SETTINGS_FILE}" "$QWEN_HOME/system-settings.json" && '
         'QWEN_CODE_SYSTEM_SETTINGS_PATH="$QWEN_HOME/system-settings.json" '
         "NO_PROXY='*' no_proxy='*' "
-        f'OPENAI_BASE_URL="$(cat {QWEN_CODE_BASE_URL_FILE})" '
+        f'OPENAI_BASE_URL="$(cat "${ENV_HARNESS_DIR}/{QWEN_CODE_BASE_URL_FILE}")" '
         f'OPENAI_API_KEY="${ENV_API_KEY}" OPENAI_MODEL="${ENV_MODEL}" '
         "qwen --yolo --auth-type openai "
         "--exclude-tools web_fetch,web_search "

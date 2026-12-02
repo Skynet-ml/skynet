@@ -26,6 +26,7 @@ from . import HarnessSpec, register
 from .base import (
     _PROMPT_ARG,
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_MODEL,
     GatewayConfig,
     HarnessLaunch,
@@ -51,8 +52,9 @@ _GROK_BIN = '"$HOME/.grok/bin"'
 _PATH_EXPORT = f'export PATH={_GROK_BIN}:"$PATH"'
 _DOWNLOADED = '"$d/grok"'
 # The gateway URL lives in this file rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches it.
-GROK_CONFIG_FILE = ".app/grok/config.toml"
+# protected run's relay rewrite of generated files reaches it. The path is
+# relative to the harness folder of the proposer step, outside the tree (SKY-1090).
+GROK_CONFIG_FILE = "grok/config.toml"
 # The ``--reasoning-effort`` choices of Grok Build (Harbor's
 # ``_GROK_REASONING_EFFORT_CHOICES``). Skynet passes the user's level as it is.
 GROK_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -320,7 +322,7 @@ def _grok_launch(
         f"{_PATH_EXPORT} && "
         f"{_temp_root('g', 'grok_build')} && "
         'mkdir -p "$g/.grok" && '
-        f'cp {GROK_CONFIG_FILE} "$g/.grok/config.toml" && {{ '
+        f'cp "${ENV_HARNESS_DIR}/{GROK_CONFIG_FILE}" "$g/.grok/config.toml" && {{ '
         'HOME="$g" GROK_LOG_FILE="$g/grok.log" '
         # ``--single=`` keeps a prompt that starts with "-" a value; clap reads a
         # separate argument that starts with "-" as a flag.
