@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import ctypes
 import dataclasses
 import hashlib
 import io
@@ -159,6 +160,24 @@ def _local_images_have_a_user(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: Restores the local USER read after the test.
     """
     monkeypatch.setattr(repo_staging, "_local_image_user", lambda image: ("1000",))
+
+
+# prctl option that sets whether other processes of the same user can read this process's /proc files.
+_PR_SET_DUMPABLE = 4
+
+
+@pytest.fixture(autouse=True)
+def _worker_is_dumpable() -> None:
+    """Make the pytest worker dumpable again, so a path script can read the worker's ``/proc/<pid>/maps``.
+
+    The path script reads its parent's memory map, and the worker is that
+    parent. Some tests in other files run the blackbox runner's
+    ``_block_tracing`` in the worker, which makes it non-dumpable for the rest
+    of its life. On Linux the script then gets ``PermissionError``, so the
+    result depends on which tests ran first on the same worker (SKY-1090).
+    """
+    if sys.platform.startswith("linux"):
+        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_DUMPABLE, 1, 0, 0, 0)
 
 
 def _payload(commit: str | None) -> dict[str, Any]:
