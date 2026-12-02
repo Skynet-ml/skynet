@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -2899,7 +2899,9 @@ def _install_text_command_editor(tmp_path: Path, mailbox: _ProposalMailbox) -> A
     Returns:
         The runner.
     """
-    editor = shinka_runner.CommandEditor(mailbox, tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=None)
+    editor = shinka_runner.CommandEditor(
+        cast(Any, mailbox), tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=None
+    )
     runner = SimpleNamespace(
         llm=SimpleNamespace(get_kwargs=lambda model_sample_probs=None: {"model_name": _EDITOR_MODEL}),
         llm_selection=_Selection(),
@@ -2992,7 +2994,7 @@ def test_a_repository_fix_prompt_loses_its_file_block_answer_format(tmp_path: Pa
     """
     _, bundle = _repo(tmp_path)
     editor = shinka_runner.CommandEditor(
-        _ProposalMailbox({}), tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=bundle
+        cast(Any, _ProposalMailbox({})), tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=bundle
     )
     answer = shinka_bundle._OPEN_FORMAT.format(files=shinka_bundle.MAX_OPEN_FILES, rounds=shinka_bundle.OPEN_ROUNDS)
     sampler = SimpleNamespace(

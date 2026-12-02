@@ -24,6 +24,7 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from sqlalchemy.engine import Engine
@@ -278,7 +279,7 @@ _START = "<!-- EVOLVE-BLOCK-START -->\n"
 _END = "\n<!-- EVOLVE-BLOCK-END -->"
 
 
-def _fake_harness_step(ctx: EngineContext, task_text: str, tree: str) -> str:
+def _fake_harness_step(ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
     """Stand in for the run's harness step: ask the loop's model for the block's new text, and write it back.
 
     The real step runs a coding agent in a box (SKY-1090). This fake keeps one model step per new version, so
@@ -288,10 +289,12 @@ def _fake_harness_step(ctx: EngineContext, task_text: str, tree: str) -> str:
         ctx: The engine's context.
         task_text: ShinkaEvolve's task for the step.
         tree: The parent's tree.
+        session: The engine's label for the step; not used.
 
     Returns:
         The tree with the new ``program.md``.
     """
+    del session
     assert ctx.read_file is not None
     assert ctx.call_model is not None
     assert ctx.put_files is not None
@@ -578,7 +581,7 @@ def test_a_budget_stop_carries_the_best_version_scored_so_far(
     }
 
 
-def _seven_checks_then(error: Exception) -> Callable[[], None]:
+def _seven_checks_then(error: BaseException) -> Callable[[], None]:
     """Return a budget check that raises at its seventh call: the first check of the third version's evaluation.
 
     Each new version adds a check before its harness step and one in the step's model call (SKY-1095).
@@ -2309,7 +2312,7 @@ def _propose(requests: shinka_evolve._Requests, request_id: str, files: dict[str
     return json.loads(replies.getvalue())
 
 
-def _propose_context(tmp_path: Path, step: Callable[[EngineContext, str, str], str], **fields: object) -> EngineContext:
+def _propose_context(tmp_path: Path, step: Callable[..., str], **fields: object) -> EngineContext:
     """Build a context with fake trees, whose ``ctx.propose`` runs ``step``.
 
     Args:
@@ -2328,7 +2331,7 @@ def _propose_context(tmp_path: Path, step: Callable[[EngineContext, str, str], s
         read_file=lambda *args: None,
         file_ids=lambda *args: {},
         repo_seed=RepoSeed("seed"),
-        proposer=step,
+        proposer=cast(Any, step),
     )
     return replace(ctx, **fields)  # type: ignore[arg-type]
 
@@ -2363,17 +2366,19 @@ def test_each_proposal_is_one_harness_step_on_the_parents_tree_and_files_the_tre
     seed = loop_tests._store(trees, {"main.py": b"seed\n", "other.py": b"same\n"})
     calls: list[tuple[str, dict[str, bytes]]] = []
 
-    def step(ctx: EngineContext, task_text: str, tree: str) -> str:
+    def step(ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
         """Record the task and the parent's files, then write a child version.
 
         Args:
             ctx: The engine's context.
             task_text: The task.
             tree: The parent's tree.
+            session: The engine's label for the step; not used.
 
         Returns:
             The child's tree.
         """
+        del session
         assert ctx.read_file is not None
         assert ctx.put_files is not None
         calls.append((task_text, {path: ctx.read_file(tree, path) or b"" for path in ("main.py", "other.py")}))
@@ -2435,7 +2440,7 @@ def test_a_harness_step_that_fails_or_changes_nothing_is_a_failed_mutation(tmp_p
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    ctx = _propose_context(tmp_path, lambda ctx, task_text, tree: tree)
+    ctx = _propose_context(tmp_path, lambda ctx, task_text, tree, **_: tree)
 
     reply = _propose(_requests_for(ctx), "1", {"main.py": "parent\n"}, "task")
 
@@ -2455,13 +2460,14 @@ def test_a_tree_the_loop_refuses_is_a_failed_mutation(error: Exception, message:
         tmp_path: Pytest's temporary folder.
     """
 
-    def step(ctx: EngineContext, task_text: str, tree: str) -> str:
+    def step(ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
         """Refuse the step's tree.
 
         Args:
             ctx: The engine's context.
             task_text: The task.
             tree: The parent's tree.
+            session: The engine's label for the step; not used.
 
         Raises:
             Exception: Always, the parametrized refusal.
@@ -2479,7 +2485,7 @@ def test_a_proposal_on_a_context_with_no_trees_stops_the_run(tmp_path: Path) -> 
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    ctx = _propose_context(tmp_path, lambda ctx, task_text, tree: "after", file_ids=None)
+    ctx = _propose_context(tmp_path, lambda ctx, task_text, tree, **_: "after", file_ids=None)
 
     with pytest.raises(ServiceError, match="engine loop's trees"):
         _propose(_requests_for(ctx), "1", {}, "task")
@@ -2491,7 +2497,7 @@ def test_a_malformed_proposal_stops_the_run(tmp_path: Path) -> None:
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    requests = _requests_for(_propose_context(tmp_path, lambda ctx, task_text, tree: "after"))
+    requests = _requests_for(_propose_context(tmp_path, lambda ctx, task_text, tree, **_: "after"))
 
     with pytest.raises(ServiceError, match="malformed proposal"):
         requests.line('APP_NATIVE_RPC n {"id": "2", "kind": "propose", "files": {"a": 1}, "task": "t"}', io.StringIO())
@@ -2509,7 +2515,7 @@ def test_the_version_leaves_out_each_git_part(tmp_path: Path) -> None:
     }
     ctx = _propose_context(
         tmp_path,
-        lambda ctx, task_text, tree: "after",
+        lambda ctx, task_text, tree, **_: "after",
         file_ids=lambda tree: ids.get(tree, {}),
         read_file=lambda tree, path: b"text\n",
     )
@@ -2531,7 +2537,7 @@ def test_a_step_that_leaves_too_many_files_is_a_failed_mutation_with_no_read(tmp
     reads: list[str] = []
     ctx = _propose_context(
         tmp_path,
-        lambda ctx, task_text, tree: "after",
+        lambda ctx, task_text, tree, **_: "after",
         file_ids=lambda tree: ids.get(tree, {}),
         read_file=lambda tree, path: reads.append(path) or b"text\n",
     )
@@ -2557,7 +2563,7 @@ def test_a_step_that_leaves_exactly_the_file_cap_is_read_in_full(tmp_path: Path)
     reads: list[str] = []
     ctx = _propose_context(
         tmp_path,
-        lambda ctx, task_text, tree: "after",
+        lambda ctx, task_text, tree, **_: "after",
         file_ids=lambda tree: ids.get(tree, {}),
         read_file=lambda tree, path: reads.append(path) or b"text\n",
     )
@@ -2585,7 +2591,7 @@ def test_a_proposal_checks_the_budget_before_the_harness_step_runs(tmp_path: Pat
         raise BudgetReached()
 
     ctx = _propose_context(
-        tmp_path, lambda ctx, task_text, tree: steps.append(tree) or "after", check_budget=check_budget
+        tmp_path, lambda ctx, task_text, tree, **_: steps.append(tree) or "after", check_budget=check_budget
     )
 
     with pytest.raises(BudgetReached):
@@ -2599,7 +2605,7 @@ def test_a_run_with_no_harness_proposer_stops_at_its_first_new_version(tmp_path:
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    ctx = _propose_context(tmp_path, lambda ctx, task_text, tree: "after", proposer=None)
+    ctx = _propose_context(tmp_path, lambda ctx, task_text, tree, **_: "after", proposer=None)
 
     with pytest.raises(RuntimeError, match="no harness proposer"):
         _propose(_requests_for(ctx), "1", {}, "task")

@@ -162,7 +162,8 @@ class ShinkaEvolveEngine:
         if not Path(self.python).exists():
             raise ServiceError(t("blackbox.shinka_interpreter_missing"))
         settings = dict((options.shinka if options is not None else None) or {})
-        route = ((options.budget_route if options is not None else None) or {}).get(MCP_RELAY_ROUTE_KEY) or {}
+        # The route's type says ``str`` values, but the MCP relay key holds a dict.
+        route: Any = ((options.budget_route if options is not None else None) or {}).get(MCP_RELAY_ROUTE_KEY) or {}
         if options is not None and (route.get("servers") or (options.repo or {}).get("proposer_mcp")):
             # ctx.propose refuses MCP servers too (SKY-1090), but only at the first new version: refuse before
             # upstream spends a scorer call on the seed.
