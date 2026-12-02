@@ -12,7 +12,7 @@ import pytest
 
 from core.exceptions import ServiceError
 
-from ..harness import GatewayConfig, harness_entry
+from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_pi_output
 from ..harnesses import REGISTRY
 from ..harnesses.antigravity_sdk import (
@@ -425,9 +425,11 @@ def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: 
     (bin_dir / "uv").write_text(_FAKE_UV)
     (bin_dir / "uv").chmod(0o755)
     cache = tmp_path / "uv-cache"
+    install = SPEC.launch("m", _GATEWAY).install_command
+    assert install is not None
 
     result = subprocess.run(
-        ["bash", "-c", SPEC.launch("m", _GATEWAY).install_command],
+        ["bash", "-c", install],
         env={"PATH": os.defpath, "HOME": str(tmp_path), "UV_OFFLINE": "1", "FAKE_UV_CACHE": str(cache)},
         capture_output=True,
         text=True,
@@ -464,6 +466,11 @@ if offline and not os.path.exists(cache):
 open(cache, "w").close()
 print("0.1.20")
 """
+
+
+def test_launch_reads_the_harness_folder_so_it_can_run_as_a_harness_step() -> None:
+    """Antigravity SDK reads its launch files from ``$APP_HARNESS_DIR``, so staging and the harness step accept it."""
+    assert reads_harness_dir(SPEC)
 
 
 def test_harness_entry_warms_the_sdk_and_runs_the_runner_from_the_harness_folder(tmp_path: Path) -> None:

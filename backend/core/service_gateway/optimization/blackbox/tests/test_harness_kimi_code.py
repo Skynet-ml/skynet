@@ -12,7 +12,7 @@ import pytest
 
 from core.models.blackbox import BLACKBOX_HARNESS_KIMI_CODE
 
-from ..harness import GatewayConfig, harness_entry
+from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_pi_output, tool_call_ids
 from ..harnesses import REGISTRY
 from ..harnesses.kimi_code import (
@@ -160,6 +160,11 @@ def test_no_journal_gives_no_answer(tmp_path: Path) -> None:
     )
 
     assert parse_pi_output(result.stdout) == (None, {"input_tokens": 0, "output_tokens": 0})
+
+
+def test_launch_reads_the_harness_folder_so_it_can_run_as_a_harness_step() -> None:
+    """Kimi Code reads its launch files from ``$APP_HARNESS_DIR``, so staging and the harness step accept it."""
+    assert reads_harness_dir(REGISTRY[BLACKBOX_HARNESS_KIMI_CODE])
 
 
 def test_harness_entry_runs_kimi_code_in_the_tree_with_its_config_outside(tmp_path: Path) -> None:

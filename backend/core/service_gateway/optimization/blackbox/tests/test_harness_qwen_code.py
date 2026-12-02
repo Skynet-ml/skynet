@@ -10,7 +10,7 @@ from pathlib import Path
 
 from core.models.blackbox import BLACKBOX_HARNESS_QWEN_CODE
 
-from ..harness import GatewayConfig, harness_entry
+from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
 from ..harnesses.qwen_code import (
@@ -77,6 +77,11 @@ def _fill_env(value: object, env: dict[str, str]) -> object:
     if isinstance(value, str) and value.startswith("${") and value.endswith("}"):
         return env.get(value[2:-1], "")
     return value
+
+
+def test_launch_reads_the_harness_folder_so_it_can_run_as_a_harness_step() -> None:
+    """Qwen Code reads its launch files from ``$APP_HARNESS_DIR``, so staging and the harness step accept it."""
+    assert reads_harness_dir(REGISTRY[BLACKBOX_HARNESS_QWEN_CODE])
 
 
 def test_harness_entry_runs_qwen_code_and_restores_the_repo_settings(tmp_path: Path) -> None:

@@ -16,7 +16,7 @@ from core.models.blackbox import (
     BlackboxProposer,
 )
 
-from ..harness import GatewayConfig, harness_entry
+from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_pi_output
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
@@ -64,6 +64,11 @@ def test_submit_accepts_only_the_declared_grok_efforts() -> None:
         _check_proposer_effort(proposer, effort)
     with pytest.raises(ServiceError, match="grok_build proposer does not support the 'turbo' effort level"):
         _check_proposer_effort(proposer, "turbo")
+
+
+def test_launch_reads_the_harness_folder_so_it_can_run_as_a_harness_step() -> None:
+    """Grok Build reads its launch files from ``$APP_HARNESS_DIR``, so staging and the harness step accept it."""
+    assert reads_harness_dir(REGISTRY[BLACKBOX_HARNESS_GROK_BUILD])
 
 
 def test_harness_entry_runs_grok_in_the_tree_with_its_config_outside(tmp_path: Path) -> None:
