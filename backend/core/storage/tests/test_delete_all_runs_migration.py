@@ -61,8 +61,14 @@ _SIDE_TABLES = (
     "optimization_share_links",
     "optimization_share_grants",
     "gepa_checkpoints",
+    "blackbox_agent_runs",
+    "run_calls",
+    "run_candidates",
+    "sandbox_trials",
     "agent_steps",
+    "agent_effects",
 )
+_RUN_ID_TABLES = ("agent_steps", "agent_effects")
 
 
 @pytest.fixture
@@ -130,6 +136,36 @@ def _seed(connection: Connection) -> None:
         [{"optimization_id": i, "grantee_username": "g", "role": "viewer", "created_by": "u"} for i in _JOBS],
     )
     connection.execute(tables["gepa_checkpoints"].insert(), [{"optimization_id": i, "data": b"x"} for i in _JOBS])
+    connection.execute(
+        tables["blackbox_agent_runs"].insert(),
+        [{"optimization_id": i, "run_id": 1, "phase": "propose", "status": "done"} for i in _JOBS],
+    )
+    connection.execute(
+        tables["run_calls"].insert(),
+        [
+            {
+                "id": n,
+                "optimization_id": i,
+                "candidate_id": "c",
+                "seq": 0,
+                "kind": "model",
+                "started_at": now,
+                "status": "done",
+            }
+            for n, i in enumerate(_JOBS, start=1)
+        ],
+    )
+    connection.execute(
+        tables["run_candidates"].insert(),
+        [{"optimization_id": i, "candidate_id": "c", "state": "done"} for i in _JOBS],
+    )
+    connection.execute(
+        tables["sandbox_trials"].insert(),
+        [{"optimization_id": i, "trial_key": "t", "fingerprint": "f"} for i in _JOBS],
+    )
+    connection.execute(
+        tables["agent_effects"].insert(), [{"run_id": i, "effect_key": "e", "state": "done"} for i in _JOBS]
+    )
     connection.execute(
         tables["storage_packs"].insert(),
         [
@@ -277,12 +313,17 @@ def _snapshot(connection: Connection) -> dict[str, object]:
 def test_upgrade_deletes_every_run_and_closes_its_budget(conn: Connection) -> None:
     """Delete every job and the rows that name one, release the hold and mark the step packs."""
     _seed(conn)
+    for table in _SIDE_TABLES:
+        column = "run_id" if table in _RUN_ID_TABLES else "optimization_id"
+        assert conn.execute(text(f"SELECT count(*) FROM {table} WHERE {column} IS NOT NULL")).scalar_one() == len(
+            _JOBS
+        ), table
 
     _upgrade(conn)
 
     assert _count(conn, "jobs") == 0
     for table in _SIDE_TABLES:
-        column = "run_id" if table == "agent_steps" else "optimization_id"
+        column = "run_id" if table in _RUN_ID_TABLES else "optimization_id"
         assert conn.execute(text(f"SELECT count(*) FROM {table} WHERE {column} IS NOT NULL")).scalar_one() == 0, table
     assert _count(conn, "continuous_plans") == 0
     assert _count(conn, "continuous_cycles") == 0
