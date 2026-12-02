@@ -26,10 +26,11 @@ import logging
 import math
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from gepa.oa.budget import BudgetExhausted
 from gepa.oa.config import OptimizeAnythingConfig
+from gepa.oa.eval_server import EvalServer as UpstreamEvalServer
 from gepa.oa.task import Task as UpstreamTask
 
 from .... import run_log
@@ -657,7 +658,8 @@ class AutoResearchEngine:
             engine_config=engine_config,
         )
         adapter = _UpstreamServer(server, task, ctx)
-        upstream = _WorkerAutoResearch(config, ctx).run(UpstreamTask(**payload), adapter)
+        # The adapter answers only the server calls that AutoResearch makes, so it is not an EvalServer subclass.
+        upstream = _WorkerAutoResearch(config, ctx).run(UpstreamTask(**payload), cast(UpstreamEvalServer, adapter))
         # The incumbent always has a finite mean: the adapter keeps no non-finite best, and the ranking skips one.
         # A best version with a crashed case still has no score (SKY-350, SKY-367).
         crashed = adapter.crashed(upstream.best_candidate)

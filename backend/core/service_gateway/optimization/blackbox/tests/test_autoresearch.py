@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +23,7 @@ from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.constants import PROGRESS_CANDIDATE
 from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
+from core.sandbox.grants import Grant
 from core.service_gateway.optimization.blackbox import autoresearch as ar_mod
 from core.service_gateway.optimization.blackbox import loop_tools, native_engines
 from core.service_gateway.optimization.blackbox.autoresearch import AutoResearchEngine
@@ -33,6 +34,7 @@ from core.service_gateway.optimization.blackbox.protocol import (
     Result,
     Task,
 )
+from core.service_gateway.optimization.blackbox.sandbox_contract import CommandResult
 from core.storage.step_log_store import StepLogStore
 from core.storage.tree_store import TreeStore
 from core.worker.actors import User
@@ -261,23 +263,31 @@ def _recorder(loop: EngineLoop, edit: Callable[[str, Any], Any] | None = None) -
     run = loop.run
     commands: list[str] = []
 
-    def recorded(tree_id: str, command: str, grants: tuple[Any, ...], **kwargs: Any) -> Any:
+    def recorded(
+        tree_id: str,
+        command: str,
+        grants: tuple[Grant, ...] = (),
+        *,
+        timeout_seconds: float | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> tuple[CommandResult, str]:
         """Record the command, run it, and edit its result.
 
         Args:
             tree_id: The tree to run in.
             command: The shell command.
             grants: The command's grants.
-            **kwargs: The time limit and the environment.
+            timeout_seconds: The command's time limit.
+            env: The command's environment.
 
         Returns:
             The command result and the tree it left.
         """
         commands.append(command)
-        result, tree = run(tree_id, command, grants, **kwargs)
+        result, tree = run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env)
         return (result if edit is None else edit(command, result)), tree
 
-    loop.run = recorded  # type: ignore[method-assign]
+    loop.run = recorded
     return commands
 
 
