@@ -29,7 +29,7 @@ def test_config_lives_in_the_harness_folder_and_the_run_names_it() -> None:
     launch = SPEC.launch("m", _GATEWAY)
 
     assert list(launch.files) == [OPENCODE_CONFIG_FILE] == ["opencode/opencode.json"]
-    assert launch.run_command.startswith('OPENCODE_CONFIG="$APP_HARNESS_DIR/opencode/opencode.json" opencode run ')
+    assert 'OPENCODE_CONFIG="$APP_HARNESS_DIR/opencode/opencode.json" ' in launch.run_command
     assert launch.install_command is not None
     assert f"opencode-ai@{OPENCODE_VERSION}" in launch.install_command
 
@@ -82,3 +82,21 @@ def test_harness_entry_installs_then_writes_the_files_in_the_harness_folder() ->
     assert "python3 -I -c " in script
     assert all(f'"{name}"' in script for name in launch.files)
     assert script.rstrip("\n").endswith(launch.run_command)
+
+
+def test_run_ignores_repository_config_and_passes_the_config_as_content() -> None:
+    """A repository ``opencode.json`` cannot change the provider: project config is off and the content wins."""
+    launch = SPEC.launch("m", _GATEWAY)
+    prefix, _, _ = launch.run_command.partition("opencode run ")
+
+    assert "OPENCODE_DISABLE_PROJECT_CONFIG=true " in prefix
+    assert 'OPENCODE_CONFIG_CONTENT="$(cat "$APP_HARNESS_DIR/opencode/opencode.json")" ' in prefix
+    assert "secret-key" not in launch.run_command
+
+
+def test_config_names_the_repository_agents_file_by_absolute_path() -> None:
+    """With project config off, the config still loads the repository ``AGENTS.md`` through ``$PWD``."""
+    launch = SPEC.launch("m", _GATEWAY)
+
+    assert json.loads(launch.files[OPENCODE_CONFIG_FILE])["instructions"] == ["{env:PWD}/AGENTS.md"]
+    assert 'PWD="$PWD" opencode run ' in launch.run_command

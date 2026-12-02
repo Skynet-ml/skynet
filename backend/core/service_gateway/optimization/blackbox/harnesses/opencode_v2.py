@@ -44,6 +44,23 @@ OPENCODE_V2_BINARY = "opencode2"
 # of every version (SKY-1099). The run sets ``OPENCODE_CONFIG`` to it, over the
 # protected run's empty value.
 OPENCODE_V2_CONFIG_FILE = "opencode_v2/opencode.json"
+# V2 2.2.7 loads project ``.opencode/`` and ``opencode.json`` files after
+# ``OPENCODE_CONFIG`` (packages/core/src/config.ts:367-377), so a repository
+# file could turn off the gateway provider, block edits, add MCP servers or
+# move the provider URL. The run turns project discovery off and passes the
+# config as ``OPENCODE_CONFIG_CONTENT``, which only managed system settings
+# outrank. V2 reads ``OPENCODE_CONFIG_PROJECT_DISABLE ?? OPENCODE_DISABLE_PROJECT_CONFIG``
+# (cli/src/server-process.ts:124-126), so the run sets both.
+_RUN_ENV = (
+    "OPENCODE_CONFIG_PROJECT_DISABLE=true OPENCODE_DISABLE_PROJECT_CONFIG=true "
+    f'OPENCODE_CONFIG="${ENV_HARNESS_DIR}/{OPENCODE_V2_CONFIG_FILE}" '
+    f'OPENCODE_CONFIG_CONTENT="$(cat "${ENV_HARNESS_DIR}/{OPENCODE_V2_CONFIG_FILE}")" '
+    # Project discovery off also skips the project ``AGENTS.md`` (core/src/config/plugin/instruction.ts:39,85),
+    # so the config names it by absolute path through ``{env:PWD}``. The step runs in the repository root.
+    'PWD="$PWD" '
+)
+# An absolute ``instructions`` entry still loads with project discovery off (config/plugin/instruction.ts:101-106).
+OPENCODE_V2_INSTRUCTIONS = ["{env:PWD}/AGENTS.md"]
 _RELEASE_URL = f"https://github.com/anomalyco/opencode/releases/download/v{OPENCODE_V2_VERSION}"
 # sha256 digests the GitHub release API reports for the glibc tarballs, so a
 # swapped asset fails the install instead of running. Linux x64 uses the
@@ -75,12 +92,14 @@ _ENV = {
 # V2 merges ``OPENCODE_CONFIG`` and ``OPENCODE_CONFIG_CONTENT`` into the
 # workspace config, so an inherited one could add a provider. An empty
 # object, not an empty string, because V2 parses any set content as JSON.
-# An inherited ``OPENCODE_CONFIG_DIR`` would move the global config dir, and
-# an inherited true project-disable flag would skip the workspace config.
+# An inherited ``OPENCODE_CONFIG_DIR`` would move the global config dir.
+# Both project-disable flags are true, so no repository config file reaches
+# a run (the run command sets them again). Both, because V2 reads them with
+# ``??`` and an empty first flag would hide a true second one.
 # ``run --standalone --format json`` takes the CLI path (cli/src/index.ts:145)
 # and the ``serve --stdio`` server path (cli/src/server-process.ts:39,123-125,
-# server/src/routes.ts:135). Those paths read the dir with a truthy check and
-# the flags with ``truthy()``, so an empty value acts as unset. The ``??``
+# server/src/routes.ts:135). Those paths read the dir with a truthy check, so
+# an empty value acts as unset. The ``??``
 # readers (util/src/global.ts:79, tui/src/mini/theme.ts:324) would keep an
 # empty dir, but this run never reaches them: both paths replace the default
 # Global layer, and only the interactive TUI loads the mini theme.
@@ -88,8 +107,8 @@ _PROTECTED_ENV = {
     "OPENCODE_CONFIG": "",
     "OPENCODE_CONFIG_CONTENT": "{}",
     "OPENCODE_CONFIG_DIR": "",
-    "OPENCODE_DISABLE_PROJECT_CONFIG": "",
-    "OPENCODE_CONFIG_PROJECT_DISABLE": "",
+    "OPENCODE_DISABLE_PROJECT_CONFIG": "true",
+    "OPENCODE_CONFIG_PROJECT_DISABLE": "true",
     "OPENCODE_API_KEY": "",
     "OPENAI_API_KEY": "",
     "ANTHROPIC_API_KEY": "",
@@ -192,6 +211,7 @@ def _opencode_v2_launch(
             }
         },
         "model": f"{PROVIDER}/{model}",
+        "instructions": OPENCODE_V2_INSTRUCTIONS,
     }
     if mcp_servers:
         # V2 2.2.7 reads servers from ``mcp.servers`` (packages/schema/src/config/mcp.ts),
@@ -207,8 +227,7 @@ def _opencode_v2_launch(
     # background service; ``--auto`` approves tool permissions with no prompt.
     run_command = (
         f'export PATH={_LOCAL_BIN}:"$PATH" && '
-        f'OPENCODE_CONFIG="${ENV_HARNESS_DIR}/{OPENCODE_V2_CONFIG_FILE}" '
-        f"{OPENCODE_V2_BINARY} run --standalone --format json --auto "
+        f"{_RUN_ENV}{OPENCODE_V2_BINARY} run --standalone --format json --auto "
         f'--model "{PROVIDER}/${ENV_MODEL}{variant}" -- {_PROMPT_ARG} < /dev/null'
     )
     env = _base_env(model, gateway)

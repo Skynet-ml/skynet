@@ -25,6 +25,22 @@ OPENCODE_VERSION = "1.18.27"
 # of every version (SKY-1099). ``OPENCODE_CONFIG`` names it, because OpenCode
 # looks for a project ``opencode.json`` only in the repository.
 OPENCODE_CONFIG_FILE = "opencode/opencode.json"
+# OpenCode 1.18.27 merges a project ``opencode.json`` and ``.opencode/`` after
+# ``OPENCODE_CONFIG`` (packages/opencode/src/config/config.ts:415-422), so a
+# repository file could turn off the gateway provider, block edits, add MCP
+# servers or move the provider URL. The run turns project config off, and also
+# passes the config as ``OPENCODE_CONFIG_CONTENT``, which merges after every
+# other source except account config (config.ts:482-489).
+_RUN_ENV = (
+    "OPENCODE_DISABLE_PROJECT_CONFIG=true "
+    f'OPENCODE_CONFIG="${ENV_HARNESS_DIR}/{OPENCODE_CONFIG_FILE}" '
+    f'OPENCODE_CONFIG_CONTENT="$(cat "${ENV_HARNESS_DIR}/{OPENCODE_CONFIG_FILE}")" '
+    # The flag also stops the project ``AGENTS.md`` lookup (session/instruction.ts:81,123), so the config
+    # names it by absolute path through ``{env:PWD}``. The step runs in the repository root.
+    'PWD="$PWD" '
+)
+# An absolute ``instructions`` entry still loads with project config off (session/instruction.ts:135-147).
+OPENCODE_INSTRUCTIONS = ["{env:PWD}/AGENTS.md"]
 # A protected sandbox has no route to the internet, so OpenCode must not try
 # to update itself or fetch models, default plugins or language servers.
 _PROTECTED_ENV = {
@@ -71,6 +87,7 @@ def _opencode_launch(
             }
         },
         "model": f"{PROVIDER}/{model}",
+        "instructions": OPENCODE_INSTRUCTIONS,
     }
     if mcp_servers:
         # The relay needs no sign-in, so ``oauth: false`` stops OpenCode from
@@ -88,10 +105,7 @@ def _opencode_launch(
         instructions_file="AGENTS.md",
         install_command=_npm_install("opencode", "opencode-ai", OPENCODE_VERSION),
         files={OPENCODE_CONFIG_FILE: json.dumps(config, indent=2)},
-        run_command=(
-            f'OPENCODE_CONFIG="${ENV_HARNESS_DIR}/{OPENCODE_CONFIG_FILE}" '
-            f'opencode run --format json --model "{PROVIDER}/${ENV_MODEL}" {_PROMPT_ARG}'
-        ),
+        run_command=f'{_RUN_ENV}opencode run --format json --model "{PROVIDER}/${ENV_MODEL}" {_PROMPT_ARG}',
         env=_base_env(model, gateway),
         parse_output=parse_opencode_output,
     )
