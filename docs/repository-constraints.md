@@ -1532,21 +1532,10 @@ mcp = "eval/.mcp.json"
   record shows the call as `refused`.
 - Each secret goes to one host only: the host of the `url` that uses it. A
   file that sends the same `${NAME}` to two hosts fails.
-- A `[proposer] mcp` server with `headers` owns its host alone. The edge
-  adds the headers only on the server's url path, but a path such as
-  `/team/../web` can still reach them. So the ShinkaEvolve agent editor
-  refuses to start when:
-  - two servers with `headers` use one host;
-  - a server with no `headers` uses the host of a server with `headers`;
-  - the proposer's network reaches that host: a `[proposer] network` entry,
-    or a package registry. A suffix entry such as `*.example.com` counts
-    when it matches the host, and also when the host is `example.com`
-    itself.
-
-  The check ignores case and a trailing dot, so `MCP.example.com.` is
-  `mcp.example.com`. To fix it, give each server with `headers` its own
-  host, or remove its `headers`, or remove the host from `[proposer]
-  network`.
+- In this version, no proposer reaches a `[proposer] mcp` server or its
+  `headers`. The harness step loads no MCP servers, so the setup check
+  refuses `[proposer] mcp` for every engine (see the proposer settings
+  above).
 - The run, not the repository, says where each user secret may go. Each
   secret in `target.repo.secrets` has `allowed_hosts`: up to 20 entries, each
   an exact host (`api.example.com`) or a suffix (`*.example.com`, which
@@ -1578,9 +1567,9 @@ Skynet enforces them in three places:
    this text and continues: "Illegal action. Read the repository rules in
    your brief. You cannot do this action. Do not repeat it, because it
    wastes time." This is
-   the same for the parent's check and for the sandbox's early checks:
-   AutoResearch `eval.sh` and the ShinkaEvolve file-edit check (model and agent
-   editors). A blocked version uses no scoring budget.
+   the same for the parent's check and for the ShinkaEvolve check in the
+   sandbox, which checks each version that a harness step leaves. A blocked
+   version uses no scoring budget.
 2. **Judge during the run.** About every 15 agent actions, a fast judge model
    reads the recent actions and the current diff against the rules. When it
    sees work that goes toward a violation, the agent's next scoring reply
@@ -1610,13 +1599,14 @@ characters, the version gets a scoring error. It is not marked illegal.
 
 Limits:
 
-- A ShinkaEvolve agent-editor block also arrives when the agent's session
-  ends. The whole version is refused, and the block text is the version's
-  error, which ShinkaEvolve keeps as the failed attempt's message.
-- Without a constraints file, the ShinkaEvolve agent editor still drops
-  changes outside the editable paths without a message, as before.
-- Without a constraints file, the sandbox checks keep their earlier messages,
-  which name the refused paths, and they write no `rule.block` event.
+- A ShinkaEvolve block arrives when the harness step ends. The whole
+  version is refused, and the block text is the version's error, which
+  ShinkaEvolve keeps as the failed attempt's message.
+- The ShinkaEvolve check skips the files that the version's `.gitignore`
+  ignores. The version does not keep those files.
+- Without a constraints file, the ShinkaEvolve check still refuses the whole
+  version. Its message names the refused path, and it writes no
+  `rule.block` event.
 - The fast judge counts each answered model call of the agent as one action.
   Its note arrives with the next scoring reply, not in the middle of a turn.
 - A version with no changes (the starting point) is not judged.
