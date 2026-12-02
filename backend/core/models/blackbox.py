@@ -704,19 +704,20 @@ class BlackboxProposer(BaseModel):
         return data
 
 
-# ShinkaEvolve's evolution knobs (island model, parent selection, mutation
-# mix, archive and inspirations, meta notes, parallelism). Every field defaults
-# to the upstream Sakana default, except ``use_text_feedback`` which is on so
-# scorer feedback reaches the mutation prompts. ``patch_diff``/``patch_full``/
-# ``patch_cross`` are the probabilities of each mutation kind and sum to 1.
-# ``novelty`` turns on duplicate rejection: proposals too close (by embedding)
-# to an existing version are judged by the first optimization model and
-# resampled when they add nothing new. ``editor`` picks how a version is
-# written: ``single_call`` is upstream's one model call answering with a
-# diff, full rewrite or crossover; ``agent`` runs a Pi coding agent (read,
-# search and edit tools only) on the parent's files in a scratch directory,
-# routed to the model the bandit picked, and the version is whatever it left
-# there. The patch mix is ignored in ``agent`` mode.
+# ShinkaEvolve's evolution knobs (island model, parent selection, archive and
+# inspirations, meta notes, parallelism). Every field defaults to the upstream
+# Sakana default, except ``use_text_feedback`` which is on so scorer feedback
+# reaches the mutation prompts. Every new version is a harness step that writes
+# whole files, so the settings carry no patch-type mix and no patch attempt
+# count (SKY-1113). Stored runs that still carry them load, because Pydantic
+# ignores unknown keys. ``novelty`` turns on duplicate rejection: proposals too
+# close (by embedding) to an existing version are judged by the first
+# optimization model and resampled when they add nothing new. ``editor`` picks
+# how a version is written: ``single_call`` is upstream's one model call
+# answering with a diff, full rewrite or crossover; ``agent`` runs a Pi coding
+# agent (read, search and edit tools only) on the parent's files in a scratch
+# directory, routed to the model the bandit picked, and the version is
+# whatever it left there.
 class BlackboxShinkaSettings(BaseModel):
     num_islands: int = Field(default=2, ge=1, le=8)
     migration_interval: int = Field(default=10, ge=1, le=100)
@@ -726,10 +727,6 @@ class BlackboxShinkaSettings(BaseModel):
     exploitation_alpha: float = Field(default=1.0, ge=0, le=10)
     exploitation_ratio: float = Field(default=0.2, ge=0, le=1)
     num_beams: int = Field(default=5, ge=1, le=20)
-    patch_diff: float = Field(default=0.6, ge=0, le=1)
-    patch_full: float = Field(default=0.3, ge=0, le=1)
-    patch_cross: float = Field(default=0.1, ge=0, le=1)
-    max_patch_attempts: int = Field(default=1, ge=1, le=10)
     max_patch_resamples: int = Field(default=3, ge=1, le=10)
     archive_size: int = Field(default=40, ge=1, le=500)
     num_archive_inspirations: int = Field(default=1, ge=0, le=10)
@@ -745,20 +742,6 @@ class BlackboxShinkaSettings(BaseModel):
     max_parallel_evaluations: int = Field(default=2, ge=1, le=8)
     max_parallel_proposals: int = Field(default=2, ge=1, le=8)
     editor: Literal["single_call", "agent"] = "single_call"
-
-    @model_validator(mode="after")
-    def _ensure_consistent(self) -> BlackboxShinkaSettings:
-        """Require a mutation mix that sums to 1.
-
-        Returns:
-            The validated settings instance.
-
-        Raises:
-            ValueError: When the three mutation probabilities do not sum to 1.
-        """
-        if abs(self.patch_diff + self.patch_full + self.patch_cross - 1.0) > 1e-6:
-            raise ValueError("patch_diff, patch_full and patch_cross must sum to 1.")
-        return self
 
 
 # ``auto`` explores every available engine on a budget slice, then continues

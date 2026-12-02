@@ -476,10 +476,6 @@ export interface BlackboxShinkaSettings {
   exploitation_alpha: number;
   exploitation_ratio: number;
   num_beams: number;
-  patch_diff: number;
-  patch_full: number;
-  patch_cross: number;
-  max_patch_attempts: number;
   max_patch_resamples: number;
   archive_size: number;
   num_archive_inspirations: number;

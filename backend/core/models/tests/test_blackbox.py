@@ -421,7 +421,6 @@ def test_shinka_settings_default_to_upstream_values() -> None:
     """Fill every ShinkaEvolve knob from the upstream defaults, with duplicate rejection off."""
     settings = BlackboxShinkaSettings()
 
-    assert (settings.patch_diff, settings.patch_full, settings.patch_cross) == (0.6, 0.3, 0.1)
     assert settings.num_islands == 2
     assert settings.parent_selection == "weighted"
     assert settings.novelty is False
@@ -429,28 +428,21 @@ def test_shinka_settings_default_to_upstream_values() -> None:
     assert settings.use_text_feedback is True
 
 
-@pytest.mark.parametrize(
-    "mix",
-    [
-        {"patch_diff": 0.5, "patch_full": 0.3, "patch_cross": 0.1},
-        {"patch_diff": 1.0, "patch_full": 0.1, "patch_cross": 0.0},
-    ],
-)
-def test_shinka_settings_require_a_mutation_mix_summing_to_one(mix: dict[str, float]) -> None:
-    """Reject mutation probabilities upstream would have to renormalize.
-
-    Args:
-        mix: Mutation probabilities that do not sum to 1.
-    """
-    with pytest.raises(ValidationError, match="must sum to 1"):
-        BlackboxShinkaSettings(**mix)
+_PATCH_SETTINGS = {"patch_diff": 0.5, "patch_full": 0.3, "patch_cross": 0.1, "max_patch_attempts": 5}
 
 
-def test_shinka_settings_accept_a_custom_mix_summing_to_one() -> None:
-    """Accept any mix whose probabilities sum to 1 within rounding."""
-    settings = BlackboxShinkaSettings(patch_diff=0.7, patch_full=0.2, patch_cross=0.1)
+def test_shinka_settings_drop_the_patch_settings_harness_steps_ignore() -> None:
+    """Carry no patch-type mix and no patch attempt count, since every version is a harness step."""
+    assert not set(_PATCH_SETTINGS) & set(BlackboxShinkaSettings.model_fields)
+    assert not set(_PATCH_SETTINGS) & set(BlackboxShinkaSettings.model_json_schema()["properties"])
 
-    assert settings.patch_diff == 0.7
+
+def test_shinka_settings_still_load_a_stored_run_with_patch_settings() -> None:
+    """Load a stored run that carries the removed patch settings, and drop them."""
+    settings = BlackboxShinkaSettings.model_validate({"num_islands": 3, **_PATCH_SETTINGS})
+
+    assert settings.num_islands == 3
+    assert not set(_PATCH_SETTINGS) & set(settings.model_dump())
 
 
 @pytest.mark.parametrize(
