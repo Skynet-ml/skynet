@@ -971,6 +971,53 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
     assert (caught.value.section, caught.value.key) == ("proposer", setting)
 
 
+@pytest.mark.parametrize(
+    ("engine", "proposer", "files", "message", "key"),
+    [
+        (
+            "gepa",
+            {"ralph": False},
+            _ENTRY_ONLY,
+            r"^GEPA runs its own proposer, so it cannot run these proposer settings: entry\. "
+            r"GEPA also does not read these proposer settings: ralph\.",
+            "entry",
+        ),
+        (
+            BLACKBOX_ENGINE_AUTORESEARCH,
+            {"max_candidates_per_iter": 5, "install_command": "npm ci"},
+            {"ascent.toml": _RUN_ONLY},
+            r"^AutoResearch does not read these proposer settings: max_candidates_per_iter\. "
+            r"The harness step also cannot apply these proposer settings: install_command\.",
+            "max_candidates_per_iter",
+        ),
+    ],
+)
+def test_one_refusal_names_every_proposer_setting_that_the_run_cannot_use(
+    engine: str,
+    proposer: dict[str, Any],
+    files: dict[str, str],
+    message: str,
+    key: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dropped loop setting and an engine or step refusal come in one message, so one fix is enough (SKY-1090).
+
+    Args:
+        engine: The single engine.
+        proposer: The request's proposer settings.
+        files: The fetched tree.
+        message: The start of the refusal.
+        key: The setting that the refusal names first.
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    payload = {**_payload("c" * 40), "strategy": {"mode": "single", "engine": engine}, "proposer": proposer}
+
+    with pytest.raises(ConstraintsError, match=message) as caught:
+        _stage_with(files, monkeypatch, payload=payload)
+
+    assert (caught.value.section, caught.value.key) == ("proposer", key)
+
+
 def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.MonkeyPatch) -> None:
     """An empty install command keeps the file's proposer, and staging clears it to ``None`` (SKY-753).
 

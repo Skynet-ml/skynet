@@ -712,26 +712,33 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
         mcp_servers=bool(proposer_role is not None and proposer_role.mcp_servers and not shinka_agent),
         services=bool(proposer_role is not None and proposer_role.services),
     )
-    if dropped := loop_tools.dropped_loop_settings(proposer, engine):
-        name = ENGINES[engine].label if engine in ENGINES else engine
-        raise ConstraintsError(
-            f"{name} does not read these proposer settings: {', '.join(dropped)}. Remove them, or choose another engine.",
-            section="proposer",
-            key=dropped[0],
-        )
+    dropped = loop_tools.dropped_loop_settings(proposer, engine)
     if not loop_tools.runs_harness_step(engine):
-        # Checked before the step's own rules, so the run never gets a harness fix that its engine cannot run.
+        # Checked before the step's own rules, so the run never gets a harness fix that its engine cannot run. The
+        # message also names the loop settings that the engine drops, so one refusal lists every setting to remove.
         named = _named_proposer_settings(environment, payload, mcp_servers=not shinka_agent)
         if named:
             name = ENGINES[engine].label if engine in ENGINES else "Auto"
             step_engines = " or ".join(ENGINES[step].label for step in sorted(loop_tools.HARNESS_STEP_ENGINES))
+            also = f" {name} also does not read these proposer settings: {', '.join(dropped)}." if dropped else ""
             raise ConstraintsError(
                 f"{name} runs its own proposer, so it cannot run these proposer settings: {', '.join(named)}."
-                f" Only a single {step_engines} run takes them yet. Remove them, or choose one of those"
-                " engines.",
+                f"{also} Only a single {step_engines} run takes the harness settings yet. Remove them, or choose"
+                " one of those engines.",
                 section="proposer",
                 key=named[0],
             )
+    if dropped:
+        name = ENGINES[engine].label if engine in ENGINES else engine
+        # A harness-step engine can drop a loop setting and refuse a step setting in the same run; one message
+        # names both, so the user fixes the run in one try.
+        also = f" The harness step also cannot apply these proposer settings: {', '.join(refused)}." if refused else ""
+        raise ConstraintsError(
+            f"{name} does not read these proposer settings: {', '.join(dropped)}.{also}"
+            " Remove them, or choose another engine.",
+            section="proposer",
+            key=dropped[0],
+        )
     if refused == ["mcp"]:
         raise ConstraintsError(harness_step_mcp_unsupported(proposer.harness), section="proposer", key="mcp")
     if "harness" in refused and proposer.harness in REGISTRY:
