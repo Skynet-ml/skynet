@@ -23,8 +23,8 @@ protected = ["bot/geocode/eval", "data/labels.csv"]
 command = "pip install -r requirements.txt"
 
 [proposer]
-# Optional. A markdown file of plain-language illegal approaches. Judge models
-# enforce them.
+# Optional. A markdown file of plain-language illegal approaches. The agent's
+# brief lists them, and the optional rule watch warns the agent about them.
 illegal = "docs/rules.md"
 # Optional. Extra hosts the proposer's box can reach, on top of the relay and
 # the package registries. [] means the relay only.
@@ -1376,7 +1376,7 @@ catch the failure in the program, as above, and let the metric score it.
 | `[run] image`, `[run] dockerfile`, `[metric] image`, `[metric] dockerfile` | The box opens from this image. The run builds a Dockerfile once from the start commit and checks each image with `ascent check --image` before the first version. A failure stops the run. See "Box images: image and dockerfile" above. |
 | `[run] vcpus`, `[metric] vcpus` | The size of the candidate box or the metric box: `1`, or an even number from 2 to 32. Another value fails the setup check. With no key, the box gets the run's default size. |
 | `instructions` | Not enforced. The agent reads the file in its brief. The scorer decides the score. |
-| `[proposer] illegal` | Enforced by judge models. See "Plain-language rules" below. |
+| `[proposer] illegal` | Listed in the agent's brief. The optional rule watch warns the agent. See "Plain-language rules" below. |
 | Rule files | The `instructions` file and every `illegal` file (in `[proposer]`, `[run]`, `[metric]` and `[target.<name>]`) are protected, so no version can change its own rules. |
 
 ## What fails the setup check
@@ -1561,7 +1561,7 @@ mcp = "eval/.mcp.json"
 
 The `[proposer] illegal` file holds up to 50 rules, each up to 500 characters. The
 agent's brief lists every rule at the start as "Rule 1", "Rule 2" and so on.
-Skynet enforces them in three places:
+Skynet uses them in two places:
 
 1. **Blocked versions.** When the path rules refuse a version, the agent gets
    this text and continues: "Illegal action. Read the repository rules in
@@ -1570,32 +1570,39 @@ Skynet enforces them in three places:
    the same for the parent's check and for the ShinkaEvolve check in the
    sandbox, which checks each version that a harness step leaves. A blocked
    version uses no scoring budget.
-2. **Judge during the run.** About every 15 agent actions, a fast judge model
-   reads the recent actions and the current diff against the rules. When it
-   sees work that goes toward a violation, the agent's next scoring reply
-   carries this note: "Check the rules in your brief. You are probably about
-   to break one of them: <reason>." The agent may continue.
-3. **Judge on each version.** Before the scorer runs, a stronger judge reads
-   the full diff of the version. When the diff breaks a rule, the version is
-   an "illegal approach": it gets a score of 0 and the judge's reason as its
-   feedback, and the scorer does not run. The version stays in the run
-   history with its score of 0, so later versions can learn from it. This is
-   the same for every optimizer.
+2. **Rule watch during the run.** The rule watch is off by default. A run
+   turns it on with its `rule_watch` setting: `enabled`, an optional
+   `model` and an optional `threshold` from 0 to 1. The watch runs only
+   when the file has rules or an intent. Every 15 agent actions, the watch
+   model reads the last 15 actions against the rules and the intent. It
+   answers `ok`, `breaks_rule` or `off_intent`, with a confidence. At or
+   above the threshold (default 0.7), a `breaks_rule` answer adds this note
+   to the agent's next scoring reply: "Check the rules in your brief. You
+   are probably about to break one of them: <reason>." An `off_intent`
+   answer adds a note about the intent. The agent may continue. The watch
+   never stops the run and never changes a score. No judge scores a
+   version: the final judge that gave a rule-breaking version a score of 0
+   is gone (SKY-349, which removed it because a wrong rejection lost real
+   improvements).
 
-Each block, note and rejection is a run-log event (`rule.block`,
-`rule.note`, `rule.rejection`) that names the rule and the reason. The run's
-Logs tab shows them. A block from the parent has the source `host`. A block
-from a sandbox check has the source `engine`. The judges read only the rules, the agent's actions and
-the diff. They never read the scorer's data or the test labels. Their model
-calls go through the run's metered model gateway on the managed key, so the
-run budget pays for them. Only the parent can call the judge routes.
+Each block, verdict and note is a run-log event (`rule.block`,
+`rule.verdict`, `rule.note`). The run's Logs tab shows them. A block from
+the parent has the source `host`. A block from a sandbox check has the
+source `engine`. The path rules record blocks also when the watch is off.
 
-The judge models default to the model catalog's best-value model (fast
-judge) and strongest model (final judge). Operators can set
-`RULE_WATCH_MODEL` and `RULE_JUDGE_MODEL` to override them. When a file has
-rules but the server has no managed model key, the setup check fails. When
-the final judge cannot give a clear answer, or a diff is longer than 400,000
-characters, the version gets a scoring error. It is not marked illegal.
+The watch reads only the rules, the intent and the agent's actions. An
+action is the tool calls of one agent model call: each tool's name and its
+input. The watch never reads tool results, the scorer's data or the test
+labels, and it gets no call that names `eval.sh`, `STATE.md` or `archive/`.
+The agent's own inputs can still quote a score. The watch model calls go
+through the run's metered model gateway on the managed key, so the run
+budget pays for them. Only the parent can call the watch route.
+
+The watch model defaults to the model catalog's best-value model. A run can
+name its own model, and operators can set `RULE_WATCH_MODEL`,
+`RULE_WATCH_ENABLED` and `RULE_WATCH_THRESHOLD` to change the server
+defaults. When the watch is on and the server has no managed model key, or
+the account allows only its own keys (BYOK only), the setup check fails.
 
 Limits:
 
@@ -1607,6 +1614,5 @@ Limits:
 - Without a constraints file, the ShinkaEvolve check still refuses the whole
   version. Its message names the refused path, and it writes no
   `rule.block` event.
-- The fast judge counts each answered model call of the agent as one action.
+- The watch counts each answered model call of the agent as one action.
   Its note arrives with the next scoring reply, not in the middle of a turn.
-- A version with no changes (the starting point) is not judged.
