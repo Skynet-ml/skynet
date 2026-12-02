@@ -2684,9 +2684,12 @@ def test_the_text_command_editor_files_a_version_with_named_parts(tmp_path: Path
     child = shinka_runner.pack_program({"system": "new rules", "user": "keep"})
     runner = _install_text_command_editor(tmp_path, _ProposalMailbox({"files": {"program.md": child}}), parts)
 
-    patch, _, success = asyncio.run(runner._run_patch_async(SimpleNamespace(code=parent), [], [], 3))
+    patch, meta, success = asyncio.run(runner._run_patch_async(SimpleNamespace(code=parent), [], [], 3))
 
     assert success is True
+    assert meta["model_name"] == _EDITOR_MODEL
+    assert runner.llm_selection.submitted == [_EDITOR_MODEL]
+    assert runner.llm_selection.costs == [(_EDITOR_MODEL, 0.0)]
     assert "+new rules" in patch
     assert "-old" in patch
     written = (tmp_path / "results" / "gen_3" / "main.md").read_text()
@@ -2706,6 +2709,7 @@ def test_the_text_command_editor_reports_an_unchanged_program(tmp_path: Path) ->
 
     assert (patch, success) == (None, False)
     assert "unchanged" in meta["last_error_msg"]
+    assert meta["error_attempt"] == "The command editor produced no new version"
     assert not (tmp_path / "results" / "gen_1").exists()
 
 

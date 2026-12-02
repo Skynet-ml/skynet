@@ -1551,7 +1551,7 @@ class CommandEditor:
             entry["agent_sessions"] += 1
 
     def tool_calls_for(self, generation: int) -> dict[str, Any] | None:
-        """Return the tool calls spent writing a generation, if the agent wrote it.
+        """Return the tool calls spent writing a generation, if a harness step wrote it.
 
         Args:
             generation: Upstream generation number.
@@ -1571,7 +1571,7 @@ class CommandEditor:
         top_k_inspirations: Sequence[Any],
         meta_recommendations: str | None,
     ) -> str:
-        """Build the agent's task from the same context upstream's mutation prompt holds.
+        """Build the harness step's task from the same context upstream's mutation prompt holds.
 
         Args:
             sampler: Upstream's prompt sampler.
@@ -1602,7 +1602,7 @@ class CommandEditor:
         return agent_prompt(system, user, repo=False)
 
     def fix_prompt(self, sampler: Any, incorrect: Any, ancestors: Sequence[Any]) -> str:
-        """Build the agent's task that repairs a version that failed to score (upstream's fix mode).
+        """Build the harness step's task that repairs a version that failed to score (upstream's fix mode).
 
         Args:
             sampler: Upstream's prompt sampler; repository mode replaced its ``sample_fix``.
@@ -1614,7 +1614,7 @@ class CommandEditor:
         """
         system, user, _ = sampler.sample_fix(incorrect_program=incorrect, ancestor_inspirations=list(ancestors))
         if self.bundle is not None:
-            # The bundle's fix prompt asks for an answer with file blocks; the agent edits the files instead.
+            # The bundle's fix prompt asks for an answer with file blocks; the harness step edits the files instead.
             answer = shinka_bundle._OPEN_FORMAT.format(
                 files=shinka_bundle.MAX_OPEN_FILES, rounds=shinka_bundle.OPEN_ROUNDS
             )
@@ -1737,7 +1737,7 @@ class CommandEditor:
             ``(code, unified_diff, changed_files)``.
 
         Raises:
-            ValueError: When the agent changed nothing, broke the program's
+            ValueError: When the harness step changed nothing, broke the program's
                 structure, or, under a constraints file, changed a path the
                 rules forbid.
         """
@@ -1829,7 +1829,7 @@ def install_agent_editor(editor: CommandEditor, runner: Any) -> None:
         """Run one harness step on a parent and report it as upstream reports one patch.
 
         Args:
-            build_prompt: Builds the agent's task.
+            build_prompt: Builds the harness step's task.
             parent_program: Version being edited.
             generation: Generation the new version is filed under.
             patch_type: The patch type upstream files the version under.
@@ -1873,7 +1873,7 @@ def install_agent_editor(editor: CommandEditor, runner: Any) -> None:
             "llm_result": None,
         }
         if report.get("code") is None:
-            meta["error_attempt"] = "The agent editor produced no new version"
+            meta["error_attempt"] = "The command editor produced no new version"
             meta["last_error_msg"] = report.get("error")
             return None, meta, False
         diff_summary: dict[str, Any] = {}
@@ -2206,7 +2206,7 @@ class ProgramScorer:
         if not failed and len(unscored) == len(results):
             failed = unscored
         if failed:
-            # Upstream shows an incorrect program's text feedback to the agent
+            # Upstream shows an incorrect program's text feedback to the harness step
             # that fixes it, so the failure text (for example "Run failed:
             # <traceback>") reaches the proposer (SKY-751).
             texts = []
@@ -2260,7 +2260,7 @@ class LineageReporter:
             mailbox: Parent transport progress is written to.
             scorer: Scorer holding every scored version.
             db_path: Upstream's program database.
-            editor: The agent editor, whose tool calls each version reports.
+            editor: The command editor, whose tool calls each version reports.
         """
         self.mailbox = mailbox
         self.editor = editor
