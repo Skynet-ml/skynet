@@ -38,7 +38,8 @@ export function tailLines(file: string, maxLines = TAIL_LINES, maxBytes = TAIL_B
 
 // A name that says the value is a secret, then "=" or ":", for NAME=value pairs.
 const SECRET_NAME = String.raw`\b([A-Za-z0-9_]*(?:key|token|secret|password|passwd|cookie)[A-Za-z0-9_]*["']?\s*[=:]\s*)`;
-const QUOTED_SECRET = new RegExp(`${SECRET_NAME}(["'])(?:(?!\\2)[^\\r\\n])*\\2`, "gi");
+// A quoted value ends at its closing quote, or at the line end when the quote never closes.
+const QUOTED_SECRET = new RegExp(String.raw`${SECRET_NAME}(["'])(?:\\.|(?!\2)[^\\\r\n])*(?:\2|$)`, "gim");
 const BARE_SECRET = new RegExp(`${SECRET_NAME}[^\\s"',}]+`, "gi");
 // Token shapes that carry no name: Anthropic and OpenAI keys, GitHub tokens, JWTs, Slack tokens.
 const TOKEN_SHAPES = new RegExp(

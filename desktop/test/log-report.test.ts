@@ -70,6 +70,8 @@ describe("redact", () => {
   it("masks a quoted secret up to its closing quote", () => {
     expect(redact('password = "two words" next')).toBe('password = "***" next');
     expect(redact(`{"api_key": 'a b c'}`)).toBe(`{"api_key": '***'}`);
+    expect(redact('password="no closing quote\nnext line')).toBe('password="***"\nnext line');
+    expect(redact('token="a\\"b c" end')).toBe('token="***" end');
   });
 
   it("masks email addresses", () => {
