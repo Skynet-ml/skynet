@@ -1727,7 +1727,7 @@ class CommandEditor:
         return report
 
     def _collect(self, parent_code: str, workspace: Path) -> tuple[str, str, int]:
-        """Read the version the agent left back into a program.
+        """Read the version the harness step left back into a program.
 
         Args:
             parent_code: The parent's program text or bundle.
@@ -1804,16 +1804,16 @@ class CommandEditor:
 
 
 def install_agent_editor(editor: CommandEditor, runner: Any) -> None:
-    """Make upstream write every new version, and every repair, with the agent editor.
+    """Make upstream write every new version, and every repair, with the command editor.
 
     Only the patch steps change: upstream still picks the parent,
     inspirations and model (its bandit), and files, scores and selects the
-    version the agent leaves exactly as it would one model call's patch.
+    version the harness step leaves exactly as it would one model call's patch.
     A repair of a failed version (upstream's fix mode) writes a version too,
-    so it is an agent session as well (SKY-1095).
+    so it is a harness step as well (SKY-1095).
 
     Args:
-        editor: The run's agent editor.
+        editor: The run's command editor.
         runner: The constructed upstream ``ShinkaEvolveRunner``.
     """
 
