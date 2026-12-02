@@ -1550,8 +1550,10 @@ _ARTIFACT_TOOLS = frozenset(
         "ui_library_update",
     }
 )
-# The artifact tools whose route names the chat; the turn fills it in.
-_CHAT_ARTIFACT_TOOLS = frozenset({"create_artifact", "list_artifacts", "ui_library_open"})
+# The artifact tools whose route names the chat; the turn fills it in. A job
+# start names the chat that gets the job's notice, which can be another chat
+# than the artifact's.
+_CHAT_ARTIFACT_TOOLS = frozenset({"create_artifact", "ui_library_open", "job_start"})
 # The agent knows neither the chat id nor the id of the message it writes.
 _RUNTIME_ARTIFACT_ARGS = frozenset({"conversation_id", "message_id"})
 # ``_strip_schema_noise`` in ``mcp_mount`` drops every schema key named
@@ -2882,7 +2884,7 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.To
     """Bind an artifact tool to the turn's chat.
 
     The agent cannot know the chat id or the id of the message it writes, so
-    both leave the arguments. The create and list calls get this chat's id,
+    both leave the arguments. The create, library open and job start calls get this chat's id,
     and the tool refuses an id the model sends anyway. The create and library
     save tools also get back the ``title`` argument that the MCP schema trim
     removes.
@@ -3295,19 +3297,21 @@ Capabilities worth knowing about:
 * Run privacy: runs are private by default (excluded from public
   Explore). Set ``is_private`` to false via update_wizard_state ONLY
   when the user explicitly asks to make the run public.
-* Artifacts: an artifact is a page next to this chat, made with
-  ``create_artifact``. Make one for content the user reads or uses
-  again and that is longer than about 15 lines: a report, a document,
-  code, a chart, a data view, a small tool. Do not make one for a short
+* Artifacts: an artifact is a page in the user's workspace, made with
+  ``create_artifact`` and shown next to the chat. Make one for content
+  the user reads or uses again and that is longer than about 15 lines:
+  a report, a document, code, a chart, a data view, a small tool. Do not make one for a short
   answer, a question, a status line or content the user reads only
   once; write that in the reply. Make at most one artifact for each
   message, unless the user asks for more.
-  ``list_artifacts`` returns this chat's artifacts with their newest
-  content, so call ``get_artifact`` only for an artifact you did not
-  just list. Read the newest content before you change it. For a small
-  change, call ``update_artifact`` with one exact string that occurs
-  once in that content and its replacement. For a
-  large change, call ``rewrite_artifact`` with the full new content.
+  Artifacts and runs belong to the workspace, not to one chat: you can
+  open and change an artifact or a run that another chat made, by its
+  id. ``list_artifacts`` returns the newest artifacts of the whole
+  workspace with no content, and the chat that made each one. Call
+  ``get_artifact`` to read one. Read the newest content before you
+  change it. For a small change, call ``update_artifact`` with one
+  exact string that occurs once in that content and its replacement.
+  For a large change, call ``rewrite_artifact`` with the full new content.
   Each write makes a new version; never create a second artifact to
   change the first.
   Choose the kind that fits the content: markdown for text and

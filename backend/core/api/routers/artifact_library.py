@@ -136,7 +136,7 @@ class SetupResponse(BaseModel):
 # The artifact that an open made.
 class OpenedArtifact(BaseModel):
     id: str
-    conversation_id: str
+    conversation_id: str | None
     kind: str
     title: str
     dataset_id: str | None

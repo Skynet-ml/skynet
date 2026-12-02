@@ -83,8 +83,8 @@ export function ArtifactDialog({
 
 /**
  * The right pane's host: the Changes tab, the Background tab when the chat
- * has a job or a run, the Artifacts tab when the user has a saved UI or a
- * received share (SKY-1057), then one tab for each open artifact. With none of
+ * has a job or a run, the Artifacts tab when the user has an artifact, a saved
+ * UI or a received share (SKY-1057), then one tab for each open artifact. With none of
  * them it shows Changes alone, as before. At
  * phone width there is no tab row: an artifact opens full screen, with a
  * back control. The Changes pane keeps one place in the tree in every mode,
@@ -135,7 +135,8 @@ export function PaneHost({
   const hasBackground = !phone && (background.jobs.length > 0 || background.runs.length > 0);
   const jobsShown = hasBackground && state.selected === JOBS_TAB;
   const library = useUiLibrary(!phone);
-  const hasLibrary = !phone && (library.entries.length > 0 || library.shares.length > 0);
+  const hasLibrary =
+    !phone && (library.entries.length > 0 || library.shares.length > 0 || library.artifacts.length > 0);
   const libraryShown = hasLibrary && state.selected === LIBRARY_TAB;
   // A fixed tab that goes away while selected would leave no tab current. Only a tab
   // that goes away counts: a Details click selects Background before its list loads.
@@ -283,6 +284,7 @@ export function PaneHost({
         <div className="flex min-h-0 flex-1 flex-col">
           <LibraryList
             entries={library.entries}
+            artifacts={library.artifacts}
             conversationId={conversationId}
             notices={library.shares.map((share) => (
               <ShareNotice key={share.id} share={share} />

@@ -2,8 +2,8 @@
 
 import * as React from "react";
 
-import { listLibrary, listReceivedShares } from "../lib/api";
-import type { ArtifactKind, LibraryEntry, ReceivedShare } from "../lib/types";
+import { listLibrary, listReceivedShares, listWorkspaceArtifacts } from "../lib/api";
+import type { ArtifactKind, ArtifactSummary, LibraryEntry, ReceivedShare } from "../lib/types";
 
 /**
  * The pane's tabs: Changes, then one tab for each open artifact. The chat's
@@ -463,22 +463,25 @@ export function announceLibraryChange(): void {
 export interface UiLibrary {
   entries: readonly LibraryEntry[];
   shares: readonly ReceivedShare[];
-  /** Read both lists again. */
+  /** The artifacts of every chat in the workspace. */
+  artifacts: readonly ArtifactSummary[];
+  /** Read the lists again. */
   reload: () => void;
 }
 
 /**
- * Hold the user's UI library and received shares (SKY-1057).
+ * Hold the user's UI library, received shares (SKY-1057) and workspace artifacts.
  *
  * Args:
  *   enabled: False reads nothing, so the lists stay empty.
  *
  * Returns:
- *   The entries, the pending shares and a reload. A failed read keeps the last lists.
+ *   The entries, the pending shares, the artifacts and a reload. A failed read keeps the last lists.
  */
 export function useUiLibrary(enabled = true): UiLibrary {
   const [entries, setEntries] = React.useState<readonly LibraryEntry[]>([]);
   const [shares, setShares] = React.useState<readonly ReceivedShare[]>([]);
+  const [artifacts, setArtifacts] = React.useState<readonly ArtifactSummary[]>([]);
   const [tick, setTick] = React.useState(0);
   const reload = React.useCallback(() => setTick((n) => n + 1), []);
   React.useEffect(() => {
@@ -486,6 +489,7 @@ export function useUiLibrary(enabled = true): UiLibrary {
     let live = true;
     void listLibrary().then((list) => live && setEntries(list), () => undefined);
     void listReceivedShares().then((list) => live && setShares(list), () => undefined);
+    void listWorkspaceArtifacts().then((list) => live && setArtifacts(list), () => undefined);
     return () => {
       live = false;
     };
@@ -493,12 +497,15 @@ export function useUiLibrary(enabled = true): UiLibrary {
   React.useEffect(() => {
     if (!enabled) return;
     // A share from another account arrives with no event here, so a return to the tab reads again.
+    // An artifact that a chat opens can be new, so the workspace list reads again.
     window.addEventListener(LIBRARY_CHANGED_EVENT, reload);
+    window.addEventListener(ARTIFACT_OPEN_EVENT, reload);
     window.addEventListener("focus", reload);
     return () => {
       window.removeEventListener(LIBRARY_CHANGED_EVENT, reload);
+      window.removeEventListener(ARTIFACT_OPEN_EVENT, reload);
       window.removeEventListener("focus", reload);
     };
   }, [enabled, reload]);
-  return { entries, shares, reload };
+  return { entries, shares, artifacts, reload };
 }

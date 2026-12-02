@@ -85,6 +85,11 @@ class ArtifactJobStartRequest(ArtifactJobSpec):
     artifact_id: str = Field(
         min_length=1, max_length=MAX_ARTIFACT_ID_CHARS, description="The artifact whose budget the job uses."
     )
+    conversation_id: str | None = Field(
+        default=None,
+        max_length=MAX_ARTIFACT_ID_CHARS,
+        description="The chat that starts the job and gets its notice; the artifact's chat when left out.",
+    )
 
 
 # The body of ``POST /artifact-jobs/{id}/messages``.
@@ -249,7 +254,7 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
         The queued job.
 
     Raises:
-        DomainError: 404 for a foreign artifact; 422 ``artifacts.jobs.max_runtime``
+        DomainError: 404 for a foreign artifact or chat; 422 ``artifacts.jobs.max_runtime``
             above 6 hours, ``artifacts.jobs.bad_request`` for a missing
             command, prompt or model, or ``artifacts.jobs.bad_files``; 422 or
             503 for the model as :func:`model_route` says; 402
@@ -288,7 +293,7 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
             raise DomainError("billing.insufficient_funds", status=402)
         raise DomainError("artifacts.bridge.budget_needed", status=409, default_cap_cents=DEFAULT_CAP_CENTS)
     try:
-        return ArtifactJobStore(engine).create(user.username, body.artifact_id, request)
+        return ArtifactJobStore(engine).create(user.username, body.artifact_id, request, body.conversation_id)
     except ArtifactNotFoundError:
         raise _artifact_not_found() from None
     except ArtifactTextUnstorableError:

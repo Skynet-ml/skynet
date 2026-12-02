@@ -12,7 +12,8 @@ export type ArtifactKind =
 
 export interface Artifact {
   id: string;
-  conversation_id: string;
+  /** The chat that made it; null after that chat is deleted. */
+  conversation_id: string | null;
   kind: ArtifactKind;
   title: string;
   dataset_id: string | null;
@@ -20,6 +21,19 @@ export interface Artifact {
   latest_version: number;
   /** The latest version's content. */
   content: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One row of the workspace list: an artifact from any chat, without its content. */
+export interface ArtifactSummary {
+  id: string;
+  /** The chat that made it; null after that chat is deleted. */
+  conversation_id: string | null;
+  conversation_title: string | null;
+  kind: ArtifactKind;
+  title: string;
+  latest_version: number;
   created_at: string;
   updated_at: string;
 }
@@ -139,7 +153,7 @@ export interface LibraryOpenResult {
   missing_columns: string[];
   artifact: {
     id: string;
-    conversation_id: string;
+    conversation_id: string | null;
     kind: ArtifactKind;
     title: string;
     dataset_id: string | null;

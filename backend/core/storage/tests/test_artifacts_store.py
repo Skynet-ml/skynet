@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, Update, create_engine, event, func, select
+from sqlalchemy import Engine, Update, create_engine, event, func, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -52,8 +52,8 @@ from ..artifacts import (
     _lock_user_library,
     artifact_head,
     claim_runtime_build,
-    delete_conversation_artifacts,
     find_runtime_job,
+    release_conversation_artifacts,
     save_runtime_job,
 )
 from ..models import (
@@ -228,7 +228,6 @@ def test_unstorable_text_is_refused(engine: Engine, bad: str) -> None:
         store.update(_OWNER, created.id, old_string="x", new_string=bad)
     with pytest.raises(ArtifactNotFoundError):
         store.get(_OWNER, bad)
-    assert store.list_for_conversation(_OWNER, bad) == []
     assert store.get(_OWNER, created.id).latest_version == 1
 
 
@@ -246,18 +245,33 @@ def test_another_account_cannot_read_or_change(engine: Engine) -> None:
     ):
         with pytest.raises(ArtifactNotFoundError):
             call()
-    assert store.list_for_conversation(_OTHER, "chat-owner") == []
+    assert store.list_summaries(_OTHER) == []
     assert store.get(_OWNER, created.id).latest_version == 1
 
 
-def test_list_for_conversation_returns_newest_content(engine: Engine) -> None:
-    """The list holds each artifact of the chat with its newest content."""
+def test_list_summaries_holds_the_artifacts_of_every_chat(engine: Engine) -> None:
+    """The workspace list holds the owner's artifacts from all chats, newest change first."""
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-owner-2", username=_OWNER, title="Second"))
+        session.commit()
     store = ArtifactStore(engine)
     first = store.create(_OWNER, conversation_id="chat-owner", kind="markdown", title="a", content="1")
+    second = store.create(_OWNER, conversation_id="chat-owner-2", kind="html", title="b", content="<p/>")
+    store.create(_OTHER, conversation_id="chat-other", kind="code", title="c", content="x")
     store.rewrite(_OWNER, first.id, content="2")
-    store.create(_OWNER, conversation_id="chat-owner", kind="html", title="b", content="<p/>")
-    listed = store.list_for_conversation(_OWNER, "chat-owner")
-    assert [(r.title, r.content, r.latest_version) for r in listed] == [("a", "2", 2), ("b", "<p/>", 1)]
+    with Session(engine) as session:
+        session.execute(
+            update(ArtifactModel)
+            .where(ArtifactModel.id == second.id)
+            .values(updated_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+        session.commit()
+    listed = store.list_summaries(_OWNER)
+    assert [(r.id, r.conversation_id, r.conversation_title, r.kind, r.title, r.latest_version) for r in listed] == [
+        (first.id, "chat-owner", "t", "markdown", "a", 2),
+        (second.id, "chat-owner-2", "Second", "html", "b", 1),
+    ]
+    assert [r.id for r in store.list_summaries(_OWNER, limit=1)] == [first.id]
 
 
 def test_delete_removes_every_child_row(engine: Engine) -> None:
@@ -273,19 +287,23 @@ def test_delete_removes_every_child_row(engine: Engine) -> None:
         store.get_version(_OWNER, created.id, 1)
 
 
-def test_delete_conversation_artifacts_keeps_other_chats(engine: Engine) -> None:
-    """Deleting a chat's artifacts leaves the artifacts of other chats."""
+def test_release_conversation_artifacts_keeps_the_artifacts(engine: Engine) -> None:
+    """A chat delete keeps its artifacts and their rows; only the chat link becomes empty."""
     store = ArtifactStore(engine)
-    gone = store.create(_OWNER, conversation_id="chat-owner", kind="code", title="t", content="x")
-    kept = store.create(_OTHER, conversation_id="chat-other", kind="code", title="t", content="y")
-    _add_children(engine, gone.id, _OWNER)
+    released = store.create(_OWNER, conversation_id="chat-owner", kind="code", title="t", content="x")
+    other = store.create(_OTHER, conversation_id="chat-other", kind="code", title="t", content="y")
+    _add_children(engine, released.id, _OWNER)
     with Session(engine) as session:
-        delete_conversation_artifacts(session, ["chat-owner"])
+        assert release_conversation_artifacts(session, ["chat-owner"]) == 1
+        session.delete(session.get(AgentConversationModel, "chat-owner"))
         session.commit()
-    with Session(engine) as session:
-        assert list(session.scalars(select(ArtifactModel.id))) == [kept.id]
-        assert list(session.scalars(select(ArtifactVersionModel.artifact_id))) == [kept.id]
-        assert session.scalar(select(func.count()).select_from(ArtifactStorageModel)) == 0
+    assert store.get(_OWNER, released.id).conversation_id is None
+    assert store.get(_OTHER, other.id).conversation_id == "chat-other"
+    assert _count(engine, ArtifactStorageModel) == 1
+    [summary] = store.list_summaries(_OWNER)
+    assert (summary.id, summary.conversation_id, summary.conversation_title) == (released.id, None, None)
+    store.rewrite(_OWNER, released.id, content="z")
+    assert store.get(_OWNER, released.id).latest_version == 2
 
 
 def test_account_deletion_removes_the_accounts_artifacts(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1110,6 +1128,35 @@ def test_the_chat_filter_lists_only_that_chats_jobs_and_keeps_ended_ones(engine:
     assert [(job.id, job.status) for job in listed] == [(second.id, "queued"), (first.id, "stopped")]
     assert jobs.list_jobs(_OTHER, conversation_id="chat-owner") == []
     assert jobs.list_jobs(_OWNER, conversation_id="chat-other") == []
+
+
+def test_a_job_that_another_chat_starts_reports_to_that_chat(engine: Engine) -> None:
+    """A job started from another chat lists and notices there; after that chat's delete, in the artifact's chat."""
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-owner-2", username=_OWNER, title="t"))
+        session.commit()
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    with pytest.raises(ArtifactNotFoundError):
+        jobs.create(_OWNER, artifact_id, _SCRIPT, "chat-other")
+    with pytest.raises(ArtifactNotFoundError):
+        jobs.create(_OWNER, artifact_id, _SCRIPT, "bad\x00id")
+    started = jobs.create(_OWNER, artifact_id, _SCRIPT, "chat-owner-2")
+    assert [job.id for job in jobs.list_jobs(_OWNER, conversation_id="chat-owner-2")] == [started.id]
+    assert jobs.list_jobs(_OWNER, conversation_id="chat-owner") == []
+    jobs.stop(_OWNER, started.id)
+    assert [notice.conversation_id for notice in _notices(engine)] == ["chat-owner-2"]
+    assert jobs.take_notices(_OWNER, "chat-owner") == []
+    assert [job.id for job in jobs.take_notices(_OWNER, "chat-owner-2")] == [started.id]
+
+    moved = jobs.create(_OWNER, artifact_id, _SCRIPT, "chat-owner-2")
+    with Session(engine) as session:
+        release_conversation_artifacts(session, ["chat-owner-2"])
+        session.delete(session.get(AgentConversationModel, "chat-owner-2"))
+        session.commit()
+    assert {job.id for job in jobs.list_jobs(_OWNER, conversation_id="chat-owner")} == {moved.id, started.id}
+    jobs.stop(_OWNER, moved.id)
+    assert [job.id for job in jobs.take_notices(_OWNER, "chat-owner")] == [moved.id]
 
 
 def _chat_run(engine: Engine, run_id: str, username: str, chat: str, *, minutes_ago: int = 0) -> None:

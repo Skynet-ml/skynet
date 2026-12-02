@@ -149,6 +149,19 @@ def test_start_returns_the_queued_job_at_once(harness: _Harness) -> None:
     assert harness.client.get(f"/artifact-jobs/{job['id']}").json()["status"] == "queued"
 
 
+def test_a_start_from_another_chat_lists_in_that_chat(harness: _Harness) -> None:
+    """A start that names the caller's other chat lists there; another user's chat is not found."""
+    with Session(harness.store.engine) as session:
+        session.add(AgentConversationModel(id="chat-a2", username="alice", title="a2"))
+        session.commit()
+    artifact_id = harness.artifact()
+    assert harness.start(artifact_id, conversation_id="chat-b").status_code == 404
+    job_id = harness.start(artifact_id, conversation_id="chat-a2").json()["id"]
+    for chat, expected in (("chat-a2", [job_id]), ("chat-a", [])):
+        listed = harness.client.get("/artifact-jobs", params={"conversation_id": chat}).json()
+        assert [row["id"] for row in listed] == expected
+
+
 def test_network_is_off_by_default(harness: _Harness) -> None:
     """A script job starts with no network unless the start turns it on."""
     assert harness.start(harness.artifact()).json()["network"] is False

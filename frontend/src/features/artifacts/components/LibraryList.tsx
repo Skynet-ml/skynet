@@ -17,7 +17,7 @@ import {
   renameLibraryEntry,
   saveToLibrary,
 } from "../lib/api";
-import type { ArtifactKind, LibraryEntry } from "../lib/types";
+import type { ArtifactKind, ArtifactSummary, LibraryEntry } from "../lib/types";
 import { kindLabel, titleDir } from "./ArtifactHeader";
 
 /** The message for a failed library or share request. */
@@ -233,17 +233,60 @@ function EntryRow({ entry, conversationId }: { entry: LibraryEntry; conversation
   );
 }
 
+/** One artifact of the workspace. Open shows this same artifact in the pane, not a copy. */
+function ArtifactRow({ artifact }: { artifact: ArtifactSummary }) {
+  return (
+    <li data-artifact={artifact.id} className="flex flex-col gap-1.5 border-b border-border/60 px-3 py-2.5">
+      <div className="flex items-center gap-2">
+        <div dir={titleDir(artifact.title)} className="flex min-w-0 flex-1 items-baseline gap-2">
+          <span className="truncate text-sm font-medium text-foreground">
+            {artifact.title || msg("artifacts.untitled")}
+          </span>
+          <span dir="auto" className="shrink-0 text-xs text-muted-foreground">
+            {kindLabel(artifact.kind)}
+          </span>
+        </div>
+        <Button
+          variant="outline"
+          size="xs"
+          className="shrink-0"
+          onClick={() => openArtifact({ id: artifact.id, title: artifact.title, kind: artifact.kind })}
+        >
+          {msg("artifacts.library.open")}
+        </Button>
+      </div>
+      <p className="truncate text-xs text-muted-foreground">
+        {formatMsg("artifacts.library.changed", { when: formatRelativeTime(artifact.updated_at) })}
+        {" · "}
+        <bdi>
+          {artifact.conversation_id
+            ? formatMsg("artifacts.library.from_chat", {
+                title: artifact.conversation_title || msg("artifacts.untitled"),
+              })
+            : msg("artifacts.library.chat_deleted")}
+        </bdi>
+      </p>
+    </li>
+  );
+}
+
+const sectionHeading = "px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground";
+
 /**
- * The pane's Artifacts tab (SKY-1057): the user's saved UIs with their name,
- * kind and last change. Open makes a new artifact of this chat from the
+ * The pane's Artifacts tab: the artifacts of every chat in the workspace, then
+ * the user's saved UIs (SKY-1057). An artifact opens as itself, so any chat can
+ * change it. A saved UI's Open makes a new artifact of this chat from the
  * entry's newest version; rename and delete change only the library.
  */
 export function LibraryList({
   entries,
+  artifacts = [],
   conversationId,
   notices,
 }: {
   entries: readonly LibraryEntry[];
+  /** The artifacts of every chat, the newest change first. */
+  artifacts?: readonly ArtifactSummary[];
   /** The chat an open adds the artifact to; null disables Open. */
   conversationId: string | null;
   /** The received shares, above the list. */
@@ -252,6 +295,17 @@ export function LibraryList({
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
       {notices}
+      {artifacts.length > 0 && (
+        <>
+          <h3 className={sectionHeading}>{msg("artifacts.library.workspace_label")}</h3>
+          <ul aria-label={msg("artifacts.library.workspace_label")}>
+            {artifacts.map((artifact) => (
+              <ArtifactRow key={artifact.id} artifact={artifact} />
+            ))}
+          </ul>
+          <h3 className={sectionHeading}>{msg("artifacts.library.label")}</h3>
+        </>
+      )}
       {entries.length === 0 ? (
         <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.library.empty")}</p>
       ) : (

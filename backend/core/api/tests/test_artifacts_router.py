@@ -21,7 +21,6 @@ from sqlalchemy.pool import StaticPool
 from ...storage.artifacts import MAX_CONTENT_BYTES
 from ...storage.models import (
     AgentConversationModel,
-    ArtifactModel,
     ArtifactVersionModel,
     Base,
     DatasetModel,
@@ -178,8 +177,34 @@ def test_create_get_and_list(harness: _Harness) -> None:
     assert created["dataset_id"] == "ds-alice"
     assert created["budget_cap_cents"] is None
     assert harness.client.get(f"/artifacts/{created['id']}").json() == created
-    listed = harness.client.get("/artifacts", params={"conversation_id": "chat-a"}).json()
-    assert [a["id"] for a in listed] == [created["id"]]
+    listed = harness.client.get("/artifacts").json()
+    assert listed == [
+        {
+            "id": created["id"],
+            "conversation_id": "chat-a",
+            "conversation_title": "a",
+            "kind": "markdown",
+            "title": "Notes",
+            "latest_version": 1,
+            "created_at": created["created_at"],
+            "updated_at": created["updated_at"],
+        }
+    ]
+
+
+def test_list_holds_the_artifacts_of_every_chat_of_the_caller(harness: _Harness) -> None:
+    """The list needs no chat id: it holds the caller's artifacts from all chats and no other account's."""
+    with Session(harness.store.engine) as session:
+        session.add(AgentConversationModel(id="chat-a2", username="alice", title="a2"))
+        session.commit()
+    first = harness.create()["id"]
+    second = harness.create(conversation_id="chat-a2")["id"]
+    harness.user = _BOB
+    bobs = harness.create(conversation_id="chat-b")["id"]
+    assert [a["id"] for a in harness.client.get("/artifacts").json()] == [bobs]
+    harness.user = _ALICE
+    listed = harness.client.get("/artifacts").json()
+    assert {(a["id"], a["conversation_id"]) for a in listed} == {(first, "chat-a"), (second, "chat-a2")}
 
 
 def test_rewrite_update_and_versions(harness: _Harness) -> None:
@@ -265,7 +290,7 @@ def test_unstorable_text_is_422(harness: _Harness, bad: str) -> None:
         response = harness.post_escaped(path, body)
         assert (response.status_code, response.json()["code"]) == (422, code), body
     assert harness.client.get(f"/artifacts/{aid}").json()["latest_version"] == 1
-    assert [a["id"] for a in harness.client.get("/artifacts", params={"conversation_id": "chat-a"}).json()] == [aid]
+    assert [a["id"] for a in harness.client.get("/artifacts").json()] == [aid]
 
 
 @pytest.mark.parametrize(
@@ -294,7 +319,7 @@ def test_create_binds_only_an_owned_dataset(
         assert response.json()["dataset_id"] == "ds-alice"
     else:
         assert response.json()["code"] == "dataset.library.not_found"
-        assert harness.client.get("/artifacts", params={"conversation_id": "chat-a"}).json() == []
+        assert harness.client.get("/artifacts").json() == []
 
 
 def test_another_account_gets_404(harness: _Harness) -> None:
@@ -313,7 +338,7 @@ def test_another_account_gets_404(harness: _Harness) -> None:
         ),
     ]
     assert [r.status_code for r in responses] == [404] * 7
-    assert harness.client.get("/artifacts", params={"conversation_id": "chat-a"}).json() == []
+    assert harness.client.get("/artifacts").json() == []
     harness.user = _ALICE
     assert harness.client.get(f"/artifacts/{aid}").json()["latest_version"] == 1
 
@@ -328,17 +353,20 @@ def test_delete_removes_the_artifact(harness: _Harness) -> None:
 
 
 @pytest.mark.parametrize("bulk", [False, True])
-def test_deleting_the_chat_deletes_its_artifacts(harness: _Harness, bulk: bool) -> None:
-    """Deleting a chat, alone or in bulk, deletes its artifacts and their versions."""
-    harness.create()
+def test_deleting_the_chat_keeps_its_artifacts(harness: _Harness, bulk: bool) -> None:
+    """Deleting a chat, alone or in bulk, keeps its artifacts; they lose only the chat link."""
+    aid = harness.create()["id"]
     if bulk:
         response = harness.client.post("/agent/conversations/bulk-delete", json={"ids": ["chat-a"]})
         assert response.json()["deleted"] == ["chat-a"]
     else:
         assert harness.client.delete("/agent/conversations/chat-a").status_code == 204
-    with Session(harness.store.engine) as session:
-        assert session.scalar(select(func.count()).select_from(ArtifactModel)) == 0
-        assert session.scalar(select(func.count()).select_from(ArtifactVersionModel)) == 0
+    artifact = harness.client.get(f"/artifacts/{aid}").json()
+    assert (artifact["conversation_id"], artifact["content"]) == (None, "# one")
+    [listed] = harness.client.get("/artifacts").json()
+    assert (listed["id"], listed["conversation_id"], listed["conversation_title"]) == (aid, None, None)
+    rewritten = harness.client.post(f"/artifacts/{aid}/rewrite", json={"content": "# two"})
+    assert rewritten.json()["latest_version"] == 2
 
 
 def test_routes_are_agent_tools() -> None:
