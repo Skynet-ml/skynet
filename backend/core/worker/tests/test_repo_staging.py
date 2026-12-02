@@ -887,20 +887,15 @@ def test_every_run_takes_a_reasoning_effort_and_refuses_proposer_mcp(
     assert (caught.value.section, caught.value.key) == ("proposer", "mcp")
 
 
-@pytest.mark.parametrize("shinka", [{}, {"editor": "agent"}])
-def test_a_shinka_evolve_run_refuses_proposer_mcp_servers(
-    shinka: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_shinka_evolve_run_refuses_proposer_mcp_servers(monkeypatch: pytest.MonkeyPatch) -> None:
     """ShinkaEvolve runs each edit as a harness step, which loads no [proposer] mcp servers yet (SKY-1095).
 
     Args:
-        shinka: The run's ShinkaEvolve settings.
         monkeypatch: Pytest fixture for the fake fetch.
     """
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE},
-        "shinka": shinka,
     }
 
     with pytest.raises(ConstraintsError, match="cannot load the \\[proposer\\] mcp servers") as caught:

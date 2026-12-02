@@ -722,10 +722,10 @@ def build_config(
     if background:
         system_message += f"\n\nBackground:\n{background}"
     max_iterations = payload.get("max_iterations")
-    if stepped or settings.get("editor") == "agent":
-        # The agent edits files itself, so the prompt it gets is built from a
-        # full-rewrite prompt with the answer format stripped. On the engine
-        # loop every new version is a harness step (SKY-1095). A step writes
+    if stepped:
+        # On the engine loop every new version is a harness step (SKY-1095).
+        # The step edits files itself, so its prompt is built from a
+        # full-rewrite prompt with the answer format stripped. A step writes
         # whole files, so the request takes no patch-type mix (SKY-1113).
         patch_types, patch_type_probs = ["full"], [1.0]
     else:

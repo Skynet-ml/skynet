@@ -712,12 +712,8 @@ class BlackboxProposer(BaseModel):
 # count (SKY-1113). Stored runs that still carry them load, because Pydantic
 # ignores unknown keys. ``novelty`` turns on duplicate rejection: proposals too
 # close (by embedding) to an existing version are judged by the first
-# optimization model and resampled when they add nothing new. ``editor`` picks
-# how a version is written: ``single_call`` is upstream's one model call
-# answering with a diff, full rewrite or crossover; ``agent`` runs a Pi coding
-# agent (read, search and edit tools only) on the parent's files in a scratch
-# directory, routed to the model the bandit picked, and the version is
-# whatever it left there.
+# optimization model and resampled when they add nothing new. Stored runs that
+# still carry the removed ``editor`` setting load too (SKY-1121).
 class BlackboxShinkaSettings(BaseModel):
     num_islands: int = Field(default=2, ge=1, le=8)
     migration_interval: int = Field(default=10, ge=1, le=100)
@@ -741,7 +737,6 @@ class BlackboxShinkaSettings(BaseModel):
     meta_max_recommendations: int = Field(default=5, ge=1, le=20)
     max_parallel_evaluations: int = Field(default=2, ge=1, le=8)
     max_parallel_proposals: int = Field(default=2, ge=1, le=8)
-    editor: Literal["single_call", "agent"] = "single_call"
 
 
 # ``auto`` explores every available engine on a budget slice, then continues

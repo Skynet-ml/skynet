@@ -23,7 +23,6 @@ test("defaults match the backend contract", () => {
   assert.deepEqual(
     { ...DEFAULT_SHINKA_SETTINGS },
     {
-      editor: "single_call",
       num_islands: 2,
       migration_interval: 10,
       migration_rate: 0,

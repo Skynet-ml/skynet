@@ -65,6 +65,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     30: {"blackbox": "683fad59a4162a83"},
     # The ShinkaEvolve patch mix and patch attempt count left the settings (SKY-1113).
     31: {"blackbox": "8a1aac30d87b949c"},
+    # The ShinkaEvolve editor setting left the settings (SKY-1121).
+    32: {"blackbox": "9dcbc207e40156b3"},
 }
 
 
