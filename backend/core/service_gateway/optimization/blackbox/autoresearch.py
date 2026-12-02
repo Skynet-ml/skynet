@@ -3,7 +3,7 @@
 The round loop of :class:`native_engines.AutoResearchEngine` runs here unchanged:
 the directives, the leaderboard, the Pareto front and the failure dossier come
 from the same code. Only each round's agent session changes: the ``claude`` CLI
-in a long-lived box becomes one harness step, ``ctx.propose`` (SKY-1091). The
+in a long-lived box becomes one harness step, ``ctx.propose_in_lab`` (SKY-1091). The
 step runs the run's coding agent (Pi by default, or the contract file's
 ``[proposer] entry``) once in a box and is committed, so a resume replays it.
 

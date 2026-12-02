@@ -1,7 +1,7 @@
 """Tests for AutoResearch in the worker engine loop (SKY-725, SKY-1091).
 
 The tests use the real engine loop over a SQLite file, local subprocess boxes,
-a fake ``ctx.propose`` harness step and a pure Python scorer: no network, no
+a fake ``ctx.propose_in_lab`` harness step and a pure Python scorer: no network, no
 model and no paid call. The fake step runs one shell command in a box, as the
 real harness step runs the coding agent.
 """
@@ -9,6 +9,8 @@ real harness step runs the coding agent.
 from __future__ import annotations
 
 import dataclasses
+import logging
+import math
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -20,7 +22,7 @@ from gepa.oa.config import OptimizeAnythingConfig
 from sqlalchemy.engine import Engine
 
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
-from core.constants import PROGRESS_CANDIDATE
+from core.constants import PROGRESS_CANDIDATE, PROGRESS_CASE_SCORED
 from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.sandbox.grants import Grant
@@ -38,7 +40,7 @@ from core.service_gateway.optimization.blackbox.sandbox_contract import CommandR
 from core.storage.step_log_store import StepLogStore
 from core.storage.tree_store import TreeStore
 from core.worker.actors import User
-from core.worker.engine_loop import EngineLoop
+from core.worker.engine_loop import EngineLoop, LoopStoppedError
 from core.worker.tests import test_engine_loop as loop_tests
 from core.worker.tests.test_engine_loop import (
     RUN_ID,
@@ -1034,3 +1036,370 @@ def test_the_proposer_budget_stops_the_rounds_and_a_resume_gets_the_same_cost(
     assert replayed.metadata["proposer_cost_usd"] == live.metadata["proposer_cost_usd"]
     assert (replayed.best_candidate, replayed.metadata["rounds"]) == (live.best_candidate, 2)
     assert boxes.opened == 0
+
+
+def test_a_stop_during_the_harness_step_ends_the_run(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """A user or budget stop in the real harness step goes up to the run: no sweep and no next round follow.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+
+    def stop(command: str, result: Any) -> Any:
+        """Stop the loop in the entry command, as a user stop or a refused budget does.
+
+        Args:
+            command: The shell command.
+            result: The command result.
+
+        Returns:
+            The command result, for any other command.
+
+        Raises:
+            LoopStoppedError: For the entry command.
+        """
+        if "ASCENT_TASK" in command:
+            raise LoopStoppedError("The user stopped the run.")
+        return result
+
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    commands = _recorder(loop, stop)
+    scored: list[Any] = []
+
+    def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
+        """Record the scored version, and score it by the length of its ``a.py``.
+
+        Args:
+            loop: The engine loop.
+            candidate: The version's tree id.
+            case: The case.
+
+        Returns:
+            The length and no side information.
+        """
+        scored.append(candidate)
+        return _score_a_py(loop, candidate, case)
+
+    seed = _tree(trees, "a.py", "a")
+    ctx = loop.context(
+        repo_seed=RepoSeed(tree_id=seed),
+        proposer=loop_tools.HarnessProposer(),
+        native_options=_harness_options("printf x >> a.py", []),
+    )
+
+    with pytest.raises(LoopStoppedError, match="The user stopped the run"):
+        AutoResearchEngine().run(Task("seed", cases=list(_CASES)), loop.server(score, max_evals=20), ctx)
+
+    assert scored == [seed, seed]
+    assert "ASCENT_TASK" in commands[-1]
+
+
+def test_a_stop_during_a_sweep_ends_the_run(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """A user or budget stop in the scorer goes up to the run from the round's sweep: no next round follows.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+
+    def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
+        """Score the seed by the length of its ``a.py``, and stop the loop on round one's version.
+
+        Args:
+            loop: The engine loop.
+            candidate: The version's tree id.
+            case: The case.
+
+        Returns:
+            The seed's length and no side information.
+
+        Raises:
+            LoopStoppedError: For round one's version.
+        """
+        value, info = _score_a_py(loop, candidate, case)
+        if value == 2.0:
+            raise LoopStoppedError("The user stopped the run.")
+        return value, info
+
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    agent = _Agent("printf %s {x} >> a.py")
+
+    with pytest.raises(LoopStoppedError, match="The user stopped the run"):
+        _run(loop, agent, _tree(trees, "a.py", "a"), stop_at_score=3.0, score=score)
+
+    assert agent.sessions == ["autoresearch-round1"]
+
+
+@pytest.mark.parametrize("bad", [None, math.inf, math.nan])
+def test_a_score_that_is_not_finite_never_becomes_the_best(
+    bad: float | None, owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """With no cases, a crashed, infinite or NaN score is no improvement; a later finite score is the best.
+
+    Args:
+        bad: The score that is not finite.
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    scores = iter([bad, 1.0])
+    server = loop.server(lambda _loop, _candidate, _case: (next(scores), {}), max_evals=20)
+    adapter = ar_mod._UpstreamServer(server, Task("seed"), loop.context())
+
+    assert adapter.evaluate("first")[0] == -math.inf
+    assert (adapter.best_candidate, adapter.best_score) == (None, None)
+
+    adapter.evaluate("second")
+    assert (adapter.best_candidate, adapter.best_score) == ("second", 1.0)
+
+
+@pytest.mark.parametrize("bad", [math.inf, math.nan])
+def test_a_score_that_is_not_finite_neither_stops_the_run_nor_leads_it(
+    bad: float, owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """Round one's version scores infinite or NaN on every case: it does not reach the target and does not lead.
+
+    Round two starts again from the seed, so its version is ``axx`` and not ``axxx``, and it is the final pick.
+
+    Args:
+        bad: The score that is not finite.
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+
+    def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
+        """Score an ``a.py`` of length two as not finite, and any other by its length.
+
+        Args:
+            loop: The engine loop.
+            candidate: The version's tree id.
+            case: The case.
+
+        Returns:
+            The score and no side information.
+        """
+        value, info = _score_a_py(loop, candidate, case)
+        return (bad if value == 2.0 else value), info
+
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    result = _run(
+        loop, _Agent("printf %s {x} >> a.py"), _tree(trees, "a.py", "a"), events=events, stop_at_score=3.0, score=score
+    )
+
+    best = result.best_candidate
+    assert isinstance(best, str)
+    assert loop.read_file(best, "a.py") == b"axx"
+    assert (result.best_score, result.metadata["rounds"]) == (3.0, 2)
+    assert [data["score"] for kind, data in events if kind == PROGRESS_CANDIDATE] == [1.0, None, 3.0]
+
+
+@pytest.mark.parametrize("bad", [None, math.nan, math.inf])
+def test_a_best_version_with_a_crashed_case_has_no_score(
+    bad: float | None, owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """Every version crashes on one case: the result is the seed, with no score.
+
+    With no fully scored sweep, the native ranking picks the seed over a later version with a higher filled mean. A
+    NaN or infinite case score is a crash, as a metric error is (SKY-350, SKY-367, SKY-751).
+
+    Args:
+        bad: The crashed case's score: a metric error, NaN or infinity.
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+
+    def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
+        """Crash on the second case, and score the first by the length of ``a.py``.
+
+        Args:
+            loop: The engine loop.
+            candidate: The version's tree id.
+            case: The case.
+
+        Returns:
+            The score, or ``bad`` for a crash, and no side information.
+        """
+        value, info = _score_a_py(loop, candidate, case)
+        return (bad if case == _CASES[1] else value), info
+
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    result = _run(
+        loop, _Agent("printf %s {x} >> a.py"), _tree(trees, "a.py", "a"), events=events, max_evals=4, score=score
+    )
+
+    best = result.best_candidate
+    assert isinstance(best, str)
+    assert loop.read_file(best, "a.py") == b"a"
+    assert (result.best_score, result.metadata["rounds"]) == (None, 1)
+    assert [(data["score"], data["per_example"]) for kind, data in events if kind == PROGRESS_CANDIDATE] == [
+        (None, []),
+        (None, []),
+    ]
+
+
+def test_a_run_with_no_finite_score_fails_and_reports_no_minus_infinity(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """With a scorer that always crashes, the run has no best version and fails loudly, with no ``-inf`` score.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+
+    with pytest.raises(RuntimeError, match="without scoring any candidate") as raised:
+        _run(
+            loop,
+            _Agent("printf %s {x} >> a.py"),
+            _tree(trees, "a.py", "a"),
+            cases=[],
+            max_evals=2,
+            score=lambda _loop, _candidate, _case: (None, {}),
+        )
+
+    assert "inf" not in str(raised.value)
+
+
+def test_a_tie_on_the_best_score_keeps_the_first_candidate(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """With no cases, a later candidate with the same score does not replace the best one.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    server = loop.server(lambda _loop, _candidate, _case: (1.0, {}), max_evals=20)
+    adapter = ar_mod._UpstreamServer(server, Task("seed"), loop.context())
+
+    adapter.evaluate("first")
+    adapter.evaluate("second")
+
+    assert (adapter.best_candidate, adapter.best_score) == ("first", 1.0)
+
+
+def _run_log(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    """Return the run-log fields of the AutoResearch log records, in order.
+
+    Args:
+        caplog: Pytest's log capture.
+
+    Returns:
+        The ``run_log`` dict of each record that has one.
+    """
+    fields = (getattr(record, "run_log", None) for record in caplog.records if record.name == ar_mod.logger.name)
+    return [entry for entry in fields if isinstance(entry, dict)]
+
+
+def test_each_scored_case_and_version_writes_the_native_run_log_events(
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A full sweep logs ``case.scored`` for each case and ``candidate.scored`` once, as the native runner does.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        caplog: Pytest's log capture.
+    """
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+
+    with caplog.at_level(logging.INFO, logger=ar_mod.logger.name):
+        _run(loop, _Agent("printf %s {x} >> a.py"), _tree(trees, "a.py", "a"), stop_at_score=2.0)
+
+    logged = [(entry["event"], entry["candidate"], entry["case"], entry["fields"]) for entry in _run_log(caplog)]
+    assert logged == [
+        ("case.scored", "0", "0", {"score": 1.0, "total": 2}),
+        ("case.scored", "0", "1", {"score": 1.0, "total": 2}),
+        ("candidate.scored", "0", None, {"score": 1.0, "total_evals": 2}),
+        ("case.scored", "1", "0", {"score": 2.0, "total": 2}),
+        ("case.scored", "1", "1", {"score": 2.0, "total": 2}),
+        ("candidate.scored", "1", None, {"score": 2.0, "total_evals": 4}),
+    ]
+
+
+@pytest.mark.parametrize("bad", [None, math.nan])
+def test_a_crashed_case_of_a_full_sweep_writes_no_case_event(
+    bad: float | None,
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A case that crashes or scores NaN gets no ``case.scored`` log line or event; the other case still does.
+
+    Args:
+        bad: The crashed case's score: a metric error or NaN.
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        caplog: Pytest's log capture.
+    """
+
+    def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
+        """Crash on the second case, and score the first by the length of ``a.py``.
+
+        Args:
+            loop: The engine loop.
+            candidate: The version's tree id.
+            case: The case.
+
+        Returns:
+            The score, or ``bad`` for a crash, and no side information.
+        """
+        value, info = _score_a_py(loop, candidate, case)
+        return (bad if case == _CASES[1] else value), info
+
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    with caplog.at_level(logging.INFO, logger=ar_mod.logger.name):
+        _run(loop, _Agent("printf %s {x} >> a.py"), _tree(trees, "a.py", "a"), events=events, max_evals=4, score=score)
+
+    logged = [(entry["candidate"], entry["case"]) for entry in _run_log(caplog) if entry["event"] == "case.scored"]
+    assert logged == [("0", "0"), ("1", "0")]
+    scored = [(data["trial"], data["example_id"]) for kind, data in events if kind == PROGRESS_CASE_SCORED]
+    assert scored == [(0, "0"), (1, "0")]
