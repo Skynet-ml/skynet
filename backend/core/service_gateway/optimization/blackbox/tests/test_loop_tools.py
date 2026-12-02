@@ -1223,6 +1223,44 @@ def test_a_setup_that_adds_a_new_top_path_on_an_unknown_tree_is_refused(tmp_path
         file.base(other)
 
 
+def test_a_setup_that_changes_a_file_of_an_unknown_tree_is_refused(tmp_path: Path) -> None:
+    """The setup over a tree that no session left gets the same check as on the seed (SKY-1090).
+
+    Args:
+        tmp_path: The folder for the box's trees.
+    """
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0"})
+    other = box.store({"main.py": b"v1", "flag": b""})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={
+            "file_proposer": True,
+            "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/l; if [ -f flag ]; then echo z > main.py; fi"],
+        },
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: [] if executable else sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+    )
+    file = loop_tools.FileProposer(ctx, options, ".lab")  # type: ignore[arg-type]
+
+    assert file.base(seed) != seed
+
+    with pytest.raises(ServiceError, match=r"changed or removed files of the repository: main\.py\. "):
+        file.base(other)
+
+
 _BEFORE = {"main.py": ("file", "a"), "run.sh": ("exec", "b"), "docs/x.md": ("file", "c")}
 
 

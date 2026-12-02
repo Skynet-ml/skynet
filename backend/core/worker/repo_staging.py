@@ -690,8 +690,9 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
         payload: The stored run request.
 
     Raises:
-        ConstraintsError: When the run names a proposer setting that the step does not run, or gives a
-            ShinkaEvolve run a [proposer] mcp server with headers.
+        ConstraintsError: When the run's engine runs no harness step but the run has a ``[proposer] entry`` or
+            names its own proposer, when the run names a proposer setting that the step does not run, or when it
+            gives a ShinkaEvolve run a [proposer] mcp server with headers.
     """
     strategy = payload.get("strategy") or {}
     engine = strategy.get("engine") if strategy.get("mode", "auto") == "single" else None
@@ -732,6 +733,23 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
             f" {', '.join(refused)}. Remove them.",
             section="proposer",
             key=refused[0],
+        )
+    if (environment.proposer_entry is not None or _names_proposer(payload)) and not loop_tools.runs_harness_step(
+        engine
+    ):
+        # The engine would ignore the step silently, or fail at start after paid setup (ShinkaEvolve).
+        name = ENGINES[engine].label if engine in ENGINES else engine
+        step_engines = " or ".join(ENGINES[step].label for step in sorted(loop_tools.HARNESS_STEP_ENGINES))
+        what = (
+            "the [proposer] entry command"
+            if environment.proposer_entry is not None
+            else "the proposer that the request names"
+        )
+        raise ConstraintsError(
+            f"{name} runs its own proposer, so it cannot run {what}. Only {step_engines} runs a harness step yet."
+            " Remove the proposer setting, or choose one of those engines.",
+            section="proposer",
+            key="entry" if environment.proposer_entry is not None else "harness",
         )
     # A protected box cannot add the headers, so the run would fail at its first MCP call after paid work starts.
     # SKY-840 (an outbound proxy that adds the headers) lifts this refusal.

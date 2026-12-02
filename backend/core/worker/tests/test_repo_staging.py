@@ -539,17 +539,13 @@ _ENTRY_ONLY = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n[propo
     [
         {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
         {"mode": "single", "engine": BLACKBOX_ENGINE_META_HARNESS},
-        {"mode": "single", "engine": "gepa"},
-        {"mode": "single", "engine": "best_of_n"},
-        {"mode": "single", "engine": "autosaddler"},
-        {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE},
         {"mode": "auto"},
     ],
 )
-def test_every_run_with_a_files_proposer_passes_the_setup_check(
+def test_a_run_that_writes_harness_steps_passes_the_setup_check_with_a_files_proposer(
     strategy: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every engine runs the file's command as its harness step, so the check passes (SKY-816, SKY-1090).
+    """A run with a harness-step engine runs the file's command as its harness step (SKY-816, SKY-1090).
 
     Args:
         strategy: The run strategy.
@@ -565,6 +561,45 @@ def test_every_run_with_a_files_proposer_passes_the_setup_check(
     assert staged_payload["target"]["repo"]["environment"]["notes"] == [
         "The run uses the proposer command in the contract file: node agent.js",
     ]
+
+
+@pytest.mark.parametrize(
+    "engine", ["gepa", "best_of_n", "autosaddler", BLACKBOX_ENGINE_SHINKA_EVOLVE], ids=lambda engine: engine
+)
+@pytest.mark.parametrize(
+    ("files", "proposer", "key"),
+    [
+        (_ENTRY_ONLY, None, "entry"),
+        ({"ascent.toml": _ENTRY_ONLY["ascent.toml"].split("[proposer]")[0]}, {"harness": "pi"}, "harness"),
+        ({"ascent.toml": _ENTRY_ONLY["ascent.toml"].split("[proposer]")[0]}, {"harness": "codex"}, "harness"),
+    ],
+    ids=["entry", "pi", "codex"],
+)
+def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
+    engine: str,
+    files: dict[str, str],
+    proposer: dict[str, str] | None,
+    key: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An engine with its own proposer would ignore the step or fail at start, so staging refuses it (SKY-1090).
+
+    Args:
+        engine: The single run's engine, which runs no harness step.
+        files: The repository files.
+        proposer: The run's own proposer settings, if any.
+        key: The refused key in the contract file's proposer section.
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    payload: dict[str, Any] = {**_payload("c" * 40), "strategy": {"mode": "single", "engine": engine}}
+    if proposer is not None:
+        payload["proposer"] = proposer
+
+    with pytest.raises(ConstraintsError, match="runs its own proposer") as caught:
+        _stage_with(files, monkeypatch, payload=payload)
+
+    assert (caught.value.section, caught.value.key) == ("proposer", key)
+    assert "AutoResearch or Meta-Harness" in str(caught.value)
 
 
 def test_a_host_cli_that_local_mode_filled_in_keeps_the_files_proposer(monkeypatch: pytest.MonkeyPatch) -> None:

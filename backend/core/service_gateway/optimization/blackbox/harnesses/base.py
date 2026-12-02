@@ -108,9 +108,12 @@ class HarnessLaunch:
 
     * ``files`` keys are paths relative to ``$APP_HARNESS_DIR`` (:data:`ENV_HARNESS_DIR`), never to the
       repository root. ``run_command`` and ``install_command`` read them through that variable.
-    * The file text, the commands and ``env`` may hold the gateway URL and key that the launch got. The step
-      replaces them at run time with the box's ``ASCENT_MODEL_URL`` and ``ASCENT_MODEL_KEY``, so the step log
-      never holds the key.
+    * The file text and ``env`` may hold the gateway URL and key that the launch got. The step replaces them
+      at run time with the box's ``ASCENT_MODEL_URL`` and ``ASCENT_MODEL_KEY``, so the step log never holds
+      the key.
+    * ``run_command`` and ``install_command`` must not hold the gateway key: ``harness_entry`` raises
+      ``ValueError`` when they do, so they read ``$ASCENT_MODEL_KEY``. The step does not change them, so a
+      gateway URL in them stays as it is.
     * ``run_command`` reads its prompt from the file that ``$ASCENT_TASK`` names, edits the files in its
       working directory (the repository root) and exits 0 on success.
     """

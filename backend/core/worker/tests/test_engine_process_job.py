@@ -1204,6 +1204,48 @@ def _run_repository_job(
     return gateway, publish, staged
 
 
+@pytest.mark.parametrize(("engine", "runs"), [("gepa", False), ("best_of_n", False), ("autoresearch", True)])
+def test_a_stored_job_with_a_files_proposer_runs_only_on_an_engine_with_a_harness_step(
+    engine: str, runs: bool, worker: BackgroundWorker, store: FakeJobStore
+) -> None:
+    """A stored job with ``[proposer] entry`` fails before the loop when its engine runs no harness step (SKY-1090).
+
+    Args:
+        engine: The single run's engine.
+        runs: Whether the engine runs the file's command as its harness step.
+        worker: The worker under test.
+        store: The fake job store that holds the run.
+    """
+    staged = MagicMock()
+
+    def stage(payload: dict, **kwargs: object) -> tuple[dict, MagicMock]:
+        """Stage a single run whose file has ``[proposer] entry``, the way a job stored before the check is left.
+
+        Args:
+            payload: The run payload.
+            **kwargs: The staging options.
+
+        Returns:
+            The staged payload and repository.
+        """
+        payload["target"]["repo"][engine_module.ENVIRONMENT_KEY] = {}
+        payload[REPO_SNAPSHOT_KEY] = {"file_proposer": True}
+        payload["strategy"] = {"mode": "single", "engine": engine}
+        return payload, staged
+
+    _gateway, publish, _staged = _run_repository_job(
+        worker, store, {}, patched={"stage_repository": MagicMock(side_effect=stage)}
+    )
+
+    job = store._jobs["repo-hardened"]
+    if runs:
+        publish.assert_called_once()
+    else:
+        assert job["status"] == "failed"
+        assert "its engine runs no harness step" in job["message"]
+        publish.assert_not_called()
+
+
 def test_repository_run_hands_its_hardening_job_id_to_the_publish(
     worker: BackgroundWorker, store: FakeJobStore
 ) -> None:

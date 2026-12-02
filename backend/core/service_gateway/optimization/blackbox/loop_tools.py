@@ -56,6 +56,7 @@ from .native_engines import log_event
 from .native_runtime import NativeOptions
 from .protocol import TOO_DEEP_ARGUMENTS, EngineContext, EvalServer, FileTooLargeError, ModelReply
 from .sandbox_contract import CommandResult
+from .upstream import AUTO_ENGINES
 
 # Each command output goes into every later prompt of the session, so a fixed cut keeps the prompts, and the
 # prompt hashes that a replay checks, bounded. The cut counts each stream's bytes in the prompt as the session
@@ -502,6 +503,23 @@ _LOOP_KNOB_ENGINES = {
 _DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,)}
 
 
+# The engines whose repository runs write each version as a harness step (SKY-1090). The other engines run their
+# own proposer and never read the harness or the [proposer] entry. A wave PR that moves an engine adds it here.
+HARNESS_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS})
+
+
+def runs_harness_step(engine: str | None) -> bool:
+    """Tell whether a run has an engine that writes its versions as harness steps.
+
+    Args:
+        engine: The single run's engine, or ``None`` for an Auto run.
+
+    Returns:
+        True when the engine, or one of the Auto lanes, is in :data:`HARNESS_STEP_ENGINES`.
+    """
+    return any(name in HARNESS_STEP_ENGINES for name in (AUTO_ENGINES if engine is None else (engine,)))
+
+
 def dropped_loop_settings(proposer: BlackboxProposer, engine: str | None) -> list[str]:
     """List the loop settings with a chosen value that the run's engine does not read.
 
@@ -724,8 +742,8 @@ class FileProposer:
     """Run the proposer command once per new version, over the parent's tree (SKY-816, SKY-1090).
 
     The command is the contract file's ``[proposer] entry`` when the harness is ``custom``, and otherwise the
-    :func:`.harness.harness_entry` script of the run's registered harness. The command starts on the parent's tree with the engine's lab folder over it, and ``ASCENT_TASK`` names the
-    task file there. The tree it leaves, without the lab folder and without the files that ``[proposer] setup``
+    :func:`.harness.harness_entry` script of the run's registered harness. The command starts on the parent's
+    tree with the engine's lab folder over it, and ``ASCENT_TASK`` names the task file there. The tree it leaves, without the lab folder and without the files that ``[proposer] setup``
     added, is the new version, so the command needs no ``eval.sh`` or ``save.sh``. Each command is one committed
     ``command`` step, so a resume replays it. A failed command gives no version. Meta-Harness then goes on to
     its next iteration; AutoResearch's native stop rule ends the run, because the round spent nothing.
@@ -779,11 +797,11 @@ class FileProposer:
         self._roots: list[str] | None = None
         # Each version's tree with the setup's output, so the next session from it gets that output back.
         self._full: dict[str, str] = {}
-        # The last tree of the session that left each version, with the lab still in it. Most versions never start
-        # a session, so ``base`` removes the lab from it only for a version that does.
-        self._last: dict[str, str] = {}
-        # The extra lab folders of the session that left each version, which ``base`` removes with the lab.
-        self._last_labs: dict[str, tuple[str, ...]] = {}
+        # The last tree of the session that left each version, with the lab still in it, and the extra lab folders
+        # that ``base`` removes with the lab. Most versions never start a session, so ``base`` removes the labs only
+        # for a version that does. One entry holds both, so Auto's lanes, which call ``version`` without a lock
+        # while another lane runs ``base``, never see the tree without its labs.
+        self._last: dict[str, tuple[str, tuple[str, ...]]] = {}
 
     def base(self, parent: str) -> str:
         """Return the tree that a session from a version starts on: the version with the setup's output.
@@ -803,8 +821,8 @@ class FileProposer:
         if self._roots is None:
             self._roots = self._setup()
         if parent not in self._full and parent in self._last:
-            labs = shlex.join(_labs(self._lab, self._last_labs.get(parent, ())))
-            full = drop_lab(self._ctx, "", self._last[parent], parent, labs)
+            last, extra = self._last[parent]
+            full = drop_lab(self._ctx, "", last, parent, shlex.join(_labs(self._lab, extra)))
             if full is None:
                 # Without the setup's output every later session from this version would fail with no report. The
                 # box is a committed step, so a resume raises the same error.
@@ -823,6 +841,7 @@ class FileProposer:
 
         Args:
             start: The parent's tree with the lab folder and the task file over it.
+            task_lab: The lab folder that holds the task file, or ``None`` for the proposer's own lab folder.
 
         Returns:
             The tree that the command left and ``None``; or ``start`` and the reason when the command failed, so
@@ -885,8 +904,7 @@ class FileProposer:
             return None
         # With no setup output the version is already a session's full tree, so ``base`` needs no lab removal for it.
         if roots:
-            self._last.setdefault(version, tree)
-            self._last_labs.setdefault(version, extra)
+            self._last.setdefault(version, (tree, extra))
         return version
 
     def _set_up(self, tree: str) -> str:
@@ -899,7 +917,8 @@ class FileProposer:
             The tree with the setup's output.
 
         Raises:
-            ServiceError: When the setup fails, adds a top path that it did not add on the seed, or its box fails.
+            ServiceError: When the setup fails, adds a top path that it did not add on the seed, changes or removes a
+                file of ``tree``, or a box of the setup or of its check fails.
             GrantDeniedError: When the grants do not resolve.
         """
         assert self._ctx.run_command is not None
@@ -925,7 +944,45 @@ class FileProposer:
             raise ServiceError(f"The {self._setup_name} left files that the run refuses. {error}") from error
         if result.timed_out or result.exit_code != 0:
             raise ServiceError(_command_failure(self._setup_name, result))
+        self._unchanged(tree, full, list(self._roots))
         return full
+
+    def _unchanged(self, before: str, after: str, added: list[str]) -> str:
+        """Check that the setup only added paths: ``after`` without ``added`` must equal ``before``.
+
+        One box removes the added paths, and the same box round trip on ``before`` gives the tree to compare
+        with, without the hidden paths.
+
+        Args:
+            before: The tree that the setup started on.
+            after: The tree that the setup left.
+            added: The paths that the setup may add, relative to the repository root.
+
+        Returns:
+            The tree that the setup left, without ``added``.
+
+        Raises:
+            ServiceError: When the setup changed or removed a file of ``before``, or a box of the check fails.
+        """
+        name = self._setup_name
+        stripped = _remove(self._ctx, after, added)
+        untouched = None if stripped is None else _round_trip(self._ctx, before)
+        if stripped is None or untouched is None:
+            raise ServiceError(f"The check of the {name} could not run in a box. Start a new run.")
+        if stripped != untouched:
+            changed, shortened = _changed_files(self._ctx, untouched, stripped)
+            if changed:
+                named = f": {', '.join(changed)}" + (" (list shortened)" if shortened else "") + "."
+            else:
+                named = (
+                    ". The check names no file: the change is in a link, an empty folder or a file that it did not"
+                    " read."
+                )
+            raise ServiceError(
+                f"The {name} changed or removed files of the repository{named}"
+                " Those changes would enter every version. Make the setup write only new files."
+            )
+        return stripped
 
     def _setup(self) -> list[str]:
         """Run ``[proposer] setup`` once over the seed tree, and list the top paths that it added.
@@ -980,27 +1037,10 @@ class FileProposer:
         names = (data or b"").decode("utf-8", "replace").split("\0")
         # The lab folder that the listing's own ``mkdir`` made is no setup output.
         roots = [path for path in (name.removeprefix("./") for name in names if name) if path != self._lab]
-        stripped = _remove(self._ctx, tree, [self._lab, *roots])
-        # The same box round trip on the seed gives the tree to compare with, without the hidden paths.
-        untouched = None if stripped is None else _round_trip(self._ctx, seed)
-        if untouched is None:
-            raise ServiceError(f"The check of the {name} could not run in a box. Start a new run.")
-        if stripped != untouched:
-            changed, shortened = _changed_files(self._ctx, untouched, stripped)
-            if changed:
-                named = f": {', '.join(changed)}" + (" (list shortened)" if shortened else "") + "."
-            else:
-                named = (
-                    ". The check names no file: the change is in a link, an empty folder or a file that it did not"
-                    " read."
-                )
-            raise ServiceError(
-                f"The {name} changed or removed files of the repository{named}"
-                " Those changes would enter every version. Make the setup write only new files."
-            )
+        stripped = self._unchanged(seed, tree, [self._lab, *roots])
         if roots:
             del self._full[seed]
-            self._last[seed] = tree
+            self._last[seed] = (tree, ())
         else:
             self._full[seed] = stripped
         return roots

@@ -685,7 +685,8 @@ class BlackboxProposer(BaseModel):
 
         A repository run then uses the ``[proposer] entry`` of its contract
         file, and the stored request still tells that apart from a chosen
-        Codex (SKY-753). Validating the dump gives the same default again.
+        harness, also a chosen Pi, the default (SKY-753). Validating the dump
+        gives the same default again.
         A ``host_cli`` that local mode filled in gets :data:`HOST_CLI_AUTO_KEY`
         for the same reason.
 
