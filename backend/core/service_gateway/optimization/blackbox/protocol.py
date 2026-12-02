@@ -703,6 +703,93 @@ class ListFiles(Protocol):
         ...
 
 
+class Propose(Protocol):
+    """Runs the run's coding agent once on a repository tree (SKY-1090)."""
+
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
+        """Let the coding agent edit ``tree`` for ``task_text`` and return the tree it leaves.
+
+        Args:
+            ctx: The engine's context; the call runs its step through ``ctx.run_command``.
+            task_text: The full task prompt for the agent.
+            tree: The repository tree the agent starts from.
+            session: The engine's label for the step, for the failure log and :meth:`cost_usd`.
+
+        Returns:
+            The edited tree, or ``tree`` when the step fails.
+        """
+        ...
+
+    def in_lab(
+        self,
+        ctx: EngineContext,
+        task_text: str,
+        tree: str,
+        lab: str,
+        lab_files: Mapping[str, bytes],
+        *,
+        session: str | None = None,
+    ) -> tuple[str, str | None]:
+        """Run the coding agent once with the engine's lab folder over ``tree``.
+
+        Args:
+            ctx: The engine's context.
+            task_text: The full task prompt for the agent.
+            tree: The repository tree the agent starts from.
+            lab: The engine's lab folder, relative to the repository root.
+            lab_files: The lab file bytes, keyed by path inside ``lab``.
+            session: The engine's label for the step, for the failure log and :meth:`cost_usd`.
+
+        Returns:
+            The version and the step's last tree with ``lab`` in it; ``(tree, None)`` when the step fails.
+        """
+        ...
+
+    def cost_usd(self, session: str | None = None) -> float:
+        """Return the model spend of the propose steps.
+
+        Args:
+            session: The label of the steps to sum; ``None`` sums every step.
+
+        Returns:
+            The spend in US dollars.
+        """
+        ...
+
+
+# Tree entry modes that a proposer step may add or leave at a path.
+_FILE_MODES = frozenset({"file", "exec"})
+
+
+def step_entry_refusal(
+    before: Mapping[str, tuple[str, str]],
+    after: Mapping[str, tuple[str, str]],
+    allowed: Callable[[str], bool] | None = None,
+) -> str | None:
+    """Tell why a proposer step's tree change is refused, from the full tree entries (SKY-1090).
+
+    A blob id compare misses a new symlink, a gitlink, an empty folder and a mode-only change, and a symlink at an
+    allowed path can still point into a refused one. So the check reads ``(mode, object_id)`` of every entry.
+
+    Args:
+        before: :attr:`EngineContext.tree_entries` of the tree the step started from.
+        after: :attr:`EngineContext.tree_entries` of the step's version.
+        allowed: The engine's path rule; ``None`` allows every path.
+
+    Returns:
+        The reason, or ``None`` when the change is allowed.
+    """
+    for path in sorted(before.keys() | after.keys()):
+        old, new = before.get(path), after.get(path)
+        if old == new:
+            continue
+        if new is not None and new[0] not in _FILE_MODES:
+            return f"The proposer step left a {new[0]} entry at `{path}`; only files may change."
+        if allowed is not None and not allowed(path):
+            return f"The proposer step changed `{path}`, which the engine may not change."
+    return None
+
+
 @dataclass
 class EngineContext:
     """Run-scoped resources every engine receives alongside the task."""
@@ -730,12 +817,107 @@ class EngineContext:
     list_files: ListFiles | None = None
     # The content id of each visible file of a tree, by path; equal ids mean equal bytes.
     file_ids: Callable[[str], dict[str, str]] | None = None
+    # ``(mode, object_id)`` of each visible entry of a tree, by path, with links and empty folders (SKY-1090).
+    tree_entries: Callable[[str], dict[str, tuple[str, str]]] | None = None
     repo_seed: RepoSeed | None = None
     # The job id a child engine's forwarded log records carry as ``sandbox_owner``; the worker's log router
     # keeps only its own job's records.
     log_owner: str | None = None
     # Commits ``work()``'s JSON object as one step under ``key``; a resume gives the committed object back.
     record_step: Callable[[Mapping[str, Any], Callable[[], dict[str, Any]]], dict[str, Any]] | None = None
+    # The run's harness proposer (SKY-1090). ``service.py`` sets it for repository runs. ``dataclasses.replace``
+    # keeps the same object, so every lane of one run shares its one-time harness setup.
+    proposer: Propose | None = None
+
+    def propose(self, task_text: str, tree: str, *, session: str | None = None) -> str:
+        """Run the run's coding agent once and return the tree it leaves (SKY-1090).
+
+        The agent is the run's registered harness (Pi by default) or the user's ``[proposer] entry``. It runs
+        in the repository root of ``tree`` as one committed ``run_command`` step, with the scoped gateway key,
+        the model proxy and the run's grants, so a resume replays the step and gets the same tree. The task
+        file, the harness config and the setup output stay out of the returned tree. A failed step (non-zero
+        exit or timeout) logs a warning and returns ``tree`` unchanged, so the engine can go on.
+
+        Args:
+            task_text: The full task prompt for the agent.
+            tree: The repository tree the agent starts from.
+            session: The engine's label for the step. It goes into the failure log, and
+                :meth:`propose_cost_usd` sums the spend by it.
+
+        Returns:
+            The edited tree, or ``tree`` when the step fails or the agent changes nothing.
+
+        Raises:
+            RuntimeError: When the run has no harness proposer (not a repository run).
+        """
+        if self.proposer is None:
+            raise RuntimeError("This run has no harness proposer; ctx.propose needs a repository run.")
+        return self._checked(tree, self.proposer(self, task_text, tree, session=session))
+
+    def propose_in_lab(
+        self, task_text: str, tree: str, lab: str, lab_files: Mapping[str, bytes], *, session: str | None = None
+    ) -> tuple[str, str | None]:
+        """Run the coding agent once with the engine's lab folder over the setup base of ``tree`` (SKY-1090).
+
+        The step starts on the setup base of ``tree`` (``tree`` with the ``[proposer] setup`` output), with the
+        task file and ``lab_files`` under ``lab``. One ``rm`` removes ``lab``, the propose folder and the setup
+        output from the step's tree, and the proposer keeps the step's tree for the version, so the next round's
+        setup base finds it.
+
+        Args:
+            task_text: The full task prompt for the agent.
+            tree: The repository tree the agent starts from.
+            lab: The engine's lab folder, relative to the repository root.
+            lab_files: The lab file bytes, keyed by path inside ``lab``, such as ``notebook.md``.
+            session: The engine's label for the step. It goes into the failure log, and
+                :meth:`propose_cost_usd` sums the spend by it.
+
+        Returns:
+            The version and the step's last tree, which still holds ``lab`` so the engine can read its notes.
+            ``(tree, None)`` when the step fails or the version is refused.
+
+        Raises:
+            RuntimeError: When the run has no harness proposer (not a repository run).
+        """
+        if self.proposer is None:
+            raise RuntimeError("This run has no harness proposer; ctx.propose needs a repository run.")
+        version, last = self.proposer.in_lab(self, task_text, tree, lab, lab_files, session=session)
+        checked = self._checked(tree, version)
+        return (tree, None) if checked != version else (version, last)
+
+    def propose_cost_usd(self, session: str | None = None) -> float:
+        """Return the model spend of this run's propose steps, so an engine can stop on its proposer budget.
+
+        The spend of one step is the drop of :attr:`remaining_cost_usd` across the step. Both reads are committed
+        steps, so a resume gets the same value without a new agent run. A failed or refused step counts too.
+        Auto's lanes share the budget, so a step's value can include another lane's spend in the same time; the
+        error is on the high side.
+
+        Args:
+            session: The label that :meth:`propose` or :meth:`propose_in_lab` got; ``None`` sums every step.
+
+        Returns:
+            The spend in US dollars; 0.0 when the run has no proposer or no budget room to read.
+        """
+        return 0.0 if self.proposer is None else self.proposer.cost_usd(session)
+
+    def _checked(self, tree: str, version: str) -> str:
+        """Return ``version``, or ``tree`` when the step left an entry that is not a file.
+
+        Args:
+            tree: The tree the step started from.
+            version: The step's version.
+
+        Returns:
+            The version, or ``tree`` when :func:`step_entry_refusal` refuses the change.
+        """
+        if version == tree or self.tree_entries is None:
+            return version
+        reason = step_entry_refusal(self.tree_entries(tree), self.tree_entries(version))
+        if reason is None:
+            return version
+        logger.warning("%s The version is dropped.", reason)
+        return tree
 
 
 class Engine(Protocol):

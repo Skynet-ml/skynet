@@ -1204,6 +1204,50 @@ def _run_repository_job(
     return gateway, publish, staged
 
 
+@pytest.mark.parametrize(
+    ("engine", "runs"), [("gepa", False), ("best_of_n", False), ("auto", False), ("autoresearch", True)]
+)
+def test_a_stored_job_with_a_files_proposer_runs_only_on_an_engine_with_a_harness_step(
+    engine: str, runs: bool, worker: BackgroundWorker, store: FakeJobStore
+) -> None:
+    """A stored job with ``[proposer] entry`` fails before the loop when its engine runs no harness step (SKY-1090).
+
+    Args:
+        engine: The single run's engine, or ``auto`` for an Auto run, which runs no harness step yet (SKY-1097).
+        runs: Whether the engine runs the file's command as its harness step.
+        worker: The worker under test.
+        store: The fake job store that holds the run.
+    """
+    staged = MagicMock()
+
+    def stage(payload: dict, **kwargs: object) -> tuple[dict, MagicMock]:
+        """Stage a single run whose file has ``[proposer] entry``, the way a job stored before the check is left.
+
+        Args:
+            payload: The run payload.
+            **kwargs: The staging options.
+
+        Returns:
+            The staged payload and repository.
+        """
+        payload["target"]["repo"][engine_module.ENVIRONMENT_KEY] = {}
+        payload[REPO_SNAPSHOT_KEY] = {"file_proposer": True}
+        payload["strategy"] = {"mode": "auto"} if engine == "auto" else {"mode": "single", "engine": engine}
+        return payload, staged
+
+    _gateway, publish, _staged = _run_repository_job(
+        worker, store, {}, patched={"stage_repository": MagicMock(side_effect=stage)}
+    )
+
+    job = store._jobs["repo-hardened"]
+    if runs:
+        publish.assert_called_once()
+    else:
+        assert job["status"] == "failed"
+        assert "its engine runs no harness step" in job["message"]
+        publish.assert_not_called()
+
+
 def test_repository_run_hands_its_hardening_job_id_to_the_publish(
     worker: BackgroundWorker, store: FakeJobStore
 ) -> None:
@@ -1761,18 +1805,6 @@ def test_a_metric_dockerfile_is_checked_before_the_setup_model_and_the_apt_image
     assert len(builder.requests) == 2
     assert {role: record["source"] for role, record in pinned.items()} == {"metric": "dockerfile", "run": "apt"}
     assert publish.call_args.args[2].box_images == pinned
-
-
-def test_a_stored_job_with_the_files_proposer_fails_on_an_engine_that_ignores_it(
-    worker: BackgroundWorker, store: FakeJobStore
-) -> None:
-    """Fail an Auto job staged with the file's proposer, which the loop would replace in silence (SKY-728)."""
-    _gateway, publish, _staged = _run_repository_job(worker, store, {"file_proposer": True})
-
-    publish.assert_not_called()
-    job = store._jobs["repo-hardened"]
-    assert job["status"] == "failed"
-    assert "only a single AutoResearch run can use it" in str(job)
 
 
 _MAPS_TOML = (

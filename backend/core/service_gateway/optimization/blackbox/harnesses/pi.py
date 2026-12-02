@@ -12,6 +12,7 @@ from .base import (
     _GUARD_PI_ARG,
     _PROMPT_ARG,
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_MODEL,
     PROVIDER,
     GatewayConfig,
@@ -119,9 +120,10 @@ def _pi_launch(model: str, gateway: GatewayConfig, *, reasoning_effort: str | No
     return HarnessLaunch(
         instructions_file="AGENTS.md",
         install_command=_pi_install(),
-        files={".app/pi/models.json": json.dumps(models_json, indent=2)},
+        files={"pi/models.json": json.dumps(models_json, indent=2)},
+        # Pi reads models.json from PI_CODING_AGENT_DIR, so the config stays in the harness folder (SKY-1090).
         run_command=(
-            f'{_PI_PATH}; mkdir -p "$HOME/.pi/agent" && cp .app/pi/models.json "$HOME/.pi/agent/models.json" && '
+            f'{_PI_PATH}; PI_CODING_AGENT_DIR="${ENV_HARNESS_DIR}/pi" '
             f"pi --mode json --no-session --provider {PROVIDER} --model {model_arg} {_GUARD_PI_ARG}{_PROMPT_ARG}"
         ),
         env=_base_env(model, gateway),

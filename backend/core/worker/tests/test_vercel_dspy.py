@@ -480,7 +480,8 @@ def test_a_failed_codex_requirements_write_stops_the_run_before_the_optimizer(
     monkeypatch.setattr(vercel_dspy, "RemoteSandboxRuntime", lambda *_args: SimpleNamespace(open=lambda _spec: session))
     events: queue.Queue = queue.Queue()
 
-    vercel_dspy.run_vercel_dspy(_descriptor_payload(tmp_path, proposer={}), "job-req-fail", events, "spawn")
+    payload = _descriptor_payload(tmp_path, proposer={"harness": "codex"})
+    vercel_dspy.run_vercel_dspy(payload, "job-req-fail", events, "spawn")
 
     assert "optimizer" not in session.steps
     assert not session.files
@@ -524,7 +525,27 @@ def test_a_setup_check_never_writes_the_codex_requirements() -> None:
     """A setup check never runs the proposer, so it needs no root write."""
     assert not vercel_dspy._starts_codex({"_preflight": True, "proposer": {"harness": "codex"}})
     assert vercel_dspy._starts_codex({"proposer": {"harness": "codex"}})
-    assert vercel_dspy._starts_codex({"proposer": {}})
+    assert not vercel_dspy._starts_codex({"proposer": {}})
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [{}, {"mode": "auto"}, {"mode": "single", "engine": "gepa"}],
+    ids=["default-auto", "auto", "gepa"],
+)
+def test_a_files_proposer_run_never_writes_the_codex_requirements(strategy: dict[str, str]) -> None:
+    """Only an explicit Codex harness starts Codex, so a file proposer run gets no root write (SKY-1090).
+
+    Args:
+        strategy: The run's strategy.
+    """
+    payload = {
+        "proposer": {"harness": "custom", "run_command": "node agent.js"},
+        "strategy": strategy,
+        vercel_dspy.REPO_SNAPSHOT_KEY: {"file_proposer": True},
+    }
+
+    assert not vercel_dspy._starts_codex(payload)
 
 
 def test_remote_preflight_never_reads_submitted_checkpoint_directory(

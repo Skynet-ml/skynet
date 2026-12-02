@@ -67,7 +67,6 @@ from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..models.blackbox import (
-    BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
     HOST_CLI_AUTO_KEY,
@@ -93,8 +92,12 @@ from ..sandbox.image_registry import ImageRegistry, ImageRegistryError, Registry
 from ..sandbox.providers.docker import in_repository, registry_host
 from ..sandbox.services import ComposeService
 from ..service_gateway.optimization.blackbox import loop_tools, runner, sandbox_log
-from ..service_gateway.optimization.blackbox.harness import mcp_unsupported
+from ..service_gateway.optimization.blackbox.harness import (
+    harness_step_mcp_unsupported,
+    harness_step_unsupported,
+)
 from ..service_gateway.optimization.blackbox.harness_bridge import hidden_hashes
+from ..service_gateway.optimization.blackbox.harnesses import REGISTRY
 from ..service_gateway.optimization.blackbox.protocol import RUN_FAILED_STATUS, STATUS_KEY, is_metric_error
 from ..service_gateway.optimization.blackbox.registry import ENGINES
 from ..service_gateway.optimization.blackbox.repo_constraints import (
@@ -491,14 +494,7 @@ def stage_repository(
             approved_setup=result["target"].get("setup_command"),
             approved_proposer=_names_proposer(result),
         )
-        # A custom command runs without the relay's MCP servers, so it would run without the file's tools.
-        if environment.proposer_entry is not None and environment.constraints.proposer.mcp_servers:
-            raise ConstraintsError(mcp_unsupported(BLACKBOX_HARNESS_CUSTOM), section="proposer", key="mcp")
-        if environment.proposer_entry is not None:
-            _refuse_other_runs(result.get("strategy") or {})
-            _refuse_engine_loop_settings(environment, result)
-        else:
-            _refuse_unsupported_proposer(environment, result)
+        _refuse_unsupported_proposer(environment, result)
         record = environment.record(
             repository=repo["repository"],
             commit=commit,
@@ -676,123 +672,94 @@ def stage_repository(
     )
 
 
-# The engines that run [proposer] entry in the worker engine loop (SKY-816).
-_ENGINE_LOOP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH})
-
-
-def runs_proposer_entry(strategy: Mapping[str, Any]) -> bool:
-    """Tell whether a run is a single AutoResearch run, which runs the file's command.
-
-    Every run is on the engine loop since the cutover (SKY-728), but only these single runs give the
-    command to the engine's tool loop.
-
-    Args:
-        strategy: The stored run request's ``strategy``.
-
-    Returns:
-        True when the engine loop runs the file's command for this run (SKY-816).
-    """
-    return strategy.get("mode", "auto") == "single" and strategy.get("engine") in _ENGINE_LOOP_ENGINES
-
-
-def _refuse_engine_loop_settings(environment: RepoEnvironment, payload: Mapping[str, Any]) -> None:
-    """Refuse the settings that the engine loop cannot give ``[proposer] entry``, before the engine starts.
-
-    AutoResearch runs the file's command in the engine loop (SKY-816). That loop gives it no
-    relay for ``[proposer] services`` and no reasoning effort, so the engine would fail at start.
-
-    Args:
-        environment: The run's rules, with the file's proposer command.
-        payload: The stored run request.
-
-    Raises:
-        ConstraintsError: When the run has one of the settings.
-    """
-    fix = "Remove it, or remove [proposer] entry."
-    if environment.constraints is not None and environment.constraints.proposer.services:
-        raise ConstraintsError(
-            f"{CONSTRAINTS_FILE}: AutoResearch cannot give [proposer] services to the [proposer] entry command. {fix}",
-            section="proposer",
-            key="services",
-        )
-    # The stored payload is saved by alias, so the model settings are under ``reflection_model_config``.
-    effort = ((payload.get("reflection_model_config") or {}).get("extra") or {}).get("reasoning_effort")
-    if effort:
-        raise ConstraintsError(
-            f"{CONSTRAINTS_FILE}: AutoResearch cannot give the reasoning_effort setting to the"
-            f" [proposer] entry command. {fix}",
-            section="proposer",
-            key="entry",
-        )
-
-
-def _refuse_other_runs(strategy: Mapping[str, Any]) -> None:
-    """Refuse ``[proposer] entry`` for every run but a single AutoResearch run.
-
-    Only that loop engine gives the file's command to its tool loop (SKY-816). GEPA and Best-of-N ran it in
-    the native box, which the cutover removed (SKY-728); on the loop they would use the built-in proposer in
-    silence. ShinkaEvolve never runs it (SKY-753), and an Auto run would keep only lanes
-    that ignore it. The check refuses the run here, before a paid box starts (SKY-815). SKY-828 lifts it.
-
-    Args:
-        strategy: The stored run request's ``strategy``.
-
-    Raises:
-        ConstraintsError: When the run is not a single AutoResearch run.
-    """
-    if not runs_proposer_entry(strategy):
-        raise ConstraintsError(
-            f"{CONSTRAINTS_FILE}: Only a single AutoResearch run can use the [proposer] entry"
-            " command yet. Remove [proposer] entry, or choose AutoResearch.",
-            section="proposer",
-            key="entry",
-        )
-
-
 def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[str, Any]) -> None:
-    """Refuse the proposer settings that the run's engine does not run on the engine loop, before paid work.
+    """Refuse the proposer settings that the harness step does not run, before paid work.
 
-    Every engine runs on the worker engine loop since the cutover (SKY-728), and the built-in proposer of most
-    engines reads few of the proposer settings, so the run would drop the others in silence. The rules are the
-    engines' own (``loop_tools.unsupported_proposer_settings``). A host CLI that local mode filled in is not the
-    user's choice, so it is not refused here.
+    Every candidate write is one harness step (SKY-1090): the run's registered harness, or the file's
+    ``[proposer] entry`` as the ``custom`` harness. The rules are the step's own
+    (``loop_tools.unsupported_proposer_settings``). A host CLI that local mode filled in is not the user's
+    choice, so it is not refused here. The step loads no ``[proposer] mcp`` servers yet. A single ShinkaEvolve run
+    with the agent editor loads them in its own agent, so only that run keeps them.
 
     Args:
-        environment: The run's rules, with no ``[proposer] entry`` command.
+        environment: The run's rules, with the file's proposer command if any.
         payload: The stored run request.
 
     Raises:
-        ConstraintsError: When the run names a proposer setting that its engine does not run, or gives a
-            ShinkaEvolve run a [proposer] mcp server with headers.
+        ConstraintsError: When the run's engine, or Auto, runs no harness step but the run names a setting that
+            only the step runs (``[proposer] entry``, a harness, its commands, mcp or services), when the run names
+            a proposer setting that the step does not run, or when it gives a ShinkaEvolve run a [proposer] mcp
+            server with headers.
     """
     strategy = payload.get("strategy") or {}
     engine = strategy.get("engine") if strategy.get("mode", "auto") == "single" else None
+    shinka_agent = engine == BLACKBOX_ENGINE_SHINKA_EVOLVE and (payload.get("shinka") or {}).get("editor") == "agent"
     stored = dict(payload.get("proposer") or {})
     if stored.get(HOST_CLI_AUTO_KEY):
         stored["host_cli"] = None
+    if environment.proposer_entry is not None:
+        # Staging replaces these with the file's command, so the request's own values do not run.
+        stored.update(
+            harness=BLACKBOX_HARNESS_CUSTOM,
+            run_command=shlex.join(environment.proposer_entry),
+            install_command=None,
+            host_cli=None,
+        )
+    proposer = BlackboxProposer.model_validate(stored)
     proposer_role = environment.constraints.proposer if environment.constraints is not None else None
-    # The stored payload is saved by alias, so the model settings are under ``reflection_model_config``.
-    effort = ((payload.get("reflection_model_config") or {}).get("extra") or {}).get("reasoning_effort")
     refused = loop_tools.unsupported_proposer_settings(
-        BlackboxProposer.model_validate(stored),
-        supports=loop_tools.proposer_support(engine, (payload.get("shinka") or {}).get("editor")),
-        mcp_servers=bool(proposer_role is not None and proposer_role.mcp_servers),
+        proposer,
+        mcp_servers=bool(proposer_role is not None and proposer_role.mcp_servers and not shinka_agent),
         services=bool(proposer_role is not None and proposer_role.services),
-        reasoning_effort=bool(effort),
     )
-    if refused:
+    dropped = loop_tools.dropped_loop_settings(proposer, engine)
+    if not loop_tools.runs_harness_step(engine):
+        # Checked before the step's own rules, so the run never gets a harness fix that its engine cannot run. The
+        # message also names the loop settings that the engine drops, so one refusal lists every setting to remove.
+        named = _named_proposer_settings(environment, payload, mcp_servers=not shinka_agent)
+        if named:
+            name = ENGINES[engine].label if engine in ENGINES else "Auto"
+            step_engines = " or ".join(ENGINES[step].label for step in sorted(loop_tools.HARNESS_STEP_ENGINES))
+            also = f" {name} also does not read these proposer settings: {', '.join(dropped)}." if dropped else ""
+            raise ConstraintsError(
+                f"{name} runs its own proposer, so it cannot run these proposer settings: {', '.join(named)}."
+                f"{also} Only a single {step_engines} run takes the harness settings yet. Remove them, or choose"
+                f" {step_engines}.",
+                section="proposer",
+                key=named[0],
+            )
+    # The harness explanation joins the list of every refused setting, so one refusal names all of them.
+    why = (
+        f" {harness_step_unsupported(proposer.harness)}"
+        if "harness" in refused and proposer.harness in REGISTRY
+        else ""
+    )
+    if dropped:
         name = ENGINES[engine].label if engine in ENGINES else "Auto"
+        # A harness-step engine can drop a loop setting and refuse a step setting in the same run; one message
+        # names both, so the user fixes the run in one try.
+        also = f" The harness step also cannot apply these proposer settings: {', '.join(refused)}." if refused else ""
         raise ConstraintsError(
-            f"{name} runs only its built-in proposer, so it cannot apply these proposer settings: {', '.join(refused)}."
-            " Remove them, or choose another engine.",
+            # No engine reads max_candidates_per_iter (SKY-1105), so the message offers no other engine.
+            f"{name} does not read these proposer settings: {', '.join(dropped)}.{also}{why} Remove them.",
+            section="proposer",
+            key=dropped[0],
+        )
+    if refused == ["mcp"]:
+        raise ConstraintsError(harness_step_mcp_unsupported(proposer.harness), section="proposer", key="mcp")
+    if refused == ["harness"] and why:
+        raise ConstraintsError(harness_step_unsupported(proposer.harness), section="proposer", key="harness")
+    if refused:
+        raise ConstraintsError(
+            "The proposer runs as one harness step, so it cannot apply these proposer settings:"
+            f" {', '.join(refused)}. Remove them.{why}",
             section="proposer",
             key=refused[0],
         )
-    # A protected box cannot add the headers, and the loop has no MCP relay yet, so the run would fail at its first
-    # MCP call after paid work starts. An Auto run already refuses every [proposer] mcp server. SKY-840 (an outbound
-    # proxy that adds the headers) lifts this refusal.
+    # A protected box cannot add the headers, so the run would fail at its first MCP call after paid work starts.
+    # SKY-840 (an outbound proxy that adds the headers) lifts this refusal.
     headed = [server.name for server in proposer_role.mcp_servers if server.headers] if proposer_role else []
-    if engine == BLACKBOX_ENGINE_SHINKA_EVOLVE and headed:
+    if shinka_agent and headed:
         raise ConstraintsError(
             "ShinkaEvolve does not support [proposer] mcp servers with headers yet: "
             f"{', '.join(headed)}. Remove these servers or their headers."
@@ -800,6 +767,37 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
             section="proposer",
             key="mcp",
         )
+
+
+def _named_proposer_settings(
+    environment: RepoEnvironment, payload: Mapping[str, Any], *, mcp_servers: bool
+) -> list[str]:
+    """List the proposer settings that the run names and that only a harness step runs.
+
+    Args:
+        environment: The run's rules, with the file's proposer command if any.
+        payload: The stored run request.
+        mcp_servers: Whether the run's ``[proposer] mcp`` servers count. A ShinkaEvolve agent run loads them itself.
+
+    Returns:
+        The names of the settings, in a fixed order; empty when the run names none.
+    """
+    raw = payload.get("proposer")
+    proposer: Mapping[str, Any] = raw if isinstance(raw, dict) else {}
+    role = environment.constraints.proposer if environment.constraints is not None else None
+    return [
+        name
+        for name, value in (
+            ("entry", environment.proposer_entry is not None),
+            ("harness", "harness" in proposer),
+            ("run_command", bool(proposer.get("run_command"))),
+            ("install_command", bool(proposer.get("install_command"))),
+            ("host_cli", proposer.get("host_cli") is not None and not proposer.get(HOST_CLI_AUTO_KEY)),
+            ("mcp", mcp_servers and bool(role is not None and role.mcp_servers)),
+            ("services", bool(role is not None and role.services)),
+        )
+        if value
+    ]
 
 
 def _names_proposer(payload: Mapping[str, Any]) -> bool:

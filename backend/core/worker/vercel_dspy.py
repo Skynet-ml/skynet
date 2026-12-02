@@ -88,18 +88,20 @@ def _save_checkpoint(directory: Path, event: dict[str, Any]) -> None:
 def _starts_codex(payload: dict[str, Any]) -> bool:
     """Tell whether the optimizer in this box can start a contained Codex proposer.
 
+    Only an explicit Codex harness counts: the default harness is Pi (SKY-1090).
+
     Args:
         payload: The black-box run payload.
 
     Returns:
-        True for a sandbox proposer on the Codex harness, outside a setup check.
+        True for a sandbox proposer that names the Codex harness, outside a setup check.
     """
     if "_preflight" in payload:
         return False
     proposer = payload.get("proposer")
     if not isinstance(proposer, dict) or proposer.get("host_cli") is not None:
         return False
-    return proposer.get("harness", BLACKBOX_HARNESS_CODEX) == BLACKBOX_HARNESS_CODEX
+    return proposer.get("harness") == BLACKBOX_HARNESS_CODEX
 
 
 def _guest_failure(result: CommandResult) -> Exception:
