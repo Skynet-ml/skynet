@@ -4947,7 +4947,7 @@ async def _drive_generalist_agent(
         listing = await session.list_tools()
         allowed_names = screen_tools(tools_for(wizard_state), wizard_state)
         if feedback_target is None:
-            # An artifact belongs to a stored chat, so a chat that is not stored gets no artifact tool.
+            # The artifact tools bind the stored chat's id, so a chat that is not stored gets none.
             allowed_names -= _ARTIFACT_TOOLS
         github_tools = await _github_repo_tools(stack, wizard_state, allowed_names, github_token)
         staged_id = wizard_state.get("staged_dataset_id") or None

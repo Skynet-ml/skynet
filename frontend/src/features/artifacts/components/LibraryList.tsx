@@ -261,7 +261,9 @@ function ArtifactRow({ artifact }: { artifact: ArtifactSummary }) {
         <bdi>
           {artifact.conversation_id
             ? formatMsg("artifacts.library.from_chat", {
-                title: artifact.conversation_title || msg("artifacts.untitled"),
+                title:
+                  artifact.conversation_title ||
+                  msg("auto.features.agent.panel.components.conversationdrawer.untitled"),
               })
             : msg("artifacts.library.chat_deleted")}
         </bdi>

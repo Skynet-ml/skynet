@@ -359,7 +359,9 @@ def release_conversation_artifacts(session: Session, conversation_ids: list[str]
     """
     if not conversation_ids:
         return 0
-    jobs = session.scalars(select(ArtifactJobModel).where(ArtifactJobModel.conversation_id.in_(conversation_ids)))
+    jobs = session.scalars(
+        select(ArtifactJobModel).where(ArtifactJobModel.conversation_id.in_(conversation_ids)).with_for_update()
+    )
     for job in jobs:
         job.conversation_id = None
         result = job.result or {}
