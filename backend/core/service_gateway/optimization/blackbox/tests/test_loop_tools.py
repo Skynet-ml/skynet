@@ -23,7 +23,7 @@ import pytest
 
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.exceptions import ServiceError
-from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
+from core.models.blackbox import BLACKBOX_ENGINE_BEST_OF_N, BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.sandbox.grants import Grant
 from core.sandbox.trees import BoxFailureError, TreeRejectedError
 from core.service_gateway.optimization.blackbox import loop_tools
@@ -740,6 +740,26 @@ def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() ->
     assert loop_tools.unsupported_proposer_settings(proposer) == []
     assert "max_tool_calls" not in proposer.model_dump()
     assert "max_no_eval_seconds" not in proposer.model_dump()
+
+
+@pytest.mark.parametrize(
+    "proposer",
+    [
+        BlackboxProposer(harness="pi"),
+        BlackboxProposer(harness="codex"),
+        BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"),
+    ],
+    ids=["pi", "codex", "entry"],
+)
+def test_a_best_of_n_run_takes_a_harness_proposer_choice(proposer: BlackboxProposer) -> None:
+    """Best-of-N writes each sample as a harness step, so staging gives it no "runs its own proposer" refusal (SKY-1094).
+
+    Args:
+        proposer: The run's harness choice, or the contract file's ``[proposer] entry`` as the custom harness.
+    """
+    assert loop_tools.runs_harness_step(BLACKBOX_ENGINE_BEST_OF_N)
+    assert loop_tools.unsupported_proposer_settings(proposer) == []
+    assert loop_tools.dropped_loop_settings(proposer, BLACKBOX_ENGINE_BEST_OF_N) == []
 
 
 def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_route: object = None) -> Any:
