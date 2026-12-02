@@ -23,7 +23,7 @@ import pytest
 
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.exceptions import ServiceError
-from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
+from core.models.blackbox import BLACKBOX_ENGINE_SHINKA_EVOLVE, BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.sandbox.grants import Grant
 from core.sandbox.trees import BoxFailureError, TreeRejectedError
 from core.service_gateway.optimization.blackbox import loop_tools
@@ -754,6 +754,29 @@ def test_the_tool_loop_runs_only_its_built_in_proposer(options: SimpleNamespace,
         return
     with pytest.raises(ServiceError, match=rf"in the worker engine loop does not read these settings: .*{refused}"):
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "proposer",
+    [
+        BlackboxProposer(harness="pi"),
+        BlackboxProposer(harness="codex"),
+        BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"),
+    ],
+    ids=["pi", "codex", "custom"],
+)
+def test_a_shinka_evolve_run_with_a_harness_choice_passes_the_proposer_check(proposer: BlackboxProposer) -> None:
+    """ShinkaEvolve writes each version as a harness step, so its run takes the harness choice (SKY-1095).
+
+    Args:
+        proposer: The run's harness choice.
+    """
+    options = SimpleNamespace(proposer=proposer, budget_route=None, reasoning_effort=None)
+
+    loop_tools.refuse_unsupported_proposer(options, "ShinkaEvolve", file_proposer=True)  # type: ignore[arg-type]
+
+    assert loop_tools.runs_harness_step(BLACKBOX_ENGINE_SHINKA_EVOLVE)
+    assert loop_tools.dropped_loop_settings(proposer, BLACKBOX_ENGINE_SHINKA_EVOLVE) == []
 
 
 def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() -> None:

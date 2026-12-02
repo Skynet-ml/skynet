@@ -901,25 +901,24 @@ def test_every_run_takes_a_reasoning_effort_and_refuses_proposer_mcp(
     assert (caught.value.section, caught.value.key) == ("proposer", "mcp")
 
 
-def test_a_shinka_agent_run_keeps_its_proposer_mcp_servers_without_headers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ShinkaEvolve's agent editor loads [proposer] mcp itself, so only a server with headers is refused (SKY-1090).
+@pytest.mark.parametrize("shinka", [{}, {"editor": "agent"}])
+def test_a_shinka_evolve_run_refuses_proposer_mcp_servers(
+    shinka: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ShinkaEvolve runs each edit as a harness step, which loads no [proposer] mcp servers yet (SKY-1095).
 
     Args:
+        shinka: The run's ShinkaEvolve settings.
         monkeypatch: Pytest fixture for the fake fetch.
     """
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE},
-        "shinka": {"editor": "agent"},
+        "shinka": shinka,
     }
 
-    _, staged = _stage_with(_PROPOSER_MCP, monkeypatch, payload=payload)
-    staged.cleanup()
-
-    with pytest.raises(
-        ConstraintsError, match=r"^ShinkaEvolve does not support \[proposer\] mcp servers with headers"
-    ) as caught:
-        _stage_with(_PROPOSER_HEADED_MCP, monkeypatch, payload=payload)
+    with pytest.raises(ConstraintsError, match="cannot load the \\[proposer\\] mcp servers") as caught:
+        _stage_with(_PROPOSER_MCP, monkeypatch, payload=payload)
 
     assert (caught.value.section, caught.value.key) == ("proposer", "mcp")
 
@@ -1033,7 +1032,7 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
             r"^GEPA runs its own proposer, so it cannot run these proposer settings: entry, mcp\. "
             rf"Only a single {_STEP_ENGINES} run takes these settings yet: entry\. "
             r"Remove them, or choose one of those engines\. No harness-step engine runs these settings yet: mcp\. "
-            r"Remove them\. A ShinkaEvolve run with the agent editor loads \[proposer\] mcp\.$",
+            r"Remove them\.$",
             "entry",
         ),
         (
@@ -1124,15 +1123,13 @@ def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.
         (
             {"mode": "single", "engine": "gepa"},
             r"GEPA runs its own proposer, .*entry, mcp\. .*takes these settings yet: entry\. .*"
-            r"No harness-step engine runs these settings yet: mcp\. Remove them\. A ShinkaEvolve run with the agent "
-            r"editor loads \[proposer\] mcp\.",
+            r"No harness-step engine runs these settings yet: mcp\. Remove them\.$",
             "entry",
         ),
         (
             {"mode": "auto"},
             r"Auto runs its own proposer, .*entry, mcp\. .*takes these settings yet: entry\. .*"
-            r"No harness-step engine runs these settings yet: mcp\. Remove them\. A ShinkaEvolve run with the agent "
-            r"editor loads \[proposer\] mcp\.",
+            r"No harness-step engine runs these settings yet: mcp\. Remove them\.$",
             "entry",
         ),
         (

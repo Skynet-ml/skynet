@@ -67,7 +67,6 @@ from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..models.blackbox import (
-    BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
     HOST_CLI_AUTO_KEY,
     BlackboxProposer,
@@ -687,8 +686,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
     Every candidate write is one harness step (SKY-1090): the run's registered harness, or the file's
     ``[proposer] entry`` as the ``custom`` harness. The rules are the step's own
     (``loop_tools.unsupported_proposer_settings``). A host CLI that local mode filled in is not the user's
-    choice, so it is not refused here. The step loads no ``[proposer] mcp`` servers yet. A single ShinkaEvolve run
-    with the agent editor loads them in its own agent, so only that run keeps them.
+    choice, so it is not refused here. The step loads no ``[proposer] mcp`` servers yet.
 
     Args:
         environment: The run's rules, with the file's proposer command if any.
@@ -697,12 +695,10 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
     Raises:
         ConstraintsError: When the run's engine, or Auto, runs no harness step but the run names a setting that
             only the step runs (``[proposer] entry``, a harness, its commands, mcp or services), when the run names
-            a proposer setting that the step does not run, or when it gives a ShinkaEvolve run a [proposer] mcp
-            server with headers.
+            a proposer setting that the step does not run.
     """
     strategy = payload.get("strategy") or {}
     engine = strategy.get("engine") if strategy.get("mode", "auto") == "single" else None
-    shinka_agent = engine == BLACKBOX_ENGINE_SHINKA_EVOLVE and (payload.get("shinka") or {}).get("editor") == "agent"
     stored = dict(payload.get("proposer") or {})
     if stored.get(HOST_CLI_AUTO_KEY):
         stored["host_cli"] = None
@@ -718,7 +714,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
     proposer_role = environment.constraints.proposer if environment.constraints is not None else None
     refused = loop_tools.unsupported_proposer_settings(
         proposer,
-        mcp_servers=bool(proposer_role is not None and proposer_role.mcp_servers and not shinka_agent),
+        mcp_servers=bool(proposer_role is not None and proposer_role.mcp_servers),
         services=bool(proposer_role is not None and proposer_role.services),
     )
     dropped = loop_tools.dropped_loop_settings(proposer, engine)
@@ -731,7 +727,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
     if not loop_tools.runs_harness_step(engine):
         # Checked before the step's own rules, so the run never gets a harness fix that its engine cannot run. The
         # message also names the loop settings that the engine drops, so one refusal lists every setting to remove.
-        named = _named_proposer_settings(environment, payload, mcp_servers=not shinka_agent)
+        named = _named_proposer_settings(environment, payload)
         if named:
             name = ENGINES[engine].label if engine in ENGINES else "Auto"
             # A setting that the harness step refuses too runs on no engine yet, so the advice to choose a
@@ -749,8 +745,6 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
                 )
             if blocked:
                 message += f" No harness-step engine runs these settings yet: {', '.join(blocked)}. Remove them.{why}"
-                if "mcp" in blocked:
-                    message += " A ShinkaEvolve run with the agent editor loads [proposer] mcp."
             raise ConstraintsError(message, section="proposer", key=named[0])
     if dropped:
         name = ENGINES[engine].label if engine in ENGINES else engine
@@ -774,28 +768,14 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
             section="proposer",
             key=refused[0],
         )
-    # A protected box cannot add the headers, so the run would fail at its first MCP call after paid work starts.
-    # SKY-840 (an outbound proxy that adds the headers) lifts this refusal.
-    headed = [server.name for server in proposer_role.mcp_servers if server.headers] if proposer_role else []
-    if shinka_agent and headed:
-        raise ConstraintsError(
-            "ShinkaEvolve does not support [proposer] mcp servers with headers yet: "
-            f"{', '.join(headed)}. Remove these servers or their headers."
-            " MCP servers with no headers still work.",
-            section="proposer",
-            key="mcp",
-        )
 
 
-def _named_proposer_settings(
-    environment: RepoEnvironment, payload: Mapping[str, Any], *, mcp_servers: bool
-) -> list[str]:
+def _named_proposer_settings(environment: RepoEnvironment, payload: Mapping[str, Any]) -> list[str]:
     """List the proposer settings that the run names and that only a harness step runs.
 
     Args:
         environment: The run's rules, with the file's proposer command if any.
         payload: The stored run request.
-        mcp_servers: Whether the run's ``[proposer] mcp`` servers count. A ShinkaEvolve agent run loads them itself.
 
     Returns:
         The names of the settings, in a fixed order; empty when the run names none.
@@ -811,7 +791,7 @@ def _named_proposer_settings(
             ("run_command", bool(proposer.get("run_command"))),
             ("install_command", bool(proposer.get("install_command"))),
             ("host_cli", proposer.get("host_cli") is not None and not proposer.get(HOST_CLI_AUTO_KEY)),
-            ("mcp", mcp_servers and bool(role is not None and role.mcp_servers)),
+            ("mcp", bool(role is not None and role.mcp_servers)),
             ("services", bool(role is not None and role.services)),
         )
         if value
