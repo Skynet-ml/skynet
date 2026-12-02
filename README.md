@@ -65,7 +65,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and i18n rules. Report 
 If you use these methods through Skynet in research, cite the original work.
 
 - Lakshya A Agrawal et al. *GEPA: Reflective Prompt Evolution Can Outperform Reinforcement Learning.* 2025. [arXiv:2507.19457](https://arxiv.org/abs/2507.19457)
-- Yoonho Lee et al. *Meta-Harness: End-to-End Optimization of Model Harnesses.* 2026. [arXiv:2603.28052](https://arxiv.org/abs/2603.28052)
+- Robert Tjarko Lange et al. *ShinkaEvolve: Towards Open-Ended And Sample-Efficient Program Evolution.* 2025. [arXiv:2509.19349](https://arxiv.org/abs/2509.19349)
 
 ## License
 

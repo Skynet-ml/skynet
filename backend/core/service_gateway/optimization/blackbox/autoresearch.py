@@ -3,7 +3,8 @@
 The round loop of :class:`native_engines.AutoResearchEngine` runs here unchanged:
 the directives, the leaderboard, the Pareto front and the failure dossier come
 from the same code. Only each round's agent session changes: the ``claude`` CLI
-in a long-lived box becomes a tool loop in the worker (SKY-722). Each model reply is one ``model`` step and each shell command is
+in a long-lived box becomes a tool loop in the worker (SKY-722).
+Each model reply is one ``model`` step and each shell command is
 one ``command`` step, so a killed run resumes from its last step.
 
 The agent scores a file with an ``evaluate`` tool in place of ``eval.sh``: the
