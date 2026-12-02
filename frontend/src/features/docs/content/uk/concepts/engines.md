@@ -78,7 +78,7 @@ Auto — типовий вибір для кожного запуску. Він 
 
 | Налаштування                                 | Типове значення | Діапазон                                              |
 | -------------------------------------------- | --------------- | ----------------------------------------------------- |
-| Агент-програміст                             | Codex           | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Власна команда      |
+| Агент-програміст                             | Pi              | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, Власна команда      |
 | Кандидатів за ітерацію                       | 3               | Від 1 до 8. |
 
 ### Налаштування ShinkaEvolve

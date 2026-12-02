@@ -27,7 +27,12 @@ from core.models.blackbox import BLACKBOX_ENGINE_BEST_OF_N, BLACKBOX_HARNESS_CUS
 from core.sandbox.grants import Grant
 from core.sandbox.trees import BoxFailureError, TreeRejectedError
 from core.service_gateway.optimization.blackbox import loop_tools
-from core.service_gateway.optimization.blackbox.harness import harness_step_mcp_unsupported, harness_step_unsupported
+from core.service_gateway.optimization.blackbox.harness import (
+    harness_step_mcp_unsupported,
+    harness_step_unsupported,
+    reads_harness_dir,
+)
+from core.service_gateway.optimization.blackbox.harnesses import REGISTRY, HarnessSpec
 from core.service_gateway.optimization.blackbox.protocol import (
     EngineContext,
     FileTooLargeError,
@@ -683,8 +688,26 @@ def test_a_harness_step_refusal_names_the_settings() -> None:
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)  # type: ignore[arg-type]
 
 
-def test_a_not_ready_harness_with_services_gets_one_refusal_that_names_both() -> None:
-    """A not-ready harness and services fail in one message, with the harness explanation."""
+def test_a_not_ready_harness_with_services_gets_one_refusal_that_names_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A not-ready harness and services fail in one message, with the harness explanation.
+
+    Args:
+        monkeypatch: Pytest fixture for the harness readiness.
+    """
+
+    def ready(spec: HarnessSpec) -> bool:
+        """Report Aider as not ready, and every other harness as the registry says.
+
+        Args:
+            spec: A registered harness.
+
+        Returns:
+            Whether the harness step can run the harness.
+        """
+        return spec is not REGISTRY["aider"] and reads_harness_dir(spec)
+
+    # Later waves make every harness ready (SKY-1099, SKY-1104), so the test marks Aider as not ready itself.
+    monkeypatch.setattr(loop_tools, "reads_harness_dir", ready)
     options: Any = SimpleNamespace(
         proposer=BlackboxProposer(harness="aider"),
         budget_route={MCP_RELAY_ROUTE_KEY: {"services": [{"name": "maps"}]}},

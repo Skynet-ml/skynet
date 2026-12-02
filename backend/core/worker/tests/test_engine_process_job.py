@@ -30,7 +30,11 @@ from core.connectors.github_repo import RepoSnapshot
 from core.exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, ServiceError
 from core.i18n import CANCELLATION_REASON
 from core.i18n_keys import I18nKey
-from core.models.blackbox import HOST_CLI_AUTO_KEY, BlackboxRunRequest
+from core.models.blackbox import (
+    HOST_CLI_AUTO_KEY,
+    BlackboxRunRequest,
+)
+from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
 from core.storage.base import JobStore
 
@@ -39,7 +43,7 @@ from .. import repo_gate, repo_staging
 from ..checkpoint_compat import CheckpointCompatibilityError, checkpoint_manifest, validate_checkpoint
 from ..constants import EVENT_ERROR, EVENT_RESULT
 from ..engine import BackgroundWorker, WorkerShutdownError, reset_worker_for_tests
-from .conftest import FakeJobStore
+from .conftest import PINNED_STEP_ENGINES, FakeJobStore
 from .mocks import (
     REAL_RUN_PAYLOAD,
     fake_mp_process,
@@ -1207,6 +1211,7 @@ def _run_repository_job(
 @pytest.mark.parametrize(
     ("engine", "runs"), [("gepa", False), ("best_of_n", False), ("auto", False), ("autoresearch", True)]
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_a_stored_job_with_a_files_proposer_runs_only_on_an_engine_with_a_harness_step(
     engine: str, runs: bool, worker: BackgroundWorker, store: FakeJobStore
 ) -> None:
@@ -1245,6 +1250,8 @@ def test_a_stored_job_with_a_files_proposer_runs_only_on_an_engine_with_a_harnes
     else:
         assert job["status"] == "failed"
         assert "its engine runs no harness step" in job["message"]
+        names = " or ".join(ENGINES[step].label for step in sorted(PINNED_STEP_ENGINES))
+        assert f"choose {names}, and start the run again" in job["message"]
         publish.assert_not_called()
 
 
