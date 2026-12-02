@@ -43,14 +43,14 @@ _SEED_PATCH = ".skynet-best-of-n-seed.patch"
 class _SampleStream:
     """Announce each fully scored sample as a root of the run's candidate tree.
 
-    Upstream scores the samples one after another, one scorer run per case,
+    Both sample loops score the samples one after another, one scorer run per case,
     so consecutive runs group into samples by count alone; a sample cut short
     by the budget never completes its group and stays out of the tree, and a
     sample with a metric error on any case stays out too.
     """
 
     def __init__(self, task: Task, server: EvalServer, ctx: EngineContext) -> None:
-        """Bind the stream to the cases upstream scores samples on.
+        """Bind the stream to the cases that each sample is scored on.
 
         Args:
             task: Optimization inputs; each sample is scored on every case.
@@ -166,7 +166,7 @@ class BestOfNEngine:
             raise ServiceError("Best-of-N did not produce a result.")
         engine.process_result(result, upstream.output_dir)
         adapted = local_result(result, server)
-        # Upstream logs a sample with no scored case at -inf; it is not evaluated.
+        # A sample with no scored case has no finite score in the log; it is not evaluated.
         evaluated = any(math.isfinite(row.get("score", -math.inf)) for row in result.metadata.get("bon_cost_log", []))
         if budget_stop is not None:
             if evaluated:
@@ -413,8 +413,8 @@ def _select_on_validation(
     Args:
         task: Train cases and the validation split.
         server: Run accounting that still holds the reserved validation runs.
-        sampling: The lane upstream sampled in; its records are train-only.
-        adapted: Upstream's train-selected incumbent.
+        sampling: The lane that the samples ran in; its records are train-only.
+        adapted: The train-selected incumbent of the sample loop.
         finalists: How many top train samples to validate.
 
     Returns:

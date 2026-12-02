@@ -168,7 +168,7 @@ def _context(tmp_path: Path, harness: _Harness, *, seed: RepoSeed | None = None,
 
 
 def test_n_samples_make_n_harness_steps_and_the_best_tree_wins(tmp_path: Path) -> None:
-    """Each sample is one harness step from the seed tree; upstream scores and keeps the best tree."""
+    """Each sample is one harness step from the seed tree; the harness loop scores each tree and keeps the best."""
     harness = _Harness(["one-tree", "two-tree", "three-tree"])
     scored: list[tuple[Any, Any]] = []
     server = EvalServer(_scorer({"one-tree": 1.0, "two-tree": 3.0, "three-tree": 2.0}, scored), max_evals=6)
@@ -278,7 +278,7 @@ def test_a_seed_that_is_not_a_tree_of_the_run_fails_before_any_step(tmp_path: Pa
 
 
 def test_a_failed_harness_step_fails_the_run(tmp_path: Path) -> None:
-    """The step's own error ends the run; upstream does not sample again after it."""
+    """The step's own error ends the run; the harness loop does not sample again after it."""
     harness = _Harness(["one-tree", "unused-tree"], fail_at=1)
 
     with pytest.raises(RuntimeError, match="the harness step failed"):
