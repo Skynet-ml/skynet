@@ -1,6 +1,6 @@
 "use client";
 
-import { ChartBar, Database, WarningCircle } from "@/shared/ui/icons";
+import { ChartBar, Database, XCircle } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
@@ -47,7 +47,7 @@ export function AnalyticsEmpty({
       }),
     },
     "loading-error": {
-      icon: WarningCircle,
+      icon: XCircle,
       title: msg("auto.features.dashboard.components.analyticsempty.literal.3"),
       description: msg("auto.features.dashboard.components.analyticsempty.literal.4"),
       action: onRetry

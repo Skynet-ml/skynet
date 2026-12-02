@@ -34,7 +34,7 @@ import { LEGACY_NAMES_SCRIPT } from "@/shared/lib/legacy-names";
 import { auth } from "@/shared/lib/auth";
 import "@fontsource-variable/heebo/index.css";
 import "@fontsource-variable/onest/index.css";
-import "@fontsource-variable/bricolage-grotesque/opsz.css";
+import "@fontsource-variable/geist/index.css";
 import "@fontsource-variable/geist-mono/index.css";
 // Script-matched faces for locales Onest/Heebo don't cover. Each ships
 // unicode-range subsets, so a font's glyphs download only when that script is
@@ -139,7 +139,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const fontPreload = { as: "font", type: "font/woff2", crossOrigin: "anonymous" } as const;
   if (locale === "he") preload("/fonts/heebo-hebrew-wght-normal.woff2", fontPreload);
   preload("/fonts/onest-latin-wght-normal.woff2", fontPreload);
-  preload("/fonts/bricolage-grotesque-latin-opsz-normal.woff2", fontPreload);
+  preload("/fonts/geist-latin-wght-normal.woff2", fontPreload);
   const runtimeEnv = getServerRuntimeEnv();
   // First-paint guess for the phone shell; the client re-derives it from the
   // viewport after mount (see DeviceClassProvider).

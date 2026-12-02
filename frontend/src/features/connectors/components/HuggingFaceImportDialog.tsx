@@ -8,7 +8,7 @@ import { HuggingFace } from "@lobehub/icons";
 import { toast } from "react-toastify";
 import {
   ArrowLeft,
-  ArrowUpRight,
+  ArrowSquareOut,
   CaretRight,
   Check,
   CircleNotch,
@@ -408,7 +408,7 @@ export function HuggingFaceImportDialog({
                     target="_blank"
                     rel="noreferrer noopener"
                   >
-                    <ArrowUpRight className="size-4" />
+                    <ArrowSquareOut className="size-4" />
                   </a>
                 </Button>
               </div>

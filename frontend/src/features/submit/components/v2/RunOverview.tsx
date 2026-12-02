@@ -7,18 +7,18 @@ import {
   Desktop,
   FolderOpen,
   GitBranch,
-  Gauge,
   Globe,
   Key,
   Lightbulb,
   Lock,
-  Stack,
   Tag,
-  Target,
   TextAlignLeft,
   User,
   Wallet,
   Warning,
+  Engine,
+  Hash,
+  Repeat,
 } from "@/shared/ui/icons";
 import {
   SummaryTabs,
@@ -222,7 +222,7 @@ export function RunOverview({
                   </Row>
                 )}
                 <Row
-                  icon={<Target className={ICON} aria-hidden />}
+                  icon={<Engine className={ICON} aria-hidden />}
                   label={msg("submit.v2.stage.optimizer" as MessageKey)}
                   help={tip("optimizer.choice")}
                 >
@@ -313,7 +313,7 @@ export function RunOverview({
                   </Row>
                 )}
                 <Row
-                  icon={<Gauge className={ICON} aria-hidden />}
+                  icon={<Hash className={ICON} aria-hidden />}
                   label={t("submit.v2.optimizer.budget.max_runs")}
                 >
                   <bdi className="font-mono tabular-nums">
@@ -324,7 +324,7 @@ export function RunOverview({
                 </Row>
                 {optimizer.budget.max_iterations != null && (
                   <Row
-                    icon={<Stack className={ICON} aria-hidden />}
+                    icon={<Repeat className={ICON} aria-hidden />}
                     label={t("submit.v2.optimizer.budget.max_iterations")}
                   >
                     <bdi className="font-mono tabular-nums">

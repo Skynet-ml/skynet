@@ -27,12 +27,9 @@ test("iteration limits apply only to a version-capped engine", () => {
   }
 });
 
-test("coding-agent proposers: Auto and the agent engines", () => {
-  for (const choice of ["auto", "autoresearch"] as const) {
+test("coding-agent proposers: Auto and every engine that runs harness steps (SKY-1118)", () => {
+  for (const choice of ["auto", "autoresearch", "gepa", "best_of_n", "shinka_evolve"] as const) {
     assert.equal(usesNativeProposer(choice), true);
-  }
-  for (const choice of ["gepa", "best_of_n", "shinka_evolve"] as const) {
-    assert.equal(usesNativeProposer(choice), false);
   }
 });
 

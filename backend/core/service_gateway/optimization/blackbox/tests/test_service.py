@@ -48,6 +48,7 @@ from core.models.blackbox import (
     BlackboxRunRequest,
     BlackboxRunResponse,
     BlackboxScorer,
+    BlackboxShinkaSettings,
     BlackboxTarget,
 )
 from core.models.results import ModelTokenUsage
@@ -588,7 +589,7 @@ def test_auto_run_hands_off_between_engines(
     }
     shinka = next(ctx.native_options for engine, ctx in fake_native_proposers if engine == "shinka_evolve")
     assert [route["model"] for route in shinka.shinka_models] == ["fake/model"]
-    assert shinka.shinka["patch_diff"] == pytest.approx(0.6)
+    assert shinka.shinka == BlackboxShinkaSettings().model_dump()
     assert all(ctx.native_options.model == "fake/model" for _, ctx in fake_native_proposers)
     assert all(ctx.native_options.runtime == "vercel" for _, ctx in fake_native_proposers)
     assert all(ctx.native_options.max_token_cost > 0 for _, ctx in fake_native_proposers)

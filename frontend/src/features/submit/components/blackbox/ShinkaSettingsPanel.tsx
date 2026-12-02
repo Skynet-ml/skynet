@@ -19,9 +19,6 @@ import type {
 import {
   PARENT_SELECTION_FIELDS,
   SHINKA_LIMITS,
-  SHINKA_PATCH_KINDS,
-  patchPercent,
-  setPatchPercent,
   type ShinkaStepperField,
 } from "../../lib/shinka-settings";
 import { Disclosure } from "../Disclosure";
@@ -66,7 +63,6 @@ export function ShinkaSettingsPanel({
   label?: string;
 }) {
   const updateShinka = (patch: Partial<BlackboxShinkaSettings>) => onChange({ ...s, ...patch });
-  const agentEditor = s.editor === "agent";
 
   const numberField = (field: ShinkaStepperField) => {
     const { min, max, step } = SHINKA_LIMITS[field];
@@ -161,41 +157,7 @@ export function ShinkaSettingsPanel({
         </Group>
 
         <Group title={msg("submit.blackbox.shinka.group.changes")}>
-          {agentEditor ? (
-            <p className="text-xs text-muted-foreground">
-              {msg("submit.blackbox.shinka.patch_mix_agent_note")}
-            </p>
-          ) : (
-            <>
-              <div className="grid gap-4 sm:grid-cols-3">
-                {SHINKA_PATCH_KINDS.map((kind) => {
-                  const id = `bb-shinka-${kind}`;
-                  return (
-                    <Field
-                      key={kind}
-                      label={msg(`submit.blackbox.shinka.${kind}`)}
-                      htmlFor={id}
-                      tip={`submit.blackbox.shinka.${kind}`}
-                    >
-                      <NumberInput
-                        id={id}
-                        value={patchPercent(s[kind])}
-                        onChange={(value) => onChange(setPatchPercent(s, kind, value))}
-                        min={0}
-                        max={100}
-                        step={5}
-                      />
-                    </Field>
-                  );
-                })}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {msg("submit.blackbox.shinka.patch_mix_hint")}
-              </p>
-            </>
-          )}
           <div className="grid gap-4 sm:grid-cols-2">
-            {numberField("max_patch_attempts")}
             {numberField("max_patch_resamples")}
           </div>
         </Group>

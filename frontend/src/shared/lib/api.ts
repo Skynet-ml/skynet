@@ -2261,7 +2261,10 @@ export interface CreatedGithubRepository {
 }
 
 /** Create a repository in the linked host account and push its first commit. */
-export function createGithubRepository(body: CreateGithubRepositoryRequest, host: RepoHost = "github") {
+export function createGithubRepository(
+  body: CreateGithubRepositoryRequest,
+  host: RepoHost = "github",
+) {
   return request<CreatedGithubRepository>(`/connectors/${host}/repos`, {
     method: "POST",
     body: JSON.stringify(body),

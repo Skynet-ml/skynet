@@ -1,7 +1,7 @@
 import type { ModelConfig } from "@/shared/types/api";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
 import { msg } from "@/shared/lib/messages";
-import { Database, Gauge, Lightbulb, Target, type Icon } from "@/shared/ui/icons";
+import { Database, Gauge, Lightbulb, type Icon, Engine } from "@/shared/ui/icons";
 
 import { WIZARD_STAGE_ORDER, type WizardStageId } from "./lib/wizard-steps";
 
@@ -28,7 +28,7 @@ const STAGE_LABELS: Record<WizardStageId, () => string> = {
 export const WIZARD_STAGE_ICONS: Record<WizardStageId, Icon> = {
   task: Lightbulb,
   inputs: Database,
-  optimizer: Target,
+  optimizer: Engine,
   metric: Gauge,
 };
 

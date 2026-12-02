@@ -118,9 +118,7 @@ def test_config_maps_every_setting_onto_upstream_fields(tmp_path: Path) -> None:
     Args:
         tmp_path: Results directory.
     """
-    settings = BlackboxShinkaSettings(
-        num_islands=3, parent_selection="power_law", patch_diff=0.5, patch_full=0.5, patch_cross=0.0
-    ).model_dump()
+    settings = BlackboxShinkaSettings(num_islands=3, parent_selection="power_law").model_dump()
     config = shinka_runner.build_config(_payload(shinka=settings, max_iterations=4), str(tmp_path), 2)
     evolution, database, runner = config["evolution"], config["database"], config["runner"]
 
@@ -130,7 +128,8 @@ def test_config_maps_every_setting_onto_upstream_fields(tmp_path: Path) -> None:
     ]
     assert evolution["meta_llm_models"] == ["local/claude-test@https://gw.example/v1?api_key_env=APP_SHINKA_META_KEY"]
     assert evolution["patch_types"] == ["diff", "full", "cross"]
-    assert evolution["patch_type_probs"] == [0.5, 0.5, 0.0]
+    assert evolution["patch_type_probs"] == [0.6, 0.3, 0.1]
+    assert evolution["max_patch_attempts"] == 1
     assert evolution["llm_dynamic_selection"] == "ucb"
     assert evolution["llm_dynamic_selection_kwargs"] == {"cost_aware_coef": 0.0}
     assert evolution["embedding_model"] is None
@@ -1186,8 +1185,8 @@ def test_agent_editor_adds_no_guard_without_a_hidden_list(tmp_path: Path, monkey
     assert "hidden_hashes" not in calls[0]["proposer"]
 
 
-def test_config_turns_the_patch_mix_into_full_rewrites_for_the_agent_editor(tmp_path: Path) -> None:
-    """Sample only full-rewrite prompts in agent mode, whatever patch mix the settings hold.
+def test_config_samples_only_full_rewrites_for_the_agent_editor(tmp_path: Path) -> None:
+    """Sample only full-rewrite prompts in agent mode.
 
     Args:
         tmp_path: Results directory.

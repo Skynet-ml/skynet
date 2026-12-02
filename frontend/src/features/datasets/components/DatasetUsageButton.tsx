@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRight, Sparkle } from "@/shared/ui/icons";
+import { ArrowSquareOut, RocketLaunch } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { CountPill } from "@/shared/ui/count-badge";
@@ -27,7 +27,7 @@ export function DatasetUsageButton({
     <Popover>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="sm" className="gap-1.5 text-muted-foreground">
-          <Sparkle className="size-4" aria-hidden="true" />
+          <RocketLaunch className="size-4" aria-hidden="true" />
           {msg("datasets.detail.tab.usage")}
           {count > 0 && <CountPill>{count}</CountPill>}
         </Button>
@@ -36,7 +36,11 @@ export function DatasetUsageButton({
         {optimizations === null ? (
           <LoadingState srLabel={msg("datasets.detail.loading")} className="min-h-24" />
         ) : optimizations.length === 0 ? (
-          <EmptyState variant="list" icon={Sparkle} title={msg("datasets.detail.used_by_empty")} />
+          <EmptyState
+            variant="list"
+            icon={RocketLaunch}
+            title={msg("datasets.detail.used_by_empty")}
+          />
         ) : (
           <ul className="max-h-80 overflow-y-auto">
             {optimizations.map((opt) => (
@@ -54,7 +58,7 @@ export function DatasetUsageButton({
                       {formatRelativeTime(opt.created_at)}
                     </span>
                   )}
-                  <ArrowUpRight className="size-4 shrink-0 text-muted-foreground/60 transition-colors group-hover/link:text-foreground" />
+                  <ArrowSquareOut className="size-4 shrink-0 text-muted-foreground/60 transition-colors group-hover/link:text-foreground" />
                 </Link>
               </li>
             ))}

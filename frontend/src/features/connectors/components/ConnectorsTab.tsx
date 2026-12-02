@@ -6,7 +6,6 @@ import { toast } from "react-toastify";
 import {
   ArrowSquareOut,
   CircleNotch,
-  Cube,
   Database,
   FileText,
   FloppyDisk,
@@ -14,6 +13,7 @@ import {
   Key,
   Pulse,
   SignIn,
+  Storefront,
   Trash,
   X,
 } from "@/shared/ui/icons";
@@ -55,7 +55,7 @@ import { Textarea } from "@/shared/ui/primitives/textarea";
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
 const CATEGORY_ICONS: Record<ProviderCategory, React.ElementType> = {
-  hubs: Cube,
+  hubs: Storefront,
   files: FolderOpen,
   docs: FileText,
   databases: Database,

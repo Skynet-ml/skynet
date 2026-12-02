@@ -1,9 +1,5 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { FileMagnifyingGlassIcon } from "@phosphor-icons/react/dist/ssr/FileMagnifyingGlass";
-import { HighlighterIcon } from "@phosphor-icons/react/dist/ssr/Highlighter";
-import { ParagraphIcon } from "@phosphor-icons/react/dist/ssr/Paragraph";
-import { RowsIcon } from "@phosphor-icons/react/dist/ssr/Rows";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -23,14 +19,19 @@ import {
   Columns,
   DotsThree,
   Eye,
+  FileMagnifyingGlass,
   FileText,
+  Folders,
   GitDiff,
   GithubLogo,
+  Highlighter,
   Info,
   ListBullets,
   MagnifyingGlass,
+  Paragraph,
   Plus,
   Robot,
+  Rows,
   TextAlignLeft,
   X,
 } from "@/shared/ui/icons";
@@ -484,19 +485,6 @@ function LargeDiffBanner({
 
 const isMarkdown = (path: string) => /\.mdx?$/i.test(path);
 
-// Codex's "folder-on-folder" glyph for the files toggle: two stacked folders.
-function FilesIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className={className}>
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M7.60791 1.47461C8.06198 1.47464 8.50506 1.61631 8.87549 1.87891L9.53662 2.34766C9.72953 2.48444 9.96128 2.55852 10.1978 2.55859H12.9995C14.2099 2.55859 15.1919 3.53958 15.1919 4.75V9C15.1919 10.2104 14.2099 11.1914 12.9995 11.1914H11.8589V11.667C11.8587 12.8773 10.8768 13.8584 9.6665 13.8584H3.00049C1.79017 13.8584 0.808271 12.8773 0.808105 11.667V6.33398C0.808105 5.12356 1.79006 4.1416 3.00049 4.1416H4.14111V3.66699C4.14111 2.45669 5.12324 1.47481 6.3335 1.47461H7.60791ZM3.00049 5.19238C2.36996 5.19238 1.85889 5.70346 1.85889 6.33398V11.667C1.85905 12.2974 2.37006 12.8086 3.00049 12.8086H9.6665C10.2969 12.8086 10.8079 12.2974 10.8081 11.667V7.41699C10.8081 6.78647 10.297 6.27539 9.6665 6.27539H6.86475C6.41064 6.27539 5.96763 6.1337 5.59717 5.87109L4.93506 5.40234C4.7421 5.26554 4.51144 5.19241 4.2749 5.19238H3.00049ZM6.3335 2.52539C5.70314 2.52559 5.19189 3.03659 5.19189 3.66699V4.34375C5.31402 4.4001 5.43168 4.46733 5.54248 4.5459L6.20361 5.01465C6.39659 5.15144 6.6282 5.22559 6.86475 5.22559H9.6665C10.8769 5.22559 11.8589 6.20657 11.8589 7.41699V10.1416H12.9995C13.63 10.1416 14.1411 9.63052 14.1411 9V4.75C14.1411 4.11947 13.63 3.6084 12.9995 3.6084H10.1978C9.74372 3.60832 9.30057 3.46671 8.93018 3.2041L8.26807 2.73535C8.07516 2.59866 7.84434 2.52542 7.60791 2.52539H6.3335Z"
-      />
-    </svg>
-  );
-}
-
 /** A file the repository cannot give as text, or one still on its way. */
 function FileNotice({ file }: { file: RepoFile }) {
   if (file.loading)
@@ -600,7 +588,7 @@ export function ReviewPane({
     return () => ro.disconnect();
   }, []);
   const nextMode = NEXT_MODE[diffMode];
-  const ModeIcon = nextMode === "split" ? Columns : RowsIcon;
+  const ModeIcon = nextMode === "split" ? Columns : Rows;
   const inlineTools = width + (showList ? LIST_WIDTH : 0) >= INLINE_TOOLS_WIDTH;
   const options: DiffOptions = { mode: diffMode, wrap, wordDiffs, ignoreSpace, hideImports };
 
@@ -799,7 +787,7 @@ export function ReviewPane({
       onClick={() => setShowList((s) => !s)}
     >
       <span className="relative">
-        <FilesIcon className={cn("size-4", !showList && "opacity-60")} />
+        <Folders className={cn("size-4", !showList && "opacity-60")} />
         {/* Codex dots the toggle while a file filter is on. */}
         {filter && <span className="absolute -end-0.5 -top-0.5 size-1.5 rounded-full bg-primary" />}
       </span>
@@ -822,7 +810,7 @@ export function ReviewPane({
       <TooltipButton tooltip={jumpLabel}>
         <PopoverTrigger asChild>
           <button type="button" aria-label={jumpLabel} className={iconButton}>
-            <FileMagnifyingGlassIcon className="size-4" />
+            <FileMagnifyingGlass className="size-4" />
           </button>
         </PopoverTrigger>
       </TooltipButton>
@@ -1250,7 +1238,7 @@ export function ReviewPane({
                     onSelect={() => setRich((v) => !v)}
                   />
                   <MenuRow
-                    icon={<HighlighterIcon />}
+                    icon={<Highlighter />}
                     label={msg("submit.agentic_ide.review.word_diffs")}
                     checked={wordDiffs}
                     keepOpen
@@ -1259,7 +1247,7 @@ export function ReviewPane({
                   <PaneSeparator />
                   <PaneLabel>{msg("submit.agentic_ide.review.hide")}</PaneLabel>
                   <MenuRow
-                    icon={<ParagraphIcon />}
+                    icon={<Paragraph />}
                     label={msg("submit.agentic_ide.review.hide_white_space")}
                     checked={ignoreSpace}
                     keepOpen
@@ -1598,7 +1586,7 @@ function Tab({
 function NewTabPage({ showList, onShowList }: { showList: boolean; onShowList: () => void }) {
   return (
     <div className="flex h-full min-h-72 flex-col items-center justify-center gap-1.5 px-6 pb-16 text-center">
-      <FilesIcon className="mb-2 size-7 text-muted-foreground/70" />
+      <Folders className="mb-2 size-7 text-muted-foreground/70" />
       <h2 className="text-[14px] font-medium text-foreground">
         {msg("submit.agentic_ide.review.open_file")}
       </h2>
@@ -1612,7 +1600,7 @@ function NewTabPage({ showList, onShowList }: { showList: boolean; onShowList: (
           onClick={onShowList}
           className="mt-3 flex h-7 items-center gap-1.5 rounded-md border border-border px-2.5 text-[12.5px] transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
-          <FilesIcon className="size-3.5 text-muted-foreground" />
+          <Folders className="size-3.5 text-muted-foreground" />
           {msg("submit.agentic_ide.review.show_files")}
           <kbd className="font-sans text-[11px] text-muted-foreground">{`${commandKey()}⇧E`}</kbd>
         </button>

@@ -44,11 +44,11 @@
     U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
-  font-family: "Bricolage Grotesque Variable";
+  font-family: "Geist Variable";
   font-style: normal;
   font-display: swap;
-  font-weight: 200 800;
-  src: url(/fonts/bricolage-grotesque-latin-opsz-normal.woff2) format("woff2-variations");
+  font-weight: 100 900;
+  src: url(/fonts/geist-latin-wght-normal.woff2) format("woff2-variations");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
     U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
@@ -588,9 +588,9 @@ body {
 :root {
   --font-ui: "Onest Variable", "Heebo Variable", system-ui, -apple-system, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, sans-serif;
-  /* Big titles get their own face so they read apart from body text. Bricolage
+  /* Big titles get their own face so they read apart from body text. Geist
      only draws Latin, so every other script falls through to the locale's UI font. */
-  --font-display: "Bricolage Grotesque Variable", var(--font-ui);
+  --font-display: "Geist Variable", var(--font-ui);
   /* Unlayered, so it beats Tailwind's default theme value; SVG charts read it directly. */
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     monospace;
@@ -631,7 +631,6 @@ h1,
 h2 {
   font-family: var(--font-display);
   font-weight: 700;
-  font-optical-sizing: auto;
 }
 h3 {
   font-family: var(--font-ui);
