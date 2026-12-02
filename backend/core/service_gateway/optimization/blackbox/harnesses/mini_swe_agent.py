@@ -20,7 +20,16 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_MINI_SWE_AGENT
 from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
-from .base import ENV_API_KEY, ENV_MODEL, ENV_PROMPT_FILE, GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import (
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_MODEL,
+    ENV_PROMPT_FILE,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _version_check,
+)
 
 MINI_SWE_AGENT_PACKAGE = "mini-swe-agent"
 # PyPI release 2.4.6 (MIT), 2026-07-23.
@@ -35,7 +44,9 @@ MINI_SWE_AGENT_LITELLM_VERSION = "1.103.1"
 # uv resolves every other dependency as of this date, so a later release of
 # one of them never reaches a run. It is after the LiteLLM pin's release.
 MINI_SWE_AGENT_EXCLUDE_NEWER = "2026-10-01T00:00:00Z"
-MINI_SWE_AGENT_CONFIG_FILE = ".app/mini_swe_agent/config.yaml"
+# Relative to ``$APP_HARNESS_DIR``, under the step's lab folder, so the config
+# never enters the repository tree (SKY-1090).
+MINI_SWE_AGENT_CONFIG_FILE = "mini_swe_agent/config.yaml"
 # The helper source travels in the environment, not as a launch file: a
 # protected run rewrites the gateway URL in every launch file and expects the
 # relay URL in each one.
@@ -249,7 +260,7 @@ def _mini_launch(model: str, gateway: GatewayConfig, *, reasoning_effort: str | 
         "{ mini_status=0; "
         f'OPENAI_API_KEY="${ENV_API_KEY}" '
         f'mini-swe-agent --yolo --exit-immediately --model "{_LITELLM_PREFIX}${ENV_MODEL}" '
-        f'-c "$mini_base" -c {MINI_SWE_AGENT_CONFIG_FILE} -c "$MSWEA_GLOBAL_CONFIG_DIR/task.yaml" '
+        f'-c "$mini_base" -c "${ENV_HARNESS_DIR}/{MINI_SWE_AGENT_CONFIG_FILE}" -c "$MSWEA_GLOBAL_CONFIG_DIR/task.yaml" '
         '-o "$MSWEA_GLOBAL_CONFIG_DIR/trajectory.json" < /dev/null >&2 || mini_status=$?; '
         # ``(exit ...)`` sets the status without ending the shell before the trap.
         f'{helper} answer "$MSWEA_GLOBAL_CONFIG_DIR/trajectory.json"; (exit "$mini_status"); }}'

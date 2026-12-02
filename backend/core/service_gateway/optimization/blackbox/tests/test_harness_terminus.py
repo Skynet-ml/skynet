@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import pytest
 from core.api.model_catalog import REASONING_EFFORTS
 from core.exceptions import ServiceError
 
-from ..harness import GatewayConfig
+from ..harness import GatewayConfig, build_launch, harness_entry
 from ..harness_bridge import parse_output, parse_pi_output
 from ..harnesses import REGISTRY
 from ..harnesses.base import _version_check
@@ -167,8 +168,8 @@ def _start_runner(tmp_path: Path, launch_files: dict[str, str], *, tmux: bool = 
     The fake ``tmux`` appends its arguments to ``FAKE_TMUX_LOG`` when that is set.
 
     Args:
-        tmp_path: Test directory; the workspace and fake package live under it.
-        launch_files: Generated launch files to write into the workspace.
+        tmp_path: Test directory; the workspace, harness folder and fake package live under it.
+        launch_files: Generated launch files to write into the harness folder.
         tmux: Whether a fake ``tmux`` is on ``PATH``.
         **env: Extra environment variables.
 
@@ -182,14 +183,21 @@ def _start_runner(tmp_path: Path, launch_files: dict[str, str], *, tmux: bool = 
         fake_tmux.write_text('#!/bin/sh\necho "$@" >> "${FAKE_TMUX_LOG:-/dev/null}"\n')
         fake_tmux.chmod(0o755)
     workspace = tmp_path / "ws"
+    workspace.mkdir(exist_ok=True)
+    harness_dir = tmp_path / "harness"
     for name, content in launch_files.items():
-        path = workspace / name
+        path = harness_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     return subprocess.Popen(
-        [sys.executable, RUNNER_FILE],
+        [sys.executable, str(harness_dir / RUNNER_FILE)],
         cwd=workspace,
-        env={"PATH": f"{bin_dir}{os.pathsep}{os.defpath}", "PYTHONPATH": str(_fake_harbor(tmp_path / "fake")), **env},
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
+            "PYTHONPATH": str(_fake_harbor(tmp_path / "fake")),
+            "APP_HARNESS_DIR": str(harness_dir),
+            **env,
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -202,8 +210,8 @@ def _run_runner(
     """Run the generated runner to the end against the fake Harbor package.
 
     Args:
-        tmp_path: Test directory; the workspace and fake package live under it.
-        launch_files: Generated launch files to write into the workspace.
+        tmp_path: Test directory; the workspace, harness folder and fake package live under it.
+        launch_files: Generated launch files to write into the harness folder.
         tmux: Whether a fake ``tmux`` is on ``PATH``.
         **env: Extra environment variables.
 
@@ -234,7 +242,9 @@ def test_launch_routes_through_the_gateway_with_blank_provider_keys_and_no_telem
     """The env carries the gateway under the one model name set, blanks every direct key and turns telemetry off."""
     launch = SPEC.launch("gpt-x", _GATEWAY)
 
-    assert launch.run_command == 'PATH="$HOME/.local/bin:$PATH" uv run --quiet --script .app/terminus/run_agent.py'
+    assert launch.run_command == (
+        'PATH="$HOME/.local/bin:$PATH" uv run --quiet --script "$APP_HARNESS_DIR/terminus/run_agent.py"'
+    )
     assert launch.instructions_file == "AGENTS.md"
     assert launch.env["ASCENT_MODEL_KEY"] == _GATEWAY.api_key
     assert launch.env["ASCENT_MODEL"] == "gpt-x"
@@ -485,3 +495,74 @@ def test_runner_stops_when_tmux_is_missing(tmp_path: Path) -> None:
 def test_recorded_output_sample_parses_to_the_answer_and_usage() -> None:
     """A recorded runner stdout turns into the final answer and token usage."""
     assert parse_pi_output(_RECORDED_STDOUT) == ("The file is written.", {"input_tokens": 200, "output_tokens": 40})
+
+
+# The box's own model proxy URL and key. The proposer step sets them, and the harness entry must use them
+# in place of the gateway URL and key that the launch got (SKY-1090).
+_BOX_URL = "http://127.0.0.1:9/box"
+_BOX_KEY = "box-key"
+
+
+def _run_entry(tmp_path: Path, effort: str | None) -> tuple[str, dict[str, str]]:
+    """Run the harness entry with the install left out and an env dump in place of the agent.
+
+    Args:
+        tmp_path: Test directory; the repository root and the harness folder live under it.
+        effort: The run's reasoning effort, or ``None``.
+
+    Returns:
+        The entry script and the environment that the agent command gets.
+    """
+    launch = build_launch(SPEC, "m", _GATEWAY, effort)
+    script = harness_entry(SPEC, "m", _GATEWAY, effort)
+    install = f"{{ {launch.install_command}; }} || exit $?\n"
+    assert install in script
+    assert script.endswith(f" && {launch.run_command}\n")
+    dump = tmp_path / "env.json"
+    dry = script.replace(install, "").removesuffix(f"{launch.run_command}\n") + (
+        f"python3 -c 'import json,os; print(json.dumps(dict(os.environ)))' > {shlex.quote(str(dump))}\n"
+    )
+    bin_dir = tmp_path / "entry-bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").symlink_to(sys.executable)
+    (tmp_path / "repo").mkdir()
+    result = subprocess.run(
+        ["bash", "-c", dry],
+        cwd=tmp_path / "repo",
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
+            "APP_HARNESS_DIR": str(tmp_path / "harness"),
+            "ASCENT_MODEL": "m",
+            "ASCENT_MODEL_URL": _BOX_URL,
+            "ASCENT_MODEL_KEY": _BOX_KEY,
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return script, json.loads(dump.read_text())
+
+
+def test_harness_entry_writes_the_runner_under_the_harness_folder(tmp_path: Path) -> None:
+    """The entry installs Harbor online, puts the runner with the box URL in the harness folder and maps the effort.
+
+    Args:
+        tmp_path: Test directory; the repository root and the harness folder live under it.
+    """
+    script, env = _run_entry(tmp_path, "high")
+
+    assert _GATEWAY.api_key not in script
+    assert _GATEWAY.url not in env.values()
+    assert env["ASCENT_MODEL_URL"] == _BOX_URL
+    assert env["ASCENT_MODEL_KEY"] == _BOX_KEY
+    assert list((tmp_path / "repo").iterdir()) == []
+    runner = (tmp_path / "harness" / RUNNER_FILE).read_text()
+    assert f"GATEWAY_URL = {_BOX_URL!r}" in runner
+    assert '--script "$APP_HARNESS_DIR/terminus/run_agent.py"' in script
+    assert "env -u UV_OFFLINE uv run --quiet --no-project" in script
+    assert env[ENV_REASONING_EFFORT] == "high"
+    assert env["UV_OFFLINE"] == "1"
+    with pytest.raises(ServiceError, match="ultra"):
+        harness_entry(SPEC, "m", _GATEWAY, "ultra")

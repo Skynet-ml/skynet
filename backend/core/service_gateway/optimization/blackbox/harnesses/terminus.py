@@ -19,7 +19,7 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_TERMINUS
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import ENV_HARNESS_DIR, GatewayConfig, HarnessLaunch, _base_env, _version_check
 
 HARNESS_ID = BLACKBOX_HARNESS_TERMINUS
 HARBOR_VERSION = "0.25.0"
@@ -33,9 +33,11 @@ _SCRIPT_PINS = (
 # The same uv release the native engines install, so one pin covers the box.
 _UV_PIN = "uv==0.13.11"
 _REQUIRES_PYTHON = ">=3.12,<3.15"
-RUNNER_FILE = ".app/terminus/run_agent.py"
+# Relative to ``$APP_HARNESS_DIR``, under the step's lab folder, so the runner
+# never enters the repository tree (SKY-1090).
+RUNNER_FILE = "terminus/run_agent.py"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
-_RUNNER = f"uv run --quiet --script {RUNNER_FILE}"
+_RUNNER = f'uv run --quiet --script "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
 # The native proposer bootstrap checks and installs the harness before any
 # launch file is in the workspace, so the probe resolves the script's pins
 # without the runner file. ``--version`` lands in ``sys.argv`` and is ignored.
@@ -48,7 +50,9 @@ _HARBOR_ENV = (
 # The check never downloads: in open mode the install has warmed the uv cache,
 # and a protected image must already carry it.
 _PROBE = f"uv run --quiet --offline {_HARBOR_ENV}"
-_WARM = f"uv run --quiet {_HARBOR_ENV}"
+# The harness step exports the protected env, UV_OFFLINE included, before the
+# install. The warm step must download, so it clears that one name.
+_WARM = f"env -u UV_OFFLINE uv run --quiet {_HARBOR_ENV}"
 ENV_REASONING_EFFORT = "TERMINUS_REASONING_EFFORT"
 # Every Skynet effort. The runner sends the level as a raw body field, so each
 # one reaches the gateway unchanged; Harbor's extra ``default`` is not a Skynet
