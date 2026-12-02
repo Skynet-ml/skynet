@@ -269,10 +269,10 @@ def _grok_install() -> str:
         f"{pattern}) a={arch}; s={GROK_SHA256[arch]};;"
         for pattern, arch in (("x86_64|amd64", "x86_64"), ("aarch64|arm64", "aarch64"))
     )
-    # ``harness_entry`` runs the install as ``{ ...; } || exit $?``, so the step
-    # records its status with ``|| r=$?`` and removes the download folder
-    # before it fails, rather than with an EXIT trap that would replace the
-    # caller's.
+    # The install runs in the step's main shell, so an EXIT trap set here would
+    # stay set until the run command's ``_temp_root`` trap replaced it. So the
+    # step records its status with ``|| r=$?`` and removes the download folder
+    # before it exits.
     return (
         f"{_PATH_EXPORT}; {_version_check(GROK_BINARY, GROK_VERSION)} || {{ "
         f'case "$(uname -m)" in {arch_cases} *) echo "grok: unsupported architecture" >&2; exit 1;; esac; '

@@ -399,7 +399,7 @@ def test_runner_refuses_without_the_gateway_token(tmp_path: Path) -> None:
     assert not record.exists()
 
 
-# A fake uv that refuses the workspace script, needs the exact pins, answers
+# A fake uv that refuses the runner script, needs the exact pins, answers
 # an offline run only from a warmed cache (the marker file), and, like uv,
 # cannot warm the cache while UV_OFFLINE is set.
 _FAKE_UV = """#!/bin/sh

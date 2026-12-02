@@ -36,8 +36,9 @@ from .base import (
 QWEN_CODE_VERSION = "0.27.2"
 QWEN_CODE_PACKAGE = "@qwen-code/qwen-code"
 # The gateway URL lives in this file. The harness step fills that URL slot
-# from ``$ASCENT_MODEL_URL``, so Qwen Code calls the box's model proxy. Both paths are
-# relative to the harness folder of the proposer step, outside the tree (SKY-1090).
+# from ``$ASCENT_MODEL_URL``, so Qwen Code calls the box's model proxy. This
+# path and :data:`QWEN_CODE_SETTINGS_FILE` are relative to the harness folder
+# of the proposer step, outside the tree (SKY-1090).
 QWEN_CODE_BASE_URL_FILE = "qwen/base_url"
 # Qwen Code 0.27.2 takes the base URL of the ``modelProviders`` entry it picks
 # for a model over OPENAI_BASE_URL. The main model is not the only one: the

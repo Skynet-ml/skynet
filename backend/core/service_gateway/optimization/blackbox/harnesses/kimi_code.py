@@ -32,11 +32,12 @@ _TARBALL_URL = f"https://registry.npmjs.org/{KIMI_CODE_PACKAGE}/-/{_TARBALL}"
 KIMI_CODE_SHA256 = "7c6a44fb54265f9b0d10c35e32c538678a655598f49eba434780c60077fa6c7a"
 # The gateway URL lives in this file, and the file holds no key. The harness
 # step fills its URL slot from ``$ASCENT_MODEL_URL``, so Kimi Code calls the
-# box's model proxy. Both paths are
-# relative to the harness folder of the proposer step, outside the tree (SKY-1090).
+# box's model proxy. This path and :data:`KIMI_CODE_MCP_FILE` are relative to
+# the harness folder of the proposer step, outside the tree (SKY-1090).
 KIMI_CODE_BASE_URL_FILE = "kimi_code/base_url"
-# The [proposer] MCP servers; the harness step fills the same URL slot. The run copies the
-# file to the user layer, ``$KIMI_CODE_HOME/mcp.json`` (configLoader.ts).
+# The [proposer] MCP servers; the harness step fills the same URL slot. The
+# run copies the file to the user layer, ``$KIMI_CODE_HOME/mcp.json``
+# (configLoader.ts).
 KIMI_CODE_MCP_FILE = "kimi_code/mcp.json"
 # Kimi Code's effort names in 2.5.3: LATEST_OPUS_THINKING_EFFORTS in
 # agent-core-v2's Anthropic adapter, which the Gemini adapter also maps. ``off``
@@ -212,9 +213,10 @@ def _kimi_code_install() -> str:
         The shell command. It removes the download folder on success and on
         failure, and exits non-zero when a step fails.
     """
-    # ``harness_entry`` runs the install as ``{ ...; } || exit $?``, so the step
-    # records its status with ``|| r=$?`` rather than with an EXIT trap that
-    # would replace the caller's.
+    # The install runs in the step's main shell, so an EXIT trap set here would
+    # stay set until the run command's ``_kc_dir`` trap replaced it. So the
+    # step records its status with ``|| r=$?`` and removes the download folder
+    # before it exits.
     return (
         f"{_version_check('kimi', KIMI_CODE_VERSION)} || {{ "
         'd="$(mktemp -d)"; r=0; '

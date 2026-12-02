@@ -15,6 +15,7 @@ from core.models.blackbox import BLACKBOX_HARNESS_KIMI_CODE
 from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_pi_output, tool_call_ids
 from ..harnesses import REGISTRY
+from ..harnesses.base import ENV_HARNESS_DIR
 from ..harnesses.kimi_code import (
     KIMI_CODE_BASE_URL_FILE,
     KIMI_CODE_TO_PI,
@@ -192,7 +193,7 @@ def test_harness_entry_runs_kimi_code_in_the_tree_with_its_config_outside(tmp_pa
         env={
             "PATH": f"{fake_bin}{os.pathsep}{os.defpath}",
             "HOME": str(tmp_path / "home"),
-            "APP_HARNESS_DIR": str(lab / "harness"),
+            ENV_HARNESS_DIR: str(lab / "harness"),
             "ASCENT_TASK": str(lab / "task.md"),
             "ASCENT_MODEL": "kimi-k2",
             "ASCENT_MODEL_URL": _BOX_URL,
