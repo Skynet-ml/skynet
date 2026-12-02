@@ -990,6 +990,14 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
             r"The harness step also cannot apply these proposer settings: install_command\.",
             "max_candidates_per_iter",
         ),
+        (
+            BLACKBOX_ENGINE_AUTORESEARCH,
+            {"harness": "aider"},
+            _PROPOSER_SERVICES,
+            r"^The proposer runs as one harness step, so it cannot apply these proposer settings: harness, services\. "
+            r"Remove them\. The aider proposer harness cannot run as a harness step yet",
+            "harness",
+        ),
     ],
 )
 def test_one_refusal_names_every_proposer_setting_that_the_run_cannot_use(

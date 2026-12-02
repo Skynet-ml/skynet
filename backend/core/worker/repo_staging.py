@@ -728,25 +728,31 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
                 section="proposer",
                 key=named[0],
             )
+    # The harness explanation joins the list of every refused setting, so one refusal names all of them.
+    why = (
+        f" {harness_step_unsupported(proposer.harness)}"
+        if "harness" in refused and proposer.harness in REGISTRY
+        else ""
+    )
     if dropped:
         name = ENGINES[engine].label if engine in ENGINES else engine
         # A harness-step engine can drop a loop setting and refuse a step setting in the same run; one message
         # names both, so the user fixes the run in one try.
         also = f" The harness step also cannot apply these proposer settings: {', '.join(refused)}." if refused else ""
         raise ConstraintsError(
-            f"{name} does not read these proposer settings: {', '.join(dropped)}.{also}"
+            f"{name} does not read these proposer settings: {', '.join(dropped)}.{also}{why}"
             " Remove them, or choose another engine.",
             section="proposer",
             key=dropped[0],
         )
     if refused == ["mcp"]:
         raise ConstraintsError(harness_step_mcp_unsupported(proposer.harness), section="proposer", key="mcp")
-    if "harness" in refused and proposer.harness in REGISTRY:
+    if refused == ["harness"] and why:
         raise ConstraintsError(harness_step_unsupported(proposer.harness), section="proposer", key="harness")
     if refused:
         raise ConstraintsError(
             "The proposer runs as one harness step, so it cannot apply these proposer settings:"
-            f" {', '.join(refused)}. Remove them.",
+            f" {', '.join(refused)}. Remove them.{why}",
             section="proposer",
             key=refused[0],
         )

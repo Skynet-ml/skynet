@@ -642,12 +642,15 @@ def refuse_unsupported_proposer(options: NativeOptions, engine: str, *, file_pro
     )
     if refused == ["mcp"]:
         raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
-    if "harness" in refused and options.proposer.harness in REGISTRY:
-        raise ServiceError(harness_step_unsupported(options.proposer.harness))
+    harness = options.proposer.harness
+    # The harness explanation joins the list of every refused setting, so one refusal names all of them.
+    why = f" {harness_step_unsupported(harness)}" if "harness" in refused and harness in REGISTRY else ""
+    if refused == ["harness"] and why:
+        raise ServiceError(harness_step_unsupported(harness))
     if refused:
         raise ServiceError(
             f"{engine} runs its proposer as one harness step, so it cannot apply these settings: "
-            f"{', '.join(refused)}. Remove them."
+            f"{', '.join(refused)}. Remove them.{why}"
         )
 
 

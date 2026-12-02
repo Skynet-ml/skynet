@@ -27,7 +27,7 @@ from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.sandbox.grants import Grant
 from core.sandbox.trees import BoxFailureError, TreeRejectedError
 from core.service_gateway.optimization.blackbox import loop_tools
-from core.service_gateway.optimization.blackbox.harness import harness_step_mcp_unsupported
+from core.service_gateway.optimization.blackbox.harness import harness_step_mcp_unsupported, harness_step_unsupported
 from core.service_gateway.optimization.blackbox.protocol import (
     EngineContext,
     FileTooLargeError,
@@ -681,6 +681,23 @@ def test_a_harness_step_refusal_names_the_settings() -> None:
         ServiceError, match=r"^AutoResearch runs its proposer as one harness step, .*: install_command\."
     ):
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)  # type: ignore[arg-type]
+
+
+def test_a_not_ready_harness_with_services_gets_one_refusal_that_names_both() -> None:
+    """A not-ready harness and services fail in one message, with the harness explanation."""
+    options: Any = SimpleNamespace(
+        proposer=BlackboxProposer(harness="aider"),
+        budget_route={MCP_RELAY_ROUTE_KEY: {"services": [{"name": "maps"}]}},
+        reasoning_effort=None,
+    )
+
+    with pytest.raises(ServiceError) as error:
+        loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)
+
+    assert str(error.value).startswith(
+        "AutoResearch runs its proposer as one harness step, so it cannot apply these settings: harness, services."
+    )
+    assert str(error.value).endswith(harness_step_unsupported("aider"))
 
 
 @pytest.mark.parametrize(
