@@ -308,7 +308,10 @@ def _kimi_code_launch(
     mcp_setup = ""
     if mcp_servers:
         files[KIMI_CODE_MCP_FILE] = _kimi_code_mcp_config(gateway.url, mcp_servers)
-        mcp_setup = f'mkdir -p "$KIMI_CODE_HOME" && cp "${ENV_HARNESS_DIR}/{KIMI_CODE_MCP_FILE}" "$KIMI_CODE_HOME/mcp.json" || exit 1; '
+        mcp_setup = (
+            f'mkdir -p "$KIMI_CODE_HOME" && cp "${ENV_HARNESS_DIR}/{KIMI_CODE_MCP_FILE}" '
+            '"$KIMI_CODE_HOME/mcp.json" || exit 1; '
+        )
         # The workspace ``.mcp.json`` and ``.kimi-code/mcp.json`` layers load
         # only in a trusted workspace and override a user entry of the same
         # name. The fresh home holds no trust record, so only this env name
@@ -327,7 +330,8 @@ def _kimi_code_launch(
         'export KIMI_CODE_HOME="$_kc_dir/home"; '
         f"{_effort_config(reasoning_effort)}"
         f"{mcp_setup}"
-        f'KIMI_MODEL_BASE_URL="$(cat "${ENV_HARNESS_DIR}/{KIMI_CODE_BASE_URL_FILE}")" || exit 1; export KIMI_MODEL_BASE_URL; '
+        f'KIMI_MODEL_BASE_URL="$(cat "${ENV_HARNESS_DIR}/{KIMI_CODE_BASE_URL_FILE}")" || exit 1; '
+        "export KIMI_MODEL_BASE_URL; "
         # Command substitution drops trailing newlines, so the sentinel ``x``
         # keeps them and the next step removes only it.
         f'_kc_prompt="$(cat "${ENV_PROMPT_FILE}" && printf x)" '
