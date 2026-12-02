@@ -78,7 +78,7 @@ Auto پیش‌فرض همهٔ اجراهاست. در دو مرحله کار می
 
 | تنظیم                                   | پیش‌فرض | بازه                                                   |
 | --------------------------------------- | ------- | ------------------------------------------------------ |
-| عامل برنامه‌نویس                        | Codex   | Pi، Codex، OpenCode، OpenCode V2، Prime Agent، Aider، OpenHands، OpenHands SDK، Antigravity SDK، Goose، Hermes Agent، eve، DeerFlow، Cline، Code Puppy، دستور سفارشی          |
+| عامل برنامه‌نویس                        | Pi      | Pi، Codex، OpenCode، OpenCode V2، Prime Agent، Aider، mini-SWE-agent، SWE-agent، OpenHands، OpenHands SDK، Qwen Code، Antigravity SDK، Fabric، Terminus، Goose، Hermes Agent، eve، Grok Build، DeerFlow، Cline، Kimi Code، Code Puppy، دستور سفارشی          |
 | نامزدها در هر تکرار                     | ۳       | ۱ تا ۸. |
 
 ### تنظیمات ShinkaEvolve
