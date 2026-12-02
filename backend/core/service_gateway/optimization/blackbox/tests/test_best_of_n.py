@@ -1,6 +1,6 @@
 """Tests for repository Best-of-N, where each sample is one harness step (SKY-1094).
 
-The tests use a fake ``ctx.propose`` and a fake scorer over tree ids: no box, no network and no paid call.
+The tests use a fake harness proposer behind ``ctx.propose`` and a fake scorer over tree ids: no box, no network and no paid call.
 """
 
 from __future__ import annotations
@@ -37,10 +37,11 @@ class _Harness:
         self.fail_at = fail_at
         self.calls: list[tuple[str, str]] = []
 
-    def __call__(self, task_text: str, tree: str) -> str:
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str) -> str:
         """Record one step and give its tree.
 
         Args:
+            ctx: The engine context.
             task_text: The step's task text.
             tree: The tree the step starts from.
 
@@ -130,7 +131,7 @@ def _context(tmp_path: Path, harness: _Harness, *, seed: RepoSeed | None = None,
         "native_options": NativeOptions("vercel", "model", GatewayConfig("", ""), 1.0, repo={"chunks": []}),
         "repo_seed": seed or RepoSeed(_SEED_TREE, editable_paths=("answer.txt",)),
         "list_files": _list_files,
-        "propose": harness,
+        "proposer": harness,
         **extra,
     }
     return EngineContext(reflection_lm=no_model, run_dir=str(tmp_path), **fields)
@@ -244,6 +245,22 @@ def test_a_failed_harness_step_fails_the_run(tmp_path: Path) -> None:
     assert len(harness.calls) == 2
 
 
+def test_a_step_that_gives_the_start_tree_back_is_scored_as_that_tree_and_the_run_goes_on(tmp_path: Path) -> None:
+    """A failed step returns its start tree, so the sample scores the seed and the next sample still runs."""
+    harness = _Harness([_SEED_TREE, "two-tree"])
+    scored: list[tuple[Any, Any]] = []
+
+    result = BestOfNEngine().run(
+        Task("", cases=list(_CASES)),
+        EvalServer(_scorer({_SEED_TREE: 1.0, "two-tree": 2.0}, scored), max_evals=4),
+        _context(tmp_path, harness),
+    )
+
+    assert len(harness.calls) == 2
+    assert [candidate for candidate, _ in scored] == [_SEED_TREE] * 2 + ["two-tree"] * 2
+    assert (result.best_candidate, result.best_score) == ("two-tree", 2.0)
+
+
 def test_each_scored_sample_streams_its_tree_as_a_candidate(tmp_path: Path) -> None:
     """The candidate events carry the harness step's tree id."""
     harness = _Harness(["one-tree", "two-tree"])
@@ -263,7 +280,7 @@ def test_each_scored_sample_streams_its_tree_as_a_candidate(tmp_path: Path) -> N
 
 def test_a_repository_run_with_no_harness_step_is_refused(tmp_path: Path) -> None:
     """A repository run off the worker engine loop has no harness step, so it fails before it samples."""
-    ctx = _context(tmp_path, _Harness([]), propose=None)
+    ctx = _context(tmp_path, _Harness([]), proposer=None)
 
     with pytest.raises(ServiceError, match="only on the worker engine loop"):
         BestOfNEngine().run(Task("", cases=list(_CASES)), EvalServer(_scorer({}), max_evals=2), ctx)

@@ -114,7 +114,7 @@ class BestOfNEngine:
         """
         if not task.str_mode:
             raise ServiceError("Best-of-N supports text starting points only.")
-        on_loop = ctx.repo_seed is not None and ctx.list_files is not None and ctx.propose is not None
+        on_loop = ctx.repo_seed is not None and ctx.list_files is not None and ctx.proposer is not None
         if ctx.native_options is not None and ctx.native_options.repo is not None and not on_loop:
             raise ServiceError("Best-of-N runs a repository only on the worker engine loop.")
         sampler = ctx
@@ -216,18 +216,17 @@ def _harness_sampler(ctx: EngineContext, task_text: str, start: str) -> Callable
     """Return the model call that upstream's sampling loop makes, as one harness step for each sample.
 
     Upstream's prompt asks for text in a fence, so the step's tree id goes back in a fence, and upstream keeps
-    the tree id as the sample. The loop's scorer turns a tree id into its patch.
+    the tree id as the sample. The loop's scorer turns a tree id into its patch. A failed step gives the start
+    tree back, so that sample scores as the start tree and still spends its scorer runs.
 
     Args:
-        ctx: The engine context, with its ``propose`` call.
+        ctx: The engine context, with the run's harness proposer.
         task_text: The task text of every sample.
         start: The tree that every sample starts from.
 
     Returns:
         A callable in the form of ``ctx.reflection_lm``; it ignores upstream's prompt.
     """
-    propose = ctx.propose
-    assert propose is not None
 
     def sample(_messages: Any) -> str:
         """Run one harness step from the start tree and give its tree as upstream's reply.
@@ -238,7 +237,7 @@ def _harness_sampler(ctx: EngineContext, task_text: str, start: str) -> Callable
         Returns:
             The new tree id in a fence.
         """
-        return f"```\n{propose(task_text, start)}\n```"
+        return f"```\n{ctx.propose(task_text, start)}\n```"
 
     return sample
 
