@@ -5,9 +5,12 @@ Adapted from Harbor 0.25.0 (Apache-2.0), agents/installed/opencode_v2: the
 config with the native openai-compatible package, effort as the
 ``provider/model#variant`` model suffix, and ``opencode2 run --standalone
 --format json --auto``. Harbor installs the npm package and passes the
-config in ``OPENCODE_CONFIG_CONTENT``; Skynet pins one GitHub release, checks
-its sha256 digest, and writes the config to a workspace file, so a protected
-run's relay rewrite reaches the gateway URL.
+config in ``OPENCODE_CONFIG_CONTENT``. Skynet pins one GitHub release and
+checks its sha256 digest. It writes the config to a launch file in the
+harness folder and passes the same text in ``OPENCODE_CONFIG_CONTENT``, with
+project config off. The step's file writer replaces the gateway URL in the
+launch file with ``$ASCENT_MODEL_URL``; the step does not change the run
+command.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from . import HarnessSpec, register
 from .base import (
     _PROMPT_ARG,
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_MODEL,
     PROVIDER,
     GatewayConfig,
@@ -39,6 +43,27 @@ OPENCODE_V2_VERSION_OUTPUT = f"v{OPENCODE_V2_VERSION}"
 # V2's npm package also installs a global ``opencode`` bin, which would take
 # V1's name; the ``opencode2`` alias keeps both harnesses on one PATH.
 OPENCODE_V2_BINARY = "opencode2"
+# The config is a launch file in the harness folder, which the step keeps out
+# of every version (SKY-1099). The run sets ``OPENCODE_CONFIG`` to it, over the
+# protected run's empty value.
+OPENCODE_V2_CONFIG_FILE = "opencode_v2/opencode.json"
+# V2 2.2.7 loads project ``.opencode/`` and ``opencode.json`` files after
+# ``OPENCODE_CONFIG`` (packages/core/src/config.ts:367-377), so a repository
+# file could turn off the gateway provider, block edits, add MCP servers or
+# move the provider URL. The run turns project discovery off and passes the
+# config as ``OPENCODE_CONFIG_CONTENT``, which only managed system settings
+# outrank. V2 reads ``OPENCODE_CONFIG_PROJECT_DISABLE ?? OPENCODE_DISABLE_PROJECT_CONFIG``
+# (cli/src/server-process.ts:124-126), so the run sets both.
+_RUN_ENV = (
+    "OPENCODE_CONFIG_PROJECT_DISABLE=true OPENCODE_DISABLE_PROJECT_CONFIG=true "
+    f'OPENCODE_CONFIG="${ENV_HARNESS_DIR}/{OPENCODE_V2_CONFIG_FILE}" '
+    f'OPENCODE_CONFIG_CONTENT="$(cat "${ENV_HARNESS_DIR}/{OPENCODE_V2_CONFIG_FILE}")" '
+    # Project discovery off also skips the project ``AGENTS.md`` (core/src/config/plugin/instruction.ts:39,85),
+    # so the config names it by absolute path through ``{env:PWD}``. The step runs in the repository root.
+    'PWD="$PWD" '
+)
+# An absolute ``instructions`` entry still loads with project discovery off (config/plugin/instruction.ts:101-106).
+OPENCODE_V2_INSTRUCTIONS = ["{env:PWD}/AGENTS.md"]
 _RELEASE_URL = f"https://github.com/anomalyco/opencode/releases/download/v{OPENCODE_V2_VERSION}"
 # sha256 digests the GitHub release API reports for the glibc tarballs, so a
 # swapped asset fails the install instead of running. Linux x64 uses the
@@ -68,23 +93,26 @@ _ENV = {
 # them, so an inherited key never gives OpenCode a route around the gateway.
 # A protected sandbox has no internet route, so the models.dev fetch is off.
 # V2 merges ``OPENCODE_CONFIG`` and ``OPENCODE_CONFIG_CONTENT`` into the
-# workspace config, so an inherited one could add a provider. An empty
-# object, not an empty string, because V2 parses any set content as JSON.
-# An inherited ``OPENCODE_CONFIG_DIR`` would move the global config dir, and
-# an inherited true project-disable flag would skip the workspace config.
+# run's config, so an inherited one could add a provider (the run command
+# sets both values again). An empty object, not an empty string, because V2
+# parses any set content as JSON.
+# An inherited ``OPENCODE_CONFIG_DIR`` would move the global config dir.
+# Both project-disable flags are true, so no repository config file reaches
+# a run (the run command sets them again). Both, because V2 reads them with
+# ``??`` and an empty first flag would hide a true second one.
 # ``run --standalone --format json`` takes the CLI path (cli/src/index.ts:145)
 # and the ``serve --stdio`` server path (cli/src/server-process.ts:39,123-125,
-# server/src/routes.ts:135). Those paths read the dir with a truthy check and
-# the flags with ``truthy()``, so an empty value acts as unset. The ``??``
-# readers (util/src/global.ts:79, tui/src/mini/theme.ts:324) would keep an
-# empty dir, but this run never reaches them: both paths replace the default
-# Global layer, and only the interactive TUI loads the mini theme.
+# server/src/routes.ts:135). Those paths read the dir with a truthy check, so
+# an empty value acts as unset. The ``??`` readers (util/src/global.ts:79,
+# tui/src/mini/theme.ts:324) would keep an empty dir, but this run never
+# reaches them: both paths replace the default Global layer, and only the
+# interactive TUI loads the mini theme.
 _PROTECTED_ENV = {
     "OPENCODE_CONFIG": "",
     "OPENCODE_CONFIG_CONTENT": "{}",
     "OPENCODE_CONFIG_DIR": "",
-    "OPENCODE_DISABLE_PROJECT_CONFIG": "",
-    "OPENCODE_CONFIG_PROJECT_DISABLE": "",
+    "OPENCODE_DISABLE_PROJECT_CONFIG": "true",
+    "OPENCODE_CONFIG_PROJECT_DISABLE": "true",
     "OPENCODE_API_KEY": "",
     "OPENAI_API_KEY": "",
     "ANTHROPIC_API_KEY": "",
@@ -130,10 +158,10 @@ def _opencode_v2_install() -> str:
         f"{pattern}) a={arch}; s={OPENCODE_V2_SHA256[arch]};;"
         for pattern, arch in (("x86_64|amd64", "x64-baseline"), ("aarch64|arm64", "arm64"))
     )
-    # The bootstrap runs this inside its own ``set -eu`` script, so the step
-    # records its status with ``|| r=$?`` (exempt from ``set -e``) and removes
-    # the download folder before it fails, rather than with an EXIT trap that
-    # would replace the caller's.
+    # The install runs in the step's main shell with no ``set -e`` (the step
+    # script runs ``{ install; } || exit $?``). The install records its status
+    # with ``|| r=$?`` and removes the download folder inline before it fails,
+    # because an EXIT trap set here would stay set for the rest of the step.
     return (
         f'export PATH={_LOCAL_BIN}:"$PATH"; '
         f"{_version_check(OPENCODE_V2_BINARY, OPENCODE_V2_VERSION_OUTPUT)} || {{ "
@@ -187,6 +215,7 @@ def _opencode_v2_launch(
             }
         },
         "model": f"{PROVIDER}/{model}",
+        "instructions": OPENCODE_V2_INSTRUCTIONS,
     }
     if mcp_servers:
         # V2 2.2.7 reads servers from ``mcp.servers`` (packages/schema/src/config/mcp.ts),
@@ -202,7 +231,7 @@ def _opencode_v2_launch(
     # background service; ``--auto`` approves tool permissions with no prompt.
     run_command = (
         f'export PATH={_LOCAL_BIN}:"$PATH" && '
-        f"{OPENCODE_V2_BINARY} run --standalone --format json --auto "
+        f"{_RUN_ENV}{OPENCODE_V2_BINARY} run --standalone --format json --auto "
         f'--model "{PROVIDER}/${ENV_MODEL}{variant}" -- {_PROMPT_ARG} < /dev/null'
     )
     env = _base_env(model, gateway)
@@ -210,7 +239,7 @@ def _opencode_v2_launch(
     return HarnessLaunch(
         instructions_file="AGENTS.md",
         install_command=_opencode_v2_install(),
-        files={"opencode.json": json.dumps(config, indent=2)},
+        files={OPENCODE_V2_CONFIG_FILE: json.dumps(config, indent=2)},
         run_command=run_command,
         env=env,
         parse_output=parse_opencode_output,

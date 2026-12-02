@@ -19,6 +19,7 @@ from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
 from .base import (
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_MODEL,
     ENV_PROMPT_FILE,
     GatewayConfig,
@@ -38,11 +39,13 @@ GOOSE_SHA256 = {
     "x86_64": "6c3a05e30e1a425dc06a410dbe24b3f3697c9721b1ea2340434ddda6b64267ae",
     "aarch64": "00a32522f0421ed72fc06f36bfc44c8e51cffefb4daf22a81bb84ccd29d1a1ce",
 }
-# The gateway URL lives in this file rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches it.
-GOOSE_BASE_URL_FILE = ".app/goose/base_url"
+# The gateway URL lives in this file rather than on the command line, so the
+# step's file writer replaces it with ``$ASCENT_MODEL_URL``; the step does not
+# change the run command. Launch file paths are relative to the harness
+# folder, which the step keeps out of every version (SKY-1099).
+GOOSE_BASE_URL_FILE = "goose/base_url"
 # The [proposer] MCP relay urls, one per line, for the same reason (SKY-620).
-GOOSE_MCP_URLS_FILE = ".app/goose/mcp_urls"
+GOOSE_MCP_URLS_FILE = "goose/mcp_urls"
 _LOCAL_BIN = '"$HOME/.local/bin"'
 # Skynet's effort names that goose 1.57.0 has its own level for
 # (``ThinkingEffort::from_str``). Goose reads ``none`` as its ``off``, the same
@@ -86,10 +89,10 @@ def _goose_install() -> str:
         f"{pattern}) a={arch}; s={GOOSE_SHA256[arch]};;"
         for pattern, arch in (("x86_64|amd64", "x86_64"), ("aarch64|arm64", "aarch64"))
     )
-    # The bootstrap runs this inside its own ``set -eu`` script, so the step
-    # records its status with ``|| r=$?`` (exempt from ``set -e``) and removes
-    # the download folder before it fails, rather than with an EXIT trap that
-    # would replace the caller's.
+    # The install runs in the step's main shell with no ``set -e`` (the step
+    # script runs ``{ install; } || exit $?``). The install records its status
+    # with ``|| r=$?`` and removes the download folder inline before it fails,
+    # because an EXIT trap set here would stay set for the rest of the step.
     return (
         f'export PATH={_LOCAL_BIN}:"$PATH"; '
         f"{_version_check('goose', GOOSE_VERSION)} || {{ "
@@ -157,13 +160,14 @@ def _goose_launch(
     # Each MCP server is a ``--with-streamable-http-extension`` flag, not a
     # config ``extensions`` entry: config extensions need the profile, and
     # ``--no-profile`` also skips the plugin MCP servers that a workspace can
-    # declare. The urls come from a launch file, the only place the protected
-    # relay rewrite reaches, one per line. A quoted name has no whitespace, so
-    # goose reads the whole line as the url. Goose 1.57.0 only prints an
-    # extension that fails to start and has no option to fail the run (SKY-620).
+    # declare. The urls come from a launch file, one per line, because the
+    # step's file writer replaces the gateway URL only in launch files, not in
+    # the run command. A quoted name has no whitespace, so goose reads the
+    # whole line as the url. Goose 1.57.0 only prints an extension that fails
+    # to start and has no option to fail the run (SKY-620).
     mcp_urls = [f"{gateway.url}/mcp/{quote(name, safe='')}" for name in mcp_servers]
     mcp_flags = "".join(
-        f' --with-streamable-http-extension "$(sed -n {line}p {GOOSE_MCP_URLS_FILE})"'
+        f' --with-streamable-http-extension "$(sed -n {line}p "${ENV_HARNESS_DIR}/{GOOSE_MCP_URLS_FILE}")"'
         for line in range(1, len(mcp_urls) + 1)
     )
     # Goose 1.57.0 sends gpt-5*, gpt-6* and o* models to the Responses API
@@ -179,7 +183,7 @@ def _goose_launch(
     run_command = (
         f'export PATH={_LOCAL_BIN}:"$PATH" && '
         f"{_temp_root('GOOSE_PATH_ROOT', 'goose')} && "
-        f'OPENAI_HOST="$(cat {GOOSE_BASE_URL_FILE})" OPENAI_BASE_PATH=chat/completions '
+        f'OPENAI_HOST="$(cat "${ENV_HARNESS_DIR}/{GOOSE_BASE_URL_FILE}")" OPENAI_BASE_PATH=chat/completions '
         f'OPENAI_API_KEY="${ENV_API_KEY}" '
         f"goose run --no-session --quiet --no-profile --with-builtin developer{mcp_flags} "
         f'--provider {GOOSE_PROVIDER} --model "${ENV_MODEL}" -i "${ENV_PROMPT_FILE}" < /dev/null'
