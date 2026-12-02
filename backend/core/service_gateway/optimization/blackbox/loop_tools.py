@@ -512,7 +512,7 @@ def runs_harness_step(engine: str | None) -> bool:
     """Tell whether a run takes the harness step's settings: a ``[proposer] entry``, a harness and its commands.
 
     An Auto run takes none yet: its ShinkaEvolve lane fails at start with a ``[proposer] entry``, and its AutoSaddler
-    lanes ignore the settings. Its AutoResearch, GEPA and Meta-Harness lanes still run the default harness.
+    lane ignores the settings. Its AutoResearch, GEPA and Meta-Harness lanes still run the default harness.
     SKY-1097 (Auto lanes) turns the settings on for Auto.
 
     Args:

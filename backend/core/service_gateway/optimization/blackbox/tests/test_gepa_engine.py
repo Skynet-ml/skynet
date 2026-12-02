@@ -1015,7 +1015,7 @@ def test_the_brief_names_no_hidden_protected_or_read_only_path(tmp_path: Path) -
 
 
 def test_a_hidden_path_outside_the_editable_paths_gets_the_answer_of_any_other_path(tmp_path: Path) -> None:
-    """A hidden name and a plain name outside the editable paths get the same answer, so it does not show which is hidden.
+    """A hidden and a plain name outside the editable paths get the same answer, so it does not show which is hidden.
 
     Args:
         tmp_path: Pytest's temporary folder.
@@ -1130,7 +1130,7 @@ def test_the_reflection_cost_cap_reads_the_lane_harness_cost(monkeypatch: pytest
             Returns:
                 0.25 for this lane's label, else 9.0.
             """
-            return 0.25 if session == f"gepa:{tmp_path}" else 9.0
+            return 0.25 if session == f"gepa:{tmp_path.name}" else 9.0
 
     monkeypatch.setattr(gepa_mod, "optimize_anything", exhausted)
     server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
@@ -1145,7 +1145,7 @@ def test_the_reflection_cost_cap_reads_the_lane_harness_cost(monkeypatch: pytest
     assert isinstance(proposer, gepa_mod._HarnessProposer)
     assert proposer.total_cost == 0.25
     proposer({"c": fake.seed}, {"c": []}, ["c"])
-    assert harness.sessions == [f"gepa:{tmp_path}"]
+    assert harness.sessions == [f"gepa:{tmp_path.name}"]
     assert configs[1].engine.max_reflection_cost == 0.1
     assert configs[1].reflection.custom_candidate_proposer is None
 
@@ -1332,7 +1332,7 @@ def test_a_lookup_bug_in_the_start_check_ends_the_run(error: LookupError, tmp_pa
 def test_the_eval_server_budget_stop_reaches_the_engine_budget_path_on_the_loop(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Only the eval server raises ``BudgetExhaustedError``, so the proposer keeps no failure and the run gives a version.
+    """Only the eval server raises ``BudgetExhaustedError``, so the proposer keeps no failure and the run has a version.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.

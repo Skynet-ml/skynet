@@ -345,8 +345,9 @@ class _HarnessProposer:
         self.seed: RepoSeed = ctx.repo_seed
         self.task = task
         self.failure: Exception | None = None
-        # Auto gives each lane its own run folder, so this label keys the lane's own harness steps.
-        self.session = f"gepa:{ctx.run_dir}"
+        # Auto gives each lane its own run folder, so its name keys the lane's own harness steps. The label goes into
+        # the user's run log, so it holds no worker path.
+        self.session = f"gepa:{Path(ctx.run_dir).name}"
 
     @property
     def total_cost(self) -> float:
@@ -436,7 +437,7 @@ class _HarnessProposer:
         components_to_update: list[str],
         **_: Any,
     ) -> dict[str, str]:
-        """Write one new version of each component GEPA asks to change, each with one harness step.
+        """Write one new version of the first component GEPA asks to change (a repository run has one).
 
         Args:
             candidate: The parent version's tree id, under its component name.
@@ -445,8 +446,8 @@ class _HarnessProposer:
             **_: GEPA's other proposer arguments, not used.
 
         Returns:
-            The new version of each changed component. A component whose step wrote no valid change is left
-            out, so GEPA skips a proposal that changes nothing and pays no minibatch for a copy of the parent.
+            A mapping with one entry, the component's new tree id, or an empty mapping when the step wrote no
+            valid change, so GEPA skips a proposal that changes nothing and pays no minibatch for a copy of the parent.
 
         Raises:
             Exception: Any error of a harness step, such as the loop's stop, a grant list that does not resolve to
