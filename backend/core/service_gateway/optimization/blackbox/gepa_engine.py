@@ -29,6 +29,7 @@ from ....constants import OPTIMIZER_NAME_GEPA, PROGRESS_CANDIDATE
 from ....exceptions import ServiceError
 from ..budget_stop import BudgetReached
 from ..trajectory import capture_proposal_prompts, current_proposal_iteration, trajectory_watch
+from . import loop_tools
 from .feedback import STR_CANDIDATE_KEY, emit_scorer_feedback, gepa_side_info
 from .harness_bridge import hashed_kind
 from .native_engines import ScoredThresholdStopper, record_text
@@ -135,14 +136,19 @@ class GepaEngine:
             budget ran out before GEPA could report.
 
         Raises:
-            ServiceError: When a repository run is off the worker engine loop.
+            ServiceError: When a repository run is off the worker engine loop, or names a proposer setting that
+                the harness step does not run.
         """
+        options = ctx.native_options
+        repo = options is not None and options.repo is not None
+        if options is not None and repo:
+            # A setting that the run would drop fails the run before GEPA pays to score the seed.
+            loop_tools.refuse_unsupported_proposer(options, "GEPA", file_proposer=True)
         proposer = _HarnessProposer.bind(ctx, task)
         # On the loop a repository version is a tree id, so GEPA starts from a tree.
         start = proposer.start() if proposer is not None else task.seed_candidate
         if server.remaining <= 0:
             return Result(best_candidate=start or "", best_score=None, total_evals=0)
-        repo = ctx.native_options is not None and ctx.native_options.repo is not None
         if repo and proposer is None:
             raise ServiceError("GEPA runs a repository only on the worker engine loop.")
         run_dir = str(Path(ctx.run_dir) / self.name)

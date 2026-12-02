@@ -8,6 +8,7 @@ store and local subprocess boxes: no network, no sandbox service and no paid cal
 from __future__ import annotations
 
 import contextvars
+import dataclasses
 import threading
 import time
 from collections.abc import Iterator
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from core.billing.budgets import BudgetService
 from core.exceptions import ServiceError
+from core.models.blackbox import BlackboxProposer
 from core.storage.models import AgentStepModel, Base, BillingCustomerModel, JobModel
 from core.storage.object_store import LocalObjectStore
 from core.storage.step_log_store import StepLogStore
@@ -1166,6 +1168,33 @@ def test_a_repository_run_with_no_loop_is_refused(tmp_path: Path) -> None:
     for ctx in (no_propose, no_calls, no_seed, no_loop):
         with pytest.raises(ServiceError, match="only on the worker engine loop"):
             GepaEngine().run(Task(""), server, ctx)
+    assert fake.tasks == []
+
+
+@pytest.mark.parametrize(
+    ("proposer", "setting"),
+    [
+        (BlackboxProposer(install_command="pip install agent"), "install_command"),
+        (BlackboxProposer(harness="codex", run_command="my-agent"), "run_command"),
+    ],
+)
+def test_a_stored_run_with_an_unsupported_proposer_setting_fails_before_the_seed_is_scored(
+    proposer: BlackboxProposer, setting: str, tmp_path: Path
+) -> None:
+    """A stored repository run with a setting that the harness step drops fails at start and names the setting.
+
+    Args:
+        proposer: The run's proposer settings.
+        setting: The setting that the refusal names.
+        tmp_path: Pytest's temporary folder.
+    """
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
+    fake = _FakeTrees()
+    options = dataclasses.replace(_OPTIONS, proposer=proposer)
+
+    with pytest.raises(ServiceError, match=setting):
+        GepaEngine().run(Task("", cases=list(_CASES)), server, fake.ctx(tmp_path, native_options=options))
+    assert server.used == 0
     assert fake.tasks == []
 
 
