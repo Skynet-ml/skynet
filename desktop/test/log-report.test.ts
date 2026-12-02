@@ -100,6 +100,20 @@ describe("redact", () => {
     expect(out).toBe("Notification email sent to ***@***");
   });
 
+  it("keeps the names in KeyError and other words that only contain key", () => {
+    expect(redact("KeyError: 'DATABASE_URL'")).toBe("KeyError: 'DATABASE_URL'");
+    expect(redact("KeyError: SKYNET_PORT")).toBe("KeyError: SKYNET_PORT");
+    expect(redact("keyboard: layout us")).toBe("keyboard: layout us");
+  });
+
+  it("redacts long lines in linear time", () => {
+    const n = 48_000;
+    const lines = ["a", "a.", "a-", "?", "?a", "key", "a_", "%", "sk-"].map((s) => s.repeat(n / s.length));
+    const start = performance.now();
+    for (const line of lines) redact(line);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it("keeps ordinary log text", () => {
     const text = "2026-11-28T01:30:34Z state error (postgres): Postgres was not ready after 90 s";
     expect(redact(text)).toBe(text);

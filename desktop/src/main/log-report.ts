@@ -36,9 +36,12 @@ export function tailLines(file: string, maxLines = TAIL_LINES, maxBytes = TAIL_B
   }
 }
 
-// A name that says the value is a secret, then "=" or ":", for NAME=value pairs.
+// A name that says the value is a secret, then "=" or ":", for NAME=value pairs. The secret word
+// must end the name or come before "_", so KeyError and keyboard keep their values.
+// Every repeat has an upper bound: a long line must not take quadratic time in the main process.
 const SECRET_NAME =
-  String.raw`\b([A-Za-z0-9_]*(?:key|token|secret|password|passwd|cookie)` + String.raw`[A-Za-z0-9_]*["']?\s*[=:]\s*)`;
+  String.raw`\b([A-Za-z0-9_]{0,64}(?:key|token|secret|password|passwd|cookie)` +
+  String.raw`(?:s|_[A-Za-z0-9_]{0,64})?["']?\s*[=:]\s*)`;
 // A quoted value ends at its closing quote, or at the line end when the quote never closes.
 const QUOTED_SECRET = new RegExp(String.raw`${SECRET_NAME}(["'])(?:\\.|\\$|(?!\2)[^\\\r\n])*(?:\2|$)`, "gim");
 const BARE_SECRET = new RegExp(`${SECRET_NAME}[^\\s"',}]+`, "gi");
@@ -58,15 +61,15 @@ const TOKEN_SHAPES = new RegExp(
 export function redact(text: string): string {
   return text
     // The user part may be empty (redis://:PW@host); the password may hold "@", so it ends at the last one.
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]+@/gi, "$1***@")
+    .replace(/(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@]{0,256}:)[^\s/]{1,256}@/gi, "$1***@")
     // A quoted header name ({'Authorization': ...}) counts too; the rest of the line is masked.
     .replace(/\b((?:set-)?cookie|(?:proxy-)?authorization)(["']?\s*:\s*)[^\r\n]*/gi, "$1$2***")
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1***")
     .replace(TOKEN_SHAPES, "***")
-    .replace(/([?&][^=&\s#]+=)[^&\s#]+/g, "$1***")
+    .replace(/([?&][^=&?\s#]{1,128}=)[^&\s#]+/g, "$1***")
     .replace(QUOTED_SECRET, "$1$2***$2")
     .replace(BARE_SECRET, "$1***")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, "***@***");
+    .replace(/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g, "***@***");
 }
 
 export interface ReportInput {
