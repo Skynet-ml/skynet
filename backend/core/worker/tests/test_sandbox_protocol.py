@@ -61,6 +61,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     28: {"blackbox": "39b885afaf30ff37"},
     # model provider_routing: OpenRouter provider routing for one model (SKY-961).
     29: {"blackbox": "332c968854a47b14"},
+    # proposer harness default: Pi runs each candidate write as one harness step (SKY-1090).
+    30: {"blackbox": "683fad59a4162a83"},
 }
 
 
