@@ -5,19 +5,24 @@ The tests use a fake harness proposer behind ``ctx.propose`` and a fake scorer o
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
+import litellm
 import pytest
 
 from core.constants import PROGRESS_CANDIDATE
 from core.exceptions import ServiceError
 
+from .. import best_of_n
 from ..best_of_n import BestOfNEngine
 from ..harness import GatewayConfig
 from ..harness_bridge import hidden_hashes
 from ..native_runtime import NativeOptions
 from ..protocol import EngineContext, EvalServer, RepoSeed, Task
+from ..sandbox_contract import CommandResult
 
 _SEED_TREE = "seed-tree"
 _CASES = [{"id": "a"}, {"id": "b"}]
@@ -204,8 +209,8 @@ def test_validation_still_picks_the_winner_among_the_harness_samples(tmp_path: P
     assert result.metadata["selection_scope"] == "validation"
 
 
-def test_a_seed_tree_from_auto_is_the_start_of_every_sample(tmp_path: Path) -> None:
-    """Auto's continuation gives the winner's tree as the seed, and each harness step starts there."""
+def test_a_seed_tree_is_the_start_of_every_sample(tmp_path: Path) -> None:
+    """A seed that is a tree of the run is the start of each harness step."""
     harness = _Harness(["one-tree", "two-tree"])
 
     BestOfNEngine().run(
@@ -223,7 +228,7 @@ def test_a_seed_that_is_not_a_tree_of_the_run_fails_before_any_step(tmp_path: Pa
 
     with pytest.raises(ServiceError, match="not a version of this run"):
         BestOfNEngine().run(
-            Task("diff --git a/x b/x", cases=list(_CASES)),
+            Task("not a version", cases=list(_CASES)),
             EvalServer(_scorer({"one-tree": 1.0}), max_evals=2),
             _context(tmp_path, harness),
         )
@@ -245,20 +250,151 @@ def test_a_failed_harness_step_fails_the_run(tmp_path: Path) -> None:
     assert len(harness.calls) == 2
 
 
-def test_a_step_that_gives_the_start_tree_back_is_scored_as_that_tree_and_the_run_goes_on(tmp_path: Path) -> None:
-    """A failed step returns its start tree, so the sample scores the seed and the next sample still runs."""
-    harness = _Harness([_SEED_TREE, "two-tree"])
+def test_a_step_that_gives_the_start_tree_back_stops_the_run_and_is_not_scored(tmp_path: Path) -> None:
+    """A failed step returns its start tree, so the run stops there and spends no scorer run on that tree."""
+    harness = _Harness(["one-tree", _SEED_TREE, "three-tree"])
     scored: list[tuple[Any, Any]] = []
 
     result = BestOfNEngine().run(
         Task("", cases=list(_CASES)),
-        EvalServer(_scorer({_SEED_TREE: 1.0, "two-tree": 2.0}, scored), max_evals=4),
+        EvalServer(_scorer({"one-tree": 1.0, "three-tree": 9.0}, scored), max_evals=10),
         _context(tmp_path, harness),
     )
 
     assert len(harness.calls) == 2
-    assert [candidate for candidate, _ in scored] == [_SEED_TREE] * 2 + ["two-tree"] * 2
-    assert (result.best_candidate, result.best_score) == ("two-tree", 2.0)
+    assert [candidate for candidate, _ in scored] == ["one-tree"] * 2
+    assert (result.best_candidate, result.best_score) == ("one-tree", 1.0)
+
+
+def test_a_harness_that_always_fails_spends_no_scorer_run(tmp_path: Path) -> None:
+    """A first step that fails ends the run with the unscored seed, not a budget of seed scores."""
+    harness = _Harness([_SEED_TREE] * 5)
+    scored: list[tuple[Any, Any]] = []
+
+    result = BestOfNEngine().run(
+        Task("", cases=list(_CASES)),
+        EvalServer(_scorer({_SEED_TREE: 1.0}, scored), max_evals=10),
+        _context(tmp_path, harness),
+    )
+
+    assert len(harness.calls) == 1
+    assert scored == []
+    assert result.best_score is None
+
+
+def test_a_step_slower_than_any_model_client_timeout_still_gives_its_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step runs in process on the engine's thread, so no model call and no client timeout wraps it."""
+    monkeypatch.setattr(litellm, "request_timeout", 0.05)
+    monkeypatch.setattr(best_of_n, "reflection_endpoint", lambda _ctx: pytest.fail("A harness step used HTTP."))
+    threads: list[threading.Thread] = []
+
+    def slow_step(ctx: EngineContext, task_text: str, tree: str) -> str:
+        """Run longer than the client timeout, then give a new tree.
+
+        Args:
+            ctx: The engine context.
+            task_text: The step's task text.
+            tree: The start tree.
+
+        Returns:
+            The new tree id.
+        """
+        threads.append(threading.current_thread())
+        time.sleep(0.3)
+        return "slow-tree"
+
+    result = BestOfNEngine().run(
+        Task("", cases=list(_CASES)),
+        EvalServer(_scorer({"slow-tree": 2.0}), max_evals=2),
+        _context(tmp_path, _Harness([]), proposer=slow_step),
+    )
+
+    assert threads == [threading.current_thread()]
+    assert (result.best_candidate, result.best_score) == ("slow-tree", 2.0)
+
+
+def _box(exit_code: int, commands: list[tuple[str, str]]) -> Any:
+    """Return a fake box command that records each command and gives the ``seeded-tree``.
+
+    Args:
+        exit_code: The exit code of every command.
+        commands: Collects each ``(tree, command)``.
+
+    Returns:
+        The fake ``run_command``.
+    """
+
+    def run_command(tree: str, command: str, grants: Any = (), **_: Any) -> tuple[CommandResult, str]:
+        """Record one command.
+
+        Args:
+            tree: The tree the command runs over.
+            command: The shell command.
+            grants: The grants.
+            **_: Other options.
+
+        Returns:
+            The command's result and its tree.
+        """
+        commands.append((tree, command))
+        return CommandResult(exit_code=exit_code), "seeded-tree"
+
+    return run_command
+
+
+_CONTINUOUS_PATCH = "--- a/answer.txt\n+++ b/answer.txt\n@@ -1 +1 @@\n-old\n+new\n"
+
+
+def test_a_patch_seed_from_a_continuous_run_is_applied_to_the_seed_tree(tmp_path: Path) -> None:
+    """A continuous run gives the last best patch; one box applies it, and each sample starts from that tree."""
+    harness = _Harness(["one-tree", "two-tree"])
+    written: list[tuple[dict[str, bytes], str | None]] = []
+    commands: list[tuple[str, str]] = []
+
+    def put_files(files: dict[str, bytes], base_tree_id: str | None = None, **_: Any) -> str:
+        """Record one tree write.
+
+        Args:
+            files: The file bytes by path.
+            base_tree_id: The base tree.
+            **_: Other options.
+
+        Returns:
+            The written tree id.
+        """
+        written.append((dict(files), base_tree_id))
+        return "patch-file-tree"
+
+    BestOfNEngine().run(
+        Task(_CONTINUOUS_PATCH, cases=list(_CASES)),
+        EvalServer(_scorer({"one-tree": 1.0, "two-tree": 2.0}), max_evals=4),
+        _context(tmp_path, harness, put_files=put_files, run_command=_box(0, commands)),
+    )
+
+    [(files, base)] = written
+    assert base == _SEED_TREE
+    [patch] = files.values()
+    assert b"+new" in patch
+    [(tree, command)] = commands
+    assert tree == "patch-file-tree"
+    assert "git apply" in command
+    assert [start for _, start in harness.calls] == ["seeded-tree", "seeded-tree"]
+
+
+def test_a_patch_seed_that_does_not_apply_fails_before_any_step(tmp_path: Path) -> None:
+    """A seed patch that ``git apply`` refuses fails the run, so no sample starts from the wrong version."""
+    harness = _Harness(["one-tree"])
+
+    with pytest.raises(ServiceError, match="does not apply"):
+        BestOfNEngine().run(
+            Task(_CONTINUOUS_PATCH, cases=list(_CASES)),
+            EvalServer(_scorer({"one-tree": 1.0}), max_evals=2),
+            _context(tmp_path, harness, put_files=lambda files, base=None, **_: "t", run_command=_box(1, [])),
+        )
+
+    assert harness.calls == []
 
 
 def test_each_scored_sample_streams_its_tree_as_a_candidate(tmp_path: Path) -> None:
