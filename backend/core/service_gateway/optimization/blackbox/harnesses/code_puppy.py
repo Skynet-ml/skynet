@@ -127,9 +127,9 @@ sys.stdout.write("\\n".join(lines) + "\\n")
 # Code Puppy resolves a ``$NAME`` api_key of a custom endpoint from the
 # environment. At startup 0.0.967 copies every model's ``$NAME`` api_key from
 # ``./.env`` into the environment over the inherited value, so a candidate
-# repo's ``.env`` could replace a fixed name. The workspace model file holds
-# this placeholder; each run exports the token under a random name and rewrites
-# the placeholder to it in the XDG copy. The token never goes into a file, and
+# repo's ``.env`` could replace a fixed name. The model launch file in the
+# harness folder holds this placeholder; each run exports the token under a
+# random name and rewrites the placeholder to it in the XDG copy. The token never goes into a file, and
 # a repo ``.env`` cannot know the name.
 _CUSTOM_API_KEY_ENV = "CODE_PUPPY_API_KEY"
 # The pipeline's status is ``tr``'s, so a missing ``od`` or ``/dev/urandom``
