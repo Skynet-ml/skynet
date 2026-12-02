@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from core.billing.budgets import BudgetService
 from core.exceptions import ServiceError
-from core.sandbox.trees import BoxFailureError
+from core.sandbox.trees import BoxFailureError, GrantDeniedError
 from core.service_gateway.optimization.blackbox import autosaddler, autosaddler_runner
 from core.service_gateway.optimization.blackbox.autosaddler import AutoSaddlerEngine
 from core.service_gateway.optimization.blackbox.harness_bridge import hidden_hashes
@@ -88,7 +88,7 @@ workspace = root / "session"
 output = workspace / ".autosaddler" / "session_output.json"
 seed = payload["task"]["seed_candidate"]
 try:
-    outcome = runner.ProposeTransport(channel, root, None, None).propose(workspace, f"improve {{seed}} in {{workspace}}", output)
+    outcome = runner.ProposeTransport(channel, root, None).propose(workspace, f"improve {{seed}} in {{workspace}}", output)
     lesson = runner.ReflectTransport(channel, root).ask(workspace, f"reflect in {{root}}")
     score, info = channel.evaluate(outcome["text"])
     files = sorted(path.relative_to(workspace).as_posix() for path in workspace.rglob("*") if path.is_file())
@@ -935,6 +935,28 @@ def test_a_failed_harness_step_is_an_error_reply(tmp_path: Path) -> None:
     )
 
     assert result.metadata["replies"] == [{"error": "BoxFailureError"}]
+
+
+def test_a_grant_failure_in_a_harness_step_fails_the_run(tmp_path: Path) -> None:
+    """Every session would fail the same way, so a grant failure stops the run, not only its session.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+
+    def deny(*_: Any) -> str:
+        """Fail as grants that do not resolve do.
+
+        Raises:
+            GrantDeniedError: Always.
+        """
+        raise GrantDeniedError("run-1:root:0", "no policy")
+
+    ctx = replace(_bare_ctx(tmp_path), proposer=deny)
+    lines = [{"op": "propose", "task": "edit", "tree_id": "t"}]
+
+    with pytest.raises(GrantDeniedError):
+        _runner(tmp_path, _chat_script(lines)).run(Task("seed"), EvalServer(lambda *_: (1.0, {}), max_evals=1), ctx)
 
 
 def test_a_log_record_reaches_the_run_log_with_the_context_owner(

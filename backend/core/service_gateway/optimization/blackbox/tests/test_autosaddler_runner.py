@@ -27,7 +27,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest import mock
@@ -174,7 +174,8 @@ class _ReplayHost:
 
     It keeps the trees that the runner writes. The fake harness step reads the session's output schema from
     its tree, edits the repository in a repository diagnosis, and writes a schema-valid session output. The
-    fake model answers the reflect call with no lessons.
+    fake model picks the last parent for the evolve call of a repository run, and answers the reflect call
+    with no lessons.
     """
 
     def __init__(self, files: dict[str, bytes]) -> None:
@@ -199,6 +200,12 @@ class _ReplayHost:
         """
         op = request["op"]
         if op == "model":
+            content = request["prompt"][-1]["content"]
+            marker = "## .autosaddler/session_output_schema.json\n\n"
+            if marker in content:
+                schema, _ = json.JSONDecoder().raw_decode(content, content.index(marker) + len(marker))
+                if "parent_ids" in schema["properties"]:
+                    return {"text": json.dumps(_evolve_output(schema["properties"])), "cost_cents": "1"}
             lessons = {"schema_version": "app-autosaddler-reflection/v1", "lessons": []}
             return {"text": json.dumps(lessons), "cost_cents": "1"}
         if op == "propose":
@@ -269,12 +276,30 @@ class _ReplayHost:
             names = properties["updates"]["properties"]
             output = {"updates": dict.fromkeys(names, "bcd" + "a" * (3 * self.patches))}
         else:
-            parents = properties["parent_ids"]["items"]["enum"]
-            output = {"parent_ids": [parents[-1]], "component_sources": {}, "rationale": "continue"}
+            output = _evolve_output(properties)
         if "parent_ids" not in output:
-            output.update({"intent": "improve", "diagnosis": "too low", "expected_effect": "higher"})
-        tree[".autosaddler/session_output.json"] = json.dumps({"schema_version": version, **output}).encode()
+            output.update({"schema_version": version, "intent": "improve", "diagnosis": "too low"})
+            output["expected_effect"] = "higher"
+        tree[".autosaddler/session_output.json"] = json.dumps(output).encode()
         return {"tree_id": self.store(tree), "changed": changed, "deleted": []}
+
+
+def _evolve_output(properties: dict[str, Any]) -> dict[str, Any]:
+    """Pick the last offered parent, as a schema-valid evolve output.
+
+    Args:
+        properties: The evolve output schema's properties.
+
+    Returns:
+        The evolve session output.
+    """
+    parents = properties["parent_ids"]["items"]["enum"]
+    return {
+        "schema_version": properties["schema_version"]["const"],
+        "parent_ids": [parents[-1]],
+        "component_sources": {},
+        "rationale": "continue",
+    }
 
 
 def _run_worker(
@@ -604,20 +629,27 @@ def test_a_worker_run_and_its_replay_send_the_same_requests(tmp_path: Path, repo
         else None,
     }
 
-    first, first_result = _run_worker(python, tmp_path / "first", payload, files)
+    host = _ReplayHost(files)
+    first, first_result = _run_worker(python, tmp_path / "first", payload, files, host=host)
     second, second_result = _run_worker(python, tmp_path / "second", payload, files)
 
     assert "error" not in first_result, first_result
     assert first == second
     assert first_result == second_result
     ops = [request["op"] for request in first]
-    assert ops.count("propose") >= 2
+    proposes = [request for request in first if request["op"] == "propose"]
+    assert len(proposes) >= 2
     assert "model" in ops
     assert "evaluate" in ops
     if repository:
         assert ops[:2] == ["list_files", "read_file"]
         # A repository diagnosis edits src/app.py, and the scorer gets that edit in the version's patch.
         assert any("src/app.py" in json.dumps(r["candidate"]) for r in first if r["op"] == "evaluate")
+        # A repository evolve only picks parents, so it is one model call and never a harness step.
+        assert any("parent_ids" in r["prompt"][-1]["content"] for r in first if r["op"] == "model")
+        session_schemas = [host.trees[r["tree_id"]][".autosaddler/session_output_schema.json"] for r in proposes]
+        assert session_schemas
+        assert not any(b"parent_ids" in schema for schema in session_schemas)
 
 
 # Upstream's default session timeout is 30 s; the child lowers it so that a slow model step trips it fast.
@@ -1516,7 +1548,7 @@ def test_a_session_runs_as_one_harness_step_and_brings_its_files_back(
         {"data": base64.b64encode(b"x").decode("ascii")},
     )
 
-    outcome = autosaddler_runner.ProposeTransport(channel, tmp_path, None, None).propose(
+    outcome = autosaddler_runner.ProposeTransport(channel, tmp_path, None).propose(
         workspace, f"Improve {workspace}/a.txt.", output
     )
 
@@ -1565,7 +1597,7 @@ def test_a_session_whose_harness_step_fails_or_writes_no_output_fails(
     workspace = _session(tmp_path)
     channel, _ = _channel(*replies)
 
-    outcome = autosaddler_runner.ProposeTransport(channel, tmp_path, None, None).propose(
+    outcome = autosaddler_runner.ProposeTransport(channel, tmp_path, None).propose(
         workspace, "go", workspace / ".autosaddler" / "session_output.json"
     )
 
@@ -1610,99 +1642,139 @@ def test_a_text_session_tree_leaves_out_git_paths_in_any_case(tmp_path: Path) ->
     (workspace / "a.txt").write_text("a")
     channel, _ = _channel()
 
-    assert autosaddler_runner.ProposeTransport(channel, tmp_path, None, None).workspace_files(workspace) == {
-        "a.txt": b"a"
-    }
+    assert autosaddler_runner.ProposeTransport(channel, tmp_path, None).workspace_files(workspace) == {"a.txt": b"a"}
 
 
-def _repository(workspace: Path, names: tuple[str, ...]) -> str:
-    """Make the workspace a git checkout with one base commit.
+def _seed_replies(files: dict[str, str]) -> list[dict[str, Any]]:
+    """Give the worker's replies to one listing of the seed tree and a read of each file outside ``.git``.
 
     Args:
-        workspace: The session workspace.
-        names: The files of the base commit; each holds its own name.
+        files: The seed tree's file text by path.
 
     Returns:
-        The base commit.
+        The replies, in the order the transport asks.
     """
-    for name in names:
-        (workspace / name).write_text(name)
-    autosaddler_runner._git_output(workspace, "init", "--quiet")
-    autosaddler_runner._git_output(workspace, "add", "--all")
-    autosaddler_runner._git_output(workspace, "commit", "--quiet", "-m", "base")
-    return autosaddler_runner._git_output(workspace, "rev-parse", "HEAD").strip()
+    reads = [
+        {"data": base64.b64encode(files[path].encode()).decode("ascii")}
+        for path in sorted(files)
+        if ".git" not in PurePosixPath(path).parts
+    ]
+    return [{"paths": sorted(files)}, *reads]
 
 
-def test_a_repository_session_tree_sends_only_the_changed_files(tmp_path: Path) -> None:
-    """In a repository run the tree starts from the seed tree, so only changed files go up, with the renderer's.
+def _upstream_workspace(tmp_path: Path, files: dict[str, str]) -> Path:
+    """Build a session workspace as upstream copies it from the parent version: with no ``.git``.
 
     Args:
-        tmp_path: Pytest's temporary folder.
+        tmp_path: The process folder.
+        files: The parent version's file text by path.
+
+    Returns:
+        The session workspace.
     """
-    workspace = _session(tmp_path)
-    base = _repository(workspace, ("same.txt", "edit.txt"))
-    (workspace / "edit.txt").write_text("new")
-    (workspace / "new.txt").write_text("added")
-    channel, _ = _channel()
-
-    files = autosaddler_runner.ProposeTransport(channel, tmp_path, "seed", base).workspace_files(workspace)
-
-    assert files == {
-        ".agents/skills/s/SKILL.md": b"skill",
-        ".autosaddler/INSTRUCTIONS.md": f"Work in {workspace}.".encode(),
-        "edit.txt": b"new",
-        "new.txt": b"added",
-    }
+    workspace = tmp_path / "session"
+    for path, text in files.items():
+        (workspace / path).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / path).write_text(text)
+    return workspace
 
 
-def test_a_repository_session_removes_the_files_the_version_deleted(
+def test_a_repository_session_tree_sends_only_the_files_that_differ_from_the_seed(tmp_path: Path) -> None:
+    """The tree starts from the seed tree, so only the files that differ from the seed's go up.
+
+    Args:
+        tmp_path: The process folder.
+    """
+    workspace = _upstream_workspace(tmp_path, {"same.txt": "same", "edit.txt": "new", "new.txt": "added"})
+    (workspace / ".autosaddler").mkdir()
+    (workspace / ".autosaddler" / "INSTRUCTIONS.md").write_text("go")
+    channel, writer = _channel(*_seed_replies({"same.txt": "same", "edit.txt": "old", ".git/config": "x"}))
+
+    files = autosaddler_runner.ProposeTransport(channel, tmp_path, "seed").workspace_files(workspace)
+
+    assert files == {".autosaddler/INSTRUCTIONS.md": b"go", "edit.txt": b"new", "new.txt": b"added"}
+    # The seed's .git is never read.
+    assert _requests(writer) == [
+        {"op": "list_files", "path": "", "tree_id": "seed"},
+        {"op": "read_file", "path": "edit.txt", "tree_id": "seed"},
+        {"op": "read_file", "path": "same.txt", "tree_id": "seed"},
+    ]
+
+
+def test_a_repository_session_removes_the_seed_files_the_parent_version_deleted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tree starts from the seed tree, so a command first removes what the version deleted or moved.
+    """A seed file that the parent version deleted or moved is removed from the session tree by one command.
 
     Args:
-        tmp_path: Pytest's temporary folder.
+        tmp_path: The process folder.
         monkeypatch: Replaces the upstream outcome types.
     """
     _plain_outcomes(monkeypatch)
-    workspace = tmp_path / "session"
-    workspace.mkdir()
-    base = _repository(workspace, ("keep.txt", "gone.txt", "old name.txt"))
-    (workspace / "gone.txt").unlink()
-    (workspace / "old name.txt").rename(workspace / "moved.txt")
-    # A staged move reads as a rename to git, unless the diff turns renames off.
-    autosaddler_runner._git_output(workspace, "add", "--all")
+    workspace = _upstream_workspace(tmp_path, {"keep.txt": "keep", "moved.txt": "moved"})
+    seed = {"keep.txt": "keep", "gone.txt": "gone", "old name.txt": "moved", "sub/x.txt": "x"}
     channel, writer = _channel(
+        *_seed_replies(seed),
         {"tree_id": "t1"},
         {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False, "tree_id": "t2"},
         {"error": "stop"},
     )
 
-    autosaddler_runner.ProposeTransport(channel, tmp_path, "seed", base).propose(workspace, "go", workspace / "out")
+    autosaddler_runner.ProposeTransport(channel, tmp_path, "seed").propose(workspace, "go", workspace / "out")
 
-    put, command, propose = _requests(writer)
+    put, command, propose = (r for r in _requests(writer) if r["op"] != "read_file" and r["op"] != "list_files")
     assert sorted(put["files"]) == ["moved.txt"]
     assert put["base_tree_id"] == "seed"
-    assert command == {"op": "command", "tree_id": "t1", "command": "rm -f -- gone.txt 'old name.txt'"}
+    assert command == {"op": "command", "tree_id": "t1", "command": "rm -f -- gone.txt 'old name.txt' sub/x.txt"}
     assert propose["tree_id"] == "t2"
 
 
-def test_a_repository_session_with_no_deletion_runs_no_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With nothing deleted, the harness step gets the written tree directly.
+def test_a_repository_session_with_no_deletion_runs_no_command_and_reads_the_seed_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing deleted the harness step gets the written tree directly, and a second session reads no seed.
 
     Args:
-        tmp_path: Pytest's temporary folder.
+        tmp_path: The process folder.
         monkeypatch: Replaces the upstream outcome types.
     """
     _plain_outcomes(monkeypatch)
-    workspace = tmp_path / "session"
-    workspace.mkdir()
-    base = _repository(workspace, ("a.txt",))
-    channel, writer = _channel({"tree_id": "t1"}, {"error": "stop"})
+    workspace = _upstream_workspace(tmp_path, {"a.txt": "a"})
+    channel, writer = _channel(*_seed_replies({"a.txt": "a"}), {"tree_id": "t1"}, {"error": "stop"}, {"tree_id": "t3"})
+    transport = autosaddler_runner.ProposeTransport(channel, tmp_path, "seed")
 
-    autosaddler_runner.ProposeTransport(channel, tmp_path, "seed", base).propose(workspace, "go", workspace / "out")
+    transport.propose(workspace, "go", workspace / "out")
+    transport.workspace_files(workspace)
 
-    assert [request["op"] for request in _requests(writer)] == ["put_files", "propose"]
+    assert [request["op"] for request in _requests(writer)] == ["list_files", "read_file", "put_files", "propose"]
+
+
+def test_a_folder_that_becomes_a_file_comes_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deletes remove the folder they empty, so a file of the same name can take its place.
+
+    Args:
+        tmp_path: The process folder.
+        monkeypatch: Replaces the upstream outcome types.
+    """
+    _plain_outcomes(monkeypatch)
+    workspace = _upstream_workspace(tmp_path, {"a/b/x.txt": "x", "keep/y.txt": "y"})
+    (workspace / "empty").mkdir()
+    channel, _ = _channel(
+        {"tree_id": "t1"},
+        {"tree_id": "t2", "changed": [".autosaddler/session_output.json", "a", "empty"], "deleted": ["a/b/x.txt"]},
+        {"data": base64.b64encode(b"{}").decode("ascii")},
+        {"data": base64.b64encode(b"file").decode("ascii")},
+        {"data": base64.b64encode(b"was a folder").decode("ascii")},
+    )
+
+    outcome = autosaddler_runner.ProposeTransport(channel, tmp_path, None).propose(
+        workspace, "go", workspace / ".autosaddler" / "session_output.json"
+    )
+
+    assert outcome["usage"][0]["status"] == "success"
+    assert (workspace / "a").read_text() == "file"
+    assert (workspace / "empty").read_text() == "was a folder"
+    assert (workspace / "keep" / "y.txt").read_text() == "y"
 
 
 def test_reflect_is_one_model_call_with_the_session_files_and_no_tools(
@@ -1787,13 +1859,24 @@ def test_a_json_answer_loses_its_code_fence(text: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "provider"), [("reflect", "reflect"), ("evolve", "propose"), ("diagnose_patch", "propose")]
+    ("kind", "repository", "provider"),
+    [
+        ("reflect", False, "reflect"),
+        ("reflect", True, "reflect"),
+        ("evolve", False, "propose"),
+        ("evolve", True, "reflect"),
+        ("diagnose_patch", False, "propose"),
+        ("diagnose_patch", True, "propose"),
+    ],
 )
-def test_the_router_sends_only_reflect_to_the_model_call(kind: str, provider: str) -> None:
-    """Evolve and diagnose_patch write a candidate, so they run as harness steps; reflect is one model call.
+def test_the_router_sends_each_session_that_writes_no_candidate_to_the_model_call(
+    kind: str, repository: bool, provider: str
+) -> None:
+    """Diagnose_patch writes the candidate, so it is a harness step; reflect and a repository evolve are model calls.
 
     Args:
         kind: The session kind.
+        repository: Whether the run is a repository run.
         provider: The provider that must get the session.
     """
 
@@ -1819,7 +1902,7 @@ def test_the_router_sends_only_reflect_to_the_model_call(kind: str, provider: st
             """
             return self.name
 
-    router = autosaddler_runner.SessionRouter(_Provider("propose"), _Provider("reflect"))
+    router = autosaddler_runner.SessionRouter(_Provider("propose"), _Provider("reflect"), repository)
     request = SimpleNamespace(spec=SimpleNamespace(kind=kind))
 
     assert asyncio.run(router.run(request)) == provider

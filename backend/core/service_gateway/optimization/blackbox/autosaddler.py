@@ -11,13 +11,15 @@ call, command, harness session, tree read and tree write, and for each
 evaluation, one JSON line at a time over its stdin and stdout. This follows
 Cloudflare's capability RPC pattern (Workers service bindings and Cap'n Web):
 the isolated code gets only the calls that the host binds for it. Each model
-call, command and harness session is one step of the engine loop. A session
-that writes a candidate (``evolve`` and ``diagnose_patch``) runs the run's
-coding agent through ``ctx.propose`` (SKY-1096); the plain ``reflect`` session
-is one model call with no tools. A resume starts the child again from its
-start, and the loop answers each committed step from its log. This is the replay pattern of
-Cloudflare Workflows, where ``step.do`` results are durable and the workflow
-code runs again from the top. So the child must ask the same calls in the
+call, command and harness session is one step of the engine loop. The
+``diagnose_patch`` session, which writes the candidate, and the ``evolve``
+session of a text run run the run's coding agent through ``ctx.propose``
+(SKY-1096). The ``evolve`` session of a repository run only picks parents, and
+``reflect`` only writes lessons, so each is one model call with no tools. A
+resume starts the child again from its start, and the loop answers each
+committed step from its log. This is the replay pattern of Cloudflare
+Workflows, where ``step.do`` results are durable and the workflow code runs
+again from the top. So the child must ask the same calls in the
 same order; the runner keeps its prompts free of clocks, random ids and set
 order.
 
@@ -328,11 +330,17 @@ def _propose(ctx: EngineContext, request: dict[str, Any]) -> dict[str, Any]:
     Returns:
         The tree the agent left, with the paths it wrote and the paths it deleted, or the box error that the
         step committed.
+
+    Raises:
+        GrantDeniedError: When the grants do not resolve; the run stops.
     """
     assert ctx.file_ids is not None
     tree_id = str(request["tree_id"])
     try:
         new_tree_id = ctx.propose(str(request["task"]), tree_id)
+    except GrantDeniedError:
+        # Every session would fail the same way, so the run stops, as FileProposer, Meta-Harness and AutoResearch do.
+        raise
     except _STEP_ERRORS as error:
         # The type alone: the live message and the replayed message differ in their step prefix.
         return {"error": type(error).__name__}

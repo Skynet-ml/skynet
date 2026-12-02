@@ -40,6 +40,7 @@ import asyncio
 import base64
 import contextlib
 import dataclasses
+import hashlib
 import importlib.util
 import io
 import itertools
@@ -1800,26 +1801,26 @@ class AppPromptPack:
 
 
 class ProposeTransport:
-    """Run one rendered session that writes a candidate as one harness step (SKY-1096).
+    """Run one rendered session as one harness step (SKY-1096).
 
-    The ``evolve`` and ``diagnose_patch`` sessions use it. The session workspace goes up as a tree. The worker
-    runs the run's coding agent over that tree through ``ctx.propose``, as one engine-loop step. The files that
-    the agent wrote come back into the workspace, with the structured output file that upstream reads.
+    The ``diagnose_patch`` session, which writes the candidate, and the ``evolve`` session of a text run use it.
+    The session workspace goes up as a tree. The worker runs the run's coding agent over that tree through
+    ``ctx.propose``, as one engine-loop step. The files that the agent wrote come back into the workspace, with
+    the structured output file that upstream reads.
     """
 
-    def __init__(self, channel: WorkerChannel, root: Path, base_tree_id: str | None, repo_base: str | None) -> None:
+    def __init__(self, channel: WorkerChannel, root: Path, base_tree_id: str | None) -> None:
         """Bind the transport to the worker and to the run's trees.
 
         Args:
             channel: Worker connection.
             root: This process's folder, which the agent sees as ``/work``.
             base_tree_id: The seed tree the session tree starts from, ``None`` for text runs.
-            repo_base: The base commit of a repository run, whose tree is ``base_tree_id``.
         """
         self.channel = channel
         self.root = root
         self.base_tree_id = base_tree_id
-        self.repo_base = repo_base
+        self._seed: dict[str, bytes] | None = None
 
     async def run(self, session: Any, timeout_seconds: float) -> Any:
         """Run the session as one harness step.
@@ -1887,9 +1888,17 @@ class ProposeTransport:
             changed: The paths the agent wrote.
             deleted: The paths the agent deleted.
         """
+        base = workspace.resolve()
         for path in deleted:
-            if _workspace_path(path):
-                _inside(workspace, path).unlink(missing_ok=True)
+            if not _workspace_path(path):
+                continue
+            target = _inside(workspace, path)
+            target.unlink(missing_ok=True)
+            # A folder the deletes emptied may come back as a file of the same name.
+            folder = target.parent
+            while folder != base and folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+                folder = folder.parent
         for path in changed:
             if not _workspace_path(path):
                 continue
@@ -1897,14 +1906,17 @@ class ProposeTransport:
             if data is None:
                 continue
             target = _inside(workspace, path)
+            if target.is_dir() and not any(target.iterdir()):
+                target.rmdir()
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
 
     def workspace_files(self, workspace: Path) -> dict[str, bytes]:
         """Collect the workspace files the session tree needs over the base tree.
 
-        In a repository run the tree starts from the seed tree, so only the files that differ from the base
-        commit go up, with the instruction file and the skills that every version leaves out.
+        In a repository run the tree starts from the seed tree, so only the files that differ from the seed go
+        up. Upstream copies the parent version into the session workspace with no ``.git``, so the comparison
+        is with the seed tree's files, not with git.
 
         Args:
             workspace: The session workspace.
@@ -1912,21 +1924,21 @@ class ProposeTransport:
         Returns:
             The file bytes by workspace-relative path.
         """
-        if self.repo_base is not None and (workspace / ".git").exists():
-            changed = _git_output(workspace, "diff", "--name-only", "--no-renames", "-z", self.repo_base).split("\0")
-            changed += _git_output(workspace, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
-            paths = {workspace / name for name in changed if name}
-            paths |= {workspace / _INSTRUCTION_FILE, *(workspace / _SKILL_DIRECTORY).rglob("*")}
-        else:
-            paths = {path for path in workspace.rglob("*") if not _in_git(path.relative_to(workspace))}
-        return {
+        files = {
             path.relative_to(workspace).as_posix(): path.read_bytes()
-            for path in sorted(paths)
-            if path.is_file() and not path.is_symlink()
+            for path in sorted(workspace.rglob("*"))
+            if path.is_file() and not path.is_symlink() and not _in_git(path.relative_to(workspace))
         }
+        if self.base_tree_id is None:
+            return files
+        seed = self.seed_digests()
+        return {path: data for path, data in files.items() if seed.get(path) != hashlib.sha256(data).digest()}
 
     def deleted_paths(self, workspace: Path) -> list[str]:
-        """List the files that the workspace deleted from the seed of a repository run.
+        """List the seed files that the session workspace does not have, in a repository run.
+
+        The parent version deleted these files, or upstream left them out of the session copy. The agent's
+        tree starts from the seed tree, so it must lose them too.
 
         Args:
             workspace: The session workspace.
@@ -1934,17 +1946,40 @@ class ProposeTransport:
         Returns:
             The workspace-relative paths, sorted; empty for a text run.
         """
-        if self.repo_base is None or not (workspace / ".git").exists():
+        if self.base_tree_id is None:
             return []
-        output = _git_output(workspace, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", self.repo_base)
-        return sorted(name for name in output.split("\0") if name)
+        return sorted(path for path in self.seed_digests() if not (workspace / path).is_file())
+
+    def seed_digests(self) -> dict[str, bytes]:
+        """Read the seed tree once, and keep the digest of each file outside ``.git``.
+
+        Returns:
+            The SHA-256 digest of each seed file by path.
+
+        Raises:
+            RuntimeError: When the worker can not list the seed tree.
+        """
+        if self._seed is None:
+            assert self.base_tree_id is not None
+            paths = self.channel.list_files(self.base_tree_id, "")
+            if paths is None:
+                raise RuntimeError("Could not list the seed tree.")
+            self._seed = {}
+            for path in sorted(paths):
+                if _in_git(PurePosixPath(path)):
+                    continue
+                data = self.channel.read_file(self.base_tree_id, path)
+                if data is not None:
+                    self._seed[path] = hashlib.sha256(data).digest()
+        return self._seed
 
 
 class ReflectTransport:
-    """Run the ``reflect`` session as one model call with no tools (SKY-1096).
+    """Run a session that writes no candidate as one model call with no tools (SKY-1096).
 
-    Reflection writes only lessons in its structured output and no candidate, so it needs no harness step. The
-    prompt holds the session's ``.autosaddler`` files and skills, which a harness would read from its workspace.
+    The ``reflect`` session writes only lessons, and the ``evolve`` session of a repository run only picks
+    parents, so neither needs a harness step. The prompt holds the session's ``.autosaddler`` files and skills,
+    which a harness would read from its workspace.
     """
 
     def __init__(self, channel: WorkerChannel, root: Path) -> None:
@@ -2119,17 +2154,19 @@ def _inside(workspace: Path, path: str) -> Path:
 
 
 class SessionRouter:
-    """Send each upstream session to its provider: ``reflect`` to one model call, the others to a harness step."""
+    """Send each upstream session to its provider: a session that writes no candidate to one model call."""
 
-    def __init__(self, propose: Any, reflect: Any) -> None:
+    def __init__(self, propose: Any, reflect: Any, repository: bool) -> None:
         """Hold the two providers.
 
         Args:
-            propose: The provider for the sessions that write a candidate.
-            reflect: The provider for the ``reflect`` session.
+            propose: The harness step provider.
+            reflect: The model call provider.
+            repository: Whether the run is a repository run, whose ``evolve`` session only picks parents.
         """
         self.propose = propose
         self.reflect = reflect
+        self.repository = repository
 
     async def run(self, request: Any) -> Any:
         """Run one session on the provider for its kind.
@@ -2140,18 +2177,18 @@ class SessionRouter:
         Returns:
             Upstream session result.
         """
-        provider = self.reflect if request.spec.kind == "reflect" else self.propose
-        return await provider.run(request)
+        kind = request.spec.kind
+        one_call = kind == "reflect" or (self.repository and kind == "evolve")
+        return await (self.reflect if one_call else self.propose).run(request)
 
 
-def step_provider(channel: WorkerChannel, root: Path, base_tree_id: str | None, repo_base: str | None) -> Any:
+def step_provider(channel: WorkerChannel, root: Path, base_tree_id: str | None) -> Any:
     """Build the upstream provider whose sessions run as engine-loop steps.
 
     Args:
         channel: Worker connection.
         root: This process's folder.
         base_tree_id: The seed tree of a repository run, else ``None``.
-        repo_base: The base commit of a repository run, else ``None``.
 
     Returns:
         A router over two ``BaseAgentProvider`` objects that render the instruction file the transports read.
@@ -2163,8 +2200,9 @@ def step_provider(channel: WorkerChannel, root: Path, base_tree_id: str | None, 
         capability_tools=_HARNESS_CAPABILITY_TOOLS,
     )
     return SessionRouter(
-        BaseAgentProvider(renderer, ProposeTransport(channel, root, base_tree_id, repo_base)),
+        BaseAgentProvider(renderer, ProposeTransport(channel, root, base_tree_id)),
         BaseAgentProvider(renderer, ReflectTransport(channel, root)),
+        repository=base_tree_id is not None,
     )
 
 
@@ -2680,7 +2718,7 @@ def execute_worker(payload: dict[str, Any], channel: WorkerChannel) -> dict[str,
             },
         },
     )
-    provider = step_provider(channel, root, None if repo is None else str(repo["tree_id"]), repo_base)
+    provider = step_provider(channel, root, None if repo is None else str(repo["tree_id"]))
     max_evals = int(payload["max_evals"])
     max_iterations = payload.get("max_iterations") or max_evals
     policies = as_policies.PolicyBundle(
