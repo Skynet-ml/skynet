@@ -3543,6 +3543,21 @@ def test_a_python_metric_entry_calls_the_function_it_names() -> None:
         load_scorer_from_code(code, entrypoint="judge")
 
 
+@pytest.fixture
+def no_tracing_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the runner's ``_block_tracing`` with a no-op for a test that calls ``run_candidate`` in the worker.
+
+    On Linux the real call makes the pytest worker non-dumpable for the rest
+    of the session. Later tests whose child processes read the worker's
+    ``/proc/<pid>/maps`` then fail with ``PermissionError`` (SKY-1109).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(runner, "_block_tracing", lambda: None)
+
+
+@pytest.mark.usefixtures("no_tracing_block")
 @pytest.mark.parametrize("name", ["TMPDIR", "TEMP", "TMP"])
 def test_an_image_temp_variable_cannot_move_the_root_run_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
@@ -3569,6 +3584,7 @@ def test_an_image_temp_variable_cannot_move_the_root_run_folder(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.usefixtures("no_tracing_block")
 @pytest.mark.parametrize("value", [None, "/etc/custom.cnf", "/dev/null"], ids=["unset", "set", "image-dev-null"])
 def test_the_entry_gets_the_box_openssl_config_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None
@@ -3593,6 +3609,7 @@ def test_the_entry_gets_the_box_openssl_config_back(
     assert os.environ["OPENSSL_CONF"] == "/dev/null"
 
 
+@pytest.mark.usefixtures("no_tracing_block")
 def test_the_entry_keeps_the_openssl_config_without_the_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A runner that the supervisor boot did not start passes its own ``OPENSSL_CONF`` on (SKY-737).
 
