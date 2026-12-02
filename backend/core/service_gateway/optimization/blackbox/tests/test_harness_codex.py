@@ -1,19 +1,55 @@
-"""Tests for the Codex harness effort levels: pass-through, refusal and the default."""
+"""Tests for the Codex harness: the launch, its config and the effort levels."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 
 from core.exceptions import ServiceError
 
-from ..harness import GatewayConfig
+from ..harness import GatewayConfig, harness_entry
 from ..harnesses import REGISTRY
-from ..harnesses.codex import CODEX_EFFORTS, SPEC
+from ..harnesses.base import ENV_HARNESS_DIR
+from ..harnesses.codex import CODEX_CONFIG, CODEX_EFFORTS, CODEX_VERSION, SPEC
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
-_CONFIG = ".app/codex/config.toml"
+_CONFIG = CODEX_CONFIG
+# A stand-in ``codex`` binary: it records its home, its arguments and the config it finds there, and calls no model.
+_FAKE_CODEX = f"""#!/bin/sh
+[ "$1" = --version ] && {{ echo "codex-cli {CODEX_VERSION}"; exit 0; }}
+printf '%s\\n' "$CODEX_HOME" > "$RECORD/home"
+printf '%s\\n' "$@" > "$RECORD/args"
+cp "$CODEX_HOME/config.toml" "$RECORD/config.toml"
+printf '%s\\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":"done"}}}}'
+"""
+
+
+def _box(tmp_path: Path) -> dict[str, str]:
+    """Make a box-like workspace, task file and stand-in ``codex`` binary, and return the step env.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+
+    Returns:
+        The env a proposer step gives its entry, with ``PATH`` led by the stand-in binary.
+    """
+    workspace, record, bin_dir = (tmp_path / name for name in ("repo", "record", "bin"))
+    for folder in (workspace, record, bin_dir):
+        folder.mkdir()
+    (workspace / "TASK.md").write_text("Make the tests pass.")
+    fake = bin_dir / "codex"
+    fake.write_text(_FAKE_CODEX)
+    fake.chmod(0o755)
+    return {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        ENV_HARNESS_DIR: str(tmp_path / "harness"),
+        "ASCENT_TASK": str(workspace / "TASK.md"),
+        "RECORD": str(record),
+    }
 
 
 @pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max"])
@@ -71,3 +107,80 @@ def test_codex_lists_each_proposer_mcp_server_at_the_gateway_relay_path() -> Non
 def test_codex_without_proposer_mcp_servers_lists_none() -> None:
     """Leave MCP out of the config when the proposer's file lists no server."""
     assert "mcp_servers" not in tomllib.loads(SPEC.launch("m", _GATEWAY).files[_CONFIG])
+
+
+def test_codex_config_is_relative_to_the_harness_folder_not_the_tree() -> None:
+    """Key the only config file under the harness folder, so no Codex state enters a version (SKY-1098)."""
+    launch = SPEC.launch("m", _GATEWAY)
+
+    assert list(launch.files) == ["codex/config.toml"]
+    assert all(not name.startswith((".", "/")) for name in launch.files)
+    assert f'CODEX_HOME="${ENV_HARNESS_DIR}/codex" codex exec' in launch.run_command
+
+
+def test_codex_config_sends_model_calls_to_the_gateway_responses_api() -> None:
+    """Point Codex at the gateway's Responses API with the key from the environment, never in the file."""
+    launch = SPEC.launch("openai/gpt-5", _GATEWAY)
+    config = tomllib.loads(launch.files[_CONFIG])
+    provider = config["model_providers"][config["model_provider"]]
+
+    assert config["model"] == "openai/gpt-5"
+    assert provider["base_url"] == "https://gw.example/v1"
+    assert provider["wire_api"] == "responses"
+    assert provider["env_key"] == "ASCENT_MODEL_KEY"
+    assert launch.env["ASCENT_MODEL_KEY"] == "secret-key"
+    assert "secret-key" not in launch.files[_CONFIG]
+    # The gateway prices only caller-run tools, so provider-run tools stay off.
+    assert config["web_search"] == "disabled"
+    assert config["features"]["multi_agent"] is False
+
+
+def test_codex_run_command_reads_its_home_from_the_harness_folder(tmp_path: Path) -> None:
+    """Run the launch with a stand-in binary: Codex gets the harness folder's config and the task text.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    launch = SPEC.launch("m", _GATEWAY, reasoning_effort="high")
+    env = _box(tmp_path)
+    harness_dir, workspace, record = (tmp_path / name for name in ("harness", "repo", "record"))
+    for name, text in launch.files.items():
+        (harness_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (harness_dir / name).write_text(text)
+
+    result = subprocess.run(
+        ["bash", "-c", launch.run_command], cwd=workspace, env=env, capture_output=True, text=True, check=True
+    )
+
+    assert (record / "home").read_text().strip() == str(harness_dir / "codex")
+    assert tomllib.loads((record / "config.toml").read_text())["model_reasoning_effort"] == "high"
+    args = (record / "args").read_text().splitlines()
+    assert args[-1] == "Make the tests pass."
+    assert {"exec", "--json", "--skip-git-repo-check"} <= set(args)
+    assert "--dangerously-bypass-hook-trust" not in args
+    assert sorted(path.name for path in workspace.iterdir()) == ["TASK.md"]
+    assert launch.parse_output(result.stdout)[0] == "done"
+
+
+def test_codex_harness_entry_writes_the_box_url_into_the_config_at_run_time(tmp_path: Path) -> None:
+    """Run the step entry: the config names the box's model proxy, and the script never holds the key.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    script = harness_entry(SPEC, "openai/gpt-5", _GATEWAY, "low")
+    env = _box(tmp_path) | {
+        "ASCENT_MODEL_URL": "http://127.0.0.1:9/v1",
+        "ASCENT_MODEL_KEY": "box-key",
+        "ASCENT_MODEL": "openai/gpt-5",
+    }
+
+    subprocess.run(["bash", "-c", script], cwd=tmp_path / "repo", env=env, capture_output=True, text=True, check=True)
+
+    assert "secret-key" not in script
+    config = tomllib.loads((tmp_path / "record" / "config.toml").read_text())
+    assert config["model_providers"]["app"]["base_url"] == "http://127.0.0.1:9/v1"
+    assert config["model_reasoning_effort"] == "low"
+    assert (tmp_path / "record" / "home").read_text().strip() == str(tmp_path / "harness" / "codex")
+    assert sorted(path.name for path in (tmp_path / "repo").iterdir()) == ["TASK.md"]
+    assert "box-key" not in (tmp_path / "harness" / "codex" / "config.toml").read_text()
