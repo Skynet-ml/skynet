@@ -1616,16 +1616,46 @@ def test_run_session_sets_the_harness_folder_outside_the_workspace(tmp_path: Pat
     assert run_session(legacy, workspace=workspace, prompt="go", model="m1", session_dir=session).text == "OLD"
 
 
-def test_run_session_keeps_the_harness_folder_out_of_a_workspace_that_holds_the_session(tmp_path: Path) -> None:
-    """Use a folder outside the workspace when the session folder is inside it.
+@pytest.mark.parametrize("ending", ["normal", "failure"])
+def test_run_session_keeps_the_harness_folder_out_of_a_workspace_that_holds_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """Use a temp folder outside the workspace when the session folder is inside it, and delete it at the end.
 
     Args:
         tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest monkeypatch.
+        ending: Whether the session ends normally or with an error.
     """
-    proposer = {**_PLAIN, "run_command": 'printf %s "$APP_HARNESS_DIR"'}
-    outcome = run_session(proposer, workspace=tmp_path, prompt="go", model="m1", session_dir=tmp_path / "session")
-    assert outcome.text
-    assert not Path(outcome.text).resolve().is_relative_to(tmp_path.resolve())
+    folders: list[Path] = []
+    make_folder = harness_bridge.tempfile.mkdtemp
+
+    def recording_mkdtemp(**kwargs: Any) -> str:
+        """Record each temp folder that the session makes.
+
+        Args:
+            **kwargs: The arguments of ``tempfile.mkdtemp``.
+
+        Returns:
+            The new folder.
+        """
+        folder = make_folder(dir=tmp_path.parent, **kwargs)
+        folders.append(Path(folder))
+        return folder
+
+    monkeypatch.setattr(harness_bridge.tempfile, "mkdtemp", recording_mkdtemp)
+    proposer = {**_PLAIN, "run_command": 'printf %s "$APP_HARNESS_DIR"', "files": {"pi/models.json": "KEY"}}
+    if ending == "failure":
+        proposer["files"] = {"../escape.json": "KEY"}
+        with pytest.raises(ValueError, match="workspace-relative"):
+            run_session(proposer, workspace=tmp_path, prompt="go", model="m1", session_dir=tmp_path / "session")
+    else:
+        outcome = run_session(proposer, workspace=tmp_path, prompt="go", model="m1", session_dir=tmp_path / "session")
+        assert folders == [Path(str(outcome.text))]
+        assert not folders[0].resolve().is_relative_to(tmp_path.resolve())
+    assert len(folders) == 1
+    assert not folders[0].exists()
+    assert harness_bridge._LIVE_HARNESS_DIRS == []
 
 
 class _FakeResponses(http.server.BaseHTTPRequestHandler):

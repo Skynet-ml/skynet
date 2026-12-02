@@ -603,7 +603,8 @@ def refuse_unsupported_proposer(options: NativeOptions, engine: str, *, file_pro
     """
     mcp_route = (options.budget_route or {}).get(MCP_RELAY_ROUTE_KEY) or {}
     if not file_proposer:
-        _refuse_tool_loop_settings(options, engine, mcp_servers=bool(mcp_route.get("servers")))
+        servers = isinstance(mcp_route, dict) and bool(mcp_route.get("servers"))
+        _refuse_tool_loop_settings(options, engine, mcp_servers=servers)
         return
     refused = unsupported_proposer_settings(
         options.proposer,
@@ -1102,8 +1103,9 @@ class HarnessProposer:
             options = ctx.native_options
             if options is None or ctx.repo_seed is None:
                 raise ServiceError("ctx.propose needs a repository run with native options.")
-            mcp_route = (options.budget_route or {}).get(MCP_RELAY_ROUTE_KEY) or {}
-            if mcp_route.get("servers") or (options.repo or {}).get("proposer_mcp"):
+            mcp_route = (options.budget_route or {}).get(MCP_RELAY_ROUTE_KEY)
+            servers = isinstance(mcp_route, dict) and mcp_route.get("servers")
+            if servers or (options.repo or {}).get("proposer_mcp"):
                 raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
             self._file = FileProposer(ctx, options, PROPOSE_LAB)
         return self._file

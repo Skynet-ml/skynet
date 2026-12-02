@@ -53,7 +53,7 @@ def _spec(
         return HarnessLaunch(
             instructions_file="AGENTS.md",
             run_command=run_command,
-            parse_output=lambda stdout, stderr: stdout,
+            parse_output=lambda stdout: (stdout, {}),
             install_command=install,
             files=dict(files or {}),
             env={"FAKE_MODEL": model, "FAKE_EFFORT": reasoning_effort or "", **(env or {})},

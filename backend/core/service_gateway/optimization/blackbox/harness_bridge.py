@@ -79,6 +79,9 @@ _OWNED_GROUPS: dict[int, tuple[subprocess.Popen[Any], int | None]] = {}
 # The model binding files of this bridge's live sessions. A stop signal exits
 # without ``finally`` blocks, so the handler removes them (SKY-884).
 _LIVE_BINDINGS: set[Path] = set()
+# The temporary harness folders of this bridge's live sessions. They can hold the model key, and a stop signal
+# exits without ``finally`` blocks, so the handler deletes them (SKY-1090).
+_LIVE_HARNESS_DIRS: list[Path] = []
 # A stop signal that lands while a group starts waits until the group is in
 # ``_OWNED_GROUPS``, so the stop also kills it. Masking the signal instead
 # would leave it masked in the child (SKY-753).
@@ -547,6 +550,8 @@ def _stop_owned_groups(signum: int, _frame: Any) -> None:
         # A file in the set may not exist yet, or may already be renamed.
         with contextlib.suppress(OSError):
             binding.unlink()
+    for folder in _LIVE_HARNESS_DIRS:
+        shutil.rmtree(folder, ignore_errors=True)
     os._exit(128 + signum)
 
 
@@ -2408,116 +2413,124 @@ def run_session(
                     f" the session's time limit of {limit:g} seconds."
                 )
     harness_dir = session_dir / HARNESS_DIR
-    if harness_dir.resolve().is_relative_to(workspace.resolve()):
+    temporary = harness_dir.resolve().is_relative_to(workspace.resolve())
+    if temporary:
         # A workspace can hold the session folder (an agent that works in its home folder), and the harness
-        # config must stay out of the tree that the run captures.
+        # config must stay out of the tree that the run captures. The folder can hold the model key, so the
+        # session deletes it when it ends, and a stop signal deletes it too.
         harness_dir = Path(tempfile.mkdtemp(prefix="app-harness-"))
-    harness_dir.mkdir(parents=True, exist_ok=True)
-    env[HARNESS_DIR_ENV] = str(harness_dir)
-    # A launch that follows the SKY-1090 contract names $APP_HARNESS_DIR and reads its files there, so no
-    # config enters the repository tree. The other harnesses still read their files from the workspace
-    # until each one moves to the contract.
-    files_root = harness_dir if HARNESS_DIR_ENV in str(proposer.get("run_command") or "") else workspace
-    for relative_path, content in (proposer.get("files") or {}).items():
-        target = contained_path(files_root, relative_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(_with_key(content, api_key), encoding="utf-8")
-    instructions = proposer.get("instructions_file")
-    if instructions and instructions != "CLAUDE.md":
-        pointer = contained_path(workspace, instructions)
-        if not pointer.exists():
-            pointer.write_text(_POINTER_NOTE, encoding="utf-8")
-    attempt = len(list(session_dir.glob("prompt-*.md"))) + 1
-    prompt_file = session_dir / f"prompt-{attempt}.md"
-    prompt_file.write_text(prompt, encoding="utf-8")
-    exec_commands = proposer.get("exec_commands") or []
-    if exec_commands:
-        shim_dir = install_exec_shim(session_dir / EXEC_SHIM_DIR, exec_commands, sys.executable)
-        env["PATH"] = f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"
-        env["APP_EXEC_LOG"] = str(session_dir / EXEC_LOG)
-    env["ASCENT_MODEL"] = model
-    for name, value in (
-        ("ANSWER_FILE", str(session_dir / f"answer-{attempt}.txt")),
-        # A harness with native resume keeps its own session state here, so the committed tree carries it.
-        ("SESSION_DIR", str(session_dir)),
-    ):
-        env[f"APP_{name}"] = env[_LEGACY_PREFIX + name] = value
-    env[TASK_ENV] = str(prompt_file.resolve())
-    shell = shutil.which("bash") or "/bin/sh"
-    run_command = proposer["run_command"]
-    # The file's command is the user's own text: a key token in it must stay text, not become the relay key.
-    command = [shell, "-c", run_command if proposer.get("file_command") else _with_key(run_command, api_key)]
-    if sys.platform == "linux" and sys.executable:
-        command = [sys.executable, "-I", str(Path(__file__).resolve()), "reaper", *command]
-    started = time.monotonic()
-    stderr_file = session_dir / f"run-{attempt}.stderr"
-    # The box proxy above this process cannot see this ASCENT_MODEL, so the session names it there (SKY-884).
-    with stderr_file.open("w", encoding="utf-8") as stderr, model_binding(env, api_key, model):
-        with _defer_stop():
-            process = subprocess.Popen(
-                command,
-                cwd=workspace,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=stderr,
-                text=True,
-                errors="replace",
-                start_new_session=True,
-            )
-            monitor = _Monitor(
-                process,
-                proposer.get("output_format", "plain"),
-                proposer.get("price"),
-                max_cost_usd,
-                _start_time(process.pid),
-            )
-            _OWNED_GROUPS[process.pid] = (process, monitor.root_start)
-        try:
-            reader = threading.Thread(target=monitor.pump, daemon=True)
-            reader.start()
-            timed_out = False
+        _LIVE_HARNESS_DIRS.append(harness_dir)
+    try:
+        harness_dir.mkdir(parents=True, exist_ok=True)
+        env[HARNESS_DIR_ENV] = str(harness_dir)
+        # A launch that follows the SKY-1090 contract names $APP_HARNESS_DIR and reads its files there, so no
+        # config enters the repository tree. The other harnesses still read their files from the workspace
+        # until each one moves to the contract.
+        files_root = harness_dir if HARNESS_DIR_ENV in str(proposer.get("run_command") or "") else workspace
+        for relative_path, content in (proposer.get("files") or {}).items():
+            target = contained_path(files_root, relative_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_with_key(content, api_key), encoding="utf-8")
+        instructions = proposer.get("instructions_file")
+        if instructions and instructions != "CLAUDE.md":
+            pointer = contained_path(workspace, instructions)
+            if not pointer.exists():
+                pointer.write_text(_POINTER_NOTE, encoding="utf-8")
+        attempt = len(list(session_dir.glob("prompt-*.md"))) + 1
+        prompt_file = session_dir / f"prompt-{attempt}.md"
+        prompt_file.write_text(prompt, encoding="utf-8")
+        exec_commands = proposer.get("exec_commands") or []
+        if exec_commands:
+            shim_dir = install_exec_shim(session_dir / EXEC_SHIM_DIR, exec_commands, sys.executable)
+            env["PATH"] = f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"
+            env["APP_EXEC_LOG"] = str(session_dir / EXEC_LOG)
+        env["ASCENT_MODEL"] = model
+        for name, value in (
+            ("ANSWER_FILE", str(session_dir / f"answer-{attempt}.txt")),
+            # A harness with native resume keeps its own session state here, so the committed tree carries it.
+            ("SESSION_DIR", str(session_dir)),
+        ):
+            env[f"APP_{name}"] = env[_LEGACY_PREFIX + name] = value
+        env[TASK_ENV] = str(prompt_file.resolve())
+        shell = shutil.which("bash") or "/bin/sh"
+        run_command = proposer["run_command"]
+        # The file's command is the user's own text: a key token in it must stay text, not become the relay key.
+        command = [shell, "-c", run_command if proposer.get("file_command") else _with_key(run_command, api_key)]
+        if sys.platform == "linux" and sys.executable:
+            command = [sys.executable, "-I", str(Path(__file__).resolve()), "reaper", *command]
+        started = time.monotonic()
+        stderr_file = session_dir / f"run-{attempt}.stderr"
+        # The box proxy above this process cannot see this ASCENT_MODEL, so the session names it there (SKY-884).
+        with stderr_file.open("w", encoding="utf-8") as stderr, model_binding(env, api_key, model):
+            with _defer_stop():
+                process = subprocess.Popen(
+                    command,
+                    cwd=workspace,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=stderr,
+                    text=True,
+                    errors="replace",
+                    start_new_session=True,
+                )
+                monitor = _Monitor(
+                    process,
+                    proposer.get("output_format", "plain"),
+                    proposer.get("price"),
+                    max_cost_usd,
+                    _start_time(process.pid),
+                )
+                _OWNED_GROUPS[process.pid] = (process, monitor.root_start)
             try:
-                process.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                _stop_group(process, signal.SIGKILL, monitor.root_start)
-                process.wait()
-            else:
-                # A job the shell left in its group would outlive the session, and
-                # the native runtime runs many sessions in one box. Without /proc
-                # (macOS) nothing proves the reaped pid is still ours, so skip it.
-                if monitor.root_start is not None:
+                reader = threading.Thread(target=monitor.pump, daemon=True)
+                reader.start()
+                timed_out = False
+                try:
+                    process.wait(timeout=timeout_seconds)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
                     _stop_group(process, signal.SIGKILL, monitor.root_start)
-            # A child forked while the first signal landed can outlive the shell and
-            # keep the pipe open, so keep sweeping the group until the reader sees EOF.
-            deadline = time.monotonic() + 5.0
-            while (timed_out or monitor.budget_exceeded) and reader.is_alive() and time.monotonic() < deadline:
-                _stop_group(process, signal.SIGKILL, monitor.root_start)
-                reader.join(timeout=0.2)
-            reader.join(timeout=30)
-        finally:
-            _OWNED_GROUPS.pop(process.pid, None)
-    stdout = "".join(monitor.chunks)
-    (session_dir / f"run-{attempt}.stdout").write_text(stdout, encoding="utf-8")
-    output_format = proposer.get("output_format", "plain")
-    text, usage = parse_output(output_format, stdout)
-    refusals = read_refusals(session_dir) if hashes else []
-    if output_format == "host_agent":
-        refusals += parse_host_agent_refusals(stdout)
-    return SessionOutcome(
-        text=text,
-        stdout=stdout,
-        stderr=stderr_file.read_text(encoding="utf-8", errors="replace"),
-        returncode=process.returncode,
-        usage=usage,
-        cost_usd=cost_usd(usage, proposer.get("price")),
-        duration_seconds=time.monotonic() - started,
-        timed_out=timed_out,
-        budget_exceeded=monitor.budget_exceeded,
-        tool_calls=monitor.tool_calls,
-        refusals=refusals,
-    )
+                    process.wait()
+                else:
+                    # A job the shell left in its group would outlive the session, and
+                    # the native runtime runs many sessions in one box. Without /proc
+                    # (macOS) nothing proves the reaped pid is still ours, so skip it.
+                    if monitor.root_start is not None:
+                        _stop_group(process, signal.SIGKILL, monitor.root_start)
+                # A child forked while the first signal landed can outlive the shell and
+                # keep the pipe open, so keep sweeping the group until the reader sees EOF.
+                deadline = time.monotonic() + 5.0
+                while (timed_out or monitor.budget_exceeded) and reader.is_alive() and time.monotonic() < deadline:
+                    _stop_group(process, signal.SIGKILL, monitor.root_start)
+                    reader.join(timeout=0.2)
+                reader.join(timeout=30)
+            finally:
+                _OWNED_GROUPS.pop(process.pid, None)
+        stdout = "".join(monitor.chunks)
+        (session_dir / f"run-{attempt}.stdout").write_text(stdout, encoding="utf-8")
+        output_format = proposer.get("output_format", "plain")
+        text, usage = parse_output(output_format, stdout)
+        refusals = read_refusals(session_dir) if hashes else []
+        if output_format == "host_agent":
+            refusals += parse_host_agent_refusals(stdout)
+        return SessionOutcome(
+            text=text,
+            stdout=stdout,
+            stderr=stderr_file.read_text(encoding="utf-8", errors="replace"),
+            returncode=process.returncode,
+            usage=usage,
+            cost_usd=cost_usd(usage, proposer.get("price")),
+            duration_seconds=time.monotonic() - started,
+            timed_out=timed_out,
+            budget_exceeded=monitor.budget_exceeded,
+            tool_calls=monitor.tool_calls,
+            refusals=refusals,
+        )
+    finally:
+        if temporary:
+            shutil.rmtree(harness_dir, ignore_errors=True)
+            _LIVE_HARNESS_DIRS.remove(harness_dir)
 
 
 def claude_project_slug(cwd: Path) -> str:

@@ -126,7 +126,7 @@ def _proposer(
         read_file=lambda tree, path, limit=None: b"",
         list_files=lambda tree, path="", executable=False: [],
     )
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"),
         reasoning_effort=None,
@@ -723,7 +723,7 @@ def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() ->
     assert "max_no_eval_seconds" not in proposer.model_dump()
 
 
-def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_route: object = None) -> SimpleNamespace:
+def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_route: object = None) -> Any:
     """Build an engine context for :class:`loop_tools.HarnessProposer` over the fake command call.
 
     Args:
@@ -909,13 +909,13 @@ class _DirBox:
 
 def test_propose_in_lab_keeps_the_setup_output_across_two_rounds(tmp_path: Path) -> None:
     """The second round starts on the first version with the setup's ``deps/``, and no version holds a lab."""
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0\n"})
     entry = (
         'test -f deps/lib || exit 9; cat "$ASCENT_TASK" >> main.py; '
         'echo seen >> .autoresearch/notebook.md; mkdir -p "$APP_HARNESS_DIR"; echo cfg > "$APP_HARNESS_DIR/c"'
     )
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command=entry),
         reasoning_effort=None,
@@ -929,7 +929,7 @@ def test_propose_in_lab_keeps_the_setup_output_across_two_rounds(tmp_path: Path)
         run_command=box.run,
         put_files=box.put_files,
         read_file=box.read_file,
-        list_files=lambda tree, path="", executable=False: sorted(box.trees[tree]),
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
         repo_seed=RepoSeed(tree_id=seed),
         native_options=options,  # type: ignore[arg-type]
         proposer=loop_tools.HarnessProposer(),
@@ -949,9 +949,9 @@ def test_propose_in_lab_keeps_the_setup_output_across_two_rounds(tmp_path: Path)
 
 def test_propose_in_lab_gives_back_the_parent_and_no_last_tree_when_the_step_fails(tmp_path: Path) -> None:
     """A failed step leaves no version and no notes."""
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0"})
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="exit 3"),
         reasoning_effort=None,
@@ -987,10 +987,10 @@ def _cost_ctx(
     Returns:
         The context and its seed tree.
     """
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0\n"})
     reads = iter(rooms)
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command=entry),
         reasoning_effort=None,
@@ -1019,6 +1019,7 @@ def test_each_propose_step_reports_its_spend_by_session_and_a_failure_counts_too
     ctx, seed = _cost_ctx(tmp_path, [10.0, 7.5, 7.5, 7.0], "test -f stop && exit 3; echo r >> main.py")
 
     ctx.propose("t", seed, session="explore")
+    assert ctx.put_files is not None
     with caplog.at_level(logging.WARNING):
         failed = ctx.propose_in_lab("t", ctx.put_files({"stop": b""}, seed), ".lab", {}, session="exploit")
 
@@ -1106,10 +1107,10 @@ def test_a_resumed_run_gets_the_same_propose_cost_without_running_the_agent_agai
 
 def test_a_tree_that_no_session_left_gets_the_setup_output_and_its_version_drops_it(tmp_path: Path) -> None:
     """Best-of-N's patched seed or a continuation's tree is unknown to the proposer, so the setup runs over it once."""
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0\n"})
     patched = box.store({"main.py": b"patched\n"})
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(
             harness=BLACKBOX_HARNESS_CUSTOM, run_command="test -f deps/lib || exit 9; echo r >> main.py"
@@ -1125,7 +1126,7 @@ def test_a_tree_that_no_session_left_gets_the_setup_output_and_its_version_drops
         run_command=box.run,
         put_files=box.put_files,
         read_file=box.read_file,
-        list_files=lambda tree, path="", executable=False: sorted(box.trees[tree]),
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
         repo_seed=RepoSeed(tree_id=seed),
         native_options=options,  # type: ignore[arg-type]
         proposer=loop_tools.HarnessProposer(),
@@ -1141,10 +1142,10 @@ def test_a_tree_that_no_session_left_gets_the_setup_output_and_its_version_drops
 
 def test_a_setup_that_adds_a_new_top_path_on_an_unknown_tree_is_refused(tmp_path: Path) -> None:
     """A path that the seed's setup did not add would enter every version, so the run stops."""
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0"})
     other = box.store({"main.py": b"v1", "flag": b""})
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
         reasoning_effort=None,
@@ -1240,12 +1241,24 @@ class _FixedProposer:
         """
         return "linked"
 
-    def in_lab(self, ctx: EngineContext, *args: Any, session: str | None = None) -> tuple[str, str | None]:
+    def in_lab(
+        self,
+        ctx: EngineContext,
+        task_text: str,
+        tree: str,
+        lab: str,
+        lab_files: Mapping[str, bytes],
+        *,
+        session: str | None = None,
+    ) -> tuple[str, str | None]:
         """Return the version and a last tree.
 
         Args:
             ctx: Not used.
-            *args: Not used.
+            task_text: Not used.
+            tree: Not used.
+            lab: Not used.
+            lab_files: Not used.
             session: Not used.
 
         Returns:
