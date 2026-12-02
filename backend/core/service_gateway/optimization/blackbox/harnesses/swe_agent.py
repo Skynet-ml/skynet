@@ -243,7 +243,9 @@ def _swe_agent_launch(model: str, gateway: GatewayConfig, *, reasoning_effort: s
         f"{{ {_SNAPSHOT_WORKSPACE}; }} && "
         # SWE-agent reads these fixed paths again when a submission fails, so a
         # copy from an earlier run in a reused sandbox must not stand in.
-        '{ rm -f "$h/home/model.patch" "$h/home/state.json" 2>/dev/null || :; } && '
+        # SWE-ReX uploads each tool bundle with ``shutil.copytree``, which
+        # refuses an existing folder, so the earlier run's tools go too (SKY-1114).
+        '{ rm -rf "$h/home/model.patch" "$h/home/state.json" "$h/home/tools" 2>/dev/null || :; } && '
         f'{{ if [ -f AGENTS.md ]; then cat AGENTS.md; echo; fi; cat "${ENV_PROMPT_FILE}"; }} > "$d/problem.md" && '
         ': > "$d/empty.env" && '
         "{ status=0; "

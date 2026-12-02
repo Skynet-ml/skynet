@@ -323,6 +323,59 @@ def test_run_stops_with_a_clear_error_without_the_home_and_never_uses_root(tmp_p
     assert "SWE-agent needs a writable home" in result.stderr
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_a_second_run_in_a_reused_box_uploads_the_tools_again(tmp_path: Path) -> None:
+    """A second run in the same box uploads the tool bundles with no error (SKY-1114).
+
+    SWE-ReX 1.4.0 ``LocalRuntime.upload`` copies a bundle folder with
+    ``shutil.copytree``, which refuses a target that exists. The fake
+    ``sweagent`` makes the same copy into ``$h/home/tools``.
+
+    Args:
+        tmp_path: Test directory; it holds ``$HOME``, the workspace and the prompt.
+    """
+    install_dir = tmp_path / _INSTALL_DIR
+    (install_dir / "home").mkdir(parents=True)
+    bundle = tmp_path / "bundle" / "registry"
+    (bundle / "bin").mkdir(parents=True)
+    (bundle / "bin" / "tool").write_text("#!/bin/sh\n")
+    sweagent = install_dir / "venv" / "bin" / "sweagent"
+    sweagent.parent.mkdir(parents=True)
+    sweagent.write_text(
+        f"#!{sys.executable}\n"
+        "import os, shutil\n"
+        f"shutil.copytree({str(bundle)!r}, "
+        "os.path.join(os.environ['HOME'], '.local/share/swe-agent/home/tools/registry'))\n"
+    )
+    sweagent.chmod(sweagent.stat().st_mode | stat.S_IXUSR)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (tmp_path / "prompt.md").write_text("task\n")
+    (tmp_path / "harness" / "swe_agent").mkdir(parents=True)
+    (tmp_path / "harness" / SWE_AGENT_BASE_URL_FILE).write_text(_BOX_URL)
+    env = {
+        **_host_env(os.defpath),
+        "HOME": str(tmp_path),
+        "ASCENT_TASK": str(tmp_path / "prompt.md"),
+        "APP_HARNESS_DIR": str(tmp_path / "harness"),
+        "ASCENT_MODEL": "m",
+    }
+    run_command = SPEC.launch("m", _GATEWAY).run_command
+
+    for _ in range(2):
+        result = subprocess.run(
+            [shutil.which("bash") or "/bin/sh", "-c", run_command],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+    assert (install_dir / "home" / "tools" / "registry" / "bin" / "tool").is_file()
+
+
 def test_registry_declares_the_litellm_effort_levels() -> None:
     """Declare the LiteLLM levels, so submit refuses any other level before paid work."""
     assert REGISTRY[BLACKBOX_HARNESS_SWE_AGENT].supported_efforts == SWE_AGENT_EFFORTS == _EFFORTS
