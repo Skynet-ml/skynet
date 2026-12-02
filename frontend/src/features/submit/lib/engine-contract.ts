@@ -2,14 +2,20 @@ import type { BlackboxHarness, BlackboxProposer } from "@/shared/types/api";
 import { resolveOptimizer, type OptimizerChoice } from "@/shared/types/unified-run";
 
 /**
- * Whether the run's proposer is a coding agent. Auto and the agent-driven
- * engines drive one; GEPA and Best-of-N call their
- * optimization model directly, and ShinkaEvolve edits through its own editor.
+ * Whether the run's proposer is a coding agent. Every engine runs its agent
+ * steps as harness steps, so the harness limits the effort for each (SKY-1118).
  */
 export function usesNativeProposer(choice: OptimizerChoice): boolean {
-  const resolved = resolveOptimizer(choice);
-  return resolved === "auto" || resolved === "autoresearch";
+  return HARNESS_ENGINES.has(resolveOptimizer(choice));
 }
+
+const HARNESS_ENGINES: ReadonlySet<string> = new Set([
+  "auto",
+  "autoresearch",
+  "gepa",
+  "best_of_n",
+  "shinka_evolve",
+]);
 
 /**
  * The default proposer settings: the effort fallback and the candidate
