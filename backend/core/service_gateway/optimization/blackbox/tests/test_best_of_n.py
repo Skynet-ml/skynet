@@ -7,6 +7,7 @@ makes a paid call.
 
 from __future__ import annotations
 
+import dataclasses
 import shlex
 import threading
 import time
@@ -25,6 +26,7 @@ from core.billing.budgets import BudgetService
 from core.billing.usage_tags import usage_scope
 from core.constants import PROGRESS_CANDIDATE
 from core.exceptions import ServiceError
+from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.service_gateway.optimization.budget_stop import BudgetReached
 from core.storage.models import AgentStepModel, Base, BillingCustomerModel, JobModel
 from core.storage.object_store import LocalObjectStore
@@ -34,7 +36,7 @@ from core.storage.workspace_store import WorkspaceStore
 from core.worker.actors import User
 from core.worker.engine_loop import ROOT_AGENT_ID, EngineLoop
 
-from .. import best_of_n
+from .. import best_of_n, loop_tools
 from ..best_of_n import BestOfNEngine
 from ..harness import GatewayConfig
 from ..harness_bridge import hidden_hashes
@@ -62,13 +64,14 @@ class _Harness:
         self.fail_at = fail_at
         self.calls: list[tuple[str, str]] = []
 
-    def __call__(self, ctx: EngineContext, task_text: str, tree: str) -> str:
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
         """Record one step and give its tree.
 
         Args:
             ctx: The engine context.
             task_text: The step's task text.
             tree: The tree the step starts from.
+            session: Not used; Best-of-N gives no session label.
 
         Returns:
             The step's tree id.
@@ -310,13 +313,14 @@ def test_a_step_slower_than_any_model_client_timeout_still_gives_its_sample(
     monkeypatch.setattr(best_of_n, "reflection_endpoint", lambda _ctx: pytest.fail("A harness step used HTTP."))
     threads: list[threading.Thread] = []
 
-    def slow_step(ctx: EngineContext, task_text: str, tree: str) -> str:
+    def slow_step(ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
         """Run longer than the client timeout, then give a new tree.
 
         Args:
             ctx: The engine context.
             task_text: The step's task text.
             tree: The start tree.
+            session: Not used.
 
         Returns:
             The new tree id.
@@ -652,13 +656,14 @@ class _LoopHarness:
         self.die_at = die_at
         self.calls = 0
 
-    def __call__(self, ctx: EngineContext, task_text: str, tree: str) -> str:
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
         """Write the next answer over the start tree.
 
         Args:
             ctx: The engine context.
             task_text: Not used.
             tree: The tree the step starts from.
+            session: Not used; Best-of-N gives no session label.
 
         Returns:
             The tree after the step.
@@ -859,3 +864,76 @@ def test_a_best_of_n_lane_commits_its_harness_and_scorer_steps_to_its_own_agent(
     assert [kind for kind, _ in _steps(engine, lane)] == ["command"] * 6
     assert sum(opened.values()) == 6
     assert _steps(engine) == []
+
+
+def test_a_patched_seed_gets_the_proposer_setup_output_once_and_no_sample_keeps_it(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """The real harness proposer runs ``[proposer] setup`` over the patched seed once, before its first sample.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    repo_tree = _file_tree(trees, {"answer.txt": "old\n", "metric_secret.txt": "hidden"})
+    metric_tree = _file_tree(trees, {"metric.txt": "len"})
+    loop, _ = _engine_loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    options = NativeOptions(
+        "vercel",
+        "model",
+        GatewayConfig("", ""),
+        1.0,
+        # The agent fails when the setup output is missing, so a sample exists only over the setup base.
+        proposer=BlackboxProposer(
+            harness=BLACKBOX_HARNESS_CUSTOM, run_command="test -f deps/lib || exit 9; printf r >> answer.txt"
+        ),
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/lib"]},
+    )
+    repo_seed = RepoSeed(repo_tree, editable_paths=("answer.txt",), hidden_hashes=hidden_hashes(_HIDDEN_PATHS))
+    ctx = loop.context(native_options=options, repo_seed=repo_seed, proposer=loop_tools.HarnessProposer())
+    commands: list[str] = []
+    assert ctx.run_command is not None
+    run_command = ctx.run_command
+
+    def counted(tree: str, command: str, grants: Any, **kwargs: Any) -> tuple[CommandResult, str]:
+        """Record each command, then run it on the loop.
+
+        Args:
+            tree: The start tree.
+            command: The shell command.
+            grants: The box's grants.
+            **kwargs: The loop's other command arguments.
+
+        Returns:
+            The command's result and the tree after it.
+        """
+        commands.append(command)
+        return run_command(tree, command, grants, **kwargs)
+
+    def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
+        """Measure the sample tree's answer in a metric box.
+
+        Args:
+            loop: The engine loop.
+            candidate: The sample's tree id.
+            case: Not used.
+
+        Returns:
+            The answer's length and no side information.
+        """
+        return loop.score(str(candidate), metric_tree, _METRIC), {}
+
+    result = BestOfNEngine().run(
+        Task(_CONTINUOUS_PATCH, objective="longer answer", cases=list(_CASES)),
+        loop.server(score, max_evals=4),
+        dataclasses.replace(ctx, run_command=counted),
+    )
+
+    # "new\nr": the patched seed's answer and the agent's edit, which needs the setup output.
+    assert result.best_score == 5.0
+    # Once over the seed and once over the patched seed; the second sample reuses the patched seed's base.
+    assert sum("mkdir deps" in command for command in commands) == 2
+    assert loop.list_files(str(result.best_candidate), "") == ["answer.txt"]

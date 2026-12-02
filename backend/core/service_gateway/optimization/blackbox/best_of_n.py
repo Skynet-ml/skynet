@@ -242,7 +242,7 @@ def _harness_samples(upstream: UpstreamEvalServer, ctx: EngineContext, task_text
         The result in upstream's form: the best scored sample, or the task's seed when no sample has a score.
     """
     budget = upstream.budget
-    examples = upstream.task.train_set or upstream.task.val_set
+    examples = upstream.task.train_set or upstream.task.val_set or []
     per_sample = max(1, len(examples))
     best_score = -math.inf
     best_candidate = seed_as_text(upstream.task.seed_candidate)
