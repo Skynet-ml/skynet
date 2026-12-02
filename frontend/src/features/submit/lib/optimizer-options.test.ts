@@ -117,7 +117,7 @@ test("fallback flags come from the shared rules while the catalog loads", () => 
   assert.equal(repo[0].usesFeedback, true);
   assert.equal(repo.find((view) => view.id === "gepa")?.usesFeedback, true);
   const shinka = repo.find((view) => view.id === "shinka_evolve");
-  assert.equal(shinka?.nativeProposer, false);
+  assert.equal(shinka?.nativeProposer, true);
   assert.equal(shinka?.supportsIterationLimit, true);
   assert.equal(repo.find((view) => view.id === "autoresearch")?.nativeProposer, true);
 });

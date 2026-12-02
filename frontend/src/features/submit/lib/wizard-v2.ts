@@ -697,8 +697,8 @@ export function restoreWorkspaceFile(
 /**
  * The contract file's proposer command when it is the run's proposer (SKY-771).
  *
- * Only a single AutoResearch run gives the file's command to
- * its tool loop; the server refuses it for every other engine (SKY-816).
+ * A single AutoResearch, GEPA, Best-of-N or ShinkaEvolve run gives the file's
+ * command to its harness step. An Auto run takes none until SKY-1097 (Auto lanes).
  *
  * Args:
  *   proposer: The wizard's proposer settings.
@@ -719,7 +719,12 @@ export function fileProposerCommand(
   return proposerCommand;
 }
 
-const FILE_PROPOSER_OPTIMIZERS: ReadonlySet<string> = new Set(["autoresearch"]);
+const FILE_PROPOSER_OPTIMIZERS: ReadonlySet<string> = new Set([
+  "autoresearch",
+  "gepa",
+  "best_of_n",
+  "shinka_evolve",
+]);
 
 export interface WizardV2Context {
   state: WizardV2State;

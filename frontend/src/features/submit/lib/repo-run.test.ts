@@ -6,6 +6,10 @@ const srcUrl = new URL("../../../", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    // The real catalog loads React; blackbox-harness.ts only needs a label lookup.
+    if (specifier === "@/shared/lib/messages") {
+      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent("export const msg = (key) => key;")}` };
+    }
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
@@ -49,7 +53,10 @@ const {
 } = await import("./repo-run.ts");
 const { BYOK_PROVIDERS, litellmProviderForByok } = await import("../../billing/lib/byok.ts");
 const { prepareModelConfig } = await import("./model-config.ts");
-const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, proposerHeader } = await import("./engine-contract.ts");
+const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, proposerHeader, usesNativeProposer } = await import(
+  "./engine-contract.ts"
+);
+const { effortHarness, keepHarnessEffort } = await import("../../../shared/lib/blackbox-harness.ts");
 
 const model = { name: "openai/gpt-default", token_source: "managed" as const };
 
@@ -156,6 +163,25 @@ test("the contract file's proposer sends no agent; a picked agent is sent (SKY-7
   state.optimizer.proposer = pickHarness(state.optimizer.proposer, "pi");
   assert.equal(fileProposerCommand(state.optimizer.proposer, ["bash", "propose.sh"], "autoresearch"), null);
   assert.equal(repoRunRequest(state, options)?.proposer?.harness, "pi");
+});
+
+test("a switch from AutoResearch to GEPA still fits the effort to the picked harness (SKY-1118)", () => {
+  const state = repoState();
+  state.optimizer.choice = "autoresearch";
+  state.optimizer.proposer = pickHarness(state.optimizer.proposer, "opencode_v2");
+  state.optimizer.choice = "gepa";
+  state.optimizer.reflectionModel = { ...model, extra: { reasoning_effort: "xhigh" } };
+  // The same trim ModelsSection applies whenever the engine, harness or model changes.
+  const limiting = effortHarness(
+    { ...state.optimizer.proposer, harness: state.optimizer.proposer.harness ?? "pi" },
+    usesNativeProposer(state.optimizer.choice),
+  );
+  if (limiting) state.optimizer.reflectionModel = keepHarnessEffort(state.optimizer.reflectionModel, limiting);
+
+  const request = repoRunRequest(state, options);
+  assert.ok(request);
+  assert.equal(request.proposer?.harness, "opencode_v2");
+  assert.equal(request.reflection_model_config?.extra?.reasoning_effort, undefined);
 });
 
 test("the harness picker starts empty, so picking Codex sends Codex (SKY-753)", () => {
