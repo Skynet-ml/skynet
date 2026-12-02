@@ -36,16 +36,33 @@ export function tailLines(file: string, maxLines = TAIL_LINES, maxBytes = TAIL_B
   }
 }
 
+// A name that says the value is a secret, then "=" or ":", for NAME=value pairs.
+const SECRET_NAME = String.raw`\b([A-Za-z0-9_]*(?:key|token|secret|password|passwd|cookie)[A-Za-z0-9_]*["']?\s*[=:]\s*)`;
+const QUOTED_SECRET = new RegExp(`${SECRET_NAME}(["'])(?:(?!\\2)[^\\r\\n])*\\2`, "gi");
+const BARE_SECRET = new RegExp(`${SECRET_NAME}[^\\s"',}]+`, "gi");
+// Token shapes that carry no name: Anthropic and OpenAI keys, GitHub tokens, JWTs, Slack tokens.
+const TOKEN_SHAPES = new RegExp(
+  String.raw`\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}` +
+    String.raw`|eyJ[\w-]+\.[\w-]+\.[\w-]+|xox[abposr]-[\w-]{8,})`,
+  "g",
+);
+
 /**
- * Mask secrets the logs can hold: URL passwords, bearer tokens and
- * NAME=value pairs whose name says key, token, secret or password.
+ * Mask secrets and personal data the logs can hold: URL passwords, header values of
+ * Cookie and Authorization, known token shapes, URL query values, secret-named values
+ * (a quoted value up to its closing quote) and email addresses.
  * The user pastes the report into an agent, so it must not carry them.
  */
 export function redact(text: string): string {
   return text
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi, "$1***@")
+    .replace(/\b((?:set-)?cookie|(?:proxy-)?authorization)(\s*:\s*)[^\r\n]*/gi, "$1$2***")
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1***")
-    .replace(/\b([A-Za-z0-9_]*(?:key|token|secret|password|passwd|cookie)[A-Za-z0-9_]*["']?\s*[=:]\s*["']?)[^\s"',}]+/gi, "$1***");
+    .replace(TOKEN_SHAPES, "***")
+    .replace(/([?&][^=&\s#]+=)[^&\s#]+/g, "$1***")
+    .replace(QUOTED_SECRET, "$1$2***$2")
+    .replace(BARE_SECRET, "$1***")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, "***@***");
 }
 
 export interface ReportInput {
@@ -63,7 +80,8 @@ export function buildLogReport(input: ReportInput): string {
   if (stepLog) logs.push(stepLog);
   const sections = logs.map((name) => {
     const lines = tailLines(path.join(input.logsDir, name));
-    return [`--- ${name} (last ${lines.length} lines) ---`, lines.length ? lines.join("\n") : "(empty or missing)"].join("\n");
+    const body = lines.length ? lines.join("\n") : "(empty or missing)";
+    return `--- ${name} (last ${lines.length} lines) ---\n${body}`;
   });
   const report = [
     "The Skynet desktop app could not start. Find the cause and tell me how to fix it.",

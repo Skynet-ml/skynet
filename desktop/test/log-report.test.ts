@@ -31,10 +31,50 @@ describe("tailLines", () => {
 describe("redact", () => {
   it("masks URL passwords, bearer tokens and secret-named values", () => {
     const out = redact(
-      "url=postgresql://skynet:hunter2pass@127.0.0.1:48140/skynet\nAuthorization: Bearer abcdefghijklmnop\nSKYNET_PG_PASSWORD=s3cret API_KEY: sk-live-1 token=\"tok123\"",
+      "url=postgresql://skynet:hunter2pass@127.0.0.1:48140/skynet\n" +
+        "Authorization: Bearer abcdefghijklmnop\n" +
+        'SKYNET_PG_PASSWORD=s3cret API_KEY: sk-live-1 token="tok123"',
     );
     expect(out).not.toMatch(/hunter2pass|abcdefghijklmnop|s3cret|sk-live-1|tok123/);
     expect(out).toContain("postgresql://skynet:***@127.0.0.1:48140/skynet");
+  });
+
+  it("masks every cookie in a Cookie header", () => {
+    const out = redact("Cookie: a=1; skynet_session=abc123def456; theme=dark");
+    expect(out).toBe("Cookie: ***");
+  });
+
+  it("masks an Authorization header with any scheme", () => {
+    const out = redact("Authorization: token ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(out).toBe("Authorization: ***");
+  });
+
+  it("masks bare tokens that carry no name", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJlLXZhbHVl";
+    const text = [
+      "using sk-ant-api03-AbCdEf123456_xyz",
+      "pushed with ghs_AbCdEf1234567890 and gho_ZyXwVu0987654321",
+      `session ${jwt} ok`,
+      "slack xoxb-1234567890-abcdefgh",
+    ].join("\n");
+    const out = redact(text);
+    expect(out).not.toMatch(/sk-ant|ghs_|gho_|eyJ|xoxb-/);
+    expect(out).toContain("session *** ok");
+  });
+
+  it("masks URL query values", () => {
+    const out = redact("GET /auth/callback?code=abc123&state=xyz789 200");
+    expect(out).toBe("GET /auth/callback?code=***&state=*** 200");
+  });
+
+  it("masks a quoted secret up to its closing quote", () => {
+    expect(redact('password = "two words" next')).toBe('password = "***" next');
+    expect(redact(`{"api_key": 'a b c'}`)).toBe(`{"api_key": '***'}`);
+  });
+
+  it("masks email addresses", () => {
+    const out = redact("Notification email sent to jane.doe+tag@mail.example.co.uk");
+    expect(out).toBe("Notification email sent to ***@***");
   });
 
   it("keeps ordinary log text", () => {
@@ -47,7 +87,13 @@ describe("buildLogReport", () => {
   it("includes the error, the step and the step's own log", () => {
     fs.writeFileSync(path.join(dir, "desktop.log"), "state starting (api)\nstate error (api): boom\n");
     fs.writeFileSync(path.join(dir, "api.log"), "Traceback\nValueError: bad\n");
-    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "darwin 25.6.0", step: "api", error: "boom" });
+    const report = buildLogReport({
+      logsDir: dir,
+      version: "0.1.0",
+      platform: "darwin 25.6.0",
+      step: "api",
+      error: "boom",
+    });
     expect(report).toContain("Failed step: api");
     expect(report).toContain("Error: boom");
     expect(report).toContain("--- desktop.log (last 2 lines) ---");
@@ -55,7 +101,13 @@ describe("buildLogReport", () => {
   });
 
   it("adds only desktop.log for a step without its own log", () => {
-    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "darwin", step: "postgres", error: "not ready" });
+    const report = buildLogReport({
+      logsDir: dir,
+      version: "0.1.0",
+      platform: "darwin",
+      step: "postgres",
+      error: "not ready",
+    });
     expect(report).toContain("--- desktop.log (last 0 lines) ---\n(empty or missing)");
     expect(report).not.toContain("api.log");
   });

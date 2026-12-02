@@ -112,7 +112,10 @@ function command(text: string, label?: string): HTMLElement {
 }
 
 const ICONS = {
-  copy: ["M8 8h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1z", "M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"],
+  copy: [
+    "M8 8h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1z",
+    "M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3",
+  ],
   check: ["M20 6 9 17l-5-5"],
   folder: ["M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
 };
@@ -325,7 +328,11 @@ function panelBody(state: State): Node[] {
       break;
     case "error":
       nodes.push(errorBox(state.error ?? "", bridge));
-      nodes.push(el("div", { className: "actions actions-full" }, [button(t("action.retry"), "primary", () => void bridge.recheck())]));
+      nodes.push(
+        el("div", { className: "actions actions-full" }, [
+          button(t("action.retry"), "primary", () => void bridge.recheck()),
+        ]),
+      );
       break;
   }
   return nodes;
