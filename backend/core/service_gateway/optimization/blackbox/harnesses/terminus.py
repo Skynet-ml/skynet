@@ -38,8 +38,8 @@ _REQUIRES_PYTHON = ">=3.12,<3.15"
 RUNNER_FILE = "terminus/run_agent.py"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
 _RUNNER = f'uv run --quiet --script "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
-# The native proposer bootstrap checks and installs the harness before any
-# launch file is in the workspace, so the probe resolves the script's pins
+# ``harness_entry`` runs the install before it writes the launch files under
+# ``$APP_HARNESS_DIR``, so the probe resolves the script's pins
 # without the runner file. ``--version`` lands in ``sys.argv`` and is ignored.
 _HARBOR_ENV = (
     f"--no-project --python {shlex.quote(_REQUIRES_PYTHON)} "
@@ -292,8 +292,8 @@ def _gateway_url(gateway: GatewayConfig) -> str:
 def _runner_script(gateway_url: str) -> str:
     """Return the pinned uv script that runs Terminus 2 against ``gateway_url``.
 
-    The URL sits in the script text, not the env, so the protected relay
-    rewrite of generated files points it at the sandbox-local mailbox.
+    The URL sits in the script text, not the env, so the harness step fills it
+    with ``$ASCENT_MODEL_URL`` at run time.
 
     Args:
         gateway_url: Validated gateway base URL.

@@ -47,9 +47,8 @@ MINI_SWE_AGENT_EXCLUDE_NEWER = "2026-10-01T00:00:00Z"
 # Relative to ``$APP_HARNESS_DIR``, under the step's lab folder, so the config
 # never enters the repository tree (SKY-1090).
 MINI_SWE_AGENT_CONFIG_FILE = "mini_swe_agent/config.yaml"
-# The helper source travels in the environment, not as a launch file: a
-# protected run rewrites the gateway URL in every launch file and expects the
-# relay URL in each one.
+# The helper source travels in the environment, not as a launch file:
+# ``harness_entry`` exports it with the launch env, and it names no gateway URL.
 MINI_SWE_AGENT_HELPER_ENV = "APP_MINI_SWE_AGENT_HELPER"
 # mini stops a model shell command after 30 s by default, which cuts off test
 # suites and builds.
@@ -193,8 +192,9 @@ def _mini_install() -> str:
 def _mini_config(gateway: GatewayConfig, reasoning_effort: str | None) -> str:
     """Build the YAML config mini merges over its built-in ``mini`` config.
 
-    The gateway URL lives in this file rather than on the command line, so a
-    protected run's relay rewrite reaches it. The key stays in the environment.
+    The gateway URL lives in this file rather than on the command line, so the
+    harness step fills it with ``$ASCENT_MODEL_URL`` at run time. The key stays
+    in the environment.
 
     Args:
         gateway: Gateway URL and key.

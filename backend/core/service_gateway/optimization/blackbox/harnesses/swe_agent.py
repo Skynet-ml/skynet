@@ -141,9 +141,9 @@ def _swe_agent_install() -> str:
         fails.
     """
     check = _version_check(_PROBE, SWE_AGENT_VERSION)
-    # The bootstrap runs this inside its own ``set -eu`` script, so the step
-    # records its status with ``|| r=$?`` (exempt from ``set -e``) and removes
-    # the folder before it fails, rather than with an EXIT trap that would
+    # ``harness_entry`` runs this as ``{ ...; } || exit $?`` with no ``set -e``,
+    # so the step records its status with ``|| r=$?``, removes the folder and
+    # exits with that status itself, rather than with an EXIT trap that would
     # replace the caller's.
     return (
         f'export PATH="$HOME/.local/bin:$PATH"; h={_HOME}; '

@@ -138,9 +138,8 @@ def _openhands_install() -> str:
         ``$HOME/.local/bin`` and logs the version that will run. It exits
         non-zero when a step fails.
     """
-    # The bootstrap runs this inside its own ``set -eu`` script, where a
-    # failure inside an ``||`` list does not stop the script, so the step
-    # exits with the failed status itself.
+    # ``harness_entry`` runs this as ``{ ...; } || exit $?`` with no ``set -e``,
+    # so each guard exits with the failed status itself.
     return (
         f'export PATH={_LOCAL_BIN}:"$PATH"; '
         f"{_version_check('openhands', OPENHANDS_VERSION)} || "
