@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 30
+SANDBOX_PROTOCOL = 31
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -90,6 +90,10 @@ SANDBOX_PROTOCOL = 30
 # each candidate write as one harness step. Pi's launch files now live under
 # ``APP_HARNESS_DIR``, which an image before 30 does not set, so the worker
 # reads no image before 30.
+# Protocol 31 (SKY-1113) removes the ShinkaEvolve patch settings
+# ``patch_diff``, ``patch_full``, ``patch_cross`` and ``max_patch_attempts``.
+# An image at 30 still carries the old settings model and patch mix, so the
+# worker reads no image before 31.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.
