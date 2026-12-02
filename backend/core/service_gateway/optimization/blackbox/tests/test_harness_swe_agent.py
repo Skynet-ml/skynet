@@ -12,16 +12,21 @@ from pathlib import Path
 
 import pytest
 
+from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESS_SWE_AGENT, BLACKBOX_HARNESSES
 
+from ..harness import harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.swe_agent import (
     _PROBE,
     _SNAPSHOT_WORKSPACE,
+    SPEC,
+    SWE_AGENT_BASE_URL_FILE,
     SWE_AGENT_COMMIT,
     SWE_AGENT_EFFORTS,
     SWE_AGENT_VERSION,
 )
+from .test_harness_openhands import _BOX_KEY, _BOX_URL, _GATEWAY, _run_entry
 
 _EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _INSTALL_DIR = Path(".local/share/swe-agent")
@@ -223,3 +228,31 @@ def test_probe_prints_the_release_only_for_the_pinned_litellm_and_swe_rex(tmp_pa
 def test_registry_declares_the_litellm_effort_levels() -> None:
     """Declare the LiteLLM levels, so submit refuses any other level before paid work."""
     assert REGISTRY[BLACKBOX_HARNESS_SWE_AGENT].supported_efforts == SWE_AGENT_EFFORTS == _EFFORTS
+
+
+def test_harness_entry_writes_the_base_url_under_the_harness_folder(tmp_path: Path) -> None:
+    """The entry has the install line, puts the box URL in the harness folder and passes the effort and key by name.
+
+    Args:
+        tmp_path: Test directory; the repository root and the harness folder live under it.
+    """
+    script, env = _run_entry(SPEC, tmp_path, "high")
+
+    assert _GATEWAY.api_key not in script
+    assert _GATEWAY.url not in env.values()
+    assert env["ASCENT_MODEL_URL"] == _BOX_URL
+    assert env["ASCENT_MODEL_KEY"] == _BOX_KEY
+    assert list((tmp_path / "repo").iterdir()) == []
+    assert (tmp_path / "harness" / SWE_AGENT_BASE_URL_FILE).read_text() == _BOX_URL
+    assert '--agent.model.api_base="$(cat "$APP_HARNESS_DIR/swe_agent/base_url")"' in script
+    assert "--agent.model.api_key='$ASCENT_MODEL_KEY'" in script
+    assert """--agent.model.completion_kwargs='{"extra_body": {"reasoning_effort": "high"}}'""" in script
+    assert SWE_AGENT_COMMIT in script
+    assert env["OPENAI_API_KEY"] == ""
+    with pytest.raises(ServiceError, match="ultra"):
+        harness_entry(SPEC, "m", _GATEWAY, "ultra")
+
+
+def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
+    """The SWE-agent launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept the harness (SKY-1090)."""
+    assert reads_harness_dir(SPEC)
