@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry
+from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_pi_output
 from ..harnesses.deerflow import CONFIG_FILE, RUNNER_FILE, SPEC
 
@@ -93,3 +93,11 @@ def test_harness_entry_passes_any_effort_to_deerflow(tmp_path: Path, effort: str
     entry = json.loads((tmp_path / CONFIG_FILE).read_text(encoding="utf-8"))["models"][0]
     assert entry["reasoning_effort"] == effort
     assert entry["supports_reasoning_effort"] is True
+
+
+def test_deerflow_launch_reads_the_harness_folder_and_keeps_the_key_out_of_its_files() -> None:
+    """Staging and the step accept DeerFlow: its run reads ``$APP_HARNESS_DIR`` and no launch file holds the key."""
+    launch = build_launch(SPEC, "m", _GATEWAY, None)
+
+    assert reads_harness_dir(SPEC)
+    assert all(_GATEWAY.api_key not in text for text in launch.files.values())

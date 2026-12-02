@@ -14,7 +14,7 @@ import pytest
 from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESSES
 
-from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry
+from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.hermes import (
     _WHEEL_FETCH,
@@ -119,7 +119,7 @@ def test_harness_entry_installs_hermes_and_reads_its_config_from_the_harness_fol
     assert config["custom_providers"][0]["base_url"] == _BOX_URL
 
 
-@pytest.mark.parametrize("effort", SPEC.supported_efforts)
+@pytest.mark.parametrize("effort", SPEC.supported_efforts or ())
 def test_harness_entry_passes_each_declared_effort_to_hermes(tmp_path: Path, effort: str) -> None:
     """Each declared level reaches the written Hermes config unchanged.
 
@@ -138,3 +138,11 @@ def test_harness_entry_refuses_an_effort_hermes_does_not_declare() -> None:
     """An undeclared level stops the step build instead of a run with another effort."""
     with pytest.raises(ServiceError, match="ultra"):
         harness_entry(SPEC, "m", _GATEWAY, "ultra")
+
+
+def test_hermes_launch_reads_the_harness_folder_and_keeps_the_key_out_of_its_files() -> None:
+    """Staging and the step accept Hermes: its run reads ``$APP_HARNESS_DIR`` and no launch file holds the key."""
+    launch = build_launch(SPEC, "m", _GATEWAY, None)
+
+    assert reads_harness_dir(SPEC)
+    assert all(_GATEWAY.api_key not in text for text in launch.files.values())

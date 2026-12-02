@@ -11,7 +11,7 @@ import pytest
 
 from core.models.blackbox import BLACKBOX_HARNESS_PRIME
 
-from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry
+from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.pi import PI_EFFORTS
 from ..harnesses.prime import SPEC
@@ -83,7 +83,7 @@ def test_harness_entry_installs_prime_and_reads_its_models_from_the_harness_fold
     assert provider["models"][0]["thinkingLevelMap"] == {"high": "high"}
 
 
-@pytest.mark.parametrize("effort", SPEC.supported_efforts)
+@pytest.mark.parametrize("effort", SPEC.supported_efforts or ())
 def test_harness_entry_passes_each_declared_effort_to_prime(effort: str) -> None:
     """Each declared level reaches the step script's run as its own Prime Agent level.
 
@@ -94,3 +94,11 @@ def test_harness_entry_passes_each_declared_effort_to_prime(effort: str) -> None
     """
     level = "off" if effort == "none" else effort
     assert f'--model "$ASCENT_MODEL:{level}"' in harness_entry(SPEC, "m", _ENTRY_GATEWAY, effort)
+
+
+def test_prime_launch_reads_the_harness_folder_and_keeps_the_key_out_of_its_files() -> None:
+    """Staging and the step accept Prime Agent: its run reads ``$APP_HARNESS_DIR`` and no launch file holds the key."""
+    launch = build_launch(SPEC, "m", _ENTRY_GATEWAY, None)
+
+    assert reads_harness_dir(SPEC)
+    assert all(_ENTRY_GATEWAY.api_key not in text for text in launch.files.values())

@@ -12,7 +12,7 @@ import pytest
 from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESS_FABRIC
 
-from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry
+from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.fabric import FABRIC_CONFIG_FILE, SPEC
 
@@ -73,7 +73,7 @@ def test_harness_entry_installs_fabric_and_reads_its_config_from_the_harness_fol
     assert "reasoning_effort" not in config["harness"]["settings"]
 
 
-@pytest.mark.parametrize("effort", SPEC.supported_efforts)
+@pytest.mark.parametrize("effort", SPEC.supported_efforts or ())
 def test_harness_entry_passes_each_declared_effort_to_fabric(tmp_path: Path, effort: str) -> None:
     """Each declared Codex effort reaches the written Fabric config unchanged.
 
@@ -90,3 +90,11 @@ def test_harness_entry_refuses_an_effort_fabric_does_not_declare() -> None:
     """``max`` is not a Codex effort, so the step build stops before a run with another effort."""
     with pytest.raises(ServiceError, match="max"):
         harness_entry(SPEC, "m", _GATEWAY, "max")
+
+
+def test_fabric_launch_reads_the_harness_folder_and_keeps_the_key_out_of_its_files() -> None:
+    """Staging and the step accept Fabric: its run reads ``$APP_HARNESS_DIR`` and no launch file holds the key."""
+    launch = build_launch(SPEC, "m", _GATEWAY, None)
+
+    assert reads_harness_dir(SPEC)
+    assert all(_GATEWAY.api_key not in text for text in launch.files.values())
