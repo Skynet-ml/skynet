@@ -27,6 +27,13 @@ export const LIBRARY_TAB = "library";
 /** The library or the received shares changed, so every list reads them again. */
 export const LIBRARY_CHANGED_EVENT = "skynet:ui-library-changed";
 
+/**
+ * The agent panel's chat store sends this after a chat delete or rename. The workspace artifact
+ * list shows each artifact's chat title, so it reads again. The name is the store's own
+ * ``CONVERSATIONS_CHANGED_EVENT``; an import from agent-panel would make a cycle of features.
+ */
+export const CONVERSATIONS_CHANGED_EVENT = "skynet:conversations-changed";
+
 const FIXED_TABS: ReadonlySet<string> = new Set([CHANGES_TAB, JOBS_TAB, LIBRARY_TAB]);
 
 /** What the agent writes while its artifact call still runs. */
@@ -510,10 +517,12 @@ export function useUiLibrary(enabled = true): UiLibrary {
     // artifact, new change time); it does not read the library or the shares.
     window.addEventListener(LIBRARY_CHANGED_EVENT, reload);
     window.addEventListener(ARTIFACT_OPEN_EVENT, reloadArtifacts);
+    window.addEventListener(CONVERSATIONS_CHANGED_EVENT, reloadArtifacts);
     window.addEventListener("focus", reload);
     return () => {
       window.removeEventListener(LIBRARY_CHANGED_EVENT, reload);
       window.removeEventListener(ARTIFACT_OPEN_EVENT, reloadArtifacts);
+      window.removeEventListener(CONVERSATIONS_CHANGED_EVENT, reloadArtifacts);
       window.removeEventListener("focus", reload);
     };
   }, [enabled, reload, reloadArtifacts]);

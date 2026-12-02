@@ -4,8 +4,10 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -135,7 +137,7 @@ const { ShareNotice } = await import("./ShareNotice");
 const { SetupStage, setupLines } = await import("./SetupStage");
 const { ArtifactApiError } = await import("../lib/api");
 const { isShareable } = await import("../lib/types");
-const { ARTIFACT_OPEN_EVENT, LIBRARY_CHANGED_EVENT } = await import("../hooks/use-artifacts");
+const { ARTIFACT_OPEN_EVENT, CONVERSATIONS_CHANGED_EVENT, LIBRARY_CHANGED_EVENT } = await import("../hooks/use-artifacts");
 const { formatMsg, msg } = await import("@/shared/lib/messages");
 
 const CHANGES = "changes-pane";
@@ -332,6 +334,29 @@ void it("shows the Artifacts tab with the artifacts of other chats, and opens th
   assert.equal(called("GET", "/artifact-library").length, libraryReads, "an open does not read the library");
   assert.equal(called("GET", "/artifact-library/shares/received").length, shareReads, "an open does not read the shares");
   window.removeEventListener(ARTIFACT_OPEN_EVENT, onOpen);
+  await view.unmount();
+});
+
+void it("reads the workspace artifacts again after a chat delete or rename", async () => {
+  const store = readFileSync(
+    fileURLToPath(new URL("../../agent-panel/hooks/use-conversation-store.ts", import.meta.url)),
+    "utf8",
+  );
+  assert.ok(
+    store.includes(`CONVERSATIONS_CHANGED_EVENT = "${CONVERSATIONS_CHANGED_EVENT}"`),
+    "the chat store sends the event that this list listens to",
+  );
+  workspace = [summary("a1", { title: "Report" })];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  assert.ok(view.host.textContent?.includes(formatMsg("artifacts.library.from_chat", { title: "Other chat" })));
+  workspace = [summary("a1", { title: "Report", conversation_id: null, conversation_title: null })];
+  const libraryReads = called("GET", "/artifact-library").length;
+  await act(async () => window.dispatchEvent(new CustomEvent(CONVERSATIONS_CHANGED_EVENT)));
+  await flush();
+  assert.ok(view.host.textContent?.includes(msg("artifacts.library.chat_deleted")), "the deleted chat shows at once");
+  assert.equal(called("GET", "/artifact-library").length, libraryReads, "a chat change does not read the library");
   await view.unmount();
 });
 
