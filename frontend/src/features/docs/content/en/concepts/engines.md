@@ -74,11 +74,13 @@ One scorer run is one call of your scorer on one case. The final re-score of the
 
 ### Coding agent settings
 
-These settings apply to AutoResearch, Meta-Harness and AutoSaddler.
+Every step that writes a candidate is a coding agent step. The agent runs in the sandbox. Pi is the default agent.
+
+These settings apply to AutoResearch, Meta-Harness and AutoSaddler. Each agent offers only the reasoning efforts it supports.
 
 | Setting                      | Default | Range                                            |
 | ---------------------------- | ------- | ------------------------------------------------ |
-| Coding agent                 | Codex   | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Custom command |
+| Coding agent                 | Pi      | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, Custom command |
 | Candidates per iteration     | 3       | 1 to 8. |
 
 ### ShinkaEvolve settings

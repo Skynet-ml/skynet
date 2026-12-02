@@ -128,6 +128,7 @@ from .repo_staging import (
     StagedRepository,
     add_run_record,
     bind_repo_scorer,
+    harness_step_engine_names,
     image_builder,
     infer_repo_setup,
     is_repo_payload,
@@ -1156,7 +1157,7 @@ class BackgroundWorker:
                 ):
                     raise ValueError(
                         "The stored job runs the [proposer] entry command of ascent.toml, but its engine runs no"
-                        " harness step. Remove [proposer] entry, or choose AutoResearch or Meta-Harness, and start"
+                        f" harness step. Remove [proposer] entry, or choose {harness_step_engine_names()}, and start"
                         " the run again."
                     )
                 # After the exposure check: the worker's own child runs this run, not a guest box, so it may

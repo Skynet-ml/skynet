@@ -31,6 +31,7 @@ from core.billing.model_gateway import ROUTE_KEY
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from core.billing.runtime import UsagePendingError
+from core.billing.signals import BudgetReached
 from core.constants import PROGRESS_LANE_STARTED
 from core.exceptions import (
     DETERMINISTIC_FAILURE,
@@ -38,6 +39,7 @@ from core.exceptions import (
     InfrastructureInterruptionError,
     ServiceError,
 )
+from core.local import plan_share
 from core.models.blackbox import BlackboxBudget, BlackboxRunRequest
 from core.models.tests.test_blackbox import _repo_request
 from core.sandbox.trees import tar_to_tree
@@ -82,6 +84,7 @@ from core.worker.failure_events import failure_event
 from core.worker.loop_host import (
     LOOP_HOST_KEY,
     LeaseModelClient,
+    PlanShareMeter,
     _LoopBinding,
     host_loop_job,
     run_loop_job,
@@ -1521,6 +1524,8 @@ class _FakeCli:
             body: The JSON body to answer with.
         """
         self.route = (cli, model, role)
+        self.cli = cli
+        self.model = model
         self.status = status
         self.body = body
         self.requests: list[dict[str, Any]] = []
@@ -1540,13 +1545,16 @@ class _FakeCli:
         return SimpleNamespace(status=self.status, body=json.dumps(self.body).encode())
 
 
-def _subscription_client(monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any]) -> tuple[Any, list]:
+def _subscription_client(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any], plan_share: PlanShareMeter | None = None
+) -> tuple[Any, list]:
     """Build a subscription model client on a fake CLI dispatcher.
 
     Args:
         monkeypatch: The test's patcher.
         status: The fake CLI's HTTP status.
         body: The fake CLI's JSON body.
+        plan_share: The run's plan-share meter, or ``None``.
 
     Returns:
         The client, and the list that gets the fake dispatcher.
@@ -1578,6 +1586,7 @@ def _subscription_client(monkeypatch: pytest.MonkeyPatch, status: int, body: dic
         },
         payload_token_source=None,
         managed_key="",
+        plan_share=plan_share,
     )
     return client, made
 
@@ -1601,6 +1610,75 @@ def test_a_subscription_call_runs_on_the_users_cli_and_costs_nothing(monkeypatch
     assert request["model"] == "openai/gpt-5.5"
     assert request["skynet_cli_effort"] == "high"
     client.close()
+
+
+class _StopService:
+    """Stand in for the budget service and keep each admission stop."""
+
+    def __init__(self) -> None:
+        """Start with no stops."""
+        self.stops: list[tuple[str, str, str]] = []
+
+    def stop_admission(self, budget_id: str, username: str, *, reason: str) -> None:
+        """Keep one admission stop.
+
+        Args:
+            budget_id: The budget.
+            username: The budget's owner.
+            reason: The stop reason.
+        """
+        self.stops.append((budget_id, username, reason))
+
+
+def test_a_subscription_run_that_uses_up_its_plan_share_stops_on_its_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine loop meters each CLI call, and the run stops on its budget when its plan share is used up.
+
+    SKY-1107: the loop's dispatcher has no BudgetRuntime, so before the fix no call reached the meter.
+
+    Args:
+        monkeypatch: The test's patcher.
+        tmp_path: Pytest's temporary folder.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_state_dir", str(tmp_path))
+    plan_share.register_run(
+        loop_host.settings,
+        "b1",
+        [{"cli": "codex", "limit": "weekly", "percent": 1.0}],
+        {"codex": {"status": "ok", "windows": [{"window": "7d", "used_percent": 40.0, "resets_at": None}]}},
+    )
+    readings = iter((41.0, 42.0))
+    monkeypatch.setattr(
+        plan_share,
+        "meter_call",
+        functools.partial(
+            plan_share.meter_call,
+            read_quotas=lambda _settings: {
+                "codex": {
+                    "status": "ok",
+                    "windows": [{"window": "7d", "used_percent": next(readings), "resets_at": None}],
+                }
+            },
+        ),
+    )
+    service = _StopService()
+    body = {
+        "choices": [{"message": {"role": "assistant", "content": "cli hi"}}],
+        "usage": {"total_tokens": 100, "cli_provider": "codex"},
+    }
+    client, made = _subscription_client(
+        monkeypatch, 200, body, plan_share=PlanShareMeter("b1", "alice", cast(BudgetService, service))
+    )
+
+    assert client("hello", None).text == "cli hi"
+    assert service.stops == []
+    with pytest.raises(BudgetReached, match="1% share of the codex weekly limit"):
+        client("hello", None)
+    assert service.stops == [("b1", "alice", "budget_reached")]
+    with pytest.raises(BudgetReached):
+        client("hello", None)
+    assert len(made[0].requests) == 2
 
 
 def test_a_failed_subscription_call_is_a_service_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1933,7 +2011,7 @@ def test_the_loop_job_closes_its_model_client(monkeypatch: pytest.MonkeyPatch, f
     monkeypatch.setattr(loop_host, "pack_store", object)
     monkeypatch.setattr(loop_host, "host_loop_job", host)
     payload = {
-        LOOP_HOST_KEY: {"reflection_model": {}},
+        LOOP_HOST_KEY: {"reflection_model": {}, "budget_id": "b1", "username": "alice"},
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control"},
     }
 
@@ -1974,7 +2052,7 @@ def test_the_loop_job_refuses_to_start_with_no_pack_store(monkeypatch: pytest.Mo
     monkeypatch.setattr(loop_host, "pack_store", lambda: None)
     monkeypatch.setattr(loop_host, "host_loop_job", lambda *args, **kwargs: ran.append(True))
     payload = {
-        LOOP_HOST_KEY: {"reflection_model": {}},
+        LOOP_HOST_KEY: {"reflection_model": {}, "budget_id": "b1", "username": "alice"},
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control"},
     }
     events: queue.Queue = queue.Queue()
