@@ -650,6 +650,20 @@ def test_the_harness_step_refuses_only_the_settings_that_it_drops(
     assert loop_tools.unsupported_proposer_settings(proposer) == refused
 
 
+@pytest.mark.parametrize("harness", ["pi", "codex"])
+def test_a_gepa_run_with_a_harness_choice_passes_the_proposer_check(harness: str) -> None:
+    """GEPA writes each version as a harness step (SKY-1093), so a single GEPA run takes the harness settings.
+
+    Args:
+        harness: The run's chosen harness.
+    """
+    proposer = BlackboxProposer(harness=harness)
+
+    assert loop_tools.runs_harness_step("gepa")
+    assert loop_tools.unsupported_proposer_settings(proposer) == []
+    assert loop_tools.dropped_loop_settings(proposer, "gepa") == []
+
+
 def test_the_harness_step_refuses_mcp_servers_and_services() -> None:
     """In v1 the step gives the agent no MCP servers and no service relay, so both fail the run."""
     names = loop_tools.unsupported_proposer_settings(BlackboxProposer(), mcp_servers=True, services=True)
