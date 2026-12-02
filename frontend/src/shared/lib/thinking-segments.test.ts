@@ -5,6 +5,7 @@ import {
   appendReasoning,
   closeThinking,
   interleaveThinking,
+  joinExploration,
   lastEventAt,
   latestHeading,
   mergeAdjacentThinking,
@@ -231,4 +232,51 @@ test("a joined row keeps a known span when the other row has no timestamps", () 
   assert.deepEqual(join(known, old), [
     { kind: "thinking", segment: { reasoning: "Known.\n\nOld.", startedAt: 9000, endedAt: 13000, toolsBefore: 0 } },
   ]);
+});
+
+test("joinExploration keeps a thinking row between two exploration bursts in one burst", () => {
+  const explore = (s: string) => s.startsWith("read");
+  const pieces = [
+    { kind: "steps" as const, steps: ["read-a"] },
+    { kind: "thinking" as const, segment: "t1" },
+    { kind: "steps" as const, steps: ["read-b", "edit-c"] },
+    { kind: "thinking" as const, segment: "t2" },
+    { kind: "steps" as const, steps: ["read-d"] },
+  ];
+  assert.deepEqual(joinExploration(pieces, explore), [
+    { kind: "steps", steps: ["read-a", "read-b", "edit-c"], thinking: [{ before: 1, segment: "t1" }] },
+    { kind: "thinking", segment: "t2" },
+    { kind: "steps", steps: ["read-d"] },
+  ]);
+});
+
+test("joinExploration joins a chain of exploration bursts and shifts the inner rows", () => {
+  const explore = () => true;
+  const pieces = [
+    { kind: "steps" as const, steps: ["a"] },
+    { kind: "thinking" as const, segment: "t1" },
+    { kind: "steps" as const, steps: ["b", "c"] },
+    { kind: "thinking" as const, segment: "t2" },
+    { kind: "steps" as const, steps: ["d"] },
+  ];
+  assert.deepEqual(joinExploration(pieces, explore), [
+    {
+      kind: "steps",
+      steps: ["a", "b", "c", "d"],
+      thinking: [
+        { before: 1, segment: "t1" },
+        { before: 3, segment: "t2" },
+      ],
+    },
+  ]);
+});
+
+test("joinExploration leaves leading and trailing thinking rows and cards alone", () => {
+  const pieces = [
+    { kind: "thinking" as const, segment: "t0" },
+    { kind: "steps" as const, steps: ["read-a"] },
+    { kind: "card" as const, step: "read-b" },
+    { kind: "thinking" as const, segment: "t1" },
+  ];
+  assert.deepEqual(joinExploration(pieces, () => true), pieces);
 });

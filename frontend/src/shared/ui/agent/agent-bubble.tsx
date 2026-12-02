@@ -39,6 +39,8 @@ interface AgentBubbleProps {
   isStepCall?: (call: AgentToolCall) => boolean;
   /** What kind of step a call is, for the summary line over the turn's steps. */
   stepKind?: (call: AgentToolCall) => ActivityKind;
+  /** The running step's line for its group's header, as Codex shows "Running npm test". */
+  stepLabel?: (call: AgentToolCall) => string | null;
   onRunCode?: (code: string, language: string) => void;
   /** Which links in the answer stay links; the rest render as plain text. */
   allowLink?: (href: string) => boolean;
@@ -85,6 +87,7 @@ export function AgentBubble({
   renderToolCall,
   isStepCall,
   stepKind,
+  stepLabel,
   onRunCode,
   allowLink,
   toolCallsBeforeContent = false,
@@ -172,6 +175,7 @@ export function AgentBubble({
             plan={plan}
             renderStep={renderToolCall}
             stepKind={stepKind}
+            stepLabel={stepLabel}
             durationMs={msg.stats?.durationMs}
             startedAt={turnStart(allThinking, [])}
             earlier={earlierTurns}

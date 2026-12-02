@@ -11,6 +11,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
 import {
   interleaveThinking,
+  joinExploration,
   latestHeading,
   mergeAdjacentThinking,
 } from "@/shared/lib/thinking-segments";
@@ -71,6 +72,8 @@ interface TurnActivityProps {
   renderStep: (call: AgentToolCall, ctx: { isRetry: boolean }) => React.ReactNode;
   /** What kind of step a call is, for the burst's summary line. */
   stepKind?: (call: AgentToolCall) => ActivityKind;
+  /** The running step's line for its group's header, as Codex shows "Running npm test". */
+  stepLabel?: (call: AgentToolCall) => string | null;
   /** Backend-measured turn duration; the history's own span wins when longer. */
   durationMs?: number | null;
   /** The turn's start, when the caller knows it better than the steps do. */
@@ -96,6 +99,7 @@ export function TurnActivity({
   plan,
   renderStep,
   stepKind,
+  stepLabel,
   durationMs,
   startedAt = null,
   earlier = [],
@@ -148,7 +152,8 @@ export function TurnActivity({
       }
       group.push(piece.segment.order);
     }
-    return { pieces: mergeAdjacentThinking(laidOut), joined };
+    const explore = (step: Step) => isExplore(stepKind?.(step.call) ?? "tool");
+    return { pieces: joinExploration(mergeAdjacentThinking(laidOut), explore), joined };
   };
   const thinkingRows = finishedThinking(thinking);
   const current = layOut(thinkingRows, steps);
@@ -172,26 +177,37 @@ export function TurnActivity({
   const foldable = !isLive || answering;
   const historyOpen = !foldable || (openChoice ?? false);
 
-  const renderBurst = (group: Step[]) => {
+  type Laid = ReturnType<typeof layOut>;
+  type Piece = Laid["pieces"][number];
+  type Inner = NonNullable<Extract<Piece, { kind: "steps" }>["thinking"]>;
+
+  // ``inner`` holds the thinking rows inside an exploration run, each placed
+  // before the step at its ``before`` index within ``group``.
+  const renderBurst = (group: Step[], inner: Inner, turn: number, joined: Laid["joined"]) => {
     const kinds = group.map(({ call }) => stepKind?.(call) ?? "tool");
     const explore = kinds.every(isExplore);
+    const running = group.findLast(({ call }) => call.status === "running")?.call;
     return (
       <ActivityGroup
         key={`steps-${group[0]?.call.id}`}
         autoOpen={false}
-        activeLabel={explore ? msg("shared.agent.exploring") : undefined}
+        activeLabel={
+          explore
+            ? msg("shared.agent.exploring")
+            : (running && stepLabel?.(running)) || undefined
+        }
         title={explore ? exploredTitle(kinds) : undefined}
         steps={group.map(({ call }, i) => ({ kind: kinds[i] ?? "tool", status: call.status }))}
       >
-        {group.map(({ call, isRetry }) => (
-          <React.Fragment key={call.id}>{renderStep(call, { isRetry })}</React.Fragment>
+        {group.map(({ call, isRetry }, i) => (
+          <React.Fragment key={call.id}>
+            {inner.filter((t) => t.before === i).map((t) => renderRow(t.segment, turn, joined))}
+            {renderStep(call, { isRetry })}
+          </React.Fragment>
         ))}
       </ActivityGroup>
     );
   };
-
-  type Laid = ReturnType<typeof layOut>;
-  type Piece = Laid["pieces"][number];
 
   const renderRow = (segment: Row, turn: number, joined: Laid["joined"]) => {
     const rows = (joined.get(segment.order) ?? [segment.order]).map((o) => `${turn}:${o}`);
@@ -222,7 +238,17 @@ export function TurnActivity({
         {renderStep(piece.step.call, { isRetry: piece.step.isRetry })}
       </div>
     ) : piece.kind === "steps" ? (
-      splitExploration(piece.steps, (step) => isExplore(stepKind?.(step.call) ?? "tool")).map(renderBurst)
+      splitExploration(piece.steps, (step) => isExplore(stepKind?.(step.call) ?? "tool")).map(
+        ({ from, steps: group }) =>
+          renderBurst(
+            group,
+            (piece.thinking ?? [])
+              .filter((t) => t.before > from && t.before < from + group.length)
+              .map((t) => ({ ...t, before: t.before - from })),
+            turn,
+            joined,
+          ),
+      )
     ) : null;
 
   const renderPlan = (text: string | undefined, key: string) =>
@@ -340,14 +366,20 @@ function isExplore(kind: ActivityKind): boolean {
   return kind === "read" || kind === "search";
 }
 
-/** Split a burst into runs, so each run of exploration steps folds on its own, as in Codex. */
-function splitExploration<T>(steps: readonly T[], explore: (step: T) => boolean): T[][] {
-  const runs: T[][] = [];
-  for (const step of steps) {
+/**
+ * Split a burst into runs, so each run of exploration steps folds on its own,
+ * as in Codex. ``from`` is the run's first index within the burst.
+ */
+function splitExploration<T>(
+  steps: readonly T[],
+  explore: (step: T) => boolean,
+): Array<{ from: number; steps: T[] }> {
+  const runs: Array<{ from: number; steps: T[] }> = [];
+  steps.forEach((step, i) => {
     const last = runs.at(-1);
-    if (last && explore(last[0] as T) === explore(step)) last.push(step);
-    else runs.push([step]);
-  }
+    if (last && explore(last.steps[0] as T) === explore(step)) last.steps.push(step);
+    else runs.push({ from: i, steps: [step] });
+  });
   return runs;
 }
 

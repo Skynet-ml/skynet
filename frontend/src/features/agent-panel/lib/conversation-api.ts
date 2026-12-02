@@ -37,7 +37,13 @@ export interface ConversationSummary {
   source?: ApiSource;
   /** The repository or folder the chat works in; null when it has none, absent when not read yet. */
   workspace?: ChatWorkspace | null;
+  /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
+  activity?: ConversationActivity;
+  /** When the user last read the chat, on any device; null when never, absent when not read yet. */
+  lastSeenAt?: string | null;
 }
+
+export type ConversationActivity = "idle" | "working" | "waiting";
 
 export interface ConversationDetail extends ConversationSummary {
   messages: AgentMessage[];
@@ -52,6 +58,8 @@ interface RawSummary {
   updated_at: string;
   preview?: string | null;
   workspace?: unknown;
+  activity?: unknown;
+  last_seen_at?: string | null;
 }
 
 interface RawMessage {
@@ -86,6 +94,10 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
     updatedAt: raw.updated_at,
     preview: raw.preview ?? null,
     workspace: parseWorkspace(raw.workspace),
+    ...(raw.activity === "working" || raw.activity === "waiting" || raw.activity === "idle"
+      ? { activity: raw.activity }
+      : {}),
+    ...(raw.last_seen_at !== undefined ? { lastSeenAt: raw.last_seen_at } : {}),
   };
 }
 
@@ -258,6 +270,17 @@ export async function patchConversation(
     return toSummary(raw, parseSourceKey(conversationId).source);
   } catch {
     return null;
+  }
+}
+
+/** Tell the server the user read a chat now, so every tab and device clears its unread mark. */
+export async function markConversationSeen(conversationId: string): Promise<boolean> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), { method: "POST" });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 

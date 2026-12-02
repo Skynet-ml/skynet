@@ -3,7 +3,7 @@
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
 import Link from "next/link";
-import { ArrowUpRight, CheckCircle } from "@/shared/ui/icons";
+import { ArrowSquareOut, Check } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
@@ -83,7 +83,7 @@ export function SubmitSummaryCard({ call, className }: SubmitSummaryCardProps) {
     >
       <div className="flex items-start gap-2.5 px-4 py-3 border-b border-[#5E7A5E]/15">
         <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[#5E7A5E]/20 text-[#3E5240] dark:text-[#bbd3bd]">
-          <CheckCircle className="size-3.5" aria-hidden="true" />
+          <Check className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="text-[0.8125rem] font-medium leading-tight text-[#2F3E32] dark:text-[#cadccd]">
@@ -106,7 +106,7 @@ export function SubmitSummaryCard({ call, className }: SubmitSummaryCardProps) {
           <span className="font-mono truncate text-muted-foreground">{jobId}</span>
           <span className="inline-flex items-center gap-1 text-primary shrink-0">
             {msg("auto.features.agent.panel.components.submitsummarycard.1")}
-            <ArrowUpRight className="size-3" aria-hidden="true" />
+            <ArrowSquareOut className="size-3" aria-hidden="true" />
           </span>
         </Link>
       )}

@@ -51,12 +51,14 @@ async function mount(
     earlier,
     plan,
     stepKind,
+    stepLabel,
     thinking = [],
   }: {
     streaming?: boolean;
     earlier?: Props["earlier"];
     plan?: string;
     stepKind?: Props["stepKind"];
+    stepLabel?: Props["stepLabel"];
     thinking?: Props["thinking"];
   } = {},
 ) {
@@ -74,6 +76,7 @@ async function mount(
           earlier={earlier}
           plan={plan}
           stepKind={stepKind}
+          stepLabel={stepLabel}
           renderStep={(c) => <span data-step={c.id}>{c.id}</span>}
         />,
       );
@@ -244,6 +247,66 @@ void it("folds a run of reads and searches apart from the edits after it", async
   const groups = [...host.querySelectorAll("button[aria-expanded]")].filter((b) => b !== row);
   assert.equal(groups.length, 2, "one group for the exploration, one for the edits");
   assert.match(groups[0]?.textContent ?? "", /xplored/, "the first group names what it explored");
+  await unmount();
+});
+
+// Codex names a live group by its running step ("Running npm test"), not by the count so far.
+void it("heads a live group with its running step's label", async () => {
+  const steps = [call("edit-a"), call("edit-b", "running")].map((c, index) => ({
+    call: c,
+    isRetry: false,
+    index,
+  }));
+  const { host, unmount } = await mount(steps, {
+    streaming: true,
+    stepKind: () => "edit",
+    stepLabel: (c) => `Running ${c.id}`,
+  });
+  assert.match(host.textContent ?? "", /Running edit-b/, host.innerHTML);
+  assert.doesNotMatch(host.textContent ?? "", /Running edit-a/, "only the running step names the group");
+  await unmount();
+});
+
+// Codex keeps the reasoning between two reads inside the one exploration run.
+void it("keeps a thinking row between two reads inside one Explored group", async () => {
+  const ids = ["read-a", "read-b", "edit-c"];
+  const { host, unmount } = await mount(
+    ids.map((id, index) => ({ call: call(id), isRetry: false, index })),
+    {
+      thinking: [segment("Look at the second file.", 1)],
+      stepKind: (c) => c.id.split("-")[0] as "read" | "edit",
+    },
+  );
+  const row = await openTurn(host);
+  const groups = [...host.querySelectorAll("button[aria-expanded]")].filter(
+    (b) => b !== row && !/thought(_for)?$/.test(b.textContent ?? ""),
+  );
+  assert.equal(groups.length, 1, `one Explored group, the edit is its own row: ${host.innerHTML}`);
+  assert.match(groups[0]?.textContent ?? "", /xplored/);
+  await act(async () => (groups[0] as HTMLButtonElement).click());
+  const thought = thoughtRows(host);
+  assert.equal(thought.length, 1, "the thinking row shows inside the open group");
+  const readA = host.querySelector('[data-step="read-a"]')!;
+  const readB = host.querySelector('[data-step="read-b"]')!;
+  assert.ok(before(readA, thought[0]!) && before(thought[0]!, readB), "the row sits between the reads");
+  assert.ok(groups[0]!.parentElement!.contains(thought[0]!), "the row is inside the group");
+  await unmount();
+});
+
+void it("lets a thinking row before an edit end the exploration run", async () => {
+  const ids = ["read-a", "edit-b"];
+  const { host, unmount } = await mount(
+    ids.map((id, index) => ({ call: call(id), isRetry: false, index })),
+    {
+      thinking: [segment("Now change it.", 1)],
+      stepKind: (c) => c.id.split("-")[0] as "read" | "edit",
+    },
+  );
+  await openTurn(host);
+  const thought = thoughtRows(host);
+  assert.equal(thought.length, 1);
+  assert.ok(before(host.querySelector('[data-step="read-a"]')!, thought[0]!));
+  assert.ok(before(thought[0]!, host.querySelector('[data-step="edit-b"]')!));
   await unmount();
 });
 

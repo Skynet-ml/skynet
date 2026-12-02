@@ -4,14 +4,14 @@ import * as React from "react";
 import {
   BookOpen,
   CaretRight,
-  CheckCircle,
+  Check,
+  type Icon,
   MagicWand,
   MagnifyingGlass,
   PencilSimple,
   Terminal,
   Warning,
   Wrench,
-  type Icon,
 } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
@@ -31,7 +31,7 @@ import { Reveal } from "./reveal";
 const ACTIVITY_ICONS: Record<ActivityKind, Icon> = {
   edit: PencilSimple,
   act: MagicWand,
-  check: CheckCircle,
+  check: Check,
   search: MagnifyingGlass,
   read: BookOpen,
   run: Terminal,

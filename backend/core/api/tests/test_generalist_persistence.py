@@ -2068,3 +2068,127 @@ def test_turn_refuses_a_local_folder_outside_desktop_local_mode(
 
     assert resp.status_code == 400
     assert _binding(engine) == []
+
+
+def _activity(engine: Engine) -> tuple[str | None, datetime | None]:
+    """Read the seeded conversation's activity state and heartbeat.
+
+    Args:
+        engine: Engine to query.
+
+    Returns:
+        ``(activity, activity_at)`` of the seeded row.
+    """
+    with Session(engine) as session:
+        row = session.get(AgentConversationModel, _CONV_ID)
+        assert row is not None
+        return row.activity, row.activity_at
+
+
+async def test_turn_marks_the_chat_working_then_idle(wrapper_engine: Engine) -> None:
+    """A turn writes ``working`` while it runs and clears the state when it ends."""
+    seen: list[str | None] = []
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Record the stored state mid-turn, then end the turn."""
+        yield {"event": "message_patch", "data": {"chunk": "hi"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "done", "data": {"assistant_message": "hi"}}
+
+    await _drain(_turn(), wrapper_engine)
+
+    assert seen == ["working"]
+    activity, at = _activity(wrapper_engine)
+    assert activity is None
+    assert at is not None
+
+
+async def test_turn_marks_a_pending_approval_and_its_resolution(wrapper_engine: Engine) -> None:
+    """``pending_approval`` stores ``approval``; ``approval_resolved`` goes back to ``working``."""
+    seen: list[str | None] = []
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Ask for one approval, record the stored states, then end the turn."""
+        yield {"event": "pending_approval", "data": {"call_id": "c1"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "approval_resolved", "data": {"call_id": "c1"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    await _drain(_turn(), wrapper_engine)
+
+    assert seen == ["approval", "working"]
+    assert _activity(wrapper_engine)[0] is None
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([{"label": "A"}, {"label": "B"}], "question"),
+        ([{"label": "A"}, {"label": " "}], None),
+    ],
+)
+async def test_turn_that_asks_the_user_leaves_a_question(
+    wrapper_engine: Engine, options: list[dict[str, str]], expected: str | None
+) -> None:
+    """A turn ending on ``ask_user`` with two real options leaves ``question``; fewer leave idle."""
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Ask the user a question and end the turn."""
+        yield {"event": "tool_start", "data": {"id": "q1", "tool": "ask_user", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "q1", "status": "ok", "result": {"options": options}}}
+        yield {"event": "done", "data": {"assistant_message": "?"}}
+
+    await _drain(_turn(), wrapper_engine)
+
+    assert _activity(wrapper_engine)[0] == expected
+
+
+async def test_closed_stream_clears_the_working_state(wrapper_engine: Engine) -> None:
+    """A stream that closes before ``done`` still clears ``working``."""
+
+    async def _dangle() -> AsyncIterator[dict[str, Any]]:
+        """Stream text forever without a ``done`` event."""
+        while True:
+            yield {"event": "message_patch", "data": {"chunk": "..."}}
+
+    await _drive_then_close(_dangle(), wrapper_engine, until="message_patch")
+
+    assert _activity(wrapper_engine)[0] is None
+
+
+async def test_turn_does_not_clear_the_state_of_a_newer_turn(wrapper_engine: Engine) -> None:
+    """When a newer turn writes its own heartbeat, the older turn's end leaves it."""
+    newer = datetime(2030, 1, 1, tzinfo=UTC)
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Let a newer turn take the row, then end this turn."""
+        with Session(wrapper_engine) as session:
+            row = session.get(AgentConversationModel, _CONV_ID)
+            assert row is not None
+            row.activity = "working"
+            row.activity_at = newer
+            session.commit()
+        yield {"event": "done", "data": {"assistant_message": "hi"}}
+
+    await _drain(_turn(), wrapper_engine)
+
+    activity, at = _activity(wrapper_engine)
+    assert activity == "working"
+    assert at is not None
+    assert at.replace(tzinfo=UTC) == newer
+
+
+def test_sending_a_message_marks_the_chat_read(wrapper_engine: Engine) -> None:
+    """The user's own message marks an existing chat and a new chat read."""
+    store = _StubStore(wrapper_engine)
+
+    agent_mod._ensure_conversation(store, _CONV_ID, "alice@example.com", "again")
+    new_id, _ = agent_mod._ensure_conversation(store, None, "alice@example.com", "first")
+
+    with Session(wrapper_engine) as session:
+        for cid in (_CONV_ID, new_id):
+            row = session.get(AgentConversationModel, cid)
+            assert row is not None
+            assert row.last_seen_at is not None
+            assert row.last_seen_at >= row.updated_at

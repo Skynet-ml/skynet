@@ -29,7 +29,7 @@ import {
 import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
-import { withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
+import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import { CAPACITY_ERROR_CODE, PROVIDER_QUOTA_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
 import { midTurnOf, SteerQueue, type MidTurnQueue } from "@/shared/ui/agent/steer-queue";
@@ -60,6 +60,7 @@ import {
   stopToolCalls,
 } from "../lib/pending-tool-calls";
 import { editMode, retryMode } from "../lib/edit-turn";
+import { askedChoices } from "../lib/ask-user";
 import type {
   ApprovalChoice,
   ChatTurn,
@@ -140,6 +141,8 @@ export interface GeneralistAgentState {
   discardActive: () => void;
   /** Conversation ids with a stream running or waiting in the queue. */
   busyConversationIds: ReadonlySet<string>;
+  /** Conversation ids that wait for the user: an approval, or a question after the turn ends. */
+  waitingConversationIds: ReadonlySet<string>;
   /** Busy sessions other than the displayed one (badge / pill signal). */
   backgroundBusyCount: number;
   /** The displayed chat's compaction in progress, or null. */
@@ -983,8 +986,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               if (ev.approved && ev.scope === "conversation") rt.chatAllowedTools.add(ev.tool);
               // "Approve anyway" runs the call, so it no longer counts as denied.
-              if (ev.approved) markAutoReviewDenied(key, ev.id, false);
-              else if (ev.auto_review_denied) markAutoReviewDenied(key, ev.id, true);
+              patchMessages(key, (prev) => withApprovalResolved(prev, ev));
               patchSession(key, {
                 pendingApproval: null,
                 statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3"),
@@ -1773,6 +1775,16 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     return out;
   }, [sessions]);
 
+  const waitingConversationIds = React.useMemo(() => {
+    const out = new Set<string>();
+    for (const session of sessions.values()) {
+      const waits =
+        !!session.pendingApproval || (!isBusy(session) && askedChoices(session.messages) !== null);
+      if (waits && session.conversationId) out.add(session.conversationId);
+    }
+    return out;
+  }, [sessions]);
+
   const backgroundBusyCount = React.useMemo(() => {
     let count = 0;
     for (const [key, session] of sessions) {
@@ -1811,6 +1823,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     discardConversation,
     discardActive,
     busyConversationIds,
+    waitingConversationIds,
     backgroundBusyCount,
     compacting: active.compacting,
     compact,
