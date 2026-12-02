@@ -794,7 +794,6 @@
   "optimization.blackbox.config.cases": "Casi",
   "optimization.blackbox.config.cases_count": "{n} casi",
   "optimization.blackbox.config.engine": "Motore",
-  "optimization.blackbox.config.intro": "La configurazione dell'esecuzione così come inviata: strategia, motore, budget, target e scorer.",
   "optimization.blackbox.config.reflection_model": "Modello di ottimizzazione",
   "optimization.blackbox.config.scorer": "Scorer",
   "optimization.blackbox.config.split": "Split (train / val / test)",

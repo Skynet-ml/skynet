@@ -794,7 +794,6 @@
   "optimization.blackbox.config.cases": "الحالات",
   "optimization.blackbox.config.cases_count": "{n} حالة",
   "optimization.blackbox.config.engine": "المحرّك",
-  "optimization.blackbox.config.intro": "إعدادات التشغيل كما أُرسِلت: الاستراتيجية والمحرّك والميزانية والهدف والمُقيِّم.",
   "optimization.blackbox.config.reflection_model": "نموذج التحسين",
   "optimization.blackbox.config.scorer": "المُقيِّم",
   "optimization.blackbox.config.split": "التقسيم (تدريب / تحقّق / اختبار)",

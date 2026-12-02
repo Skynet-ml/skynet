@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CaretLeft, CaretRight, Database, HardDrive, WarningCircle } from "@/shared/ui/icons";
+import { CaretLeft, CaretRight, Database, HardDrive, Warning } from "@/shared/ui/icons";
 import { getStorageUsage, type StorageUsageResponse } from "@/shared/lib/api";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { formatStorageSize } from "@/shared/lib/formatters";
@@ -114,7 +114,7 @@ export function StorageView() {
         <StackedUsageBar rows={rows} quota={quota} className="mt-3" />
         {quota > 0 && used >= quota && (
           <p role="alert" className="mt-3 flex items-start gap-1.5 text-sm text-destructive">
-            <WarningCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {msg("storage.quota.full_warning")}
           </p>
         )}

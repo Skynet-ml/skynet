@@ -1,6 +1,6 @@
 import type { StorageItem } from "@/shared/lib/api";
 import { msg, type MessageKey } from "@/shared/lib/messages";
-import { ChatText, Database, FileText, Sparkle, type Icon } from "@/shared/ui/icons";
+import { ChatText, Database, FileText, RocketLaunch, type Icon } from "@/shared/ui/icons";
 
 /** Storage categories, mirroring the backend ``STORAGE_CATEGORIES``. */
 export type StorageCategory =
@@ -25,7 +25,7 @@ export const CATEGORY_META: Record<StorageCategory, StorageCategoryMeta> = {
     label: "storage.category.optimizations",
     description: "storage.category.desc.optimizations",
     itemType: "optimization",
-    icon: Sparkle,
+    icon: RocketLaunch,
     swatch: "bg-chart-1",
   },
   datasets: {

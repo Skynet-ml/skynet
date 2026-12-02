@@ -74,6 +74,8 @@ function AnalyticsTabImpl({
 }: AnalyticsTabProps) {
   const {
     range,
+    date,
+    dateTo,
     owner,
     access,
     setRange,
@@ -81,6 +83,7 @@ function AnalyticsTabImpl({
     setModel,
     setStatus,
     setDateRange,
+    setCustomRange,
     setOwner,
     setAccess,
     setImprovement,
@@ -117,7 +120,13 @@ function AnalyticsTabImpl({
 
   const toolbar = (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <RangeControl value={range} onChange={setRange} />
+      <RangeControl
+        value={range}
+        from={date}
+        to={dateTo}
+        onPreset={setRange}
+        onCustom={setCustomRange}
+      />
       <AnalyticsFilterChips filters={filters} sessionUser={sessionUser} />
     </div>
   );

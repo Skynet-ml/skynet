@@ -9,9 +9,9 @@
 import {
   Bell,
   BracketsCurly,
+  ChartBar,
   Code,
   CreditCard,
-  Gauge,
   HardDrive,
   HardDrives,
   Key,
@@ -99,7 +99,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     group: "access",
   },
   usage: {
-    icon: Gauge,
+    icon: ChartBar,
     labelKey: "settings.tab.usage",
     keywordsKey: "app.shell.search.kw.usage",
     group: "access",

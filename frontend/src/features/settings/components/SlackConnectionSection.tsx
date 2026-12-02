@@ -19,7 +19,7 @@ import {
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { ArrowsClockwise, CircleNotch, SlackLogo, Trash } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, CircleNotch, SlackLogo, Trash } from "@/shared/ui/icons";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { StatusDot } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -220,7 +220,7 @@ export function SlackConnectionSection({
               {connecting ? (
                 <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
-                <ArrowsClockwise className="size-4" aria-hidden="true" />
+                <ArrowCounterClockwise className="size-4" aria-hidden="true" />
               )}
             </Button>
           </TooltipButton>

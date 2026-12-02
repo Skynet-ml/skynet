@@ -73,8 +73,8 @@ https://github.com/browserslist/caniuse-lite
 5. Fonts
 --------
 
-Geist, Heebo, JetBrains Mono, Noto Sans (Arabic, Devanagari, JP, KR, SC) and
-Vazirmatn ship under the SIL Open Font License 1.1, via public/fonts/ and the
+Geist, Heebo, Noto Sans (Arabic, Devanagari, JP, KR, SC) and Vazirmatn ship
+under the SIL Open Font License 1.1, via public/fonts/ and the
 @fontsource-variable packages. Copyright notices and the license text are in
 fonts/OFL.txt.
 

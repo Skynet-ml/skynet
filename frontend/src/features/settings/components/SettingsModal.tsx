@@ -1216,7 +1216,6 @@ export function SettingsModal() {
                         <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
                           <Icon
                             aria-hidden="true"
-                            weight="regular"
                             className="size-4 shrink-0 transition-colors duration-200"
                           />
                           <span className="flex-1 truncate text-start">{msg(labelKey)}</span>

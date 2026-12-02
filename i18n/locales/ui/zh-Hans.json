@@ -794,7 +794,6 @@
   "optimization.blackbox.config.cases": "样例",
   "optimization.blackbox.config.cases_count": "{n} 个样例",
   "optimization.blackbox.config.engine": "引擎",
-  "optimization.blackbox.config.intro": "本次运行提交时的配置：策略、引擎、预算、目标和评分器。",
   "optimization.blackbox.config.reflection_model": "优化模型",
   "optimization.blackbox.config.scorer": "评分器",
   "optimization.blackbox.config.split": "划分（训练 / 验证 / 测试）",

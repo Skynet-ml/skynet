@@ -794,7 +794,6 @@
   "optimization.blackbox.config.cases": "Fälle",
   "optimization.blackbox.config.cases_count": "{n} Fälle",
   "optimization.blackbox.config.engine": "Engine",
-  "optimization.blackbox.config.intro": "Die Konfiguration des Durchlaufs wie übermittelt: Strategie, Engine, Budget, Ziel und Scorer.",
   "optimization.blackbox.config.reflection_model": "Optimierungsmodell",
   "optimization.blackbox.config.scorer": "Scorer",
   "optimization.blackbox.config.split": "Split (Training / Validierung / Test)",
