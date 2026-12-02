@@ -49,6 +49,7 @@ import { WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
 import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
 
 const NO_IDS: ReadonlySet<string> = new Set();
 // The fork keeps the turns before this user turn; no chat has that many, so it keeps them all.
@@ -223,11 +224,17 @@ export function SidebarChats({
   active: boolean;
   onNavigate?: () => void;
 }) {
-  const store = useConversationStore({ enabled: active });
+  const store = useConversationStore({ enabled: active, poll: true });
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const panel = useGeneralistPanelStateOptional();
+  const liveBusy = panel?.busyChatIds ?? NO_IDS;
+  const liveWaiting = panel?.waitingChatIds ?? NO_IDS;
+  const chatActivity = React.useMemo(
+    () => mergeChatActivity({ busy: liveBusy, waiting: liveWaiting }, store.serverActivity),
+    [liveBusy, liveWaiting, store.serverActivity],
+  );
   // The chat on view is the one the URL opens; off /chat no row is on view.
   const activeId =
     pathname === "/chat" ? (searchParams.get("chat") ?? panel?.activeChatId ?? null) : null;
@@ -506,7 +513,8 @@ export function SidebarChats({
                     loading={false}
                     activeId={activeId}
                     unreadIds={unreadIds}
-                    busyIds={panel?.busyChatIds ?? NO_IDS}
+                    busyIds={chatActivity.busy}
+                    waitingIds={chatActivity.waiting}
                     sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
                     onReorder={view.sort === "manual" ? reorder : undefined}
                     flat
@@ -529,7 +537,8 @@ export function SidebarChats({
             swapping={store.swapping}
             activeId={activeId}
             unreadIds={unreadIds}
-            busyIds={panel?.busyChatIds ?? NO_IDS}
+            busyIds={chatActivity.busy}
+            waitingIds={chatActivity.waiting}
             sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
             onReorder={view.sort === "manual" ? reorder : undefined}
             emptyTitle={unreadOnly ? msg("sidebar.chats.no_unreads") : undefined}

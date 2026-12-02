@@ -285,7 +285,12 @@ export function latestHeading(
 
 export type ActivityPiece<S, T> =
   | { kind: "thinking"; segment: S }
-  | { kind: "steps"; steps: T[] }
+  | {
+      kind: "steps";
+      steps: T[];
+      /** Thinking rows held inside the burst; each shows just before ``steps[before]``. */
+      thinking?: Array<{ before: number; segment: S }>;
+    }
   | { kind: "card"; step: T };
 
 /**
@@ -371,4 +376,55 @@ function joinThinking<S extends TimedThinking>(a: S, b: S): S {
   if (spanA === null && spanB === null) return { ...a, reasoning, endedAt: b.endedAt ?? a.endedAt };
   const endedAt = (spanB !== null ? b.endedAt : a.endedAt) as number;
   return { ...a, reasoning, startedAt: endedAt - (spanA ?? 0) - (spanB ?? 0), endedAt };
+}
+
+/**
+ * Keep an exploration run whole across the reasoning inside it, as Codex
+ * does: a thinking row between two exploration steps (reads, searches) joins
+ * the run instead of cutting it into two "Explored" groups. Any other step
+ * still ends the run.
+ *
+ * Args:
+ *   pieces: The pieces from ``mergeAdjacentThinking``.
+ *   explore: Whether a step is an exploration step.
+ *
+ * Returns:
+ *   The pieces, with each such thinking row moved into the burst it sits in.
+ */
+export function joinExploration<S, T>(
+  pieces: ReadonlyArray<ActivityPiece<S, T>>,
+  explore: (step: T) => boolean,
+): Array<ActivityPiece<S, T>> {
+  const out: Array<ActivityPiece<S, T>> = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const piece = pieces[i] as ActivityPiece<S, T>;
+    const prev = out[out.length - 1];
+    const next = pieces[i + 1];
+    const last = prev?.kind === "steps" ? prev.steps[prev.steps.length - 1] : undefined;
+    const first = next?.kind === "steps" ? next.steps[0] : undefined;
+    if (
+      piece.kind === "thinking" &&
+      prev?.kind === "steps" &&
+      next?.kind === "steps" &&
+      last !== undefined &&
+      first !== undefined &&
+      explore(last) &&
+      explore(first)
+    ) {
+      const offset = prev.steps.length;
+      out[out.length - 1] = {
+        kind: "steps",
+        steps: [...prev.steps, ...next.steps],
+        thinking: [
+          ...(prev.thinking ?? []),
+          { before: offset, segment: piece.segment },
+          ...(next.thinking ?? []).map((t) => ({ ...t, before: t.before + offset })),
+        ],
+      };
+      i++;
+      continue;
+    }
+    out.push(piece);
+  }
+  return out;
 }

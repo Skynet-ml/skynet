@@ -9,7 +9,8 @@ const stubs: Record<string, string> = {
     "export const listConversations = (...a) => globalThis.storeTestList(...a);" +
     "export const deleteConversation = async () => true;" +
     "export const getConversation = (...a) => globalThis.storeTestGet(...a);" +
-    "export const patchConversation = (...a) => globalThis.storeTestPatch ? globalThis.storeTestPatch(...a) : Promise.resolve(null);",
+    "export const patchConversation = (...a) => globalThis.storeTestPatch ? globalThis.storeTestPatch(...a) : Promise.resolve(null);" +
+    "export const markConversationSeen = async (id) => { (globalThis.storeTestSeen ??= []).push(id); return true; };",
   "@/shared/ui/resource-mode-switch": "export const useResourceMode = () => ({ web: globalThis.storeTestWeb });",
 };
 registerHooks({
@@ -283,7 +284,7 @@ test("two stores share one seen map, so a chat one store marks seen is not lost 
     updatedAt: "2026-01-01T00:00:00Z",
     preview: null,
   });
-  Object.assign(globalThis, { storeTestWeb: true, storeTestList: async () => [row("x"), row("y")] });
+  Object.assign(globalThis, { storeTestWeb: true, storeTestList: async () => [row("x"), row("y")], storeTestSeen: [] });
   const stores: Record<string, ReturnType<typeof useConversationStore>> = {};
   function Probe({ name }: { name: string }) {
     stores[name] = useConversationStore({ enabled: true });
@@ -300,8 +301,7 @@ test("two stores share one seen map, so a chat one store marks seen is not lost 
     assert.deepEqual([...stores.a!.unreadIds].sort(), ["x", "y"]);
     await React.act(async () => stores.a!.markSeen("x"));
     await React.act(async () => stores.b!.markSeen("y"));
-    const saved = JSON.parse(window.localStorage.getItem("app.agent.conversations.lastSeen") ?? "{}");
-    assert.deepEqual(Object.keys(saved).sort(), ["x", "y"]);
+    assert.deepEqual((globalThis as { storeTestSeen?: string[] }).storeTestSeen, ["x", "y"]);
     assert.equal(stores.a!.unreadIds.size, 0);
     assert.equal(stores.b!.unreadIds.size, 0);
   } finally {
@@ -414,6 +414,82 @@ test("a resync after a saved reply reads every store's list again, so the sideba
     await React.act(async () => stores.panel!.resync());
     assert.equal(asked.length, 2);
     assert.equal(stores.sidebar!.unreadIds.has("b"), true);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("the server's read time and activity drive unread and the live marks", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  dom.window.localStorage.setItem("app.agent.conversations.lastSeen", "{}");
+  const row = (id: string, lastSeenAt: string | null, activity: string) => ({
+    id,
+    title: id,
+    pinned: false,
+    archivedAt: null,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    preview: null,
+    lastSeenAt,
+    activity,
+  });
+  Object.assign(globalThis, {
+    storeTestWeb: true,
+    storeTestList: async () => [
+      row("s-read", "2026-01-02T00:00:00Z", "working"),
+      row("s-new", "2026-01-01T00:00:00Z", "waiting"),
+      row("s-never", null, "idle"),
+    ],
+  });
+  let current: ReturnType<typeof useConversationStore>;
+  function Probe() {
+    current = useConversationStore({ enabled: true });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await React.act(async () => root.render(React.createElement(Probe)));
+    assert.deepEqual([...current!.unreadIds].sort(), ["s-never", "s-new"]);
+    assert.deepEqual([...current!.serverActivity.busy], ["s-read"]);
+    assert.deepEqual([...current!.serverActivity.waiting], ["s-new"]);
+    assert.equal(window.localStorage.getItem("app.agent.conversations.lastSeen"), null);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("a polling store reads the list again when the tab comes back into view", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  let asked = 0;
+  Object.assign(globalThis, {
+    storeTestWeb: true,
+    storeTestList: async () => {
+      asked++;
+      return [];
+    },
+  });
+  function Probe({ poll }: { poll: boolean }) {
+    useConversationStore({ enabled: true, poll });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await React.act(async () => root.render(React.createElement(Probe, { poll: false })));
+    await React.act(async () => document.dispatchEvent(new dom.window.Event("visibilitychange")));
+    assert.equal(asked, 1);
+    await React.act(async () => root.render(React.createElement(Probe, { poll: true })));
+    await React.act(async () => document.dispatchEvent(new dom.window.Event("visibilitychange")));
+    assert.equal(asked, 2);
   } finally {
     await React.act(async () => root.unmount());
   }

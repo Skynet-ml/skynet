@@ -6,11 +6,13 @@ bootstrap so ``Base.metadata.create_all`` stands up the conversation tables).
 Covers the per-id outcomes of ``POST /agent/conversations/bulk-delete``: owned
 rows delete, duplicates collapse, unknown and other-users' ids are skipped, and
 an empty request is a no-op. Also covers ``POST /agent/conversations/{id}/fork``
-and the chat's repository or local folder binding (``workspace``).
+and the chat's repository or local folder binding (``workspace``), which the
+agent turn reads and the agent's ``set_environment`` tool changes.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,12 +27,15 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
+from ...service_gateway.agents.scratch_tools import scratch_tools
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ...storage.remote import RemoteDBJobStore
+from ...storage.scratch_files import ScratchFiles
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
 from ..routers.agent_history import _fork_metadata, create_agent_history_router
+from ..routers.generalist_agent import _change_chat_environment, _chat_environment
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -425,7 +430,7 @@ def test_fork_points_file_paths_at_its_own_copies() -> None:
     assert message["content"] == f"path: attachments/{copy}/a.csv"
 
 
-_REPO = {"repo_provider": "github", "repository": "octo/app", "repo_path": None}
+_REPO = {"repo_provider": "github", "repository": "octo/app", "repo_path": None, "repo_branch": None}
 
 
 def _bound_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, picked: bool) -> str:
@@ -484,6 +489,7 @@ def test_patch_sets_clears_and_keeps_the_workspace() -> None:
         {"repo_provider": "local", "repository": None, "repo_path": ""},
         {"repo_provider": "local", "repository": "octo/app", "repo_path": "/tmp/app"},
         {"repo_provider": "svn", "repository": "octo/app", "repo_path": None},
+        {"repo_provider": "local", "repository": None, "repo_path": "/tmp/app", "repo_branch": "main"},
         {"repository": "octo/app"},
         "octo/app",
     ],
@@ -497,12 +503,28 @@ def test_patch_rejects_a_bad_workspace_shape(workspace: object) -> None:
     assert client.get("/agent/conversations/c-1").json()["workspace"] is None
 
 
+def test_patch_keeps_a_repository_branch_and_blanks_read_as_default() -> None:
+    """A repository binding keeps its branch, and a blank branch means the default branch."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"))
+
+    branch = client.patch("/agent/conversations/c-1", json={"workspace": {**_REPO, "repo_branch": " dev "}})
+    blank = client.patch("/agent/conversations/c-2", json={"workspace": {**_REPO, "repo_branch": "  "}})
+
+    assert branch.json()["workspace"] == {**_REPO, "repo_branch": "dev"}
+    assert blank.json()["workspace"] == _REPO
+    with store._session_factory() as session:
+        row = session.get(AgentConversationModel, "c-1")
+        assert row is not None
+        assert row.repo_branch == "dev"
+
+
 def test_patch_binds_a_picked_local_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """In desktop local mode, a folder the user picked in the app binds the chat."""
     folder = _bound_folder(tmp_path, monkeypatch, picked=True)
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"))
-    local = {"repo_provider": "local", "repository": None, "repo_path": folder}
+    local = {"repo_provider": "local", "repository": None, "repo_path": folder, "repo_branch": None}
 
     resp = client.patch("/agent/conversations/c-1", json={"workspace": local})
 
@@ -515,7 +537,7 @@ def test_patch_refuses_a_local_folder_the_app_may_not_read(tmp_path: Path, monke
     folder = _bound_folder(tmp_path, monkeypatch, picked=False)
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"))
-    local = {"repo_provider": "local", "repository": None, "repo_path": folder}
+    local = {"repo_provider": "local", "repository": None, "repo_path": folder, "repo_branch": None}
 
     not_picked = client.patch("/agent/conversations/c-1", json={"workspace": local})
     monkeypatch.setattr(settings, "local_mode", False)
@@ -524,6 +546,39 @@ def test_patch_refuses_a_local_folder_the_app_may_not_read(tmp_path: Path, monke
     assert (not_picked.status_code, not_picked.json()["code"]) == (400, "local.folder_not_picked")
     assert (hosted.status_code, hosted.json()["code"]) == (400, "local.not_available")
     assert client.get("/agent/conversations/c-1").json()["workspace"] is None
+
+
+def test_a_turn_reads_the_chats_stored_environment() -> None:
+    """A plain chat's turn gets its repository and branch as wizard fields; an unbound or unsaved chat gets none."""
+    _, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"))
+    _change_chat_environment(store, "c-1", "alice", {**_REPO, "repo_branch": "dev"})
+
+    assert _chat_environment(store, "c-1") == {
+        "repo_provider": "github",
+        "repository": "octo/app",
+        "repo_branch": "dev",
+    }
+    assert _chat_environment(store, "c-2") == {}
+    assert _chat_environment(store, None) == {}
+
+
+def test_the_agent_moves_its_chat_only_to_a_picked_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent's change binds a picked folder, and refuses another user's chat, a bad shape and an unpicked folder."""
+    folder = _bound_folder(tmp_path, monkeypatch, picked=True)
+    _, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    local = {"repo_provider": "local", "repository": None, "repo_path": folder, "repo_branch": None}
+
+    assert _change_chat_environment(store, "c-1", "alice", local) == {"workspace": local}
+    assert _chat_environment(store, "c-1") == {"repo_provider": "local", "repo_path": folder}
+    assert _change_chat_environment(store, "c-1", "bob", None) == {"error": "The chat is not saved yet."}
+    assert "error" in _change_chat_environment(store, "c-1", "alice", {"repo_provider": "github"})
+    (tmp_path / "state" / PICKED_FOLDERS_FILE).write_text("[]")
+    refused = _change_chat_environment(store, "c-1", "alice", local)
+    assert "did not open this folder" in refused["error"]
+    assert _change_chat_environment(store, "c-1", "alice", None) == {"workspace": None}
+    assert _chat_environment(store, "c-1") == {}
 
 
 def test_fork_keeps_the_workspace() -> None:
@@ -536,3 +591,171 @@ def test_fork_keeps_the_workspace() -> None:
 
     assert fork.status_code == 200, fork.text
     assert fork.json()["workspace"] == _REPO
+
+
+def _set_row(store: _MemStore, conversation_id: str, **values: object) -> None:
+    """Write column values on one seeded conversation row.
+
+    Args:
+        store: The in-memory store.
+        conversation_id: The row to change.
+        **values: Column names and their new values.
+    """
+    with store._session_factory() as session:
+        row = session.get(AgentConversationModel, conversation_id)
+        for name, value in values.items():
+            setattr(row, name, value)
+        session.commit()
+
+
+def _listed(client: TestClient) -> dict[str, dict]:
+    """List the caller's conversations by id.
+
+    Args:
+        client: The test client.
+
+    Returns:
+        Each listed row, by its id.
+    """
+    res = client.get("/agent/conversations")
+    assert res.status_code == 200
+    return {row["id"]: row for row in res.json()}
+
+
+def test_list_reports_each_activity_state_and_ignores_a_stale_turn() -> None:
+    """A fresh working or waiting turn shows; a turn with no recent heartbeat reads as idle."""
+    client, store = _client(_ALICE)
+    _seed(store, ("idle", "alice"), ("work", "alice"), ("ask", "alice"), ("ok", "alice"), ("dead", "alice"))
+    now = datetime.now(UTC)
+    stale = now - timedelta(seconds=agent_history.ACTIVITY_STALE_SECONDS + 5)
+    _set_row(store, "work", activity="working", activity_at=now)
+    _set_row(store, "ask", activity="question", activity_at=stale)
+    _set_row(store, "ok", activity="approval", activity_at=now)
+    _set_row(store, "dead", activity="working", activity_at=stale)
+
+    rows = _listed(client)
+
+    assert {cid: row["activity"] for cid, row in rows.items()} == {
+        "idle": "idle",
+        "work": "working",
+        "ask": "waiting",
+        "ok": "waiting",
+        "dead": "idle",
+    }
+
+
+def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:
+    """``POST /seen`` stores ``last_seen_at`` on an owned chat and refuses other users' chats."""
+    client, store = _client(_ALICE)
+    _seed(store, ("mine", "alice"), ("theirs", "bob"))
+    assert _listed(client)["mine"]["last_seen_at"] is None
+
+    res = client.post("/agent/conversations/mine/seen")
+
+    assert res.status_code == 204
+    seen = datetime.fromisoformat(_listed(client)["mine"]["last_seen_at"])
+    updated = datetime.fromisoformat(_listed(client)["mine"]["updated_at"])
+    assert seen >= updated
+    assert client.post("/agent/conversations/theirs/seen").status_code == 403
+    assert client.post("/agent/conversations/nope/seen").status_code == 404
+
+
+def test_patch_keeps_a_read_chat_read_and_an_unread_chat_unread() -> None:
+    """A rename moves ``last_seen_at`` up only when the chat was read before it."""
+    client, store = _client(_ALICE)
+    _seed(store, ("read", "alice"), ("unread", "alice"))
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    _set_row(store, "read", updated_at=old, last_seen_at=old)
+    _set_row(store, "unread", updated_at=old, last_seen_at=old - timedelta(hours=1))
+
+    read = client.patch("/agent/conversations/read", json={"title": "new"}).json()
+    unread = client.patch("/agent/conversations/unread", json={"title": "new"}).json()
+
+    assert read["last_seen_at"] == read["updated_at"]
+    assert datetime.fromisoformat(unread["last_seen_at"]) < datetime.fromisoformat(unread["updated_at"])
+
+
+def test_fork_starts_as_read() -> None:
+    """A new fork is read: the user made it."""
+    client, store = _client(_ALICE)
+    _seed(store, ("src", "alice"))
+
+    fork = client.post("/agent/conversations/src/fork", json={"user_turns": 0}).json()
+
+    assert fork["last_seen_at"] == fork["updated_at"]
+
+
+def _scratch(store: _MemStore, conversation_id: str) -> dict[str, str]:
+    """Read one chat's scratch files.
+
+    Args:
+        store: The in-memory store.
+        conversation_id: The chat.
+
+    Returns:
+        Each scratch file's path and text.
+    """
+    scratch = ScratchFiles(store.engine, conversation_id)
+    return {path: scratch.read(path) or "" for path, _ in scratch.files()}
+
+
+def test_a_chat_with_no_environment_writes_reads_and_edits_scratch_files() -> None:
+    """The scratch tools keep a chat's files in the store, and refuse bad paths, edits and missing files."""
+    _, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    tools = {tool.name: tool.func for tool in scratch_tools(ScratchFiles(store.engine, "c-1"))}
+
+    async def run() -> None:
+        """Call each tool as the agent does."""
+        assert await tools["write_scratch_file"]("/notes/plan.md", "step one\n") == {
+            "path": "notes/plan.md",
+            "chars": 9,
+        }
+        assert await tools["edit_scratch_file"]("notes/plan.md", "one", "two") == {"path": "notes/plan.md", "chars": 9}
+        assert await tools["read_scratch_file"]("notes/plan.md") == {"path": "notes/plan.md", "text": "step two\n"}
+        assert await tools["list_scratch_files"]() == {"files": [{"path": "notes/plan.md", "chars": 9}]}
+        assert "error" in await tools["write_scratch_file"]("../escape.txt", "x")
+        assert "error" in await tools["write_scratch_file"]("empty.txt", "  ")
+        assert "error" in await tools["edit_scratch_file"]("notes/plan.md", "missing", "x")
+        assert "error" in await tools["read_scratch_file"]("nothing.txt")
+
+    asyncio.run(run())
+    assert _scratch(store, "c-1") == {"notes/plan.md": "step two\n"}
+
+
+def test_a_folder_pick_carries_the_scratch_files_and_keeps_the_folders_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder pick copies new scratch files in, keeps a file the folder has, and the chat keeps that one."""
+    folder = _bound_folder(tmp_path, monkeypatch, picked=True)
+    (Path(folder) / "README.md").write_text("the user's own\n")
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"))
+    scratch = ScratchFiles(store.engine, "c-1")
+    assert scratch.write("src/main.py", "print(1)\n") is None
+    assert scratch.write("README.md", "scratch readme\n") is None
+    local = {"repo_provider": "local", "repository": None, "repo_path": folder, "repo_branch": None}
+
+    assert client.patch("/agent/conversations/c-1", json={"workspace": local}).status_code == 200
+
+    assert (Path(folder) / "src" / "main.py").read_text() == "print(1)\n"
+    assert (Path(folder) / "README.md").read_text() == "the user's own\n"
+    assert _scratch(store, "c-1") == {"README.md": "scratch readme\n"}
+    ScratchFiles(store.engine, "c-2").write("b.txt", "b\n")
+    assert _change_chat_environment(store, "c-2", "alice", local) == {
+        "workspace": local,
+        "scratch_files": {"copied": 1, "already_there": 0, "failed": 0},
+    }
+    assert (Path(folder) / "b.txt").read_text() == "b\n"
+
+
+def test_a_repository_pick_keeps_the_scratch_files_and_a_delete_drops_them() -> None:
+    """A repository cannot take the files, so they stay; deleting the chat deletes them."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    ScratchFiles(store.engine, "c-1").write("a.txt", "a\n")
+
+    assert client.patch("/agent/conversations/c-1", json={"workspace": _REPO}).status_code == 200
+    assert _scratch(store, "c-1") == {"a.txt": "a\n"}
+    assert client.delete("/agent/conversations/c-1").status_code in (200, 204)
+    assert _scratch(store, "c-1") == {}

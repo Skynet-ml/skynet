@@ -10,6 +10,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/terms": "export const TERMS = new Proxy({}, { get: (_, k) => String(k) });",
   "@/shared/ui/icons": iconNames.map((name) => `export const ${name} = ${JSON.stringify(name)};`).join(""),
+  "@/shared/ui/hook-icon": 'export const HookIcon = "HookIcon";',
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {

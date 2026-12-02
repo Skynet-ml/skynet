@@ -43,6 +43,7 @@ from ...storage.models import (
     ChatMediaModel,
     JobModel,
 )
+from ...storage.scratch_files import carry_scratch_files
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
@@ -55,6 +56,15 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 MAX_LIST = 100
 DEFAULT_LIST = 50
 LOCAL_PROVIDER = "local"
+ACTIVITY_WORKING = "working"
+ACTIVITY_APPROVAL = "approval"
+ACTIVITY_QUESTION = "question"
+# A live turn rewrites ``activity_at`` every ACTIVITY_BEAT_SECONDS. A working or
+# approval state with no write for ACTIVITY_STALE_SECONDS belongs to a turn that
+# crashed or lost its stream, so the list reads it as idle. A question has no
+# turn behind it, so it never goes stale; the next turn replaces it.
+ACTIVITY_BEAT_SECONDS = 30
+ACTIVITY_STALE_SECONDS = 90
 
 
 # The repository or local folder a chat is about. A ``local`` binding names the
@@ -63,16 +73,18 @@ class ConversationWorkspace(BaseModel):
     repo_provider: Literal["github", "gitlab", "bitbucket", "local"]
     repository: str | None = Field(default=None, max_length=255)
     repo_path: str | None = Field(default=None, max_length=4096)
+    repo_branch: str | None = Field(default=None, max_length=255)
 
     @model_validator(mode="after")
     def _one_source(self) -> ConversationWorkspace:
-        """Keep exactly the source field that the provider uses, stripped.
+        """Keep exactly the source field that the provider uses, stripped, and the branch of a repository.
 
         Returns:
-            The binding with its source field stripped.
+            The binding with its source field and branch stripped.
 
         Raises:
-            ValueError: When the provider's source field is blank or the other field is set.
+            ValueError: When the provider's source field is blank, the other
+                field is set, or a local folder has a branch.
         """
         local = self.repo_provider == LOCAL_PROVIDER
         used, unused = ("repo_path", "repository") if local else ("repository", "repo_path")
@@ -82,6 +94,11 @@ class ConversationWorkspace(BaseModel):
         if getattr(self, unused) is not None:
             raise ValueError(f"{unused} must be null for repo_provider {self.repo_provider!r}")
         setattr(self, used, value)
+        # A folder has no branch to pick; a blank branch is the repository's default branch.
+        branch = (self.repo_branch or "").strip()
+        if local and branch:
+            raise ValueError("repo_branch must be null for repo_provider 'local'")
+        self.repo_branch = branch or None
         return self
 
 
@@ -96,6 +113,10 @@ class ConversationSummary(BaseModel):
     updated_at: datetime
     preview: str | None = Field(default=None, description="Trimmed first user message.")
     workspace: ConversationWorkspace | None = None
+    activity: Literal["idle", "working", "waiting"] = Field(
+        default="idle", description="What the chat's latest turn does now; waiting means it needs the user."
+    )
+    last_seen_at: datetime | None = Field(default=None, description="When the owner last read the chat.")
 
 
 class ConversationDetail(BaseModel):
@@ -170,7 +191,40 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         updated_at=cast(datetime, row.updated_at),
         preview=preview,
         workspace=row_workspace(row),
+        activity=row_activity(row),
+        last_seen_at=row.last_seen_at,
     )
+
+
+def _utc(value: datetime) -> datetime:
+    """Read a stored time as UTC; SQLite returns it without a time zone.
+
+    Args:
+        value: A time read from the database.
+
+    Returns:
+        The same time with a UTC time zone.
+    """
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def row_activity(row: AgentConversationModel) -> Literal["idle", "working", "waiting"]:
+    """Read what a conversation's latest turn does now.
+
+    Args:
+        row: Loaded ``AgentConversationModel``.
+
+    Returns:
+        ``waiting`` for a question or a fresh approval, ``working`` for a turn
+        with a fresh heartbeat, else ``idle``.
+    """
+    if row.activity == ACTIVITY_QUESTION:
+        return "waiting"
+    if row.activity not in (ACTIVITY_WORKING, ACTIVITY_APPROVAL) or row.activity_at is None:
+        return "idle"
+    if datetime.now(UTC) - _utc(row.activity_at) > timedelta(seconds=ACTIVITY_STALE_SECONDS):
+        return "idle"
+    return "waiting" if row.activity == ACTIVITY_APPROVAL else "working"
 
 
 def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
@@ -184,7 +238,14 @@ def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
     """
     if not row.repo_provider:
         return None
-    return ConversationWorkspace(repo_provider=row.repo_provider, repository=row.repository, repo_path=row.repo_path)
+    return ConversationWorkspace.model_validate(
+        {
+            "repo_provider": row.repo_provider,
+            "repository": row.repository,
+            "repo_path": row.repo_path,
+            "repo_branch": row.repo_branch,
+        }
+    )
 
 
 def bind_workspace(row: AgentConversationModel, workspace: ConversationWorkspace | None) -> None:
@@ -210,6 +271,26 @@ def bind_workspace(row: AgentConversationModel, workspace: ConversationWorkspace
     row.repo_provider = cast(Any, workspace.repo_provider if workspace else None)
     row.repository = cast(Any, workspace.repository if workspace else None)
     row.repo_path = cast(Any, workspace.repo_path if workspace else None)
+    row.repo_branch = cast(Any, workspace.repo_branch if workspace else None)
+
+
+def carry_scratch(engine: Any, conversation_id: str, workspace: ConversationWorkspace | None) -> dict[str, int] | None:
+    """Copy a chat's scratch files into the local folder it was just bound to.
+
+    Call it after :func:`bind_workspace` is committed. A repository cannot
+    take the files, so they stay with the chat.
+
+    Args:
+        engine: The engine that holds the chat.
+        conversation_id: The chat's id.
+        workspace: The stored binding.
+
+    Returns:
+        The counts of :func:`carry_scratch_files`, or ``None`` for no local folder.
+    """
+    if workspace is None or workspace.repo_provider != LOCAL_PROVIDER:
+        return None
+    return carry_scratch_files(engine, conversation_id, local_folder(cast(str, workspace.repo_path)))
 
 
 def create_agent_history_router(*, job_store) -> APIRouter:
@@ -375,10 +456,40 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.pinned = cast(Any, req.pinned)
             if "workspace" in req.model_fields_set:
                 bind_workspace(row, req.workspace)
-            row.updated_at = cast(Any, datetime.now(UTC))
+            now = datetime.now(UTC)
+            # A rename or pin is the user's own change: a read chat stays read.
+            if row.last_seen_at is not None and _utc(row.last_seen_at) >= _utc(row.updated_at):
+                row.last_seen_at = cast(Any, now)
+            row.updated_at = cast(Any, now)
             session.commit()
             session.refresh(row)
+            if "workspace" in req.model_fields_set:
+                carry_scratch(job_store.engine, conversation_id, req.workspace)
             return _row_to_summary(row, None)
+
+    @router.post(
+        "/agent/conversations/{conversation_id}/seen",
+        status_code=204,
+        summary="Mark a conversation read",
+    )
+    def mark_conversation_seen(conversation_id: str, user: AuthenticatedUserDep) -> None:
+        """Store now as the time the owner last read the conversation.
+
+        Args:
+            conversation_id: UUID of the conversation the user read.
+            user: Authenticated caller; must own the row.
+
+        Raises:
+            DomainError: 404 when unknown, 403 when the caller does not own it.
+        """
+        with Session(job_store.engine) as session:
+            row = session.get(AgentConversationModel, conversation_id)
+            if row is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            if row.username != user.username:
+                raise DomainError("agent.conversation.forbidden", status=403)
+            row.last_seen_at = cast(Any, datetime.now(UTC))
+            session.commit()
 
     @router.delete(
         "/agent/conversations/{conversation_id}",
@@ -456,8 +567,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 repo_provider=source.repo_provider,
                 repository=source.repository,
                 repo_path=source.repo_path,
+                repo_branch=source.repo_branch,
                 created_at=now,
                 updated_at=now,
+                last_seen_at=now,
             )
             # The fork gets its own copies of the files, so deleting either
             # chat never removes a file that the other chat still shows. The

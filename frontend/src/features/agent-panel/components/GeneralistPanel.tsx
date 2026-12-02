@@ -22,7 +22,6 @@ import {
   GitFork,
   PencilSimple,
   Plus,
-  Wallet,
 } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
@@ -31,8 +30,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { TooltipButton, TooltipShortcuts, commandKey } from "@/shared/ui/tooltip-button";
 
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
-import { CHAT_ERROR_ICON_BUTTON_CLASS, ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
-import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
 import { CAPACITY_ERROR_CODE, capacityRetryDelay } from "@/shared/ui/agent/capacity-retry";
 import { ReconnectingNotice } from "@/shared/ui/agent/reconnecting-notice";
 import { ModelChangedNotice } from "@/shared/ui/agent/chat-notices";
@@ -108,10 +106,11 @@ import { forkPoints } from "../lib/fork";
 import { modelChanges } from "../lib/model-changes";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
+import { toolStepLabel } from "../lib/tool-meta";
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { WorkspaceChip } from "./WorkspaceChip";
-import type { ChatWorkspace } from "../lib/chat-workspace";
+import { parseWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
@@ -384,12 +383,23 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     liveStateRef.current = { ...wizardCtx?.state };
   }, [wizardCtx?.state]);
 
+  // Set after the store exists; the tool handler below runs before that line.
+  const environmentChangedRef = React.useRef<(id: string, workspace: ChatWorkspace | null) => void>(
+    () => {},
+  );
   const handleToolEnd = React.useCallback(
     (ev: ToolEndPayload, ctx: SessionEventContext) => {
       // Background chats keep streaming, but only the chat on screen may drive
       // panel-level side effects: preference patches, the submit splash (which
       // navigates!), and shared-wizard writes. The dashboards still refresh on
       // background mutations via the hook-level "optimizations-changed" event.
+      if (ev.status === "ok" && ev.tool === "set_environment") {
+        // The server already saved the agent's change; the chip only shows it.
+        const result = ev.result as { workspace?: unknown } | null;
+        if (ctx.conversationId && result && "workspace" in result) {
+          environmentChangedRef.current(ctx.conversationId, parseWorkspace(result.workspace));
+        }
+      }
       if (!ctx.isActive) return;
       if (ev.status === "ok" && ev.tool === "update_user_preferences") {
         const patch = parseAgentPreferencePatch(ev.result);
@@ -449,6 +459,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     id: string;
     workspace: ChatWorkspace | null;
   } | null>(null);
+  React.useEffect(() => {
+    environmentChangedRef.current = (id, workspace) => {
+      store.noteWorkspace(id, workspace);
+      setWorkspaceOverride({ id, workspace });
+    };
+  });
 
   const handleConversationMeta = React.useCallback(
     (id: string, title: string, ctx: SessionEventContext) => {
@@ -938,8 +954,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const changedModels = React.useMemo(() => modelChanges(agent.messages), [agent.messages]);
   const shownChatId = agent.conversationId ?? store.activeId;
   React.useEffect(() => {
-    reportChats(shownChatId, agent.busyConversationIds);
-  }, [reportChats, shownChatId, agent.busyConversationIds]);
+    reportChats(shownChatId, agent.busyConversationIds, agent.waitingConversationIds);
+  }, [reportChats, shownChatId, agent.busyConversationIds, agent.waitingConversationIds]);
   useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen);
   useResyncOnTurnEnd(agent.busyConversationIds, store.resync);
 
@@ -1151,6 +1167,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [agent, streaming],
   );
 
+  const pendingApprovalId = agent.pendingApproval?.id;
   const renderToolCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
       if (call.tool === REQUEST_DATASET_TOOL) {
@@ -1195,9 +1212,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         return renderer.card(call);
       }
       const summary = renderer?.summary?.(call) ?? null;
-      return <ToolCallRow call={call} isRetry={ctx.isRetry} summary={summary} />;
+      return (
+        <ToolCallRow
+          call={call}
+          isRetry={ctx.isRetry}
+          summary={summary}
+          awaitingApproval={pendingApprovalId === call.id}
+        />
+      );
     },
     [
+      pendingApprovalId,
       confirmedUploadCalls,
       handleDatasetConfirm,
       handleLibraryPick,
@@ -1222,6 +1247,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [writeBefore],
   );
   const stepKind = React.useCallback((call: AgentToolCall) => getToolKind(call.tool), []);
+  const stepLabel = React.useCallback(
+    (call: AgentToolCall) =>
+      toolStepLabel(call, getToolRenderer(call.tool)?.summary?.(call) ?? null),
+    [],
+  );
 
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
@@ -1631,6 +1661,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                   renderToolCall={renderToolCall}
                   isStepCall={isStepCall}
                   stepKind={stepKind}
+                  stepLabel={stepLabel}
                   onRunCode={handleRunCode}
                   renderAfterContent={inSetup ? renderEditedFiles : undefined}
                   animatePairs
@@ -1712,16 +1743,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                             agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
                               ? undefined
                               : agent.retry
-                          }
-                          action={
-                            agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (
-                              <RetryIconButton
-                                label={msg("billing.action.add_funds")}
-                                icon={Wallet}
-                                onClick={() => openSettingsTo("billing")}
-                                className={CHAT_ERROR_ICON_BUTTON_CLASS}
-                              />
-                            ) : undefined
                           }
                         />
                       )}

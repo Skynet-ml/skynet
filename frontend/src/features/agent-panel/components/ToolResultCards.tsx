@@ -15,11 +15,11 @@ import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
-import { ArrowUpRight, Folder, Lock, ShieldCheck, Warning } from "@/shared/ui/icons";
+import { ArrowSquareOut, Folder, Lock, ShieldCheck, Warning } from "@/shared/ui/icons";
 import { StatusBadge, StatusDot } from "@/shared/ui/status-badge";
 
 import { resultErrorText, resultObject } from "../lib/setup-tool-results";
-import { getToolMeta, getToolTitle } from "../lib/tool-meta";
+import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 import {
   flatPairs,
   githubFile,
@@ -148,7 +148,7 @@ function ResultStep({
   children?: React.ReactNode;
 }) {
   const failed = call.status === "error" || (call.status === "done" && !ok);
-  const title = getToolTitle(call.tool);
+  const title = getCallLabel(call);
   const errorText = failed ? failText || resultErrorText(resultOf(call)) : "";
   // StepRow opens when it has any children; an array of nulls must not count.
   const body = React.Children.toArray(children).length ? children : undefined;
@@ -1120,7 +1120,7 @@ export function OpenPageCard({ call }: { call: AgentToolCall }) {
           >
             <span className="min-w-0 truncate">{target}</span>
             {opened?.kind === "route" && (
-              <ArrowUpRight className="size-3 shrink-0 rtl:-scale-x-100" aria-hidden />
+              <ArrowSquareOut className="size-3 shrink-0 rtl:-scale-x-100" aria-hidden />
             )}
           </span>
         ) : undefined
@@ -1285,7 +1285,7 @@ export class ToolCardBoundary extends React.Component<
     return (
       <StepRow
         icon={getToolMeta(call.tool).icon}
-        label={getToolTitle(call.tool)}
+        label={getCallLabel(call)}
         detail={<span className="text-muted-foreground/70">{msg("agent.tool.card_error")}</span>}
         status={call.status}
         errorLabel={msg("agent_run.transcript.tool_failed")}

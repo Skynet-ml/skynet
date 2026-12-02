@@ -1,0 +1,27 @@
+// One look for the optimization rows and the chat rows in the sidebar.
+// The row's first child is its main link or button: the press, the focus ring
+// and the inline-start edge bar follow it. The menu button sits over the
+// trailing slot (status dot or age) and takes its place on hover, on focus and
+// while the menu is open. Coarse pointers have no hover, so there the menu
+// button always shows and the trailing slot gives it the room.
+export const SIDEBAR_ROW_CLASS =
+  "group/row relative flex min-h-[44px] items-center rounded-lg text-[0.8125rem] transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none lg:min-h-[38px] before:pointer-events-none before:absolute before:inset-y-2.5 before:start-0 before:w-[3px] before:rounded-full before:transition-all before:duration-150 motion-reduce:before:transition-none [&:has(>:first-child:active)]:scale-[0.98] motion-reduce:[&:has(>:first-child:active)]:scale-100 [&:has(>:first-child:active)]:before:inset-y-3 [&:has(>:first-child:active)]:before:bg-primary [&:has(>:first-child:focus-visible)]:ring-2 [&:has(>:first-child:focus-visible)]:ring-ring [&:has(>:first-child:focus-visible)]:ring-inset";
+
+export const SIDEBAR_ROW_ACTIVE_CLASS =
+  "bg-sidebar-accent text-sidebar-accent-foreground before:inset-y-[7px] before:bg-primary";
+
+export const SIDEBAR_ROW_IDLE_CLASS =
+  "hover:bg-sidebar-accent/50 hover:text-foreground hover:before:bg-input";
+
+export const SIDEBAR_ROW_OPEN_CLASS = "bg-sidebar-accent/50 text-foreground before:bg-input";
+
+export const SIDEBAR_ROW_HIT_CLASS =
+  "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 self-stretch overflow-hidden rounded-[inherit] py-1.5 ps-3 pe-3.5 text-start lg:min-h-[38px] any-pointer-coarse:pe-12";
+
+export const SIDEBAR_ROW_TRAILING_CLASS =
+  "flex shrink-0 items-center transition-[opacity,scale] duration-150 motion-reduce:transition-none group-hover/row:scale-40 group-hover/row:opacity-0 group-focus-within/row:scale-40 group-focus-within/row:opacity-0 any-pointer-coarse:hidden";
+
+export const SIDEBAR_ROW_TRAILING_HIDDEN_CLASS = "scale-40 opacity-0";
+
+export const SIDEBAR_ROW_MENU_CLASS =
+  "absolute end-1 top-1/2 -translate-y-1/2 scale-85 text-muted-foreground opacity-0 transition-[opacity,scale,background-color,color] duration-150 motion-reduce:transition-none hover:bg-foreground/8 hover:text-foreground group-hover/row:scale-100 group-hover/row:opacity-100 group-focus-within/row:scale-100 group-focus-within/row:opacity-100 data-[state=open]:scale-100 data-[state=open]:bg-foreground/8 data-[state=open]:text-foreground data-[state=open]:opacity-100 any-pointer-coarse:scale-100 any-pointer-coarse:opacity-100";

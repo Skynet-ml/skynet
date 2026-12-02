@@ -1,7 +1,6 @@
 "use client";
 
 import { EmptyState } from "@/shared/ui/empty-state";
-import { PingDot } from "@/shared/ui/ping-dot";
 import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
 import { Copy, DotsThree, GitFork, PencilSimple, PushPin, Trash } from "@/shared/ui/icons";
@@ -14,6 +13,18 @@ import {
   COMPACT_POPOVER_PANEL_CLASS,
 } from "@/shared/ui/compact-popover-menu";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import {
+  SIDEBAR_ROW_ACTIVE_CLASS,
+  SIDEBAR_ROW_CLASS,
+  SIDEBAR_ROW_HIT_CLASS,
+  SIDEBAR_ROW_IDLE_CLASS,
+  SIDEBAR_ROW_MENU_CLASS,
+  SIDEBAR_ROW_OPEN_CLASS,
+  SIDEBAR_ROW_TRAILING_CLASS,
+  SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
+} from "@/shared/ui/sidebar-row";
+import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
+import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -36,6 +47,8 @@ export interface ConversationListProps {
   unreadIds: ReadonlySet<string>;
   /** Conversations with a turn still streaming or waiting in the queue. */
   busyIds: ReadonlySet<string>;
+  /** Conversations that wait for the user's answer or approval. */
+  waitingIds?: ReadonlySet<string>;
   /** The date that orders the rows, names their day groups and shows as their age. */
   sortBy?: ConversationSortField;
   /** The empty-state title; the default says that no chat exists. */
@@ -173,6 +186,7 @@ export function ConversationList({
   activeId,
   unreadIds,
   busyIds,
+  waitingIds,
   sortBy = "updatedAt",
   emptyTitle,
   onReorder,
@@ -230,6 +244,7 @@ export function ConversationList({
             active={row.id === activeId}
             unread={unreadIds.has(row.id)}
             busy={busyIds.has(row.id)}
+            waiting={waitingIds?.has(row.id) ?? false}
             age={shortAge(row[sortBy])}
             hideWorkspace={hideWorkspace}
             onMove={onReorder ? (delta) => move(row.id, delta) : undefined}
@@ -346,11 +361,21 @@ function RevealTitle({ text, from = text }: { text: string; from?: string }) {
   );
 }
 
+// Each live state's accessible name, read when the row renders so the locale is current.
+const STATUS_LABEL = {
+  question: () => msg("sidebar.chats.waiting_indicator"),
+  working: () => msg("agent.parallel.busy_indicator"),
+  unread: () =>
+    msg("auto.features.agent.panel.components.conversationdrawer.unread_indicator"),
+} as const;
+
 interface RowProps {
   row: ConversationSummary;
   active: boolean;
   unread: boolean;
   busy: boolean;
+  /** The chat waits for the user's answer or approval. */
+  waiting: boolean;
   /** The short age that shows at the row's end. */
   age: string;
   /** Hide the repository or folder name. */
@@ -420,6 +445,7 @@ function ConversationRow({
   active,
   unread,
   busy,
+  waiting,
   age,
   hideWorkspace,
   onMove,
@@ -437,6 +463,7 @@ function ConversationRow({
   // A drag that ends on the row also sends a click; that click must not open the chat.
   const dragged = React.useRef(false);
   const showUnread = unread && !active;
+  const status = chatRowStatus({ question: waiting, busy, unread, active });
   const title =
     row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
 
@@ -454,12 +481,11 @@ function ConversationRow({
     // The same box, type and spacing as an optimization row, so the two lists line up.
     <div
       className={cn(
-        "flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 py-2 text-[0.6875rem] transition-all duration-150 lg:min-h-0",
+        SIDEBAR_ROW_CLASS,
         active
-          ? "bg-sidebar-accent text-sidebar-accent-foreground"
+          ? SIDEBAR_ROW_ACTIVE_CLASS
           : cn(
-              "hover:bg-sidebar-accent/30 hover:text-foreground",
-              menuOpen && "bg-sidebar-accent/30",
+              menuOpen ? SIDEBAR_ROW_OPEN_CLASS : SIDEBAR_ROW_IDLE_CLASS,
               showUnread ? "text-foreground" : "text-muted-foreground",
             ),
       )}
@@ -480,24 +506,13 @@ function ConversationRow({
             : undefined
         }
         aria-current={active ? "page" : undefined}
-        className={cn(
-          "flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-2 overflow-hidden rounded-sm text-start lg:min-h-0",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-        )}
+        className={cn(SIDEBAR_ROW_HIT_CLASS, "cursor-pointer focus-visible:outline-none")}
       >
-        {busy ? (
-          <span aria-label={msg("agent.parallel.busy_indicator")} className="shrink-0">
-            <PingDot size="sm" tone="agent" />
+        {status && (
+          // Touch keeps the menu button at the row's end, so the live mark leads the title there.
+          <span className="hidden shrink-0 any-pointer-coarse:inline-flex">
+            <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
           </span>
-        ) : (
-          showUnread && (
-            <span
-              aria-label={msg(
-                "auto.features.agent.panel.components.conversationdrawer.unread_indicator",
-              )}
-              className="size-1.5 shrink-0 rounded-full bg-primary-fill"
-            />
-          )
         )}
         <span className="block min-w-0 flex-1 truncate font-medium leading-tight" title={title}>
           <RevealTitle text={title} from={titleBeforeRename} />
@@ -511,16 +526,21 @@ function ConversationRow({
             {workspaceShortName(row.workspace)}
           </span>
         )}
-        {row.source === "hosted" && (
-          <span className="shrink-0 rounded border border-border px-1 text-[0.625rem] font-medium text-muted-foreground">
-            {msg("agent.web_chat.tag")}
-          </span>
-        )}
         {row.pinned && (
           <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
         )}
-        <span className="shrink-0 text-[0.625rem] tabular-nums text-muted-foreground/70">
-          {age}
+        <span
+          className={cn(
+            SIDEBAR_ROW_TRAILING_CLASS,
+            "text-[0.625rem] tabular-nums text-muted-foreground/70",
+            menuOpen && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
+          )}
+        >
+          {status ? (
+            <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+          ) : (
+            age
+          )}
         </span>
       </button>
       <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
@@ -533,7 +553,7 @@ function ConversationRow({
               e.stopPropagation();
             }}
             autoTooltip={false}
-            className="shrink-0 text-muted-foreground hover:text-foreground"
+            className={SIDEBAR_ROW_MENU_CLASS}
             aria-label={msg("auto.features.agent.panel.components.conversationdrawer.row_menu")}
           >
             <DotsThree

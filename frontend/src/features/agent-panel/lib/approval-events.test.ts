@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { dispatchGeneralistEvent } from "./stream-events.ts";
 import type { GeneralistAgentHandlers } from "./stream.ts";
 import type { ApprovalResolvedPayload, PendingApprovalPayload } from "./types.ts";
-import { deniedCount, withAutoReviewDenied } from "../../../shared/ui/agent/denied-count.ts";
+import { deniedCount, withApprovalResolved, withAutoReviewDenied } from "../../../shared/ui/agent/denied-count.ts";
 
 /** Dispatch one event and return what the approval handlers got. */
 function dispatch(event: string, data: Record<string, unknown>) {
@@ -61,6 +61,27 @@ void test("a resolution carries the scope, the note and the denial flag", () => 
 void test("the turn header counts only the calls the auto-review stopped", () => {
   assert.equal(deniedCount([{}, { autoReviewDenied: true }, { autoReviewDenied: false }, { autoReviewDenied: true }]), 2);
   assert.equal(deniedCount([]), 0);
+});
+
+void test("only a decline by the user marks the call userDeclined, and the tool end keeps the mark", () => {
+  const call = (id: string) => ({ id, tool: "exec_command", reason: "", status: "running" as const, startedAt: 0, endedAt: null });
+  const turn = [
+    { role: "user", content: "Clean it" },
+    { role: "assistant", content: "", toolCalls: [call("a")] },
+  ];
+  const mark = (ev: { approved: boolean; auto_review_denied?: boolean }) =>
+    withApprovalResolved(turn, { id: "a", ...ev })[1]?.toolCalls?.[0];
+  assert.equal(mark({ approved: false })?.userDeclined, true);
+  assert.equal(mark({ approved: true })?.userDeclined, undefined);
+  const auto = mark({ approved: false, auto_review_denied: true });
+  assert.equal(auto?.userDeclined, undefined);
+  assert.equal(auto?.autoReviewDenied, true);
+  assert.equal(withApprovalResolved(turn, { id: "missing", approved: false }), turn);
+  // The tool end spreads the call, as finishToolCall does, so the mark stays.
+  const declined = withApprovalResolved(turn, { id: "a", approved: false });
+  const ended = { ...declined[1]!.toolCalls![0]!, status: "error" as const, endedAt: 1 };
+  assert.equal(ended.userDeclined, true);
+  assert.equal(withApprovalResolved(declined, { id: "a", approved: false }), declined);
 });
 
 void test("'Approve anyway' clears the denial, so the header counts only calls that did not run", () => {

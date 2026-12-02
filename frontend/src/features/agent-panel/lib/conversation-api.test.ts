@@ -42,12 +42,19 @@ test("toSummary reads a GitHub repository and a local folder as the chat's works
   assert.deepEqual(
     toSummary({ ...ROW, workspace: { repo_provider: "github", repository: "acme/ranker", repo_path: null } })
       .workspace,
-    { provider: "github", repository: "acme/ranker", path: null },
+    { provider: "github", repository: "acme/ranker", path: null, branch: null },
+  );
+  assert.deepEqual(
+    toSummary({
+      ...ROW,
+      workspace: { repo_provider: "github", repository: "acme/ranker", repo_path: null, repo_branch: "dev" },
+    }).workspace,
+    { provider: "github", repository: "acme/ranker", path: null, branch: "dev" },
   );
   assert.deepEqual(
     toSummary({ ...ROW, workspace: { repo_provider: "local", repository: null, repo_path: "/Users/me/ranker" } })
       .workspace,
-    { provider: "local", repository: null, path: "/Users/me/ranker" },
+    { provider: "local", repository: null, path: "/Users/me/ranker", branch: null },
   );
 });
 

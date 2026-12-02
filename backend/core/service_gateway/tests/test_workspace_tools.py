@@ -41,6 +41,7 @@ from core.service_gateway.agents.generalist import (
     _screen_problems,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
+    environment_tool,
     screen_nav_tools,
     screen_tools,
     tools_for,
@@ -2045,6 +2046,62 @@ async def test_the_agent_reads_a_local_folder_and_never_sees_env_content(
     assert read == "   1 x = 1"
     assert "error" in env
     assert "SECRET" not in str(env)
+
+
+@pytest.mark.asyncio
+async def test_a_plain_chat_reads_its_bound_folder_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A chat with no setup screen gets the two read tools on its folder; an unbound chat gets them only if it can move."""
+    _local_folder(monkeypatch, tmp_path)
+    bound = {"repo_provider": "local", "repo_path": str(tmp_path)}
+    turn = _TurnAuthoringFlag()
+
+    tools = _tools(bound, turn)
+    unbound = build_workspace_tools(WizardState(), turn, github_token=None)
+    movable = build_workspace_tools(WizardState(), turn, github_token=None, movable=True)
+
+    assert list(tools) == [LIST_REPO_TOOL, READ_REPO_TOOL]
+    assert "app.py" in await tools[LIST_REPO_TOOL].acall()
+    assert unbound == []
+    assert [tool.name for tool in movable] == [LIST_REPO_TOOL, READ_REPO_TOOL]
+
+
+@pytest.mark.asyncio
+async def test_set_environment_points_the_same_turns_reads_at_the_new_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """After the agent moves an unbound chat to a folder, its read tools read that folder in the same turn."""
+    _local_folder(monkeypatch, tmp_path)
+    turn = _TurnAuthoringFlag()
+    reads = {tool.name: tool for tool in build_workspace_tools(WizardState(), turn, github_token=None, movable=True)}
+    stored: list[dict[str, Any] | None] = []
+
+    def change(raw: dict[str, Any] | None) -> dict[str, Any]:
+        """Store the binding as the router does, with every field present."""
+        stored.append(raw)
+        return {"workspace": {"repository": None, "repo_branch": None, **(raw or {})}}
+
+    tool = environment_tool(turn, change)
+
+    assert await tool.acall(kind="desk") == {"error": "kind must be folder, repository or none."}
+    moved = await tool.acall(kind="folder", target=str(tmp_path))
+
+    assert stored == [{"repo_provider": "local", "repo_path": str(tmp_path)}]
+    assert moved["workspace"]["repo_path"] == str(tmp_path)
+    assert "app.py" in await reads[LIST_REPO_TOOL].acall()
+
+
+@pytest.mark.asyncio
+async def test_set_environment_returns_a_refusal_and_keeps_the_turn_unchanged() -> None:
+    """A refused change reaches the agent as its reason, and the turn's reads keep their source."""
+    turn = _TurnAuthoringFlag()
+    tool = environment_tool(turn, lambda _raw: {"error": "The chat is not saved yet."})
+
+    assert await tool.acall(kind="repository", target="octo/app", branch="dev") == {
+        "error": "The chat is not saved yet."
+    }
+    assert turn.wizard_patch == {}
 
 
 @pytest.mark.asyncio
