@@ -14,10 +14,10 @@ from core.exceptions import ServiceError
 from ..harness import GatewayConfig, harness_entry
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
-from ..harnesses.codex import CODEX_CONFIG, CODEX_EFFORTS, CODEX_VERSION, SPEC
+from ..harnesses.codex import CODEX_EFFORTS, CODEX_VERSION, SPEC
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
-_CONFIG = CODEX_CONFIG
+_CONFIG = ".app/codex/config.toml"
 # A stand-in ``codex`` binary: it records its home, its arguments and the config it finds there, and calls no model.
 _FAKE_CODEX = f"""#!/bin/sh
 [ "$1" = --version ] && {{ echo "codex-cli {CODEX_VERSION}"; exit 0; }}
@@ -113,9 +113,8 @@ def test_codex_config_is_relative_to_the_harness_folder_not_the_tree() -> None:
     """Key the only config file under the harness folder, so no Codex state enters a version (SKY-1098)."""
     launch = SPEC.launch("m", _GATEWAY)
 
-    assert list(launch.files) == ["codex/config.toml"]
-    assert all(not name.startswith((".", "/")) for name in launch.files)
-    assert f'CODEX_HOME="${ENV_HARNESS_DIR}/codex" codex exec' in launch.run_command
+    assert list(launch.files) == [_CONFIG]
+    assert f'CODEX_HOME="${ENV_HARNESS_DIR}/.app/codex" codex exec' in launch.run_command
 
 
 def test_codex_config_sends_model_calls_to_the_gateway_responses_api() -> None:
@@ -152,7 +151,7 @@ def test_codex_run_command_reads_its_home_from_the_harness_folder(tmp_path: Path
         ["bash", "-c", launch.run_command], cwd=workspace, env=env, capture_output=True, text=True, check=True
     )
 
-    assert (record / "home").read_text().strip() == str(harness_dir / "codex")
+    assert (record / "home").read_text().strip() == str(harness_dir / ".app" / "codex")
     assert tomllib.loads((record / "config.toml").read_text())["model_reasoning_effort"] == "high"
     args = (record / "args").read_text().splitlines()
     assert args[-1] == "Make the tests pass."
@@ -181,6 +180,6 @@ def test_codex_harness_entry_writes_the_box_url_into_the_config_at_run_time(tmp_
     config = tomllib.loads((tmp_path / "record" / "config.toml").read_text())
     assert config["model_providers"]["app"]["base_url"] == "http://127.0.0.1:9/v1"
     assert config["model_reasoning_effort"] == "low"
-    assert (tmp_path / "record" / "home").read_text().strip() == str(tmp_path / "harness" / "codex")
+    assert (tmp_path / "record" / "home").read_text().strip() == str(tmp_path / "harness" / ".app" / "codex")
     assert sorted(path.name for path in (tmp_path / "repo").iterdir()) == ["TASK.md"]
-    assert "box-key" not in (tmp_path / "harness" / "codex" / "config.toml").read_text()
+    assert "box-key" not in (tmp_path / "harness" / _CONFIG).read_text()

@@ -13,7 +13,6 @@ from .base import (
     _GUARD_CODEX_COPY,
     _PROMPT_ARG,
     ENV_API_KEY,
-    ENV_HARNESS_DIR,
     PROVIDER,
     GatewayConfig,
     HarnessLaunch,
@@ -30,10 +29,6 @@ CODEX_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # Codex 0.153.0 waits 30 s for an MCP server to start and list its tools. The
 # relay adds a hop to the parent, so each server gets more time.
 _MCP_STARTUP_TIMEOUT_SEC = 60
-# Codex reads its config and writes its sessions and logs in ``CODEX_HOME``. The folder is under the harness step's
-# folder, outside the repository tree, so none of that state enters a version (SKY-1098).
-CODEX_CONFIG = "codex/config.toml"
-_CODEX_HOME = f'"${ENV_HARNESS_DIR}/codex"'
 
 
 def _codex_launch(
@@ -97,12 +92,12 @@ def _codex_launch(
     return HarnessLaunch(
         instructions_file="AGENTS.md",
         install_command=_npm_install("codex", "@openai/codex", CODEX_VERSION),
-        files={CODEX_CONFIG: config_toml},
+        files={".app/codex/config.toml": config_toml},
         run_command=(
             f"{_GUARD_CODEX_COPY}"
             # Codex skips a new hooks.json hook until it is trusted, so the guard
             # needs the trust flag; without the guard no repository hook gets it.
-            f"CODEX_HOME={_CODEX_HOME} codex exec --skip-git-repo-check "
+            'CODEX_HOME="$APP_HARNESS_DIR/.app/codex" codex exec --skip-git-repo-check '
             # The sandbox run still sent web_search with only the config setting
             # (SKY-529 check 8); a -c override wins over every config layer.
             "-c 'web_search=\"disabled\"' -c features.multi_agent=false "
