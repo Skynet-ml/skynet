@@ -1,20 +1,38 @@
 """Tests for repository Best-of-N, where each sample is one harness step (SKY-1094).
 
-The tests use a fake harness proposer behind ``ctx.propose`` and a fake scorer over tree ids: no box, no network and no paid call.
+Most tests use a fake harness proposer behind ``ctx.propose`` and a fake scorer over tree ids. The loop tests use a
+real engine loop over a SQLite file, the local object store and local subprocess boxes. No test uses the network or
+makes a paid call.
 """
 
 from __future__ import annotations
 
+import shlex
 import threading
 import time
+from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import litellm
 import pytest
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
+from core.billing.budgets import BudgetService
+from core.billing.usage_tags import usage_scope
 from core.constants import PROGRESS_CANDIDATE
 from core.exceptions import ServiceError
+from core.service_gateway.optimization.budget_stop import BudgetReached
+from core.storage.models import AgentStepModel, Base, BillingCustomerModel, JobModel
+from core.storage.object_store import LocalObjectStore
+from core.storage.step_log_store import StepLogStore
+from core.storage.tree_store import TreeEntry, TreeStore
+from core.storage.workspace_store import WorkspaceStore
+from core.worker.actors import User
+from core.worker.engine_loop import ROOT_AGENT_ID, EngineLoop
 
 from .. import best_of_n
 from ..best_of_n import BestOfNEngine
@@ -22,7 +40,9 @@ from ..harness import GatewayConfig
 from ..harness_bridge import hidden_hashes
 from ..native_runtime import NativeOptions
 from ..protocol import EngineContext, EvalServer, RepoSeed, Task
-from ..sandbox_contract import CommandResult
+from ..sandbox import LocalSubprocessRuntime, SandboxSpec
+from ..sandbox_contract import CommandResult, SandboxSession
+from ..tree_sandbox import RuntimeBoxSource
 
 _SEED_TREE = "seed-tree"
 _CASES = [{"id": "a"}, {"id": "b"}]
@@ -397,6 +417,95 @@ def test_a_patch_seed_that_does_not_apply_fails_before_any_step(tmp_path: Path) 
     assert harness.calls == []
 
 
+def test_no_harness_step_starts_when_the_budget_cannot_score_all_its_cases(tmp_path: Path) -> None:
+    """With 2 cases and 7 scorer runs, three samples fit; a fourth paid step would lose its sample, so it never runs."""
+    harness = _Harness(["one-tree", "two-tree", "three-tree", "four-tree"])
+    scored: list[tuple[Any, Any]] = []
+
+    result = BestOfNEngine().run(
+        Task("", cases=list(_CASES)),
+        EvalServer(
+            _scorer({"one-tree": 1.0, "two-tree": 2.0, "three-tree": 3.0, "four-tree": 4.0}, scored), max_evals=7
+        ),
+        _context(tmp_path, harness),
+    )
+
+    assert len(harness.calls) == 3
+    assert len(scored) == 6
+    assert (result.best_candidate, result.best_score) == ("three-tree", 3.0)
+
+
+def test_the_stop_score_ends_the_harness_samples(tmp_path: Path) -> None:
+    """The first sample that reaches the stop score ends the run; no later step runs."""
+    harness = _Harness(["one-tree", "two-tree", "three-tree"])
+
+    result = BestOfNEngine().run(
+        Task("", cases=list(_CASES)),
+        EvalServer(_scorer({"one-tree": 1.0, "two-tree": 3.0, "three-tree": 9.0}), max_evals=10),
+        _context(tmp_path, harness, stop_at_score=2.0),
+    )
+
+    assert len(harness.calls) == 2
+    assert (result.best_candidate, result.best_score) == ("two-tree", 3.0)
+
+
+def test_a_budget_that_runs_out_in_a_sample_keeps_the_best_complete_sample(tmp_path: Path) -> None:
+    """Another lane spends the shared budget while a sample is scored; that partial sample does not win."""
+    harness = _Harness(["one-tree", "two-tree", "three-tree"])
+    server: EvalServer
+
+    def score(candidate: Any, case: Any = None) -> tuple[float | None, dict[str, Any]]:
+        """Score a tree; the first case of the second sample spends the rest of the budget.
+
+        Args:
+            candidate: The tree id.
+            case: The case.
+
+        Returns:
+            The tree's score.
+        """
+        if candidate == "two-tree":
+            while server.remaining > 0:
+                server.charge(None, 0.0)
+        return {"one-tree": 1.0, "two-tree": 9.0}[candidate], {}
+
+    server = EvalServer(score, max_evals=10)
+    result = BestOfNEngine().run(Task("", cases=list(_CASES)), server, _context(tmp_path, harness))
+
+    assert len(harness.calls) == 2
+    assert (result.best_candidate, result.best_score) == ("one-tree", 1.0)
+
+
+def test_a_platform_budget_stop_keeps_the_best_harness_sample(tmp_path: Path) -> None:
+    """The wallet stops the run in the second sample; the stop carries the first sample as its result."""
+    harness = _Harness(["one-tree", "two-tree", "three-tree"])
+
+    def score(candidate: Any, case: Any = None) -> tuple[float | None, dict[str, Any]]:
+        """Score a tree; the second sample hits the platform budget.
+
+        Args:
+            candidate: The tree id.
+            case: The case.
+
+        Returns:
+            The tree's score.
+
+        Raises:
+            BudgetReached: For the second sample.
+        """
+        if candidate == "two-tree":
+            raise BudgetReached("budget")
+        return 1.0, {}
+
+    with pytest.raises(BudgetReached) as stop:
+        BestOfNEngine().run(Task("", cases=list(_CASES)), EvalServer(score, max_evals=10), _context(tmp_path, harness))
+
+    assert len(harness.calls) == 2
+    assert stop.value.result is not None
+    assert (stop.value.result.best_candidate, stop.value.result.best_score) == ("one-tree", 1.0)
+    assert stop.value.evidence["selection_scope"] == "training"
+
+
 def test_each_scored_sample_streams_its_tree_as_a_candidate(tmp_path: Path) -> None:
     """The candidate events carry the harness step's tree id."""
     harness = _Harness(["one-tree", "two-tree"])
@@ -420,3 +529,333 @@ def test_a_repository_run_with_no_harness_step_is_refused(tmp_path: Path) -> Non
 
     with pytest.raises(ServiceError, match="only on the worker engine loop"):
         BestOfNEngine().run(Task("", cases=list(_CASES)), EvalServer(_scorer({}), max_evals=2), ctx)
+
+
+_RUN_ID = "run-1"
+_SPEC = SandboxSpec(lifetime_seconds=60, allowed_hosts=(), operation_key="op")
+_METRIC = "wc -c < outputs/answer.txt"
+_HIDDEN_PATHS = ("metric_secret.txt",)
+
+
+class _WorkerDiedError(BaseException):
+    """The worker dies in a harness step: like a kill, no handler of ``Exception`` sees it."""
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Iterator[Engine]:
+    """Yield a SQLite file engine with a funded wallet for ``alice`` and the running job ``run-1``.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+
+    Yields:
+        The engine.
+    """
+    database = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}", connect_args={"timeout": 30})
+    Base.metadata.create_all(database)
+    with Session(database) as session:
+        session.add(
+            BillingCustomerModel(
+                username="alice", stripe_customer_id="local-alice", balance_cents=10_000, grant_remaining=0
+            )
+        )
+        session.add(JobModel(optimization_id=_RUN_ID, username="alice", status="running", execution_generation=1))
+        session.commit()
+    yield database
+    database.dispose()
+
+
+@pytest.fixture
+def step_log(engine: Engine, tmp_path: Path) -> Iterator[StepLogStore]:
+    """Yield a step log with a short flush window, since each step waits until it is durable.
+
+    Args:
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+
+    Yields:
+        The step log.
+    """
+    store = StepLogStore(engine, LocalObjectStore(tmp_path / "objects"), "worker-1", flush_window_seconds=0.02)
+    yield store
+    store.close()
+
+
+@pytest.fixture
+def trees(step_log: StepLogStore) -> TreeStore:
+    """Return a tree store over the step log.
+
+    Args:
+        step_log: The step log.
+
+    Returns:
+        The tree store.
+    """
+    return TreeStore(step_log)
+
+
+@pytest.fixture
+def owner(engine: Engine) -> tuple[User, int]:
+    """Return alice with a run budget on her workspace, and the budget's generation.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The user and the budget generation.
+    """
+    budgets = BudgetService(engine=engine)
+    budget = budgets.create("alice", 1_000, idempotency_key="workspace-budget")
+    budget = budgets.attach_to_job(budget.id, "alice", _RUN_ID, expected_revision=budget.revision)
+    alice = User("alice", engine=engine, budgets=budgets)
+    WorkspaceStore(engine).set_budget(alice.workspace().id, budget.id)
+    return alice, budget.generation
+
+
+class _CountingSource(RuntimeBoxSource):
+    """Open a local box for each acquire, and count the boxes that each agent opened."""
+
+    def __init__(self, opened: Counter[str]) -> None:
+        """Bind the source to the shared counter.
+
+        Args:
+            opened: The boxes opened, by agent id.
+        """
+        super().__init__(LocalSubprocessRuntime(), _SPEC)
+        self._opened = opened
+
+    def acquire(self, agent_id: str, grants: Any) -> SandboxSession:
+        """Open a box and count it.
+
+        Args:
+            agent_id: The agent that runs the step.
+            grants: The step's grants.
+
+        Returns:
+            The box.
+        """
+        self._opened[agent_id] += 1
+        return super().acquire(agent_id, grants)
+
+
+class _LoopHarness:
+    """A fake harness step on the loop: each call writes the next answer in one committed command step."""
+
+    def __init__(self, answers: list[str], *, die_at: int | None = None) -> None:
+        """Keep the answers that the steps write, in order.
+
+        Args:
+            answers: The answer of each step.
+            die_at: The index of the call in which the worker dies; ``None`` never dies.
+        """
+        self.answers = answers
+        self.die_at = die_at
+        self.calls = 0
+
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str) -> str:
+        """Write the next answer over the start tree.
+
+        Args:
+            ctx: The engine context.
+            task_text: Not used.
+            tree: The tree the step starts from.
+
+        Returns:
+            The tree after the step.
+
+        Raises:
+            _WorkerDiedError: In the call at ``die_at``.
+        """
+        if self.calls == self.die_at:
+            raise _WorkerDiedError
+        answer = self.answers[self.calls]
+        self.calls += 1
+        assert ctx.run_command is not None
+        _, after = ctx.run_command(tree, f"printf %s {shlex.quote(answer)} > answer.txt", ())
+        return after
+
+
+def _file_tree(trees: TreeStore, files: dict[str, str]) -> str:
+    """Store flat files as one tree.
+
+    Args:
+        trees: The tree store.
+        files: The file text by name.
+
+    Returns:
+        The tree id.
+    """
+    return trees.put_tree(
+        _RUN_ID, [TreeEntry(name, "file", trees.put_blob(_RUN_ID, text.encode())) for name, text in files.items()]
+    )
+
+
+def _engine_loop(
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    *,
+    generation: int,
+) -> tuple[EngineLoop, Counter[str]]:
+    """Start the run at a generation and build a loop over local boxes.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        generation: The job's execution generation.
+
+    Returns:
+        The loop and its count of opened boxes by agent id.
+    """
+    user, budget_generation = owner
+    run = user.workspace().start_run(
+        _RUN_ID,
+        step_log=step_log,
+        execution_generation=generation,
+        budget_generation=budget_generation,
+        grant_list_id="grants-1",
+        chunk_cents=10,
+        lease_slices=4,
+    )
+    opened: Counter[str] = Counter()
+    loop = EngineLoop(
+        run,
+        engine=engine,
+        trees=trees,
+        candidates=_CountingSource(opened),
+        metrics=_CountingSource(opened),
+        model=lambda prompt, tools: pytest.fail("a repository Best-of-N sample makes no model call of its own"),
+        model_max_cents=2,
+        run_dir=tmp_path / f"loop-{generation}",
+        hidden_hashes=hidden_hashes(_HIDDEN_PATHS),
+    )
+    return loop, opened
+
+
+def _run_on_loop(loop: EngineLoop, repo_tree: str, metric_tree: str, harness: _LoopHarness, seed: str = "") -> Any:
+    """Run repository Best-of-N on the loop, with two cases and room for two samples.
+
+    Args:
+        loop: The engine loop.
+        repo_tree: The repository seed tree.
+        metric_tree: The metric's tree.
+        harness: The fake harness step.
+        seed: The run's seed: empty, or a patch from a continuous run.
+
+    Returns:
+        The engine's result.
+    """
+
+    def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
+        """Measure the sample tree's answer in a metric box.
+
+        Args:
+            loop: The engine loop.
+            candidate: The sample's tree id.
+            case: Not used.
+
+        Returns:
+            The answer's length and no side information.
+        """
+        return loop.score(str(candidate), metric_tree, _METRIC), {}
+
+    repo_seed = RepoSeed(repo_tree, editable_paths=("answer.txt",), hidden_hashes=hidden_hashes(_HIDDEN_PATHS))
+    ctx = loop.context(
+        native_options=NativeOptions("vercel", "model", GatewayConfig("", ""), 1.0),
+        repo_seed=repo_seed,
+        proposer=harness,
+    )
+    return BestOfNEngine().run(
+        Task(seed, objective="longer answer", cases=list(_CASES)), loop.server(score, max_evals=4), ctx
+    )
+
+
+def _steps(engine: Engine, agent_id: str = ROOT_AGENT_ID) -> list[tuple[str, int]]:
+    """Return an agent's committed steps.
+
+    Args:
+        engine: The database.
+        agent_id: The agent.
+
+    Returns:
+        ``(kind, execution_generation)`` for each step, in order.
+    """
+    with Session(engine) as session:
+        rows = session.execute(
+            select(AgentStepModel.kind, AgentStepModel.execution_generation)
+            .where(AgentStepModel.run_id == _RUN_ID, AgentStepModel.agent_id == agent_id)
+            .order_by(AgentStepModel.seq)
+        )
+        return [(row.kind, row.execution_generation) for row in rows]
+
+
+def test_a_killed_repository_run_resumes_and_repeats_no_committed_sample(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """Kill the worker in the second harness step, then resume on a new generation.
+
+    The seed-patch command, the first harness step and its scorer steps come back from the log with no box.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    repo_tree = _file_tree(trees, {"answer.txt": "old\n", "metric_secret.txt": "hidden"})
+    metric_tree = _file_tree(trees, {"metric.txt": "len"})
+    first, first_opened = _engine_loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    first_harness = _LoopHarness(["aa", "unused"], die_at=1)
+    with pytest.raises(_WorkerDiedError):
+        _run_on_loop(first, repo_tree, metric_tree, first_harness, _CONTINUOUS_PATCH)
+    # One seed-patch command, one harness command and two metric commands.
+    one_sample = ["command"] * 4
+    assert [kind for kind, _ in _steps(engine)] == one_sample
+    assert sum(first_opened.values()) == 4
+
+    with Session(engine) as session:
+        session.execute(update(JobModel).where(JobModel.optimization_id == _RUN_ID).values(execution_generation=2))
+        session.commit()
+    loop, opened = _engine_loop(owner, engine, step_log, trees, tmp_path, generation=2)
+    harness = _LoopHarness(["aa", "bbbb"])
+    result = _run_on_loop(loop, repo_tree, metric_tree, harness, _CONTINUOUS_PATCH)
+
+    assert result.best_score == 4.0
+    assert harness.calls == 2
+    # Only the second harness step and its two metric commands open a box.
+    assert sum(opened.values()) == 3
+    steps = _steps(engine)
+    assert [kind for kind, _ in steps] == one_sample + ["command"] * 3
+    assert [generation for _, generation in steps] == [1] * 4 + [2] * 3
+
+
+def test_a_best_of_n_lane_commits_its_harness_and_scorer_steps_to_its_own_agent(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """The harness step runs in the engine's own thread, so its steps go to the lane's agent.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    repo_tree = _file_tree(trees, {"answer.txt": "old\n", "metric_secret.txt": "hidden"})
+    metric_tree = _file_tree(trees, {"metric.txt": "len"})
+    loop, opened = _engine_loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    lane = f"{ROOT_AGENT_ID}/explore-best_of_n"
+
+    with usage_scope(lane="explore-best_of_n"):
+        result = _run_on_loop(loop, repo_tree, metric_tree, _LoopHarness(["aa", "bbbb"]))
+
+    assert result.best_score == 4.0
+    assert [kind for kind, _ in _steps(engine, lane)] == ["command"] * 6
+    assert sum(opened.values()) == 6
+    assert _steps(engine) == []

@@ -1,4 +1,8 @@
-"""Run the pinned upstream Best-of-N engine through Skynet's model transport."""
+"""Run Best-of-N: the pinned upstream engine for a run with no repository, and a local loop for a repository run.
+
+A run with no repository runs the upstream Best-of-N engine through Skynet's model transport. A repository run uses
+a small local copy of the upstream loop, in which each sample is one harness step (SKY-1094).
+"""
 
 from __future__ import annotations
 
@@ -239,10 +243,12 @@ def _harness_samples(upstream: UpstreamEvalServer, ctx: EngineContext, task_text
     """
     budget = upstream.budget
     examples = upstream.task.train_set or upstream.task.val_set
+    per_sample = max(1, len(examples))
     best_score = -math.inf
     best_candidate = seed_as_text(upstream.task.seed_candidate)
     log: list[dict[str, Any]] = []
-    while budget.remaining is None or budget.remaining > 0:
+    # A harness step is a full paid agent session, so it starts only when the budget can score all its cases.
+    while budget.remaining is None or budget.remaining >= per_sample:
         tree = ctx.propose(task_text, start)
         if tree == start:
             log.append({"sample": len(log) + 1, "unchanged": True})
