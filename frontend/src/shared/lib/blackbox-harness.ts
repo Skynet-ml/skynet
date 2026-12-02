@@ -28,6 +28,12 @@ export const BLACKBOX_HARNESSES: readonly BlackboxHarness[] = [
   "code_puppy",
 ];
 
+/**
+ * The harness the server runs when the request names none and the repository
+ * has no `[proposer] entry`. The backend default is Pi from SKY-1090 on.
+ */
+export const DEFAULT_HARNESS: BlackboxHarness = "pi";
+
 // Each harness module's `supported_efforts` in the backend. A harness that is
 // not listed declares none, which the backend reads as "every level".
 const HARNESS_EFFORTS: Partial<Record<BlackboxHarness, readonly string[]>> = {

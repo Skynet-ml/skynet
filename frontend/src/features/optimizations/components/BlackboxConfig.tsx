@@ -27,7 +27,7 @@ import {
   Wallet,
   Wrench,
 } from "@/shared/ui/icons";
-import { harnessLabel } from "@/shared/lib/blackbox-harness";
+import { DEFAULT_HARNESS, harnessLabel } from "@/shared/lib/blackbox-harness";
 import { SandboxProviderIcon, sandboxProviderLabel } from "@/shared/lib/sandbox-provider";
 import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
@@ -147,7 +147,7 @@ function MiniGrid({ rows }: { rows: ConfigRow[] }) {
 
 /**
  * The harness a run's proposer uses. A stored run omits a harness it did not
- * choose (SKY-753), so this is Codex, or "custom" when the stored environment
+ * choose (SKY-753), so this is the server default (Pi), or "custom" when the stored environment
  * record names the contract file's `[proposer] entry` command. Before staging,
  * a repository run may still get that command, so it shows no harness yet.
  */
@@ -158,7 +158,7 @@ export function runProposerHarness(
   if (!proposer) return null;
   if (proposer.harness) return proposer.harness;
   if (target.repo?.environment?.proposer_entry) return "custom";
-  return target.repo && !target.repo.environment ? null : "codex";
+  return target.repo && !target.repo.environment ? null : DEFAULT_HARNESS;
 }
 
 // Marks where the command goes in the translated row text.

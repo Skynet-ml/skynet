@@ -17,8 +17,14 @@ registerHooks({
   },
 });
 
-const { BLACKBOX_HARNESSES, effortHarness, harnessEfforts, harnessLabel, keepHarnessEffort } =
-  await import("../blackbox-harness.ts");
+const {
+  BLACKBOX_HARNESSES,
+  DEFAULT_HARNESS,
+  effortHarness,
+  harnessEfforts,
+  harnessLabel,
+  keepHarnessEffort,
+} = await import("../blackbox-harness.ts");
 
 const REPO = new URL("../../../../../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, REPO), "utf8");
@@ -47,6 +53,20 @@ test("the picker offers every harness the backend accepts, in its order, minus c
     BLACKBOX_HARNESSES,
     order.filter((id) => id !== "custom"),
   );
+});
+
+test("Pi is the default harness: the picker offers it first, with Pi's effort levels", () => {
+  assert.equal(DEFAULT_HARNESS, "pi");
+  assert.equal(BLACKBOX_HARNESSES[0], DEFAULT_HARNESS);
+  assert.deepEqual(harnessEfforts(DEFAULT_HARNESS), [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]);
 });
 
 test("every harness has a label in the base and English catalogs", () => {
