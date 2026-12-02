@@ -45,13 +45,16 @@ from .protocol import (
     engine_score,
     score_batch,
 )
-from .repo_tree import EXPLOITS_DIR, inside
+from .repo_tree import EXPLOITS_DIR, inside, patch_paths, with_git_headers
+from .repo_workspace import GIT
 from .upstream import GEPA_SOURCE
 
 logger = logging.getLogger(__name__)
 _FEEDBACK_RECORDS = 5
 # The file that holds a text version while the harness edits it.
 _TEXT_FILE = "candidate.txt"
+# The seed patch goes into the seed tree under this name for one step, and the step removes it.
+_SEED_PATCH = ".skynet-gepa-seed.patch"
 _Found = TypeVar("_Found")
 
 
@@ -332,16 +335,14 @@ class _HarnessProposer:
     ``_TEXT_FILE`` in a new tree, the harness edits that file, and the file's new text is the new version.
     """
 
-    def __init__(self, ctx: EngineContext, propose: Callable[[str, str], str], task: Task) -> None:
-        """Record the loop's calls, the repository seed with its path rules, and the task.
+    def __init__(self, ctx: EngineContext, task: Task) -> None:
+        """Record the loop's context, the repository seed with its path rules, and the task.
 
         Args:
-            ctx: The loop's engine context.
-            propose: The loop's harness step: it takes the task text and a tree id and gives the edited tree id.
+            ctx: The loop's engine context, with the run's harness proposer.
             task: The task, for its seed, goal and background.
         """
         self.ctx = ctx
-        self.propose = propose
         self.seed: RepoSeed | None = ctx.repo_seed
         self.task = task
         self.failure: Exception | None = None
@@ -355,36 +356,71 @@ class _HarnessProposer:
             task: The task.
 
         Returns:
-            The proposer, or ``None`` when the context has no ``propose`` or lacks a call the version kind needs.
+            The proposer, or ``None`` when the context has no harness proposer or lacks a call the version kind
+            needs.
         """
         calls = (ctx.list_files, ctx.file_ids) if ctx.repo_seed is not None else (ctx.put_files, ctx.read_file)
-        if ctx.propose is None or any(call is None for call in calls):
+        if ctx.proposer is None or any(call is None for call in calls):
             return None
-        return cls(ctx, ctx.propose, task)
+        return cls(ctx, task)
 
     def start(self) -> Any:
         """Return the version GEPA starts from.
 
-        For a repository, Auto's continuation gives the winner's tree id as the task's seed. The check reads the
-        tree store with no box and no step, and a tree id is the hash of its content, so a resume makes the same
-        choice.
+        For a repository, Auto's continuation gives the winner's tree id as the task's seed, and a continuous
+        check or the user gives a patch against the run's seed. The tree check reads the tree store with no box
+        and no step. A patch becomes a tree in committed steps, and a tree id is the hash of its content, so a
+        resume makes the same choice.
 
         Returns:
-            The task's seed text in text mode. For a repository, the task's seed tree id, or the run's seed tree
-            when the task's seed is empty.
+            The task's seed text in text mode. For a repository, the task's seed tree id, the seed patch applied
+            to the run's seed tree, or the run's seed tree when the task's seed is empty.
 
         Raises:
-            ServiceError: When a repository task's seed is not empty and is not a tree that the run can see.
+            ServiceError: When a repository task's seed is not empty, is not a tree that the run can see, and is
+                not a patch that applies to the run's seed tree within the path rules.
         """
         seed = self.task.seed_candidate
         if self.seed is None:
             return seed
         if seed is None or seed == "":
             return self.seed.tree_id
-        if not isinstance(seed, str) or _unless_unseen(self.ctx.list_files, seed, "") is None:
-            # A silent fallback would optimize the run's seed in place of the version that the caller gave.
+        if isinstance(seed, str) and _unless_unseen(self.ctx.list_files, seed, "") is not None:
+            return seed
+        if isinstance(seed, str) and patch_paths(with_git_headers(seed)):
+            return self.applied(seed)
+        # A silent fallback would optimize the run's seed in place of the version that the caller gave.
+        raise ServiceError("The GEPA seed is not a version of this run.")
+
+    def applied(self, patch: str) -> str:
+        """Apply a seed patch to the run's seed tree in one committed command step.
+
+        Args:
+            patch: The seed patch, as a continuous check or the user gives it.
+
+        Returns:
+            The tree with the patch applied.
+
+        Raises:
+            ServiceError: When the loop cannot run a command, the patch does not apply, or it changes a path
+                that the path rules protect.
+        """
+        assert self.seed is not None
+        if self.ctx.run_command is None or self.ctx.put_files is None:
             raise ServiceError("The GEPA seed is not a version of this run.")
-        return seed
+        base = self.ctx.put_files({_SEED_PATCH: with_git_headers(patch).encode()}, self.seed.tree_id)
+        # The patch file leaves the tree also when git refuses the patch, so no version can hold it.
+        command = (
+            f"{GIT} apply --binary --whitespace=nowarn {_SEED_PATCH}; status=$?; rm -f {_SEED_PATCH}; exit $status"
+        )
+        result, tree = self.ctx.run_command(base, command)
+        if not result.ok:
+            raise ServiceError("The GEPA seed patch does not apply to the run's repository.")
+        problems = [problem for path in self.changed(self.seed.tree_id, tree) if (problem := self.path_problem(path))]
+        if problems:
+            logger.warning("The GEPA seed patch breaks the path rules: %s", "; ".join(problems))
+            raise ServiceError("The GEPA seed patch changes a path that this run may not change.")
+        return tree
 
     def __call__(
         self,
@@ -438,17 +474,30 @@ class _HarnessProposer:
         Returns:
             The new tree id, or ``None`` when the step changed nothing or broke a path rule.
         """
-        new_tree = self.propose(self.brief(records), parent)
+        new_tree = self.ctx.propose(self.brief(records), parent)
         if new_tree == parent:
             return None
-        before, after = self.ctx.file_ids(parent), self.ctx.file_ids(new_tree)
-        changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+        changed = self.changed(parent, new_tree)
         problems = [problem for path in changed if (problem := self.path_problem(path))]
         if problems:
             # A step that breaks a rule gives no version; GEPA goes on to its next proposal.
             logger.info("GEPA proposal broke the editing rules: %s", " ".join(problems))
             return None
         return new_tree if changed else None
+
+    def changed(self, parent: str, new_tree: str) -> list[str]:
+        """List the paths that a step added, changed or removed.
+
+        Args:
+            parent: The tree the step started from.
+            new_tree: The tree the step left.
+
+        Returns:
+            The sorted paths whose content differs. Hidden paths never appear, because ``file_ids`` leaves them out.
+        """
+        assert self.ctx.file_ids is not None
+        before, after = self.ctx.file_ids(parent), self.ctx.file_ids(new_tree)
+        return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
     def text(self, parent: str, records: list[dict[str, Any]]) -> str | None:
         """Put the parent text in a file, let the harness edit the file, and read the file back as the new text.
@@ -461,7 +510,7 @@ class _HarnessProposer:
             The new text, or ``None`` when the step removed the file or left the text as it was.
         """
         tree = self.ctx.put_files({_TEXT_FILE: parent.encode()}, None)
-        new_tree = self.propose(self.brief(records), tree)
+        new_tree = self.ctx.propose(self.brief(records), tree)
         if new_tree == tree:
             return None
         data = self.ctx.read_file(new_tree, _TEXT_FILE)

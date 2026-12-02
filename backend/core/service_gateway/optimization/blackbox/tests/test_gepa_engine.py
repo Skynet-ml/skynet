@@ -4,14 +4,17 @@ On the loop GEPA writes each version with one ``ctx.propose`` harness step. The 
 a fake ``propose``, or a real engine loop over a SQLite file, the local-filesystem object
 store and local subprocess boxes: no network, no sandbox service and no paid call.
 """
+
 from __future__ import annotations
 
 import contextvars
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import litellm
 import pytest
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
@@ -33,6 +36,7 @@ from core.worker.engine_loop import (
 
 from ...budget_stop import BudgetReached
 from .. import gepa_engine as gepa_mod
+from .. import upstream as upstream_mod
 from ..gepa_engine import GepaEngine
 from ..harness import GatewayConfig
 from ..harness_bridge import hidden_hashes
@@ -443,10 +447,11 @@ class _RepoHarness:
         self.calls = 0
         self.tasks: list[str] = []
 
-    def __call__(self, task: str, tree_id: str) -> str:
+    def __call__(self, ctx: Any, task: str, tree_id: str) -> str:
         """Edit the tree with one committed command step.
 
         Args:
+            ctx: The engine context, not used.
             task: The task text of the step.
             tree_id: The parent tree.
 
@@ -515,7 +520,7 @@ def _repo_run(
         return loop.score(str(candidate), metric_tree, "wc -c < outputs/answer.txt"), {"feedback": "make it longer"}
 
     seed = RepoSeed(stores.tree("answer.txt", "a\n"), editable_paths=("answer.txt",))
-    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, propose=harness)
+    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, proposer=harness)
     result = GepaEngine().run(Task("", cases=list(_CASES)), loop.server(score, max_evals=24), ctx)
     return result, harness, counter, loop
 
@@ -616,10 +621,11 @@ def test_a_harness_step_that_changes_a_path_outside_the_editable_paths_gives_no_
     )
     seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
 
-    def harness(task: str, tree_id: str) -> str:
+    def harness(ctx: Any, task: str, tree_id: str) -> str:
         """Edit the allowed file and a file outside the editable paths.
 
         Args:
+            ctx: Not used.
             task: Not used.
             tree_id: The parent tree.
 
@@ -628,7 +634,7 @@ def test_a_harness_step_that_changes_a_path_outside_the_editable_paths_gives_no_
         """
         return loop.run(tree_id, "printf x >> answer.txt && rm notes.txt")[1]
 
-    ctx = loop.context(repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), propose=harness)
+    ctx = loop.context(repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=harness)
     proposer = gepa_mod._HarnessProposer.bind(ctx, Task(""))
     assert proposer is not None
 
@@ -772,7 +778,7 @@ class _FakeTrees:
             hidden_hashes=hidden_hashes(["eval/metric.py", "secret"]),
         )
         fields = {
-            "propose": self.propose,
+            "proposer": lambda ctx, task, tree_id: self.propose(task, tree_id),
             "put_files": self.put,
             "read_file": self.read,
             "list_files": self.list_files,
@@ -1100,7 +1106,7 @@ def test_a_repository_run_with_no_loop_is_refused(tmp_path: Path) -> None:
     """
     server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
     fake = _FakeTrees()
-    no_propose = fake.ctx(tmp_path, native_options=_OPTIONS, propose=None)
+    no_propose = fake.ctx(tmp_path, native_options=_OPTIONS, proposer=None)
     no_calls = fake.ctx(tmp_path, native_options=_OPTIONS, file_ids=None)
     no_seed = fake.ctx(tmp_path, native_options=_OPTIONS, repo_seed=None)
     no_loop = make_ctx(str(tmp_path), native_options=_OPTIONS)
@@ -1219,7 +1225,9 @@ def test_the_start_tree_is_the_task_seed_only_when_the_real_loop_can_see_it(stor
     )
     seed_tree = loop.put_files({"answer.txt": b"a\n"})
     winner = loop.put_files({"answer.txt": b"axx\n"})
-    ctx = loop.context(repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), propose=lambda task, tree: tree)
+    ctx = loop.context(
+        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=lambda ctx, task, tree: tree
+    )
 
     def start(seed: str | None) -> str:
         """Return the start tree for one task seed.
@@ -1307,4 +1315,148 @@ def test_the_eval_server_budget_stop_reaches_the_engine_budget_path_on_the_loop(
 
     assert len(scored) == 10
     assert fake.tasks
+    assert result.best_candidate in fake.trees
+
+
+def _plain_loop(stores: _Stores, run_dir: Path) -> EngineLoop:
+    """Build an engine loop over local boxes that makes no model call.
+
+    Args:
+        stores: The run's stores.
+        run_dir: The loop's local folder.
+
+    Returns:
+        The loop.
+    """
+    run = stores.user.workspace().start_run(
+        _RUN_ID,
+        step_log=stores.step_log,
+        execution_generation=1,
+        budget_generation=stores.budget_generation,
+        grant_list_id="grants-1",
+        chunk_cents=10,
+        lease_slices=4,
+    )
+    counter = {"open": 0, "opened": 0}
+    return EngineLoop(
+        run,
+        engine=stores.engine,
+        trees=stores.trees,
+        candidates=_CountingSource(counter),
+        metrics=_CountingSource(counter),
+        model=_no_model,
+        model_max_cents=2,
+        run_dir=run_dir,
+    )
+
+
+_SEED_PATCH_TEXT = "diff --git a/answer.txt b/answer.txt\n--- a/answer.txt\n+++ b/answer.txt\n@@ -1 +1 @@\n-a\n+b\n"
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [_SEED_PATCH_TEXT, "--- a/answer.txt\n+++ b/answer.txt\n@@ -1 +1 @@\n-a\n+b\n"],
+    ids=["git-diff", "plain-diff"],
+)
+def test_a_seed_patch_becomes_the_start_tree_on_a_real_loop(patch: str, stores: _Stores, tmp_path: Path) -> None:
+    """A continuous check or the user gives a patch as the seed, so GEPA applies it to the run's seed tree.
+
+    Args:
+        patch: The seed patch.
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop = _plain_loop(stores, tmp_path / "loop")
+    seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
+    seed = RepoSeed(seed_tree, editable_paths=("answer.txt",))
+    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, proposer=lambda ctx, task, tree: tree)
+
+    start = _bind(ctx, Task(patch)).start()
+
+    assert loop.read_file(start, "answer.txt") == b"b\n"
+    assert loop.read_file(start, "notes.txt") == b"n\n"
+    assert loop.read_file(start, gepa_mod._SEED_PATCH) is None
+    # A run with no scorer calls left gives back the version it starts from: the patched tree, not the patch.
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=0)
+    assert GepaEngine().run(Task(patch, cases=list(_CASES)), server, ctx).best_candidate == start
+
+
+@pytest.mark.parametrize(
+    ("patch", "message"),
+    [
+        (_SEED_PATCH_TEXT.replace("-a\n", "-z\n"), "does not apply"),
+        (_SEED_PATCH_TEXT.replace("answer.txt", "notes.txt").replace("-a\n", "-n\n"), "may not change"),
+    ],
+    ids=["does-not-apply", "outside-the-editable-paths"],
+)
+def test_a_seed_patch_that_fails_or_breaks_a_path_rule_ends_the_run(
+    patch: str, message: str, stores: _Stores, tmp_path: Path
+) -> None:
+    """A seed patch that git refuses, or that changes a protected path, fails closed and is not optimized.
+
+    Args:
+        patch: The seed patch.
+        message: A part of the expected error.
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop = _plain_loop(stores, tmp_path / "loop")
+    seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
+    ctx = loop.context(
+        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=lambda ctx, task, tree: tree
+    )
+
+    with pytest.raises(ServiceError, match=message):
+        _bind(ctx, Task(patch)).start()
+
+
+def test_a_harness_step_slower_than_a_model_client_timeout_runs_in_the_engine_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GEPA calls the proposer in its own thread, so no HTTP model client and no client timeout wraps a step.
+
+    A step can take up to 30 minutes, more than LiteLLM's 600 second default, so the test makes LiteLLM's
+    timeout shorter than the step and refuses the local reflection endpoint. The run must still finish.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest's temporary folder.
+    """
+    fake = _FakeTrees()
+    threads: list[threading.Thread] = []
+
+    def slow(ctx: Any, task: str, tree_id: str) -> str:
+        """Run a step that outlasts the model client's timeout.
+
+        Args:
+            ctx: Not used.
+            task: The task text.
+            tree_id: The parent tree.
+
+        Returns:
+            The edited tree.
+        """
+        threads.append(threading.current_thread())
+        time.sleep(0.2)
+        return fake.propose(task, tree_id)
+
+    def no_endpoint(ctx: Any) -> Any:
+        """Fail the test: a harness step must not go through the local reflection endpoint.
+
+        Args:
+            ctx: Not used.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("GEPA opened the reflection endpoint")
+
+    monkeypatch.setattr(litellm, "request_timeout", 0.01)
+    monkeypatch.setattr(upstream_mod, "reflection_endpoint", no_endpoint)
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=14)
+
+    result = GepaEngine().run(Task("", cases=list(_CASES)), server, fake.ctx(tmp_path, proposer=slow))
+
+    assert threads
+    assert set(threads) == {threading.current_thread()}
     assert result.best_candidate in fake.trees
