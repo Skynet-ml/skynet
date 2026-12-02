@@ -1,17 +1,21 @@
-"""Share the tool-loop parts of the agent engines that run in the worker engine loop.
+"""Share the proposer parts of the agent engines that run in the worker engine loop.
 
-Meta-Harness (SKY-722) and AutoResearch (SKY-725) run their proposer sessions as
-tool loops on the engine context. Both use the budget view, the proposer
-refusal, the command run, the model retry, the output cut and the prompt byte
-measure here. Both bound the prompt in UTF-8 bytes, as SKY-722 decided.
-
-In a repository run (SKY-825), a version is a tree. A session starts on the
-parent version's tree with the engine's lab folder over it, and the tree it
+In a repository run (SKY-825), a version is a tree. A proposer step starts on
+the parent version's tree with the engine's lab folder over it, and the tree it
 leaves, without the lab folder, is the new version. The lab helpers are here.
 
-When the contract file names ``[proposer] entry`` (SKY-816), :class:`FileProposer`
-runs that command once per new version in place of the tool loop. The engine
-keeps its own search and lab state; only the step that makes the version changes.
+Every repository run writes its versions as harness steps (SKY-1090):
+:class:`FileProposer` runs the run's registered harness (Pi by default), or the
+contract file's ``[proposer] entry`` (SKY-816) as the ``custom`` harness, as one
+committed command step. :class:`HarnessProposer` gives an engine that step as
+``ctx.propose`` and ``ctx.propose_in_lab``, with the step's model spend. The
+engine keeps its own search and lab state.
+
+Only a run with no repository seed still runs Meta-Harness (SKY-722) and
+AutoResearch (SKY-725) proposer sessions as tool loops on the engine context.
+Those loops use the budget view, the tool-loop refusal, the command run, the
+model retry, the output cut and the prompt byte measure here, and bound the
+prompt in UTF-8 bytes, as SKY-722 decided.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import shlex
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from decimal import Decimal
@@ -30,15 +35,23 @@ from ....exceptions import ServiceError
 from ....models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_META_HARNESS,
-    BLACKBOX_ENGINE_SHINKA_EVOLVE,
-    BLACKBOX_HARNESS_CODEX,
     BLACKBOX_HARNESS_CUSTOM,
     BlackboxProposer,
 )
 from ....sandbox.grants import Grant
 from ....sandbox.trees import BoxFailureError, TreeRejectedError
 from ....worker.engine_loop import ModelCallFailedError
-from .harness import ENV_API_KEY, ENV_MODEL
+from .harness import (
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_MODEL,
+    ENV_REASONING_EFFORT,
+    harness_entry,
+    harness_step_mcp_unsupported,
+    harness_step_unsupported,
+    reads_harness_dir,
+)
+from .harnesses import REGISTRY
 from .native_engines import log_event
 from .native_runtime import NativeOptions
 from .protocol import TOO_DEEP_ARGUMENTS, EngineContext, EvalServer, FileTooLargeError, ModelReply
@@ -82,8 +95,23 @@ for path in sorted(set(sys.stdin.buffer.read().split(b"\0")) - seen):
     if path and (path.rpartition(b"/")[0] == b"." or path.rpartition(b"/")[0] in seen):
         sys.stdout.buffer.write(path + b"\0")
 """
+# Fails when the setup over a tree that the run did not set up adds a top path that the seed's setup did not add:
+# ``version`` removes only the seed's setup paths, so a new one would enter every later version.
+_KNOWN_ROOTS = r"""import sys
+known = set(sys.argv[1:])
+new = [p.decode("utf-8", "replace").removeprefix("./") for p in sys.stdin.buffer.read().split(b"\0") if p]
+extra = [p for p in new if p not in known]
+if extra:
+    sys.stderr.write("The setup added paths that it did not add on the seed: " + ", ".join(extra[:20]) + "\n")
+    sys.exit(3)
+"""
 # The limit of each ``[proposer] setup`` and ``[proposer] entry`` command, as docs/repository-constraints.md says.
 _COMMAND_TIMEOUT_SECONDS = 30 * 60
+# The lab folder of a ``ctx.propose`` step. It differs from every engine's lab folder, so a propose call inside an
+# engine's own session never removes the engine's lab.
+PROPOSE_LAB = ".ascent-propose"
+# The folder under a step's lab folder that ``APP_HARNESS_DIR`` names: the harness config leaves with the lab.
+_HARNESS_DIR = "harness"
 # The error of a setup that changed the seed names at most this many files.
 _NAMED_FILES = 20
 # The error compares at most this many common files, each read up to this many bytes, so a large repository
@@ -464,131 +492,165 @@ def _run_command(ctx: EngineContext, tree: str, command: str) -> tuple[str, str]
     return json.dumps(output, ensure_ascii=False), tree
 
 
-# The proposer settings, besides the default harness, that each engine's built-in proposer reads on the worker
-# engine loop. AutoResearch and Meta-Harness run tool loops, which reach the services.
-# Every engine's model calls go through the loop's model client, which applies the reasoning effort (SKY-829);
-# the two tool-loop engines keep their older refusal of it. The ShinkaEvolve agent editor is a tool loop that
-# loads the [proposer] mcp servers but not the services. Only AutoResearch reads ralph, and only Meta-Harness
-# reads max_candidates_per_iter. An Auto run has both lanes, and each lane refuses at start what the shared
-# tool-loop rule refuses, so Auto takes both sets.
-TOOL_LOOP_SETTINGS = frozenset({"services"})
-_AUTORESEARCH_SETTINGS = TOOL_LOOP_SETTINGS | {"ralph"}
-_META_HARNESS_SETTINGS = TOOL_LOOP_SETTINGS | {"max_candidates_per_iter"}
-_AUTO_SETTINGS = _AUTORESEARCH_SETTINGS | _META_HARNESS_SETTINGS
-_MODEL_ONLY_SETTINGS = frozenset({"reasoning_effort"})
-_SHINKA_AGENT_SETTINGS = frozenset({"mcp", "reasoning_effort"})
+# Only AutoResearch reads ralph, and only Meta-Harness reads max_candidates_per_iter; an Auto run has both lanes.
+_LOOP_KNOB_ENGINES = {
+    "max_candidates_per_iter": frozenset({BLACKBOX_ENGINE_META_HARNESS}),
+    "ralph": frozenset({BLACKBOX_ENGINE_AUTORESEARCH}),
+}
 # The submit wizard sends these values in every run (frontend/src/features/submit/lib/wizard-v2.ts), and a run
 # request can leave a value unset, so only another value is a choice that an engine would drop.
 _DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,)}
 
 
-def proposer_support(engine: str | None, shinka_editor: str | None = None) -> frozenset[str]:
-    """Return the proposer settings that an engine's built-in proposer reads on the worker engine loop.
+# The engines whose repository runs write each version as a harness step (SKY-1090). The other engines run their
+# own proposer and never read the harness or the [proposer] entry. A wave PR that moves an engine adds it here.
+HARNESS_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS})
+
+
+def runs_harness_step(engine: str | None) -> bool:
+    """Tell whether a run takes the harness step's settings: a ``[proposer] entry``, a harness and its commands.
+
+    An Auto run takes none yet: its ShinkaEvolve lane fails at start with a ``[proposer] entry``, and its GEPA and
+    AutoSaddler lanes ignore the settings. Its AutoResearch and Meta-Harness lanes still run the default harness.
+    SKY-1097 (Auto lanes) turns the settings on for Auto.
 
     Args:
         engine: The single run's engine, or ``None`` for an Auto run.
-        shinka_editor: The ShinkaEvolve editor setting; only ``agent`` loads the [proposer] mcp servers.
 
     Returns:
-        A subset of ``services``, ``mcp``, ``reasoning_effort``, ``ralph`` and ``max_candidates_per_iter``.
+        True when the single run's engine is in :data:`HARNESS_STEP_ENGINES`.
     """
-    if engine is None:
-        return _AUTO_SETTINGS
-    if engine == BLACKBOX_ENGINE_AUTORESEARCH:
-        return _AUTORESEARCH_SETTINGS
-    if engine == BLACKBOX_ENGINE_META_HARNESS:
-        return _META_HARNESS_SETTINGS
-    if engine == BLACKBOX_ENGINE_SHINKA_EVOLVE and shinka_editor == "agent":
-        return _SHINKA_AGENT_SETTINGS
-    return _MODEL_ONLY_SETTINGS
+    return engine in HARNESS_STEP_ENGINES
+
+
+def dropped_loop_settings(proposer: BlackboxProposer, engine: str | None) -> list[str]:
+    """List the loop settings with a chosen value that the run's engine does not read.
+
+    Args:
+        proposer: The run's proposer settings.
+        engine: The single run's engine, or ``None`` for an Auto run.
+
+    Returns:
+        The names of the dropped settings, in a fixed order.
+    """
+    return [
+        name
+        for name, engines in _LOOP_KNOB_ENGINES.items()
+        if engine is not None and engine not in engines and getattr(proposer, name) not in _DEFAULT_LOOP_KNOBS[name]
+    ]
 
 
 def unsupported_proposer_settings(
     proposer: BlackboxProposer,
     *,
-    supports: frozenset[str],
-    file_proposer: bool = False,
     mcp_servers: bool = False,
     services: bool = False,
-    reasoning_effort: bool = False,
 ) -> list[str]:
-    """List the proposer settings that the engine loop would drop, so staging and the engine refuse the same ones.
+    """List the proposer settings that the harness step would drop, so staging and the engine refuse the same ones.
 
-    A command is run only when it is the contract file's ``[proposer] entry`` in a repository run (SKY-816). That
-    command does not reach ``[proposer] services`` or the reasoning effort.
+    The harness step (SKY-1090) runs any registered harness, or the contract file's ``[proposer] entry`` as the
+    ``custom`` harness, with the run's reasoning effort. A registered harness runs only when its launch reads its
+    config from ``$APP_HARNESS_DIR``. In v1 the step gives the agent no ``[proposer] mcp`` servers and no
+    ``[proposer] services`` relay.
 
     Args:
         proposer: The run's proposer settings.
-        supports: What the engine's built-in proposer reads, from :func:`proposer_support`.
-        file_proposer: Whether :class:`FileProposer` runs the proposer's command.
         mcp_servers: Whether the run names ``[proposer] mcp`` servers.
         services: Whether the run names ``[proposer] services``.
-        reasoning_effort: Whether the run sets a reasoning effort.
 
     Returns:
-        The names of the refused settings, in a fixed order; empty when the engine runs them all.
+        The names of the refused settings, in a fixed order; empty when the step runs them all.
     """
     refused = [
         name
         for name, value in (
-            ("run_command", not file_proposer and proposer.run_command),
+            ("run_command", proposer.run_command and proposer.harness != BLACKBOX_HARNESS_CUSTOM),
+            # A built-in harness installs itself, and the file's setup runs as ``[proposer] setup``.
             ("install_command", proposer.install_command),
-            # Local mode fills in a host CLI for a subscription model; the loop calls that model itself.
+            # Local mode fills in a host CLI for a subscription model; the step runs the harness in a box.
             ("host_cli", proposer.host_cli and not proposer.host_cli_auto),
+            # A harness that reads its config from its working directory would start every step with none.
+            (
+                "harness",
+                proposer.harness != BLACKBOX_HARNESS_CUSTOM
+                and (proposer.harness not in REGISTRY or not reads_harness_dir(REGISTRY[proposer.harness])),
+            ),
+            ("mcp", mcp_servers),
+            ("services", services),
         )
         if value
     ]
-    # Repository staging sets the custom harness for the file's command.
-    if proposer.harness != (BLACKBOX_HARNESS_CUSTOM if file_proposer else BLACKBOX_HARNESS_CODEX):
-        refused.append("harness")
-    refused.extend(
-        name
-        for name, defaults in _DEFAULT_LOOP_KNOBS.items()
-        if name not in supports and getattr(proposer, name) not in defaults
-    )
-    if mcp_servers and "mcp" not in supports:
-        refused.append("mcp")
-    # FileProposer gives the command no relay token and no service list, so the services would not answer.
-    if services and (file_proposer or "services" not in supports):
-        refused.append("services")
-    if reasoning_effort and (file_proposer or "reasoning_effort" not in supports):
-        refused.append("reasoning_effort")
     return refused
 
 
-def refuse_unsupported_proposer(options: NativeOptions, engine: str, *, file_proposer: bool = False) -> None:
-    """Refuse a proposer setting that the AutoResearch or Meta-Harness tool loop does not run, so the run fails.
+def _refuse_tool_loop_settings(options: NativeOptions, engine: str, *, mcp_servers: bool) -> None:
+    """Refuse a proposer setting that the engine's tool loop drops, for a run with no repository harness step.
 
-    Repository staging refuses each engine's own unsupported settings before paid work. This check accepts the Auto
-    set of settings, because each lane of an Auto run gets the whole proposer.
+    Every repository run writes its versions as harness steps (SKY-1090), so only a run with no repository seed still
+    reaches the tool loop. That loop calls the model itself and reads only ``[proposer] services``.
 
     Args:
         options: The run's native options.
         engine: The engine's display name, for the message.
-        file_proposer: Whether :class:`FileProposer` runs the options' command.
+        mcp_servers: Whether the run names ``[proposer] mcp`` servers.
 
     Raises:
         ServiceError: When the options name a proposer setting that the tool loop does not run.
     """
+    proposer = options.proposer
+    refused = [
+        name
+        for name, value in (
+            ("run_command", proposer.run_command),
+            ("install_command", proposer.install_command),
+            ("host_cli", proposer.host_cli and not proposer.host_cli_auto),
+            ("harness", proposer.harness != BlackboxProposer.model_fields["harness"].default),
+            ("mcp", mcp_servers),
+            ("reasoning_effort", options.reasoning_effort),
+        )
+        if value
+    ]
+    if refused:
+        raise ServiceError(
+            f"{engine} in the worker engine loop does not read these settings: {', '.join(refused)}."
+            " Remove them, or choose another engine."
+        )
+
+
+def refuse_unsupported_proposer(options: NativeOptions, engine: str, *, file_proposer: bool = False) -> None:
+    """Refuse a proposer setting that the harness step does not run, so the run fails before its first step.
+
+    Repository staging refuses the same settings before paid work; this check covers a stored run.
+
+    Args:
+        options: The run's native options.
+        engine: The engine's display name, for the message.
+        file_proposer: Whether :class:`FileProposer` runs the proposer.
+
+    Raises:
+        ServiceError: When the options name a proposer setting that the step does not run.
+    """
     mcp_route = (options.budget_route or {}).get(MCP_RELAY_ROUTE_KEY) or {}
+    if not file_proposer:
+        servers = isinstance(mcp_route, dict) and bool(mcp_route.get("servers"))
+        _refuse_tool_loop_settings(options, engine, mcp_servers=servers)
+        return
     refused = unsupported_proposer_settings(
         options.proposer,
-        # An Auto run gives each lane the whole proposer, so a lane allows the other lane's settings too.
-        supports=_AUTO_SETTINGS,
-        file_proposer=file_proposer,
         mcp_servers=bool(mcp_route.get("servers")),
         services=bool(mcp_route.get("services")),
-        reasoning_effort=bool(options.reasoning_effort),
     )
+    if refused == ["mcp"]:
+        raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
+    harness = options.proposer.harness
+    # The harness explanation joins the list of every refused setting, so one refusal names all of them.
+    why = f" {harness_step_unsupported(harness)}" if "harness" in refused and harness in REGISTRY else ""
+    if refused == ["harness"] and why:
+        raise ServiceError(harness_step_unsupported(harness))
     if refused:
-        runs = (
-            "runs the [proposer] entry command of the contract file"
-            if file_proposer
-            else "in the worker engine loop runs only its built-in proposer"
-        )
         raise ServiceError(
-            f"{engine} {runs}, so it cannot apply these settings: {', '.join(refused)}. "
-            "Remove them, or choose another engine."
+            f"{engine} runs its proposer as one harness step, so it cannot apply these settings: "
+            f"{', '.join(refused)}. Remove them.{why}"
         )
 
 
@@ -683,10 +745,11 @@ def task_text(intro: str, lab: str, files: Mapping[str, bytes], names: tuple[str
 
 
 class FileProposer:
-    """Run the contract file's ``[proposer] entry`` once per new version, over the parent's tree (SKY-816).
+    """Run the proposer command once per new version, over the parent's tree (SKY-816, SKY-1090).
 
-    The command starts on the parent's tree with the engine's lab folder over it, and ``ASCENT_TASK`` names the
-    task file there. The tree it leaves, without the lab folder and without the files that ``[proposer] setup``
+    The command is the contract file's ``[proposer] entry`` when the harness is ``custom``, and otherwise the
+    :func:`.harness.harness_entry` script of the run's registered harness. The command starts on the parent's
+    tree with the engine's lab folder over it, and ``ASCENT_TASK`` names the task file there. The tree it leaves, without the lab folder and without the files that ``[proposer] setup``
     added, is the new version, so the command needs no ``eval.sh`` or ``save.sh``. Each command is one committed
     ``command`` step, so a resume replays it. A failed command gives no version. Meta-Harness then goes on to
     its next iteration; AutoResearch's native stop rule ends the run, because the round spent nothing.
@@ -704,7 +767,33 @@ class FileProposer:
         repo = options.repo or {}
         self._ctx = ctx
         self._lab = lab
-        self._entry = options.proposer.run_command or ""
+        harness = options.proposer.harness
+        effort = options.reasoning_effort
+        self._exports = [
+            f"export {ENV_MODEL}={shlex.quote(str(options.model or ''))}",
+            f'export {ENV_HARNESS_DIR}="$PWD/{lab}/{_HARNESS_DIR}"',
+        ]
+        if harness == BLACKBOX_HARNESS_CUSTOM:
+            self._entry = options.proposer.run_command or ""
+            self._name = "[proposer] entry command"
+            if effort:
+                self._exports.append(f"export {ENV_REASONING_EFFORT}={shlex.quote(effort)}")
+        else:
+            spec = REGISTRY.get(harness)
+            if spec is None:
+                raise ServiceError(f"The proposer harness '{harness}' is not a known harness.")
+            if options.budget_route is None or not options.gateway.api_key:
+                # The box gets ASCENT_MODEL_KEY only from the run's budget route, and a harness with no key fails
+                # each step after its box starts. A custom entry may call no model, so it still runs without one.
+                raise ServiceError(
+                    f"The {harness} proposer harness needs the run's model route, but this run has none."
+                    " Start a new run."
+                )
+            try:
+                self._entry = harness_entry(spec, str(options.model or ""), options.gateway, effort)
+            except ValueError as error:
+                raise ServiceError(str(error)) from error
+            self._name = f"{harness} proposer harness"
         self._setup_argv = [str(part) for part in repo.get("proposer_setup") or ()]
         self._setup_name = f"[proposer] setup command in ascent.toml ({shlex.join(self._setup_argv)})"
         # A protected run's boxes reach the model through the parent's mailbox, which sets ASCENT_MODEL_URL and
@@ -714,7 +803,6 @@ class FileProposer:
         self._grants = tuple(
             Grant(host) for host in sorted(set(repo.get("proposer_hosts") or ())) if host != model_host
         )
-        self._exports = [f"export {ENV_MODEL}={shlex.quote(str(options.model or ''))}"]
         # The scoped route key goes in the box's environment, not in the script: the step log keeps the script.
         # The model goes there too, so the box's model proxy sees it and refuses a request for another model.
         protected = options.budget_route is not None and options.gateway.api_key
@@ -722,9 +810,11 @@ class FileProposer:
         self._roots: list[str] | None = None
         # Each version's tree with the setup's output, so the next session from it gets that output back.
         self._full: dict[str, str] = {}
-        # The last tree of the session that left each version, with the lab still in it. Most versions never start
-        # a session, so ``base`` removes the lab from it only for a version that does.
-        self._last: dict[str, str] = {}
+        # The last tree of the session that left each version, with the lab still in it, and the extra lab folders
+        # that ``base`` removes with the lab. Most versions never start a session, so ``base`` removes the labs only
+        # for a version that does. One entry holds both, so Auto's lanes, which call ``version`` without a lock
+        # while another lane runs ``base``, never see the tree without its labs.
+        self._last: dict[str, tuple[str, tuple[str, ...]]] = {}
 
     def base(self, parent: str) -> str:
         """Return the tree that a session from a version starts on: the version with the setup's output.
@@ -744,7 +834,8 @@ class FileProposer:
         if self._roots is None:
             self._roots = self._setup()
         if parent not in self._full and parent in self._last:
-            full = drop_lab(self._ctx, "", self._last[parent], parent, self._lab)
+            last, extra = self._last[parent]
+            full = drop_lab(self._ctx, "", last, parent, shlex.join(_labs(self._lab, extra)))
             if full is None:
                 # Without the setup's output every later session from this version would fail with no report. The
                 # box is a committed step, so a resume raises the same error.
@@ -752,13 +843,18 @@ class FileProposer:
                     "The removal of the lab folder for the next session could not run in a box. Start a new run."
                 )
             self._full[parent] = full
-        return self._full.get(parent, parent)
+        if parent not in self._full and parent not in self._last:
+            # A tree that no session left, such as Best-of-N's patched seed or a continuation's seed tree, has no
+            # setup output yet, so the setup runs over it once.
+            self._full[parent] = self._set_up(parent) if self._roots else parent
+        return self._full[parent]
 
-    def run(self, start: str) -> tuple[str, str | None]:
+    def run(self, start: str, task_lab: str | None = None) -> tuple[str, str | None]:
         """Run the command once over the session's first tree.
 
         Args:
             start: The parent's tree with the lab folder and the task file over it.
+            task_lab: The lab folder that holds the task file, or ``None`` for the proposer's own lab folder.
 
         Returns:
             The tree that the command left and ``None``; or ``start`` and the reason when the command failed, so
@@ -769,7 +865,7 @@ class FileProposer:
                 stops; a resume replays the committed failure and raises it again.
         """
         assert self._ctx.run_command is not None
-        task = f"{self._lab}/{TASK_FILE}"
+        task = f"{task_lab or self._lab}/{TASK_FILE}"
         script = "\n".join([*self._exports, f'export ASCENT_TASK="$PWD/{task}"', self._entry])
         try:
             result, tree = self._ctx.run_command(
@@ -777,18 +873,19 @@ class FileProposer:
             )
         except (TreeRejectedError, BoxFailureError) as error:
             # The step committed the failure, so a resume gets the same failed version.
-            return start, f"The [proposer] entry command left no usable version: {error}"
+            return start, f"The {self._name} left no usable version: {error}"
         if result.timed_out or result.exit_code != 0:
-            return start, _command_failure("[proposer] entry command", result)
+            return start, _command_failure(self._name, result)
         return tree, None
 
-    def version(self, start: str, tree: str, parent: str) -> str | None:
+    def version(self, start: str, tree: str, parent: str, extra: tuple[str, ...] = ()) -> str | None:
         """Return the version that a session left: its last tree without the lab folder and the setup's output.
 
         Args:
             start: The session's first tree.
             tree: The session's last tree.
             parent: The tree of the version that the session started from.
+            extra: More lab folders to remove in the same ``rm``, such as the calling engine's lab.
 
         Returns:
             The version's tree id, or ``None`` when a box could not remove the paths. The entry command can write
@@ -799,9 +896,11 @@ class FileProposer:
             return parent
         roots = self._roots or []
         assert self._ctx.run_command is not None
-        name = "removal of the lab folder and any setup output after the [proposer] entry command"
+        name = f"removal of the lab folder and any setup output after the {self._name}"
         try:
-            result, version = self._ctx.run_command(tree, f"rm -rf -- {shlex.join([self._lab, *roots])}", ())
+            result, version = self._ctx.run_command(
+                tree, f"rm -rf -- {shlex.join([*_labs(self._lab, extra), *roots])}", ()
+            )
         except (TreeRejectedError, BoxFailureError) as error:
             log_event(
                 "proposer.done", f"The {name} could not run in a box: {error}", level=logging.WARNING, source="proposer"
@@ -818,8 +917,88 @@ class FileProposer:
             return None
         # With no setup output the version is already a session's full tree, so ``base`` needs no lab removal for it.
         if roots:
-            self._last.setdefault(version, tree)
+            self._last.setdefault(version, (tree, extra))
         return version
+
+    def _set_up(self, tree: str) -> str:
+        """Run ``[proposer] setup`` over a tree that the run did not set up, and return the tree it leaves.
+
+        Args:
+            tree: The tree with no setup output.
+
+        Returns:
+            The tree with the setup's output.
+
+        Raises:
+            ServiceError: When the setup fails, adds a top path that it did not add on the seed, changes or removes a
+                file of ``tree``, or a box of the setup or of its check fails.
+            GrantDeniedError: When the grants do not resolve.
+        """
+        assert self._ctx.run_command is not None
+        assert self._roots is not None
+        listing = "find . -mindepth 1 -print0"
+        script = "\n".join(
+            [
+                *self._exports,
+                # Each stage writes a file and checks its own exit code: in a pipe without pipefail, a failed
+                # first stage gives the next one an empty listing, and the check would pass.
+                "paths=$(mktemp) && after=$(mktemp) && new=$(mktemp) || exit 1",
+                f'{listing} > "$paths" || exit $?',
+                f"{shlex.join(self._setup_argv)} || exit $?",
+                f'{listing} > "$after" || exit $?',
+                f'python3 -I -c {shlex.quote(_NEW_ROOTS)} "$paths" < "$after" > "$new" || exit $?',
+                f'python3 -I -c {shlex.join([_KNOWN_ROOTS, *self._roots])} < "$new"',
+            ]
+        )
+        try:
+            result, full = self._ctx.run_command(
+                tree, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._env
+            )
+        except BoxFailureError as error:
+            raise ServiceError(f"The {self._setup_name} could not run in a box. Start a new run. {error}") from error
+        except TreeRejectedError as error:
+            raise ServiceError(f"The {self._setup_name} left files that the run refuses. {error}") from error
+        if result.timed_out or result.exit_code != 0:
+            raise ServiceError(_command_failure(self._setup_name, result))
+        self._unchanged(tree, full, list(self._roots))
+        return full
+
+    def _unchanged(self, before: str, after: str, added: list[str]) -> str:
+        """Check that the setup only added paths: ``after`` without ``added`` must equal ``before``.
+
+        One box removes the added paths, and the same box round trip on ``before`` gives the tree to compare
+        with, without the hidden paths.
+
+        Args:
+            before: The tree that the setup started on.
+            after: The tree that the setup left.
+            added: The paths that the setup may add, relative to the repository root.
+
+        Returns:
+            The tree that the setup left, without ``added``.
+
+        Raises:
+            ServiceError: When the setup changed or removed a file of ``before``, or a box of the check fails.
+        """
+        name = self._setup_name
+        stripped = _remove(self._ctx, after, added)
+        untouched = None if stripped is None else _round_trip(self._ctx, before)
+        if stripped is None or untouched is None:
+            raise ServiceError(f"The check of the {name} could not run in a box. Start a new run.")
+        if stripped != untouched:
+            changed, shortened = _changed_files(self._ctx, untouched, stripped)
+            if changed:
+                named = f": {', '.join(changed)}" + (" (list shortened)" if shortened else "") + "."
+            else:
+                named = (
+                    ". The check names no file: the change is in a link, an empty folder or a file that it did not"
+                    " read."
+                )
+            raise ServiceError(
+                f"The {name} changed or removed files of the repository{named}"
+                " Those changes would enter every version. Make the setup write only new files."
+            )
+        return stripped
 
     def _setup(self) -> list[str]:
         """Run ``[proposer] setup`` once over the seed tree, and list the top paths that it added.
@@ -850,11 +1029,12 @@ class FileProposer:
         script = "\n".join(
             [
                 *self._exports,
-                "paths=$(mktemp) || exit 1",
-                f'{listing} > "$paths"',
+                "paths=$(mktemp) && after=$(mktemp) || exit 1",
+                f'{listing} > "$paths" || exit $?',
                 f"{shlex.join(self._setup_argv)} || exit $?",
-                f"mkdir -p {lab}",
-                f'{listing} | python3 -I -c {shlex.quote(_NEW_ROOTS)} "$paths" > {lab}/{_SETUP_ROOTS}',
+                f"mkdir -p {lab} || exit $?",
+                f'{listing} > "$after" || exit $?',
+                f'python3 -I -c {shlex.quote(_NEW_ROOTS)} "$paths" < "$after" > {lab}/{_SETUP_ROOTS}',
             ]
         )
         try:
@@ -874,30 +1054,146 @@ class FileProposer:
         names = (data or b"").decode("utf-8", "replace").split("\0")
         # The lab folder that the listing's own ``mkdir`` made is no setup output.
         roots = [path for path in (name.removeprefix("./") for name in names if name) if path != self._lab]
-        stripped = _remove(self._ctx, tree, [self._lab, *roots])
-        # The same box round trip on the seed gives the tree to compare with, without the hidden paths.
-        untouched = None if stripped is None else _round_trip(self._ctx, seed)
-        if untouched is None:
-            raise ServiceError(f"The check of the {name} could not run in a box. Start a new run.")
-        if stripped != untouched:
-            changed, shortened = _changed_files(self._ctx, untouched, stripped)
-            if changed:
-                named = f": {', '.join(changed)}" + (" (list shortened)" if shortened else "") + "."
-            else:
-                named = (
-                    ". The check names no file: the change is in a link, an empty folder or a file that it did not"
-                    " read."
-                )
-            raise ServiceError(
-                f"The {name} changed or removed files of the repository{named}"
-                " Those changes would enter every version. Make the setup write only new files."
-            )
+        stripped = self._unchanged(seed, tree, [self._lab, *roots])
         if roots:
             del self._full[seed]
-            self._last[seed] = tree
+            self._last[seed] = (tree, ())
         else:
             self._full[seed] = stripped
         return roots
+
+
+class HarnessProposer:
+    """Give an engine the run's coding agent as ``ctx.propose`` and ``ctx.propose_in_lab`` (SKY-1090).
+
+    One object serves the whole run: ``dataclasses.replace`` keeps it on every lane's context, so the
+    ``[proposer] setup`` runs once. The first call binds the steps to the box calls of the context it gets.
+    """
+
+    def __init__(self) -> None:
+        """Create the proposer; the first call builds its :class:`FileProposer`."""
+        self._file: FileProposer | None = None
+        self._costs: dict[str | None, float] = {}
+        # Auto's lanes share this object and call it from their own threads.
+        self._lock = threading.Lock()
+        # Binds the file proposer and builds a setup base one lane at a time, so two lanes never run the paid
+        # [proposer] setup twice. The agent steps still run in parallel.
+        self._setup_lock = threading.Lock()
+
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
+        """Run the agent once on ``tree`` and return the tree it leaves.
+
+        Args:
+            ctx: The calling engine's context.
+            task_text: The full task prompt for the agent.
+            tree: The repository tree the agent starts from.
+            session: The engine's label for the step, for the failure log and :meth:`cost_usd`.
+
+        Returns:
+            The edited tree without the propose folder and the setup output, or ``tree`` when the step fails.
+
+        Raises:
+            ServiceError: When the run is not a repository run, names ``[proposer] mcp`` servers, names an unknown
+                harness, or its ``[proposer] setup`` fails.
+        """
+        return self.in_lab(ctx, task_text, tree, PROPOSE_LAB, {}, session=session)[0]
+
+    def in_lab(
+        self,
+        ctx: EngineContext,
+        task_text: str,
+        tree: str,
+        lab: str,
+        lab_files: Mapping[str, bytes],
+        *,
+        session: str | None = None,
+    ) -> tuple[str, str | None]:
+        """Run the agent once with the engine's lab folder over the setup base of ``tree``.
+
+        Args:
+            ctx: The calling engine's context.
+            task_text: The full task prompt for the agent.
+            tree: The repository tree the agent starts from.
+            lab: The engine's lab folder, relative to the repository root; the task file goes there too.
+            lab_files: The lab file bytes, keyed by path inside ``lab``.
+            session: The engine's label for the step, for the failure log and :meth:`cost_usd`.
+
+        Returns:
+            The version without ``lab``, the propose folder and the setup output, and the step's last tree with
+            ``lab`` in it; ``(tree, None)`` when the step fails or the version is lost.
+
+        Raises:
+            ServiceError: When the run is not a repository run, names ``[proposer] mcp`` servers, names an unknown
+                harness, or its ``[proposer] setup`` fails.
+        """
+        with self._setup_lock:
+            file = self._bind(ctx)
+            base = file.base(tree)
+        start = put_lab(ctx, base, lab, {**lab_files, TASK_FILE: task_text.encode("utf-8")})
+        # A box step commits no cost, so the spend is the drop of the run budget's room around the step. Each
+        # room read is a committed step, so a resume replays the same two values and gets the same cost.
+        room = ctx.remaining_cost_usd() if ctx.remaining_cost_usd is not None else None
+        after, failure = file.run(start, task_lab=lab)
+        if room is not None and ctx.remaining_cost_usd is not None:
+            with self._lock:
+                self._costs[session] = self._costs.get(session, 0.0) + max(0.0, room - ctx.remaining_cost_usd())
+        if failure is not None:
+            label = f" (session {session})" if session else ""
+            fields = {"session": session} if session else {}
+            log_event("proposer.done", f"{failure}{label}", level=logging.WARNING, source="proposer", **fields)
+            return tree, None
+        version = file.version(start, after, tree, extra=(lab,))
+        return (tree, None) if version is None else (version, after)
+
+    def cost_usd(self, session: str | None = None) -> float:
+        """Return the model spend of the run's propose steps, from their committed room reads.
+
+        Args:
+            session: The label of the steps to sum; ``None`` sums every step.
+
+        Returns:
+            The spend in US dollars; 0.0 when the run has no budget room to read.
+        """
+        with self._lock:
+            if session is None:
+                return sum(self._costs.values())
+            return self._costs.get(session, 0.0)
+
+    def _bind(self, ctx: EngineContext) -> FileProposer:
+        """Build the run's :class:`FileProposer` on the first call, after the refusals that need no box.
+
+        Args:
+            ctx: The calling engine's context.
+
+        Returns:
+            The run's file proposer.
+
+        Raises:
+            ServiceError: When the run is not a repository run or names ``[proposer] mcp`` servers.
+        """
+        if self._file is None:
+            options = ctx.native_options
+            if options is None or ctx.repo_seed is None:
+                raise ServiceError("ctx.propose needs a repository run with native options.")
+            mcp_route = (options.budget_route or {}).get(MCP_RELAY_ROUTE_KEY)
+            servers = isinstance(mcp_route, dict) and mcp_route.get("servers")
+            if servers or (options.repo or {}).get("proposer_mcp"):
+                raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
+            self._file = FileProposer(ctx, options, PROPOSE_LAB)
+        return self._file
+
+
+def _labs(lab: str, extra: tuple[str, ...]) -> list[str]:
+    """Return the lab folder and the extra lab folders, each once, in order.
+
+    Args:
+        lab: The proposer's own lab folder.
+        extra: The calling engine's lab folders.
+
+    Returns:
+        The folders to remove.
+    """
+    return list(dict.fromkeys([lab, *extra]))
 
 
 def _remove(ctx: EngineContext, tree: str, paths: list[str]) -> str | None:
