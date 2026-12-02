@@ -1168,6 +1168,22 @@ def test_a_job_that_another_chat_starts_reports_to_that_chat(engine: Engine) -> 
     assert [job.id for job in jobs.take_notices(_OWNER, "chat-owner")] == [moved.id]
 
 
+def test_a_frame_job_of_an_artifact_with_no_chat_writes_no_notice(engine: Engine) -> None:
+    """A frame start after the artifact's chat is deleted ends with no notice, and only its artifact lists it."""
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    started = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    with Session(engine) as session:
+        release_conversation_artifacts(session, ["chat-owner"])
+        session.delete(session.get(AgentConversationModel, "chat-owner"))
+        session.commit()
+    jobs.stop(_OWNER, started.id)
+    assert _notices(engine) == []
+    assert jobs.take_notices(_OWNER, "chat-owner") == []
+    assert jobs.list_jobs(_OWNER, conversation_id="chat-owner") == []
+    assert [(job.id, job.status) for job in jobs.list_jobs(_OWNER, artifact_id)] == [(started.id, "stopped")]
+
+
 def _chat_run(engine: Engine, run_id: str, username: str, chat: str, *, minutes_ago: int = 0) -> None:
     """Write one optimization run row that a chat started.
 

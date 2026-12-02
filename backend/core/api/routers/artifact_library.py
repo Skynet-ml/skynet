@@ -108,7 +108,7 @@ class LibraryRenameRequest(BaseModel):
 
 # The body of ``POST /artifact-library/{entry_id}/open``.
 class LibraryOpenRequest(BaseModel):
-    conversation_id: str = Field(min_length=1, max_length=36, description="The chat the new artifact belongs to.")
+    conversation_id: str = Field(min_length=1, max_length=36, description="The chat that makes the new artifact.")
     dataset_id: str | None = Field(default=None, max_length=36, description="The dataset to open the UI on.")
 
 

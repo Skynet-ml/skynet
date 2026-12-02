@@ -43,7 +43,7 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 # The body of ``POST /artifacts``.
 class ArtifactCreateRequest(BaseModel):
-    conversation_id: str = Field(min_length=1, max_length=36, description="The chat the artifact belongs to.")
+    conversation_id: str = Field(min_length=1, max_length=36, description="The chat that makes the artifact.")
     kind: ArtifactKind = Field(description="What the content is and how the page shows it.")
     title: str = Field(min_length=1, max_length=200, description="The title.")
     content: str = Field(description="The full content of version 1. At most 1 MB in UTF-8.")

@@ -16,7 +16,9 @@ artifact's frame starts the job, or after the chat that started it is deleted.
 Postgres only, like the revision that added the table: the SQLite test schema
 comes from the ORM models. The downgrade restores the CASCADE FK but keeps the
 column nullable, so it deletes no artifact that lost its chat. It drops the
-job column.
+job column. Code from before this revision expects every artifact to have a chat,
+so it can fail on such an artifact; Gilad chose to keep the user's data over
+that rollback risk (2026-12-02).
 """
 
 from __future__ import annotations
