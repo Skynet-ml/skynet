@@ -1397,28 +1397,24 @@ catch the failure in the program, as above, and let the metric score it.
   or a part with a control character, or that contains `__ASCENT_MODEL_KEY__`
   or an older key token. A `setup` without `entry`. An `entry` together with
   `[proposer] mcp`. An `entry` together with `[proposer] services`.
-- A proposer setting that the run's engine does not apply (SKY-728). Every
-  run uses the worker's engine loop, and each engine runs only its built-in
-  proposer there. The setup check refuses these settings before paid work,
-  and the message names the engine and each setting:
-  - Every engine refuses a `harness` other than the default (such as
-    `opencode`, `pi` or `aider`), a `run_command`, an `install_command` and
-    a `host_cli` in the run request.
-  - GEPA and Best-of-N make model calls only. They also refuse
-    `[proposer] mcp` and `[proposer] services`. They apply the reasoning
-    effort.
+- A proposer setting that the run's engine does not apply. Every engine
+  writes each version as one harness step (SKY-1090), and Auto gives the
+  step to every lane (SKY-1097). The setup check refuses these settings
+  before paid work, and the message names each setting:
+  - Every engine runs the run's harness. The default harness is `pi`. A
+    registered harness runs only when its launch reads its config from
+    `APP_HARNESS_DIR`. Another harness fails the setup check, and the
+    message lists the harnesses that can run. Every engine refuses an
+    `install_command`, a `host_cli` in the run request, and a `run_command`
+    with a harness other than `custom`.
+  - Every engine applies the reasoning effort.
+  - In this version, the harness step loads no `[proposer] mcp` servers and
+    gives the proposer no `[proposer] services`. So every engine refuses
+    both.
   - Only AutoResearch, and Auto, which runs an AutoResearch lane, apply
     `ralph`. Every other engine refuses a value other than the default
     (`ralph = true`). No engine applies `max_candidates_per_iter` (SKY-1105),
     so every engine refuses a value other than the default (`3`).
-  - ShinkaEvolve refuses the same settings as GEPA. With the `agent`
-    editor, it applies `[proposer] mcp` and the reasoning effort, and it
-    refuses `[proposer] services`. It does not support a `[proposer] mcp`
-    server with `headers` yet, so it refuses one. MCP servers with no
-    headers still work. SKY-840 lifts this limit.
-  - AutoResearch, and Auto, which runs its lane, apply
-    `[proposer] services`. They refuse `[proposer] mcp` and a reasoning
-    effort.
   - A run has no tool-call cap, no run deadline and no no-score time
     setting (SKY-1034). The scorer-run cap and the spending budget stop a
     run. An older request that holds `max_tool_calls`,
@@ -1485,14 +1481,11 @@ mcp = "eval/.mcp.json"
 - There are no default services. A role gets only the services that its own
   `services` list names. `[run]`, `[metric]` and `[proposer]` can have a
   `services` list now. In a `[target.<name>]`, it fails the setup check.
-- Only the AutoResearch tool loop (also in Auto) reaches
-  the services of `[proposer] services`. Skynet checks each call against the
-  proposer's own list, fills the secrets in the parent, and returns
-  redirects without following them. Every other engine refuses
-  `[proposer] services` at the setup check (see "What fails the setup
-  check"). The `[proposer] entry` command does not get the services. A run
-  with `entry` and `[proposer] services` fails the setup check, and the
-  message names `services`.
+- No proposer reaches the services of `[proposer] services` yet. In this
+  version, the harness step gives the proposer no services. So every run
+  with `[proposer] services` fails the setup check, also a run with
+  `[proposer] entry`, and the message names `services` (see "What fails
+  the setup check").
 - `[proposer]`, `[run]`, `[metric]` and each `[target.<name>]` can name a
   standard `.mcp.json` file with `mcp = "<path>"`. A role sees only the
   servers of its own file, so the proposer gets none of the metric's
