@@ -28,7 +28,7 @@ from sqlalchemy.engine import Engine
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.constants import PROGRESS_CANDIDATE, PROGRESS_CASE_SCORED, PROGRESS_MINIBATCH
 from core.exceptions import ServiceError
-from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BLACKBOX_HARNESS_PI, BlackboxProposer
+from core.models.blackbox import BLACKBOX_HARNESS_CODEX, BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.service_gateway.optimization.blackbox import autoresearch as ar_mod
 from core.service_gateway.optimization.blackbox import loop_tools, native_engines
 from core.service_gateway.optimization.blackbox.autoresearch import BASH_TOOL, EVALUATE_TOOL, AutoResearchEngine
@@ -1948,7 +1948,7 @@ def test_the_archive_cap_is_64_mib() -> None:
     [
         (_options(run_command="my-agent"), "run_command"),
         (_options(install_command="pip install my-agent"), "install_command"),
-        (_options(harness=BLACKBOX_HARNESS_PI), "harness"),
+        (_options(harness=BLACKBOX_HARNESS_CODEX), "harness"),
         (_options(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"), "harness"),
         (_options(host_cli="codex"), "host_cli"),
         (_options(budget_route={MCP_RELAY_ROUTE_KEY: {"servers": [{"name": "docs"}]}}), "mcp"),

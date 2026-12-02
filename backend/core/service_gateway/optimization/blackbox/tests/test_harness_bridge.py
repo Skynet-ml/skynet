@@ -1555,20 +1555,77 @@ def test_run_session_without_hidden_paths_installs_no_guard(tmp_path: Path) -> N
 
 
 def test_codex_launch_installs_the_guard_hooks_before_it_starts(tmp_path: Path) -> None:
-    """Copy the guard hooks into the session's Codex home only when the guard is set.
+    """Copy the guard hooks into the Codex home under the harness folder only when the guard is set.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
     command = harness._codex_launch("m1", harness.GatewayConfig(url="https://gw.example/v1", api_key="k")).run_command
     assert command.startswith(harness._GUARD_CODEX_COPY)
-    (tmp_path / ".app" / "codex").mkdir(parents=True)
+    assert 'CODEX_HOME="$APP_HARNESS_DIR/.app/codex"' in command
+    workspace, harness_dir = tmp_path / "work", tmp_path / "harness"
+    workspace.mkdir()
     (tmp_path / "hooks.json").write_text("{}")
-    subprocess.run(["bash", "-c", harness._GUARD_CODEX_COPY], cwd=tmp_path, env={}, check=True)
-    assert not (tmp_path / ".app" / "codex" / "hooks.json").exists()
-    env = {"APP_GUARD_CODEX": str(tmp_path / "hooks.json")}
-    subprocess.run(["bash", "-c", harness._GUARD_CODEX_COPY], cwd=tmp_path, env=env, check=True)
-    assert (tmp_path / ".app" / "codex" / "hooks.json").read_text() == "{}"
+    subprocess.run(["bash", "-c", harness._GUARD_CODEX_COPY], cwd=workspace, env={}, check=True)
+    assert not (harness_dir / ".app" / "codex" / "hooks.json").exists()
+    env = {"APP_GUARD_CODEX": str(tmp_path / "hooks.json"), "APP_HARNESS_DIR": str(harness_dir)}
+    subprocess.run(["bash", "-c", harness._GUARD_CODEX_COPY], cwd=workspace, env=env, check=True)
+    assert (harness_dir / ".app" / "codex" / "hooks.json").read_text() == "{}"
+    assert list(workspace.iterdir()) == []
+
+
+@pytest.mark.parametrize("broken", ["no_harness_dir", "missing_hooks"])
+def test_the_codex_guard_copy_stops_the_command_when_it_cannot_write_the_hook(tmp_path: Path, broken: str) -> None:
+    """Stop before Codex starts when the guard is set but its hook cannot be written.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        broken: Which part of the copy fails.
+    """
+    (tmp_path / "hooks.json").write_text("{}")
+    env = {"APP_GUARD_CODEX": str(tmp_path / "hooks.json"), "APP_HARNESS_DIR": str(tmp_path / "harness")}
+    if broken == "no_harness_dir":
+        del env["APP_HARNESS_DIR"]
+    else:
+        env["APP_GUARD_CODEX"] = str(tmp_path / "absent.json")
+    done = subprocess.run(
+        ["bash", "-c", f"{harness._GUARD_CODEX_COPY}touch ran"], cwd=tmp_path, env=env, capture_output=True, check=False
+    )
+    assert done.returncode != 0
+    assert not (tmp_path / "ran").exists()
+
+
+def test_run_session_sets_the_harness_folder_outside_the_workspace(tmp_path: Path) -> None:
+    """Write a contract launch's files under ``APP_HARNESS_DIR``, outside the workspace, and keep the rest there.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    workspace, session = tmp_path / "work", tmp_path / "session"
+    proposer = {
+        **_PLAIN,
+        "run_command": 'printf %s "$APP_HARNESS_DIR"; cat "$APP_HARNESS_DIR/pi/models.json"',
+        "files": {"pi/models.json": "MODELS"},
+    }
+    outcome = run_session(proposer, workspace=workspace, prompt="go", model="m1", session_dir=session)
+    harness_dir = session / harness_bridge.HARNESS_DIR
+    assert outcome.text == f"{harness_dir}MODELS"
+    assert not harness_dir.resolve().is_relative_to(workspace.resolve())
+    assert not (workspace / "pi").exists()
+    legacy = {**_PLAIN, "run_command": "cat .app/config", "files": {".app/config": "OLD"}}
+    assert run_session(legacy, workspace=workspace, prompt="go", model="m1", session_dir=session).text == "OLD"
+
+
+def test_run_session_keeps_the_harness_folder_out_of_a_workspace_that_holds_the_session(tmp_path: Path) -> None:
+    """Use a folder outside the workspace when the session folder is inside it.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    proposer = {**_PLAIN, "run_command": 'printf %s "$APP_HARNESS_DIR"'}
+    outcome = run_session(proposer, workspace=tmp_path, prompt="go", model="m1", session_dir=tmp_path / "session")
+    assert outcome.text
+    assert not Path(outcome.text).resolve().is_relative_to(tmp_path.resolve())
 
 
 class _FakeResponses(http.server.BaseHTTPRequestHandler):

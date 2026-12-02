@@ -28,7 +28,7 @@ from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.billing.usage_tags import current_tags
 from core.constants import PROGRESS_CANDIDATE, PROGRESS_CASE_SCORED, PROGRESS_MINIBATCH
 from core.exceptions import ServiceError
-from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BLACKBOX_HARNESS_PI, BlackboxProposer
+from core.models.blackbox import BLACKBOX_HARNESS_CODEX, BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.sandbox.trees import BoxFailureError, TreeRejectedError
 from core.service_gateway.optimization.blackbox import auto, loop_tools, native_engines
 from core.service_gateway.optimization.blackbox import meta_harness as meta_mod
@@ -971,7 +971,7 @@ def test_the_repository_skill_and_prompt_point_into_the_workspace_folder(tmp_pat
     [
         (_options(run_command="my-agent"), "run_command"),
         (_options(install_command="pip install my-agent"), "install_command"),
-        (_options(harness=BLACKBOX_HARNESS_PI), "harness"),
+        (_options(harness=BLACKBOX_HARNESS_CODEX), "harness"),
         (_options(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"), "harness"),
         (_options(host_cli="codex"), "host_cli"),
         (_options(budget_route={MCP_RELAY_ROUTE_KEY: {"servers": [{"name": "docs"}]}}), "mcp"),

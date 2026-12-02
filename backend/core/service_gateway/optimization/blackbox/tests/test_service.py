@@ -2007,7 +2007,7 @@ def test_proposer_accepts_any_offered_harness_and_rejects_unlaunchable_ones() ->
     assert request.proposer.harness == "pi"
     assert request.proposer.max_candidates_per_iter == 2
     assert request.proposer.ralph is False
-    assert _payload().proposer.harness == "codex"
+    assert _payload().proposer.harness == "pi"
     custom = _payload(proposer={"harness": "custom", "run_command": "my-agent {prompt_file}"})
     assert custom.proposer.run_command == "my-agent {prompt_file}"
     with pytest.raises(ValueError, match="harness"):

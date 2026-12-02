@@ -30,7 +30,12 @@ _PROMPT_ARG = f'"$(cat "${ENV_PROMPT_FILE}")"'
 # Prime load the refusal extension even with --no-extensions, and Codex reads
 # the refusal hook from its home directory.
 _GUARD_PI_ARG = '${APP_GUARD_PI:+-e "$APP_GUARD_PI"} '
-_GUARD_CODEX_COPY = '[ -z "$APP_GUARD_CODEX" ] || cp "$APP_GUARD_CODEX" .app/codex/hooks.json; '
+# The Codex home is under $APP_HARNESS_DIR, never in the repository tree. When the guard is set and the hook
+# cannot be written, the command stops, so Codex never runs without its refusal hook (SKY-1090).
+_GUARD_CODEX_COPY = (
+    '[ -z "$APP_GUARD_CODEX" ] || { mkdir -p "${APP_HARNESS_DIR:?}/.app/codex"'
+    ' && cp "$APP_GUARD_CODEX" "$APP_HARNESS_DIR/.app/codex/hooks.json"; } || exit 1; '
+)
 
 
 # A run's temp folder holds the harness's state outside the workspace, and an

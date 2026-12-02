@@ -50,6 +50,12 @@ KEY_TOKEN = "__ASCENT_MODEL_KEY__"
 _OLD_KEY_TOKEN = re.compile(r"__(?:APP|SKYNET)_API_KEY__")
 # The open standard's name for the task file; a custom command reads it (SKY-753).
 TASK_ENV = "ASCENT_TASK"
+# The folder that a harness launch reads its config files from (``harnesses.base.ENV_HARNESS_DIR``). This file
+# runs alone in the sandbox, so it cannot import that constant (SKY-1090).
+HARNESS_DIR_ENV = "APP_HARNESS_DIR"
+# The folder under the session folder that ``APP_HARNESS_DIR`` names, so the harness config stays out of the
+# repository tree.
+HARNESS_DIR = "harness"
 # The same allowance as repo_workspace's setup command; this file runs alone
 # in the sandbox, so it cannot import that constant.
 SETUP_TIMEOUT_SECONDS = 1_800.0
@@ -2401,8 +2407,19 @@ def run_session(
                     f"The [proposer] setup command in ascent.toml ({shlex.join(proposer['setup'])}) used up"
                     f" the session's time limit of {limit:g} seconds."
                 )
+    harness_dir = session_dir / HARNESS_DIR
+    if harness_dir.resolve().is_relative_to(workspace.resolve()):
+        # A workspace can hold the session folder (an agent that works in its home folder), and the harness
+        # config must stay out of the tree that the run captures.
+        harness_dir = Path(tempfile.mkdtemp(prefix="app-harness-"))
+    harness_dir.mkdir(parents=True, exist_ok=True)
+    env[HARNESS_DIR_ENV] = str(harness_dir)
+    # A launch that follows the SKY-1090 contract names $APP_HARNESS_DIR and reads its files there, so no
+    # config enters the repository tree. The other harnesses still read their files from the workspace
+    # until each one moves to the contract.
+    files_root = harness_dir if HARNESS_DIR_ENV in str(proposer.get("run_command") or "") else workspace
     for relative_path, content in (proposer.get("files") or {}).items():
-        target = contained_path(workspace, relative_path)
+        target = contained_path(files_root, relative_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(_with_key(content, api_key), encoding="utf-8")
     instructions = proposer.get("instructions_file")
