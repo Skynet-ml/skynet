@@ -20,7 +20,7 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_KIMI_CODE
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import ENV_PROMPT_FILE, GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import ENV_HARNESS_DIR, ENV_PROMPT_FILE, GatewayConfig, HarnessLaunch, _base_env, _version_check
 
 KIMI_CODE_ID = BLACKBOX_HARNESS_KIMI_CODE
 KIMI_CODE_PACKAGE = "@moonshot-ai/kimi-code"
@@ -30,12 +30,15 @@ _TARBALL = f"kimi-code-{KIMI_CODE_VERSION}.tgz"
 _TARBALL_URL = f"https://registry.npmjs.org/{KIMI_CODE_PACKAGE}/-/{_TARBALL}"
 # sha256 of the registry tarball. Its sha512 matches the registry's ``dist.integrity``.
 KIMI_CODE_SHA256 = "7c6a44fb54265f9b0d10c35e32c538678a655598f49eba434780c60077fa6c7a"
-# A protected run's relay rewrite reaches only launch files, so the gateway URL
-# lives in this file and not in the env. It holds no key.
-KIMI_CODE_BASE_URL_FILE = ".app/kimi_code/base_url"
-# The [proposer] MCP servers, for the same relay rewrite. The run copies the
-# file to the user layer, ``$KIMI_CODE_HOME/mcp.json`` (configLoader.ts).
-KIMI_CODE_MCP_FILE = ".app/kimi_code/mcp.json"
+# The gateway URL lives in this file, and the file holds no key. The harness
+# step fills its URL slot from ``$ASCENT_MODEL_URL``, so Kimi Code calls the
+# box's model proxy. This path and :data:`KIMI_CODE_MCP_FILE` are relative to
+# the harness folder of the proposer step, outside the tree (SKY-1090).
+KIMI_CODE_BASE_URL_FILE = "kimi_code/base_url"
+# The [proposer] MCP servers; the harness step fills the same URL slot. The
+# run copies the file to the user layer, ``$KIMI_CODE_HOME/mcp.json``
+# (configLoader.ts).
+KIMI_CODE_MCP_FILE = "kimi_code/mcp.json"
 # Kimi Code's effort names in 2.5.3: LATEST_OPUS_THINKING_EFFORTS in
 # agent-core-v2's Anthropic adapter, which the Gemini adapter also maps. ``off``
 # is not a Skynet level. The effort goes in ``$KIMI_CODE_HOME/config.toml`` as
@@ -66,10 +69,8 @@ KIMI_CODE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # a repeated id and two agents can reuse one provider call id.
 # The bridge's usage has only input and output tokens, so cache reads and
 # writes count as full input: the count can be high, never low, and a token
-# limit stops a run early rather than late. A script in ``files`` would land in
-# the working directory that the harness can edit and would go through a
-# protected run's relay rewrite, so it runs inline (``python3 -I -c '...'``)
-# and must hold no single quote.
+# limit stops a run early rather than late. The script runs inline
+# (``python3 -I -c '...'``), so it must hold no single quote.
 KIMI_CODE_TO_PI = """import json
 import os
 import sys
@@ -212,9 +213,10 @@ def _kimi_code_install() -> str:
         The shell command. It removes the download folder on success and on
         failure, and exits non-zero when a step fails.
     """
-    # The bootstrap runs this inside its own ``set -eu`` script, so the step
-    # records its status with ``|| r=$?`` rather than with an EXIT trap that
-    # would replace the caller's.
+    # The install runs in the step's main shell, so an EXIT trap set here would
+    # stay set until the run command's ``_kc_dir`` trap replaced it. So the
+    # step records its status with ``|| r=$?`` and removes the download folder
+    # before it exits.
     return (
         f"{_version_check('kimi', KIMI_CODE_VERSION)} || {{ "
         'd="$(mktemp -d)"; r=0; '
@@ -306,7 +308,10 @@ def _kimi_code_launch(
     mcp_setup = ""
     if mcp_servers:
         files[KIMI_CODE_MCP_FILE] = _kimi_code_mcp_config(gateway.url, mcp_servers)
-        mcp_setup = f'mkdir -p "$KIMI_CODE_HOME" && cp {KIMI_CODE_MCP_FILE} "$KIMI_CODE_HOME/mcp.json" || exit 1; '
+        mcp_setup = (
+            f'mkdir -p "$KIMI_CODE_HOME" && cp "${ENV_HARNESS_DIR}/{KIMI_CODE_MCP_FILE}" '
+            '"$KIMI_CODE_HOME/mcp.json" || exit 1; '
+        )
         # The workspace ``.mcp.json`` and ``.kimi-code/mcp.json`` layers load
         # only in a trusted workspace and override a user entry of the same
         # name. The fresh home holds no trust record, so only this env name
@@ -325,7 +330,8 @@ def _kimi_code_launch(
         'export KIMI_CODE_HOME="$_kc_dir/home"; '
         f"{_effort_config(reasoning_effort)}"
         f"{mcp_setup}"
-        f'KIMI_MODEL_BASE_URL="$(cat {KIMI_CODE_BASE_URL_FILE})" || exit 1; export KIMI_MODEL_BASE_URL; '
+        f'KIMI_MODEL_BASE_URL="$(cat "${ENV_HARNESS_DIR}/{KIMI_CODE_BASE_URL_FILE}")" || exit 1; '
+        "export KIMI_MODEL_BASE_URL; "
         # Command substitution drops trailing newlines, so the sentinel ``x``
         # keeps them and the next step removes only it.
         f'_kc_prompt="$(cat "${ENV_PROMPT_FILE}" && printf x)" '
