@@ -78,7 +78,7 @@ Estas configurações valem para AutoResearch, Meta-Harness e AutoSaddler.
 
 | Configuração                                   | Padrão | Intervalo                                                |
 | ---------------------------------------------- | ------ | -------------------------------------------------------- |
-| Agente de programação                          | Codex  | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Comando personalizado  |
+| Agente de programação                          | Pi     | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, Comando personalizado  |
 | Candidatos por iteração                        | 3      | 1 a 8. |
 
 ### Configurações do ShinkaEvolve
