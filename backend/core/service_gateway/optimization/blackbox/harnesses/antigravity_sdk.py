@@ -40,9 +40,9 @@ _REQUIRES_PYTHON = ">=3.12,<3.15"
 RUNNER_FILE = "antigravity/run_agent.py"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
 _RUNNER = f'uv run --quiet --script "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
-# The native proposer bootstrap checks and installs the harness before any
-# launch file is in the workspace, so the probe resolves the script's pins
-# without the runner file. ``--version`` lands in ``sys.argv`` and is ignored.
+# ``harness_entry`` runs the install before it writes the launch files under
+# ``$APP_HARNESS_DIR``, so the probe resolves the script's pins without the
+# runner file. ``--version`` lands in ``sys.argv`` and is ignored.
 _SDK_ENV = (
     f"--no-project --python {shlex.quote(_REQUIRES_PYTHON)} "
     + " ".join(f"--with {pin}" for pin in _SCRIPT_PINS)
@@ -197,8 +197,8 @@ def _gateway_url(gateway: GatewayConfig) -> str:
 def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
     """Return the pinned uv script that runs the SDK against ``gateway_url``.
 
-    The URLs sit in the script text, not the env, so the protected relay
-    rewrite of generated files points them at the sandbox-local mailbox.
+    The gateway URL sits in the script text. The harness step fills that URL
+    slot from ``$ASCENT_MODEL_URL``, so the runner calls the box's model proxy.
 
     Args:
         gateway_url: Validated gateway base URL.

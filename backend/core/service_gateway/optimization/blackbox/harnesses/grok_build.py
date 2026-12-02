@@ -51,8 +51,8 @@ GROK_SHA256 = {
 _GROK_BIN = '"$HOME/.grok/bin"'
 _PATH_EXPORT = f'export PATH={_GROK_BIN}:"$PATH"'
 _DOWNLOADED = '"$d/grok"'
-# The gateway URL lives in this file rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches it. The path is
+# The gateway URL lives in this file. The harness step fills that URL slot
+# from ``$ASCENT_MODEL_URL``, so Grok calls the box's model proxy. The path is
 # relative to the harness folder of the proposer step, outside the tree (SKY-1090).
 GROK_CONFIG_FILE = "grok/config.toml"
 # The ``--reasoning-effort`` choices of Grok Build (Harbor's
@@ -66,8 +66,8 @@ _SESSION_ID = "6b1f3a52-58f4-4c1e-9d1e-5c0a6f2d7b41"
 # key, so no route around the gateway exists.
 _NO_DIRECT_KEYS = {"XAI_API_KEY": "", "OPENAI_API_KEY": "", "ANTHROPIC_API_KEY": "", "GROK_DEPLOYMENT_KEY": ""}
 _PROTECTED_ENV = {**_NO_DIRECT_KEYS, "GROK_DISABLE_AUTOUPDATER": "1", "DO_NOT_TRACK": "1"}
-# The relay rewrite replaces the raw URL text in the config, so the URL must
-# need no TOML escaping.
+# The harness step replaces the raw URL text in the config with the box URL,
+# so the URL must need no TOML escaping.
 _URL_FORBIDDEN = frozenset("\"'\\")
 
 # Grok's streaming-json ``end`` event carries the run total (Harbor's
@@ -79,8 +79,7 @@ _URL_FORBIDDEN = frozenset("\"'\\")
 # mid-run), so only an ``end`` event with ``end_turn`` gives an answer. A
 # missing ``end`` event or another stop reason fails the run with status 1, and
 # a non-zero Grok exit keeps Grok's status; both drop the text of earlier turns.
-# The converter runs inline: a script in ``files`` would land in the workspace
-# that Grok can edit.
+# The converter runs inline, so the run needs no extra launch file.
 _CONVERTER_SCRIPT = '''"""Turn a Grok Build run into one Pi ``message_end`` line."""
 
 import glob
@@ -212,7 +211,7 @@ def _config_toml(model: str, gateway_url: str, reasoning_effort: str | None, mcp
 
     JSON string literals are valid TOML basic strings, so ``json.dumps``
     quotes the model id both as a table key and as a value. The URL keeps its
-    raw non-ASCII characters, so the relay rewrite finds it byte for byte.
+    raw non-ASCII characters, so the harness step finds it byte for byte.
 
     Args:
         model: Target model id as the gateway knows it.
@@ -270,10 +269,10 @@ def _grok_install() -> str:
         f"{pattern}) a={arch}; s={GROK_SHA256[arch]};;"
         for pattern, arch in (("x86_64|amd64", "x86_64"), ("aarch64|arm64", "aarch64"))
     )
-    # The bootstrap runs this inside its own ``set -eu`` script, so the step
-    # records its status with ``|| r=$?`` (exempt from ``set -e``) and removes
-    # the download folder before it fails, rather than with an EXIT trap that
-    # would replace the caller's.
+    # ``harness_entry`` runs the install as ``{ ...; } || exit $?``, so the step
+    # records its status with ``|| r=$?`` and removes the download folder
+    # before it fails, rather than with an EXIT trap that would replace the
+    # caller's.
     return (
         f"{_PATH_EXPORT}; {_version_check(GROK_BINARY, GROK_VERSION)} || {{ "
         f'case "$(uname -m)" in {arch_cases} *) echo "grok: unsupported architecture" >&2; exit 1;; esac; '

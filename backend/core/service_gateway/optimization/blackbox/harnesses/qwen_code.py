@@ -35,8 +35,8 @@ from .base import (
 # npm registry ``dist-tags.latest`` for ``@qwen-code/qwen-code`` on 2026-11-10 (Apache-2.0).
 QWEN_CODE_VERSION = "0.27.2"
 QWEN_CODE_PACKAGE = "@qwen-code/qwen-code"
-# The gateway URL lives in this file rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches it. Both paths are
+# The gateway URL lives in this file. The harness step fills that URL slot
+# from ``$ASCENT_MODEL_URL``, so Qwen Code calls the box's model proxy. Both paths are
 # relative to the harness folder of the proposer step, outside the tree (SKY-1090).
 QWEN_CODE_BASE_URL_FILE = "qwen/base_url"
 # Qwen Code 0.27.2 takes the base URL of the ``modelProviders`` entry it picks
@@ -55,8 +55,8 @@ QWEN_CODE_BASE_URL_FILE = "qwen/base_url"
 # ``model.baseUrl`` pick the gateway entry for the main model
 # (``resolveCliGenerationConfig``). The blank helper models fall back to the
 # main model, so no helper model can name another entry. The file holds the
-# gateway URL as text, like the base URL file, so a protected run's relay
-# rewrite reaches it and both base URLs stay the same.
+# gateway URL as text, like the base URL file, so the harness step fills both
+# URL slots with the same box URL.
 QWEN_CODE_SETTINGS_FILE = "qwen/settings.json"
 # Qwen Code 0.27.2's ``AuthType`` values. ``registerModelProvidersHotReload``
 # reloads the merged ``modelProviders`` with the startup ``providerProtocol``
@@ -250,9 +250,6 @@ def _qwen_code_launch(
         f'echo "Skynet could not restore .qwen/settings.json or .qwen/agents. The originals stay in {_STASH_DIR}." >&2; '
         'fi; return "$_ok"; }'
     )
-    # One ``&&`` chain: a protected run puts the relay rewrite and ``&&`` in
-    # front, so a failed rewrite must stop the whole command, not only the
-    # function definition.
     run_command = (
         f"{restore} && "
         # A kill between ``mkdir`` and the mark leaves an empty folder, and
