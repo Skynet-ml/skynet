@@ -1185,8 +1185,8 @@ def test_agent_editor_adds_no_guard_without_a_hidden_list(tmp_path: Path, monkey
     assert "hidden_hashes" not in calls[0]["proposer"]
 
 
-def test_config_turns_the_patch_mix_into_full_rewrites_for_the_agent_editor(tmp_path: Path) -> None:
-    """Sample only full-rewrite prompts in agent mode, whatever patch mix the settings hold.
+def test_config_samples_only_full_rewrites_for_the_agent_editor(tmp_path: Path) -> None:
+    """Sample only full-rewrite prompts in agent mode.
 
     Args:
         tmp_path: Results directory.
