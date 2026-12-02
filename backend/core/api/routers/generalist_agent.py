@@ -100,7 +100,6 @@ from .agent_history import (
     LOCAL_PROVIDER,
     ConversationWorkspace,
     bind_workspace,
-    carry_scratch,
 )
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
@@ -637,7 +636,9 @@ def _change_chat_environment(
     """Store a chat's new folder or repository binding for the agent's ``set_environment`` tool.
 
     It runs the same checks as the chat PATCH: a folder needs the Mac app and
-    a folder the user picked there.
+    a folder the user picked there. Unlike the PATCH, it never copies the scratch
+    files into the folder: the agent writes there only through the gated workspace
+    tools, so an agent-started move cannot put a file in the user's project.
 
     Args:
         job_store: The store whose engine holds the conversation.
@@ -665,11 +666,7 @@ def _change_chat_environment(
                 return {"error": "The user did not open this folder in the app. Ask them to open it in the picker."}
             return {"error": f"The environment cannot be set: {exc.code}."}
         session.commit()
-    result: dict[str, Any] = {"workspace": workspace.model_dump() if workspace else None}
-    if (carried := carry_scratch(job_store.engine, conversation_id, workspace)) and any(carried.values()):
-        # The agent tells the user which scratch files the folder already had.
-        result["scratch_files"] = carried
-    return result
+    return {"workspace": workspace.model_dump() if workspace else None}
 
 
 def _ensure_conversation(

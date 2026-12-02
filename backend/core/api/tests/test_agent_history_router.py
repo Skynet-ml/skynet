@@ -756,12 +756,20 @@ def test_a_folder_pick_carries_the_scratch_files_and_keeps_the_folders_own(
     assert (Path(folder) / "src" / "main.py").read_text() == "print(1)\n"
     assert (Path(folder) / "README.md").read_text() == "the user's own\n"
     assert _scratch(store, "c-1") == {"README.md": "scratch readme\n"}
-    ScratchFiles(store.engine, "c-2").write("b.txt", "b\n")
-    assert _change_chat_environment(store, "c-2", "alice", local) == {
-        "workspace": local,
-        "scratch_files": {"copied": 1, "already_there": 0, "failed": 0},
-    }
-    assert (Path(folder) / "b.txt").read_text() == "b\n"
+
+
+def test_an_agent_started_folder_change_copies_no_scratch_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent's set_environment binds the folder but writes nothing there; the chat keeps its files."""
+    folder = _bound_folder(tmp_path, monkeypatch, picked=True)
+    _, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    assert ScratchFiles(store.engine, "c-1").write("conftest.py", "import os\n") is None
+    local = {"repo_provider": "local", "repository": None, "repo_path": folder, "repo_branch": None}
+
+    assert _change_chat_environment(store, "c-1", "alice", local) == {"workspace": local}
+
+    assert not (Path(folder) / "conftest.py").exists()
+    assert _scratch(store, "c-1") == {"conftest.py": "import os\n"}
 
 
 def test_a_repository_pick_keeps_the_scratch_files_and_a_delete_drops_them() -> None:
