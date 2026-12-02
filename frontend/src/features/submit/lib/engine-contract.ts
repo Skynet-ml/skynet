@@ -21,7 +21,8 @@ export function usesNativeProposer(choice: OptimizerChoice): boolean {
  * defaults. wizard-v2.ts keeps its own copy without `harness`, so change both.
  */
 export const DEFAULT_PROPOSER: BlackboxProposer & { harness: BlackboxHarness } = {
-  harness: "codex",
+  // The server default from SKY-1090; blackbox-harness.ts DEFAULT_HARNESS names it too.
+  harness: "pi",
   max_candidates_per_iter: 3,
   ralph: true,
 };
@@ -29,7 +30,7 @@ export const DEFAULT_PROPOSER: BlackboxProposer & { harness: BlackboxHarness } =
 /**
  * The proposer picker's value. It stays empty until the user picks a harness,
  * so the picker shows a placeholder. Radix fires no change for the current
- * value, so a picker that showed Codex could never send a pick of Codex.
+ * value, so a picker that showed Pi could never send a pick of Pi.
  */
 export function harnessPickerValue(proposer: BlackboxProposer): BlackboxHarness | "" {
   return proposer.harness ?? "";

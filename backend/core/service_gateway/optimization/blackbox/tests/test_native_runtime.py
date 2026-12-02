@@ -218,7 +218,8 @@ def test_dockerfile_closes_root_path_programs_to_the_box_user() -> None:
     """Close the installed programs in ``/usr/local/bin`` and fail a sudo build if root's ``PATH`` stays open."""
     dockerfile = (Path(__file__).resolve().parents[5] / "Dockerfile").read_text()
     assert (
-        "pip install --no-cache-dir uv \\\n        && chmod 0755 /usr/local/bin/uv /usr/local/bin/uvx \\" in dockerfile
+        "pip install --no-cache-dir uv==0.13.11 \\\n        && chmod 0755 /usr/local/bin/uv /usr/local/bin/uvx \\"
+        in dockerfile
     )
     assert "chmod 0755 /usr/local/bin/deno" in dockerfile
     assert "chmod +x /usr/local/bin/deno" not in dockerfile
