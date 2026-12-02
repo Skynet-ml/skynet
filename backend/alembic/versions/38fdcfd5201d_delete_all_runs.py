@@ -6,7 +6,10 @@ Create Date: 2026-12-01 16:00:00.000000
 
 Old runs used the in-process agent loop. A stored run that resumes on the new
 harness path fails, so this revision deletes every job (Gilad, 2026-12-01).
-Active runs go too, on purpose: no old run may continue after the switch.
+Active runs go too, on purpose. The revision deletes every run that exists
+when it runs. A run that an old API pod accepts during the rollout, after this
+revision commits, can survive. That gap is accepted: the runs are deleted only
+once, and the window is the rollout time.
 
 The steps follow the app's run delete (``delete_run_rows``,
 ``mark_run_packs`` and ``BudgetService.close_for_deleted_jobs``):
@@ -121,9 +124,13 @@ def _mark_packs() -> None:
 
 
 def upgrade() -> None:
-    """Close the budgets, mark the packs, then delete every job and every row that names one."""
+    """Lock the jobs, close the budgets, mark the packs, then delete every job and every row that names one."""
     if op.get_bind().dialect.name != "postgresql":
         return
+    # Take the job locks before any budget lock, as the app does (job, wallet, budget; SKY-733). The
+    # table lock stops new jobs; the row locks wait for a worker that holds a job row with FOR UPDATE.
+    op.execute("LOCK TABLE jobs IN SHARE ROW EXCLUSIVE MODE")
+    op.execute("SELECT optimization_id FROM jobs ORDER BY optimization_id FOR UPDATE")
     _close_budgets()
     _mark_packs()
     if _has_table("continuous_cycles"):
