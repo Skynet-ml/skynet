@@ -54,5 +54,5 @@ test("proposer knobs follow the engine that reads them, and Auto exposes them al
 });
 
 test("the proposer sets no tool-call cap and no no-score time", () => {
-  assert.deepEqual(DEFAULT_PROPOSER, { harness: "codex", max_candidates_per_iter: 3, ralph: true });
+  assert.deepEqual(DEFAULT_PROPOSER, { harness: "pi", max_candidates_per_iter: 3, ralph: true });
 });

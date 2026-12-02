@@ -764,10 +764,9 @@ class MetaHarnessEngine:
         if missing or (ctx.repo_seed is not None and ctx.list_files is None):
             raise ServiceError("Meta-Harness runs only on the worker engine loop.")
         options = ctx.native_options
-        # The contract file's command makes a repository version; with no repository, it would edit nothing.
-        file_proposer = bool(
-            options is not None and (options.repo or {}).get("file_proposer") and ctx.repo_seed is not None
-        )
+        # Every repository run writes its versions as harness steps (SKY-1090); with no repository, a step
+        # would edit nothing. The repo's "file_proposer" flag only says that the step runs the [proposer] entry.
+        file_proposer = ctx.repo_seed is not None and options is not None
         if options is not None:
             # A setting that the run would drop fails the run.
             loop_tools.refuse_unsupported_proposer(options, "Meta-Harness", file_proposer=file_proposer)
