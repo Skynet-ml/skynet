@@ -9,7 +9,7 @@ import pytest
 from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESS_OPENCODE_V2, BlackboxProposer
 
-from ..harness import harness_entry
+from ..harness import harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.base import GatewayConfig
 from ..harnesses.opencode_v2 import OPENCODE_V2_CONFIG_FILE, OPENCODE_V2_EFFORTS, SPEC
@@ -74,6 +74,11 @@ def test_unsupported_effort_is_refused_at_submit_and_at_launch(effort: str) -> N
         _check_proposer_effort(BlackboxProposer(harness=BLACKBOX_HARNESS_OPENCODE_V2), effort)
     with pytest.raises(ServiceError, match="does not support the effort"):
         SPEC.launch("m", _GATEWAY, reasoning_effort=effort)
+
+
+def test_launch_reads_the_harness_folder_so_the_step_accepts_it() -> None:
+    """The OpenCode V2 launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept it (SKY-1090)."""
+    assert reads_harness_dir(SPEC)
 
 
 def test_harness_entry_installs_then_writes_the_files_in_the_harness_folder() -> None:

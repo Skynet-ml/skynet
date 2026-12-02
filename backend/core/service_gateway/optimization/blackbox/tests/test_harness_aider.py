@@ -11,7 +11,7 @@ import pytest
 
 from core.models.blackbox import BLACKBOX_HARNESS_AIDER, BlackboxProposer
 
-from ..harness import harness_entry
+from ..harness import harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.aider import (
     _SNAPSHOT_UNTRACKED_WORKSPACE,
@@ -264,6 +264,11 @@ def test_a_stop_signal_still_puts_the_repository_files_back(tmp_path: Path, shel
 
     assert result.returncode == 143, result.stderr
     assert (workspace / ".env").read_text() == "KEEP=1\n"
+
+
+def test_launch_reads_the_harness_folder_so_the_step_accepts_it() -> None:
+    """The Aider launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept it (SKY-1090)."""
+    assert reads_harness_dir(SPEC)
 
 
 def test_harness_entry_installs_then_writes_the_files_in_the_harness_folder() -> None:

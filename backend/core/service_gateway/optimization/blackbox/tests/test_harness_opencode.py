@@ -8,7 +8,7 @@ import pytest
 
 from core.models.blackbox import BLACKBOX_HARNESS_OPENCODE, BlackboxProposer
 
-from ..harness import harness_entry
+from ..harness import harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.base import GatewayConfig
 from ..harnesses.opencode import OPENCODE_CONFIG_FILE, OPENCODE_VERSION, SPEC
@@ -67,6 +67,11 @@ def test_no_effort_keeps_the_opencode_default() -> None:
     config = json.loads(SPEC.launch("m", _GATEWAY).files[OPENCODE_CONFIG_FILE])
 
     assert config["provider"]["app"]["models"]["m"] == {"name": "m"}
+
+
+def test_launch_reads_the_harness_folder_so_the_step_accepts_it() -> None:
+    """The OpenCode launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept it (SKY-1090)."""
+    assert reads_harness_dir(SPEC)
 
 
 def test_harness_entry_installs_then_writes_the_files_in_the_harness_folder() -> None:

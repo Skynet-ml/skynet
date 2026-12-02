@@ -10,7 +10,7 @@ from core.models.blackbox import (
     BlackboxProposer,
 )
 
-from ..harness import harness_entry
+from ..harness import harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.base import GatewayConfig
 from ..harnesses.cline import CLINE_BASE_URL_FILE, CLINE_MCP_SETTINGS_FILE, CLINE_THINKING_LEVELS
@@ -69,6 +69,11 @@ def test_launch_refuses_an_unsupported_level() -> None:
     """Refuse in the launch too a level that submit refuses."""
     with pytest.raises(ServiceError, match="Cline does not support the effort level 'max'"):
         REGISTRY[BLACKBOX_HARNESS_CLINE].launch("m", _GATEWAY, reasoning_effort="max")
+
+
+def test_launch_reads_the_harness_folder_so_the_step_accepts_it() -> None:
+    """The Cline launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept it (SKY-1090)."""
+    assert reads_harness_dir(REGISTRY["cline"])
 
 
 def test_harness_entry_installs_then_writes_the_files_in_the_harness_folder() -> None:

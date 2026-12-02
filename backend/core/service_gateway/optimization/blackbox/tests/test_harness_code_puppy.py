@@ -8,7 +8,7 @@ import pytest
 
 from core.exceptions import ServiceError
 
-from ..harness import harness_entry
+from ..harness import harness_entry, reads_harness_dir
 from ..harnesses.base import GatewayConfig
 from ..harnesses.code_puppy import CODE_PUPPY_EFFORTS, CODE_PUPPY_MCP_FILES, CODE_PUPPY_MODELS_FILE, SPEC
 
@@ -56,6 +56,11 @@ def test_launch_refuses_an_unknown_level() -> None:
     """Refuse in the launch a level that Code Puppy does not know."""
     with pytest.raises(ServiceError, match="Code Puppy harness does not support the effort 'High'"):
         SPEC.launch("m", _GATEWAY, reasoning_effort="High")
+
+
+def test_launch_reads_the_harness_folder_so_the_step_accepts_it() -> None:
+    """The Code Puppy launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept it (SKY-1090)."""
+    assert reads_harness_dir(SPEC)
 
 
 def test_harness_entry_installs_then_writes_the_files_in_the_harness_folder() -> None:
