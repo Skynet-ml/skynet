@@ -539,6 +539,7 @@ class EngineLoop:
                 list_files=self.list_files,
                 log_owner=self._run.run_id,
                 file_ids=self.file_ids,
+                tree_entries=self.tree_entries,
                 record_step=self.evaluate,
                 **fields,
             )
@@ -854,6 +855,30 @@ class EngineLoop:
         with self._stops():
             self._check_links(tree_id)
             return {path: oid for path, oid in self._file_ids(tree_id, "") if hashed_kind(self._hidden, path) is None}
+
+    def tree_entries(self, tree_id: str) -> dict[str, tuple[str, str]]:
+        """Map each visible entry of a tree to its mode and object id with no box (SKY-1090).
+
+        Unlike :meth:`file_ids`, this also gives symlinks, other non-file entries and empty folders, so a caller
+        can see a change that no file content shows: a new link, a mode change or a new empty folder. A folder
+        with entries is given only through its entries. Hidden paths and ``.git`` stay out, as in
+        :meth:`file_ids`.
+
+        Args:
+            tree_id: The tree.
+
+        Returns:
+            ``(mode, object_id)`` by ``/``-separated path from the tree's root. The mode is ``file``, ``exec``,
+            ``symlink``, ``tree`` (an empty folder) or any other mode that the tree store holds.
+
+        Raises:
+            LoopStoppedError: When the loop stopped, or a symlink of the tree could show a hidden path, as
+                :meth:`_check_links` tells; the loop keeps it.
+            LookupError: When the run cannot see the tree or one of its folders.
+        """
+        with self._stops():
+            self._check_links(tree_id)
+            return dict(self._tree_entries(tree_id, ""))
 
     def remaining_cost_usd(self) -> float:
         """Read the run budget's room, and commit it as one step with no cost and no box.
@@ -1498,6 +1523,31 @@ class EngineLoop:
                 yield from self._file_ids(entry.object_id, f"{prefix}{name}/")
             elif entry.mode in {"file", "exec"}:
                 yield f"{prefix}{name}", entry.object_id
+
+    def _tree_entries(self, tree_id: str, prefix: str) -> Iterator[tuple[str, tuple[str, str]]]:
+        """Give the path, mode and object id of each visible entry below a folder, at any depth.
+
+        Args:
+            tree_id: The folder's tree id.
+            prefix: The folder's path from the tree's root, with a trailing ``/``, or ``""`` for the root.
+
+        Yields:
+            Each path from the tree's root, with its mode and object id. An empty folder is one entry; a folder
+            that holds only hidden paths is left out, as the box drops it (SKY-353).
+
+        Raises:
+            LookupError: When the run cannot see the folder or one below it.
+        """
+        for name, entry in self._entries(tree_id).items():
+            path = f"{prefix}{name}"
+            if hashed_kind(self._hidden, path) is not None:
+                continue
+            if entry.mode != "tree":
+                yield path, (entry.mode, entry.object_id)
+            elif not self._entries(entry.object_id):
+                yield path, ("tree", entry.object_id)
+            else:
+                yield from self._tree_entries(entry.object_id, f"{path}/")
 
     def _put_tree(
         self,

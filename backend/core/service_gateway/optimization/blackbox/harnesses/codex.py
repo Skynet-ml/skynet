@@ -97,7 +97,7 @@ def _codex_launch(
             f"{_GUARD_CODEX_COPY}"
             # Codex skips a new hooks.json hook until it is trusted, so the guard
             # needs the trust flag; without the guard no repository hook gets it.
-            'CODEX_HOME="$PWD/.app/codex" codex exec --skip-git-repo-check '
+            'CODEX_HOME="$APP_HARNESS_DIR/.app/codex" codex exec --skip-git-repo-check '
             # The sandbox run still sent web_search with only the config setting
             # (SKY-529 check 8); a -c override wins over every config layer.
             "-c 'web_search=\"disabled\"' -c features.multi_agent=false "
