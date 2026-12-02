@@ -59,6 +59,7 @@ from .native_engines import log_event
 from .native_runtime import NativeOptions
 from .protocol import TOO_DEEP_ARGUMENTS, EngineContext, EvalServer, FileTooLargeError, ModelReply
 from .sandbox_contract import CommandResult
+from .upstream import AUTO_ENGINES
 
 # Each command output goes into every later prompt of the session, so a fixed cut keeps the prompts, and the
 # prompt hashes that a replay checks, bounded. The cut counts each stream's bytes in the prompt as the session
@@ -521,17 +522,15 @@ HARNESS_STEP_ENGINES = frozenset(
 def runs_harness_step(engine: str | None) -> bool:
     """Tell whether a run takes the harness step's settings: a ``[proposer] entry``, a harness and its commands.
 
-    An Auto run takes none yet: its ShinkaEvolve lane fails at start with a ``[proposer] entry``, and its AutoSaddler
-    lane ignores the settings. Its AutoResearch, GEPA and Meta-Harness lanes still run the default harness.
-    SKY-1097 (Auto lanes) turns the settings on for Auto.
+    Auto passes the run's harness and effort to every lane (SKY-1097), so it takes them when every lane does.
 
     Args:
         engine: The single run's engine, or ``None`` for an Auto run.
 
     Returns:
-        True when the single run's engine is in :data:`HARNESS_STEP_ENGINES`.
+        True when the single run's engine, or every Auto lane's engine, is in :data:`HARNESS_STEP_ENGINES`.
     """
-    return engine in HARNESS_STEP_ENGINES
+    return HARNESS_STEP_ENGINES.issuperset(AUTO_ENGINES) if engine is None else engine in HARNESS_STEP_ENGINES
 
 
 def dropped_loop_settings(proposer: BlackboxProposer, engine: str | None) -> list[str]:

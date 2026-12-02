@@ -893,8 +893,9 @@ def test_every_run_takes_a_reasoning_effort_and_refuses_proposer_mcp(
     _, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
     staged.cleanup()
 
-    # Auto runs no harness step yet, so it gets the engine refusal (SKY-1097 turns the step on).
-    message = "runs its own proposer" if strategy["mode"] == "auto" else "cannot load the \\[proposer\\] mcp servers"
+    # Auto runs the step only when every lane's engine runs one (SKY-1097); otherwise it gets the engine refusal.
+    own = strategy["mode"] == "auto" and not loop_tools.runs_harness_step(None)
+    message = "runs its own proposer" if own else "cannot load the \\[proposer\\] mcp servers"
     with pytest.raises(ConstraintsError, match=message) as caught:
         _stage_with(_PROPOSER_MCP, monkeypatch, payload=payload)
 
