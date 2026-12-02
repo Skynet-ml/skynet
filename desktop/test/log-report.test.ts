@@ -1,0 +1,62 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildLogReport, redact, tailLines } from "../src/main/log-report";
+
+let dir: string;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "log-report-"));
+});
+
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("tailLines", () => {
+  it("returns the last lines and drops the cut first line", () => {
+    const file = path.join(dir, "a.log");
+    fs.writeFileSync(file, Array.from({ length: 1000 }, (_, i) => `line ${i}`).join("\n") + "\n");
+    const lines = tailLines(file, 5, 200);
+    expect(lines).toEqual(["line 995", "line 996", "line 997", "line 998", "line 999"]);
+    expect(tailLines(file, 1000, 50).every((l) => /^line \d+$/.test(l))).toBe(true);
+  });
+
+  it("returns nothing for a missing file", () => {
+    expect(tailLines(path.join(dir, "missing.log"))).toEqual([]);
+  });
+});
+
+describe("redact", () => {
+  it("masks URL passwords, bearer tokens and secret-named values", () => {
+    const out = redact(
+      "url=postgresql://skynet:hunter2pass@127.0.0.1:48140/skynet\nAuthorization: Bearer abcdefghijklmnop\nSKYNET_PG_PASSWORD=s3cret API_KEY: sk-live-1 token=\"tok123\"",
+    );
+    expect(out).not.toMatch(/hunter2pass|abcdefghijklmnop|s3cret|sk-live-1|tok123/);
+    expect(out).toContain("postgresql://skynet:***@127.0.0.1:48140/skynet");
+  });
+
+  it("keeps ordinary log text", () => {
+    const text = "2026-11-28T01:30:34Z state error (postgres): Postgres was not ready after 90 s";
+    expect(redact(text)).toBe(text);
+  });
+});
+
+describe("buildLogReport", () => {
+  it("includes the error, the step and the step's own log", () => {
+    fs.writeFileSync(path.join(dir, "desktop.log"), "state starting (api)\nstate error (api): boom\n");
+    fs.writeFileSync(path.join(dir, "api.log"), "Traceback\nValueError: bad\n");
+    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "darwin 25.6.0", step: "api", error: "boom" });
+    expect(report).toContain("Failed step: api");
+    expect(report).toContain("Error: boom");
+    expect(report).toContain("--- desktop.log (last 2 lines) ---");
+    expect(report).toContain("--- api.log (last 2 lines) ---\nTraceback\nValueError: bad");
+  });
+
+  it("adds only desktop.log for a step without its own log", () => {
+    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "darwin", step: "postgres", error: "not ready" });
+    expect(report).toContain("--- desktop.log (last 0 lines) ---\n(empty or missing)");
+    expect(report).not.toContain("api.log");
+  });
+});

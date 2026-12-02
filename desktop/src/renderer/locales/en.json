@@ -45,5 +45,6 @@
   "action.retry": "Try again",
   "action.copy": "Copy",
   "action.copied": "Copied",
+  "action.copy_logs": "Copy logs",
   "action.logs": "Open logs"
 }
