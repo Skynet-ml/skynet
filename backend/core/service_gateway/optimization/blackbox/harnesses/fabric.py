@@ -102,9 +102,7 @@ _PROTECTED_ENV = {
     "OTEL_SDK_DISABLED": "true",
     "DO_NOT_TRACK": "1",
 }
-# Runs inside the box with the venv's Python and only the standard library. It
-# goes inline on the command line, not as a launch file: the proposer step's
-# run-time substitution of the box URL needs every launch file to carry the gateway URL.
+# Runs inside the box with the venv's Python and only the standard library.
 # Fabric's state, Codex's home (the adapter puts it under the artifacts
 # folder) and the logs go to a fresh directory outside the workspace, so they
 # never show up in the scored workspace. The script removes it on exit: one box
