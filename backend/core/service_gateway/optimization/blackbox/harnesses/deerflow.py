@@ -13,7 +13,16 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_DEERFLOW
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import ENV_API_KEY, ENV_PROMPT_FILE, GatewayConfig, HarnessLaunch, _base_env, _temp_root, _version_check
+from .base import (
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_PROMPT_FILE,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _temp_root,
+    _version_check,
+)
 
 HARNESS_ID = BLACKBOX_HARNESS_DEERFLOW
 DEERFLOW_REPO = "https://github.com/bytedance/deer-flow.git"
@@ -30,10 +39,11 @@ _REPO_DIR = f"{_HOME_DIR}/deer-flow"
 _VENV_DIR = f"{_HOME_DIR}/venv"
 _VENV_PYTHON = f"{_VENV_DIR}/bin/python"
 _REF_MARKER = "deerflow-ref"
-STATE_DIR = ".app/deerflow"
+# Relative to the harness folder, so the config and runner never enter the tree (SKY-1101).
+STATE_DIR = "deerflow"
 CONFIG_FILE = f"{STATE_DIR}/config.json"
 RUNNER_FILE = f"{STATE_DIR}/run_agent.py"
-_RUNNER = f'"{_VENV_PYTHON}" {RUNNER_FILE}'
+_RUNNER = f'"{_VENV_PYTHON}" "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
 # DeerFlow writes config.yaml, threads and checkpoints under these roots. They
 # live outside the workspace, so none of it enters a version patch. The trap
 # removes them when the run's shell exits and keeps the runner's exit status,
@@ -43,8 +53,8 @@ _RUN_COMMAND = (
     f"{_temp_root(_DATA_DIR, 'deerflow')} && "
     f'DEER_FLOW_PROJECT_ROOT="${_DATA_DIR}/project" DEER_FLOW_HOME="${_DATA_DIR}/home" {_RUNNER}'
 )
-# The probe needs no workspace file, so the protected bootstrap can run it
-# before any launch file exists. ``python -c`` ignores the ``--version`` arg.
+# The probe needs no launch file, so the install can run it before the
+# proposer step writes the launch files. ``python -c`` ignores the ``--version`` arg.
 _VERSION_PROBE = (
     "import importlib.metadata as m, pathlib, sys; "
     f"m.version({DEERFLOW_PACKAGE!r}); "
@@ -104,7 +114,7 @@ import os
 import sys
 from pathlib import Path
 
-CONFIG_FILE = Path({config_file!r})
+CONFIG_FILE = Path(os.environ[{env_harness_dir!r}]) / {config_file!r}
 GATEWAY_URL = {gateway_url!r}
 DIRECT_ROUTES = {direct_routes!r}
 # DeerFlow reads these before the project root, so a host value would load
@@ -288,9 +298,9 @@ def _gateway_url(gateway: GatewayConfig) -> str:
 def _deerflow_config(model: str, gateway_url: str, reasoning_effort: str | None = None) -> str:
     """Return DeerFlow's config with one gateway model and the file and bash tools.
 
-    The URL sits in the file text, not the env, so the protected relay rewrite
-    of generated files points it at the sandbox-local mailbox. The runner adds
-    the workdir mount, because only it knows the absolute workdir.
+    The URL sits in the file text, so the proposer step's run-time substitution
+    of the box URL reaches it and points it at the sandbox-local mailbox. The
+    runner adds the workdir mount, because only it knows the absolute workdir.
 
     Args:
         model: Target model id as the gateway knows it.
@@ -334,8 +344,9 @@ def _deerflow_config(model: str, gateway_url: str, reasoning_effort: str | None 
 def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
     """Return the runner that drives ``DeerFlowClient`` and prints a Pi-shaped result.
 
-    The runner holds the gateway URL too, so the protected relay rewrite moves
-    it with the config and the runner refuses a config with any other route.
+    The runner holds the gateway URL too, so the proposer step's run-time
+    substitution of the box URL moves it with the config, and the runner
+    refuses a config with any other route.
     With proposer MCP servers, the runner also writes DeerFlow's
     ``extensions_config.json`` into the project root, so their URLs move too.
 
@@ -348,6 +359,7 @@ def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
     """
     return _RUNNER_SCRIPT.format(
         config_file=CONFIG_FILE,
+        env_harness_dir=ENV_HARNESS_DIR,
         gateway_url=gateway_url,
         direct_routes=tuple(_NO_DIRECT_KEYS),
         env_api_key=ENV_API_KEY,
