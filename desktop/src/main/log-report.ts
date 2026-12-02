@@ -37,13 +37,14 @@ export function tailLines(file: string, maxLines = TAIL_LINES, maxBytes = TAIL_B
 }
 
 // A name that says the value is a secret, then "=" or ":", for NAME=value pairs.
-const SECRET_NAME = String.raw`\b([A-Za-z0-9_]*(?:key|token|secret|password|passwd|cookie)[A-Za-z0-9_]*["']?\s*[=:]\s*)`;
+const SECRET_NAME =
+  String.raw`\b([A-Za-z0-9_]*(?:key|token|secret|password|passwd|cookie)` + String.raw`[A-Za-z0-9_]*["']?\s*[=:]\s*)`;
 // A quoted value ends at its closing quote, or at the line end when the quote never closes.
-const QUOTED_SECRET = new RegExp(String.raw`${SECRET_NAME}(["'])(?:\\.|(?!\2)[^\\\r\n])*(?:\2|$)`, "gim");
+const QUOTED_SECRET = new RegExp(String.raw`${SECRET_NAME}(["'])(?:\\.|\\$|(?!\2)[^\\\r\n])*(?:\2|$)`, "gim");
 const BARE_SECRET = new RegExp(`${SECRET_NAME}[^\\s"',}]+`, "gi");
 // Token shapes that carry no name: Anthropic and OpenAI keys, GitHub tokens, JWTs, Slack tokens.
 const TOKEN_SHAPES = new RegExp(
-  String.raw`\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}` +
+  String.raw`\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{20,}` +
     String.raw`|eyJ[\w-]+\.[\w-]+\.[\w-]+|xox[abposr]-[\w-]{8,})`,
   "g",
 );
@@ -56,8 +57,10 @@ const TOKEN_SHAPES = new RegExp(
  */
 export function redact(text: string): string {
   return text
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi, "$1***@")
-    .replace(/\b((?:set-)?cookie|(?:proxy-)?authorization)(\s*:\s*)[^\r\n]*/gi, "$1$2***")
+    // The user part may be empty (redis://:PW@host); the password may hold "@", so it ends at the last one.
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]+@/gi, "$1***@")
+    // A quoted header name ({'Authorization': ...}) counts too; the rest of the line is masked.
+    .replace(/\b((?:set-)?cookie|(?:proxy-)?authorization)(["']?\s*:\s*)[^\r\n]*/gi, "$1$2***")
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1***")
     .replace(TOKEN_SHAPES, "***")
     .replace(/([?&][^=&\s#]+=)[^&\s#]+/g, "$1***")

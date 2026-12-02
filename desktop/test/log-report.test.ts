@@ -72,6 +72,27 @@ describe("redact", () => {
     expect(redact(`{"api_key": 'a b c'}`)).toBe(`{"api_key": '***'}`);
     expect(redact('password="no closing quote\nnext line')).toBe('password="***"\nnext line');
     expect(redact('token="a\\"b c" end')).toBe('token="***" end');
+    expect(redact('password="abc\\\nnext')).toBe('password="***"\nnext');
+    expect(redact('password="abc\\')).toBe('password="***"');
+  });
+
+  it("masks an Authorization header with a quoted name", () => {
+    expect(redact("{'Authorization': 'Basic dXNlcjpwYXNzd29yZA=='}")).toBe("{'Authorization': ***");
+    expect(redact('{"Authorization": "token abc123SECRET"}')).toBe('{"Authorization": ***');
+  });
+
+  it("masks a quoted secret that holds an escaped quote", () => {
+    const out = redact('{"password": "a b\\"c d", "user": "x"}');
+    expect(out).toBe('{"password": "***", "user": "x"}');
+  });
+
+  it("masks a URL password with an empty user or an @ inside", () => {
+    expect(redact("redis://:SECRETPW@h:6379")).toBe("redis://:***@h:6379");
+    expect(redact("postgresql://u:pa@ss@h/db")).toBe("postgresql://u:***@h/db");
+  });
+
+  it("masks a fine-grained GitHub token", () => {
+    expect(redact("github_pat_11ABCDEFG0123456789_abcdefghijklmnop")).toBe("***");
   });
 
   it("masks email addresses", () => {
