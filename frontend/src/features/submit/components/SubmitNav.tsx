@@ -1,6 +1,6 @@
 "use client";
 
-import { CaretLeft, CaretRight } from "@/shared/ui/icons";
+import { ArrowLeft, ArrowRight } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
@@ -65,8 +65,8 @@ export function SubmitNav({
   // Back points toward the start, Next toward the end — the physical direction
   // of each flips with the locale (left/right swap in RTL).
   const rtl = getActiveDir() === "rtl";
-  const BackChevron = rtl ? CaretRight : CaretLeft;
-  const NextChevron = rtl ? CaretLeft : CaretRight;
+  const BackArrow = rtl ? ArrowRight : ArrowLeft;
+  const NextArrow = rtl ? ArrowLeft : ArrowRight;
 
   const renderSubmit = showSubmit ?? step >= LAST_WIZARD_STAGE;
 
@@ -77,7 +77,7 @@ export function SubmitNav({
       disabled={(backDisabled ?? step === 0) || submitting}
       className="min-h-[44px] lg:min-h-0 min-w-0 flex-1 gap-2 whitespace-normal sm:flex-none sm:whitespace-nowrap"
     >
-      <BackChevron className="h-4 w-4" />
+      <BackArrow className="h-4 w-4" />
       {msg("auto.features.submit.components.submitnav.1")}
     </Button>
   );
@@ -96,7 +96,7 @@ export function SubmitNav({
             data-tutorial="wizard-next"
           >
             {msg("auto.features.submit.components.submitnav.2")}
-            <NextChevron className="h-4 w-4" />
+            <NextArrow className="h-4 w-4" />
           </Button>
         </div>
       </div>

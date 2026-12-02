@@ -6,10 +6,9 @@ import {
   Database,
   FileText,
   ChatText,
-  Sparkle,
   Trash,
-  ArrowUpLeft,
-  ArrowUpRight,
+  ArrowSquareOut,
+  RocketLaunch,
   type Icon,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -23,7 +22,6 @@ import { SelectCheckbox } from "@/shared/ui/select-checkbox";
 import { cn } from "@/shared/lib/utils";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { msg, type MessageKey } from "@/shared/lib/messages";
-import { getActiveDir } from "@/shared/lib/runtime-locale";
 import type { StorageItem } from "@/shared/lib/api";
 
 /** Per-type icon, in-app jump target, and label key for a ranked storage item. */
@@ -32,7 +30,7 @@ const TYPE_META: Record<
   { icon: Icon; label: MessageKey; href: (id: string) => string | null }
 > = {
   optimization: {
-    icon: Sparkle,
+    icon: RocketLaunch,
     label: "storage.type.optimization",
     href: (id) => `/optimizations/${id}`,
   },
@@ -84,9 +82,6 @@ export function StorageItemRow({
   const meta = TYPE_META[item.type];
   const Icon = meta.icon;
   const href = meta.href(item.id);
-  // The jump-to glyph points toward the reading-forward direction: up-left in
-  // RTL (Hebrew), mirrored to up-right in LTR (English).
-  const OpenArrow = getActiveDir() === "rtl" ? ArrowUpLeft : ArrowUpRight;
 
   return (
     <li
@@ -128,7 +123,7 @@ export function StorageItemRow({
             className="text-muted-foreground hover:text-foreground"
           >
             <Link href={href} onClick={() => onNavigate?.()}>
-              <OpenArrow className="size-4" />
+              <ArrowSquareOut className="size-4" />
             </Link>
           </Button>
         )}

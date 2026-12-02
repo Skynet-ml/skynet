@@ -1,6 +1,5 @@
 Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
 Copyright 2014 The Heebo Project Authors (https://github.com/OdedEzer/heebo)
-Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/devanagari)
 Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'. Noto Sans CJK JP, KR and SC

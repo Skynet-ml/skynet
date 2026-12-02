@@ -14,7 +14,7 @@ import { setClientLocale } from "@/shared/lib/runtime-locale";
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { HostCliChoice, hostCliChoices, hostCliValue } = await import("./SubscriptionSourcePicker");
-const { MagicWand, Terminal } = await import("@/shared/ui/icons");
+const { MagicWand, TerminalWindow } = await import("@/shared/ui/icons");
 const { HostAgentPermissionField } = await import("./HostAgentPermissionField");
 
 void describe("proposer host CLI picker", () => {
@@ -38,7 +38,9 @@ void describe("proposer host CLI picker", () => {
   void it("shows the default-choice wand on the default, the terminal on each CLI, and none on off", () => {
     const svg = (html: string) => html.match(/<svg[\s\S]*?<\/svg>/g) ?? [];
     const wand = svg(renderToStaticMarkup(<MagicWand className="size-4" aria-hidden="true" />));
-    const terminal = svg(renderToStaticMarkup(<Terminal className="size-4" aria-hidden="true" />));
+    const terminal = svg(
+      renderToStaticMarkup(<TerminalWindow className="size-4" aria-hidden="true" />),
+    );
     assert.notDeepEqual(wand, terminal);
     const rows = Object.fromEntries(
       hostCliChoices().map(({ value, label }) => [

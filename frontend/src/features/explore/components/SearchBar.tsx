@@ -2,7 +2,7 @@
 
 import { CountBadge } from "@/shared/ui/count-badge";
 import * as React from "react";
-import { CircleNotch, FadersHorizontal, FunnelX, Globe, User, Users, X } from "@/shared/ui/icons";
+import { CircleNotch, Funnel, FunnelX, Globe, User, Users, X } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -211,7 +211,7 @@ export function SearchBar({
               aria-label={msg("explore.filters.reset")}
               className="size-9 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
             >
-              <FunnelX className="size-[1.05rem]" aria-hidden="true" />
+              <FunnelX className="size-4" aria-hidden="true" />
             </button>
           </TooltipButton>
         )}
@@ -223,7 +223,7 @@ export function SearchBar({
           aria-expanded={filtersOpen}
           className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] text-foreground/70 transition-[background-color,color] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
         >
-          <FadersHorizontal className="size-[1.125rem]" aria-hidden="true" />
+          <Funnel className="size-4" aria-hidden="true" />
           {filtersCount > 0 && <CountBadge dir="ltr">{filtersCount}</CountBadge>}
         </button>
         {suggestOpen && (

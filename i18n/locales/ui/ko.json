@@ -790,7 +790,6 @@
   "optimization.blackbox.config.cases": "케이스",
   "optimization.blackbox.config.cases_count": "케이스 {n}개",
   "optimization.blackbox.config.engine": "엔진",
-  "optimization.blackbox.config.intro": "제출된 실행 구성: 전략, 엔진, 예산, 대상 및 채점기입니다.",
   "optimization.blackbox.config.reflection_model": "최적화 모델",
   "optimization.blackbox.config.scorer": "채점기",
   "optimization.blackbox.config.split": "분할 (학습 / 검증 / 테스트)",

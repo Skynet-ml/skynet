@@ -790,7 +790,6 @@
   "optimization.blackbox.config.cases": "نمونه‌ها",
   "optimization.blackbox.config.cases_count": "{n} نمونه",
   "optimization.blackbox.config.engine": "موتور",
-  "optimization.blackbox.config.intro": "پیکربندی اجرا همان‌گونه که ثبت شد: راهبرد، موتور، بودجه، مقصد و امتیازدهنده.",
   "optimization.blackbox.config.reflection_model": "مدل بهینه‌سازی",
   "optimization.blackbox.config.scorer": "امتیازدهنده",
   "optimization.blackbox.config.split": "تقسیم (آموزش / اعتبارسنجی / آزمون)",

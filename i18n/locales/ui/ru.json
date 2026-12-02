@@ -790,7 +790,6 @@
   "optimization.blackbox.config.cases": "Примеры",
   "optimization.blackbox.config.cases_count": "{n} примеров",
   "optimization.blackbox.config.engine": "Движок",
-  "optimization.blackbox.config.intro": "Конфигурация запуска в том виде, в каком она была отправлена: стратегия, движок, бюджет, объект и оценщик.",
   "optimization.blackbox.config.reflection_model": "Модель оптимизации",
   "optimization.blackbox.config.scorer": "Оценщик",
   "optimization.blackbox.config.split": "Разбиение (обучение / валидация / тест)",

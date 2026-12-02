@@ -30,8 +30,8 @@ const FONT_FILES = [
   "onest-latin-wght-normal.woff2",
   "heebo-hebrew-wght-normal.woff2",
   "heebo-latin-wght-normal.woff2",
-  "bricolage-grotesque-latin-opsz-normal.woff2",
-  "jetbrains-mono-latin-wght-normal.woff2",
+  "geist-latin-wght-normal.woff2",
+  "geist-mono-latin-wght-normal.woff2",
   "OFL.txt",
 ];
 

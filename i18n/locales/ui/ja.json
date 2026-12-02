@@ -790,7 +790,6 @@
   "optimization.blackbox.config.cases": "ケース",
   "optimization.blackbox.config.cases_count": "{n} 件のケース",
   "optimization.blackbox.config.engine": "エンジン",
-  "optimization.blackbox.config.intro": "送信時の実行設定です。戦略、エンジン、予算、ターゲット、スコアラー。",
   "optimization.blackbox.config.reflection_model": "最適化モデル",
   "optimization.blackbox.config.scorer": "スコアラー",
   "optimization.blackbox.config.split": "分割（学習 / 検証 / テスト）",

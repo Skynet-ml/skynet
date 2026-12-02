@@ -4,7 +4,7 @@ import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { HardDrive, WarningCircle } from "@/shared/ui/icons";
+import { HardDrive, Warning } from "@/shared/ui/icons";
 import {
   getStorageUsage,
   STORAGE_CHANGED_EVENT,
@@ -105,7 +105,7 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
             )}
           >
             {full ? (
-              <WarningCircle className={cn("size-4", "text-destructive")} />
+              <Warning className={cn("size-4", "text-destructive")} />
             ) : (
               <HardDrive
                 className={cn(
@@ -133,7 +133,7 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
     >
       <StorageUsageBar value={usagePct} over={usage.used_bytes > usage.quota_bytes} />
       <p className="mt-1.5 flex items-center gap-1 text-start text-[0.6875rem] text-muted-foreground tabular-nums">
-        {full && <WarningCircle className="size-3 shrink-0 text-destructive" aria-hidden="true" />}
+        {full && <Warning className="size-3 shrink-0 text-destructive" aria-hidden="true" />}
         {usageText}
       </p>
       {full && (

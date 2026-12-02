@@ -1,9 +1,10 @@
 import {
   AppleLogo,
-  CheckCircle,
+  Check,
   Envelope,
   GoogleChromeLogo,
   Hourglass,
+  type Icon,
   Megaphone,
   ShareNetwork,
   SlackLogo,
@@ -11,7 +12,6 @@ import {
   Trophy,
   Wallet,
   XCircle,
-  type Icon,
 } from "@/shared/ui/icons";
 import type { NotificationEventType } from "@/shared/lib/api";
 
@@ -20,7 +20,7 @@ import type { GridChannel } from "../lib/catalog";
 export const EVENT_ICONS: Record<NotificationEventType, Icon> = {
   budget_near: Wallet,
   failed: XCircle,
-  finished: CheckCircle,
+  finished: Check,
   new_best: Trophy,
   stuck: Hourglass,
   shared: ShareNetwork,
