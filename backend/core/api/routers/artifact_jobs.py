@@ -30,6 +30,7 @@ from ...billing.operation_pricing import ChargePolicy
 from ...config import settings
 from ...storage.artifacts import (
     MAX_JOB_SECONDS,
+    ArtifactChatNotFoundError,
     ArtifactJobLimitError,
     ArtifactJobNotFoundError,
     ArtifactJobRecord,
@@ -87,6 +88,7 @@ class ArtifactJobStartRequest(ArtifactJobSpec):
     )
     conversation_id: str | None = Field(
         default=None,
+        min_length=1,
         max_length=MAX_ARTIFACT_ID_CHARS,
         description="The chat that starts the job and gets its notice; the artifact's chat when left out.",
     )
@@ -294,6 +296,8 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
         raise DomainError("artifacts.bridge.budget_needed", status=409, default_cap_cents=DEFAULT_CAP_CENTS)
     try:
         return ArtifactJobStore(engine).create(user.username, body.artifact_id, request, body.conversation_id)
+    except ArtifactChatNotFoundError:
+        raise DomainError("agent.conversation.not_found", status=404) from None
     except ArtifactNotFoundError:
         raise _artifact_not_found() from None
     except ArtifactTextUnstorableError:

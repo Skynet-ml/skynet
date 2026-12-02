@@ -945,6 +945,14 @@ class ArtifactSetupPendingError(ArtifactNotFoundError):
     """
 
 
+class ArtifactChatNotFoundError(ArtifactNotFoundError):
+    """The chat that a job start names does not exist for this owner.
+
+    It is a not-found error, so a caller that only knows artifacts still
+    answers 404; the job route names the chat in its error code.
+    """
+
+
 @dataclass(frozen=True)
 class LibraryEntryRecord:
     """One entry of an account's UI library, with the manifest of its newest version."""
@@ -2128,8 +2136,9 @@ class ArtifactJobStore:
             The queued job.
 
         Raises:
-            ArtifactNotFoundError: When the artifact or the chat does not exist for this owner,
-                or (as :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
+            ArtifactNotFoundError: When the artifact does not exist for this owner, (as
+                :class:`ArtifactChatNotFoundError`) when the chat does not, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
             ArtifactJobLimitError: When the artifact or the user already has the most active jobs.
             ArtifactTextUnstorableError: When a text in the request holds a NUL or a lone surrogate.
         """
@@ -2143,7 +2152,7 @@ class ArtifactJobStore:
             if conversation_id is not None:
                 chat = session.get(AgentConversationModel, conversation_id) if is_storable(conversation_id) else None
                 if chat is None or chat.username != username:
-                    raise ArtifactNotFoundError
+                    raise ArtifactChatNotFoundError
             # A shared UI gets the network only after the receiver turns it on (SKY-1057).
             if artifact.setup_state is not None and not artifact.network_enabled:
                 request = {**request, "network": False}

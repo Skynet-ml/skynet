@@ -150,12 +150,14 @@ def test_start_returns_the_queued_job_at_once(harness: _Harness) -> None:
 
 
 def test_a_start_from_another_chat_lists_in_that_chat(harness: _Harness) -> None:
-    """A start that names the caller's other chat lists there; another user's chat is not found."""
+    """A start that names the caller's other chat lists there; another user's chat is not found, and "" is invalid."""
     with Session(harness.store.engine) as session:
         session.add(AgentConversationModel(id="chat-a2", username="alice", title="a2"))
         session.commit()
     artifact_id = harness.artifact()
-    assert harness.start(artifact_id, conversation_id="chat-b").status_code == 404
+    foreign = harness.start(artifact_id, conversation_id="chat-b")
+    assert (foreign.status_code, foreign.json()["code"]) == (404, "agent.conversation.not_found")
+    assert harness.start(artifact_id, conversation_id="").status_code == 422
     job_id = harness.start(artifact_id, conversation_id="chat-a2").json()["id"]
     for chat, expected in (("chat-a2", [job_id]), ("chat-a", [])):
         listed = harness.client.get("/artifact-jobs", params={"conversation_id": chat}).json()

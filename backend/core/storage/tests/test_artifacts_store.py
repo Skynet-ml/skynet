@@ -32,6 +32,7 @@ from ..artifacts import (
     MAX_SHARES_PER_HOUR,
     MAX_STORAGE_ARTIFACT_BYTES,
     MAX_STORAGE_VALUE_BYTES,
+    ArtifactChatNotFoundError,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
     ArtifactHead,
@@ -1140,9 +1141,9 @@ def test_a_job_that_another_chat_starts_reports_to_that_chat(engine: Engine) -> 
         session.commit()
     jobs = ArtifactJobStore(engine)
     artifact_id = _artifact(engine)
-    with pytest.raises(ArtifactNotFoundError):
+    with pytest.raises(ArtifactChatNotFoundError):
         jobs.create(_OWNER, artifact_id, _SCRIPT, "chat-other")
-    with pytest.raises(ArtifactNotFoundError):
+    with pytest.raises(ArtifactChatNotFoundError):
         jobs.create(_OWNER, artifact_id, _SCRIPT, "bad\x00id")
     started = jobs.create(_OWNER, artifact_id, _SCRIPT, "chat-owner-2")
     assert [job.id for job in jobs.list_jobs(_OWNER, conversation_id="chat-owner-2")] == [started.id]
@@ -1182,6 +1183,41 @@ def test_a_frame_job_of_an_artifact_with_no_chat_writes_no_notice(engine: Engine
     assert jobs.take_notices(_OWNER, "chat-owner") == []
     assert jobs.list_jobs(_OWNER, conversation_id="chat-owner") == []
     assert [(job.id, job.status) for job in jobs.list_jobs(_OWNER, artifact_id)] == [(started.id, "stopped")]
+
+
+def test_a_chat_delete_locks_the_jobs_that_report_to_the_chat(engine: Engine) -> None:
+    """A chat delete locks its own jobs and its artifacts' frame jobs, and no job of another chat.
+
+    The lock query loads exactly the rows it locks, so the loaded ids are the locked set.
+    """
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-owner-2", username=_OWNER, title="t"))
+        session.commit()
+    jobs = ArtifactJobStore(engine)
+    artifact_id = _artifact(engine)
+    frame = jobs.create(_OWNER, artifact_id, _SCRIPT)
+    started = jobs.create(_OWNER, _artifact(engine, chat="chat-owner-2"), _SCRIPT, "chat-owner")
+    jobs.create(_OWNER, artifact_id, _SCRIPT, "chat-owner-2")
+    jobs.create(_OWNER, _artifact(engine, chat="chat-owner-2"), _SCRIPT)
+    loaded: list[str] = []
+
+    def on_load(target: ArtifactJobModel, _context: object) -> None:
+        """Record one loaded job.
+
+        Args:
+            target: The loaded row.
+            _context: The query context.
+        """
+        loaded.append(target.id)
+
+    event.listen(ArtifactJobModel, "load", on_load)
+    try:
+        with Session(engine) as session:
+            release_conversation_artifacts(session, ["chat-owner"])
+            session.rollback()
+    finally:
+        event.remove(ArtifactJobModel, "load", on_load)
+    assert sorted(loaded) == sorted([frame.id, started.id])
 
 
 def _chat_run(engine: Engine, run_id: str, username: str, chat: str, *, minutes_ago: int = 0) -> None:
