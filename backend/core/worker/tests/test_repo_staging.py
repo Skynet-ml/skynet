@@ -115,6 +115,7 @@ from core.storage.run_call_store import SECRET_MASK, PostgresRunCallStore
 from core.worker import local_folder, repo_staging, scoped_relay
 from core.worker.repo_gate import RepoGateError, check_hidden
 from core.worker.scoped_relay import McpRelay
+from core.worker.tests.conftest import PINNED_STEP_ENGINES
 
 
 @pytest.fixture(autouse=True)
@@ -535,21 +536,6 @@ def _allow_proposer_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repo_staging, "_refuse_unsupported_proposer", lambda environment, payload: None)
 
 
-# The engine waves add engines to the harness-step set (SKY-1093 to SKY-1095), so the tests that need an engine
-# with no harness step pin the set to the engines that run one today.
-_PINNED_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS})
-
-
-@pytest.fixture
-def pinned_step_engines(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the harness-step engines, so GEPA, Best-of-N, ShinkaEvolve and Auto run no harness step.
-
-    Args:
-        monkeypatch: Pytest fixture for the engine set.
-    """
-    monkeypatch.setattr(loop_tools, "HARNESS_STEP_ENGINES", _PINNED_STEP_ENGINES)
-
-
 _ENTRY_ONLY = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n[proposer]\nentry = ["node", "agent.js"]\n'}
 
 
@@ -741,7 +727,7 @@ _ENTRY_AND_MCP = {
     "ascent.toml": _RUN_ONLY + '[proposer]\nentry = ["node", "agent.js"]\nmcp = "agent.mcp.json"\n',
     "agent.mcp.json": '{"mcpServers": {"web": {"url": "https://web.example.com/mcp"}}}',
 }
-_STEP_ENGINES = " or ".join(ENGINES[step].label for step in sorted(_PINNED_STEP_ENGINES))
+_STEP_ENGINES = " or ".join(ENGINES[step].label for step in sorted(PINNED_STEP_ENGINES))
 _STEP_REFUSALS = [
     ({"install_command": "npm ci"}, {}, "install_command", "one harness step"),
     ({"host_cli": "codex"}, {}, "host_cli", "one harness step"),
@@ -1027,7 +1013,8 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
             _ENTRY_AND_MCP,
             r"^GEPA runs its own proposer, so it cannot run these proposer settings: entry, mcp\. "
             rf"Only a single {_STEP_ENGINES} run takes these settings yet: entry\. "
-            r"Remove them, or choose one of those engines\. No engine runs these settings yet: mcp\. Remove them\.$",
+            r"Remove them, or choose one of those engines\. No harness-step engine runs these settings yet: mcp\. "
+            r"Remove them\. A ShinkaEvolve run with the agent editor loads \[proposer\] mcp\.$",
             "entry",
         ),
         (
@@ -1035,7 +1022,7 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
             {"harness": "aider"},
             {"ascent.toml": _RUN_ONLY},
             r"^GEPA runs its own proposer, so it cannot run these proposer settings: harness\. "
-            r"No engine runs these settings yet: harness\. Remove them\. "
+            r"No harness-step engine runs these settings yet: harness\. Remove them\. "
             r"The aider proposer harness cannot run as a harness step yet",
             "harness",
         ),
@@ -1118,13 +1105,15 @@ def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.
         (
             {"mode": "single", "engine": "gepa"},
             r"GEPA runs its own proposer, .*entry, mcp\. .*takes these settings yet: entry\. .*"
-            r"No engine runs these settings yet: mcp\.",
+            r"No harness-step engine runs these settings yet: mcp\. Remove them\. A ShinkaEvolve run with the agent "
+            r"editor loads \[proposer\] mcp\.",
             "entry",
         ),
         (
             {"mode": "auto"},
             r"Auto runs its own proposer, .*entry, mcp\. .*takes these settings yet: entry\. .*"
-            r"No engine runs these settings yet: mcp\.",
+            r"No harness-step engine runs these settings yet: mcp\. Remove them\. A ShinkaEvolve run with the agent "
+            r"editor loads \[proposer\] mcp\.",
             "entry",
         ),
         (

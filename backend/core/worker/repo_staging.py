@@ -748,7 +748,9 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
                     " Remove them, or choose one of those engines."
                 )
             if blocked:
-                message += f" No engine runs these settings yet: {', '.join(blocked)}. Remove them.{why}"
+                message += f" No harness-step engine runs these settings yet: {', '.join(blocked)}. Remove them.{why}"
+                if "mcp" in blocked:
+                    message += " A ShinkaEvolve run with the agent editor loads [proposer] mcp."
             raise ConstraintsError(message, section="proposer", key=named[0])
     if dropped:
         name = ENGINES[engine].label if engine in ENGINES else engine

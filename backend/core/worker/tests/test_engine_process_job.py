@@ -31,12 +31,10 @@ from core.exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, 
 from core.i18n import CANCELLATION_REASON
 from core.i18n_keys import I18nKey
 from core.models.blackbox import (
-    BLACKBOX_ENGINE_AUTORESEARCH,
-    BLACKBOX_ENGINE_META_HARNESS,
     HOST_CLI_AUTO_KEY,
     BlackboxRunRequest,
 )
-from core.service_gateway.optimization.blackbox import loop_tools
+from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
 from core.storage.base import JobStore
 
@@ -45,7 +43,7 @@ from .. import repo_gate, repo_staging
 from ..checkpoint_compat import CheckpointCompatibilityError, checkpoint_manifest, validate_checkpoint
 from ..constants import EVENT_ERROR, EVENT_RESULT
 from ..engine import BackgroundWorker, WorkerShutdownError, reset_worker_for_tests
-from .conftest import FakeJobStore
+from .conftest import PINNED_STEP_ENGINES, FakeJobStore
 from .mocks import (
     REAL_RUN_PAYLOAD,
     fake_mp_process,
@@ -1210,21 +1208,6 @@ def _run_repository_job(
     return gateway, publish, staged
 
 
-# The engine waves add engines to the harness-step set (SKY-1093 to SKY-1095), so the tests that need an engine
-# with no harness step pin the set to the engines that run one today.
-_PINNED_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS})
-
-
-@pytest.fixture
-def pinned_step_engines(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the harness-step engines, so GEPA, Best-of-N, ShinkaEvolve and Auto run no harness step.
-
-    Args:
-        monkeypatch: Pytest fixture for the engine set.
-    """
-    monkeypatch.setattr(loop_tools, "HARNESS_STEP_ENGINES", _PINNED_STEP_ENGINES)
-
-
 @pytest.mark.parametrize(
     ("engine", "runs"), [("gepa", False), ("best_of_n", False), ("auto", False), ("autoresearch", True)]
 )
@@ -1267,6 +1250,8 @@ def test_a_stored_job_with_a_files_proposer_runs_only_on_an_engine_with_a_harnes
     else:
         assert job["status"] == "failed"
         assert "its engine runs no harness step" in job["message"]
+        names = " or ".join(ENGINES[step].label for step in sorted(PINNED_STEP_ENGINES))
+        assert f"choose {names}, and start the run again" in job["message"]
         publish.assert_not_called()
 
 
