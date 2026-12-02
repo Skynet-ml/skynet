@@ -32,7 +32,6 @@ import { ArrowLineRight as ArrowLineRightBase } from "@phosphor-icons/react/dist
 import { ArrowRight as ArrowRightBase } from "@phosphor-icons/react/dist/ssr/ArrowRight";
 import { ArrowSquareOut as ArrowSquareOutBase } from "@phosphor-icons/react/dist/ssr/ArrowSquareOut";
 import { ArrowUp as ArrowUpBase } from "@phosphor-icons/react/dist/ssr/ArrowUp";
-import { ArrowUpLeft as ArrowUpLeftBase } from "@phosphor-icons/react/dist/ssr/ArrowUpLeft";
 import { ArrowUpRight as ArrowUpRightBase } from "@phosphor-icons/react/dist/ssr/ArrowUpRight";
 import { ArrowsClockwise as ArrowsClockwiseBase } from "@phosphor-icons/react/dist/ssr/ArrowsClockwise";
 import { ArrowsDownUp as ArrowsDownUpBase } from "@phosphor-icons/react/dist/ssr/ArrowsDownUp";
@@ -260,7 +259,6 @@ export const ArrowLineRight = /* @__PURE__ */ bold(ArrowLineRightBase);
 export const ArrowRight = /* @__PURE__ */ bold(ArrowRightBase);
 export const ArrowSquareOut = /* @__PURE__ */ bold(ArrowSquareOutBase);
 export const ArrowUp = /* @__PURE__ */ bold(ArrowUpBase);
-export const ArrowUpLeft = /* @__PURE__ */ bold(ArrowUpLeftBase);
 export const ArrowUpRight = /* @__PURE__ */ bold(ArrowUpRightBase);
 export const ArrowsClockwise = /* @__PURE__ */ bold(ArrowsClockwiseBase);
 export const ArrowsDownUp = /* @__PURE__ */ bold(ArrowsDownUpBase);
