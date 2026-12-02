@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ArrowsClockwise, Info } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, Info } from "@/shared/ui/icons";
 
 import { Button } from "@/shared/ui/primitives/button";
 import { CopyGlyph, useCopyToClipboard } from "@/shared/ui/copy-button";
@@ -163,7 +163,7 @@ export function MessageActions({
                 onClick={onRegenerate}
                 aria-label={regenerateLabel}
               >
-                <ArrowsClockwise className="size-3.5" />
+                <ArrowCounterClockwise className="size-3.5" />
               </Button>
             </TooltipTrigger>
             <TooltipContent side="top" dir={getActiveDir()}>

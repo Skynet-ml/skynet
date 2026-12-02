@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowUpRight } from "@/shared/ui/icons";
+import { ArrowSquareOut } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
 import { TERMS } from "@/shared/lib/terms";
@@ -125,7 +125,7 @@ export function JobSummaryCard({ call }: JobSummaryCardProps) {
         className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-foreground/70 transition-colors hover:text-foreground"
       >
         {msg("auto.features.agent.panel.components.resultcards.open")}
-        <ArrowUpRight className="size-3" aria-hidden="true" />
+        <ArrowSquareOut className="size-3" aria-hidden="true" />
       </Link>
     </div>
   );

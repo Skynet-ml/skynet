@@ -605,5 +605,9 @@ def enforce_call(runtime: Any, settings: Settings, *, cli: str, model: str | Non
         return
     if message is None:
         return
-    runtime.service.stop_admission(runtime.budget_id, runtime.username, reason="budget_reached")
-    runtime.stop.trip(message)
+    # ``meter_call`` already recorded the stop and never reports it again, so a
+    # failed admission stop must still trip the latch (SKY-1108).
+    try:
+        runtime.service.stop_admission(runtime.budget_id, runtime.username, reason="budget_reached")
+    finally:
+        runtime.stop.trip(message)

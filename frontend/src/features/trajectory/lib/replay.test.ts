@@ -173,11 +173,11 @@ describe("replay candidates", () => {
 });
 
 describe("replay agent", () => {
-  const agents = [{ agent_id: "loop" }, { agent_id: "loop/explore-gepa" }, { agent_id: "loop/explore-meta_harness" }];
+  const agents = [{ agent_id: "loop" }, { agent_id: "loop/explore-gepa" }, { agent_id: "loop/explore-shinka_evolve" }];
 
   it("reads a lane candidate's steps from its lane's agent", () => {
     assert.equal(candidateAgent(agents, "explore-gepa"), "loop/explore-gepa");
-    assert.equal(candidateAgent(agents, "explore-meta_harness"), "loop/explore-meta_harness");
+    assert.equal(candidateAgent(agents, "explore-shinka_evolve"), "loop/explore-shinka_evolve");
     assert.equal(candidateAgent(agents, "continue-gepa"), null);
     assert.equal(candidateAgent([{ agent_id: "loop" }, { agent_id: "loop/1" }], "1"), "loop/1");
   });

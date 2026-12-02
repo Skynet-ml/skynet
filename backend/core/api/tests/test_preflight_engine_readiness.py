@@ -15,7 +15,7 @@ from core.billing.model_dispatch import ModelHTTPResult
 from core.models import BlackboxRunRequest
 from core.service_gateway.optimization.blackbox import native_runtime
 
-_READY = {"autosaddler_ready": True, "shinka_ready": True}
+_READY = {"shinka_ready": True}
 
 
 def _request(strategy: dict[str, Any]) -> BlackboxRunRequest:
@@ -42,39 +42,28 @@ def _request(strategy: dict[str, Any]) -> BlackboxRunRequest:
     )
 
 
-@pytest.mark.parametrize(
-    ("engine", "flag", "package"),
-    [("shinka_evolve", "shinka_ready", "ShinkaEvolve"), ("autosaddler", "autosaddler_ready", "AutoSaddler")],
-)
-def test_a_single_run_fails_when_its_engine_interpreter_is_missing(
-    engine: str, flag: str, package: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fail the optimizer check of a single run whose engine has no interpreter in the image.
+def test_a_single_run_fails_when_its_engine_interpreter_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the optimizer check of a single ShinkaEvolve run when the image has no ShinkaEvolve interpreter.
 
     Args:
-        engine: The single engine of the run.
-        flag: The readiness key that is false.
-        package: The package name that the message names.
         monkeypatch: Replaces the image probe.
     """
-    monkeypatch.setattr(preflight_execution, "check_native_runtime", lambda: {**_READY, flag: False})
+    monkeypatch.setattr(preflight_execution, "check_native_runtime", lambda: {**_READY, "shinka_ready": False})
 
-    check = preflight_execution._engine_readiness(_request({"mode": "single", "engine": engine}))
+    check = preflight_execution._engine_readiness(_request({"mode": "single", "engine": "shinka_evolve"}))
 
     assert check["key"] == "optimizer"
     assert check["status"] == "failed"
-    assert package in check["message"]
+    assert "ShinkaEvolve" in check["message"]
 
 
-@pytest.mark.parametrize("flag", ["shinka_ready", "autosaddler_ready"])
-def test_auto_passes_when_one_engine_interpreter_is_missing(flag: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pass Auto, which only loses that engine's lane.
+def test_auto_passes_when_one_engine_interpreter_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pass Auto, which only loses the ShinkaEvolve lane.
 
     Args:
-        flag: The readiness key that is false.
         monkeypatch: Replaces the image probe.
     """
-    monkeypatch.setattr(preflight_execution, "check_native_runtime", lambda: {**_READY, flag: False})
+    monkeypatch.setattr(preflight_execution, "check_native_runtime", lambda: {**_READY, "shinka_ready": False})
 
     check = preflight_execution._engine_readiness(_request({"mode": "auto"}))
 

@@ -932,7 +932,7 @@
         "type": "null"
        }
       ],
-      "description": "Black-box engine the split will feed (``best_of_n``, ``meta_harness``, ...). Shifts the recommended fractions towards the sets that engine actually scores on; omit for the GEPA-tuned default."
+      "description": "Black-box engine the split will feed (``best_of_n``, ``shinka_evolve``, ...). Shifts the recommended fractions towards the sets that engine actually scores on; omit for the GEPA-tuned default."
      }
     },
     "required": [

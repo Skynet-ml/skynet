@@ -6,9 +6,9 @@ import {
   Database,
   MagnifyingGlass,
   PencilSimple,
+  ShareNetwork,
   Table,
   UploadSimple,
-  Users,
 } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
@@ -327,7 +327,7 @@ export function DatasetsView() {
             </SelectionAction>
             {!isLocalMode() && (
               <SelectionAction label={msg("share.button")} onClick={() => setShareOpen(true)}>
-                <Users className="size-4" />
+                <ShareNetwork className="size-4" />
               </SelectionAction>
             )}
             <SelectionAction

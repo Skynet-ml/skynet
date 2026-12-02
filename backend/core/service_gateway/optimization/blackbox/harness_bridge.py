@@ -1,14 +1,14 @@
 """Drive any Skynet agent harness as the proposer of an upstream engine.
 
-The native engines expect a ``claude`` command line (Meta-Harness,
-AutoResearch) or a provider object (AutoSaddler). This module ships into the
+The native engines expect a ``claude`` command line (AutoResearch) or a
+provider object. This module ships into the
 sandbox next to the runners, imports only the standard library, and turns one
 proposer session into a harness launch: it writes the harness configuration
 files and the prompt, runs the harness command, parses its transcript for the
 final answer and token counts, and reports the outcome in the shape the
 upstream code reads. Invoked as the ``claude`` executable it answers the
 CLI's ``--print`` calling convention; imported, it exposes the same session
-runner to the AutoSaddler provider.
+runner to an in-process provider.
 """
 
 from __future__ import annotations
@@ -1079,7 +1079,7 @@ def ensure_setup(
     state = common / SETUP_STATE
     state.mkdir(parents=True, exist_ok=True)
     with (state / "lock").open("a") as lock:
-        # Parallel AutoSaddler sessions share the git dir; one runs the setup, the others wait for its output.
+        # Parallel sessions share the git dir; one runs the setup, the others wait for its output.
         # A blocking flock would wait past the session's time limit, so the wait polls up to that limit.
         deadline = time.monotonic() + timeout_seconds
         while True:
@@ -2386,9 +2386,9 @@ def run_session(
     workspace.mkdir(parents=True, exist_ok=True)
     session_dir.mkdir(parents=True, exist_ok=True)
     if proposer.get("file_command") and not (workspace / ".git").exists():
-        # The file's command and its setup need the repository checkout. An
-        # AutoSaddler reflect session runs in a plain folder and edits no
-        # repository, so the default agent answers it (SKY-753).
+        # The file's command and its setup need the repository checkout. A
+        # session in a plain folder edits no repository, so the default
+        # agent answers it (SKY-753).
         fallback = proposer.get("outside_checkout")
         if not fallback:
             raise RuntimeError(
@@ -2409,7 +2409,7 @@ def run_session(
         env.update(install_guard(session_dir, workspace, hashes, home))
     if proposer.get("setup"):
         # The setup counts inside the session's time limit. An in-process
-        # caller (AutoSaddler) installs no SIGTERM handler; its stop kills
+        # caller installs no SIGTERM handler; its stop kills
         # every process it started, this setup included.
         setup_started = time.monotonic()
         setup_seconds = (

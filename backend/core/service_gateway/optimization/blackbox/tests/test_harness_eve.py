@@ -14,8 +14,10 @@ from pathlib import Path
 
 import pytest
 
+from core.exceptions import ServiceError
 from core.models.blackbox import BLACKBOX_HARNESS_EVE, BLACKBOX_HARNESSES
 
+from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry, reads_harness_dir
 from ..harness_bridge import (
     GUARD_REFUSAL,
     _Monitor,
@@ -30,11 +32,14 @@ from ..harnesses.eve import (
     _NODE_CHECK,
     AI_SDK_VERSION,
     EVE_CHANNEL,
+    EVE_DEFAULT_INSTRUCTIONS,
+    EVE_INSTRUCTIONS_FILE,
     EVE_REASONING_LEVELS,
     EVE_RUNNER,
     EVE_SANDBOX,
     EVE_VERSION,
     OPENAI_COMPATIBLE_VERSION,
+    SPEC,
     ZOD_VERSION,
 )
 
@@ -545,3 +550,71 @@ def test_sandbox_kill_and_abort_stop_the_processes_a_command_started(tmp_path: P
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
+
+
+_GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="gw-parent-key")
+_BOX_URL = "http://127.0.0.1:9/v1"
+_AGENT_TS = "eve/agent/agent.ts"
+
+
+def _write_step_files(tmp_path: Path, effort: str | None) -> str:
+    """Run the proposer step's file writer for one eve launch with a fake box URL, and read agent.ts.
+
+    Args:
+        tmp_path: The folder that stands in for ``$APP_HARNESS_DIR``.
+        effort: The run's reasoning effort.
+
+    Returns:
+        The written agent.ts.
+    """
+    launch = build_launch(SPEC, "m", _GATEWAY, effort)
+    env = {"PATH": os.environ["PATH"], "APP_HARNESS_DIR": str(tmp_path), "ASCENT_MODEL_URL": _BOX_URL}
+    subprocess.run(["sh", "-c", _with_relay_config("true", launch.files, _GATEWAY)], env=env, check=True, timeout=30)
+    return (tmp_path / _AGENT_TS).read_text(encoding="utf-8")
+
+
+def test_harness_entry_installs_eve_and_builds_from_the_harness_folder(tmp_path: Path) -> None:
+    """The step installs eve, writes agent.ts under the harness folder with the box URL, and holds no key."""
+    launch = build_launch(SPEC, "m", _GATEWAY, None)
+    script = harness_entry(SPEC, "m", _GATEWAY, None)
+
+    assert f"{{ {launch.install_command}; }} || exit $?" in script
+    assert _GATEWAY.api_key not in script
+    assert list(launch.files) == [_AGENT_TS]
+    assert f'cp "$APP_HARNESS_DIR/{_AGENT_TS}" "$EVE_DIR/agent/"' in launch.run_command
+    # The repository's AGENTS.md becomes instructions.md, or a default line when the repository has none.
+    assert launch.instructions_file == EVE_INSTRUCTIONS_FILE == "AGENTS.md"
+    assert 'if [ -f AGENTS.md ]; then cp AGENTS.md "$EVE_DIR/agent/instructions.md"' in launch.run_command
+    assert EVE_DEFAULT_INSTRUCTIONS in launch.run_command
+
+    agent = _write_step_files(tmp_path, None)
+    assert f"baseURL: {json.dumps(_BOX_URL)}" in agent
+    assert _GATEWAY.url not in agent
+    assert "reasoning:" not in agent
+
+
+@pytest.mark.parametrize("effort", SPEC.supported_efforts or ())
+def test_harness_entry_passes_each_declared_effort_to_eve(tmp_path: Path, effort: str) -> None:
+    """Each declared level reaches the written agent.ts as eve's ``reasoning`` level.
+
+    Args:
+        tmp_path: The stand-in harness folder.
+        effort: A declared eve level.
+    """
+    harness_entry(SPEC, "m", _GATEWAY, effort)
+
+    assert f"reasoning: {json.dumps(effort)}" in _write_step_files(tmp_path, effort)
+
+
+def test_harness_entry_refuses_an_effort_eve_does_not_declare() -> None:
+    """``max`` is not an eve level, so the step build stops before a run with another effort."""
+    with pytest.raises(ServiceError, match="max"):
+        harness_entry(SPEC, "m", _GATEWAY, "max")
+
+
+def test_eve_launch_reads_the_harness_folder_and_keeps_the_key_out_of_its_files() -> None:
+    """Staging and the step accept eve: its run reads ``$APP_HARNESS_DIR`` and no launch file holds the key."""
+    launch = build_launch(SPEC, "m", _GATEWAY, None)
+
+    assert reads_harness_dir(SPEC)
+    assert all(_GATEWAY.api_key not in text for text in launch.files.values())

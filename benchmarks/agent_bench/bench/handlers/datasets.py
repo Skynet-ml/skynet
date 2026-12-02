@@ -224,7 +224,7 @@ def _split_plan(row_count: int, engine: str | None) -> dict[str, Any]:
     Returns:
         A dict with ``fractions``, ``counts``, and any ``warnings``.
     """
-    if engine in {"best_of_n", "meta_harness"}:
+    if engine == "best_of_n":
         fractions = {"train": 0.5, "val": 0.2, "test": 0.3}
     else:
         fractions = {"train": 0.7, "val": 0.15, "test": 0.15}

@@ -72,6 +72,7 @@ from ..storage.models import (
     AgentEnginePreferenceModel,
     AgentFeedbackReportModel,
     AgentMessageModel,
+    AgentScratchFileModel,
     AgentStagedDatasetModel,
     ApiTokenModel,
     ArtifactConnectorGrantModel,
@@ -839,6 +840,7 @@ def delete_account(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
         )
         _run_delete(delete(AgentMessageModel).where(AgentMessageModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
     _run_delete(delete(ConversationEmbeddingModel).where(ConversationEmbeddingModel.username == username))
     _run_delete(delete(AgentConversationModel).where(AgentConversationModel.username == username))
 

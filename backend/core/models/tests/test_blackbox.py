@@ -38,7 +38,7 @@ def test_vercel_is_the_only_proposer_runtime() -> None:
     assert request.proposer_runtime == "vercel"
 
 
-@pytest.mark.parametrize("engine", ["meta_harness", "autoresearch"])
+@pytest.mark.parametrize("engine", ["shinka_evolve", "autoresearch"])
 @pytest.mark.parametrize("runtime", ["worker", "vercel"])
 def test_native_engine_normalizes_legacy_runtime_without_requiring_agent_target(engine: str, runtime: str) -> None:
     """Run legacy and current inputs in Vercel while keeping evaluation independent.
@@ -64,8 +64,6 @@ def test_unknown_proposer_runtime_is_rejected() -> None:
 @pytest.mark.parametrize(
     ("strategy", "supported"),
     [
-        ({"mode": "single", "engine": "meta_harness"}, True),
-        ({"mode": "single", "engine": "autosaddler"}, True),
         ({"mode": "single", "engine": "shinka_evolve"}, True),
         ({"mode": "single", "engine": "autoresearch"}, False),
         ({"mode": "single", "engine": "gepa"}, False),
@@ -73,7 +71,7 @@ def test_unknown_proposer_runtime_is_rejected() -> None:
         ({"mode": "auto"}, False),
     ],
 )
-def test_iteration_limit_requires_single_meta_harness(strategy: dict[str, str], supported: bool) -> None:
+def test_iteration_limit_requires_single_shinka_evolve(strategy: dict[str, str], supported: bool) -> None:
     """Reject iteration limits that the selected upstream recipe cannot honor.
 
     Args:
@@ -85,7 +83,7 @@ def test_iteration_limit_requires_single_meta_harness(strategy: dict[str, str], 
         request = BlackboxRunRequest.model_validate(payload)
         assert request.budget.max_iterations == 3
     else:
-        with pytest.raises(ValidationError, match="iteration limit is only supported by single Meta-Harness"):
+        with pytest.raises(ValidationError, match="iteration limit is only supported by single ShinkaEvolve"):
             BlackboxRunRequest.model_validate(payload)
 
     payload["budget"]["max_iterations"] = None
@@ -187,11 +185,18 @@ def test_repo_run_rejects_a_single_engine_that_does_not_edit_a_checkout(monkeypa
         BlackboxRunRequest.model_validate(_repo_request(strategy={"mode": "single", "engine": "best_of_n"}))
 
 
-@pytest.mark.parametrize("engine", ["gepa", "best_of_n", "meta_harness", "autosaddler"])
+@pytest.mark.parametrize("engine", ["gepa", "best_of_n", "autoresearch", "shinka_evolve"])
 def test_repo_run_accepts_every_checkout_editing_engine(engine: str) -> None:
     """Every single engine drives a coding agent through the checkout."""
     request = BlackboxRunRequest.model_validate(_repo_request(strategy={"mode": "single", "engine": engine}))
     assert request.strategy.engine == engine
+
+
+@pytest.mark.parametrize("engine", ["meta_harness", "autosaddler"])
+def test_a_removed_engine_gets_a_clear_error(engine: str) -> None:
+    """A request that names a removed engine says the engine is gone and names the engines that stay (SKY-1105)."""
+    with pytest.raises(ValidationError, match=r"engines are removed\. Choose GEPA, Best-of-N, AutoResearch"):
+        BlackboxRunRequest.model_validate(_repo_request(strategy={"mode": "single", "engine": engine}))
 
 
 def test_repo_run_rejects_a_multi_part_seed() -> None:
@@ -421,7 +426,6 @@ def test_shinka_settings_default_to_upstream_values() -> None:
     """Fill every ShinkaEvolve knob from the upstream defaults, with duplicate rejection off."""
     settings = BlackboxShinkaSettings()
 
-    assert (settings.patch_diff, settings.patch_full, settings.patch_cross) == (0.6, 0.3, 0.1)
     assert settings.num_islands == 2
     assert settings.parent_selection == "weighted"
     assert settings.novelty is False
@@ -429,28 +433,21 @@ def test_shinka_settings_default_to_upstream_values() -> None:
     assert settings.use_text_feedback is True
 
 
-@pytest.mark.parametrize(
-    "mix",
-    [
-        {"patch_diff": 0.5, "patch_full": 0.3, "patch_cross": 0.1},
-        {"patch_diff": 1.0, "patch_full": 0.1, "patch_cross": 0.0},
-    ],
-)
-def test_shinka_settings_require_a_mutation_mix_summing_to_one(mix: dict[str, float]) -> None:
-    """Reject mutation probabilities upstream would have to renormalize.
-
-    Args:
-        mix: Mutation probabilities that do not sum to 1.
-    """
-    with pytest.raises(ValidationError, match="must sum to 1"):
-        BlackboxShinkaSettings(**mix)
+_PATCH_SETTINGS = {"patch_diff": 0.5, "patch_full": 0.3, "patch_cross": 0.1, "max_patch_attempts": 5}
 
 
-def test_shinka_settings_accept_a_custom_mix_summing_to_one() -> None:
-    """Accept any mix whose probabilities sum to 1 within rounding."""
-    settings = BlackboxShinkaSettings(patch_diff=0.7, patch_full=0.2, patch_cross=0.1)
+def test_shinka_settings_drop_the_patch_settings_harness_steps_ignore() -> None:
+    """Carry no patch-type mix and no patch attempt count, since every version is a harness step."""
+    assert not set(_PATCH_SETTINGS) & set(BlackboxShinkaSettings.model_fields)
+    assert not set(_PATCH_SETTINGS) & set(BlackboxShinkaSettings.model_json_schema()["properties"])
 
-    assert settings.patch_diff == 0.7
+
+def test_shinka_settings_still_load_a_stored_run_with_patch_settings() -> None:
+    """Load a stored run that carries the removed patch settings, and drop them."""
+    settings = BlackboxShinkaSettings.model_validate({"num_islands": 3, **_PATCH_SETTINGS})
+
+    assert settings.num_islands == 3
+    assert not set(_PATCH_SETTINGS) & set(settings.model_dump())
 
 
 @pytest.mark.parametrize(

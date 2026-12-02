@@ -11,6 +11,8 @@ export interface ChatWorkspace {
   repository: string | null;
   /** The absolute folder path for provider "local"; null otherwise. */
   path: string | null;
+  /** The repository's branch; null or missing is its default branch. A folder has none. */
+  branch?: string | null;
 }
 
 /** The server's shape of a chat's workspace. */
@@ -18,6 +20,7 @@ export interface RawWorkspace {
   repo_provider: WorkspaceProvider;
   repository: string | null;
   repo_path: string | null;
+  repo_branch?: string | null;
 }
 
 const PROVIDERS: ReadonlySet<string> = new Set(["github", "gitlab", "bitbucket", "local"]);
@@ -38,6 +41,7 @@ export function parseWorkspace(raw: unknown): ChatWorkspace | null {
     provider,
     repository: provider === "local" ? null : repository,
     path: provider === "local" ? path : null,
+    branch: provider === "local" ? null : text(r.repo_branch),
   };
 }
 
@@ -48,6 +52,7 @@ export function rawWorkspace(workspace: ChatWorkspace | null): RawWorkspace | nu
     repo_provider: workspace.provider,
     repository: workspace.repository,
     repo_path: workspace.path,
+    repo_branch: workspace.provider === "local" ? null : (workspace.branch ?? null),
   };
 }
 

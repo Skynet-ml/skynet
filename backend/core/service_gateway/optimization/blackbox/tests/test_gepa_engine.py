@@ -1,21 +1,21 @@
-"""Tests for GEPA: batch scoring (SKY-429), and repository runs on the worker engine loop (SKY-720).
+"""Tests for GEPA: batch scoring (SKY-429), and candidate writes as harness steps (SKY-1093).
 
-The engine-loop tests use a SQLite file, the local-filesystem object store,
-local subprocess boxes and a fake model: no network and no paid call.
+On the loop GEPA writes each version with one ``ctx.propose`` harness step. The tests use
+a fake ``propose``, or a real engine loop over a SQLite file, the local-filesystem object
+store and local subprocess boxes: no network, no sandbox service and no paid call.
 """
 
 from __future__ import annotations
 
 import contextvars
-import random
-import re
+import dataclasses
 import threading
 import time
 from collections.abc import Iterator
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import litellm
 import pytest
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from core.billing.budgets import BudgetService
 from core.exceptions import ServiceError
-from core.sandbox.trees import BoxFailureError, GrantDeniedError, TreeRejectedError
+from core.models.blackbox import BlackboxProposer
 from core.storage.models import AgentStepModel, Base, BillingCustomerModel, JobModel
 from core.storage.object_store import LocalObjectStore
 from core.storage.step_log_store import StepLogStore
@@ -34,18 +34,17 @@ from core.worker.engine_loop import (
     ROOT_AGENT_ID,
     EngineLoop,
     LoopStoppedError,
-    ModelCallBilledError,
-    ModelCallFailedError,
 )
 
 from ...budget_stop import BudgetReached
 from .. import gepa_engine as gepa_mod
+from .. import upstream as upstream_mod
 from ..gepa_engine import GepaEngine
 from ..harness import GatewayConfig
 from ..harness_bridge import hidden_hashes
 from ..native_runtime import NativeOptions
 from ..protocol import BudgetExhaustedError, EvalServer, ModelReply, RepoSeed, Result, Task
-from ..sandbox import CommandResult, LocalSubprocessRuntime, SandboxSpec
+from ..sandbox import LocalSubprocessRuntime, SandboxSpec
 from ..sandbox_contract import SandboxSession
 from ..tree_sandbox import RuntimeBoxSource
 from .mocks import make_ctx
@@ -260,7 +259,6 @@ _OPTIONS = NativeOptions(
     max_token_cost=None,
     repo={"editable_paths": ["answer.txt"], "readonly_paths": [], "constrained": False},
 )
-_FILE_NOTE = re.compile(r"^answer\.txt:\n(.*)", re.DOTALL)
 
 
 class _Stores:
@@ -434,60 +432,59 @@ class _CountingSource(RuntimeBoxSource):
             self.counter["open"] -= 1
 
 
-class _RepoModel:
-    """A fake model: it runs one command, reads ``answer.txt``, then writes it back with one more ``x``."""
+class _RepoHarness:
+    """A fake harness step on a real loop: it runs one command that adds an ``x`` to ``answer.txt``."""
 
-    def __init__(self, counter: dict[str, int], die_at: int | None = None) -> None:
-        """Bind the model to the box counter.
+    def __init__(self, loop: EngineLoop, counter: dict[str, int], die_at: int | None = None) -> None:
+        """Bind the harness to the loop and the box counter.
 
         Args:
+            loop: The engine loop whose command steps the harness commits.
             counter: The box counter.
-            die_at: The index of the call in which the worker dies; ``None`` never dies.
+            die_at: The index of the step after whose commit the worker dies; ``None`` never dies.
         """
+        self.loop = loop
         self.counter = counter
         self.die_at = die_at
         self.calls = 0
-        self.open_boxes: list[int] = []
+        self.tasks: list[str] = []
 
-    def __call__(self, prompt: str | list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> ModelReply:
-        """Answer one turn of a proposal.
+    def __call__(self, ctx: Any, task: str, tree_id: str, **_: Any) -> str:
+        """Edit the tree with one committed command step.
 
         Args:
-            prompt: The proposal's messages.
-            tools: Not used.
+            ctx: The engine context, not used.
+            task: The task text of the step.
+            tree_id: The parent tree.
+            **_: The step's session, not used.
 
         Returns:
-            The reply and its cost in cents.
+            The edited tree.
 
         Raises:
-            _WorkerDiedError: In the call at ``die_at``.
+            _WorkerDiedError: After the step at ``die_at`` commits.
         """
-        self.open_boxes.append(self.counter["open"])
+        self.tasks.append(task)
+        _result, new_tree = self.loop.run(tree_id, "printf x >> answer.txt")
         if self.calls == self.die_at:
             raise _WorkerDiedError
         self.calls += 1
-        assert isinstance(prompt, list)
-        last = str(prompt[-1]["content"])
-        if last.startswith("Exit code"):
-            return ModelReply("Let me read it.\n```read\nanswer.txt\n```", Decimal(1))
-        if seen := _FILE_NOTE.match(last):
-            return ModelReply(f"Here it is.\n```file answer.txt\n{seen[1].strip()}x\n```", Decimal(1))
-        return ModelReply("First the size.\n```sh\nwc -c < answer.txt\n```", Decimal(1))
+        return new_tree
 
 
 def _repo_run(
     stores: _Stores, run_dir: Path, *, generation: int, die_at: int | None = None
-) -> tuple[Result, _RepoModel, dict[str, int], EngineLoop]:
-    """Run repository GEPA on an engine loop over local boxes and the fake model.
+) -> tuple[Result, _RepoHarness, dict[str, int], EngineLoop]:
+    """Run repository GEPA on an engine loop over local boxes and the fake harness.
 
     Args:
         stores: The run's stores.
         run_dir: The loop's local folder.
         generation: The job's execution generation.
-        die_at: The model call in which the worker dies.
+        die_at: The harness step after which the worker dies.
 
     Returns:
-        The result, the model, the box counter and the loop.
+        The result, the harness, the box counter and the loop.
     """
     run = stores.user.workspace().start_run(
         _RUN_ID,
@@ -499,17 +496,17 @@ def _repo_run(
         lease_slices=4,
     )
     counter = {"open": 0, "opened": 0}
-    model = _RepoModel(counter, die_at=die_at)
     loop = EngineLoop(
         run,
         engine=stores.engine,
         trees=stores.trees,
         candidates=_CountingSource(counter),
         metrics=_CountingSource(counter),
-        model=model,
+        model=_no_model,
         model_max_cents=2,
         run_dir=run_dir,
     )
+    harness = _RepoHarness(loop, counter, die_at=die_at)
     metric_tree = stores.tree("metric.txt", "len")
 
     def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
@@ -526,36 +523,48 @@ def _repo_run(
         return loop.score(str(candidate), metric_tree, "wc -c < outputs/answer.txt"), {"feedback": "make it longer"}
 
     seed = RepoSeed(stores.tree("answer.txt", "a\n"), editable_paths=("answer.txt",))
-    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed)
+    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, proposer=harness)
     result = GepaEngine().run(Task("", cases=list(_CASES)), loop.server(score, max_evals=24), ctx)
-    return result, model, counter, loop
+    return result, harness, counter, loop
 
 
-def test_a_repository_run_opens_boxes_only_for_commands_and_scoring(stores: _Stores, tmp_path: Path) -> None:
-    """Run repository GEPA on the loop: no box for a model call or a file, and one step for each reply and command.
+def _no_model(prompt: Any, tools: Any = None) -> ModelReply:
+    """Fail the test: on the loop every GEPA candidate write is a harness step, so no model call is made.
+
+    Args:
+        prompt: Not used.
+        tools: Not used.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("GEPA called the loop's model outside a harness step")
+
+
+def test_a_repository_run_writes_each_version_with_one_harness_step(stores: _Stores, tmp_path: Path) -> None:
+    """Run repository GEPA on the loop: each proposal is one harness step, and GEPA makes no model call.
 
     Args:
         stores: The stores of the run.
         tmp_path: Pytest's temporary folder.
     """
-    result, model, counter, loop = _repo_run(stores, tmp_path / "loop", generation=1)
+    result, harness, counter, loop = _repo_run(stores, tmp_path / "loop", generation=1)
 
     answer = loop.read_file(str(result.best_candidate), "answer.txt")
     assert answer is not None
-    assert answer.startswith(b"axx")
+    assert answer.startswith(b"a\nxx")
     assert result.best_score == len(answer)
-    assert model.calls > 0
-    assert model.open_boxes == [0] * model.calls
+    assert harness.calls > 1
     assert counter["open"] == 0
     kinds = [kind for _, kind, _ in stores.steps()]
-    assert kinds.count("model") == model.calls
-    # Each proposal runs one command; the read and the write open no box and commit no step.
-    assert kinds.count("command") == counter["opened"]
+    assert "model" not in kinds
     assert [seq for seq, _, _ in stores.steps()] == list(range(len(kinds)))
+    assert all(task.startswith("You are improving a code repository.") for task in harness.tasks)
+    assert "make it longer" in harness.tasks[0]
 
 
 def test_a_killed_repository_run_resumes_to_the_population_of_a_clean_run(stores: _Stores, tmp_path: Path) -> None:
-    """Kill the worker in the middle of the second proposal, and resume it in the same folder.
+    """Kill the worker after the second harness step commits, and resume it in the same folder.
 
     Args:
         stores: The stores of the run.
@@ -563,17 +572,16 @@ def test_a_killed_repository_run_resumes_to_the_population_of_a_clean_run(stores
     """
     clean_stores = _Stores(tmp_path / "clean")
     try:
-        clean, clean_model, _, _ = _repo_run(clean_stores, tmp_path / "clean-loop", generation=1)
+        clean, _, _, _ = _repo_run(clean_stores, tmp_path / "clean-loop", generation=1)
         clean_steps = [kind for _, kind, _ in clean_stores.steps()]
     finally:
         clean_stores.close()
 
-    # Call 4 is the second proposal's read reply: its command is already committed.
     with pytest.raises(_WorkerDiedError):
-        _repo_run(stores, tmp_path / "loop", generation=1, die_at=4)
+        _repo_run(stores, tmp_path / "loop", generation=1, die_at=1)
     committed = len(stores.steps())
     stores.new_generation()
-    resumed, model, _, _ = _repo_run(stores, tmp_path / "loop", generation=2)
+    resumed, _, _, _ = _repo_run(stores, tmp_path / "loop", generation=2)
 
     # A tree id is the hash of its content, so the two databases give the same ids.
     assert resumed.best_candidate == clean.best_candidate
@@ -583,101 +591,251 @@ def test_a_killed_repository_run_resumes_to_the_population_of_a_clean_run(stores
     steps = stores.steps()
     assert [kind for _, kind, _ in steps] == clean_steps
     assert [generation for _, _, generation in steps] == [1] * committed + [2] * (len(steps) - committed)
-    # The committed replies come back from the log; only the calls past it reach the model.
-    assert model.calls == clean_model.calls - 4
 
 
-class _FakeCalls:
-    """The loop's calls for the proposer: scripted model replies, and files and commands that run nowhere."""
+def test_a_harness_step_that_changes_a_path_outside_the_editable_paths_gives_no_version_on_a_real_loop(
+    stores: _Stores, tmp_path: Path
+) -> None:
+    """The proposer compares the tree entries of the parent and the new tree, so a change outside the rules is refused.
 
-    def __init__(self, replies: list[str], cents: int = 1) -> None:
-        """Set the model's replies in order, and the cost of each one.
+    Args:
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    run = stores.user.workspace().start_run(
+        _RUN_ID,
+        step_log=stores.step_log,
+        execution_generation=1,
+        budget_generation=stores.budget_generation,
+        grant_list_id="grants-1",
+        chunk_cents=10,
+        lease_slices=4,
+    )
+    counter = {"open": 0, "opened": 0}
+    loop = EngineLoop(
+        run,
+        engine=stores.engine,
+        trees=stores.trees,
+        candidates=_CountingSource(counter),
+        metrics=_CountingSource(counter),
+        model=_no_model,
+        model_max_cents=2,
+        run_dir=tmp_path / "loop",
+    )
+    seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
+
+    def harness(ctx: Any, task: str, tree_id: str, **_: Any) -> str:
+        """Edit the allowed file and a file outside the editable paths.
 
         Args:
-            replies: The model's replies.
-            cents: The cost of each reply in cents.
-        """
-        self.replies = replies
-        self.cents = cents
-        self.prompts: list[str] = []
-        self.commands: list[str] = []
-        self.reads: list[str] = []
-        self.listings: list[str] = []
-        self.writes: list[tuple[dict[str, bytes], str | None]] = []
-
-    def model(self, prompt: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> ModelReply:
-        """Return the next reply.
-
-        Args:
-            prompt: The messages.
-            tools: Not used.
+            ctx: Not used.
+            task: Not used.
+            tree_id: The parent tree.
+            **_: The step's session, not used.
 
         Returns:
-            The reply.
+            The edited tree.
         """
-        self.prompts.append(str(prompt[-1]["content"]))
-        return ModelReply(self.replies.pop(0), Decimal(self.cents))
+        return loop.run(tree_id, "printf x >> answer.txt && rm notes.txt")[1]
 
-    def run(self, tree_id: str, command: str, grants: tuple[Any, ...]) -> tuple[CommandResult, str]:
-        """Record a command.
+    ctx = loop.context(repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=harness)
+    proposer = gepa_mod._HarnessProposer.bind(ctx, Task(""))
+    assert proposer is not None
+
+    assert proposer({"c": seed_tree}, {"c": []}, ["c"]) == {}
+    assert proposer.failure is None
+
+
+@pytest.mark.parametrize(
+    ("command", "gives_version"),
+    [
+        ("chmod +x notes.txt", False),
+        ("rm answer.txt && ln -s notes.txt answer.txt", False),
+        ("ln -s answer.txt link.txt", False),
+        ("chmod +x answer.txt", True),
+    ],
+    ids=["mode-only-outside", "symlink-at-an-editable-path", "new-symlink", "mode-only-inside"],
+)
+def test_a_harness_step_is_checked_by_its_full_tree_entries_on_a_real_loop(
+    command: str, gives_version: bool, stores: _Stores, tmp_path: Path
+) -> None:
+    """A mode change is a change, and a step may not leave a symlink, even at a path that it may edit.
+
+    Args:
+        command: The harness step's command.
+        gives_version: Whether the step gives a version.
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop = _plain_loop(stores, tmp_path / "loop")
+    seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
+    ctx = loop.context(
+        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt", "link.txt")),
+        proposer=lambda ctx, task, tree, **_: loop.run(tree, command)[1],
+    )
+    proposer = _bind(ctx)
+
+    new = proposer({"c": seed_tree}, {"c": []}, ["c"])
+
+    assert proposer.failure is None
+    assert bool(new) is gives_version
+
+
+@pytest.mark.parametrize(
+    ("edit", "gives_version"),
+    [
+        ({"src/rules.toml": ("symlink", "../answer.txt")}, False),
+        ({"src/a.py": ("symlink", "rules.toml")}, False),
+        ({"src/rules.toml": ("exec", "r\n")}, False),
+        ({"src/a.py": ("exec", "a\n")}, True),
+    ],
+    ids=["symlink-at-a-refused-path", "symlink-at-an-editable-path", "mode-only-refused", "mode-only-editable"],
+)
+def test_the_entry_check_refuses_links_and_counts_mode_changes(
+    edit: dict[str, Any], gives_version: bool, tmp_path: Path
+) -> None:
+    """The proposer reads ``(mode, object_id)`` of each entry itself, not only the file ids, nor only ``ctx.propose``.
+
+    Args:
+        edit: The step's edit, with ``(mode, text)`` entries.
+        gives_version: Whether the step gives a version.
+        tmp_path: Pytest's temporary folder.
+    """
+    fake = _FakeTrees([edit])
+    proposer = _bind(fake.ctx(tmp_path))
+    new_tree = fake.propose("", fake.seed)
+
+    changed, refusal = proposer.changed(fake.seed, new_tree)
+
+    assert changed == sorted(edit)
+    assert (refusal is None) is gives_version
+
+
+class _FakeTrees:
+    """The loop's calls for the proposer over trees held in memory, with a scripted harness step.
+
+    A tree id is the content of the tree, so a step that changes nothing gives the parent's id, as on the loop. An
+    entry is a file's text, or a ``(mode, text)`` pair for an entry of another mode, such as a symlink.
+    """
+
+    def __init__(self, edits: list[Any] | None = None) -> None:
+        """Set the harness step's edits in order.
 
         Args:
-            tree_id: Not used.
-            command: The command.
-            grants: Not used.
+            edits: Each step's edit: a mapping from path to new text, or ``None`` to remove the path; or an
+                exception to raise. With no edits, each step adds an ``x`` to ``answer.txt`` or ``candidate.txt``.
+        """
+        self.edits = edits
+        self.trees: dict[str, dict[str, Any]] = {}
+        self.tasks: list[str] = []
+        self.bases: list[str] = []
+        self.seed = self.add({"answer.txt": "a\n", "src/a.py": "a\n", "src/rules.toml": "r\n"})
+
+    def add(self, files: dict[str, Any]) -> str:
+        """Store a tree, and give a stored tree with the same files its old id.
+
+        Args:
+            files: The entry by path.
 
         Returns:
-            A passing result and a new tree id.
+            The tree id.
         """
-        self.commands.append(command)
-        return CommandResult(0, "listed", ""), "tree-command"
+        for tree_id, held in self.trees.items():
+            if held == files:
+                return tree_id
+        tree_id = f"tree-{len(self.trees)}"
+        self.trees[tree_id] = dict(files)
+        return tree_id
+
+    def propose(self, task: str, tree_id: str) -> str:
+        """Run one scripted harness step over a tree.
+
+        Args:
+            task: The task text of the step.
+            tree_id: The parent tree.
+
+        Returns:
+            The edited tree.
+
+        Raises:
+            Exception: The scripted exception.
+        """
+        self.tasks.append(task)
+        self.bases.append(tree_id)
+        files = dict(self.trees[tree_id])
+        if self.edits is None:
+            edit: Any = {path: files[path] + "x" for path in ("answer.txt",) if path in files}
+        else:
+            edit = self.edits.pop(0)
+        if isinstance(edit, Exception):
+            raise edit
+        for path, text in edit.items():
+            if text is None:
+                files.pop(path, None)
+            else:
+                files[path] = text
+        return self.add(files)
 
     def put(self, files: dict[str, bytes], base_tree_id: str | None) -> str:
-        """Record a tree write.
+        """Write files over a base tree, or into an empty tree.
 
         Args:
-            files: The files.
-            base_tree_id: The base tree.
+            files: The file bytes by path.
+            base_tree_id: The base tree, or ``None`` for an empty tree.
 
         Returns:
-            A new tree id.
+            The new tree id.
         """
-        self.writes.append((dict(files), base_tree_id))
-        return f"tree-{len(self.writes)}"
+        held = dict(self.trees[base_tree_id]) if base_tree_id is not None else {}
+        return self.add({**held, **{path: data.decode() for path, data in files.items()}})
 
     def read(self, tree_id: str, path: str) -> bytes | None:
-        """Record a file read.
+        """Read one file.
 
         Args:
-            tree_id: Not used.
+            tree_id: The tree.
             path: The path.
 
         Returns:
-            The file, or ``None`` for a path other than ``answer.txt``, as the loop gives for a hidden path.
+            The file, or ``None`` when the tree has no such file.
         """
-        self.reads.append(path)
-        return b"a\n" if path == "answer.txt" else None
+        entry = self.trees[tree_id].get(path)
+        if isinstance(entry, tuple):
+            entry = entry[1]
+        return None if entry is None else entry.encode()
 
     def list_files(self, tree_id: str, path: str = "") -> list[str] | None:
-        """Record a folder listing.
+        """List the files of a tree.
 
         Args:
-            tree_id: Not used.
-            path: The folder.
+            tree_id: The tree.
+            path: Not used.
 
         Returns:
-            The files under the root or ``src``, or ``None`` for another folder.
+            The sorted paths.
 
         Raises:
-            LookupError: For an id that does not start with ``tree-``, as the loop does for a tree it cannot see.
+            LookupError: For a tree that is not held, as the loop does for a tree it cannot see.
         """
-        if not tree_id.startswith("tree-"):
+        if tree_id not in self.trees:
             raise LookupError(f"run cannot see tree {tree_id}")
-        self.listings.append(path)
-        return {"": ["answer.txt", "src/a.py"], "src": ["src/a.py"]}.get(path)
+        return sorted(self.trees[tree_id])
+
+    def tree_entries(self, tree_id: str) -> dict[str, tuple[str, str]]:
+        """Map each entry of a tree to its mode and content.
+
+        Args:
+            tree_id: The tree.
+
+        Returns:
+            ``(mode, text)`` of each entry; the text stands for its object id.
+        """
+        return {
+            path: entry if isinstance(entry, tuple) else ("file", entry) for path, entry in self.trees[tree_id].items()
+        }
 
     def ctx(self, tmp_path: Path, **overrides: Any) -> Any:
-        """Build an engine context over these calls and a seed with each kind of path rule.
+        """Build an engine context over these calls and a repository seed with each kind of path rule.
 
         Args:
             tmp_path: The run folder.
@@ -687,358 +845,146 @@ class _FakeCalls:
             The context.
         """
         seed = RepoSeed(
-            "tree-seed",
+            self.seed,
             editable_paths=("answer.txt", "src"),
             readonly_paths=("src/vendor",),
             constrained_paths=("src/rules.toml",),
             hidden_hashes=hidden_hashes(["eval/metric.py", "secret"]),
         )
-        fields = {
-            "call_model": self.model,
-            "run_command": self.run,
+        fields: dict[str, Any] = {
+            "proposer": lambda ctx, task, tree_id, **_: self.propose(task, tree_id),
             "put_files": self.put,
             "read_file": self.read,
             "list_files": self.list_files,
+            "tree_entries": self.tree_entries,
+            "repo_seed": seed,
         }
-        return make_ctx(str(tmp_path), **{**fields, "repo_seed": seed, **overrides})
+        return make_ctx(str(tmp_path), **{**fields, **overrides})
 
 
-def _file(path: str, text: str = "new\n") -> str:
-    """Return a reply that writes one file.
+def _bind(ctx: Any, task: Task | None = None) -> Any:
+    """Bind a proposer to a context, and fail the test when the context gives none.
 
     Args:
-        path: The file path.
-        text: The file text.
+        ctx: The engine context.
+        task: The task; an empty one by default.
 
     Returns:
-        The reply.
+        The proposer.
     """
-    return f"```file {path}\n{text}```"
-
-
-def test_the_proposer_refuses_each_path_rule_and_writes_a_valid_version_with_no_box(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Refuse hidden, protected, read-only, outside and invalid paths; then write the valid files over the parent.
-
-    Args:
-        monkeypatch: Pytest monkeypatch fixture.
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls(
-        [
-            _file("eval/metric.py"),
-            _file("secret/key.txt"),
-            _file(".optimize/exploits/a.py"),
-            _file("src/rules.toml"),
-            _file("src/vendor/lib.py"),
-            _file("../escape.txt") + "\n" + _file("README.md"),
-            _file(".git/config"),
-            _file("src/.git/HEAD"),
-            _file(".GIT/config"),
-            _file("src/.Git/HEAD"),
-            "````file answer.txt\n```sh\nls\n```\n````\n" + _file("src/new.py"),
-        ]
-    )
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path), Task(""))
+    proposer = gepa_mod._HarnessProposer.bind(ctx, task or Task(""))
     assert proposer is not None
-    monkeypatch.setattr(gepa_mod, "_MAX_TURNS", 11)
-
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {"c": "tree-1"}
-
-    notes = calls.prompts[1:]
-    # The hidden paths and the exploits folder are outside the editable paths, so they get that answer.
-    assert notes[0] == "The files break the editing rules: 'eval/metric.py' is outside the editable paths."
-    assert notes[1] == "The files break the editing rules: 'secret/key.txt' is outside the editable paths."
-    assert notes[2] == "The files break the editing rules: '.optimize/exploits/a.py' is outside the editable paths."
-    assert "protected by the repository rules" in notes[3]
-    assert "read-only" in notes[4]
-    assert "'../escape.txt' is not a path inside the repository." in notes[5]
-    assert "'README.md' is outside the editable paths." in notes[5]
-    # A case-insensitive file system writes ``.GIT`` into the ``.git`` folder, so each letter case is refused.
-    for note, path in zip(notes[6:10], [".git/config", "src/.git/HEAD", ".GIT/config", "src/.Git/HEAD"], strict=True):
-        assert note == f"The files break the editing rules: '{path}' is not a path inside the repository."
-    assert calls.writes == [({"answer.txt": b"```sh\nls\n```\n", "src/new.py": b"new\n"}, "tree-parent")]
-    assert calls.commands == []
-    assert proposer.total_cost == pytest.approx(0.11)
+    return proposer
 
 
-def test_a_kind_with_more_letters_opens_no_block(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Treat ```file:path and ```shell as text, so the model gets the reply rules and nothing runs or is written.
-
-    Args:
-        monkeypatch: Pytest monkeypatch fixture.
-        tmp_path: Pytest's temporary folder.
-    """
-    assert gepa_mod._blocks("```file:src/a.py\nnew\n```") == []
-    assert gepa_mod._blocks("```filename src/a.py\nnew\n```") == []
-    assert gepa_mod._blocks("```shell\nls\n```") == []
-    assert gepa_mod._blocks("```sh\nls\n```") == [("sh", "", "ls\n")]
-    assert gepa_mod._blocks("```file\tsrc/a.py \nnew\n```") == [("file", "src/a.py ", "new\n")]
-    calls = _FakeCalls(["```file:src/a.py\nnew\n```", "```shell\nls\n```", "no block"])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path), Task(""))
-    assert proposer is not None
-    monkeypatch.setattr(gepa_mod, "_MAX_TURNS", 3)
-
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {}
-    rules = "Reply with one ```ls block, one ```read block, one ```sh block, or ```file blocks."
-    assert calls.prompts[1:3] == [rules, rules]
-    assert calls.writes == []
-    assert calls.commands == []
-
-
-def test_the_proposer_lists_and_reads_with_no_box_and_gives_no_version_when_turns_run_out(
-    tmp_path: Path,
-) -> None:
-    """List folders and read a file with no box, run one command, and give GEPA no version.
+def test_a_harness_step_that_edits_an_editable_file_gives_its_tree(tmp_path: Path) -> None:
+    """The harness edits the parent tree, and its tree is the new version.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    replies = ["```ls\n```", "```ls\nsrc\n```", "```ls\nnone\n```", "```read\nanswer.txt\n```", "```sh\nls\n```"]
-    calls = _FakeCalls([*replies, "no block"])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path), Task(""))
-    assert proposer is not None
+    fake = _FakeTrees([{"answer.txt": "b\n", "src/new.py": "n\n"}])
+    proposer = _bind(fake.ctx(tmp_path))
 
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {}
-    assert calls.prompts[1] == "Files (2):\nanswer.txt\nsrc/a.py"
-    assert calls.prompts[2] == "Files (1):\nsrc/a.py"
-    assert calls.prompts[3] == "'none' is not a folder of the current version."
-    assert calls.prompts[4] == "answer.txt:\na\n"
-    assert calls.prompts[5].startswith("Exit code 0.\nstdout:\nlisted")
-    assert calls.listings == ["", "src", "none"]
-    assert calls.reads == ["answer.txt"]
-    assert calls.commands == ["ls\n"]
-    assert calls.writes == []
+    new = proposer({"c": fake.seed}, {"c": []}, ["c"])
+
+    assert new == {"c": "tree-1"}
+    assert fake.trees["tree-1"]["answer.txt"] == "b\n"
+    assert fake.bases == [fake.seed]
 
 
-def test_the_reflection_cost_cap_stops_the_repository_run(tmp_path: Path) -> None:
-    """GEPA's cost stopper reads the committed cost of the proposer's replies.
+def test_a_harness_step_that_changes_nothing_gives_no_version(tmp_path: Path) -> None:
+    """A step that gives the parent's tree is no new version, so GEPA scores no copy of the parent.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    calls = _FakeCalls([_file("answer.txt", f"{'x' * n}\n") for n in range(1, 40)], cents=5)
-    server = EvalServer(lambda candidate, case: (float(len(str(candidate))), {}), max_evals=200)
+    fake = _FakeTrees([{}, {"answer.txt": "a\n"}])
+    proposer = _bind(fake.ctx(tmp_path))
 
-    GepaEngine().run(Task("", cases=list(_CASES)), server, calls.ctx(tmp_path, proposer_token_budget_usd=0.12))
+    assert proposer({"c": fake.seed}, {"c": []}, ["c"]) == {}
+    assert proposer({"c": fake.seed}, {"c": []}, ["c"]) == {}
+    assert proposer.failure is None
 
-    # Each proposal costs 5 cents, so the 12-cent cap stops GEPA after its third proposal.
-    assert len(calls.writes) == 3
 
-
-def test_a_loop_stop_in_the_proposer_stops_the_repository_run(tmp_path: Path) -> None:
-    """GEPA logs a proposer error and goes on, so the engine raises the loop's stop after GEPA returns.
+def test_a_run_whose_steps_change_nothing_scores_only_the_parent(tmp_path: Path) -> None:
+    """Each proposal that changes nothing is skipped, so the server scores only the seed.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
+    fake = _FakeTrees([{}] * 40)
+    scored: list[Any] = []
 
-    def stopped(prompt: Any, tools: Any) -> ModelReply:
-        """Stop, as a fenced or closed loop does.
+    def score(candidate: Any, case: Any) -> tuple[float, dict[str, Any]]:
+        """Record each score call.
 
         Args:
-            prompt: Not used.
-            tools: Not used.
+            candidate: The version.
+            case: The case.
 
-        Raises:
-            LoopStoppedError: Always.
+        Returns:
+            A constant score and no side information.
         """
-        raise LoopStoppedError("Run run-1 is closed.")
+        scored.append(candidate)
+        return 1.0, {}
 
-    server = EvalServer(lambda candidate, case: (float(len(str(candidate))), {}), max_evals=40)
-    ctx = _FakeCalls([]).ctx(tmp_path, call_model=None)
-    ctx.call_model = stopped
+    GepaEngine().run(Task("", cases=list(_CASES)), EvalServer(score, max_evals=14), fake.ctx(tmp_path))
 
-    with pytest.raises(LoopStoppedError):
-        GepaEngine().run(Task("", cases=list(_CASES)), server, ctx)
-    assert server.used < 40
-
-
-def test_a_repository_run_with_no_loop_is_refused(tmp_path: Path) -> None:
-    """A repository run with no loop calls or no seed fails closed: no native runtime runs it (SKY-728).
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
-    no_calls = _FakeCalls([]).ctx(tmp_path, native_options=_OPTIONS, put_files=None)
-    no_seed = make_ctx(str(tmp_path), native_options=_OPTIONS)
-
-    for ctx in (no_calls, no_seed):
-        with pytest.raises(ServiceError, match="only on the worker engine loop"):
-            GepaEngine().run(Task(""), server, ctx)
+    assert fake.tasks
+    assert set(scored) == {fake.seed}
 
 
 @pytest.mark.parametrize(
-    "path", [".optimize", ".OPTIMIZE", ".optimize/exploits", ".Optimize/Exploits", ".optimize/EXPLOITS/a.py"]
+    ("editable", "edit"),
+    [
+        (("answer.txt", "src"), {"README.md": "x"}),
+        (("answer.txt", "src"), {"secret/key.txt": "x"}),
+        (("answer.txt", "src"), {"src/rules.toml": "x"}),
+        (("answer.txt", "src"), {"src/rules.toml": None}),
+        (("answer.txt", "src"), {"src/vendor/lib.py": "x"}),
+        (("answer.txt", "src"), {"answer.txt": "b\n", "README.md": "x"}),
+        ((".",), {"eval/metric.py": "x"}),
+        ((".",), {".optimize/exploits/a.py": "x"}),
+        ((".",), {".OPTIMIZE": "x"}),
+        ((".",), {".GIT/config": "x"}),
+        ((".",), {"src/.Git/HEAD": "x"}),
+    ],
 )
-def test_the_proposer_refuses_the_exploits_folder_its_parents_and_their_case_variants(
-    path: str, tmp_path: Path
+def test_a_harness_step_that_breaks_a_path_rule_gives_no_version(
+    editable: tuple[str, ...], edit: dict[str, str | None], tmp_path: Path
 ) -> None:
-    """A file at a parent of the exploits folder would block the hidden suite, so each case variant is refused.
+    """Each added, changed or removed path must keep the path rules, else the step gives no version.
 
     Args:
-        path: The path the model writes.
+        editable: The seed's editable paths.
+        edit: The step's edit.
         tmp_path: Pytest's temporary folder.
     """
-    calls = _FakeCalls([_file(path)] + ["no block"] * (gepa_mod._MAX_TURNS - 1))
-    ctx = calls.ctx(tmp_path, repo_seed=RepoSeed("tree-seed", editable_paths=(".",)))
-    proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(""))
-    assert proposer is not None
+    fake = _FakeTrees([edit])
+    seed = RepoSeed(
+        fake.seed,
+        editable_paths=editable,
+        readonly_paths=("src/vendor",),
+        constrained_paths=("src/rules.toml",),
+        hidden_hashes=hidden_hashes(["eval/metric.py", "secret"]),
+    )
+    proposer = _bind(fake.ctx(tmp_path, repo_seed=seed))
 
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {}
-    assert calls.prompts[1] == f"The files break the editing rules: '{path}' may not be changed."
-    assert calls.writes == []
+    assert proposer({"c": fake.seed}, {"c": []}, ["c"]) == {}
+    assert proposer.failure is None
 
 
-def test_the_proposer_writes_a_path_that_only_starts_like_the_exploits_folder(tmp_path: Path) -> None:
+def test_a_harness_step_may_change_a_path_that_only_starts_like_the_exploits_folder(tmp_path: Path) -> None:
     """``.optimizer`` and ``.optimize/exploits2`` are neither the exploits folder nor one of its parents.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    calls = _FakeCalls([_file(".optimizer") + "\n" + _file(".optimize/exploits2/a.py")])
-    ctx = calls.ctx(tmp_path, repo_seed=RepoSeed("tree-seed", editable_paths=(".",)))
-    proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(""))
-    assert proposer is not None
+    fake = _FakeTrees([{".optimizer": "x", ".optimize/exploits2/a.py": "x"}])
+    proposer = _bind(fake.ctx(tmp_path, repo_seed=RepoSeed(fake.seed, editable_paths=(".",))))
 
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {"c": "tree-1"}
-    assert calls.writes == [({".optimizer": b"new\n", ".optimize/exploits2/a.py": b"new\n"}, "tree-parent")]
-
-
-def test_a_hidden_file_reaches_the_proposer_through_no_tool_on_a_real_loop(
-    monkeypatch: pytest.MonkeyPatch, stores: _Stores, tmp_path: Path
-) -> None:
-    """On the loop, no ``ls``, ``read``, shell ``cat`` or write shows ``eval/`` or ``ascent.toml`` to the engine.
-
-    Args:
-        monkeypatch: Pytest's monkeypatch fixture.
-        stores: The stores of the run.
-        tmp_path: Pytest's temporary folder.
-    """
-    metric, config = "the-hidden-metric-42", "the-hidden-config-43"
-    run = stores.user.workspace().start_run(
-        _RUN_ID,
-        step_log=stores.step_log,
-        execution_generation=1,
-        budget_generation=stores.budget_generation,
-        grant_list_id="grants-1",
-        chunk_cents=10,
-        lease_slices=4,
-    )
-    counter = {"open": 0, "opened": 0}
-    replies = [
-        "```ls\n```",
-        "```ls\neval\n```",
-        "```read\neval/metric.py\n```",
-        "```read\nascent.toml\n```",
-        "```sh\ncat eval/metric.py ascent.toml\n```",
-        _file("ascent.toml"),
-        "no block",
-    ]
-    calls = _FakeCalls(replies)
-    hidden = hidden_hashes(["eval", "ascent.toml"])
-    loop = EngineLoop(
-        run,
-        engine=stores.engine,
-        trees=stores.trees,
-        candidates=_CountingSource(counter),
-        metrics=_CountingSource(counter),
-        model=calls.model,
-        model_max_cents=2,
-        run_dir=tmp_path / "loop",
-        hidden_hashes=hidden,
-    )
-    raw_tree = _store(
-        stores.trees, {"answer.txt": b"a\n", "eval/metric.py": metric.encode(), "ascent.toml": config.encode()}
-    )
-    ctx = loop.context(repo_seed=RepoSeed(raw_tree, editable_paths=("answer.txt",), hidden_hashes=hidden))
-    assert ctx.repo_seed is not None
-    seed_tree = ctx.repo_seed.tree_id
-    proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(""))
-    assert proposer is not None
-
-    monkeypatch.setattr(gepa_mod, "_MAX_TURNS", 7)
-
-    assert proposer({"c": seed_tree}, {"c": []}, ["c"]) == {}
-    notes = calls.prompts[1:]
-    assert notes[0] == "Files (1):\nanswer.txt"
-    assert notes[1] == "'eval' is not a folder of the current version."
-    assert notes[2] == "'eval/metric.py' is not a file of the current version."
-    assert notes[3] == "'ascent.toml' is not a file of the current version."
-    assert notes[4].startswith("Exit code ")
-    assert not notes[4].startswith("Exit code 0.")
-    assert notes[5] == "The files break the editing rules: 'ascent.toml' is outside the editable paths."
-    assert all(metric not in note and config not in note for note in calls.prompts)
-    assert counter["opened"] == 1
-
-
-def test_a_file_at_a_folder_that_holds_only_hidden_files_writes_as_at_a_missing_path_on_a_real_loop(
-    stores: _Stores, tmp_path: Path
-) -> None:
-    """The engine's seed tree has no ``eval/``, so a file at ``eval`` writes as at any missing path.
-
-    The visible tree never holds ``eval/metric.py``, so the write drops no hidden file and the version holds none.
-
-    Args:
-        stores: The stores of the run.
-        tmp_path: Pytest's temporary folder.
-    """
-    run = stores.user.workspace().start_run(
-        _RUN_ID,
-        step_log=stores.step_log,
-        execution_generation=1,
-        budget_generation=stores.budget_generation,
-        grant_list_id="grants-1",
-        chunk_cents=10,
-        lease_slices=4,
-    )
-    counter = {"open": 0, "opened": 0}
-    calls = _FakeCalls([_file("eval")] + ["no block"] * (gepa_mod._MAX_TURNS - 1))
-    hidden = hidden_hashes(["eval/metric.py"])
-    loop = EngineLoop(
-        run,
-        engine=stores.engine,
-        trees=stores.trees,
-        candidates=_CountingSource(counter),
-        metrics=_CountingSource(counter),
-        model=calls.model,
-        model_max_cents=2,
-        run_dir=tmp_path / "loop",
-        hidden_hashes=hidden,
-    )
-    raw_tree = _store(stores.trees, {"answer.txt": b"a\n", "eval/metric.py": b"metric"})
-    ctx = loop.context(repo_seed=RepoSeed(raw_tree, editable_paths=(".",), hidden_hashes=hidden))
-    assert ctx.repo_seed is not None
-    seed_tree = ctx.repo_seed.tree_id
-    proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(""))
-    assert proposer is not None
-
-    written = proposer({"c": seed_tree}, {"c": []}, ["c"])["c"]
-    assert written != seed_tree
-    assert loop.list_files(written) == ["answer.txt", "eval"]
-    assert loop.read_file(written, "eval") == b"new\n"
-    assert len(calls.prompts) == 1
-    assert counter["opened"] == 0
-
-
-def test_a_file_at_a_parent_of_a_protected_or_read_only_path_is_refused(tmp_path: Path) -> None:
-    """A file at ``cfg`` or ``lib`` would replace the protected or read-only path under it.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls([_file("cfg") + "\n" + _file("lib")] + ["no block"] * (gepa_mod._MAX_TURNS - 1))
-    seed = RepoSeed(
-        "tree-seed", editable_paths=(".",), constrained_paths=("cfg/rules.toml",), readonly_paths=("lib/sub",)
-    )
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, repo_seed=seed), Task(""))
-    assert proposer is not None
-
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {}
-    assert calls.prompts[1] == "The files break the editing rules: 'cfg' may not be changed. 'lib' may not be changed."
-    assert calls.writes == []
+    assert proposer({"c": fake.seed}, {"c": []}, ["c"]) == {"c": "tree-1"}
 
 
 def test_the_brief_names_no_hidden_protected_or_read_only_path(tmp_path: Path) -> None:
@@ -1047,41 +993,209 @@ def test_the_brief_names_no_hidden_protected_or_read_only_path(tmp_path: Path) -
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    calls = _FakeCalls([_file("answer.txt")])
+    fake = _FakeTrees([{}])
     seed = RepoSeed(
-        "tree-seed",
+        fake.seed,
         editable_paths=("answer.txt", "eval/cases"),
         constrained_paths=("ascent.toml", "src/rules.toml"),
         readonly_paths=("eval/data", "vendor"),
         hidden_hashes=hidden_hashes(["ascent.toml", "eval"]),
     )
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, repo_seed=seed), Task(""))
-    assert proposer is not None
+    proposer = _bind(fake.ctx(tmp_path, repo_seed=seed), Task("", objective="Make it long.", background="Short."))
 
-    proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert "You may change: `answer.txt`. Leave everything else as it is." in calls.prompts[0]
-    assert "The repository rules protect: src/rules.toml." in calls.prompts[0]
-    assert "Submodules and Git LFS files stay as fetched: vendor." in calls.prompts[0]
-    assert "ascent.toml" not in calls.prompts[0]
-    assert "eval/" not in calls.prompts[0]
+    proposer({"c": fake.seed}, {"c": [{"Feedback": "too short"}]}, ["c"])
+
+    brief = fake.tasks[0]
+    assert "Goal: Make it long." in brief
+    assert "Background:\nShort." in brief
+    assert "too short" in brief
+    assert "You may change: `answer.txt`. Leave everything else as it is." in brief
+    assert "The repository rules protect: src/rules.toml." in brief
+    assert "Submodules and Git LFS files stay as fetched: vendor." in brief
+    assert "ascent.toml" not in brief
+    assert "eval/" not in brief
 
 
-def test_a_cut_read_or_listing_says_it_was_cut(tmp_path: Path) -> None:
-    """A long file or listing ends with a notice, so the model does not write back a part as the whole file.
+def test_a_hidden_path_outside_the_editable_paths_gets_the_answer_of_any_other_path(tmp_path: Path) -> None:
+    """A hidden and a plain name outside the editable paths get the same answer, so it does not show which is hidden.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    calls = _FakeCalls(["```read\nlong.txt\n```", "```ls\n```"] + ["no block"] * (gepa_mod._MAX_TURNS - 2))
-    names = [f"f{index:04}" for index in range(1000)]
-    ctx = calls.ctx(tmp_path, read_file=lambda tree_id, path: b"x" * 5000, list_files=lambda tree_id, path="": names)
-    proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(""))
-    assert proposer is not None
+    proposer = _bind(_FakeTrees().ctx(tmp_path))
 
-    proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert calls.prompts[1] == "long.txt:\n" + "x" * 4000 + "\n[cut at 4000 of 5000 characters; read the rest with sh]"
-    assert calls.prompts[2].endswith("\n[cut at 4000 of 5999 characters; read the rest with sh]")
-    assert calls.prompts[2].startswith("Files (1000):\nf0000\n")
+    for hidden, plain in (("secret", "public"), ("secret/key.txt", "public/key.txt"), ("eval/metric.py", "docs/a.py")):
+        assert proposer.hidden(hidden)
+        assert not proposer.hidden(plain)
+        hidden_note, plain_note = proposer.path_problem(hidden), proposer.path_problem(plain)
+        assert hidden_note is not None
+        assert plain_note is not None
+        assert hidden_note.replace(hidden, "<path>") == plain_note.replace(plain, "<path>")
+
+
+@pytest.mark.parametrize("error", [LoopStoppedError("Run run-1 is closed."), TypeError("a bug"), KeyError("x")])
+def test_an_error_in_a_harness_step_ends_the_run_and_is_not_retried(error: Exception, tmp_path: Path) -> None:
+    """GEPA logs a proposer's error and retries it, so the proposer keeps the error and the engine raises it.
+
+    Args:
+        error: The error of the step.
+        tmp_path: Pytest's temporary folder.
+    """
+    fake = _FakeTrees([error])
+    proposer = _bind(fake.ctx(tmp_path))
+    with pytest.raises(type(error)):
+        proposer({"c": fake.seed}, {"c": []}, ["c"])
+    assert proposer.failure is error
+    with pytest.raises(type(error)) as again:
+        proposer({"c": fake.seed}, {"c": []}, ["c"])
+    assert again.value is error
+    assert len(fake.tasks) == 1
+
+    fake = _FakeTrees([error])
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=40)
+    with pytest.raises(type(error)):
+        GepaEngine().run(Task("", cases=list(_CASES)), server, fake.ctx(tmp_path))
+    assert len(fake.tasks) == 1
+    assert server.used < 40
+
+
+def test_a_component_that_the_parent_lacks_is_kept_as_the_failure(tmp_path: Path) -> None:
+    """GEPA would retry a proposal for a component that the parent lacks, so the ``KeyError`` ends the run.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    fake = _FakeTrees()
+    proposer = _bind(fake.ctx(tmp_path))
+    with pytest.raises(KeyError):
+        proposer({"c": fake.seed}, {}, ["other"])
+    assert isinstance(proposer.failure, KeyError)
+    assert fake.tasks == []
+
+
+def test_the_reflection_cost_cap_reads_the_lane_harness_cost(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """GEPA keeps its reflection cost cap on the loop, and its cost stopper reads this lane's harness steps.
+
+    An Auto lane gets a share of the proposer budget, so the lane must stop at that share (SKY-1093).
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest's temporary folder.
+    """
+    configs: list[Any] = []
+
+    def exhausted(**kwargs: Any) -> None:
+        """Record GEPA's config, then stop as the scorer cap does before GEPA saves a state.
+
+        Args:
+            **kwargs: GEPA's arguments.
+
+        Raises:
+            BudgetExhaustedError: Always.
+        """
+        configs.append(kwargs["config"])
+        raise BudgetExhaustedError
+
+    class Harness:
+        """Harness proposer fake that records each step's session label and costs by label."""
+
+        def __init__(self, fake: _FakeTrees) -> None:
+            """Keep the fake tree store.
+
+            Args:
+                fake: The fake tree store that runs each step.
+            """
+            self.fake = fake
+            self.sessions: list[str | None] = []
+
+        def __call__(self, ctx: Any, task: str, tree_id: str, *, session: str | None = None) -> str:
+            """Run one step and record its label.
+
+            Args:
+                ctx: Not used.
+                task: The task text of the step.
+                tree_id: The parent tree.
+                session: The step's label.
+
+            Returns:
+                The edited tree.
+            """
+            self.sessions.append(session)
+            return self.fake.propose(task, tree_id)
+
+        def cost_usd(self, session: str | None = None) -> float:
+            """Return a cost only for this lane's label, so a sum over every step would show.
+
+            Args:
+                session: The label to sum.
+
+            Returns:
+                0.25 for this lane's label, else 9.0.
+            """
+            return 0.25 if session == f"gepa:{tmp_path.name}" else 9.0
+
+    monkeypatch.setattr(gepa_mod, "optimize_anything", exhausted)
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
+    fake = _FakeTrees()
+    harness = Harness(fake)
+    ctx = fake.ctx(tmp_path, proposer=harness, proposer_token_budget_usd=0.1)
+    GepaEngine().run(Task("", cases=list(_CASES)), server, ctx)
+    GepaEngine().run(Task("a", cases=list(_CASES)), server, make_ctx(str(tmp_path), proposer_token_budget_usd=0.1))
+
+    assert configs[0].engine.max_reflection_cost == 0.1
+    proposer = configs[0].reflection.custom_candidate_proposer
+    assert isinstance(proposer, gepa_mod._HarnessProposer)
+    assert proposer.total_cost == 0.25
+    proposer({"c": fake.seed}, {"c": []}, ["c"])
+    assert harness.sessions == [f"gepa:{tmp_path.name}"]
+    assert configs[1].engine.max_reflection_cost == 0.1
+    assert configs[1].reflection.custom_candidate_proposer is None
+
+
+def test_a_repository_run_with_no_loop_is_refused(tmp_path: Path) -> None:
+    """A repository run with no harness step, no loop calls or no seed fails closed (SKY-728).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
+    fake = _FakeTrees()
+    no_propose = fake.ctx(tmp_path, native_options=_OPTIONS, proposer=None)
+    no_calls = fake.ctx(tmp_path, native_options=_OPTIONS, tree_entries=None)
+    no_seed = fake.ctx(tmp_path, native_options=_OPTIONS, repo_seed=None)
+    no_loop = make_ctx(str(tmp_path), native_options=_OPTIONS)
+
+    for ctx in (no_propose, no_calls, no_seed, no_loop):
+        with pytest.raises(ServiceError, match="only on the worker engine loop"):
+            GepaEngine().run(Task(""), server, ctx)
+    assert fake.tasks == []
+
+
+@pytest.mark.parametrize(
+    ("proposer", "setting"),
+    [
+        (BlackboxProposer(install_command="pip install agent"), "install_command"),
+        (BlackboxProposer(harness="codex", run_command="my-agent"), "run_command"),
+    ],
+)
+def test_a_stored_run_with_an_unsupported_proposer_setting_fails_before_the_seed_is_scored(
+    proposer: BlackboxProposer, setting: str, tmp_path: Path
+) -> None:
+    """A stored repository run with a setting that the harness step drops fails at start and names the setting.
+
+    Args:
+        proposer: The run's proposer settings.
+        setting: The setting that the refusal names.
+        tmp_path: Pytest's temporary folder.
+    """
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
+    fake = _FakeTrees()
+    options = dataclasses.replace(_OPTIONS, proposer=proposer)
+
+    with pytest.raises(ServiceError, match=setting):
+        GepaEngine().run(Task("", cases=list(_CASES)), server, fake.ctx(tmp_path, native_options=options))
+    assert server.used == 0
+    assert fake.tasks == []
 
 
 def test_a_repository_run_with_no_evals_left_returns_the_seed_tree(tmp_path: Path) -> None:
@@ -1090,12 +1204,12 @@ def test_a_repository_run_with_no_evals_left_returns_the_seed_tree(tmp_path: Pat
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    ctx = _FakeCalls([]).ctx(tmp_path)
+    fake = _FakeTrees()
     server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=0)
 
-    result = GepaEngine().run(Task("", cases=list(_CASES)), server, ctx)
+    result = GepaEngine().run(Task("", cases=list(_CASES)), server, fake.ctx(tmp_path))
 
-    assert result.best_candidate == "tree-seed"
+    assert result.best_candidate == fake.seed
 
 
 def test_a_repository_run_that_gepa_ends_with_no_result_returns_the_seed_tree(
@@ -1120,12 +1234,12 @@ def test_a_repository_run_that_gepa_ends_with_no_result_returns_the_seed_tree(
         raise BudgetExhaustedError
 
     monkeypatch.setattr(gepa_mod, "optimize_anything", exhausted)
-    ctx = _FakeCalls([]).ctx(tmp_path)
+    fake = _FakeTrees()
     server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
 
-    result = GepaEngine().run(Task("", cases=list(_CASES)), server, ctx)
+    result = GepaEngine().run(Task("", cases=list(_CASES)), server, fake.ctx(tmp_path))
 
-    assert result.best_candidate == "tree-seed"
+    assert result.best_candidate == fake.seed
 
 
 def test_a_repository_run_starts_from_the_task_seed_when_it_is_a_tree_of_the_run(
@@ -1152,13 +1266,15 @@ def test_a_repository_run_starts_from_the_task_seed_when_it_is_a_tree_of_the_run
         raise BudgetExhaustedError
 
     monkeypatch.setattr(gepa_mod, "optimize_anything", exhausted)
-    task = Task("tree-winner", cases=list(_CASES))
+    fake = _FakeTrees()
+    winner = fake.add({"answer.txt": "axx\n"})
+    task = Task(winner, cases=list(_CASES))
     no_evals = EvalServer(lambda candidate, case: (1.0, {}), max_evals=0)
     server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
 
-    assert GepaEngine().run(task, no_evals, _FakeCalls([]).ctx(tmp_path)).best_candidate == "tree-winner"
-    assert GepaEngine().run(task, server, _FakeCalls([]).ctx(tmp_path)).best_candidate == "tree-winner"
-    assert seeds == ["tree-winner"]
+    assert GepaEngine().run(task, no_evals, fake.ctx(tmp_path)).best_candidate == winner
+    assert GepaEngine().run(task, server, fake.ctx(tmp_path)).best_candidate == winner
+    assert seeds == [winner]
 
 
 def test_the_start_tree_is_the_task_seed_only_when_the_real_loop_can_see_it(stores: _Stores, tmp_path: Path) -> None:
@@ -1184,13 +1300,15 @@ def test_the_start_tree_is_the_task_seed_only_when_the_real_loop_can_see_it(stor
         trees=stores.trees,
         candidates=_CountingSource(counter),
         metrics=_CountingSource(counter),
-        model=_FakeCalls([]).model,
+        model=_no_model,
         model_max_cents=2,
         run_dir=tmp_path / "loop",
     )
     seed_tree = loop.put_files({"answer.txt": b"a\n"})
     winner = loop.put_files({"answer.txt": b"axx\n"})
-    ctx = loop.context(repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)))
+    ctx = loop.context(
+        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=lambda ctx, task, tree, **_: tree
+    )
 
     def start(seed: str | None) -> str:
         """Return the start tree for one task seed.
@@ -1201,9 +1319,7 @@ def test_the_start_tree_is_the_task_seed_only_when_the_real_loop_can_see_it(stor
         Returns:
             The start tree.
         """
-        proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(seed))
-        assert proposer is not None
-        return proposer.start_tree()
+        return _bind(ctx, Task(seed)).start()
 
     assert start(winner) == winner
     # A silent fallback would optimize the run's seed in place of the version that the caller gave.
@@ -1216,611 +1332,42 @@ def test_the_start_tree_is_the_task_seed_only_when_the_real_loop_can_see_it(stor
     assert counter["opened"] == 0
 
 
-def test_a_hidden_path_outside_the_editable_paths_gets_the_answer_of_any_other_path(tmp_path: Path) -> None:
-    """A hidden name and a plain name outside the editable paths get the same answer, so it does not show which is hidden.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls([])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path), Task(""))
-    assert proposer is not None
-
-    for hidden, plain in (("secret", "public"), ("secret/key.txt", "public/key.txt"), ("eval/metric.py", "docs/a.py")):
-        assert proposer.hidden(hidden)
-        assert not proposer.hidden(plain)
-        hidden_note, plain_note = proposer.path_problem(hidden), proposer.path_problem(plain)
-        assert hidden_note is not None
-        assert plain_note is not None
-        assert hidden_note.replace(hidden, "<path>") == plain_note.replace(plain, "<path>")
-
-
-def test_a_command_whose_output_is_rejected_gets_a_fixed_note_and_the_proposal_goes_on(tmp_path: Path) -> None:
-    """The rejection names the hidden path, so the model gets a fixed note; the next reply still runs.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    rejected: list[str] = []
-
-    def reject(tree_id: str, command: str, grants: tuple[Any, ...]) -> tuple[CommandResult, str]:
-        """Reject the command's output tree, as the loop does for an output with a hidden path.
-
-        Args:
-            tree_id: Not used.
-            command: The command.
-            grants: Not used.
-
-        Raises:
-            TreeRejectedError: Always, with the hidden path in its text.
-        """
-        rejected.append(command)
-        raise TreeRejectedError("run-1:root:3", "the output tree holds the hidden path eval/metric.py")
-
-    def notes() -> list[str]:
-        """Run one proposal whose first reply runs a command and whose second writes a file.
-
-        Returns:
-            The notes the model got.
-        """
-        calls = _FakeCalls(["```sh\necho x > eval/metric.py\n```", _file("answer.txt")])
-        proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, run_command=reject), Task(""))
-        assert proposer is not None
-        assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {"c": "tree-1"}
-        return calls.prompts[1:]
-
-    first = notes()
-    assert first == ["The command wrote a path that it may not write. Its output was discarded."]
-    assert all("eval" not in note for note in first)
-    # The note does not depend on the error's text, so a replay that raises the error again gives the same note.
-    assert notes() == first
-    assert len(rejected) == 2
-
-
-def test_a_loop_stop_in_a_proposer_command_ends_the_proposal(tmp_path: Path) -> None:
-    """A loop stop from a command is not a box error, so the proposer keeps it and raises it.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-
-    def stopped(tree_id: str, command: str, grants: tuple[Any, ...]) -> tuple[CommandResult, str]:
-        """Stop, as a fenced or closed loop does.
-
-        Args:
-            tree_id: Not used.
-            command: Not used.
-            grants: Not used.
-
-        Raises:
-            LoopStoppedError: Always.
-        """
-        raise LoopStoppedError("Run run-1 is closed.")
-
-    calls = _FakeCalls(["```sh\nls\n```", _file("answer.txt")])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, run_command=stopped), Task(""))
-    assert proposer is not None
-
-    with pytest.raises(LoopStoppedError):
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert isinstance(proposer.failure, LoopStoppedError)
-    assert calls.writes == []
-
-
-def test_a_folder_whose_files_are_all_hidden_looks_missing_on_a_real_loop(stores: _Stores, tmp_path: Path) -> None:
-    """``ls eval`` answers as for a missing folder, as the engine's seed tree has no ``eval/``.
-
-    Args:
-        stores: The stores of the run.
-        tmp_path: Pytest's temporary folder.
-    """
-    run = stores.user.workspace().start_run(
-        _RUN_ID,
-        step_log=stores.step_log,
-        execution_generation=1,
-        budget_generation=stores.budget_generation,
-        grant_list_id="grants-1",
-        chunk_cents=10,
-        lease_slices=4,
-    )
-    counter = {"open": 0, "opened": 0}
-    replies = ["```ls\neval\n```", "```ls\nnone\n```", "no block", "no block", "no block", "no block"]
-    calls = _FakeCalls(replies)
-    hidden = hidden_hashes(["eval/metric.py"])
-    loop = EngineLoop(
-        run,
-        engine=stores.engine,
-        trees=stores.trees,
-        candidates=_CountingSource(counter),
-        metrics=_CountingSource(counter),
-        model=calls.model,
-        model_max_cents=2,
-        run_dir=tmp_path / "loop",
-        hidden_hashes=hidden,
-    )
-    raw_tree = _store(stores.trees, {"answer.txt": b"a\n", "eval/metric.py": b"metric"})
-    ctx = loop.context(repo_seed=RepoSeed(raw_tree, editable_paths=("answer.txt",), hidden_hashes=hidden))
-    assert ctx.repo_seed is not None
-    seed_tree = ctx.repo_seed.tree_id
-    proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(""))
-    assert proposer is not None
-
-    assert proposer({"c": seed_tree}, {"c": []}, ["c"]) == {}
-    notes = calls.prompts[1:]
-    assert notes[0] == "'eval' is not a folder of the current version."
-    assert notes[0].replace("eval", "<path>") == notes[1].replace("none", "<path>")
-    assert counter["opened"] == 0
-
-
-def test_a_failed_model_call_gives_no_version_and_gepa_does_not_pay_for_it_again(tmp_path: Path) -> None:
-    """A failed reply ends only its proposal, so GEPA's batch retry does not call the model for it again.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls([_file("answer.txt", f"{'x' * n}\n") for n in range(1, 40)])
-    model_calls: list[tuple[int | None, int]] = []
-
-    def model(prompt: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> ModelReply:
-        """Fail the first reply as a loop model call does, then write a longer file each time.
-
-        Args:
-            prompt: The messages.
-            tools: Not used.
-
-        Returns:
-            The reply.
-
-        Raises:
-            ModelCallFailedError: In the first call.
-        """
-        model_calls.append((gepa_mod.current_proposal_iteration(), len(prompt)))
-        if len(model_calls) == 1:
-            raise ModelCallFailedError("TimeoutError")
-        return calls.model(prompt, tools)
-
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, call_model=model), Task(""))
-    assert proposer is not None
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {}
-    assert len(model_calls) == 1
-    assert proposer.failure is None
-
-    model_calls.clear()
-    server = EvalServer(lambda candidate, case: (float(len(str(candidate))), {}), max_evals=12)
-    result = GepaEngine().run(Task("", cases=list(_CASES)), server, calls.ctx(tmp_path, call_model=model))
-
-    # Each proposal opens with one brief; a retry of the failed one would open a second in the same iteration.
-    briefs = [iteration for iteration, length in model_calls if length == 1]
-    assert len(briefs) == len(set(briefs)) > 1
-    assert calls.writes
-    assert result.total_evals == 12
-
-
-def test_a_refused_grant_list_in_a_proposer_command_stops_the_proposal(tmp_path: Path) -> None:
-    """A grant list with no network policy fails each later command too, so the proposer keeps the error and raises it.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-
-    def denied(tree_id: str, command: str, grants: tuple[Any, ...]) -> tuple[CommandResult, str]:
-        """Refuse the grants, as the loop does for a grant list that does not resolve to a network policy.
-
-        Args:
-            tree_id: Not used.
-            command: Not used.
-            grants: Not used.
-
-        Raises:
-            GrantDeniedError: Always.
-        """
-        raise GrantDeniedError("run-1:root:3", "the grant list has no network policy")
-
-    calls = _FakeCalls(["```sh\nls\n```", _file("answer.txt")])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, run_command=denied), Task(""))
-    assert proposer is not None
-
-    with pytest.raises(GrantDeniedError):
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert isinstance(proposer.failure, GrantDeniedError)
-    assert calls.writes == []
-
-
-def test_a_box_failure_in_a_proposer_command_reaches_the_model_and_the_proposal_goes_on(tmp_path: Path) -> None:
-    """A box that failed is the command's own failure, so the model gets a note and its next reply still runs.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-
-    def failed(tree_id: str, command: str, grants: tuple[Any, ...]) -> tuple[CommandResult, str]:
-        """Fail the box, as the loop does for a box that died.
-
-        Args:
-            tree_id: Not used.
-            command: Not used.
-            grants: Not used.
-
-        Raises:
-            BoxFailureError: Always.
-        """
-        raise BoxFailureError("run-1:root:3", "the box died")
-
-    calls = _FakeCalls(["```sh\nls\n```", _file("answer.txt")])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, run_command=failed), Task(""))
-    assert proposer is not None
-
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {"c": "tree-1"}
-    assert calls.prompts[1] == "The command did not run: Step run-1:root:3: the box died"
-    assert proposer.failure is None
-
-
-def test_a_hidden_path_inside_the_editable_paths_gets_the_generic_note_and_no_write(tmp_path: Path) -> None:
-    """When the whole repository is editable, a hidden path gets only the generic note and is not written.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls([_file("eval/metric.py")] + ["no block"] * (gepa_mod._MAX_TURNS - 1))
-    seed = RepoSeed("tree-seed", editable_paths=(".",), hidden_hashes=hidden_hashes(["eval/metric.py"]))
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, repo_seed=seed), Task(""))
-    assert proposer is not None
-
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {}
-    assert calls.prompts[1] == "The files break the editing rules: 'eval/metric.py' may not be changed."
-    assert calls.writes == []
-
-
-def test_a_stopped_proposer_raises_the_stop_again_with_no_model_call(tmp_path: Path) -> None:
-    """After a stop, a later proposal raises the kept stop before it calls the model.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    model_calls: list[int] = []
-
-    def stopped(prompt: Any, tools: Any) -> ModelReply:
-        """Stop, as a fenced or closed loop does.
-
-        Args:
-            prompt: Not used.
-            tools: Not used.
-
-        Raises:
-            LoopStoppedError: Always.
-        """
-        model_calls.append(len(prompt))
-        raise LoopStoppedError("Run run-1 is closed.")
-
-    proposer = gepa_mod._LoopRepoProposer.bind(_FakeCalls([]).ctx(tmp_path, call_model=stopped), Task(""))
-    assert proposer is not None
-    with pytest.raises(LoopStoppedError) as first:
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-
-    with pytest.raises(LoopStoppedError) as second:
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert second.value is first.value
-    assert model_calls == [1]
-
-
-def test_a_cut_command_output_keeps_its_end_and_says_how_much_it_dropped(tmp_path: Path) -> None:
-    """A long stdout or stderr shows its last characters after a notice, so the model knows it sees only a part.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-
-    def long_output(tree_id: str, command: str, grants: tuple[Any, ...]) -> tuple[CommandResult, str]:
-        """Give a stdout of 5000 characters and a short stderr.
-
-        Args:
-            tree_id: Not used.
-            command: Not used.
-            grants: Not used.
-
-        Returns:
-            The result and a new tree id.
-        """
-        return CommandResult(0, "a" * 1000 + "b" * 4000, "short"), "tree-command"
-
-    calls = _FakeCalls(["```sh\ncat big.log\n```"] + ["no block"] * (gepa_mod._MAX_TURNS - 1))
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, run_command=long_output), Task(""))
-    assert proposer is not None
-
-    proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert calls.prompts[1] == (
-        "Exit code 0.\nstdout:\n[cut: the first 1000 of 5000 characters are not shown; read them with sh]\n"
-        + "b" * 4000
-        + "\nstderr:\nshort"
-    )
-
-
-def test_a_proposal_that_writes_the_parent_again_gives_no_version_and_no_score_call(tmp_path: Path) -> None:
-    """A write that gives the parent's tree id is no new version, so GEPA scores no copy of the parent.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls([_file("answer.txt", "a\n")] * 40)
-    scored: list[Any] = []
-
-    def score(candidate: Any, case: Any) -> tuple[float, dict[str, Any]]:
-        """Record each score call.
-
-        Args:
-            candidate: The version.
-            case: The case.
-
-        Returns:
-            A constant score and no side information.
-        """
-        scored.append(candidate)
-        return 1.0, {}
-
-    ctx = calls.ctx(tmp_path, put_files=lambda files, base_tree_id: base_tree_id, proposer_token_budget_usd=0.03)
-    proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(""))
-    assert proposer is not None
-    assert proposer({"c": "tree-seed"}, {"c": []}, ["c"]) == {}
-
-    calls.prompts.clear()
-    GepaEngine().run(Task("", cases=list(_CASES)), EvalServer(score, max_evals=200), ctx)
-
-    proposals = len(calls.prompts)
-    assert proposals == 3
-    # The seed's sweep, then GEPA's default minibatch of three cases of the parent before each proposal, and
-    # none of a copy.
-    assert len(scored) == len(_CASES) + 3 * proposals
-
-
-@pytest.mark.parametrize("error", [TypeError("a bug"), KeyError("reply"), IndexError("pop from empty list")])
-def test_a_bug_in_a_model_call_ends_the_run_and_gepa_does_not_call_the_model_again(
-    error: Exception, tmp_path: Path
-) -> None:
-    """GEPA logs a proposer's error and retries it, so the proposer keeps a bug and the engine raises it.
+@pytest.mark.parametrize("error", [KeyError("entry"), IndexError("list index out of range")])
+def test_a_lookup_bug_in_the_start_check_ends_the_run(error: LookupError, tmp_path: Path) -> None:
+    """A ``KeyError`` or an ``IndexError`` from a loop read is a bug, so it does not read as an unseen tree.
 
     Args:
         error: The error that the bug raises.
         tmp_path: Pytest's temporary folder.
     """
-    model_calls: list[int] = []
 
-    def broken(prompt: Any, tools: Any) -> ModelReply:
+    def broken(tree_id: str, path: str = "") -> list[str]:
         """Fail as a bug does.
-
-        Args:
-            prompt: The messages.
-            tools: Not used.
-
-        Raises:
-            Exception: Always, the parametrized error.
-        """
-        model_calls.append(len(prompt))
-        raise error
-
-    proposer = gepa_mod._LoopRepoProposer.bind(_FakeCalls([]).ctx(tmp_path, call_model=broken), Task(""))
-    assert proposer is not None
-    with pytest.raises(type(error)):
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert proposer.failure is error
-    with pytest.raises(type(error)):
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert model_calls == [1]
-
-    model_calls.clear()
-    server = EvalServer(lambda candidate, case: (float(len(str(candidate))), {}), max_evals=40)
-    with pytest.raises(type(error)):
-        GepaEngine().run(Task("", cases=list(_CASES)), server, _FakeCalls([]).ctx(tmp_path, call_model=broken))
-    assert model_calls == [1]
-
-    # A scripted model that runs out of replies is a test bug, and it must fail the test, not end the proposal.
-    proposer = gepa_mod._LoopRepoProposer.bind(_FakeCalls(["```ls\n```"]).ctx(tmp_path), Task(""))
-    assert proposer is not None
-    with pytest.raises(IndexError):
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-
-
-def test_a_component_that_the_parent_lacks_is_kept_as_the_failure(tmp_path: Path) -> None:
-    """GEPA would retry a proposal for a component that the parent lacks, so the ``KeyError`` ends the run.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls([])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path), Task(""))
-    assert proposer is not None
-    with pytest.raises(KeyError):
-        proposer({"c": "tree-parent"}, {}, ["other"])
-    assert isinstance(proposer.failure, KeyError)
-    assert calls.prompts == []
-
-
-def test_a_parent_write_that_the_run_cannot_see_ends_the_run(tmp_path: Path) -> None:
-    """``start_tree`` checks the seed and ``put_files`` gives each other parent, so a ``LookupError`` there is a bug.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-
-    def unseen(files: dict[str, bytes], base_tree_id: str | None) -> str:
-        """Refuse the base tree, as the loop does for a tree the run cannot see.
-
-        Args:
-            files: Not used.
-            base_tree_id: The base tree.
-
-        Raises:
-            LookupError: Always.
-        """
-        raise LookupError(f"run cannot see tree {base_tree_id}")
-
-    calls = _FakeCalls([_file("answer.txt"), _file("answer.txt")])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, put_files=unseen), Task(""))
-    assert proposer is not None
-    with pytest.raises(LookupError, match="cannot see tree tree-parent"):
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert isinstance(proposer.failure, LookupError)
-    assert len(calls.prompts) == 1
-
-
-def _raises(error: Exception) -> Any:
-    """Return a loop read call that always raises ``error``.
-
-    Args:
-        error: The error.
-
-    Returns:
-        The call.
-    """
-
-    def call(tree_id: str, path: str = "") -> Any:
-        """Raise the error.
 
         Args:
             tree_id: Not used.
             path: Not used.
 
         Raises:
-            Exception: Always, the given error.
+            LookupError: Always, the parametrized error.
         """
         raise error
 
-    return call
-
-
-def test_a_tree_the_run_cannot_see_reads_as_missing_in_a_read_a_listing_and_a_folder_check(tmp_path: Path) -> None:
-    """The loop's plain ``LookupError`` gives the answer of a missing file or folder.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls(["```read\nanswer.txt\n```", "```ls\nsrc\n```", _file("src/x.py")])
-    unseen = _raises(LookupError("run cannot see tree tree-parent"))
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, read_file=unseen, list_files=unseen), Task(""))
-    assert proposer is not None
-
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {"c": "tree-1"}
-    assert calls.prompts[1] == "'answer.txt' is not a file of the current version."
-    assert calls.prompts[2] == "'src' is not a folder of the current version."
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, list_files=unseen), Task("tree-winner"))
-    assert proposer is not None
-    with pytest.raises(ServiceError, match="not a version of this run"):
-        proposer.start_tree()
-
-
-@pytest.mark.parametrize("error", [KeyError("entry"), IndexError("list index out of range")])
-@pytest.mark.parametrize(
-    ("reply", "call"),
-    [("```read\nanswer.txt\n```", "read_file"), ("```ls\nsrc\n```", "list_files"), (_file("src/x.py"), "list_files")],
-)
-def test_a_lookup_bug_in_a_read_a_listing_or_a_folder_check_ends_the_run(
-    error: LookupError, reply: str, call: str, tmp_path: Path
-) -> None:
-    """A ``KeyError`` or an ``IndexError`` from a loop read is a bug, so it does not read as a missing path.
-
-    Args:
-        error: The error that the bug raises.
-        reply: The model's reply that makes the read.
-        call: The loop call that raises.
-        tmp_path: Pytest's temporary folder.
-    """
-    calls = _FakeCalls([reply])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, **{call: _raises(error)}), Task(""))
-    assert proposer is not None
+    proposer = _bind(_FakeTrees().ctx(tmp_path, list_files=broken), Task("tree-winner"))
     with pytest.raises(type(error)):
-        proposer({"c": "tree-parent"}, {"c": []}, ["c"])
-    assert proposer.failure is error
-    assert calls.writes == []
-
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, list_files=_raises(error)), Task("tree-winner"))
-    assert proposer is not None
-    with pytest.raises(type(error)):
-        proposer.start_tree()
-
-
-def test_an_empty_folder_lists_as_empty_and_a_file_may_not_replace_it(tmp_path: Path) -> None:
-    """The loop lists an empty folder as no files, and a folder of hidden files as missing.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-
-    def listed(tree_id: str, path: str = "") -> list[str] | None:
-        """List one empty folder, and no other folder.
-
-        Args:
-            tree_id: Not used.
-            path: The folder.
-
-        Returns:
-            No files for ``src/empty``, else ``None``.
-        """
-        return [] if path == "src/empty" else None
-
-    calls = _FakeCalls(["```ls\nsrc/empty\n```", _file("src/empty"), *["no block"] * 4])
-    proposer = gepa_mod._LoopRepoProposer.bind(calls.ctx(tmp_path, list_files=listed), Task(""))
-    assert proposer is not None
-
-    assert proposer({"c": "tree-parent"}, {"c": []}, ["c"]) == {}
-    assert calls.prompts[1] == "'src/empty' is an empty folder of the current version."
-    assert calls.prompts[2] == "The files break the editing rules: 'src/empty' may not be changed."
-    assert calls.writes == []
-
-
-# The fence expression that ``_blocks`` replaced. It gives the same blocks, in time quadratic in the reply's length.
-_REFERENCE_BLOCK = re.compile(
-    r"^(`{3,})(sh|read|ls|file)(?:[ \t]+([^\n]*))?\n(.*?)^\1[ \t]*$", re.DOTALL | re.MULTILINE
-)
-
-
-def test_the_block_parser_gives_the_blocks_of_the_fence_expression() -> None:
-    """Fixed and random replies give the same blocks as the fence expression, with longer fences and open blocks."""
-    replies = [
-        "",
-        "```ls\n```",
-        "```ls\nsrc\n```",
-        "````file a.py\n```sh\nls\n```\n````\n```file b.py\nb\n```",
-        "```sh\nls\n````\n```\n",
-        "```shell\nls\n```",
-        "```sh  \nls\n```  \t\n",
-        "```sh\nls\n```\r\n```",
-        "x ```sh\nls\n```",
-        "```sh\n```read\na\n```\n```",
-    ]
-    parts = ["```", "````", "```sh", "```ls", "````file a", "```file b ", "```read", "x", "", " ", "\r", "a```"]
-    rng = random.Random(720)
-    replies += [
-        "".join(rng.choice(parts) + rng.choice(["\n", "\n", " ", ""]) for _ in range(rng.randint(0, 12)))
-        for _ in range(2000)
-    ]
-
-    for reply in replies:
-        expected = [(match[2], match[3] or "", match[4]) for match in _REFERENCE_BLOCK.finditer(reply)]
-        assert gepa_mod._blocks(reply) == expected, reply
-
-
-@pytest.mark.parametrize("reply", ["```sh\n" * 32_000, "````sh\n```\n" * 16_000 + "````", "```" * 64_000])
-def test_a_large_reply_of_open_blocks_parses_fast(reply: str) -> None:
-    """The reply is untrusted, so 192 KB of block openings must not take seconds as the fence expression did.
-
-    Args:
-        reply: A reply of about 192 KB.
-    """
-    started = time.perf_counter()
-    gepa_mod._blocks(reply)
-    # The fence expression took 20 seconds for the first reply; a linear pass takes some milliseconds.
-    assert time.perf_counter() - started < 2
+        proposer.start()
 
 
 def test_the_eval_server_budget_stop_reaches_the_engine_budget_path_on_the_loop(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Only the eval server raises ``BudgetExhaustedError``, so the proposer keeps no failure and the run gives a version.
+    """Only the eval server raises ``BudgetExhaustedError``, so the proposer keeps no failure and the run has a version.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
         tmp_path: Pytest's temporary folder.
     """
-    calls = _FakeCalls([_file("answer.txt", f"{'x' * n}\n") for n in range(1, 40)])
+    fake = _FakeTrees()
     server = EvalServer(lambda candidate, case: (float(len(str(candidate))), {}), max_evals=40)
     evaluate = server.evaluate
     scored: list[Any] = []
@@ -1845,75 +1392,164 @@ def test_the_eval_server_budget_stop_reaches_the_engine_budget_path_on_the_loop(
 
     monkeypatch.setattr(server, "evaluate", capped)
 
-    result = GepaEngine().run(Task("", cases=list(_CASES)), server, calls.ctx(tmp_path))
+    result = GepaEngine().run(Task("", cases=list(_CASES)), server, fake.ctx(tmp_path))
 
     assert len(scored) == 10
-    assert calls.writes
-    assert result.best_candidate in {"tree-seed", *(f"tree-{n}" for n in range(1, len(calls.writes) + 1))}
+    assert fake.tasks
+    assert result.best_candidate in fake.trees
 
 
-def test_a_billed_failed_model_call_counts_in_the_total_cost_live_and_on_a_replay(
-    stores: _Stores, tmp_path: Path
-) -> None:
-    """The committed cost of a billed failed call counts toward ``max_reflection_cost``, also on a resume.
+def _plain_loop(stores: _Stores, run_dir: Path) -> EngineLoop:
+    """Build an engine loop over local boxes that makes no model call.
 
     Args:
+        stores: The run's stores.
+        run_dir: The loop's local folder.
+
+    Returns:
+        The loop.
+    """
+    run = stores.user.workspace().start_run(
+        _RUN_ID,
+        step_log=stores.step_log,
+        execution_generation=1,
+        budget_generation=stores.budget_generation,
+        grant_list_id="grants-1",
+        chunk_cents=10,
+        lease_slices=4,
+    )
+    counter = {"open": 0, "opened": 0}
+    return EngineLoop(
+        run,
+        engine=stores.engine,
+        trees=stores.trees,
+        candidates=_CountingSource(counter),
+        metrics=_CountingSource(counter),
+        model=_no_model,
+        model_max_cents=2,
+        run_dir=run_dir,
+    )
+
+
+_SEED_PATCH_TEXT = "diff --git a/answer.txt b/answer.txt\n--- a/answer.txt\n+++ b/answer.txt\n@@ -1 +1 @@\n-a\n+b\n"
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [_SEED_PATCH_TEXT, "--- a/answer.txt\n+++ b/answer.txt\n@@ -1 +1 @@\n-a\n+b\n"],
+    ids=["git-diff", "plain-diff"],
+)
+def test_a_seed_patch_becomes_the_start_tree_on_a_real_loop(patch: str, stores: _Stores, tmp_path: Path) -> None:
+    """A continuous check or the user gives a patch as the seed, so GEPA applies it to the run's seed tree.
+
+    Args:
+        patch: The seed patch.
         stores: The stores of the run.
         tmp_path: Pytest's temporary folder.
     """
-    model_calls: list[int] = []
+    loop = _plain_loop(stores, tmp_path / "loop")
+    seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
+    seed = RepoSeed(seed_tree, editable_paths=("answer.txt",))
+    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, proposer=lambda ctx, task, tree, **_: tree)
 
-    def billed(prompt: Any, tools: Any = None) -> ModelReply:
-        """Fail after the provider billed 1.5 cents.
+    start = _bind(ctx, Task(patch)).start()
+
+    assert loop.read_file(start, "answer.txt") == b"b\n"
+    assert loop.read_file(start, "notes.txt") == b"n\n"
+    assert loop.read_file(start, gepa_mod._SEED_PATCH) is None
+    # A run with no scorer calls left gives back the version it starts from: the patched tree, not the patch.
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=0)
+    assert GepaEngine().run(Task(patch, cases=list(_CASES)), server, ctx).best_candidate == start
+
+
+# Replaces the editable ``answer.txt`` with a symlink to the protected ``notes.txt``.
+_SYMLINK_PATCH = (
+    "diff --git a/answer.txt b/answer.txt\ndeleted file mode 100644\n--- a/answer.txt\n+++ /dev/null\n"
+    "@@ -1 +0,0 @@\n-a\n"
+    "diff --git a/answer.txt b/answer.txt\nnew file mode 120000\n--- /dev/null\n+++ b/answer.txt\n"
+    "@@ -0,0 +1 @@\n+notes.txt\n\\ No newline at end of file\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("patch", "message"),
+    [
+        (_SEED_PATCH_TEXT.replace("-a\n", "-z\n"), "does not apply"),
+        (_SEED_PATCH_TEXT.replace("answer.txt", "notes.txt").replace("-a\n", "-n\n"), "may not change"),
+        ("diff --git a/notes.txt b/notes.txt\nold mode 100644\nnew mode 100755\n", "may not change"),
+        (_SYMLINK_PATCH, "may not change"),
+    ],
+    ids=["does-not-apply", "outside-the-editable-paths", "mode-only-outside-the-editable-paths", "symlink"],
+)
+def test_a_seed_patch_that_fails_or_breaks_a_path_rule_ends_the_run(
+    patch: str, message: str, stores: _Stores, tmp_path: Path
+) -> None:
+    """A seed patch that git refuses, or that changes a protected path, fails closed and is not optimized.
+
+    Args:
+        patch: The seed patch.
+        message: A part of the expected error.
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop = _plain_loop(stores, tmp_path / "loop")
+    seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
+    ctx = loop.context(
+        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=lambda ctx, task, tree, **_: tree
+    )
+
+    with pytest.raises(ServiceError, match=message):
+        _bind(ctx, Task(patch)).start()
+
+
+def test_a_harness_step_slower_than_a_model_client_timeout_runs_in_the_engine_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GEPA calls the proposer in its own thread, so no HTTP model client and no client timeout wraps a step.
+
+    A step can take up to 30 minutes, more than LiteLLM's 600 second default, so the test makes LiteLLM's
+    timeout shorter than the step and refuses the local reflection endpoint. The run must still finish.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest's temporary folder.
+    """
+    fake = _FakeTrees()
+    threads: list[threading.Thread] = []
+
+    def slow(ctx: Any, task: str, tree_id: str, **_: Any) -> str:
+        """Run a step that outlasts the model client's timeout.
 
         Args:
-            prompt: Not used.
-            tools: Not used.
-
-        Raises:
-            ModelCallBilledError: Always.
-        """
-        model_calls.append(1)
-        raise ModelCallBilledError("1.5")
-
-    def propose(generation: int) -> float:
-        """Run one proposal on a loop of this generation.
-
-        Args:
-            generation: The job's execution generation.
+            ctx: Not used.
+            task: The task text.
+            tree_id: The parent tree.
+            **_: The step's session, not used.
 
         Returns:
-            The proposer's total cost in US dollars.
+            The edited tree.
         """
-        run = stores.user.workspace().start_run(
-            _RUN_ID,
-            step_log=stores.step_log,
-            execution_generation=generation,
-            budget_generation=stores.budget_generation,
-            grant_list_id="grants-1",
-            chunk_cents=10,
-            lease_slices=4,
-        )
-        counter = {"open": 0, "opened": 0}
-        loop = EngineLoop(
-            run,
-            engine=stores.engine,
-            trees=stores.trees,
-            candidates=_CountingSource(counter),
-            metrics=_CountingSource(counter),
-            model=billed,
-            model_max_cents=2,
-            run_dir=tmp_path / "loop",
-        )
-        seed_tree = loop.put_files({"answer.txt": b"a\n"})
-        ctx = loop.context(repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)))
-        proposer = gepa_mod._LoopRepoProposer.bind(ctx, Task(""))
-        assert proposer is not None
-        assert proposer({"c": seed_tree}, {"c": []}, ["c"]) == {}
-        return proposer.total_cost
+        threads.append(threading.current_thread())
+        time.sleep(0.2)
+        return fake.propose(task, tree_id)
 
-    assert propose(1) == pytest.approx(0.015)
-    stores.new_generation()
-    assert propose(2) == pytest.approx(0.015)
-    # The replay gives the committed failure, so the model is not called again.
-    assert model_calls == [1]
+    def no_endpoint(ctx: Any) -> Any:
+        """Fail the test: a harness step must not go through the local reflection endpoint.
+
+        Args:
+            ctx: Not used.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("GEPA opened the reflection endpoint")
+
+    monkeypatch.setattr(litellm, "request_timeout", 0.01)
+    monkeypatch.setattr(upstream_mod, "reflection_endpoint", no_endpoint)
+    server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=14)
+
+    result = GepaEngine().run(Task("", cases=list(_CASES)), server, fake.ctx(tmp_path, proposer=slow))
+
+    assert threads
+    assert set(threads) == {threading.current_thread()}
+    assert result.best_candidate in fake.trees

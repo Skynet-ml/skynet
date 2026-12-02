@@ -12,7 +12,6 @@ import {
   SealCheck,
   SignIn,
   Trash,
-  X,
 } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 import {

@@ -226,8 +226,6 @@
     "dataset.split.rationale.best_of_n.pooled": "データセットが非常に小さいです（{total} サンプル）。Best-of-N は学習を行わず、すべての提案を単一のセットで採点するため、すべてのサンプルをそのセットに入れ、ホールドアウトとしても兼用します。",
     "dataset.split.rationale.large": "データセットが大きいです（{total} サンプル）。検証用を {val_count} サンプル、テスト用を {test_count} サンプルに制限しました。最適化の時間を無駄にせず、スコアを安定させるのに十分です。",
     "dataset.split.rationale.medium": "データセットは中規模です（{total} サンプル）。60/20/20 の分割を使用します。3つのセットそれぞれに十分なサンプル数があります。",
-    "dataset.split.rationale.meta_harness.holdout": "Meta-Harness は学習用と検証用のケースを区別せずにエージェントを実行するため、両者をまとめます。{train_count} サンプルが最適化を駆動し、{test_count} サンプルを勝者の確認用にテスト用として確保します。",
-    "dataset.split.rationale.meta_harness.pooled": "データセットが非常に小さいです（{total} サンプル）。Meta-Harness は学習用と検証用のケースを区別せずにエージェントを実行するため、すべてのサンプルを 1 つのプールにまとめ、ホールドアウトとしても兼用します。",
     "dataset.split.rationale.small": "データセットが小さいです（{total} サンプル）。GEPA が候補ごとに安定したスコアを得られるよう、80% を学習用、20% を検証用に割り当てました。別途テスト用セットを設けるにはサンプルが足りません。",
     "dataset.split.rationale.tiny": "データセットが非常に小さいです（{total} サンプル）。検証用／テスト用のセットを別々に設けるには足りないため、GEPA はすべてのサンプルで学習し、最適化中はそれらをジャッジとして再利用します。",
     "filter.invalid_optimization_type": "最適化種類フィルター '{value}' が無効です。使用できる値: {allowed}",

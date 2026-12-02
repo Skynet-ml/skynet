@@ -18,7 +18,7 @@ Chaque exécution suit le même contrat. Votre évaluateur définit `score(repo_
 
 ## Un seul produit, plusieurs moteurs
 
-**Auto** est l'option par défaut pour chaque exécution. Il essaie GEPA, AutoResearch, Meta-Harness, AutoSaddler et ShinkaEvolve, puis poursuit GEPA à partir de la meilleure version. Vous pouvez aussi choisir un seul moteur : GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler ou ShinkaEvolve. Lisez [Fonctionnement de l'optimisation](/docs/concepts/optimization) et [Moteurs](/docs/concepts/engines).
+**Auto** est l'option par défaut pour chaque exécution. Il essaie GEPA, AutoResearch et ShinkaEvolve, puis poursuit GEPA à partir de la meilleure version. Vous pouvez aussi choisir un seul moteur : GEPA, Best-of-N, AutoResearch ou ShinkaEvolve. Lisez [Fonctionnement de l'optimisation](/docs/concepts/optimization) et [Moteurs](/docs/concepts/engines).
 
 ## Déroulement d'une exécution
 

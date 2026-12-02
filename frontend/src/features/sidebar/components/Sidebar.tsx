@@ -50,9 +50,11 @@ import type { SidebarJobItem } from "@/shared/lib/api";
 import {
   STATUS_DOT_COLOR,
   STATUS_DOT_FALLBACK,
+  getStatusLabel,
   isActiveStatus,
 } from "@/shared/constants/job-status";
-import { PingDot } from "@/shared/ui/ping-dot";
+import { optimizationRowStatus } from "@/shared/ui/sidebar-row-status";
+import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import { useJobsStream } from "@/shared/hooks/use-jobs-stream";
 import { toast } from "react-toastify";
 import { useSession } from "next-auth/react";
@@ -87,6 +89,16 @@ import {
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
 } from "@/shared/ui/compact-popover-menu";
+import {
+  SIDEBAR_ROW_ACTIVE_CLASS,
+  SIDEBAR_ROW_CLASS,
+  SIDEBAR_ROW_HIT_CLASS,
+  SIDEBAR_ROW_IDLE_CLASS,
+  SIDEBAR_ROW_MENU_CLASS,
+  SIDEBAR_ROW_OPEN_CLASS,
+  SIDEBAR_ROW_TRAILING_CLASS,
+  SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
+} from "@/shared/ui/sidebar-row";
 import { Input } from "@/shared/ui/primitives/input";
 import { NewOptimizationButton, SidebarFilterMenu } from "./SidebarHeadingActions";
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, useSidebarCollapsed } from "../hooks/use-sidebar-collapsed";
@@ -1045,6 +1057,8 @@ function JobRow({
   const [renaming, setRenaming] = React.useState(false);
   const [renameValue, setRenameValue] = React.useState("");
   const renameRef = React.useRef<HTMLInputElement>(null);
+  // Row actions call local routes, so hosted runs offer none.
+  const hasMenu = job.source !== "hosted";
   const displayName =
     job.name ||
     [job.module_name, job.optimizer_name].filter(Boolean).join(" · ") ||
@@ -1215,16 +1229,22 @@ function JobRow({
     <div className="relative">
       <div
         className={cn(
-          "flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 py-2 text-[0.6875rem] transition-all duration-150 lg:min-h-0",
+          SIDEBAR_ROW_CLASS,
           isActive
-            ? "bg-sidebar-accent text-sidebar-accent-foreground"
-            : "text-muted-foreground hover:bg-sidebar-accent/30 hover:text-foreground",
+            ? SIDEBAR_ROW_ACTIVE_CLASS
+            : cn(
+                "text-muted-foreground",
+                menuOpen ? SIDEBAR_ROW_OPEN_CLASS : SIDEBAR_ROW_IDLE_CLASS,
+              ),
         )}
       >
-        <Link
-          href={runHref(job.optimization_id, job.source)}
-          className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 overflow-hidden lg:min-h-0"
-        >
+        <Link href={runHref(job.optimization_id, job.source)} className={SIDEBAR_ROW_HIT_CLASS}>
+          {hasMenu && (
+            // Touch keeps the menu button at the row's end, so the status mark leads the name there.
+            <span className="hidden shrink-0 any-pointer-coarse:inline-flex">
+              <StatusDot status={job.status} />
+            </span>
+          )}
           <span
             className="truncate font-medium leading-tight min-w-0 block text-start flex-1"
             title={displayName}
@@ -1248,10 +1268,20 @@ function JobRow({
           {job.pinned && (
             <PushPin className={cn("size-2.5 shrink-0", "text-muted-foreground/60")} />
           )}
-          <StatusDot status={job.status} />
+          {hasMenu ? (
+            <span
+              className={cn(
+                SIDEBAR_ROW_TRAILING_CLASS,
+                menuOpen && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
+              )}
+            >
+              <StatusDot status={job.status} />
+            </span>
+          ) : (
+            <StatusDot status={job.status} />
+          )}
         </Link>
-        {/* Row actions call local routes, so hosted runs offer none. */}
-        {job.source !== "hosted" && (
+        {hasMenu && (
           <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
             <PopoverPrimitive.Trigger asChild>
               <Button
@@ -1261,12 +1291,7 @@ function JobRow({
                 onClick={(e) => {
                   e.stopPropagation();
                 }}
-                className={cn(
-                  "shrink-0",
-                  isActive
-                    ? "text-muted-foreground hover:text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
+                className={SIDEBAR_ROW_MENU_CLASS}
                 autoTooltip={false}
                 aria-label={formatMsg("auto.features.sidebar.components.sidebar.template.3", {
                   p1: displayName,
@@ -1481,12 +1506,11 @@ function JobRow({
 }
 
 function StatusDot({ status }: { status: string }) {
-  if (status === "running" || status === "validating") return <PingDot />;
-  return (
-    <span
-      aria-hidden
-      className="inline-flex size-2 shrink-0 rounded-full"
-      style={{ backgroundColor: STATUS_DOT_COLOR[status] ?? STATUS_DOT_FALLBACK }}
-    />
-  );
+  const rowStatus = optimizationRowStatus(isActiveStatus(status));
+  // The pending fill is too faint for a thin spinning arc, so the arc takes the strong shade.
+  const color =
+    rowStatus === "working" && status === "pending"
+      ? "var(--status-pending-strong)"
+      : (STATUS_DOT_COLOR[status] ?? STATUS_DOT_FALLBACK);
+  return <SidebarRowStatusMark status={rowStatus} label={getStatusLabel(status)} color={color} />;
 }

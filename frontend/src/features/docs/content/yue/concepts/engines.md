@@ -1,4 +1,4 @@
-引擎係提出你倉庫新版本嘅搜尋方法。Skynet 有六個原生引擎同埋 **Auto**。每個引擎都處理倉庫。呢頁講每個做乜、幾時揀佢，同埋有咩設定。
+引擎係提出你倉庫新版本嘅搜尋方法。Skynet 有四個原生引擎同埋 **Auto**。每個引擎都處理倉庫。呢頁講每個做乜、幾時揀佢，同埋有咩設定。
 
 如果你唔知道邊個引擎適合你嘅任務，請先睇 [最佳化點樣運作](/docs/concepts/optimization)。
 
@@ -10,8 +10,6 @@
 | GEPA         | 冇                         | 冇               |
 | Best-of-N    | 冇                         | 冇               |
 | AutoResearch | 有                         | 冇               |
-| Meta-Harness | 有                         | 有               |
-| AutoSaddler  | 有                         | 有               |
 | ShinkaEvolve | 冇。佢有自己嘅編輯器設定。 | 有               |
 
 精靈會將 GEPA 同 Auto 標示為會用你評分器回饋文字嘅優化器。
@@ -20,7 +18,7 @@
 
 Auto 係每次運行嘅預設選擇。佢分兩個階段運作：
 
-1. 佢用 GEPA、AutoResearch、Meta-Harness、AutoSaddler 同 ShinkaEvolve 探索。
+1. 佢用 GEPA、AutoResearch 同 ShinkaEvolve 探索。
 2. 佢由探索搵到最好嗰個版本繼續行 GEPA。
 
 **幾時揀佢**：你唔知道邊個引擎適合。呢度係最好嘅起點。
@@ -43,18 +41,6 @@ Auto 係每次運行嘅預設選擇。佢分兩個階段運作：
 
 **幾時揀佢**：一個好嘅改動需要幾個步驟嘅調查。
 
-## Meta-Harness
-
-一個編程代理每輪迭代提出一批候選。佢會用晒所有候選同分數嘅完整歷史。
-
-**幾時揀佢**：你想要一個會由之前所有嘗試嘅歷史學習嘅 agent。用 **每輪候選數** 設定每批嘅大小。
-
-## AutoSaddler
-
-一個編程代理會讀你評分器嘅回饋，然後修補個版本。Skynet 只會保留經新一次評分器運行確認過嘅修補。
-
-**幾時揀佢**：你嘅評分器回饋指向清晰、局部嘅缺陷。
-
 ## ShinkaEvolve
 
 「喺平行島嶼上演化好多個版本，並學習邊啲模型最能夠改良佢哋。」佢係對一群候選做嘅演化搜尋，突變同交叉都由模型寫出嚟。
@@ -68,18 +54,17 @@ Auto 係每次運行嘅預設選擇。佢分兩個階段運作：
 | 設定                 | 預設 | 範圍                                                        |
 | -------------------- | ---- | ----------------------------------------------------------- |
 | 評分器最多運行次數   | 200  | 1 至 100000                                 |
-| 最多迭代次數         | 關   | 1 至 1000。只限 Meta-Harness、AutoSaddler 同 ShinkaEvolve。 |
+| 最多迭代次數         | 關   | 1 至 1000。只限 ShinkaEvolve。 |
 
 一次評分器運行，就係喺一個案例上呼叫一次你嘅評分器。最後為起始版本同勝出者重新評分，唔會計入 **評分器最多運行次數**。
 
 ### 編程代理設定
 
-呢啲設定適用於 AutoResearch、Meta-Harness 同 AutoSaddler。
+呢啲設定適用於 AutoResearch。
 
 | 設定                       | 預設  | 範圍                                             |
 | -------------------------- | ----- | ------------------------------------------------ |
 | 編程代理                   | Pi    | Pi、Codex、OpenCode、OpenCode V2、Prime Agent、Aider、mini-SWE-agent、SWE-agent、OpenHands、OpenHands SDK、Qwen Code、Antigravity SDK、Fabric、Terminus、Goose、Hermes Agent、eve、Grok Build、DeerFlow、Cline、Kimi Code、Code Puppy、自訂指令       |
-| 每輪候選數                 | 3     | 1 至 8。 |
 
 ### ShinkaEvolve 設定
 

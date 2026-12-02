@@ -363,13 +363,9 @@ def _verify_anything(
     return result
 
 
-# A single run of either engine has nothing left to do on an image without its interpreter;
+# A single ShinkaEvolve run has nothing left to do on an image without its interpreter;
 # Auto only loses that lane.
 _ENGINE_NOT_READY = {
-    "autosaddler": (
-        "autosaddler_ready",
-        "This runtime does not ship the pinned AutoSaddler package on Python 3.12; choose another engine or Auto.",
-    ),
     "shinka_evolve": (
         "shinka_ready",
         "This runtime does not ship the pinned ShinkaEvolve package on Python 3.12; choose another engine or Auto.",

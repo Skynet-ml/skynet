@@ -2,19 +2,23 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { ArrowsClockwise, type Icon } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, type Icon } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
-import { cn } from "@/shared/lib/utils";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 import { isPlainObject } from "../lib/entry-format";
-import { getToolMeta, getToolTitle } from "../lib/tool-meta";
+import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 
+// The backend's sandbox shell tool (attachment_sandbox.EXEC_COMMAND_TOOL).
+const EXEC_COMMAND_TOOL = "exec_command";
+
+import { CommandBox, parseExecResult } from "./CommandBox";
 import { EntryRow } from "./EntryRow";
+import { OutputBox } from "./OutputBox";
 
 // The feature barrel (and with it this row) sits in the app shell's static
 // graph, so the markdown parser loads only once a result is opened.
@@ -28,7 +32,7 @@ interface ToolCallRowProps {
   isRetry?: boolean;
   /** One-liner (verb and target) that replaces ``call.reason`` in the collapsed line. */
   summary?: string | null;
-  /** Override for the line's title. Defaults to ``TOOL_META.title``. */
+  /** Override for the line's title. Defaults to the tool's verb, else ``TOOL_META.title``. */
   title?: string | null;
   /** Override for the line's icon. Defaults to ``TOOL_META.icon``. */
   icon?: Icon;
@@ -37,6 +41,8 @@ interface ToolCallRowProps {
    * same indented area so every tool opens the same way.
    */
   customBody?: React.ReactNode;
+  /** The call waits for the user's approval: the line reads "Awaiting approval" and shimmers. */
+  awaitingApproval?: boolean;
 }
 
 /**
@@ -52,9 +58,10 @@ export function ToolCallRow({
   title,
   icon,
   customBody,
+  awaitingApproval = false,
 }: ToolCallRowProps) {
   const meta = getToolMeta(call.tool);
-  const derivedTitle = title ?? getToolTitle(call.tool);
+  const derivedTitle = title ?? getCallLabel(call, awaitingApproval);
 
   const payload = (call.payload ?? {}) as Record<string, unknown>;
   const args = isPlainObject(payload.arguments) ? payload.arguments : {};
@@ -74,19 +81,46 @@ export function ToolCallRow({
   const triggerText = summary ?? call.reason ?? null;
   const isError = call.status === "error";
   const showReasonInBody = call.reason && call.reason !== triggerText;
+
+  // A shell command opens to the Codex shell box, not to its args and result.
+  const command =
+    call.tool === EXEC_COMMAND_TOOL && typeof args.cmd === "string" ? args.cmd.trim() : "";
+  const exec = typeof result === "string" ? parseExecResult(result) : null;
+  const commandBox = command && (!hasResult || exec) && (
+    <CommandBox
+      command={command}
+      output={exec ? exec.output : liveOutput}
+      exitCode={exec?.exitCode ?? null}
+      isError={isError}
+    />
+  );
+  // While the live box shows below the line, the open row adds nothing.
+  const commandBody =
+    customBody !== undefined || !commandBox ? undefined : liveOutput ? null : commandBox;
   const hasBody =
-    customBody !== undefined || showReasonInBody || hasArgs || hasResult || call.status === "running";
+    customBody !== undefined ||
+    showReasonInBody ||
+    (commandBody !== undefined
+      ? commandBody !== null
+      : hasArgs || hasResult || call.status === "running");
 
   const row = (
     <StepRow
       icon={icon ?? meta.icon}
       label={derivedTitle}
       detail={triggerText && <span title={triggerText}>{triggerText}</span>}
-      status={call.status}
+      // Codex shows a call the user declined as a plain step, not as a failure.
+      status={
+        call.userDeclined
+          ? "done"
+          : awaitingApproval && !call.autoReviewDenied
+            ? "running"
+            : call.status
+      }
       errorLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.7")}
       marks={
         isRetry && (
-          <ArrowsClockwise
+          <ArrowCounterClockwise
             className="size-3 shrink-0 opacity-60"
             aria-label={msg("auto.features.agent.panel.components.toolcallrow.literal.2")}
           />
@@ -96,8 +130,8 @@ export function ToolCallRow({
       {hasBody && (
         <>
           {showReasonInBody && <div>{call.reason}</div>}
-          {customBody !== undefined ? (
-            customBody
+          {customBody !== undefined || commandBody !== undefined ? (
+            (customBody ?? commandBody)
           ) : (
             <>
               {hasArgs && (
@@ -137,9 +171,11 @@ export function ToolCallRow({
     <>
       {row}
       <div className="pb-2 pe-1 ps-5.5 pt-0.5">
-        <Section label={msg("agent.tool.live_output")}>
-          <LiveOutput text={liveOutput} />
-        </Section>
+        {commandBox || (
+          <Section label={msg("agent.tool.live_output")}>
+            <OutputBox text={liveOutput} testId="tool-live-output" />
+          </Section>
+        )}
       </div>
     </>
   );
@@ -170,23 +206,14 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
       );
     }
     return (
-      <div className="relative" dir="ltr">
-        <pre
-          className={cn(
-            "whitespace-pre-wrap break-words font-mono text-[0.6875rem]/[1.55] max-h-52 overflow-y-auto rounded-md border p-2 pe-9",
-            isError
-              ? "border-[#9B2C1F]/20 dark:border-[#ec7764]/20 bg-[#FCEFEB]/60 dark:bg-[#463833]/60 text-[#7A1E13] dark:text-[#ffb2a0]"
-              : "border-border/40 bg-background/70 text-foreground/90",
-          )}
-        >
-          {trimmed}
-        </pre>
+      <div className="group/output relative" dir="ltr">
+        <OutputBox text={trimmed} isError={isError} testId="tool-result-output" className="pe-9" />
         <CopyButton
           text={trimmed}
           ariaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.10")}
           copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
           stopPropagation
-          className="absolute end-1.5 top-1.5"
+          className="absolute end-1.5 top-1.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 motion-reduce:transition-none"
         />
       </div>
     );
@@ -229,30 +256,6 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     <div className="font-mono text-[0.6875rem]/[1.55] text-foreground/90" dir="ltr">
       {String(result)}
     </div>
-  );
-}
-
-/** The live output tail; it follows new text unless the user scrolled up. */
-function LiveOutput({ text }: { text: string }) {
-  const ref = React.useRef<HTMLPreElement>(null);
-  const follow = React.useRef(true);
-  React.useLayoutEffect(() => {
-    const el = ref.current;
-    if (el && follow.current) el.scrollTop = el.scrollHeight;
-  }, [text]);
-  return (
-    <pre
-      ref={ref}
-      dir="ltr"
-      data-testid="tool-live-output"
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
-      }}
-      className="whitespace-pre-wrap break-words font-mono text-[0.6875rem]/[1.55] max-h-52 overflow-y-auto rounded-md border border-border/40 bg-background/70 p-2 text-foreground/90"
-    >
-      {text}
-    </pre>
   );
 }
 

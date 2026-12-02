@@ -1,18 +1,17 @@
 import {
+  ArrowCounterClockwise,
   ArrowSquareOut,
-  ArrowsClockwise,
   BookOpen,
   Books,
   ChartBar,
   ChatCenteredDots,
   Check,
-  CheckCircle,
   ClockCounterClockwise,
   Code,
   Copy,
   Cpu,
-  Cube,
   Database,
+  Engine,
   FadersHorizontal,
   Feather,
   FileCode,
@@ -21,7 +20,6 @@ import {
   FloppyDisk,
   FlowArrow,
   FolderOpen,
-  Gauge,
   Gear,
   GearSix,
   GitBranch,
@@ -29,6 +27,7 @@ import {
   GithubLogo,
   Globe,
   Hash,
+  type Icon,
   Info,
   Key,
   LinkSimple,
@@ -44,22 +43,19 @@ import {
   PushPin,
   RocketLaunch,
   Scroll,
-  SealCheck,
   ShieldCheck,
-  Sparkle,
   Square,
-  Stack,
   Tag,
-  Target,
   Trash,
   TreeStructure,
   TrendUp,
   UploadSimple,
   Wallet,
-  type Icon,
 } from "@/shared/ui/icons";
+import { HookIcon } from "@/shared/ui/hook-icon";
 import { TERMS } from "@/shared/lib/terms";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 export type ApprovalSeverity = "destructive" | "warning" | "info";
 
@@ -162,7 +158,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     description: () => msg("auto.features.agent.panel.lib.tool.meta.literal.21"),
     confirmLabel: () => msg("auto.features.agent.panel.lib.tool.meta.literal.22"),
     severity: "info",
-    icon: CheckCircle,
+    icon: Check,
   },
   profile_datasets_profile_post: {
     title: () =>
@@ -203,7 +199,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
       }),
     confirmLabel: () => msg("auto.features.agent.panel.lib.tool.meta.literal.32"),
     severity: "warning",
-    icon: ArrowsClockwise,
+    icon: ArrowCounterClockwise,
   },
   bulk_pin_jobs_optimizations_bulk_pin_post: {
     title: () =>
@@ -286,7 +282,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     description: () => msg("agent.tool.github_create_repo.description"),
     confirmLabel: () => msg("agent.tool.github_create_repo.confirm"),
     severity: "warning",
-    icon: Sparkle,
+    icon: GithubLogo,
   },
   pause_job_optimizations: {
     title: () => formatMsg("agent.tool.pause_job.title", { p1: TERMS.optimization }),
@@ -314,7 +310,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     description: () => msg("agent.tool.restart_job.description"),
     confirmLabel: () => msg("agent.tool.restart_job.confirm"),
     severity: "warning",
-    icon: ArrowsClockwise,
+    icon: ArrowCounterClockwise,
   },
   submit_unified_run_optimize_post: {
     title: () => formatMsg("agent.tool.submit_blackbox.title", { p1: TERMS.optimization }),
@@ -435,6 +431,11 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   hand_off_to_coding_agent: () => msg("agent.tool.coding_agent.title"),
   read_repo_file: () => msg("agent.tool.read_repo_file.title"),
   list_repo_folder: () => msg("agent.tool.list_repo_folder.title"),
+  list_scratch_files: () => msg("agent.tool.list_scratch_files.title"),
+  read_scratch_file: () => msg("agent.tool.read_scratch_file.title"),
+  write_scratch_file: () => msg("agent.tool.write_scratch_file.title"),
+  edit_scratch_file: () => msg("agent.tool.edit_scratch_file.title"),
+  set_environment: () => msg("agent.tool.set_environment.title"),
   write_workspace_file: () => msg("agent.tool.write_workspace_file.title"),
   edit_workspace_file: () => msg("agent.tool.edit_workspace_file.title"),
   crawl_site: () => msg("agent.tool.crawl_site.title"),
@@ -476,13 +477,13 @@ const TOOL_TITLES: Record<string, LocaleString> = {
 // "What I can do" list show a fitting glyph in place of the wrench fallback.
 export const TOOL_ICONS: Record<string, Icon> = {
   list_models_for_agent: Cpu,
-  get_registry_snapshot_registry_get: Stack,
+  get_registry_snapshot_registry_get: Package,
   get_optimization_counts_optimizations_counts_get: Hash,
   get_job_summary_optimizations: FileText,
   get_optimizer_stats_analytics_optimizers_get: TrendUp,
-  get_model_stats_analytics_models_get: Gauge,
+  get_model_stats_analytics_models_get: ChartBar,
   list_sample_datasets_datasets_samples_get: Package,
-  validate_datasets_validate_post: SealCheck,
+  validate_datasets_validate_post: Check,
   web_search: Globe,
   search_docs: BookOpen,
   fetch_url: LinkSimple,
@@ -490,11 +491,16 @@ export const TOOL_ICONS: Record<string, Icon> = {
   hand_off_to_coding_agent: Code,
   read_repo_file: FileCode,
   list_repo_folder: FolderOpen,
+  list_scratch_files: FolderOpen,
+  read_scratch_file: FileCode,
+  write_scratch_file: Code,
+  edit_scratch_file: PencilSimple,
+  set_environment: FolderOpen,
   write_workspace_file: Code,
   edit_workspace_file: PencilSimple,
   crawl_site: TreeStructure,
-  blackbox_engines_blackbox_engines_get: Cube,
-  optimizer_catalog_optimizers_get: Target,
+  blackbox_engines_blackbox_engines_get: Engine,
+  optimizer_catalog_optimizers_get: Engine,
   list_github_repositories_connectors_github_repos_get: GithubLogo,
   list_host_repositories_connectors: GitBranch,
   request_user_dataset_datasets_request_upload_post: UploadSimple,
@@ -502,9 +508,9 @@ export const TOOL_ICONS: Record<string, Icon> = {
   get_setting: GearSix,
   open_page: ArrowSquareOut,
   remember_for_later: Feather,
-  check_setup: SealCheck,
+  check_setup: Check,
   ask_user: ChatCenteredDots,
-  turn_check: Check,
+  turn_check: HookIcon,
   search_repositories: GithubLogo,
   search_code: FileMagnifyingGlass,
   search_commits: GitCommit,
@@ -522,7 +528,7 @@ export const TOOL_ICONS: Record<string, Icon> = {
   job_list: ListBullets,
   job_output: Scroll,
   job_message: ChatCenteredDots,
-  artifact_job_notice: CheckCircle,
+  artifact_job_notice: Check,
 };
 
 function prettifyToolName(tool: string): string {
@@ -578,4 +584,68 @@ export function getToolTitle(tool: string): string {
     artifactToolTitle(tool) ??
     prettifyToolName(tool)
   );
+}
+
+// Codex names a known step by what it does, in the running form while the
+// step runs and the done form after ("Reading" / "Read src/app.ts"). A tool
+// with no verb here keeps its own title.
+const VERB_KEYS = {
+  read: ["agent_run.transcript.verb.reading", "agent_run.transcript.verb.read"],
+  list: ["agent.tool.verb.list.running", "agent.tool.verb.list.done"],
+  search: ["agent.tool.verb.search.running", "agent.tool.verb.search.done"],
+  web: ["agent.tool.verb.web.running", "agent.tool.verb.web.done"],
+  edit: ["agent_run.transcript.verb.editing", "agent_run.transcript.verb.edited"],
+  run: ["agent_run.transcript.verb.running", "agent_run.transcript.verb.ran"],
+} as const;
+
+const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
+  read_repo_file: "read",
+  get_file_contents: "read",
+  fetch_url: "read",
+  crawl_site: "read",
+  list_repo_folder: "list",
+  list_scratch_files: "list",
+  read_scratch_file: "read",
+  write_scratch_file: "edit",
+  edit_scratch_file: "edit",
+  search_code: "search",
+  search_repositories: "search",
+  search_commits: "search",
+  search_docs: "search",
+  web_search: "web",
+  edit_workspace_file: "edit",
+  write_workspace_file: "edit",
+  exec_command: "run",
+};
+
+/** The step's label: its verb for a known tool, in the running or done form, else its title. */
+export function getToolLabel(tool: string, status: "running" | "done" | "error"): string {
+  const verb = TOOL_VERBS[tool];
+  if (!verb) return getToolTitle(tool);
+  const [running, done] = VERB_KEYS[verb];
+  return msg(status === "running" ? running : done);
+}
+
+/**
+ * The step's label for one call: "Auto-review denied" once the auto-review
+ * stopped it (SKY-706), "Declined" once the user declined it, "Awaiting approval" while it waits for the user, as
+ * Codex labels such a step, else its verb or title.
+ */
+export function getCallLabel(
+  call: Pick<AgentToolCall, "tool" | "status" | "autoReviewDenied" | "userDeclined">,
+  awaitingApproval = false,
+): string {
+  if (call.autoReviewDenied) return msg("agent.approval.auto_review_denied");
+  if (call.userDeclined) return msg("agent.tool.declined");
+  if (awaitingApproval) return msg("agent.tool.awaiting_approval");
+  return getToolLabel(call.tool, call.status);
+}
+
+/** A step's whole line, label then target, as a live group header shows "Running npm test". */
+export function toolStepLabel(
+  call: Pick<AgentToolCall, "tool" | "status" | "autoReviewDenied" | "userDeclined">,
+  summary?: string | null,
+): string {
+  const label = getCallLabel(call);
+  return summary ? `${label} ${summary}` : label;
 }

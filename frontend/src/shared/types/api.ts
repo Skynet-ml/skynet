@@ -300,15 +300,13 @@ export interface RunBillingOutcome {
 // Mirrors `backend/core/models/blackbox.py`. Scores are raw floats on whatever
 // scale the user's scorer returns — never percentages.
 
-/** A candidate is one text, or a dict of named parts (GEPA / meta_harness only). */
+/** A candidate is one text, or a dict of named parts. */
 export type BlackboxCandidate = string | Record<string, string>;
 
 export type BlackboxEngineId =
   | "gepa"
   | "best_of_n"
   | "autoresearch"
-  | "meta_harness"
-  | "autosaddler"
   | "shinka_evolve";
 export type BlackboxHarness =
   | "pi"
@@ -462,12 +460,8 @@ export interface BlackboxProposer {
 
 export type BlackboxShinkaParentSelection = "weighted" | "power_law" | "beam_search";
 
-/** How ShinkaEvolve writes a version: one model call, or the Pi coding agent with file tools. */
-export type BlackboxShinkaEditor = "single_call" | "agent";
-
 /** ShinkaEvolve's search settings; a request without the block runs every default. */
 export interface BlackboxShinkaSettings {
-  editor: BlackboxShinkaEditor;
   num_islands: number;
   migration_interval: number;
   migration_rate: number;
@@ -476,10 +470,6 @@ export interface BlackboxShinkaSettings {
   exploitation_alpha: number;
   exploitation_ratio: number;
   num_beams: number;
-  patch_diff: number;
-  patch_full: number;
-  patch_cross: number;
-  max_patch_attempts: number;
   max_patch_resamples: number;
   archive_size: number;
   num_archive_inspirations: number;

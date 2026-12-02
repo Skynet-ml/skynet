@@ -14,6 +14,7 @@ import { listenForBudgetQuestions } from "./ArtifactBudgetCard";
 import { ArtifactCard } from "./ArtifactCard";
 import { ArtifactJobCard } from "./ArtifactJobCard";
 import { ArtifactQuestionSlot } from "./ArtifactQuestionCard";
+import { commandSummary } from "./CommandBox";
 import { GithubReposCard } from "./GithubReposCard";
 import { JobSummaryCard } from "./JobSummaryCard";
 import { SearchResultsCard } from "./SearchResultsCard";
@@ -617,6 +618,7 @@ const RENDERERS: Record<string, ToolRenderer> = {
     card: (call) => <WorkspaceWriteCard call={call} />,
     summary: pathSummary,
   },
+  exec_command: { summary: (call) => commandSummary(argStr(call, "cmd")) },
 
   ...Object.fromEntries(
     GITHUB_TOOLS.map((tool): [string, ToolRenderer] => [

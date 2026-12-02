@@ -24,8 +24,6 @@ const ENGINE_LABELS: Record<BlackboxEngineId, string> = {
   gepa: "GEPA",
   best_of_n: "Best-of-N",
   autoresearch: "AutoResearch",
-  meta_harness: "Meta-Harness",
-  autosaddler: "AutoSaddler",
   shinka_evolve: "ShinkaEvolve",
 };
 

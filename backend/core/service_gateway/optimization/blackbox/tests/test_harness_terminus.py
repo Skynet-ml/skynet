@@ -16,14 +16,22 @@ import pytest
 from core.api.model_catalog import REASONING_EFFORTS
 from core.exceptions import ServiceError
 
-from ..harness import GatewayConfig
+from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_output, parse_pi_output
 from ..harnesses import REGISTRY
-from ..harnesses.base import _version_check
-from ..harnesses.terminus import ENV_REASONING_EFFORT, HARBOR_VERSION, HARNESS_ID, RUNNER_FILE, SPEC
+from ..harnesses.base import HARNESS_WHEELS_DIR, UV_HARNESS_WHEELS, _version_check
+from ..harnesses.terminus import (
+    _SCRIPT_PINS,
+    ENV_REASONING_EFFORT,
+    HARBOR_VERSION,
+    HARNESS_ID,
+    RUNNER_FILE,
+    SPEC,
+    TMUX_CHECK,
+)
 from .mocks import FakeGateway
+from .test_harness_openhands import _BOX_KEY, _BOX_URL, _GATEWAY, _run_entry
 
-_GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 _DIRECT_KEYS = (
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
@@ -167,8 +175,8 @@ def _start_runner(tmp_path: Path, launch_files: dict[str, str], *, tmux: bool = 
     The fake ``tmux`` appends its arguments to ``FAKE_TMUX_LOG`` when that is set.
 
     Args:
-        tmp_path: Test directory; the workspace and fake package live under it.
-        launch_files: Generated launch files to write into the workspace.
+        tmp_path: Test directory; the workspace, harness folder and fake package live under it.
+        launch_files: Generated launch files to write into the harness folder.
         tmux: Whether a fake ``tmux`` is on ``PATH``.
         **env: Extra environment variables.
 
@@ -182,14 +190,21 @@ def _start_runner(tmp_path: Path, launch_files: dict[str, str], *, tmux: bool = 
         fake_tmux.write_text('#!/bin/sh\necho "$@" >> "${FAKE_TMUX_LOG:-/dev/null}"\n')
         fake_tmux.chmod(0o755)
     workspace = tmp_path / "ws"
+    workspace.mkdir(exist_ok=True)
+    harness_dir = tmp_path / "harness"
     for name, content in launch_files.items():
-        path = workspace / name
+        path = harness_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     return subprocess.Popen(
-        [sys.executable, RUNNER_FILE],
+        [sys.executable, str(harness_dir / RUNNER_FILE)],
         cwd=workspace,
-        env={"PATH": f"{bin_dir}{os.pathsep}{os.defpath}", "PYTHONPATH": str(_fake_harbor(tmp_path / "fake")), **env},
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
+            "PYTHONPATH": str(_fake_harbor(tmp_path / "fake")),
+            "APP_HARNESS_DIR": str(harness_dir),
+            **env,
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -202,8 +217,8 @@ def _run_runner(
     """Run the generated runner to the end against the fake Harbor package.
 
     Args:
-        tmp_path: Test directory; the workspace and fake package live under it.
-        launch_files: Generated launch files to write into the workspace.
+        tmp_path: Test directory; the workspace, harness folder and fake package live under it.
+        launch_files: Generated launch files to write into the harness folder.
         tmux: Whether a fake ``tmux`` is on ``PATH``.
         **env: Extra environment variables.
 
@@ -234,7 +249,11 @@ def test_launch_routes_through_the_gateway_with_blank_provider_keys_and_no_telem
     """The env carries the gateway under the one model name set, blanks every direct key and turns telemetry off."""
     launch = SPEC.launch("gpt-x", _GATEWAY)
 
-    assert launch.run_command == 'PATH="$HOME/.local/bin:$PATH" uv run --quiet --script .app/terminus/run_agent.py'
+    assert launch.run_command == (
+        'PATH="$HOME/.local/bin:$PATH" uv run --quiet '
+        "$([ -d /opt/skynet-harness-wheels ] && echo --find-links=/opt/skynet-harness-wheels) "
+        '--script "$APP_HARNESS_DIR/terminus/run_agent.py"'
+    )
     assert launch.instructions_file == "AGENTS.md"
     assert launch.env["ASCENT_MODEL_KEY"] == _GATEWAY.api_key
     assert launch.env["ASCENT_MODEL"] == "gpt-x"
@@ -265,7 +284,9 @@ def test_install_checks_the_pin_then_installs_uv_and_warms_the_cache() -> None:
     install = SPEC.launch("m", _GATEWAY).install_command
 
     assert install is not None
-    assert install.startswith(f'export PATH="$HOME/.local/bin:$PATH"; {_version_check(SPEC.binary, HARBOR_VERSION)} ||')
+    assert install.startswith(
+        f'export PATH="$HOME/.local/bin:$PATH"; {TMUX_CHECK}; {_version_check(SPEC.binary, HARBOR_VERSION)} ||'
+    )
     assert "uv==0.13.11" in install
     assert "uv run --quiet --no-project" in install
 
@@ -485,3 +506,135 @@ def test_runner_stops_when_tmux_is_missing(tmp_path: Path) -> None:
 def test_recorded_output_sample_parses_to_the_answer_and_usage() -> None:
     """A recorded runner stdout turns into the final answer and token usage."""
     assert parse_pi_output(_RECORDED_STDOUT) == ("The file is written.", {"input_tokens": 200, "output_tokens": 40})
+
+
+def test_harness_entry_writes_the_runner_under_the_harness_folder(tmp_path: Path) -> None:
+    """The entry has the install line, puts the runner with the box URL in the harness folder and maps the effort.
+
+    Args:
+        tmp_path: Test directory; the repository root and the harness folder live under it.
+    """
+    script, env = _run_entry(SPEC, tmp_path, "high")
+
+    assert _GATEWAY.api_key not in script
+    assert _GATEWAY.url not in env.values()
+    assert env["ASCENT_MODEL_URL"] == _BOX_URL
+    assert env["ASCENT_MODEL_KEY"] == _BOX_KEY
+    assert list((tmp_path / "repo").iterdir()) == []
+    runner = (tmp_path / "harness" / RUNNER_FILE).read_text()
+    assert f"GATEWAY_URL = {_BOX_URL!r}" in runner
+    assert '--script "$APP_HARNESS_DIR/terminus/run_agent.py"' in script
+    assert "env -u UV_OFFLINE uv run --quiet --no-project" in script
+    assert env[ENV_REASONING_EFFORT] == "high"
+    assert env["UV_OFFLINE"] == "1"
+    with pytest.raises(ServiceError, match="ultra"):
+        harness_entry(SPEC, "m", _GATEWAY, "ultra")
+
+
+# A fake uv that refuses any ``--script`` run (the runner file does not exist yet), needs the exact pin,
+# passes the offline probe only after a warm, and fails the warm when UV_OFFLINE is set.
+_FAKE_UV = f"""#!/bin/sh
+case " $* " in *" --script "*) echo "no such script" >&2; exit 2;; esac
+case " $* " in *" --no-project "*) ;; *) exit 3;; esac
+case " $* " in *" --with harbor=={HARBOR_VERSION} "*) ;; *) exit 4;; esac
+case " $* " in
+  *" --offline "*) test -f "$FAKE_UV_CACHE" || exit 5;;
+  *) test -z "$UV_OFFLINE" || exit 6; : > "$FAKE_UV_CACHE";;
+esac
+echo {HARBOR_VERSION}
+"""
+
+
+def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: Path) -> None:
+    """The harness step exports ``UV_OFFLINE=1`` before the install, and the warm step still downloads.
+
+    Args:
+        tmp_path: Test directory; the fake ``uv`` and its cache marker live under it.
+    """
+    bin_dir = tmp_path / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "uv").write_text(_FAKE_UV)
+    (bin_dir / "uv").chmod(0o755)
+    (bin_dir / "tmux").write_text("#!/bin/sh\n")
+    (bin_dir / "tmux").chmod(0o755)
+    cache = tmp_path / "uv-cache"
+
+    install = SPEC.launch("m", _GATEWAY).install_command
+    assert install is not None
+
+    result = subprocess.run(
+        ["bash", "-c", install],
+        env={"PATH": os.defpath, "HOME": str(tmp_path), "UV_OFFLINE": "1", "FAKE_UV_CACHE": str(cache)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert cache.exists()
+
+
+def test_install_without_tmux_stops_before_any_download(tmp_path: Path) -> None:
+    """A box without tmux fails the install with a clear error, and uv never runs (SKY-1112).
+
+    Args:
+        tmp_path: Test directory; the fake ``uv`` and its cache marker live under it.
+    """
+    bin_dir = tmp_path / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "uv").write_text(_FAKE_UV)
+    (bin_dir / "uv").chmod(0o755)
+    cache = tmp_path / "uv-cache"
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+
+    install = SPEC.launch("m", _GATEWAY).install_command
+    assert install is not None
+
+    result = subprocess.run(
+        ["/bin/bash", "-c", install],
+        env={"PATH": str(empty), "HOME": str(tmp_path), "FAKE_UV_CACHE": str(cache)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "needs tmux" in result.stderr
+    assert not cache.exists()
+
+
+def test_box_image_ships_tmux_and_the_harbor_wheels() -> None:
+    """The Dockerfile installs tmux and builds wheels for exactly the runner's pins (SKY-1112)."""
+    dockerfile = (Path(__file__).resolve().parents[5] / "Dockerfile").read_text()
+
+    assert "libglu1-mesa tmux tzdata" in dockerfile
+    assert '"' + " ".join(_SCRIPT_PINS) + '"' in dockerfile
+    assert f"--wheel-dir {HARNESS_WHEELS_DIR} " in dockerfile
+
+
+def test_wheel_flag_appears_only_when_the_wheel_folder_exists(tmp_path: Path) -> None:
+    """uv refuses a missing ``--find-links`` folder, so the flag expands to nothing without the folder.
+
+    Args:
+        tmp_path: Test directory that stands in for the image's wheel folder.
+    """
+    wheels = tmp_path / "wheels"
+    fragment = UV_HARNESS_WHEELS.replace(HARNESS_WHEELS_DIR, str(wheels))
+
+    def expand() -> str:
+        """Return what the shell makes of the flag."""
+        return subprocess.run(
+            ["bash", "-c", f"printf '%s' {fragment}"], capture_output=True, text=True, timeout=10, check=True
+        ).stdout
+
+    assert expand() == ""
+    wheels.mkdir()
+    assert expand() == f"--find-links={wheels}"
+
+
+def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
+    """The Terminus launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept the harness (SKY-1090)."""
+    assert reads_harness_dir(SPEC)

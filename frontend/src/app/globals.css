@@ -44,11 +44,11 @@
     U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
-  font-family: "Bricolage Grotesque Variable";
+  font-family: "Geist Variable";
   font-style: normal;
   font-display: swap;
-  font-weight: 200 800;
-  src: url(/fonts/bricolage-grotesque-latin-opsz-normal.woff2) format("woff2-variations");
+  font-weight: 100 900;
+  src: url(/fonts/geist-latin-wght-normal.woff2) format("woff2-variations");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
     U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
@@ -271,6 +271,8 @@
   --warning: #9a6510;
   --warning-dim: rgba(154, 101, 16, 0.1);
   --warning-border: rgba(154, 101, 16, 0.25);
+  /* Info: a calm blue for "new for you" marks, such as the unread dot on a chat row. */
+  --info: #2f66ad;
 
   /* Flat UI: in-page surfaces carry no shadow (a 1px border and a background
      tone separate them). Only true overlays — dialogs, popovers, menus,
@@ -287,6 +289,8 @@
   --status-running: #3f6faa;
   --status-failed: var(--danger);
   --status-pending: #f1dccb;
+  /* The pending dot is a quiet fill; the pending spinner arc needs 3:1 on the sidebar. */
+  --status-pending-strong: #b07650;
   --status-paused: #a0694a;
   --status-cancelled: #a89a8c;
   --tree-pass: var(--primary);
@@ -412,6 +416,7 @@
   --warning: #e0a84a;
   --warning-dim: rgba(224, 168, 74, 0.15);
   --warning-border: rgba(224, 168, 74, 0.4);
+  --info: #8cbdf0;
 
   --shadow-float: 0 10px 28px -6px rgba(0, 0, 0, 0.6), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
 
@@ -421,6 +426,7 @@
   --status-running: #82b8e6;
   --status-failed: var(--danger);
   --status-pending: #5a3e2c;
+  --status-pending-strong: #c99a76;
   --status-paused: #c08a66;
   --status-cancelled: #75695e;
   --tree-pass: var(--primary);
@@ -489,6 +495,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-info: var(--info);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -581,9 +588,9 @@ body {
 :root {
   --font-ui: "Onest Variable", "Heebo Variable", system-ui, -apple-system, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, sans-serif;
-  /* Big titles get their own face so they read apart from body text. Bricolage
+  /* Big titles get their own face so they read apart from body text. Geist
      only draws Latin, so every other script falls through to the locale's UI font. */
-  --font-display: "Bricolage Grotesque Variable", var(--font-ui);
+  --font-display: "Geist Variable", var(--font-ui);
   /* Unlayered, so it beats Tailwind's default theme value; SVG charts read it directly. */
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     monospace;
@@ -624,7 +631,6 @@ h1,
 h2 {
   font-family: var(--font-display);
   font-weight: 700;
-  font-optical-sizing: auto;
 }
 h3 {
   font-family: var(--font-ui);

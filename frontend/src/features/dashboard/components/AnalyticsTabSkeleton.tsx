@@ -151,7 +151,7 @@ export function AnalyticsTabSkeleton() {
   const toolbar = (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <Ghost>
-        <RangeControl value="all" onChange={noop} />
+        <RangeControl value="all" onPreset={noop} onCustom={noop} />
       </Ghost>
     </div>
   );

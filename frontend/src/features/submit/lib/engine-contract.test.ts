@@ -15,42 +15,28 @@ const {
   AUTO_MIN_SCORER_RUNS,
   DEFAULT_PROPOSER,
   minScorerRuns,
-  proposerKnobs,
   supportsIterationLimit,
   usesNativeProposer,
 } = await import("./engine-contract.ts");
 const { BLACKBOX_OPTIMIZERS } = await import(unifiedRunUrl);
 
 test("iteration limits apply only to a version-capped engine", () => {
-  for (const choice of ["meta_harness", "autosaddler", "shinka_evolve"] as const) {
-    assert.equal(supportsIterationLimit(choice), true);
-  }
+  assert.equal(supportsIterationLimit("shinka_evolve"), true);
   for (const choice of ["gepa", "best_of_n", "autoresearch", "auto"] as const) {
     assert.equal(supportsIterationLimit(choice), false);
   }
 });
 
-test("coding-agent proposers: Auto and the agent engines", () => {
-  for (const choice of ["auto", "meta_harness", "autoresearch", "autosaddler"] as const) {
+test("coding-agent proposers: Auto and every engine that runs harness steps (SKY-1118)", () => {
+  for (const choice of ["auto", "autoresearch", "gepa", "best_of_n", "shinka_evolve"] as const) {
     assert.equal(usesNativeProposer(choice), true);
   }
-  for (const choice of ["gepa", "best_of_n", "shinka_evolve"] as const) {
-    assert.equal(usesNativeProposer(choice), false);
-  }
 });
 
-test("black-box Auto's minimum budget covers five lanes plus the continuation", () => {
-  assert.equal(AUTO_MIN_SCORER_RUNS, 6);
+test("black-box Auto's minimum budget covers three lanes plus the continuation", () => {
+  assert.equal(AUTO_MIN_SCORER_RUNS, 4);
   assert.equal(minScorerRuns("auto"), AUTO_MIN_SCORER_RUNS);
   for (const choice of BLACKBOX_OPTIMIZERS) assert.equal(minScorerRuns(choice), 1);
-});
-
-test("proposer knobs follow the engine that reads them, and Auto exposes them all", () => {
-  assert.deepEqual(proposerKnobs("meta_harness"), { candidates: true, ralph: false });
-  assert.deepEqual(proposerKnobs("autoresearch"), { candidates: false, ralph: true });
-  assert.deepEqual(proposerKnobs("autosaddler"), { candidates: false, ralph: false });
-  assert.deepEqual(proposerKnobs("shinka_evolve"), { candidates: false, ralph: false });
-  assert.deepEqual(proposerKnobs("auto"), { candidates: true, ralph: true });
 });
 
 test("the proposer sets no tool-call cap and no no-score time", () => {

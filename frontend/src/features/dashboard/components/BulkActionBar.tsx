@@ -6,9 +6,9 @@ import {
   Play,
   PushPin,
   PushPinSlash,
+  ShareNetwork,
   Square,
   Trash,
-  Users,
   X,
 } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -137,7 +137,7 @@ export function BulkActionBar({
                 {canManageShare && (
                   <>
                     <SelectionAction label={msg("share.button")} onClick={() => setShareOpen(true)}>
-                      <Users className="size-4" />
+                      <ShareNetwork className="size-4" />
                     </SelectionAction>
                     <ShareDialog
                       key={selectedJobId}

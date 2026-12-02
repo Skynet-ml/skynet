@@ -22,7 +22,7 @@ import { tip } from "@/shared/lib/tooltips";
 import { TERMS } from "@/shared/lib/terms";
 import type { ScorePoint } from "../lib/extract-scores";
 import { PipelineStages, computeStageTimestamps } from "./PipelineStages";
-import { MetaHarnessPanel, TrajectoryPanel, climbEngineOf } from "@/features/trajectory";
+import { ClimbPanel, TrajectoryPanel, climbEngineOf } from "@/features/trajectory";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { buildBlackboxTrajectoryContext } from "../lib/blackbox-trajectory";
 import { describeBlackboxArtifact } from "../lib/blackbox-artifact";
@@ -87,7 +87,7 @@ function OverviewTabImpl({
     () => describeBlackboxArtifact(job.blackbox_result ?? null, payload ?? null),
     [job.blackbox_result, payload],
   );
-  // A hill-climbing lane (Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve) gets the
+  // A hill-climbing lane (AutoResearch, ShinkaEvolve) gets the
   // climb view instead of the tree; the lane that produced the newest
   // versions decides.
   const strategyEngine = (payload?.payload.strategy as Partial<BlackboxStrategy> | undefined)
@@ -301,7 +301,7 @@ function OverviewTabImpl({
       )}
 
       {climbEngine !== null && (
-        <MetaHarnessPanel
+        <ClimbPanel
           job={job}
           engine={climbEngine}
           blackbox={blackboxTrajectory}

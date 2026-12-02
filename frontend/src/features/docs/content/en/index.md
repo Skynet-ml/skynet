@@ -18,7 +18,7 @@ Every run uses the same contract. Your scorer defines `score(repo_path, case, ou
 
 ## One product, many engines
 
-**Auto** is the default for every run. It tries GEPA, AutoResearch, Meta-Harness, AutoSaddler and ShinkaEvolve, then continues GEPA from the best version. You can also select one engine: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler or ShinkaEvolve. Read [How optimization works](/docs/concepts/optimization) and [Engines](/docs/concepts/engines).
+**Auto** is the default for every run. It tries GEPA, AutoResearch and ShinkaEvolve, then continues GEPA from the best version. You can also select one engine: GEPA, Best-of-N, AutoResearch or ShinkaEvolve. Read [How optimization works](/docs/concepts/optimization) and [Engines](/docs/concepts/engines).
 
 ## How a run works
 

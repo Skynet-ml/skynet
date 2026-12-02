@@ -2,11 +2,14 @@
 
 import type { ReactNode } from "react";
 import {
+  ArrowsSplit,
   Coins,
   Cpu,
-  Cube,
   Database,
   DiceFive,
+  DownloadSimple,
+  Engine,
+  FlagCheckered,
   Gauge,
   Gear,
   GitMerge,
@@ -18,18 +21,16 @@ import {
   Robot,
   RocketLaunch,
   Shuffle,
-  Sparkle,
-  Stack,
   Tag,
   Target,
   Terminal,
   Timer,
-  Wallet,
   Wrench,
+  Stack,
+  Wallet,
 } from "@/shared/ui/icons";
 import { DEFAULT_HARNESS, harnessLabel } from "@/shared/lib/blackbox-harness";
 import { SandboxProviderIcon, sandboxProviderLabel } from "@/shared/lib/sandbox-provider";
-import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
@@ -37,7 +38,6 @@ import type {
   BlackboxBudget,
   BlackboxProposer,
   BlackboxScorer,
-  BlackboxShinkaSettings,
   BlackboxStrategy,
   BlackboxTarget,
   OptimizationStatusResponse,
@@ -234,7 +234,6 @@ export function BlackboxConfigCard({
   const target = (payload.target ?? {}) as Partial<BlackboxTarget>;
   const scorer = (payload.scorer ?? {}) as Partial<BlackboxScorer>;
   const proposer = (payload.proposer ?? null) as Partial<BlackboxProposer> | null;
-  const shinka = (payload.shinka ?? null) as Partial<BlackboxShinkaSettings> | null;
   // A single ShinkaEvolve run has no coding-agent proposer, so it shows no
   // proposer rows.
   const shinkaRun = strategy.mode === "single" && strategy.engine === "shinka_evolve";
@@ -309,7 +308,7 @@ export function BlackboxConfigCard({
     generalRows.push({
       label: msg("submit.budget.billing_source"),
       value: tokenSource === "byok" ? msg("billing.mode.byok") : msg("billing.mode.managed"),
-      icon: tokenSource === "byok" ? <Key /> : <Wallet />,
+      icon: tokenSource === "byok" ? <Key /> : <Coins />,
     });
   }
   if (runtime) {
@@ -373,7 +372,7 @@ export function BlackboxConfigCard({
         low: `⁦${formatCentsUsd(estimateLow, locale)}`,
         high: `${formatCentsUsd(estimateHigh, locale)}⁩`,
       }),
-      icon: <Gauge />,
+      icon: <Coins />,
     });
   }
 
@@ -410,7 +409,7 @@ export function BlackboxConfigCard({
     budgetRows.push({
       label: msg("optimization.blackbox.config.budget_stop_label"),
       value: String(stopScore),
-      icon: <Target />,
+      icon: <FlagCheckered />,
     });
   }
   const optimizationRows: ConfigRow[] = [
@@ -434,17 +433,6 @@ export function BlackboxConfigCard({
         ),
         value: proposerLabel,
         icon: <Robot />,
-      });
-    }
-    if (proposer.max_candidates_per_iter != null) {
-      optimizationRows.push({
-        label: (
-          <HelpTip text={tip("submit.blackbox.proposer_candidates")}>
-            {msg("submit.blackbox.proposer.max_candidates")}
-          </HelpTip>
-        ),
-        value: String(proposer.max_candidates_per_iter),
-        icon: <Sparkle />,
       });
     }
     if (typeof proposer.ralph === "boolean") {
@@ -476,18 +464,6 @@ export function BlackboxConfigCard({
     }
   }
 
-  if (shinka?.editor === "single_call" || shinka?.editor === "agent") {
-    optimizationRows.push({
-      label: (
-        <HelpTip text={tip("submit.blackbox.shinka.editor")}>
-          {msg("optimization.config.shinka_editor")}
-        </HelpTip>
-      ),
-      value: msg(`submit.blackbox.shinka.editor.${shinka.editor}`),
-      icon: <Gear />,
-    });
-  }
-
   const targetRows: ConfigRow[] = [];
   if (typeof target.timeout_seconds === "number") {
     targetRows.push({
@@ -508,7 +484,7 @@ export function BlackboxConfigCard({
         </HelpTip>
       ),
       value: String(target.concurrency),
-      icon: <Stack />,
+      icon: <ArrowsSplit />,
     });
   }
   for (const [key, labelKey] of [
@@ -529,14 +505,14 @@ export function BlackboxConfigCard({
     targetRows.push({
       label: msg("optimization.blackbox.config.scorer_timeout_label"),
       value: timeout,
-      icon: <Wrench />,
+      icon: <Timer />,
     });
   }
   if (install) {
     targetRows.push({
       label: msg("optimization.blackbox.config.scorer_install_label"),
       value: install,
-      icon: <Wrench />,
+      icon: <DownloadSimple />,
     });
   }
   const pinned = Array.isArray(scorer.dependency_lock?.requirements)
@@ -580,11 +556,6 @@ export function BlackboxConfigCard({
 
   return (
     <>
-      <FadeIn>
-        <p className="mb-4 max-w-3xl text-sm text-muted-foreground">
-          {msg("optimization.blackbox.config.intro")}
-        </p>
-      </FadeIn>
       <ConfigCarousel
         slides={BLACKBOX_SLIDES}
         renderSlide={(activeSlide) => (
@@ -612,7 +583,7 @@ export function BlackboxConfigCard({
                       </>
                     }
                     value={msg("submit.recipe.anything.title")}
-                    icon={<Stack />}
+                    icon={<RocketLaunch />}
                   />
                 </div>
                 <MiniGrid rows={generalRows} />
@@ -643,7 +614,7 @@ export function BlackboxConfigCard({
                       </HelpTip>
                     }
                     value={engine ?? "—"}
-                    icon={<Cube />}
+                    icon={<Engine />}
                   />
                 </div>
                 <MiniGrid rows={optimizationRows} />
@@ -770,7 +741,7 @@ export function BlackboxConfigCard({
                       </HelpTip>
                     }
                     value={scorerValue}
-                    icon={<Wrench />}
+                    icon={<Gauge />}
                   />
                 </div>
                 <MiniGrid rows={targetRows} />

@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 30
+SANDBOX_PROTOCOL = 32
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -30,8 +30,7 @@ SANDBOX_PROTOCOL = 30
 # Protocol 18 (SKY-753) added ``proposer.host_cli_auto``, and the image runs the
 # contract file's ``[proposer] entry`` and ``setup``. An older image ignores the
 # staged snapshot's ``file_proposer`` and runs the entry as a plain custom
-# command: it skips ``setup`` and ``ASCENT_TASK``, and AutoSaddler reflect
-# sessions get no default agent. The worker refuses every image before 18 for
+# command: it skips ``setup`` and ``ASCENT_TASK``. The worker refuses every image before 18 for
 # a run with a file proposer.
 # Protocol 19 (SKY-738) added ``scorer.command_metric`` and runs the contract
 # file's ``[metric] entry``. A run with the default entry reads the same on an
@@ -90,6 +89,13 @@ SANDBOX_PROTOCOL = 30
 # each candidate write as one harness step. Pi's launch files now live under
 # ``APP_HARNESS_DIR``, which an image before 30 does not set, so the worker
 # reads no image before 30.
+# Protocol 31 (SKY-1113) removes the ShinkaEvolve patch settings
+# ``patch_diff``, ``patch_full``, ``patch_cross`` and ``max_patch_attempts``.
+# An image at 30 still carries the old settings model and patch mix, so the
+# worker reads no image before 31.
+# Protocol 32 (SKY-1121) removes the ShinkaEvolve ``editor`` setting. An image
+# at 31 still carries the old settings model with ``editor``, so the worker
+# reads no image before 32.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

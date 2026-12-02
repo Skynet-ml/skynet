@@ -2,7 +2,16 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
-import { CaretRight, Check, CircleNotch, Microphone, Plus, Square, X } from "@/shared/ui/icons";
+import {
+  ArrowUp,
+  CaretRight,
+  Check,
+  CircleNotch,
+  Microphone,
+  Plus,
+  Square,
+  X,
+} from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
 import { useLocale } from "@/shared/providers";
@@ -1101,7 +1110,7 @@ export function Composer({
                     variant="ghost"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={disabled || locked}
-                    className="shrink-0 rounded-full text-muted-foreground hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:size-11"
+                    className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:size-11"
                     aria-label={msg("agent.composer.attach")}
                   >
                     <Plus className="size-4" />
@@ -1137,7 +1146,7 @@ export function Composer({
                       disabled={
                         disabled || locked || dictation.starting || dictation.state.kind === "busy"
                       }
-                      className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                      className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
                       aria-label={msg("agent.composer.record")}
                     >
                       <Microphone className="size-4" />
@@ -1179,15 +1188,7 @@ export function Composer({
                     disabled={disabled || dictating || !canSend}
                     aria-label={streaming && midTurn ? msg("agent.composer.queue") : sendAriaLabel}
                   >
-                    <svg viewBox="0 0 24 24" fill="none" className="size-4">
-                      <path
-                        d="M12 2L12 22M12 2L5 9M12 2L19 9"
-                        stroke="currentColor"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <ArrowUp className="size-4" aria-hidden="true" />
                   </Button>
                 </TooltipButton>
               )}

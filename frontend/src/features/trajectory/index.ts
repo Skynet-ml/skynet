@@ -1,9 +1,9 @@
 export { TrajectoryPanel } from "./components/TrajectoryPanel";
-export { MetaHarnessPanel } from "./components/MetaHarnessPanel";
+export { ClimbPanel } from "./components/ClimbPanel";
 export { CaseResult } from "./components/CaseResult";
-export { CLIMB_CHART_HEIGHT_PX } from "./components/MetaHarnessClimb";
+export { CLIMB_CHART_HEIGHT_PX } from "./components/ClimbChart";
 export { useTrajectoryViewHint } from "./lib/climb-view-hint";
-export { climbEngineOf } from "./lib/meta-harness";
+export { climbEngineOf } from "./lib/climb";
 export { extractCandidates, scopeToLatestLane } from "./lib/extract-events";
 export { minimizesRun } from "./lib/layout";
 export { canReplay } from "./lib/replay";

@@ -368,7 +368,8 @@ def run_strategy(
 
     if not task.str_mode:
         raise ServiceError("The upstream Auto recipe requires a text starting point; use GEPA for named parts.")
-    # Repository staging refuses an Auto run with the file's [proposer] entry (SKY-728), so every lane runs.
+    # Auto makes no agent calls of its own: each lane's context keeps the run's native options, so every lane
+    # runs the run's harness and effort (SKY-1097).
     engines = AUTO_ENGINES
     for name in engines:
         get_engine(name, caps)

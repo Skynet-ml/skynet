@@ -8,10 +8,10 @@ import {
   ArrowSquareOut,
   CircleNotch,
   ClockCounterClockwise,
+  Coins,
   CreditCard,
   PencilSimple,
   Plus,
-  Sparkle,
   Trash,
   UserCircle,
   Wallet,
@@ -145,7 +145,7 @@ function AddFundsControls() {
         })
       : undefined;
   return (
-    <SettingsRow icon={Sparkle} label={msg("billing.action.add_funds")} description={description}>
+    <SettingsRow icon={Coins} label={msg("billing.action.add_funds")} description={description}>
       <div
         role="group"
         aria-label={msg("billing.plans.topup.pack_aria")}
@@ -225,7 +225,7 @@ function AddFundsControls() {
           {buying ? (
             <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
           ) : (
-            <Sparkle aria-hidden="true" />
+            <Coins aria-hidden="true" />
           )}
           {isLocalMode() ? msg("downloads.browser") : formatMsg("billing.upgrade.buy", { p1: priceLabel })}
         </Button>

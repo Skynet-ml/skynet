@@ -23,23 +23,20 @@ export function sidebarRunGroups(sizes: number[]): number[] {
 
 const ROW_WIDTHS = ["100%", "80%", "60%"];
 
-// Mirrors JobRow: the name link takes a 44px floor below lg, and on any coarse
-// pointer both it and the size-7 row menu button grow to 44px (globals.css),
-// so the bones reserve those heights and appended rows don't grow on arrival.
+// Mirrors JobRow (sidebar-row.ts): the name link takes a 44px floor below lg
+// and 38px from lg, and grows to 44px on any coarse pointer (globals.css), so
+// the bones reserve those heights and appended rows don't grow on arrival.
+// The menu button overlays the status dot, so it reserves no width of its own.
 export function SidebarMoreSkeleton({ rows = ROW_WIDTHS.length }: { rows?: number }) {
   return (
     <ul className="flex flex-col" aria-hidden="true">
       {Array.from({ length: rows }, (_, i) => ROW_WIDTHS[i % ROW_WIDTHS.length]).map((width, i) => (
-        <li
-          key={i}
-          className="flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 py-2 lg:min-h-0"
-        >
-          <span className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 lg:min-h-0 any-pointer-coarse:min-h-[44px]">
-            <Skeleton height={11} width={width} containerClassName="flex-1" />
-            <Skeleton circle width={8} height={8} />
-          </span>
-          <span className="flex size-7 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
-            <Skeleton circle width={14} height={14} />
+        <li key={i} className="flex min-h-[44px] items-center rounded-lg lg:min-h-[38px]">
+          <span className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 py-1.5 ps-3 pe-3.5 lg:min-h-[38px] any-pointer-coarse:min-h-[44px] any-pointer-coarse:pe-12">
+            <Skeleton height={13} width={width} containerClassName="flex-1" />
+            <span className="inline-flex any-pointer-coarse:hidden">
+              <Skeleton circle width={8} height={8} />
+            </span>
           </span>
         </li>
       ))}

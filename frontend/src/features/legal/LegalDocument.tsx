@@ -12,7 +12,7 @@ import Link from "next/link";
 import type { Icon } from "@phosphor-icons/react";
 import {
   CalendarBlank,
-  CheckCircle,
+  Check,
   Clock,
   Cpu,
   CreditCard,
@@ -218,7 +218,7 @@ export function LegalDocument({ document, kind }: { document: LegalDoc; kind: Le
                 </div>
               </div>
               <div className="flex items-start gap-3">
-                <CheckCircle
+                <Check
                   className="mt-0.5 size-4 shrink-0 text-primary-foreground/80 print:text-black/60"
                   aria-hidden="true"
                 />

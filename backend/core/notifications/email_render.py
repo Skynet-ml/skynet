@@ -129,15 +129,15 @@ _INK_CLASSES: dict[str, str] = {
     **{f"sk-{tone}": tone for tone in ("good", "warn", "bad", "neutral")},
 }
 
-# The app's faces load from Google Fonts: Onest for text, Bricolage Grotesque
-# for the headline and wordmark. Gmail and Outlook ignore web fonts and fall
-# through to the system faces, and every stack continues into faces covering
-# the locale's script.
+# The app's faces load from Google Fonts: Onest for text, Geist for the
+# headline and wordmark, Geist Mono for code. Gmail and Outlook ignore web
+# fonts and fall through to the system faces, and every stack continues
+# into faces covering the locale's script.
 _FONTS_URL = (
-    "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700"
-    "&family=Onest:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap"
+    "https://fonts.googleapis.com/css2?family=Geist:wght@600;700"
+    "&family=Onest:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap"
 )
-_DISPLAY_LEAD = "'Bricolage Grotesque',"
+_DISPLAY_LEAD = "'Geist',"
 _FONT_LEAD = "'Onest',-apple-system,BlinkMacSystemFont,'Segoe UI'"
 _FONT_TAIL = "Roboto,'Helvetica Neue',Arial,sans-serif"
 _SCRIPT_FONTS: dict[str, str] = {
@@ -150,7 +150,7 @@ _SCRIPT_FONTS: dict[str, str] = {
     "zh": "'PingFang SC','Microsoft YaHei','Noto Sans SC'",
     "yue": "'PingFang HK','Microsoft JhengHei','Noto Sans HK'",
 }
-_MONO = "'JetBrains Mono',ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace"
+_MONO = "'Geist Mono',ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace"
 
 # Bidi isolates built via chr() to keep raw control characters out of the
 # source (ruff PLE2502). FSI wraps the user-named run title so a Latin title

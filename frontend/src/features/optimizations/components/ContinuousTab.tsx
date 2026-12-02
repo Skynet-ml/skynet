@@ -6,19 +6,19 @@ import { runHref, type ApiSource } from "@/shared/lib/api-route";
 import { toast } from "react-toastify";
 import {
   ArrowRight,
-  ArrowsClockwise,
   CalendarBlank,
   CaretDown,
   Check,
-  CheckCircle,
   CircleNotch,
   Eye,
   Hourglass,
+  type Icon,
   Info,
   LinkSimple,
   MinusCircle,
   Pause,
   PencilSimple,
+  Play,
   Repeat,
   Trash,
   TrendUp,
@@ -26,7 +26,6 @@ import {
   Warning,
   X,
   XCircle,
-  type Icon,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
@@ -98,10 +97,10 @@ const STATUS_ICONS: Record<ContinuousCycle["status"], Icon> = {
   skipped: MinusCircle,
   failed: XCircle,
   paused: Pause,
-  optimizing: ArrowsClockwise,
+  optimizing: Play,
   regressed: Warning,
   awaiting_review: Hourglass,
-  approved: CheckCircle,
+  approved: Check,
   rejected: X,
 };
 

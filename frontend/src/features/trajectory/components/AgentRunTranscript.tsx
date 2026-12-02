@@ -5,7 +5,7 @@ import {
   Brain,
   CaretRight,
   ChatText,
-  CheckCircle,
+  Check,
   DotsThree,
   FileText,
   Package,
@@ -14,9 +14,10 @@ import {
   Play,
   Robot,
   Terminal,
-  UserCircle,
+  User,
   Wrench,
   type Icon as StepIcon,
+  DownloadSimple,
 } from "@/shared/ui/icons";
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
@@ -57,9 +58,9 @@ const STEP_LABELS: Record<TranscriptStep, MessageKey> = {
 
 const STEP_ICONS: Record<TranscriptStep, Icon> = {
   install: Package,
-  setup: Wrench,
+  setup: DownloadSimple,
   run: Play,
-  check: CheckCircle,
+  check: Check,
 };
 
 const TOOL_ICONS: Record<string, StepIcon> = {
@@ -277,7 +278,7 @@ function RawEntry({ text }: { text: string }) {
 function PromptEntry({ text }: { text: string }) {
   return (
     <li className="relative">
-      <Marker icon={UserCircle} />
+      <Marker icon={User} />
       <EntryHeader label={msg("agent_run.transcript.prompt")} />
       <FoldedText
         text={text}

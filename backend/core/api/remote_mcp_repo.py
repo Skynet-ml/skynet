@@ -795,7 +795,7 @@ def engine_issues(spec: dict[str, Any]) -> list[str]:
     if spec.get("models", {}).get("extra_models") and engine != BLACKBOX_ENGINE_SHINKA_EVOLVE:
         issues.append(f"Extra optimization models apply only to {BLACKBOX_ENGINE_SHINKA_EVOLVE}. Remove them.")
     if spec.get("budget", {}).get("max_iterations") is not None and engine not in BLACKBOX_ITERATION_LIMIT_ENGINES:
-        issues.append("An iteration limit applies only to Meta-Harness, AutoSaddler or ShinkaEvolve.")
+        issues.append("An iteration limit applies only to ShinkaEvolve.")
     return issues
 
 

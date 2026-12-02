@@ -18,7 +18,7 @@
 
 ## منتج واحد ومحركات كثيرة
 
-**Auto** هو الخيار الافتراضي لكل تشغيل. يجرّب GEPA وAutoResearch وMeta-Harness وAutoSaddler وShinkaEvolve، ثم يتابع GEPA من أفضل نسخة. ويمكنك أيضًا اختيار محرّك واحد: GEPA أو Best-of-N أو AutoResearch أو Meta-Harness أو AutoSaddler أو ShinkaEvolve. اقرأ [كيف يعمل التحسين](/docs/concepts/optimization) و[المحرّكات](/docs/concepts/engines).
+**Auto** هو الخيار الافتراضي لكل تشغيل. يجرّب GEPA وAutoResearch وShinkaEvolve، ثم يتابع GEPA من أفضل نسخة. ويمكنك أيضًا اختيار محرّك واحد: GEPA أو Best-of-N أو AutoResearch أو ShinkaEvolve. اقرأ [كيف يعمل التحسين](/docs/concepts/optimization) و[المحرّكات](/docs/concepts/engines).
 
 ## كيف يعمل التشغيل
 

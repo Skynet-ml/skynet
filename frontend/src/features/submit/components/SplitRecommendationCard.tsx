@@ -1,7 +1,7 @@
 "use client";
 
 import { PingDot } from "@/shared/ui/ping-dot";
-import { Sparkle, Info } from "@/shared/ui/icons";
+import { Sparkle, Info, Crown } from "@/shared/ui/icons";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
 import { Segmented } from "@/shared/ui/segmented";
@@ -37,11 +37,6 @@ function rationaleKey({ counts, engine }: SplitPlan): MessageKey {
     if (total < TIER_TINY) return "submit.split.rationale.best_of_n.pooled";
     if (counts.train > 0) return "submit.split.rationale.best_of_n.capped";
     return "submit.split.rationale.best_of_n.holdout";
-  }
-  if (engine === "meta_harness") {
-    return total < TIER_TINY
-      ? "submit.split.rationale.meta_harness.pooled"
-      : "submit.split.rationale.meta_harness.holdout";
   }
   if (total < TIER_TINY) return "submit.split.rationale.tiny";
   if (total < TIER_SMALL) return "submit.split.rationale.small";
@@ -84,7 +79,7 @@ export function SplitRecommendationCard({ w }: { w: SplitPlanControls }) {
         <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2 text-primary">
             <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary-fill text-primary-foreground">
-              <Sparkle className="h-3 w-3" />
+              <Crown className="h-3 w-3" />
             </span>
             <span className="text-[13px] font-semibold tracking-tight">
               {msg("submit.split.recommended_title")}

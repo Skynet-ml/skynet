@@ -19,7 +19,7 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_TERMINUS
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import ENV_HARNESS_DIR, UV_HARNESS_WHEELS, GatewayConfig, HarnessLaunch, _base_env, _version_check
 
 HARNESS_ID = BLACKBOX_HARNESS_TERMINUS
 HARBOR_VERSION = "0.25.0"
@@ -33,22 +33,26 @@ _SCRIPT_PINS = (
 # The same uv release the native engines install, so one pin covers the box.
 _UV_PIN = "uv==0.13.11"
 _REQUIRES_PYTHON = ">=3.12,<3.15"
-RUNNER_FILE = ".app/terminus/run_agent.py"
+# Relative to ``$APP_HARNESS_DIR``, under the step's lab folder, so the runner
+# never enters the repository tree (SKY-1090).
+RUNNER_FILE = "terminus/run_agent.py"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
-_RUNNER = f"uv run --quiet --script {RUNNER_FILE}"
-# The native proposer bootstrap checks and installs the harness before any
-# launch file is in the workspace, so the probe resolves the script's pins
+_RUNNER = f'uv run --quiet {UV_HARNESS_WHEELS} --script "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
+# ``harness_entry`` runs the install before it writes the launch files under
+# ``$APP_HARNESS_DIR``, so the probe resolves the script's pins
 # without the runner file. ``--version`` lands in ``sys.argv`` and is ignored.
 _HARBOR_ENV = (
     f"--no-project --python {shlex.quote(_REQUIRES_PYTHON)} "
     + " ".join(f"--with {pin}" for pin in _SCRIPT_PINS)
-    + " python -c "
+    + f" {UV_HARNESS_WHEELS} python -c "
     + shlex.quote('import importlib.metadata as m; print(m.version("harbor"))')
 )
 # The check never downloads: in open mode the install has warmed the uv cache,
-# and a protected image must already carry it.
+# and in a protected box uv resolves the pins from the image's wheel folder.
 _PROBE = f"uv run --quiet --offline {_HARBOR_ENV}"
-_WARM = f"uv run --quiet {_HARBOR_ENV}"
+# The harness step exports the protected env, UV_OFFLINE included, before the
+# install. The warm step must download, so it clears that one name.
+_WARM = f"env -u UV_OFFLINE uv run --quiet {_HARBOR_ENV}"
 ENV_REASONING_EFFORT = "TERMINUS_REASONING_EFFORT"
 # Every Skynet effort. The runner sends the level as a raw body field, so each
 # one reaches the gateway unchanged; Harbor's extra ``default`` is not a Skynet
@@ -70,6 +74,12 @@ _NO_DIRECT_KEYS = {
 _QUIET_ENV = {"HARBOR_TELEMETRY": "0", "LITELLM_LOCAL_MODEL_COST_MAP": "True", "DO_NOT_TRACK": "1"}
 # A protected sandbox has no route to the internet: uv must use its cache.
 _PROTECTED_ENV = {"UV_OFFLINE": "1", "UV_NO_PROGRESS": "1", **_QUIET_ENV, **_NO_DIRECT_KEYS}
+# The install stops here before it downloads anything, so a box without tmux
+# fails in seconds with this message and never reaches a paid model call.
+TMUX_CHECK = (
+    "command -v tmux > /dev/null 2>&1 || "
+    "{ echo 'terminus: the Terminus harness needs tmux on PATH; add it to the box image' >&2; exit 1; }"
+)
 _URL_FORBIDDEN = frozenset("\"'\\")
 
 _RUNNER_SCRIPT = """#!/usr/bin/env -S uv run --script
@@ -288,8 +298,8 @@ def _gateway_url(gateway: GatewayConfig) -> str:
 def _runner_script(gateway_url: str) -> str:
     """Return the pinned uv script that runs Terminus 2 against ``gateway_url``.
 
-    The URL sits in the script text, not the env, so the protected relay
-    rewrite of generated files points it at the sandbox-local mailbox.
+    The URL sits in the script text, not the env, so the harness step fills it
+    with ``$ASCENT_MODEL_URL`` at run time.
 
     Args:
         gateway_url: Validated gateway base URL.
@@ -308,15 +318,16 @@ def _runner_script(gateway_url: str) -> str:
 def _terminus_install() -> str:
     """Return the command that installs uv if needed and warms the pinned Harbor environment.
 
-    Terminus also needs tmux, and the box image must carry it. Harbor's own
+    Terminus also needs tmux, and the box image carries it. Harbor's own
     fallback installs tmux with the package manager as root, which fails for
-    the box's user and offline, so the runner stops when tmux is missing.
+    the box's user and offline, so the install, and the runner after it, stop
+    when tmux is missing.
 
     Returns:
         The shell command.
     """
     return (
-        f"export {_UV_PATH}; {_version_check(_PROBE, HARBOR_VERSION)} || "
+        f"export {_UV_PATH}; {TMUX_CHECK}; {_version_check(_PROBE, HARBOR_VERSION)} || "
         "{ command -v uv > /dev/null 2>&1 || "
         f"python3 -m pip install --disable-pip-version-check --no-deps --user {_UV_PIN}; "
         f"{_WARM} > /dev/null; }}"

@@ -1916,6 +1916,11 @@ class AgentConversationModel(Base):
     ``repo_provider`` binds the chat to a repository (``repository``) or,
     when it is ``local``, to a local folder (``repo_path``); ``None`` is an
     unbound chat. The binding only names the source; it gives no file access.
+    ``repo_branch`` is the repository's branch; ``None`` is its default branch.
+    ``activity`` is what the chat's latest turn does (``working``,
+    ``approval`` or ``question``; ``None`` when idle), and ``activity_at`` is
+    that turn's last heartbeat. ``last_seen_at`` is when the owner last read
+    the chat; it is unread when ``updated_at`` is later.
     """
 
     __tablename__ = "agent_conversations"
@@ -1928,6 +1933,10 @@ class AgentConversationModel(Base):
     repo_provider: Mapped[str | None] = mapped_column(String(16), nullable=True)
     repository: Mapped[str | None] = mapped_column(String(255), nullable=True)
     repo_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    repo_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -1975,6 +1984,24 @@ class AgentFeedbackReportModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("conversation_id", "user_message_id", name="uq_agent_feedback_reports_message"),)
+
+
+# A chat with no environment works in its scratch files, as a Claude Code
+# session without a folder works in its scratch folder. They live in the
+# database, so a web chat keeps them on any server.
+class AgentScratchFileModel(Base):
+    __tablename__ = "agent_scratch_files"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    path: Mapped[str] = mapped_column(String(512), primary_key=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
 
 
 class AgentMessageModel(Base):

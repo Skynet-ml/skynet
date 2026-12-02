@@ -23,7 +23,12 @@ import pytest
 
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.exceptions import ServiceError
-from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
+from core.models.blackbox import (
+    BLACKBOX_ENGINE_BEST_OF_N,
+    BLACKBOX_ENGINE_SHINKA_EVOLVE,
+    BLACKBOX_HARNESS_CUSTOM,
+    BlackboxProposer,
+)
 from core.sandbox.grants import Grant
 from core.sandbox.trees import BoxFailureError, TreeRejectedError
 from core.service_gateway.optimization.blackbox import loop_tools
@@ -655,6 +660,20 @@ def test_the_harness_step_refuses_only_the_settings_that_it_drops(
     assert loop_tools.unsupported_proposer_settings(proposer) == refused
 
 
+@pytest.mark.parametrize("harness", ["pi", "codex"])
+def test_a_gepa_run_with_a_harness_choice_passes_the_proposer_check(harness: str) -> None:
+    """GEPA writes each version as a harness step (SKY-1093), so a single GEPA run takes the harness settings.
+
+    Args:
+        harness: The run's chosen harness.
+    """
+    proposer = BlackboxProposer(harness=harness)
+
+    assert loop_tools.runs_harness_step("gepa")
+    assert loop_tools.unsupported_proposer_settings(proposer) == []
+    assert loop_tools.dropped_loop_settings(proposer, "gepa") == []
+
+
 def test_the_harness_step_refuses_mcp_servers_and_services() -> None:
     """In v1 the step gives the agent no MCP servers and no service relay, so both fail the run."""
     names = loop_tools.unsupported_proposer_settings(BlackboxProposer(), mcp_servers=True, services=True)
@@ -756,6 +775,29 @@ def test_the_tool_loop_runs_only_its_built_in_proposer(options: SimpleNamespace,
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "proposer",
+    [
+        BlackboxProposer(harness="pi"),
+        BlackboxProposer(harness="codex"),
+        BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"),
+    ],
+    ids=["pi", "codex", "custom"],
+)
+def test_a_shinka_evolve_run_with_a_harness_choice_passes_the_proposer_check(proposer: BlackboxProposer) -> None:
+    """ShinkaEvolve writes each version as a harness step, so its run takes the harness choice (SKY-1095).
+
+    Args:
+        proposer: The run's harness choice.
+    """
+    options = SimpleNamespace(proposer=proposer, budget_route=None, reasoning_effort=None)
+
+    loop_tools.refuse_unsupported_proposer(options, "ShinkaEvolve", file_proposer=True)  # type: ignore[arg-type]
+
+    assert loop_tools.runs_harness_step(BLACKBOX_ENGINE_SHINKA_EVOLVE)
+    assert loop_tools.dropped_loop_settings(proposer, BLACKBOX_ENGINE_SHINKA_EVOLVE) == []
+
+
 def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() -> None:
     """A stored proposer from before SKY-1034 loads with its cap keys, and the step does not refuse them."""
     proposer = BlackboxProposer.model_validate({"max_tool_calls": 50, "max_no_eval_seconds": 600})
@@ -763,6 +805,26 @@ def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() ->
     assert loop_tools.unsupported_proposer_settings(proposer) == []
     assert "max_tool_calls" not in proposer.model_dump()
     assert "max_no_eval_seconds" not in proposer.model_dump()
+
+
+@pytest.mark.parametrize(
+    "proposer",
+    [
+        BlackboxProposer(harness="pi"),
+        BlackboxProposer(harness="codex"),
+        BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"),
+    ],
+    ids=["pi", "codex", "entry"],
+)
+def test_a_best_of_n_run_takes_a_harness_proposer_choice(proposer: BlackboxProposer) -> None:
+    """Best-of-N writes each sample as a harness step, so staging gives it no "runs its own proposer" refusal.
+
+    Args:
+        proposer: The run's harness choice, or the contract file's ``[proposer] entry`` as the custom harness.
+    """
+    assert loop_tools.runs_harness_step(BLACKBOX_ENGINE_BEST_OF_N)
+    assert loop_tools.unsupported_proposer_settings(proposer) == []
+    assert loop_tools.dropped_loop_settings(proposer, BLACKBOX_ENGINE_BEST_OF_N) == []
 
 
 def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_route: object = None) -> Any:
