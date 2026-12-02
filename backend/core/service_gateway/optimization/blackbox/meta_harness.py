@@ -1,29 +1,19 @@
 """Run the pinned Meta-Harness loop in the worker engine loop (SKY-722).
 
 The loop of :class:`native_engines.MetaHarnessEngine` runs here unchanged. Only
-its proposer session changes: the ``claude`` CLI in a long-lived box becomes a
-tool loop in the worker. The tool loop is modeled on the Cloudflare Agents SDK
-tool loop, with no dependency on it: call the model with the tools, run each
-tool call, append the results, and call again until a reply asks for no tool.
-Its one tool is modeled on the Cloudflare Sandbox SDK ``exec``: one shell
-command, with the exit code, stdout and stderr as the result. Each model reply
-is one ``model`` step and each command is one ``command`` step, so a killed run
-resumes from its last step.
+its proposer session changes: the ``claude`` CLI in a long-lived box becomes one
+harness step, ``ctx.propose`` (SKY-1090, SKY-1092). The step runs the run's
+coding agent (Pi by default, or the contract file's ``[proposer] entry``) once
+in a box, as one committed ``command`` step, so a killed run replays it.
 
-The workspace is a tree. Each command starts from the tree that the last
-command left, and the engine writes its own files (task, skill, frontier,
-results) over that tree before each session. After a session, the engine reads
-back only ``pending_eval.json`` and the candidate files that it lists.
+A version is a repository tree (SKY-825). Each session works on the frontier
+leader's tree, with the engine's workspace files under ``.meta-harness/``. The
+tree that the step leaves, without that folder, is the iteration's one
+candidate. The engine names it and benchmarks it as the native loop does. After
+a session, the engine reads back only the notes in ``pending_eval.json`` and the
+reports.
 
-In a repository run (SKY-825), a version is a tree. Each session works on the
-frontier leader's tree, with the workspace files under ``.meta-harness/``. The
-tree that it leaves, without that folder, is the iteration's one candidate.
-The engine names it and benchmarks it as the native loop does. When the
-contract file names ``[proposer] entry`` (SKY-816), that command makes the
-candidate in place of the tool loop, with the skill and the prompt in
-``ASCENT_TASK``.
-
-The engine runs only on the worker engine loop (SKY-728).
+The engine runs only on a repository run in the worker engine loop (SKY-728).
 """
 
 from __future__ import annotations
@@ -34,7 +24,6 @@ import logging
 import math
 import posixpath
 from collections.abc import Iterator
-from decimal import Decimal
 from typing import Any
 
 from gepa.oa.budget import BudgetExhausted
@@ -43,7 +32,6 @@ from gepa.oa.task import Task as UpstreamTask
 
 from .... import run_log
 from ....exceptions import ServiceError
-from ....worker.engine_loop import ModelCallFailedError
 from . import loop_tools, native_engines, sandbox_log
 from .feedback import emit_candidate, emit_case_scored, emit_scorer_feedback
 from .native_runtime import (
@@ -64,43 +52,14 @@ from .protocol import (
 )
 from .runner import side_info_json_default
 
-BASH_TOOL = {
-    "name": "bash",
-    "description": (
-        "Run one shell command in the Meta-Harness workspace, with no network. Each command starts in the "
-        "workspace root, in a fresh box: files in the workspace persist between commands, but the shell state "
-        "and /tmp do not. Keep scratch files under `scratch/` in the workspace, and delete them when done. "
-        "Returns the exit code, stdout, stderr and whether the command timed out."
-    ),
-    "input_schema": {
-        "type": "object",
-        "properties": {"command": {"type": "string", "description": "The shell command."}},
-        "required": ["command"],
-    },
-}
-
 # The workspace folder of a repository run, relative to the repository root.
 _REPO_LAB = ".meta-harness"
 # The worker holds the carried reports in memory at each session's tree write, so a repository run carries at most
 # this many report bytes, as AutoResearch caps its carried lab.
 _MAX_REPORT_BYTES = 4 * native_engines.MAX_CANDIDATE_BYTES
 
-REPO_BASH_TOOL = {
-    "name": "bash",
-    "description": (
-        "Run one shell command in the repository, with no network. Each command starts in the repository root, in "
-        "a fresh box: files persist between commands, but the shell state and /tmp do not. The repository files you "
-        f"leave are the candidate. Keep scratch files under `{_REPO_LAB}/scratch/`. Returns the exit code, stdout, "
-        "stderr and whether the command timed out."
-    ),
-    "input_schema": BASH_TOOL["input_schema"],
-}
-
 _TMP_SCRATCH = "Draft the change in a scratch file under `/tmp/`"
-_WORKSPACE_SCRATCH = "Draft the change in a scratch file under `scratch/` in the workspace"
 _REPO_SCRATCH = f"Draft the change in a scratch file under `{_REPO_LAB}/scratch/`"
-
-CANDIDATE_OUTSIDE_AGENTS = "candidate file must be a relative path under agents/"
 
 logger = logging.getLogger(__name__)
 
@@ -298,64 +257,47 @@ class _UpstreamServer:
 
 
 class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
-    """The native Meta-Harness loop, with the proposer session as a tool loop on the engine context."""
+    """The native Meta-Harness loop, with each proposer session as one ``ctx.propose`` step on a repository."""
 
     record_timing = False
 
-    def __init__(
-        self,
-        config: OptimizeAnythingConfig,
-        ctx: EngineContext,
-        proposer: loop_tools.FileProposer | None = None,
-    ) -> None:
+    def __init__(self, config: OptimizeAnythingConfig, ctx: EngineContext) -> None:
         """Build the native engine and bind the context.
 
         Args:
             config: The native engine's config.
-            ctx: The engine loop's context, with its model, command and tree calls.
-            proposer: The contract file's command, which makes each repository candidate in place of the tool
-                loop; ``None`` runs the tool loop.
+            ctx: The engine loop's context, with its ``propose`` step, its tree calls and its repository seed.
         """
         super().__init__(config)
         self._ctx = ctx
-        self._proposer = proposer
-        self._tree: str | None = None
-        # The tree holds the agent's candidate files: the local copies serve only ``_validate`` and the benchmark,
-        # so they never go back up over the tree, where the agent may have changed or deleted them since.
-        self._pulled: set[str] = set()
-        self._oversize: set[str] = set()
+        assert ctx.repo_seed is not None
         self._repo = ctx.repo_seed
-        if self._repo is not None:
-            # A session leaves one tree, so a repository iteration has one candidate.
-            self.candidates_per_iter = 1
+        # A session leaves one tree, so an iteration has one candidate.
+        self.candidates_per_iter = 1
 
     def _layout(self, task: UpstreamTask) -> None:
-        """Create the native workspace, and add the path rules to ``task.md`` in a repository run.
+        """Create the native workspace, and add the repository's path rules to ``task.md``.
 
         Args:
             task: The upstream task.
         """
         super()._layout(task)
-        if self._repo is not None:
-            rules = native_engines.repo_rules(
-                {"editable_paths": self._repo.editable_paths or (".",), "readonly_paths": self._repo.readonly_paths}
-            )
-            with (self.work_dir / "task.md").open("a", encoding="utf-8") as brief:
-                brief.write(rules)
+        rules = native_engines.repo_rules(
+            {"editable_paths": self._repo.editable_paths or (".",), "readonly_paths": self._repo.readonly_paths}
+        )
+        with (self.work_dir / "task.md").open("a", encoding="utf-8") as brief:
+            brief.write(rules)
 
     def skill(self) -> str:
-        """Return the native skill, with scratch files in the workspace: ``/tmp`` does not persist between commands.
+        """Return the native skill for a repository: the candidate is the repository that the session leaves.
 
-        In a repository run, the candidate is the repository that the session leaves, not a file under ``agents/``.
+        Scratch files go in the workspace, and the candidate is not a file under ``agents/``.
 
         Returns:
-            The skill text for the tool loop.
+            The skill text for the agent.
         """
-        text = super().skill()
-        if self._repo is None:
-            return text.replace(_TMP_SCRATCH, _WORKSPACE_SCRATCH)
         return native_engines.adapt(
-            text,
+            super().skill(),
             [
                 (_TMP_SCRATCH, _REPO_SCRATCH),
                 (
@@ -399,7 +341,7 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         )
 
     def _task_prompt(self, iteration: int) -> str:
-        """Render the native prompt, with the workspace paths under ``.meta-harness/`` in a repository run.
+        """Render the native prompt, with the workspace paths under ``.meta-harness/``.
 
         Args:
             iteration: One-based iteration number.
@@ -408,8 +350,6 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
             The prompt text.
         """
         text = super()._task_prompt(iteration)
-        if self._repo is None:
-            return text
         logs = self.logs_dir.relative_to(self.work_dir).as_posix()
         text = text.replace(f"`{logs}", f"`{_REPO_LAB}/{logs}").replace("`.claude/", f"`{_REPO_LAB}/.claude/")
         return native_engines.adapt(
@@ -425,33 +365,28 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         )
 
     def _propose(self, iteration: int, remaining_cost: float | None) -> native_engines.ProposerOutcome:
-        """Run one proposer session as a tool loop: one step per model reply and per command.
+        """Run one proposer session as one ``ctx.propose`` step on the frontier leader's tree.
 
-        The proposer cap counts only committed costs, so a resume makes the same choices. The session also ends
-        as out of budget at a prompt over ``loop_tools.MAX_PROMPT_BYTES``, or at a model call that fails after the
-        session ran a command; both depend only on the committed replies, results and failures, so a resume ends
-        it at the same place.
+        The task text holds the skill, the prompt and the main workspace files; the workspace is also in the tree
+        under ``.meta-harness/``. A failed step returns its start tree, so the iteration gets no candidate and the
+        run goes on.
 
         Args:
             iteration: One-based iteration number.
-            remaining_cost: Proposer spend still allowed, or ``None``.
+            remaining_cost: Not used: the agent's model calls spend through the run's gateway budget.
 
         Returns:
             The session's outcome.
         """
-        ctx = self._ctx
-        assert ctx.put_files is not None
-        assert ctx.call_model is not None
+        del remaining_cost
         pending = self.logs_dir / "pending_eval.json"
         # A tree write cannot delete a file, so an empty file stands for no candidates.
         pending.write_text("", encoding="utf-8")
-        # The local ``agents/`` files of a repository run hold tree ids, which mean nothing to the agent.
+        # The local ``agents/`` files hold tree ids, which mean nothing to the agent.
         files = {
             path.relative_to(self.work_dir).as_posix(): path.read_bytes()
             for path in sorted(self.work_dir.rglob("*"))
-            if path.is_file()
-            and path.relative_to(self.work_dir).as_posix() not in self._pulled
-            and not (self._repo is not None and path.relative_to(self.work_dir).parts[0] == "agents")
+            if path.is_file() and path.relative_to(self.work_dir).parts[0] != "agents"
         }
         # A tree holds only files, so an empty folder of the layout (such as ``logs/run/reports``) gets a marker
         # file; without it, the folder is missing and the agent's first write into it fails.
@@ -462,94 +397,8 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
                 if path.is_dir() and not any(path.iterdir())
             }
         )
-        parent = start = None
-        if self._repo is None:
-            tree = ctx.put_files(files, self._tree)
-        else:
-            leader = self._leader()
-            parent = self._repo.tree_id if leader is None else leader[0]
-            if self._proposer is not None:
-                return self._command_session(iteration, parent, files)
-            tree = start = loop_tools.put_lab(ctx, parent, _REPO_LAB, files)
-        tool = BASH_TOOL if self._repo is None else REPO_BASH_TOOL
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": self.skill()},
-            {"role": "user", "content": self._task_prompt(iteration)},
-        ]
-        spent = Decimal(0)
-        text = ""
-        exhausted = False
-        failed = False
-        commands = 0
-        while not exhausted:
-            if remaining_cost is not None and float(spent) / 100 >= remaining_cost:
-                exhausted = True
-                break
-            # Every turn adds to the transcript, so the prompt cap and the spending budget bound the turns.
-            # A session at the cap ends as out of budget, so its iteration still reads ``pending_eval.json``, and the
-            # run does not stop.
-            if loop_tools.messages_bytes(messages) > loop_tools.MAX_PROMPT_BYTES:
-                exhausted = True
-                break
-            reply, failed_cents = loop_tools.call_model(ctx, messages, [tool], spent, remaining_cost)
-            spent += failed_cents
-            if reply is None:
-                exhausted = True
-                break
-            if isinstance(reply, ModelCallFailedError):
-                # Untrusted output can still push the prompt past the model's context. After a command, the
-                # session may have written candidates, so it ends as out of budget and the run goes on. A failure
-                # before any command cannot come from command output, so it stops the run.
-                exhausted = commands > 0
-                failed = not exhausted
-                text = str(reply)
-                break
-            spent += reply.cost_cents
-            text = reply.text
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": reply.text,
-                    **(
-                        {"tool_calls": [loop_tools.openai_call(call) for call in reply.tool_calls]}
-                        if reply.tool_calls
-                        else {}
-                    ),
-                }
-            )
-            if not reply.tool_calls:
-                break
-            for call in reply.tool_calls:
-                commands += 1
-                output, tree = self._exec(tree, call)
-                messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": output})
-        if parent is None or start is None:
-            self._tree = tree
-            self._pull(tree)
-        else:
-            self._repo_pull(iteration, start, tree, parent)
-        return native_engines.ProposerOutcome(
-            session_id=f"iter{iteration}",
-            cost_usd=float(spent) / 100,
-            is_error=failed,
-            text=text,
-            budget_exhausted=exhausted,
-            killed=False,
-        )
-
-    def _command_session(self, iteration: int, parent: str, files: dict[str, bytes]) -> native_engines.ProposerOutcome:
-        """Run one repository iteration with the contract file's command.
-
-        Args:
-            iteration: One-based iteration number.
-            parent: The tree of the version that the session starts from.
-            files: The session's workspace files.
-
-        Returns:
-            The session's outcome. A failed command leaves no candidate, so the iteration benchmarks nothing and
-            the run goes on.
-        """
-        assert self._proposer is not None
+        leader = self._leader()
+        parent = self._repo.tree_id if leader is None else leader[0]
         logs = self.logs_dir.relative_to(self.work_dir).as_posix()
         task = loop_tools.task_text(
             f"{self.skill()}\n\n{self._task_prompt(iteration)}",
@@ -557,91 +406,17 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
             files,
             ("task.md", f"{logs}/evolution_summary.jsonl", f"{logs}/frontier_val.json"),
         )
-        start = loop_tools.put_lab(
-            self._ctx, self._proposer.base(parent), _REPO_LAB, {**files, loop_tools.TASK_FILE: task}
-        )
-        tree, failure = self._proposer.run(start)
-        name = f"iter{iteration}"
-        if failure:
-            # The outcome is no error, so the native loop logs nothing; this line says why no version came.
-            native_engines.log_event(
-                "proposer.done",
-                f"Proposer session {name} failed: {failure}",
-                level=logging.WARNING,
-                source="proposer",
-                session=name,
-            )
+        start = loop_tools.put_lab(self._ctx, parent, _REPO_LAB, files)
+        tree = self._ctx.propose(task.decode("utf-8", "replace"), start)
         self._repo_pull(iteration, start, tree, parent)
         return native_engines.ProposerOutcome(
-            session_id=name,
+            session_id=f"iter{iteration}",
             cost_usd=0.0,
             is_error=False,
-            text=failure or "",
+            text="",
             budget_exhausted=False,
             killed=False,
         )
-
-    def _exec(self, tree: str, call: dict[str, Any]) -> tuple[str, str]:
-        """Run one tool call as one command over the tree, modeled on the Sandbox SDK ``exec``.
-
-        Args:
-            tree: The workspace tree.
-            call: The tool call: its ``name`` and its ``arguments``, as a mapping or JSON text.
-
-        Returns:
-            The tool result as JSON text, and the tree after the command.
-        """
-        return loop_tools.run_bash(
-            self._ctx, tree, call, misuse=f"Call the {BASH_TOOL['name']} tool with a command string."
-        )
-
-    def _pull(self, tree: str) -> None:
-        """Copy ``pending_eval.json`` and the candidate files that it lists from the tree into the work folder.
-
-        A candidate file past ``MAX_CANDIDATE_BYTES`` gets no local copy: ``_validate`` refuses it by its size.
-
-        Args:
-            tree: The tree after the session.
-        """
-        assert self._ctx.read_file is not None
-        logs = self.logs_dir.relative_to(self.work_dir).as_posix()
-        pending = self.logs_dir / "pending_eval.json"
-        self._oversize = set()
-        # The engine runs in the worker process, and parsing a large file costs many times its size in memory.
-        # An empty file is a malformed one: the iteration gets no candidate.
-        try:
-            data = self._ctx.read_file(tree, f"{logs}/pending_eval.json", native_engines.MAX_PENDING_BYTES)
-        except FileTooLargeError:
-            data = b""
-        if data is None:
-            pending.unlink(missing_ok=True)
-            return
-        pending.write_bytes(data)
-        for spec in self._read_pending(pending):
-            file = spec.get("file")
-            if not isinstance(file, str):
-                continue
-            path = posixpath.normpath(file)
-            # ``_validate`` refuses a file outside ``agents/``, or a path with a null byte (no file system path
-            # holds one), so only the others come back.
-            if not path.startswith("agents/") or "\0" in path:
-                continue
-            local = self.work_dir / path
-            # A tree file may hold up to ``MAX_TREE_BYTES``, so the cap refuses a larger file before it loads.
-            try:
-                content = self._ctx.read_file(tree, path, native_engines.MAX_CANDIDATE_BYTES)
-            except FileTooLargeError:
-                content = None
-                self._oversize.add(path)
-            # An entry that names a local folder, or a path under a local file, cannot be a candidate
-            # file; ``_validate`` refuses it.
-            with contextlib.suppress(OSError):
-                if content is None:
-                    local.unlink(missing_ok=True)
-                else:
-                    local.parent.mkdir(parents=True, exist_ok=True)
-                    local.write_bytes(content)
-                    self._pulled.add(path)
 
     def _repo_pull(self, iteration: int, start: str, tree: str, parent: str) -> None:
         """Turn the tree that a repository session left into the iteration's one candidate.
@@ -697,11 +472,7 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(content)
-        version = (
-            loop_tools.drop_lab(self._ctx, start, tree, parent, _REPO_LAB)
-            if self._proposer is None
-            else self._proposer.version(start, tree, parent)
-        )
+        version = loop_tools.drop_lab(self._ctx, start, tree, parent, _REPO_LAB)
         if version is None or any(entry["candidate"] == version for entry in self.results.values()):
             pending.write_text("", encoding="utf-8")
             return
@@ -711,31 +482,6 @@ class _WorkerMetaHarness(native_engines.MetaHarnessEngine):
         spec.update({"name": name, "file": f"agents/{name}.txt"})
         pending.write_text(json.dumps({"iteration": iteration, "candidates": [spec]}), encoding="utf-8")
 
-    def _validate(self, spec: dict[str, Any]) -> str | None:
-        """Check a candidate spec as the native engine does, and refuse a file that ``_pull`` does not copy.
-
-        An over-cap file left in the tree gets the size reason.
-
-        Args:
-            spec: One ``pending_eval.json`` candidate entry.
-
-        Returns:
-            A failure reason, or ``None`` when the candidate can be benchmarked.
-        """
-        failure = super()._validate(spec)
-        file = spec.get("file")
-        if failure not in (None, native_engines.CANDIDATE_MISSING) or not isinstance(file, str):
-            return failure
-        path = posixpath.normpath(file)
-        # ``_pull`` copies only these paths from the tree, so another path (an absolute one into ``agents/``
-        # included) could reach a stale local copy and not the tree's file.
-        if not path.startswith("agents/"):
-            return CANDIDATE_OUTSIDE_AGENTS
-        # ``_pull`` writes no local copy of an over-cap file, so the native check finds no file.
-        if failure == native_engines.CANDIDATE_MISSING and path in self._oversize:
-            return native_engines.CANDIDATE_TOO_LARGE
-        return failure
-
 
 class MetaHarnessEngine:
     """Run the pinned Meta-Harness loop in the worker engine loop."""
@@ -743,7 +489,7 @@ class MetaHarnessEngine:
     name = "meta_harness"
 
     def run(self, task: Task, server: EvalServer, ctx: EngineContext) -> Result:
-        """Run the unchanged loop, with its proposer sessions on the engine context, or in the native runtime.
+        """Run the unchanged loop, with each proposer session as one ``ctx.propose`` step.
 
         Args:
             task: Optimization inputs.
@@ -754,35 +500,29 @@ class MetaHarnessEngine:
             The frontier's best candidate and the loop's evidence.
 
         Raises:
-            ServiceError: When the context is not the worker engine loop's; when the run has a proposer setting
-                that the tool loop does not run, would expose the metric source, or the candidate is not one text;
-                or when a repository has a file at the workspace path.
+            ServiceError: When the context is not a repository run's in the worker engine loop, when the run would
+                expose the metric source, or when the repository has a file at the workspace path.
             BudgetExhaustedError: When no scorer call is left.
             RuntimeError: When the budget cannot score the seed on every case.
         """
-        missing = None in (ctx.call_model, ctx.run_command, ctx.put_files, ctx.read_file)
-        if missing or (ctx.repo_seed is not None and ctx.list_files is None):
-            raise ServiceError("Meta-Harness runs only on the worker engine loop.")
+        if ctx.repo_seed is None or None in (
+            ctx.proposer,
+            ctx.run_command,
+            ctx.put_files,
+            ctx.read_file,
+            ctx.list_files,
+        ):
+            raise ServiceError("Meta-Harness runs only on a repository run in the worker engine loop.")
         options = ctx.native_options
-        # The contract file's command makes a repository version; with no repository, it would edit nothing.
-        file_proposer = bool(
-            options is not None and (options.repo or {}).get("file_proposer") and ctx.repo_seed is not None
-        )
-        if options is not None:
-            # A setting that the run would drop fails the run.
-            loop_tools.refuse_unsupported_proposer(options, "Meta-Harness", file_proposer=file_proposer)
-        # A repository run's candidate is a tree id, so its seed is the visible seed tree.
-        seed_tree = None if ctx.repo_seed is None else loop_tools.repo_seed_tree(ctx, _REPO_LAB, "Meta-Harness")
-        if seed_tree is None and not task.str_mode:
-            raise ServiceError("Native agent engines require a single text candidate.")
+        # The candidate is a tree id, so the seed is the visible seed tree.
+        seed_tree = loop_tools.repo_seed_tree(ctx, _REPO_LAB, "Meta-Harness")
         payload = native_task_payload(self.name, task)
         # The native runtime checks the same document before it writes it into the box.
         assert_metric_absent(json.dumps(payload, default=side_info_json_default), task)
-        if seed_tree is not None:
-            payload["seed_candidate"] = seed_tree
+        payload["seed_candidate"] = seed_tree
         if server.remaining <= 0:
             raise BudgetExhaustedError("The native optimizer evaluation budget is exhausted.")
-        # Both modes sweep the seed on every case before any session, and a seed with no score fails the run.
+        # The loop sweeps the seed on every case before any session, and a seed with no score fails the run.
         # Not BudgetExhaustedError: an Auto lane has its own small allowance, and that error fails the whole Auto run.
         sweep = max(1, len(task.cases))
         if server.remaining < sweep:
@@ -804,8 +544,7 @@ class MetaHarnessEngine:
             sandbox=False,
             engine_config=engine_config,
         )
-        command = loop_tools.FileProposer(ctx, options, _REPO_LAB) if file_proposer and options is not None else None
-        worker = _WorkerMetaHarness(config, ctx, command)
+        worker = _WorkerMetaHarness(config, ctx)
         adapter = _UpstreamServer(server, list(task.cases), ctx)
         upstream = worker.run(UpstreamTask(**payload), adapter)
         # A best version with no finite mean, or with a crashed case, has no score (SKY-350, SKY-367, SKY-751).
