@@ -49,6 +49,27 @@ _SNAPSHOT_UNTRACKED_WORKSPACE = (
     "|| echo 'agent: could not snapshot the workspace for aider' >&2; "
     "fi; "
 )
+# Aider 0.86.2 reads these from the repository root in every run, and no
+# option turns that off: ``.env`` (loaded over the environment, so it beats the
+# config file and can replace the key or set ``AIDER_OPENAI_API_BASE``),
+# ``.aider.conf.yml`` (a default config that ``--config`` does not replace),
+# ``.aider.model.settings.yml`` (its ``extra_params`` can set ``api_base`` or
+# headers) and ``.aider.model.metadata.json``. The run moves them into the
+# harness folder and puts them back when Aider stops, also after a failure or a
+# stop signal, so the version tree does not change (SKY-1099). The folder is
+# emptied first, so a file left by a killed run never enters the repository.
+AIDER_REPO_CONFIG_FILES = (".env", ".aider.conf.yml", ".aider.model.settings.yml", ".aider.model.metadata.json")
+_HIDDEN_DIR = f'"${ENV_HARNESS_DIR}/aider/repo-files"'
+_HIDE_REPO_CONFIG = (
+    f"rm -rf {_HIDDEN_DIR} && mkdir -p {_HIDDEN_DIR} || exit 1; "
+    "_aider_restore() { "
+    f"for _f in {' '.join(AIDER_REPO_CONFIG_FILES)}; do "
+    f'if [ -e {_HIDDEN_DIR}/"$_f" ] || [ -L {_HIDDEN_DIR}/"$_f" ]; then '
+    f'rm -rf "./$_f"; mv {_HIDDEN_DIR}/"$_f" "./$_f"; fi; done; }}; '
+    "trap _aider_restore EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; "
+    f"for _f in {' '.join(AIDER_REPO_CONFIG_FILES)}; do "
+    f'if [ -e "./$_f" ] || [ -L "./$_f" ]; then mv "./$_f" {_HIDDEN_DIR}/"$_f" || exit 1; fi; done; '
+)
 # Every Aider option also reads an ``AIDER_*`` variable, so these hold even
 # when the run replaces the built-in command or config. A protected sandbox has
 # no route to the internet: no analytics, update check, release notes or URL
@@ -147,8 +168,12 @@ def _aider_launch(model: str, gateway: GatewayConfig, *, reasoning_effort: str |
         files={AIDER_CONFIG_FILE: _aider_config(gateway, reasoning_effort)},
         run_command=(
             f"{_AIDER_PATH}; {_SNAPSHOT_UNTRACKED_WORKSPACE}"
+            # The subshell scopes the restore trap to this run. Aider copies
+            # ``--openai-api-key`` into the environment after it loads ``.env``.
+            f"( {_HIDE_REPO_CONFIG}"
             f'OPENAI_API_KEY="${ENV_API_KEY}" aider --config "${ENV_HARNESS_DIR}/{AIDER_CONFIG_FILE}" '
-            f'--model "{_LITELLM_PREFIX}${ENV_MODEL}" --message-file "${ENV_PROMPT_FILE}"'
+            f'--openai-api-key "${ENV_API_KEY}" '
+            f'--model "{_LITELLM_PREFIX}${ENV_MODEL}" --message-file "${ENV_PROMPT_FILE}" )'
         ),
         env=_base_env(model, gateway),
         parse_output=parse_plain_output,
