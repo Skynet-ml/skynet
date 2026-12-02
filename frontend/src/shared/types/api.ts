@@ -300,15 +300,13 @@ export interface RunBillingOutcome {
 // Mirrors `backend/core/models/blackbox.py`. Scores are raw floats on whatever
 // scale the user's scorer returns — never percentages.
 
-/** A candidate is one text, or a dict of named parts (GEPA / meta_harness only). */
+/** A candidate is one text, or a dict of named parts. */
 export type BlackboxCandidate = string | Record<string, string>;
 
 export type BlackboxEngineId =
   | "gepa"
   | "best_of_n"
   | "autoresearch"
-  | "meta_harness"
-  | "autosaddler"
   | "shinka_evolve";
 export type BlackboxHarness =
   | "pi"

@@ -99,8 +99,6 @@ const OPTIMIZER_CHOICES: readonly OptimizerChoice[] = [
   "gepa",
   "best_of_n",
   "autoresearch",
-  "meta_harness",
-  "autosaddler",
   "shinka_evolve",
 ];
 
@@ -116,12 +114,14 @@ function engineKnobs(source: Record<string, unknown>): Partial<OptimizerSlice> {
   // the server filled in is not a pick either: the clone drops it with its
   // mark, so a CLI the user picks later is not sent as filled in. A run has
   // no tool-call cap and no no-score time now, so a clone of an older run
-  // drops both (SKY-1034).
+  // drops both (SKY-1034). No engine reads a candidate count and the wizard
+  // has no field to clear it, so a clone drops that too (SKY-1105).
   if (isRecord(source.proposer)) {
     const {
       host_cli_auto: hostCliAuto,
       max_tool_calls: _maxToolCalls,
       max_no_eval_seconds: _maxNoEvalSeconds,
+      max_candidates_per_iter: _maxCandidatesPerIter,
       ...proposer
     } = source.proposer;
     if (hostCliAuto === true) delete proposer.host_cli;

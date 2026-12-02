@@ -1,4 +1,4 @@
-Un moteur est la méthode de recherche qui propose de nouvelles versions de votre dépôt. Skynet a six moteurs natifs et **Auto**. Tous les moteurs travaillent sur des dépôts. Cette page explique ce que fait chacun, quand le choisir et quels paramètres il a.
+Un moteur est la méthode de recherche qui propose de nouvelles versions de votre dépôt. Skynet a quatre moteurs natifs et **Auto**. Tous les moteurs travaillent sur des dépôts. Cette page explique ce que fait chacun, quand le choisir et quels paramètres il a.
 
 Lisez d'abord [Fonctionnement de l'optimisation](/docs/concepts/optimization) si vous ne savez pas quel moteur convient à votre tâche.
 
@@ -10,8 +10,6 @@ Lisez d'abord [Fonctionnement de l'optimisation](/docs/concepts/optimization) si
 | GEPA         | Non                                       | Non                      |
 | Best-of-N    | Non                                       | Non                      |
 | AutoResearch | Oui                                       | Non                      |
-| Meta-Harness | Oui                                       | Oui                      |
-| AutoSaddler  | Oui                                       | Oui                      |
 | ShinkaEvolve | Non. Il a son propre paramètre d'éditeur. | Oui                      |
 
 L'assistant signale GEPA et Auto comme des optimiseurs qui utilisent le texte de retour de votre évaluateur.
@@ -20,7 +18,7 @@ L'assistant signale GEPA et Auto comme des optimiseurs qui utilisent le texte de
 
 Auto est l'option par défaut pour chaque exécution. Il fonctionne en deux phases :
 
-1. Il explore avec GEPA, AutoResearch, Meta-Harness, AutoSaddler et ShinkaEvolve.
+1. Il explore avec GEPA, AutoResearch et ShinkaEvolve.
 2. Il poursuit GEPA à partir de la meilleure version trouvée pendant l'exploration.
 
 **Choisissez-le quand** vous ne savez pas quel moteur convient. C'est le meilleur point de départ.
@@ -43,18 +41,6 @@ Un agent de code mène des cycles de recherche. Il modifie, note et conserve ce 
 
 **Choisissez-le quand** une bonne modification demande plusieurs étapes d'investigation.
 
-## Meta-Harness
-
-Un agent de code propose un lot de candidats à chaque itération. Il s'appuie sur l'historique complet des candidats et de leurs scores.
-
-**Choisissez-le quand** vous voulez un agent qui apprend de l'historique de toutes les tentatives précédentes. Utilisez **Candidats par itération** pour définir la taille du lot.
-
-## AutoSaddler
-
-Un agent de code lit le retour de votre évaluateur et corrige la version. Skynet ne conserve que les correctifs qu'une nouvelle exécution de l'évaluateur confirme.
-
-**Choisissez-le quand** le retour de votre évaluateur pointe des défauts clairs et localisés.
-
 ## ShinkaEvolve
 
 « Fait évoluer de nombreuses versions dans des îles parallèles et apprend quels modèles les améliorent le plus. » C'est une recherche évolutionnaire sur une population de candidats, avec des mutations et des croisements écrits par un modèle.
@@ -68,18 +54,17 @@ Un agent de code lit le retour de votre évaluateur et corrige la version. Skyne
 | Paramètre                        | Par défaut  | Plage                                                           |
 | -------------------------------- | ----------- | --------------------------------------------------------------- |
 | Exécutions du scoreur max.       | 200         | 1 à 100000                                  |
-| Itérations max.                  | Désactivé   | 1 à 1000. Uniquement Meta-Harness, AutoSaddler et ShinkaEvolve. |
+| Itérations max.                  | Désactivé   | 1 à 1000. Uniquement ShinkaEvolve. |
 
 Une exécution de l'évaluateur correspond à un appel de votre évaluateur sur un cas. La notation finale de la version de départ et de la version gagnante ne compte pas dans **Exécutions du scoreur max.**
 
 ### Paramètres de l'agent de code
 
-Ces paramètres s'appliquent à AutoResearch, Meta-Harness et AutoSaddler.
+Ces paramètres s'appliquent à AutoResearch.
 
 | Paramètre                          | Par défaut | Plage                                                    |
 | ---------------------------------- | ---------- | -------------------------------------------------------- |
 | Agent de code                      | Pi         | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, commande personnalisée |
-| Candidats par itération            | 3          | 1 à 8. |
 
 ### Paramètres de ShinkaEvolve
 

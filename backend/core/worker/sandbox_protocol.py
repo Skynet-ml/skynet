@@ -30,8 +30,7 @@ SANDBOX_PROTOCOL = 30
 # Protocol 18 (SKY-753) added ``proposer.host_cli_auto``, and the image runs the
 # contract file's ``[proposer] entry`` and ``setup``. An older image ignores the
 # staged snapshot's ``file_proposer`` and runs the entry as a plain custom
-# command: it skips ``setup`` and ``ASCENT_TASK``, and AutoSaddler reflect
-# sessions get no default agent. The worker refuses every image before 18 for
+# command: it skips ``setup`` and ``ASCENT_TASK``. The worker refuses every image before 18 for
 # a run with a file proposer.
 # Protocol 19 (SKY-738) added ``scorer.command_metric`` and runs the contract
 # file's ``[metric] entry``. A run with the default entry reads the same on an

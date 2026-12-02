@@ -8,12 +8,7 @@ import { resolveOptimizer, type OptimizerChoice } from "@/shared/types/unified-r
  */
 export function usesNativeProposer(choice: OptimizerChoice): boolean {
   const resolved = resolveOptimizer(choice);
-  return (
-    resolved === "auto" ||
-    resolved === "meta_harness" ||
-    resolved === "autoresearch" ||
-    resolved === "autosaddler"
-  );
+  return resolved === "auto" || resolved === "autoresearch";
 }
 
 /**
@@ -65,26 +60,13 @@ export function proposerHeader(
     : { labelKey: "submit.v2.optimizer.proposer.harness_default" };
 }
 
-/** Which engine-specific proposer knobs the choice exposes; black-box Auto may run any engine. */
-export function proposerKnobs(choice: OptimizerChoice): { candidates: boolean; ralph: boolean } {
-  const resolved = resolveOptimizer(choice);
-  const auto = resolved === "auto";
-  return {
-    candidates: auto || resolved === "meta_harness",
-    ralph: auto || resolved === "autoresearch",
-  };
-}
-
 /** Whether the resolved engine honours `budget.max_iterations`. */
 export function supportsIterationLimit(choice: OptimizerChoice): boolean {
-  const resolved = resolveOptimizer(choice);
-  return (
-    resolved === "meta_harness" || resolved === "autosaddler" || resolved === "shinka_evolve"
-  );
+  return resolveOptimizer(choice) === "shinka_evolve";
 }
 
-/** Black-box Auto explores with five engines and then continues the leader: one scorer run each at least. */
-export const AUTO_MIN_SCORER_RUNS = 6;
+/** Black-box Auto explores with three engines and then continues the leader: one scorer run each at least. */
+export const AUTO_MIN_SCORER_RUNS = 4;
 
 /** The smallest scorer-run budget the resolved optimizer can spend. */
 export function minScorerRuns(choice: OptimizerChoice): number {

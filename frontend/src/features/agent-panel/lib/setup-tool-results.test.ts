@@ -38,7 +38,7 @@ test("the optimizer catalog keeps each option and the shared contract", () => {
       options: [
         { id: "gepa", available: true, unavailable_reason: null, needs_reflection_model: true },
         {
-          id: "meta_harness",
+          id: "shinka_evolve",
           available: false,
           unavailable_reason: "No sandbox",
           needs_reflection_model: false,
@@ -54,7 +54,7 @@ test("the optimizer catalog keeps each option and the shared contract", () => {
     options: [
       { id: "gepa", available: true, unavailableReason: "", needsReflection: true },
       {
-        id: "meta_harness",
+        id: "shinka_evolve",
         available: false,
         unavailableReason: "No sandbox",
         needsReflection: false,

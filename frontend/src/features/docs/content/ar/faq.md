@@ -10,7 +10,7 @@ Skynet منصة تحسّن المستودعات وفق بياناتك ومُقي
 
 Skynet هو Optimize Anything: كل تشغيل يحسّن مستودعًا. استخدم مستودع GitHub أو GitLab أو Bitbucket موجودًا لديك، أو دع Skynet ينشئ مستودعًا جديدًا من مهمتك وبياناتك. يمكن للكود استخدام أي مكتبة.
 
-تعمل كل المحرّكات على المستودعات: GEPA وBest-of-N وMeta-Harness وAutoResearch وAutoSaddler وShinkaEvolve.
+تعمل كل المحرّكات على المستودعات: GEPA وBest-of-N وAutoResearch وShinkaEvolve.
 
 **Auto** هو الخيار الافتراضي. يستكشف بعدة محرّكات، ثم يتابع GEPA من أفضل نسخة. اقرأ [كيف يعمل التحسين](/docs/concepts/optimization) و[المحرّكات](/docs/concepts/engines).
 

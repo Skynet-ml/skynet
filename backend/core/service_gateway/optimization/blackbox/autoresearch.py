@@ -198,7 +198,7 @@ class _UpstreamServer:
             raw.append(score)
             infos[eid] = info
             if trial is not None and math.isfinite(score):
-                # The run log gets the same events as from the native runner and the Meta-Harness port.
+                # The run log gets the same events as from the native runner.
                 logger.info(
                     "Candidate %s scored %.4f on case %s",
                     trial,

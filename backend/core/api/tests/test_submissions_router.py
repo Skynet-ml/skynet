@@ -22,6 +22,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.byok_vault import ProviderKeyVault
 from ...config import Settings
+from ...models.blackbox import ENGINE_RETIRED
 from ...models.common import ModelConfig
 from ...service_gateway.optimization.blackbox import service as _bb_service
 from ...storage.models import Base, BillingCustomerModel, BillingProviderKeyModel, WalletLedgerModel
@@ -149,6 +150,42 @@ def test_byok_only_refusal_wins_over_an_empty_wallet(
 
     assert resp.status_code == status, resp.text
     assert resp.json()["code"] == code
+    assert store.created_ids() == []
+
+
+@pytest.mark.parametrize("engine", ["meta_harness", "autosaddler"])
+def test_a_run_that_names_a_removed_engine_gets_a_422(monkeypatch: pytest.MonkeyPatch, engine: str) -> None:
+    """A submit that names a removed engine fails with the removal message and starts no job (SKY-1105).
+
+    Args:
+        monkeypatch: Pytest fixture used by the API client factory.
+        engine: The removed engine id that an old client sends.
+    """
+    store = _FakeJobStore()
+    client = make_client(store, monkeypatch=monkeypatch)
+    body = {
+        "name": "repo-run",
+        "objective": "Make the tests pass.",
+        "recipe": "repo",
+        "scorer": {"kind": "python", "metric_code": "def score(repo_path, case=None):\n    return 1.0"},
+        "strategy": {"mode": "single", "engine": engine},
+        "target": {
+            "kind": "repo",
+            "repo": {
+                "provider": "github",
+                "repository": "example/site",
+                "branch": "main",
+                "commit": "0" * 40,
+                "editable_paths": ["src"],
+            },
+        },
+        "reflection_model_config": {"name": "openai/gpt-4o"},
+    }
+
+    resp = client.post("/blackbox/run", json=body)
+
+    assert resp.status_code == 422, resp.text
+    assert ENGINE_RETIRED in resp.text
     assert store.created_ids() == []
 
 
@@ -579,7 +616,7 @@ def test_blackbox_engine_catalog_resolves_availability_for_a_repository(monkeypa
     assert catalog.json()["target_kind"] == "repo"
     assert catalog.json()["sandbox_available"] is True
     by_id = {engine["id"]: engine for engine in catalog.json()["engines"]}
-    assert list(by_id) == ["gepa", "best_of_n", "autoresearch", "meta_harness", "autosaddler", "shinka_evolve"]
+    assert list(by_id) == ["gepa", "best_of_n", "autoresearch", "shinka_evolve"]
     assert by_id["gepa"]["available"] is True
     assert by_id["gepa"]["checkpoint_recovery_supported"] is True
     assert by_id["gepa"]["checkpoint_recovery_reason"] is None
@@ -587,8 +624,7 @@ def test_blackbox_engine_catalog_resolves_availability_for_a_repository(monkeypa
     assert by_id["autoresearch"]["unavailable_reason"] is None
     assert by_id["autoresearch"]["checkpoint_recovery_supported"] is False
     assert "does not expose" in by_id["autoresearch"]["checkpoint_recovery_reason"]
-    assert by_id["meta_harness"]["available"] is True
-    assert catalog.json()["auto_engines"] == ["gepa", "autoresearch", "meta_harness", "autosaddler", "shinka_evolve"]
+    assert catalog.json()["auto_engines"] == ["gepa", "autoresearch", "shinka_evolve"]
     assert catalog.json()["auto_available"] is True
     assert catalog.json()["auto_unavailable_reason"] is None
     assert catalog.json()["auto_checkpoint_recovery_supported"] is False
@@ -619,8 +655,8 @@ def test_blackbox_engine_catalog_surfaces_the_missing_sandbox_reason(monkeypatch
     assert resp.json()["sandbox_available"] is False
     assert resp.json()["sandbox_reason"] == "no sandbox here"
     by_id = {engine["id"]: engine for engine in resp.json()["engines"]}
-    assert by_id["meta_harness"]["available"] is True
-    assert by_id["meta_harness"]["unavailable_reason"] is None
+    assert by_id["shinka_evolve"]["available"] is True
+    assert by_id["shinka_evolve"]["unavailable_reason"] is None
     assert by_id["gepa"]["available"] is True
 
 
@@ -640,14 +676,14 @@ def test_blackbox_engine_catalog_checks_the_managed_sandbox(monkeypatch: pytest.
 
     catalog = client.get("/blackbox/engines").json()
 
-    assert catalog["auto_engines"] == ["gepa", "autoresearch", "meta_harness", "autosaddler", "shinka_evolve"]
+    assert catalog["auto_engines"] == ["gepa", "autoresearch", "shinka_evolve"]
     assert catalog["auto_available"] is False
     assert "Managed sandbox is missing" in catalog["auto_unavailable_reason"]
     assert catalog["proposer_runtimes"][0]["available"] is False
     by_id = {engine["id"]: engine for engine in catalog["engines"]}
     assert by_id["gepa"]["available"] is True
     assert by_id["autoresearch"]["available"] is False
-    assert by_id["meta_harness"]["available"] is False
+    assert by_id["shinka_evolve"]["available"] is False
 
 
 @pytest.mark.parametrize("target", ["text", "agent", "robot"])

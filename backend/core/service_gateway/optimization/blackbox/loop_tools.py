@@ -11,11 +11,10 @@ committed command step. :class:`HarnessProposer` gives an engine that step as
 ``ctx.propose`` and ``ctx.propose_in_lab``, with the step's model spend. The
 engine keeps its own search and lab state.
 
-Only a run with no repository seed still runs Meta-Harness (SKY-722) and
-AutoResearch (SKY-725) proposer sessions as tool loops on the engine context.
-Those loops use the budget view, the tool-loop refusal, the command run, the
-model retry, the output cut and the prompt byte measure here, and bound the
-prompt in UTF-8 bytes, as SKY-722 decided.
+A proposer session that runs as a tool loop on the engine context uses the
+budget view, the tool-loop refusal, the command run, the model retry, the
+output cut and the prompt byte measure here. It bounds the prompt in UTF-8
+bytes, as SKY-722 decided.
 """
 
 from __future__ import annotations
@@ -36,7 +35,6 @@ from ....models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_ENGINE_GEPA,
-    BLACKBOX_ENGINE_META_HARNESS,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
     BlackboxProposer,
@@ -242,8 +240,6 @@ def _refused_text(text: str) -> bool:
 
 def openai_call(call: Mapping[str, Any]) -> dict[str, Any]:
     """Give one flat tool call of the engine loop in the OpenAI form that the next prompt's history holds.
-
-    The AutoSaddler port (SKY-723) sends the same form, so every port sends one transcript shape.
 
     Args:
         call: The flat ``{"id", "name", "arguments"}`` call.
@@ -495,14 +491,13 @@ def _run_command(ctx: EngineContext, tree: str, command: str) -> tuple[str, str]
     return json.dumps(output, ensure_ascii=False), tree
 
 
-# Only AutoResearch reads ralph, and only Meta-Harness reads max_candidates_per_iter; an Auto run has both lanes.
-_LOOP_KNOB_ENGINES = {
-    "max_candidates_per_iter": frozenset({BLACKBOX_ENGINE_META_HARNESS}),
-    "ralph": frozenset({BLACKBOX_ENGINE_AUTORESEARCH}),
-}
+# Only AutoResearch reads ralph; an Auto run has an AutoResearch lane. No engine reads max_candidates_per_iter
+# (SKY-1105), so it is not here: staging ignores the value that older runs stored, so their clones and continuous
+# re-runs still start, as with max_tool_calls (SKY-1034).
+_LOOP_KNOB_ENGINES = {"ralph": frozenset({BLACKBOX_ENGINE_AUTORESEARCH})}
 # The submit wizard sends these values in every run (frontend/src/features/submit/lib/wizard-v2.ts), and a run
 # request can leave a value unset, so only another value is a choice that an engine would drop.
-_DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,)}
+_DEFAULT_LOOP_KNOBS = {"ralph": (True,)}
 
 
 # The engines whose repository runs write each version as a harness step (SKY-1090). The other engines run their
@@ -512,7 +507,6 @@ HARNESS_STEP_ENGINES = frozenset(
         BLACKBOX_ENGINE_AUTORESEARCH,
         BLACKBOX_ENGINE_BEST_OF_N,
         BLACKBOX_ENGINE_GEPA,
-        BLACKBOX_ENGINE_META_HARNESS,
         BLACKBOX_ENGINE_SHINKA_EVOLVE,
     }
 )
@@ -521,8 +515,8 @@ HARNESS_STEP_ENGINES = frozenset(
 def runs_harness_step(engine: str | None) -> bool:
     """Tell whether a run takes the harness step's settings: a ``[proposer] entry``, a harness and its commands.
 
-    An Auto run takes none yet: its ShinkaEvolve lane fails at start with a ``[proposer] entry``, and its AutoSaddler
-    lane ignores the settings. Its AutoResearch, GEPA and Meta-Harness lanes still run the default harness.
+    An Auto run takes none yet: its ShinkaEvolve lane fails at start with a ``[proposer] entry``. Its AutoResearch
+    and GEPA lanes still run the default harness.
     SKY-1097 (Auto lanes) turns the settings on for Auto.
 
     Args:
@@ -762,8 +756,8 @@ class FileProposer:
     :func:`.harness.harness_entry` script of the run's registered harness. The command starts on the parent's
     tree with the engine's lab folder over it, and ``ASCENT_TASK`` names the task file there. The tree it leaves, without the lab folder and without the files that ``[proposer] setup``
     added, is the new version, so the command needs no ``eval.sh`` or ``save.sh``. Each command is one committed
-    ``command`` step, so a resume replays it. A failed command gives no version. Meta-Harness then goes on to
-    its next iteration; AutoResearch's native stop rule ends the run, because the round spent nothing.
+    ``command`` step, so a resume replays it. A failed command gives no version. AutoResearch's native stop rule
+    then ends the run, because the round spent nothing.
     """
 
     def __init__(self, ctx: EngineContext, options: NativeOptions, lab: str) -> None:
@@ -901,7 +895,7 @@ class FileProposer:
         Returns:
             The version's tree id, or ``None`` when a box could not remove the paths. The entry command can write
             a path that ``rm`` cannot remove, so a warning names the failure and the run does not stop with an
-            error: Meta-Harness goes on to its next iteration, and AutoResearch ends the run as its stop rule says.
+            error: AutoResearch ends the run as its stop rule says.
         """
         if tree == start:
             return parent

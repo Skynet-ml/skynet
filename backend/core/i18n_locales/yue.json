@@ -217,8 +217,6 @@
     "dataset.split.rationale.best_of_n.pooled": "數據集極細（共 {total} 個範例）。Best-of-N 唔會訓練，只會喺同一個集合上同每個候選版本評分，所以全部範例都會放入呢個集合，並同時當作保留集使用。",
     "dataset.split.rationale.large": "數據集較大（共 {total} 個範例）。已將驗證集上限設為 {val_count} 個範例，測試集設為 {test_count} 個範例——足夠維持穩定分數，同時唔會浪費最佳化時間。",
     "dataset.split.rationale.medium": "數據集中等大小（共 {total} 個範例）。採用 60/20/20 比例劃分——三個子集各自都有足夠嘅範例。",
-    "dataset.split.rationale.meta_harness.holdout": "Meta-Harness 會用同一方式喺訓練集同驗證集嘅案例上運行代理，所以兩者會合併：{train_count} 個範例推動最佳化，另外 {test_count} 個會留起做測試集，用嚟核實最終勝出嘅版本。",
-    "dataset.split.rationale.meta_harness.pooled": "數據集極細（共 {total} 個範例）。Meta-Harness 會用同一方式喺訓練集同驗證集嘅案例上運行代理，所以全部範例都會合併成一個池，並同時當作保留集使用。",
     "dataset.split.rationale.small": "數據集較細（共 {total} 個範例）。已分配 80% 作為訓練集同 20% 作為驗證集，等 GEPA 能夠為每個候選方案取得穩定分數；範例數量唔足以分拆獨立嘅測試集。",
     "dataset.split.rationale.tiny": "數據集極細（共 {total} 個範例）。數量唔足以分拆獨立嘅驗證/測試集——GEPA 會用晒全部範例進行訓練，並喺最佳化期間重複使用佢哋嚟做評判。",
     "filter.invalid_optimization_type": "無效嘅最佳化類型篩選條件「{value}」。允許嘅值：{allowed}",

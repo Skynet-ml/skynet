@@ -226,8 +226,6 @@
     "dataset.split.rationale.best_of_n.pooled": "数据集非常小（{total} 个样例）。Best-of-N 从不训练，它在单一集合上为每个候选评分，因此所有样例都进入该集合，并同时作为留出集使用。",
     "dataset.split.rationale.large": "数据集较大（{total} 个样例）。已将验证集上限设为 {val_count} 个、测试集上限设为 {test_count} 个样例——足以获得稳定的分数，又不浪费优化时间。",
     "dataset.split.rationale.medium": "数据集为中等规模（{total} 个样例）。采用 60/20/20 划分——三个集合各自都有足够的样例。",
-    "dataset.split.rationale.meta_harness.holdout": "Meta-Harness 会在训练集和验证集的用例上同样运行智能体，因此二者会被合并：{train_count} 个样例驱动优化，另有 {test_count} 个作为测试集留出，用于检验最终胜出的版本。",
-    "dataset.split.rationale.meta_harness.pooled": "数据集非常小（{total} 个样例）。Meta-Harness 会在训练集和验证集的用例上同样运行智能体，因此所有样例汇入同一个池子，并同时作为留出集使用。",
     "dataset.split.rationale.small": "数据集较小（{total} 个样例）。已将 80% 分配给训练集、20% 分配给验证集，使 GEPA 能为每个候选项获得稳定的分数；样例不足以再划分出单独的测试集。",
     "dataset.split.rationale.tiny": "数据集非常小（{total} 个样例）。不足以划分出单独的验证集/测试集——GEPA 将在所有样例上进行训练，并在优化期间复用它们作为评判依据。",
     "filter.invalid_optimization_type": "优化类型筛选条件 '{value}' 无效。允许的取值：{allowed}",

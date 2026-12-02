@@ -1,9 +1,7 @@
-"""Exercise the Meta-Harness and AutoResearch prompts, evidence and stop rules."""
+"""Exercise the AutoResearch prompts, evidence and stop rules, and the shared engine helpers."""
 
 from __future__ import annotations
 
-import hashlib
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,15 +28,6 @@ def _config(engine: str, **engine_config: Any) -> OptimizeAnythingConfig:
     return OptimizeAnythingConfig(engine=engine, max_evals=10, engine_config={"model": "claude-test", **engine_config})
 
 
-def test_pinned_prompts_match_upstream_checksums() -> None:
-    """Refuse to run on prompt files that differ from the pinned upstream revisions."""
-    probe = OptimizeAnythingConfig(engine="meta_harness", engine_config={"model": "probe"})
-    assert native_engines.MetaHarnessEngine(probe).skill()
-    for relative, digest in native_engines.ASSET_CHECKSUMS.items():
-        text = (native_engines.PROMPTS_DIR / relative).read_text(encoding="utf-8")
-        assert hashlib.sha256(text.encode("utf-8")).hexdigest() == digest
-
-
 def test_adapt_fails_loudly_on_drifted_or_ambiguous_snippets() -> None:
     """Every substitution must match exactly once so a pin bump cannot silently change meaning."""
     assert native_engines.adapt("one two three", [("two", "2"), ("one", "three", "all")]) == "all"
@@ -50,45 +39,13 @@ def test_adapt_fails_loudly_on_drifted_or_ambiguous_snippets() -> None:
         native_engines.adapt("one two", [("two", "one", "x")])
 
 
-def test_adapted_prompts_replace_the_upstream_domains() -> None:
-    """The nanochat and memory-system wording gives way to the evaluator and candidate files."""
-    skill = native_engines.MetaHarnessEngine(_config("meta_harness", max_candidates_per_iter=2)).skill()
-    assert "2 new candidates" in skill
-    assert "CANDIDATES: <name1>, <name2>" in skill
-    assert "agents/<name>.txt" in skill
-    assert "MemorySystem" not in skill
-    assert "dataset" not in skill.lower()
-    # SKY-750: a minimize run's avg_val is negative, so the note sits beside the val.json description.
-    assert "`infos`). " + native_engines._SCALE_NOTE in skill
+def test_the_autoresearch_brief_names_the_eval_script_and_the_budget_marker() -> None:
+    """The AutoResearch brief tells the agent how to score a file and how a budget stop looks."""
     brief = native_engines.AutoResearchEngine(_config("autoresearch"))
     brief.example_ids = ["a"]
     text = brief._brief()
     assert "./eval.sh <file> <example_id>" in text
     assert "BUDGET_EXHAUSTED" in text
-
-
-def test_meta_harness_refuses_a_candidate_file_over_its_byte_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A candidate file over ``MAX_CANDIDATE_BYTES`` is too large; a file at the cap passes the size check.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-        monkeypatch: Pytest's monkeypatch.
-    """
-    monkeypatch.setattr(native_engines, "MAX_CANDIDATE_BYTES", 10)
-    config = _config("meta_harness")
-    config.run_dir = str(tmp_path / "run")
-    engine = native_engines.MetaHarnessEngine(config)
-    agents = engine.work_dir / "agents"
-    agents.mkdir(parents=True)
-    (agents / f"big{engine.suffix}").write_text("x" * 11)
-    (agents / f"fits{engine.suffix}").write_text("x" * 10)
-
-    assert engine._validate({"name": "big", "file": f"agents/big{engine.suffix}"}) == native_engines.CANDIDATE_TOO_LARGE
-    assert engine._validate({"name": "fits", "file": f"agents/fits{engine.suffix}"}) != (
-        native_engines.CANDIDATE_TOO_LARGE
-    )
 
 
 def test_autoresearch_directives_follow_the_evidence(tmp_path: Path) -> None:
@@ -220,60 +177,6 @@ def test_repo_gepa_reflection_shows_each_named_score_with_its_feedback() -> None
     assert "two failing" in text
 
 
-class _NamedCostServer:
-    """Answer ``evaluate_examples`` with a fixed score and one minimize ``cost_usd`` named score per version."""
-
-    def __init__(self, costs: dict[str, float]) -> None:
-        """Keep each version's raw cost.
-
-        Args:
-            costs: Raw ``cost_usd`` of each candidate text.
-        """
-        self.costs = costs
-
-    def evaluate_examples(self, candidate: str, example_ids: Any = None) -> tuple[float, dict[str, Any]]:
-        """Score a version 0.5 with its raw cost, marked minimize as the eval server marks it.
-
-        Args:
-            candidate: The candidate text.
-            example_ids: Unused; the version is scored on one case, ``e1``.
-
-        Returns:
-            The mean score and the per-case scores and side info.
-        """
-        cost = {"score": self.costs[candidate], "feedback": "spend", "direction": "minimize"}
-        side_info = {"scores": {"cost_usd": cost, "recall": {"score": 0.9, "feedback": ""}}}
-        return 0.5, {"scores": {"e1": 0.5}, "infos": {"e1": side_info}}
-
-    def log_progress(self, score: float, candidate: str) -> None:
-        """Ignore progress; the test reads the written files.
-
-        Args:
-            score: The version's score.
-            candidate: The candidate text.
-        """
-
-
-def test_the_lowest_minimize_named_score_leads_its_column(tmp_path: Path) -> None:
-    """Of three versions, the lowest raw cost leads ``score:cost_usd``; val.json shows the raw cost (SKY-775)."""
-    engine = native_engines.MetaHarnessEngine(_config("meta_harness"))
-    engine.logs_dir = tmp_path
-    engine.example_ids = ["e1"]
-    server = _NamedCostServer({"a": 0.06, "b": 0.02, "c": 0.04})
-
-    for name in ("a", "b", "c"):
-        engine._benchmark(server, name, name)  # type: ignore[arg-type]
-    engine._write_frontier()
-
-    frontier = json.loads((tmp_path / "frontier_val.json").read_text())
-    assert frontier["score:cost_usd"] == {"system": "b", "val_accuracy": -0.02}
-    table = {name: entry["scores"] for name, entry in engine.results.items()}
-    assert native_engines.pareto_front(table, {"a": 0.5, "b": 0.5, "c": 0.5}) == ["b"]
-    shown = json.loads((tmp_path / "results" / "b" / "val.json").read_text())["named_scores"]
-    assert shown["cost_usd"] == {"score": 0.02, "feedback": "spend", "direction": "minimize"}
-    assert shown["recall"] == {"score": 0.9, "feedback": ""}
-
-
 def test_the_brief_and_columns_say_lower_is_better_for_a_minimize_named_score() -> None:
     """The agent reads that a lower-is-better column holds the negated value (SKY-775)."""
     columns, notes = native_engines.named_score_columns(
@@ -331,12 +234,3 @@ def test_the_state_table_marks_a_minimize_named_column_as_negated(tmp_path: Path
     assert "| `score:cost_usd` (lower is better, negated) | -0.06" in state
     assert "| `score:recall` | 0.8" in state
     assert "`score:recall` (lower" not in state
-
-
-def test_the_meta_harness_skill_says_val_json_named_scores_are_raw() -> None:
-    """The skill says val.json named scores are raw while the frontier columns are engine scale (SKY-775)."""
-    skill = native_engines.MetaHarnessEngine(_config("meta_harness")).skill()
-
-    assert "each `named_scores` value in val.json is the metric's raw value and follows its `direction`" in skill
-    assert '`"direction": "minimize"` is better when lower' in skill
-    assert "`frontier_val.json` columns are on the engine scale (higher is better)" in skill

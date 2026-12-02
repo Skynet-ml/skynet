@@ -188,10 +188,11 @@ const LEGACY_REPO_RUN = {
   extra_reflection_model_configs: [],
 };
 
-// A run has no tool-call cap and no no-score time, so a clone drops the ones an older run stored.
+// A run has no tool-call cap, no no-score time and no candidate count, so a clone drops the ones an older run stored.
 const {
   max_tool_calls: _maxToolCalls,
   max_no_eval_seconds: _maxNoEvalSeconds,
+  max_candidates_per_iter: _maxCandidatesPerIter,
   ...CLONED_PROPOSER
 } = LEGACY_REPO_RUN.proposer;
 
@@ -242,6 +243,13 @@ test("a clone of a run without a stored harness picks none, so the file's propos
   assert.equal("harness" in slices.optimizer.proposer, false);
   assert.equal("max_tool_calls" in slices.optimizer.proposer, false);
   assert.equal("max_no_eval_seconds" in slices.optimizer.proposer, false);
+});
+
+test("a clone drops a stored candidate count, which no engine reads and the wizard cannot clear", () => {
+  const proposer = { ...LEGACY_REPO_RUN.proposer, max_candidates_per_iter: 5 };
+  const slices = cloneToSlices({ ...LEGACY_REPO_RUN, proposer });
+  assert.ok(slices.optimizer.proposer);
+  assert.equal("max_candidates_per_iter" in slices.optimizer.proposer, false);
 });
 
 test("a clone drops a host CLI the server filled in, with its mark, and keeps a picked one", () => {

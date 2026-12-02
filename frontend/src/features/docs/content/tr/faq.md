@@ -10,7 +10,7 @@ Skynet, depoları kendi verilerinize ve puanlayıcınıza göre optimize eden bi
 
 Skynet, Optimize Anything'dir: her çalıştırma bir depoyu optimize eder. Elinizde olan bir GitHub, GitLab veya Bitbucket deposunu kullanın veya Skynet'in görevinizden ve verinizden yeni bir depo oluşturmasına izin verin. Kod herhangi bir kütüphaneyi kullanabilir.
 
-Her motor depolar üzerinde çalışır: GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler ve ShinkaEvolve.
+Her motor depolar üzerinde çalışır: GEPA, Best-of-N, AutoResearch ve ShinkaEvolve.
 
 **Auto** varsayılandır. Birkaç motorla keşif yapar, ardından en iyi sürümden GEPA ile devam eder. [Optimizasyon nasıl çalışır](/docs/concepts/optimization) ve [Motorlar](/docs/concepts/engines) sayfalarını okuyun.
 

@@ -72,7 +72,7 @@ Every engine works on repositories:
 - **Auto** is the default. It tries several engines, then continues GEPA from the best version.
 - **GEPA** evolves versions by reflection and keeps a Pareto front.
 - **Best-of-N** asks the reflection model for independent proposals and keeps the best one.
-- **AutoResearch**, **Meta-Harness**, **AutoSaddler** and **ShinkaEvolve** use a coding agent to propose versions.
+- **AutoResearch** and **ShinkaEvolve** use a coding agent to propose versions.
 
 The engines change only the files in the paths that you allow. Read [Engines](/docs/concepts/engines) for each engine and its settings.
 
@@ -80,7 +80,7 @@ The engines change only the files in the paths that you allow. Read [Engines](/d
 
 **Auto** is the default choice in the wizard, for every run.
 
-1. Auto explores with five engines: GEPA, AutoResearch, Meta-Harness, AutoSaddler and ShinkaEvolve.
+1. Auto explores with three engines: GEPA, AutoResearch and ShinkaEvolve.
 2. It picks the best version that they found.
 3. It continues GEPA from that version until the budget runs out.
 

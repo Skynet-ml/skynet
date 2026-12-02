@@ -18,7 +18,7 @@ Todas las ejecuciones usan el mismo contrato. Tu evaluador define `score(repo_pa
 
 ## Un producto, muchos motores
 
-**Auto** es el valor predeterminado de cada ejecución. Prueba GEPA, AutoResearch, Meta-Harness, AutoSaddler y ShinkaEvolve, y después continúa con GEPA desde la mejor versión. También puedes seleccionar un motor: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler o ShinkaEvolve. Lee [Cómo funciona la optimización](/docs/concepts/optimization) y [Motores](/docs/concepts/engines).
+**Auto** es el valor predeterminado de cada ejecución. Prueba GEPA, AutoResearch y ShinkaEvolve, y después continúa con GEPA desde la mejor versión. También puedes seleccionar un motor: GEPA, Best-of-N, AutoResearch o ShinkaEvolve. Lee [Cómo funciona la optimización](/docs/concepts/optimization) y [Motores](/docs/concepts/engines).
 
 ## Cómo funciona una ejecución
 

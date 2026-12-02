@@ -796,7 +796,7 @@ def _search_corpus() -> list[dict[str, Any]]:
 
 
 def _blackbox() -> dict[str, Any]:
-    """Return the blackbox engine catalog; AutoSaddler is the one unavailable engine."""
+    """Return the blackbox engine catalog; every engine is available."""
     engines = [
         {
             "id": "gepa",
@@ -825,29 +825,11 @@ def _blackbox() -> dict[str, Any]:
             "checkpoint_recovery_supported": False,
             "checkpoint_recovery_reason": "This pinned engine does not expose a compatible checkpoint restore contract.",
         },
-        {
-            "id": "meta_harness",
-            "label": "Meta-Harness",
-            "description": "A coding-agent proposer searches harness code using candidate and evaluation history.",
-            "available": True,
-            "unavailable_reason": None,
-            "checkpoint_recovery_supported": False,
-            "checkpoint_recovery_reason": "This pinned engine does not expose a compatible checkpoint restore contract.",
-        },
-        {
-            "id": "autosaddler",
-            "label": "AutoSaddler",
-            "description": "A coding agent diagnoses training failures and patches the version; only patches confirmed on held-out development cases are kept.",
-            "available": False,
-            "unavailable_reason": "AutoSaddler is not enabled on this deployment.",
-            "checkpoint_recovery_supported": False,
-            "checkpoint_recovery_reason": "This pinned engine does not expose a compatible checkpoint restore contract.",
-        },
     ]
     return {
         "sandbox_available": True,
         "sandbox_reason": None,
-        "auto_engines": ["gepa", "autoresearch", "meta_harness"],
+        "auto_engines": ["gepa", "autoresearch"],
         "auto_available": True,
         "auto_unavailable_reason": None,
         "auto_checkpoint_recovery_supported": False,

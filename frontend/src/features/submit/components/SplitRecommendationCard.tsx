@@ -38,11 +38,6 @@ function rationaleKey({ counts, engine }: SplitPlan): MessageKey {
     if (counts.train > 0) return "submit.split.rationale.best_of_n.capped";
     return "submit.split.rationale.best_of_n.holdout";
   }
-  if (engine === "meta_harness") {
-    return total < TIER_TINY
-      ? "submit.split.rationale.meta_harness.pooled"
-      : "submit.split.rationale.meta_harness.holdout";
-  }
   if (total < TIER_TINY) return "submit.split.rationale.tiny";
   if (total < TIER_SMALL) return "submit.split.rationale.small";
   if (total < TIER_MEDIUM) return "submit.split.rationale.medium";

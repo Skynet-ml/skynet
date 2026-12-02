@@ -272,10 +272,10 @@ def _error_cases() -> list[tuple[str, dict[str, Any], int, str]]:
                 "objective": "x",
                 "scorer": SCORER,
                 "reflection_model_config": {"name": CLAUDE_SONNET},
-                "strategy": {"mode": "single", "engine": "autosaddler"},
+                "strategy": {"mode": "single", "engine": "no_such_engine"},
             },
             422,
-            "unavailable engine",
+            "unknown engine",
         ),
         (
             "blackbox_scorer_dry_run_blackbox_scorer_dry_run_post",

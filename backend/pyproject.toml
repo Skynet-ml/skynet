@@ -17,7 +17,7 @@ include = ["core*"]
 ]
 "core.i18n_locales" = ["*.json"]
 "core.local" = ["assets/*.webp"]
-"core.service_gateway.optimization.blackbox" = ["shinka_requirements.txt", "autosaddler_requirements.txt"]
+"core.service_gateway.optimization.blackbox" = ["shinka_requirements.txt"]
 "core.sandbox.providers" = ["singularity_bootstrap.sh"]
 
 [project]
@@ -38,7 +38,7 @@ dependencies = [
     # gepa is pinned to an immutable upstream commit, not a PyPI release: the
     # black-box engines (core.service_gateway.optimization.blackbox) invoke the
     # upstream optimize_anything engines and recipes through gepa.oa — Best-of-N,
-    # Meta-Harness, AutoResearch and the omni composition Auto is built on — and
+    # AutoResearch and the omni composition Auto is built on — and
     # gepa.oa has no release yet. The commit still reports itself as 0.1.4, so it
     # also carries PxN batched sampling (gepa.strategies.proposal_sampling) and the
     # enable_tool_optimization adapter the training ground runs GEPA through.
@@ -277,10 +277,8 @@ line-length = 120
 
 [tool.ruff.format]
 # scripts/generate_i18n.py writes i18n_keys.py and its --check compares bytes.
-# native_engines.py pins the upstream SKILL.md by sha256 (ruff formats Markdown code blocks).
 exclude = [
     "core/i18n_keys.py",
-    "core/service_gateway/optimization/blackbox/upstream_prompts/**",
 ]
 
 [tool.ruff.lint]

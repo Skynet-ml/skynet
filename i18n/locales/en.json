@@ -140,8 +140,6 @@
     "dataset.split.rationale.best_of_n.pooled": "This dataset is very small ({total} examples). Best-of-N never trains — it scores every proposal on a single set — so all examples go into that set, which also serves as the holdout.",
     "dataset.split.rationale.large": "Dataset is large ({total} examples). Capped val at {val_count} and test at {test_count} examples — enough for stable scores without wasting optimization time.",
     "dataset.split.rationale.medium": "Dataset is medium-sized ({total} examples). Using a 60/20/20 split — enough examples for each of the three sets.",
-    "dataset.split.rationale.meta_harness.holdout": "Meta-Harness runs the agent on train and val cases alike, so they are pooled: {train_count} examples drive the optimization and {test_count} are held out as test to check the winner.",
-    "dataset.split.rationale.meta_harness.pooled": "This dataset is very small ({total} examples). Meta-Harness runs the agent on train and val cases alike, so all examples go into one pool, which also serves as the holdout.",
     "dataset.split.rationale.small": "Dataset is small ({total} examples). Allocated 80% to train and 20% to val so GEPA gets a stable score per candidate; not enough examples for a separate test set.",
     "dataset.split.rationale.tiny": "Dataset is very small ({total} examples). Not enough for separate val/test sets — GEPA will train on all examples and reuse them as judges during optimization.",
     "filter.invalid_optimization_type": "Invalid optimization-type filter '{value}'. Allowed values: {allowed}",

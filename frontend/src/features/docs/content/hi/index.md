@@ -18,7 +18,7 @@ Skynet उस कोड को बेहतर बनाता है जो आ
 
 ## एक प्रोडक्ट, कई इंजन
 
-हर रन के लिए **Auto** डिफ़ॉल्ट है। यह GEPA, AutoResearch, Meta-Harness, AutoSaddler और ShinkaEvolve आज़माता है, फिर सबसे अच्छे संस्करण से GEPA जारी रखता है। आप एक इंजन भी चुन सकते हैं: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler या ShinkaEvolve। [ऑप्टिमाइज़ेशन कैसे काम करता है](/docs/concepts/optimization) और [इंजन](/docs/concepts/engines) पढ़ें।
+हर रन के लिए **Auto** डिफ़ॉल्ट है। यह GEPA, AutoResearch और ShinkaEvolve आज़माता है, फिर सबसे अच्छे संस्करण से GEPA जारी रखता है। आप एक इंजन भी चुन सकते हैं: GEPA, Best-of-N, AutoResearch या ShinkaEvolve। [ऑप्टिमाइज़ेशन कैसे काम करता है](/docs/concepts/optimization) और [इंजन](/docs/concepts/engines) पढ़ें।
 
 ## एक रन कैसे काम करता है
 

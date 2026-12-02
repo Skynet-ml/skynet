@@ -72,7 +72,7 @@ Jede Engine arbeitet mit Repositorys:
 - **Auto** ist der Standard. Es probiert mehrere Engines aus und setzt dann GEPA ab der besten Version fort.
 - **GEPA** entwickelt Versionen durch Reflexion weiter und behält eine Pareto-Front.
 - **Best-of-N** fragt das Reflexionsmodell nach unabhängigen Vorschlägen und behält den besten.
-- **AutoResearch**, **Meta-Harness**, **AutoSaddler** und **ShinkaEvolve** schlagen Versionen mit einem Coding-Agenten vor.
+- **AutoResearch** und **ShinkaEvolve** schlagen Versionen mit einem Coding-Agenten vor.
 
 Die Engines ändern nur die Dateien in den Pfaden, die Sie freigeben. Jede Engine und ihre Einstellungen beschreibt [Engines](/docs/concepts/engines).
 
@@ -80,7 +80,7 @@ Die Engines ändern nur die Dateien in den Pfaden, die Sie freigeben. Jede Engin
 
 **Auto** ist die Standardwahl im Assistenten, für jeden Durchlauf.
 
-1. Auto erkundet mit fünf Engines: GEPA, AutoResearch, Meta-Harness, AutoSaddler und ShinkaEvolve.
+1. Auto erkundet mit drei Engines: GEPA, AutoResearch und ShinkaEvolve.
 2. Es wählt die beste Version, die sie gefunden haben.
 3. Es setzt GEPA ab dieser Version fort, bis das Budget aufgebraucht ist.
 

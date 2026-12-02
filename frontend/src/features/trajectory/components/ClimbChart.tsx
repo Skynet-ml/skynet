@@ -34,7 +34,7 @@ import {
   type ClimbLayout,
   type ClimbModel,
   type ClimbPoint,
-} from "../lib/meta-harness";
+} from "../lib/climb";
 import { usePinchZoom } from "../lib/pinch-zoom";
 import { displayCandidateId } from "../lib/types";
 
@@ -122,7 +122,7 @@ interface PanState {
   moved: boolean;
 }
 
-export interface MetaHarnessClimbProps {
+export interface ClimbChartProps {
   model: ClimbModel;
   live: boolean;
   selectedId: string | null;
@@ -200,18 +200,18 @@ function arc(cx: number, cy: number, r: number, width: number, color: string, fr
 }
 
 /**
- * The meta-harness run as a climb: versions left to right in the order they
+ * A climbing engine's run as a climb: versions left to right in the order they
  * were scored, height by score, the best so far drawn as a staircase and each
  * version tied to the version it was rewritten from. The chart pans and zooms
  * like the candidate tree, and every legend entry filters what it shows.
  */
-export function MetaHarnessClimb({
+export function ClimbChart({
   model,
   live,
   selectedId,
   newestId,
   onSelect,
-}: MetaHarnessClimbProps) {
+}: ClimbChartProps) {
   const reduceMotion = useReducedMotion() === true;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -453,7 +453,7 @@ export function MetaHarnessClimb({
         viewBox={`0 0 ${Math.max(size.w, 1)} ${Math.max(size.h, 1)}`}
         preserveAspectRatio="xMidYMid meet"
         role="group"
-        aria-label={msg("meta_harness.a11y.chart_label")}
+        aria-label={msg("climb.a11y.chart_label")}
         className="block select-none"
         style={{
           direction: "ltr",
@@ -493,7 +493,7 @@ export function MetaHarnessClimb({
               fill={AXIS_INK}
               style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
             >
-              {msg("meta_harness.axis.score")}
+              {msg("climb.axis.score")}
             </text>
             <text
               x={CLIMB_LAYOUT.padStart}
@@ -503,7 +503,7 @@ export function MetaHarnessClimb({
               fill={AXIS_INK}
               style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
             >
-              {msg("meta_harness.axis.version")} →
+              {msg("climb.axis.version")} →
             </text>
           </g>
           <ClimbContent
@@ -556,13 +556,13 @@ export function MetaHarnessClimb({
             pressed={layers.improved}
             onToggle={() => toggleLayer("improved")}
             swatch={<RingSwatch color={IMPROVED_FILL} />}
-            label={msg("meta_harness.legend.improved")}
+            label={msg("climb.legend.improved")}
           />
           <LegendToggle
             pressed={layers.regressed}
             onToggle={() => toggleLayer("regressed")}
             swatch={<RingSwatch color={REGRESSED_FILL} />}
-            label={msg("meta_harness.legend.regressed")}
+            label={msg("climb.legend.regressed")}
           />
           <LegendDivider />
           <LegendToggle
@@ -578,7 +578,7 @@ export function MetaHarnessClimb({
                 />
               </svg>
             }
-            label={msg("meta_harness.legend.lineage")}
+            label={msg("climb.legend.lineage")}
           />
           <LegendDivider />
           <LegendToggle
@@ -707,7 +707,7 @@ const ClimbContent = memo(function ClimbContent({
             <LayerFade key={point.id} show={shown} reduceMotion={reduceMotion}>
               <motion.g
                 role="button"
-                aria-label={formatMsg("meta_harness.a11y.node_label", {
+                aria-label={formatMsg("climb.a11y.node_label", {
                   id: displayCandidateId(point.id),
                   score: formatBlackboxScore(version.score),
                 })}
@@ -860,7 +860,7 @@ const ClimbContent = memo(function ClimbContent({
           <motion.g
             key={`pending-${model.pending.index}`}
             role="button"
-            aria-label={formatMsg("meta_harness.a11y.pending_label", {
+            aria-label={formatMsg("climb.a11y.pending_label", {
               id: displayCandidateId(String(model.pending.index)),
               done: pendingDone,
               total: pendingTotal,

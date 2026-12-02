@@ -7,7 +7,6 @@ from core.models import DatasetProfile
 from core.models.blackbox import (
     BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_ENGINE_GEPA,
-    BLACKBOX_ENGINE_META_HARNESS,
 )
 from core.service_gateway.datasets.planner import (
     TEST_CAP,
@@ -141,31 +140,10 @@ def test_recommend_split_best_of_n_tiny_tier_still_pools_everything() -> None:
     assert plan.rationale == [t("dataset.split.rationale.best_of_n.pooled", total=TIER_TINY - 1)]
 
 
-def test_recommend_split_meta_harness_skips_val_and_keeps_a_test_holdout() -> None:
-    """Meta-Harness pools train and val, so only test is carved out."""
-    plan = recommend_split(_profile(TIER_MEDIUM - 1), seed=42, engine=BLACKBOX_ENGINE_META_HARNESS)
-
-    assert plan.engine == BLACKBOX_ENGINE_META_HARNESS
-    assert plan.fractions.val == 0.0
-    assert plan.fractions.test == 0.20
-    assert plan.counts.val == 0
-    assert plan.counts.train + plan.counts.test == TIER_MEDIUM - 1
-
-
-def test_recommend_split_meta_harness_caps_test_count() -> None:
-    """Large Meta-Harness datasets cap test at ``TEST_CAP`` and pool the rest in train."""
-    plan = recommend_split(_profile(100_000), seed=42, engine=BLACKBOX_ENGINE_META_HARNESS)
-
-    assert plan.counts.val == 0
-    assert plan.counts.test == TEST_CAP
-    assert plan.counts.train == 100_000 - TEST_CAP
-
-
 def test_recommend_split_engine_rationale_uses_engine_specific_bullets() -> None:
     """Engine plans explain themselves with a single engine-specific bullet."""
     capped = recommend_split(_profile(100_000), seed=42, engine=BLACKBOX_ENGINE_BEST_OF_N)
     holdout = recommend_split(_profile(TIER_MEDIUM - 1), seed=42, engine=BLACKBOX_ENGINE_BEST_OF_N)
-    meta = recommend_split(_profile(TIER_MEDIUM - 1), seed=42, engine=BLACKBOX_ENGINE_META_HARNESS)
 
     assert capped.rationale == [
         t(
@@ -182,14 +160,6 @@ def test_recommend_split_engine_rationale_uses_engine_specific_bullets() -> None
             total=TIER_MEDIUM - 1,
             val_count=holdout.counts.val,
             test_count=holdout.counts.test,
-        )
-    ]
-    assert meta.rationale == [
-        t(
-            "dataset.split.rationale.meta_harness.holdout",
-            total=TIER_MEDIUM - 1,
-            train_count=meta.counts.train,
-            test_count=meta.counts.test,
         )
     ]
 

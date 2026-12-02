@@ -55,7 +55,7 @@ test("Auto leads and the list follows the setup's allowed optimizers", () => {
   });
   assert.equal(blackbox[0].id, "auto");
   assert.equal(blackbox[0].family, "auto");
-  assert.equal(blackbox.length, 7);
+  assert.equal(blackbox.length, 5);
 });
 
 test("without a matching catalog every option is pending, not unavailable", () => {
@@ -116,9 +116,10 @@ test("fallback flags come from the shared rules while the catalog loads", () => 
   assert.equal(repo[0].family, "auto");
   assert.equal(repo[0].usesFeedback, true);
   assert.equal(repo.find((view) => view.id === "gepa")?.usesFeedback, true);
-  const meta = repo.find((view) => view.id === "meta_harness");
-  assert.equal(meta?.nativeProposer, true);
-  assert.equal(meta?.supportsIterationLimit, true);
+  const shinka = repo.find((view) => view.id === "shinka_evolve");
+  assert.equal(shinka?.nativeProposer, false);
+  assert.equal(shinka?.supportsIterationLimit, true);
+  assert.equal(repo.find((view) => view.id === "autoresearch")?.nativeProposer, true);
 });
 
 test("a choice the setup no longer allows is reported, never reset", () => {
@@ -142,7 +143,7 @@ test("an unavailable choice reports the catalog's reason", () => {
   );
 });
 
-test("a repository run offers Auto first, then the six repository engines", () => {
+test("a repository run offers Auto first, then the four repository engines", () => {
   const input = { mode: "single", catalog: null, choice: "auto" } as const;
   const ids = optimizerOptions({ ...input, guided: false }).map((view) => view.id);
   assert.deepEqual(ids, [
@@ -150,8 +151,6 @@ test("a repository run offers Auto first, then the six repository engines", () =
     "gepa",
     "best_of_n",
     "autoresearch",
-    "meta_harness",
-    "autosaddler",
     "shinka_evolve",
   ]);
   assert.equal(optimizerChoiceIssue(input), null);

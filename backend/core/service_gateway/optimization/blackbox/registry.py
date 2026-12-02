@@ -11,17 +11,13 @@ from dataclasses import dataclass
 from ....exceptions import ServiceError
 from ....models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
-    BLACKBOX_ENGINE_AUTOSADDLER,
     BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_ENGINE_GEPA,
-    BLACKBOX_ENGINE_META_HARNESS,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
 )
 from .autoresearch import AutoResearchEngine
-from .autosaddler import AutoSaddlerEngine
 from .best_of_n import BestOfNEngine
 from .gepa_engine import GepaEngine
-from .meta_harness import MetaHarnessEngine
 from .protocol import Engine
 from .shinka_evolve import ShinkaEvolveEngine
 
@@ -106,23 +102,6 @@ ENGINES: dict[str, EngineSpec] = {
         label="AutoResearch",
         description="A coding agent runs research rounds over a Pareto frontier of versions.",
         factory=AutoResearchEngine,
-        requires_proposer=True,
-    ),
-    BLACKBOX_ENGINE_META_HARNESS: EngineSpec(
-        id=BLACKBOX_ENGINE_META_HARNESS,
-        label="Meta-Harness",
-        description="A coding-agent proposer searches harness code using candidate and evaluation history.",
-        factory=MetaHarnessEngine,
-        requires_proposer=True,
-    ),
-    BLACKBOX_ENGINE_AUTOSADDLER: EngineSpec(
-        id=BLACKBOX_ENGINE_AUTOSADDLER,
-        label="AutoSaddler",
-        description=(
-            "A coding agent diagnoses the scorer's feedback and patches the version; "
-            "only patches a fresh scorer run confirms are kept."
-        ),
-        factory=AutoSaddlerEngine,
         requires_proposer=True,
     ),
     BLACKBOX_ENGINE_SHINKA_EVOLVE: EngineSpec(

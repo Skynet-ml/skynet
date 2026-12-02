@@ -226,8 +226,6 @@
     "dataset.split.rationale.best_of_n.pooled": "데이터셋이 매우 작습니다(예제 {total}개). Best-of-N은 학습을 하지 않고 모든 제안을 하나의 세트에서 채점하므로, 모든 예제가 그 세트에 들어가며 홀드아웃 역할도 겸합니다.",
     "dataset.split.rationale.large": "데이터셋이 큽니다(예제 {total}개). 검증을 {val_count}개, 테스트를 {test_count}개 예제로 제한했습니다. 최적화 시간을 낭비하지 않으면서 안정적인 점수를 내기에 충분합니다.",
     "dataset.split.rationale.medium": "데이터셋이 중간 크기입니다(예제 {total}개). 60/20/20 분할을 사용합니다. 세 세트 각각에 충분한 예제가 있습니다.",
-    "dataset.split.rationale.meta_harness.holdout": "Meta-Harness는 학습과 검증 케이스를 구분하지 않고 에이전트를 실행하므로 둘을 합칩니다. 예제 {train_count}개가 최적화를 이끌고, {test_count}개는 우승 버전을 확인하기 위해 테스트로 남겨 둡니다.",
-    "dataset.split.rationale.meta_harness.pooled": "데이터셋이 매우 작습니다(예제 {total}개). Meta-Harness는 학습과 검증 케이스를 구분하지 않고 에이전트를 실행하므로, 모든 예제가 하나의 풀에 들어가며 홀드아웃 역할도 겸합니다.",
     "dataset.split.rationale.small": "데이터셋이 작습니다(예제 {total}개). GEPA가 후보별로 안정적인 점수를 얻도록 80%를 학습에, 20%를 검증에 할당했습니다. 별도의 테스트 세트를 위한 예제는 충분하지 않습니다.",
     "dataset.split.rationale.tiny": "데이터셋이 매우 작습니다(예제 {total}개). 별도의 검증/테스트 세트를 만들기에 충분하지 않습니다. GEPA가 모든 예제로 학습하고 최적화 중에 이를 평가자로 재사용합니다.",
     "filter.invalid_optimization_type": "유효하지 않은 최적화 유형 필터 '{value}'입니다. 허용되는 값: {allowed}",

@@ -530,8 +530,8 @@ def test_a_setup_check_never_writes_the_codex_requirements() -> None:
 
 @pytest.mark.parametrize(
     "strategy",
-    [{}, {"mode": "auto"}, {"mode": "single", "engine": "autosaddler"}, {"mode": "single", "engine": "gepa"}],
-    ids=["default-auto", "auto", "autosaddler", "gepa"],
+    [{}, {"mode": "auto"}, {"mode": "single", "engine": "gepa"}],
+    ids=["default-auto", "auto", "gepa"],
 )
 def test_a_files_proposer_run_never_writes_the_codex_requirements(strategy: dict[str, str]) -> None:
     """Only an explicit Codex harness starts Codex, so a file proposer run gets no root write (SKY-1090).

@@ -3161,8 +3161,8 @@ Supported backend capabilities (these are the ONLY valid values —
 never claim, suggest, or pass any others):
 * Optimizers (``optimizer_choice``): ``auto``, the default, which
   composes the eligible engines; keep it unless the user names an
-  engine. The engines are ``gepa``, ``best_of_n``, ``autoresearch``,
-  ``meta_harness``, ``autosaddler`` and ``shinka_evolve``.
+  engine. The engines are ``gepa``, ``best_of_n``, ``autoresearch`` and
+  ``shinka_evolve``.
   ``optimizer_catalog`` says which are available right now.
   There is no grid search and no model sweep: one run uses one task model
   and one reflection model.
