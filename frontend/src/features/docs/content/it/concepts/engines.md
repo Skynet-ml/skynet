@@ -64,7 +64,7 @@ Queste impostazioni si applicano ad AutoResearch.
 
 | Impostazione                         | Predefinito | Intervallo                                          |
 | ------------------------------------ | ----------- | --------------------------------------------------- |
-| Agente di programmazione             | Codex       | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Comando personalizzato |
+| Agente di programmazione             | Pi          | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, Comando personalizzato |
 
 ### Impostazioni di ShinkaEvolve
 

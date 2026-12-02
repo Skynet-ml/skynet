@@ -1,5 +1,5 @@
 import { msg } from "@/shared/lib/messages";
-import type { BlackboxHarness, ModelConfig } from "@/shared/types/api";
+import type { BlackboxHarness, BlackboxProposer, ModelConfig } from "@/shared/types/api";
 
 // The backend's BLACKBOX_HARNESSES in the same order, minus "custom": the
 // wizard only offers the built-in harnesses, though the API still accepts it.
@@ -27,6 +27,26 @@ export const BLACKBOX_HARNESSES: readonly BlackboxHarness[] = [
   "kimi_code",
   "code_puppy",
 ];
+
+/**
+ * The harness the server runs when the request names none and the repository
+ * has no `[proposer] entry`. The backend default is Pi from SKY-1090 on.
+ */
+export const DEFAULT_HARNESS: BlackboxHarness = "pi";
+
+/**
+ * Whether the picker's "no harness" choice means the default harness. The
+ * default label hides when a host CLI is set or the repository has a
+ * `[proposer] entry` command, under every engine. Today the backend accepts
+ * that command only for a single AutoResearch run
+ * (`_refuse_unsupported_proposer` in `repo_staging.py`) and refuses the other runs.
+ */
+export function showsDefaultHarness(
+  proposer: Pick<BlackboxProposer, "host_cli">,
+  proposerCommand: readonly string[] | null,
+): boolean {
+  return !proposer.host_cli && !proposerCommand?.length;
+}
 
 // Each harness module's `supported_efforts` in the backend. A harness that is
 // not listed declares none, which the backend reads as "every level".

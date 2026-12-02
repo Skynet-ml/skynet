@@ -64,7 +64,7 @@ Auto 係每次運行嘅預設選擇。佢分兩個階段運作：
 
 | 設定                       | 預設  | 範圍                                             |
 | -------------------------- | ----- | ------------------------------------------------ |
-| 編程代理                   | Codex | Pi、Codex、OpenCode、OpenCode V2、Prime Agent、Aider、OpenHands、OpenHands SDK、Antigravity SDK、Goose、Hermes Agent、eve、DeerFlow、Cline、Code Puppy、自訂指令       |
+| 編程代理                   | Pi    | Pi、Codex、OpenCode、OpenCode V2、Prime Agent、Aider、mini-SWE-agent、SWE-agent、OpenHands、OpenHands SDK、Qwen Code、Antigravity SDK、Fabric、Terminus、Goose、Hermes Agent、eve、Grok Build、DeerFlow、Cline、Kimi Code、Code Puppy、自訂指令       |
 
 ### ShinkaEvolve 設定
 

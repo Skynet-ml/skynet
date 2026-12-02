@@ -21,6 +21,7 @@ import {
   harnessEfforts,
   harnessLabel,
   keepHarnessEffort,
+  showsDefaultHarness,
 } from "@/shared/lib/blackbox-harness";
 import {
   SandboxProviderIcon,
@@ -112,8 +113,8 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
   const updateProposer = (patch: Partial<typeof proposer>) =>
     patchOptimizer({ proposer: { ...proposer, ...patch } });
   // Until the user picks a harness, the request sends none: the contract
-  // file's [proposer] entry runs if it names one, else the server default
-  // (SKY-753). The effort limit assumes the default harness, but a file's
+  // file's [proposer] entry runs if it names one, else the server default, Pi
+  // (SKY-753, SKY-1090). The effort limit assumes the default harness, but a file's
   // command is no built-in agent, so no limit applies to it (SKY-771).
   const fileCommand = fileProposerCommand(proposer, proposerCommand, choice);
   // The first picker item shows the file's command whenever the engine runs it.
@@ -125,6 +126,16 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
         nativeProposer,
       );
   const header = proposerHeader(proposer);
+  // An unset harness still sends none, so the server default runs: Pi from SKY-1090 on.
+  const showsDefaultAgent = showsDefaultHarness(proposer, proposerCommand);
+  const defaultAgent = (logoSize: number) => (
+    <>
+      <HarnessLogo harness={DEFAULT_PROPOSER.harness} size={logoSize} />
+      <span>
+        {`${harnessLabel(DEFAULT_PROPOSER.harness)} (${msg("shared.model_chip.default_suffix")})`}
+      </span>
+    </>
+  );
   const fitHarness = (config: ModelConfig) =>
     limitingHarness ? keepHarnessEffort(config, limitingHarness) : config;
   // A harness, host CLI or engine change can leave a stored effort the new
@@ -304,6 +315,8 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
                   <HarnessLogo harness={header.harness} size={14} />
                   {harnessLabel(header.harness)}
                 </>
+              ) : showsDefaultAgent ? (
+                defaultAgent(14)
               ) : (
                 t(header.labelKey)
               )}
@@ -330,7 +343,15 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
               >
                 <SelectTrigger id="v2-proposer-harness" className={cn("w-full", TOUCH_FIELD)}>
                   {/* The h-9 trigger shows one line; the command line stays in the open list. */}
-                  <SelectValue placeholder={t("submit.v2.optimizer.proposer.harness_default")}>
+                  <SelectValue
+                    placeholder={
+                      showsDefaultAgent ? (
+                        <span className="flex items-center gap-2">{defaultAgent(16)}</span>
+                      ) : (
+                        t("submit.v2.optimizer.proposer.harness_default")
+                      )
+                    }
+                  >
                     {fileCommand ? t("submit.v2.optimizer.proposer.from_file") : undefined}
                   </SelectValue>
                 </SelectTrigger>
@@ -347,6 +368,8 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
                           {metricCommandText(offeredCommand)}
                         </bdi>
                       </span>
+                    ) : showsDefaultAgent ? (
+                      <span className="flex items-center gap-2">{defaultAgent(16)}</span>
                     ) : (
                       t("submit.v2.optimizer.proposer.harness_default")
                     )}

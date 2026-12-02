@@ -64,7 +64,7 @@ Auto はすべての実行の既定の選択です。2 つのフェーズで動�
 
 | 設定                                 | 既定値 | 範囲                                                     |
 | ------------------------------------ | ------ | -------------------------------------------------------- |
-| コーディングエージェント             | Codex  | Pi、Codex、OpenCode、OpenCode V2、Prime Agent、Aider、OpenHands、OpenHands SDK、Antigravity SDK、Goose、Hermes Agent、eve、DeerFlow、Cline、Code Puppy、カスタムコマンド       |
+| コーディングエージェント             | Pi     | Pi、Codex、OpenCode、OpenCode V2、Prime Agent、Aider、mini-SWE-agent、SWE-agent、OpenHands、OpenHands SDK、Qwen Code、Antigravity SDK、Fabric、Terminus、Goose、Hermes Agent、eve、Grok Build、DeerFlow、Cline、Kimi Code、Code Puppy、カスタムコマンド       |
 
 ### ShinkaEvolve の設定
 

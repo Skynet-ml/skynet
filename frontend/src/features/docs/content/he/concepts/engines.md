@@ -60,11 +60,13 @@ Auto הוא ברירת המחדל לכל ריצה. הוא עובד בשני של
 
 ### הגדרות סוכן קוד
 
-ההגדרות האלה חלות על AutoResearch.
+כל שלב שכותב מועמד הוא שלב של סוכן קוד. הסוכן רץ בארגז החול. Pi הוא סוכן ברירת המחדל.
+
+ההגדרות האלה חלות על AutoResearch. כל סוכן מציע רק את רמות המאמץ שהוא תומך בהן.
 
 | הגדרה                          | ברירת מחדל | טווח                                                    |
 | ------------------------------ | ---------- | ------------------------------------------------------- |
-| סוכן קוד                       | Codex      | Pi,‏ Codex,‏ OpenCode,‏ OpenCode V2,‏ Prime Agent,‏ Aider,‏ OpenHands,‏ OpenHands SDK,‏ Antigravity SDK,‏ Goose,‏ Hermes Agent,‏ eve,‏ DeerFlow,‏ Cline,‏ Code Puppy, פקודה מותאמת אישית |
+| סוכן קוד                       | Pi         | Pi,‏ Codex,‏ OpenCode,‏ OpenCode V2,‏ Prime Agent,‏ Aider,‏ mini-SWE-agent,‏ SWE-agent,‏ OpenHands,‏ OpenHands SDK,‏ Qwen Code,‏ Antigravity SDK,‏ Fabric,‏ Terminus,‏ Goose,‏ Hermes Agent,‏ eve,‏ Grok Build,‏ DeerFlow,‏ Cline,‏ Kimi Code,‏ Code Puppy, פקודה מותאמת אישית |
 
 ### הגדרות ShinkaEvolve
 

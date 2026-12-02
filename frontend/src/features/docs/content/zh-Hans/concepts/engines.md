@@ -64,7 +64,7 @@ Auto 是每次运行的默认选项。它分两个阶段工作：
 
 | 设置                     | 默认值 | 范围                                              |
 | ------------------------ | ------ | ------------------------------------------------- |
-| 编程智能体               | Codex  | Pi、Codex、OpenCode、OpenCode V2、Prime Agent、Aider、OpenHands、OpenHands SDK、Antigravity SDK、Goose、Hermes Agent、eve、DeerFlow、Cline、Code Puppy、自定义命令      |
+| 编程智能体               | Pi     | Pi、Codex、OpenCode、OpenCode V2、Prime Agent、Aider、mini-SWE-agent、SWE-agent、OpenHands、OpenHands SDK、Qwen Code、Antigravity SDK、Fabric、Terminus、Goose、Hermes Agent、eve、Grok Build、DeerFlow、Cline、Kimi Code、Code Puppy、自定义命令      |
 
 ### ShinkaEvolve 设置
 

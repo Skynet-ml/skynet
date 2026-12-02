@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import ctypes
 import dataclasses
 import hashlib
 import io
@@ -79,10 +80,10 @@ from core.sandbox.image_build import (
 from core.sandbox.image_registry import EcrRegistry, ImageRegistryError, RegistryCredentials
 from core.sandbox.providers import vercel
 from core.sandbox.services import ComposeService
-from core.service_gateway.optimization.blackbox import repo_workspace, runner
+from core.service_gateway.optimization.blackbox import loop_tools, repo_workspace, runner
 from core.service_gateway.optimization.blackbox.harness import reads_harness_dir
 from core.service_gateway.optimization.blackbox.harness_bridge import hidden_hashes
-from core.service_gateway.optimization.blackbox.harnesses import REGISTRY
+from core.service_gateway.optimization.blackbox.harnesses import REGISTRY, HarnessSpec
 from core.service_gateway.optimization.blackbox.protocol import METRIC_ERROR, RUN_FAILED_STATUS
 from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_constraints import (
@@ -114,6 +115,7 @@ from core.storage.run_call_store import SECRET_MASK, PostgresRunCallStore
 from core.worker import local_folder, repo_staging, scoped_relay
 from core.worker.repo_gate import RepoGateError, check_hidden
 from core.worker.scoped_relay import McpRelay
+from core.worker.tests.conftest import PINNED_STEP_ENGINES
 
 
 @pytest.fixture(autouse=True)
@@ -157,6 +159,24 @@ def _local_images_have_a_user(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: Restores the local USER read after the test.
     """
     monkeypatch.setattr(repo_staging, "_local_image_user", lambda image: ("1000",))
+
+
+# prctl option that sets whether other processes of the same user can read this process's /proc files.
+_PR_SET_DUMPABLE = 4
+
+
+@pytest.fixture(autouse=True)
+def _worker_is_dumpable() -> None:
+    """Make the pytest worker dumpable again, so a path script can read the worker's ``/proc/<pid>/maps``.
+
+    The path script reads its parent's memory map, and the worker is that
+    parent. Some tests in other files run the blackbox runner's
+    ``_block_tracing`` in the worker, which makes it non-dumpable for the rest
+    of its life. On Linux the script then gets ``PermissionError``, so the
+    result depends on which tests ran first on the same worker (SKY-1090).
+    """
+    if sys.platform.startswith("linux"):
+        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_DUMPABLE, 1, 0, 0, 0)
 
 
 def _payload(commit: str | None) -> dict[str, Any]:
@@ -569,6 +589,7 @@ def test_a_run_that_writes_harness_steps_passes_the_setup_check_with_a_files_pro
     ],
     ids=["entry", "pi", "codex"],
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
     engine: str,
     files: dict[str, str],
@@ -597,7 +618,7 @@ def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
 
     assert (caught.value.section, caught.value.key) == ("proposer", key)
     assert str(caught.value).endswith(
-        "Only a single AutoResearch run takes the harness settings yet. Remove them, or choose AutoResearch."
+        f"Only a single AutoResearch run takes these settings yet: {key}. Remove them, or choose one of those engines."
     )
 
 
@@ -709,6 +730,11 @@ _PROPOSER_MCP = {
 _PROPOSER_SERVICES = {
     "ascent.toml": _RUN_ONLY + '[proposer]\nservices = ["maps"]\n[services.maps]\nurl = "https://api.example.com/v1"\n'
 }
+_ENTRY_AND_MCP = {
+    "ascent.toml": _RUN_ONLY + '[proposer]\nentry = ["node", "agent.js"]\nmcp = "agent.mcp.json"\n',
+    "agent.mcp.json": '{"mcpServers": {"web": {"url": "https://web.example.com/mcp"}}}',
+}
+_STEP_ENGINES = " or ".join(ENGINES[step].label for step in sorted(PINNED_STEP_ENGINES))
 _STEP_REFUSALS = [
     ({"install_command": "npm ci"}, {}, "install_command", "one harness step"),
     ({"host_cli": "codex"}, {}, "host_cli", "one harness step"),
@@ -728,6 +754,7 @@ _STEP_REFUSALS = [
     ],
 )
 @pytest.mark.parametrize(("proposer", "files", "setting", "message"), _STEP_REFUSALS)
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_every_engine_refuses_each_setting_that_the_harness_step_does_not_run(
     engine: str,
     proposer: dict[str, Any],
@@ -794,6 +821,7 @@ _PROPOSER_HEADED_MCP = {
     "strategy",
     [{"strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE}}, {"strategy": {"mode": "auto"}}],
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_a_headed_proposer_mcp_server_fails_the_setup_check(
     strategy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -999,8 +1027,37 @@ def test_every_run_refuses_a_candidate_count_other_than_the_default(
             r"Remove them\. The aider proposer harness cannot run as a harness step yet",
             "harness",
         ),
+        (
+            "gepa",
+            {},
+            _ENTRY_AND_MCP,
+            r"^GEPA runs its own proposer, so it cannot run these proposer settings: entry, mcp\. "
+            rf"Only a single {_STEP_ENGINES} run takes these settings yet: entry\. "
+            r"Remove them, or choose one of those engines\. No harness-step engine runs these settings yet: mcp\. "
+            r"Remove them\. A ShinkaEvolve run with the agent editor loads \[proposer\] mcp\.$",
+            "entry",
+        ),
+        (
+            "gepa",
+            {"harness": "aider"},
+            {"ascent.toml": _RUN_ONLY},
+            r"^GEPA runs its own proposer, so it cannot run these proposer settings: harness\. "
+            r"No harness-step engine runs these settings yet: harness\. Remove them\. "
+            r"The aider proposer harness cannot run as a harness step yet",
+            "harness",
+        ),
+        (
+            "gepa",
+            {},
+            _ENTRY_ONLY,
+            r"^GEPA runs its own proposer, so it cannot run these proposer settings: entry\. "
+            rf"Only a single {_STEP_ENGINES} run takes these settings yet: entry\. "
+            r"Remove them, or choose one of those engines\.$",
+            "entry",
+        ),
     ],
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_one_refusal_names_every_proposer_setting_that_the_run_cannot_use(
     engine: str,
     proposer: dict[str, Any],
@@ -1017,8 +1074,22 @@ def test_one_refusal_names_every_proposer_setting_that_the_run_cannot_use(
         files: The fetched tree.
         message: The start of the refusal.
         key: The setting that the refusal names first.
-        monkeypatch: Pytest fixture for the fake fetch.
+        monkeypatch: Pytest fixture for the fake fetch and the harness readiness.
     """
+
+    def ready(spec: HarnessSpec) -> bool:
+        """Report Aider as not ready, and every other harness as the registry says.
+
+        Args:
+            spec: A registered harness.
+
+        Returns:
+            Whether the harness step can run the harness.
+        """
+        return spec is not REGISTRY["aider"] and reads_harness_dir(spec)
+
+    # Later waves make every harness ready (SKY-1099, SKY-1104), so the test marks Aider as not ready itself.
+    monkeypatch.setattr(loop_tools, "reads_harness_dir", ready)
     payload = {**_payload("c" * 40), "strategy": {"mode": "single", "engine": engine}, "proposer": proposer}
 
     with pytest.raises(ConstraintsError, match=message) as caught:
@@ -1051,8 +1122,20 @@ def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.
 @pytest.mark.parametrize(
     ("strategy", "message", "key"),
     [
-        ({"mode": "single", "engine": "gepa"}, "GEPA runs its own proposer, .*entry, mcp", "entry"),
-        ({"mode": "auto"}, "Auto runs its own proposer, .*entry, mcp", "entry"),
+        (
+            {"mode": "single", "engine": "gepa"},
+            r"GEPA runs its own proposer, .*entry, mcp\. .*takes these settings yet: entry\. .*"
+            r"No harness-step engine runs these settings yet: mcp\. Remove them\. A ShinkaEvolve run with the agent "
+            r"editor loads \[proposer\] mcp\.",
+            "entry",
+        ),
+        (
+            {"mode": "auto"},
+            r"Auto runs its own proposer, .*entry, mcp\. .*takes these settings yet: entry\. .*"
+            r"No harness-step engine runs these settings yet: mcp\. Remove them\. A ShinkaEvolve run with the agent "
+            r"editor loads \[proposer\] mcp\.",
+            "entry",
+        ),
         (
             {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE},
             "runs its own proposer, .*entry, mcp",
@@ -1061,6 +1144,7 @@ def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.
         (_AUTORESEARCH, r"custom proposer harness runs as one sandbox step, .*\[proposer\] mcp", "mcp"),
     ],
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_a_files_proposer_command_with_mcp_servers_fails_the_setup_check(
     strategy: dict[str, Any], message: str, key: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

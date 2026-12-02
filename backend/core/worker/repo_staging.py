@@ -672,6 +672,15 @@ def stage_repository(
     )
 
 
+def harness_step_engine_names() -> str:
+    """Name the engines that run a harness step, for a refusal that tells the user to choose one.
+
+    Returns:
+        The engines' labels, joined with "or". The text follows the set, which the engine waves change.
+    """
+    return " or ".join(ENGINES[step].label for step in sorted(loop_tools.HARNESS_STEP_ENGINES))
+
+
 def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[str, Any]) -> None:
     """Refuse the proposer settings that the harness step does not run, before paid work.
 
@@ -713,27 +722,36 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
         services=bool(proposer_role is not None and proposer_role.services),
     )
     dropped = loop_tools.dropped_loop_settings(proposer, engine)
-    if not loop_tools.runs_harness_step(engine):
-        # Checked before the step's own rules, so the run never gets a harness fix that its engine cannot run. The
-        # message also names the loop settings that the engine drops, so one refusal lists every setting to remove.
-        named = _named_proposer_settings(environment, payload, mcp_servers=not shinka_agent)
-        if named:
-            name = ENGINES[engine].label if engine in ENGINES else "Auto"
-            step_engines = " or ".join(ENGINES[step].label for step in sorted(loop_tools.HARNESS_STEP_ENGINES))
-            also = f" {name} also does not read these proposer settings: {', '.join(dropped)}." if dropped else ""
-            raise ConstraintsError(
-                f"{name} runs its own proposer, so it cannot run these proposer settings: {', '.join(named)}."
-                f"{also} Only a single {step_engines} run takes the harness settings yet. Remove them, or choose"
-                f" {step_engines}.",
-                section="proposer",
-                key=named[0],
-            )
     # The harness explanation joins the list of every refused setting, so one refusal names all of them.
     why = (
         f" {harness_step_unsupported(proposer.harness)}"
         if "harness" in refused and proposer.harness in REGISTRY
         else ""
     )
+    if not loop_tools.runs_harness_step(engine):
+        # Checked before the step's own rules, so the run never gets a harness fix that its engine cannot run. The
+        # message also names the loop settings that the engine drops, so one refusal lists every setting to remove.
+        named = _named_proposer_settings(environment, payload, mcp_servers=not shinka_agent)
+        if named:
+            name = ENGINES[engine].label if engine in ENGINES else "Auto"
+            # A setting that the harness step refuses too runs on no engine yet, so the advice to choose a
+            # harness-step engine covers only the settings that such an engine runs.
+            movable = [setting for setting in named if setting not in refused]
+            blocked = [setting for setting in named if setting in refused]
+            message = f"{name} runs its own proposer, so it cannot run these proposer settings: {', '.join(named)}."
+            if dropped:
+                message += f" {name} also does not read these proposer settings: {', '.join(dropped)}."
+            if movable:
+                step_engines = harness_step_engine_names()
+                message += (
+                    f" Only a single {step_engines} run takes these settings yet: {', '.join(movable)}."
+                    " Remove them, or choose one of those engines."
+                )
+            if blocked:
+                message += f" No harness-step engine runs these settings yet: {', '.join(blocked)}. Remove them.{why}"
+                if "mcp" in blocked:
+                    message += " A ShinkaEvolve run with the agent editor loads [proposer] mcp."
+            raise ConstraintsError(message, section="proposer", key=named[0])
     if dropped:
         name = ENGINES[engine].label if engine in ENGINES else "Auto"
         # A harness-step engine can drop a loop setting and refuse a step setting in the same run; one message

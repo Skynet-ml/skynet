@@ -11,10 +11,10 @@ committed command step. :class:`HarnessProposer` gives an engine that step as
 ``ctx.propose`` and ``ctx.propose_in_lab``, with the step's model spend. The
 engine keeps its own search and lab state.
 
-Only a run with no repository seed still runs AutoResearch (SKY-725) proposer
-sessions as tool loops on the engine context. That loop uses the budget view, the tool-loop refusal, the command run, the
-model retry, the output cut and the prompt byte measure here, and bound the
-prompt in UTF-8 bytes, as SKY-722 decided.
+A proposer session that runs as a tool loop on the engine context uses the
+budget view, the tool-loop refusal, the command run, the model retry, the
+output cut and the prompt byte measure here. It bounds the prompt in UTF-8
+bytes, as SKY-722 decided.
 """
 
 from __future__ import annotations

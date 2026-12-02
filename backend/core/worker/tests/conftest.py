@@ -9,6 +9,13 @@ from unittest.mock import patch
 
 import pytest
 
+from core.models.blackbox import BLACKBOX_ENGINE_AUTORESEARCH
+from core.service_gateway.optimization.blackbox import loop_tools
+
+# The engine waves add engines to the harness-step set (SKY-1093 to SKY-1095), so the tests that need an engine
+# with no harness step pin the set to the engines that run one today.
+PINNED_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH})
+
 
 @pytest.fixture(autouse=True)
 def _stop_started_patches() -> Iterator[None]:
@@ -22,6 +29,16 @@ def _byok_only_off() -> Iterator[None]:
     """Keep the account BYOK only switch off, since the stand-in engines hold no account rows."""
     with patch("core.worker.engine.account_byok_only", return_value=False):
         yield
+
+
+@pytest.fixture
+def pinned_step_engines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the harness-step engines, so GEPA, Best-of-N, ShinkaEvolve and Auto run no harness step.
+
+    Args:
+        monkeypatch: Pytest fixture for the engine set.
+    """
+    monkeypatch.setattr(loop_tools, "HARNESS_STEP_ENGINES", PINNED_STEP_ENGINES)
 
 
 class FakeJobStore:

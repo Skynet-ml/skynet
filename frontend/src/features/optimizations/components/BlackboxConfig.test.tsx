@@ -101,9 +101,9 @@ void describe("runProposerHarness", () => {
   } as never;
   const unstaged = { kind: "repo", repo: { repository: "o/r", editable_paths: ["."] } } as never;
 
-  void it("is Codex when the run chose no harness and no contract command applies", () => {
-    assert.equal(runProposerHarness({ ralph: true }, {}), "codex");
-    assert.equal(runProposerHarness({ ralph: true }, staged), "codex");
+  void it("is Pi when the run chose no harness and no contract command applies", () => {
+    assert.equal(runProposerHarness({ ralph: true }, {}), "pi");
+    assert.equal(runProposerHarness({ ralph: true }, staged), "pi");
   });
 
   void it("keeps the custom harness that staging wrote from the contract file", () => {
@@ -145,7 +145,7 @@ void describe("runProposerLabel", () => {
       },
     } as never;
     const html = renderToStaticMarkup(<>{runProposerLabel({ ralph: true }, fromFile)}</>);
-    // The UI catalog does not load under jiti, so the row text is its key, not "Codex".
+    // The UI catalog does not load under jiti, so the row text is its key, not "Pi".
     assert.match(html, /submit\.blackbox\.review\.proposer_file/);
     // The command is isolated left-to-right text, so RTL text around it cannot reorder its punctuation.
     assert.match(html, /<bdi dir="ltr">node agent\/run\.js<\/bdi>/);
