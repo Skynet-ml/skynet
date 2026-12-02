@@ -520,9 +520,9 @@ def test_runner_refuses_without_the_gateway_token(tmp_path: Path) -> None:
     assert list((tmp_path / "ws").iterdir()) == []
 
 
-# A fake uv that refuses the workspace script, needs the exact pins, answers
-# an offline run only from a warmed cache (the marker file), and, like uv,
-# cannot warm the cache while UV_OFFLINE is set.
+# A fake uv that refuses any ``--script`` run (the runner file does not exist
+# yet), needs the exact pins, answers an offline run only from a warmed cache
+# (the marker file), and, like uv, cannot warm the cache while UV_OFFLINE is set.
 _FAKE_UV = """#!/bin/sh
 case " $* " in *" --script "*) echo "no such script" >&2; exit 2;; esac
 case " $* " in *" --no-project "*) ;; *) exit 3;; esac

@@ -47,8 +47,6 @@ MINI_SWE_AGENT_EXCLUDE_NEWER = "2026-10-01T00:00:00Z"
 # Relative to ``$APP_HARNESS_DIR``, under the step's lab folder, so the config
 # never enters the repository tree (SKY-1090).
 MINI_SWE_AGENT_CONFIG_FILE = "mini_swe_agent/config.yaml"
-# The helper source travels in the environment, not as a launch file:
-# ``harness_entry`` exports it with the launch env, and it names no gateway URL.
 MINI_SWE_AGENT_HELPER_ENV = "APP_MINI_SWE_AGENT_HELPER"
 # mini stops a model shell command after 30 s by default, which cuts off test
 # suites and builds.

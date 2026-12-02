@@ -519,7 +519,8 @@ def test_harness_entry_writes_the_runner_under_the_harness_folder(tmp_path: Path
         harness_entry(SPEC, "m", _GATEWAY, "ultra")
 
 
-# A fake uv: the offline probe passes only after a warm, and the warm fails when UV_OFFLINE is set.
+# A fake uv that refuses any ``--script`` run (the runner file does not exist yet), needs the exact pin,
+# passes the offline probe only after a warm, and fails the warm when UV_OFFLINE is set.
 _FAKE_UV = f"""#!/bin/sh
 case " $* " in *" --script "*) echo "no such script" >&2; exit 2;; esac
 case " $* " in *" --no-project "*) ;; *) exit 3;; esac

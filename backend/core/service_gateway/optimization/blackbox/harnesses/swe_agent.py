@@ -143,8 +143,10 @@ def _swe_agent_install() -> str:
     check = _version_check(_PROBE, SWE_AGENT_VERSION)
     # ``harness_entry`` runs this as ``{ ...; } || exit $?`` with no ``set -e``,
     # so the step records its status with ``|| r=$?``, removes the folder and
-    # exits with that status itself, rather than with an EXIT trap that would
-    # replace the caller's.
+    # exits with that status itself. An EXIT trap would not work: the install
+    # runs in the step's main shell, so the trap stays set after a good install.
+    # The run command's ``_temp_root`` trap then replaces it, and without that
+    # trap it would delete the install when the script exits.
     return (
         f'export PATH="$HOME/.local/bin:$PATH"; h={_HOME}; '
         f"{check} || {{ r=0; "
