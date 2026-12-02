@@ -214,8 +214,9 @@ def _hermes_install() -> str:
     )
     # The step script stops on a nonzero install status, so the install records
     # its status with ``|| r=$?`` and removes the download folder before it
-    # fails, rather than with an EXIT trap that would replace the caller's. The ``mcp`` extra brings the MCP SDK: without
-    # it Hermes skips every ``mcp_servers`` entry with no error (SKY-620).
+    # fails, rather than with an EXIT trap that would replace the caller's. The
+    # ``mcp`` extra brings the MCP SDK: without it Hermes skips every
+    # ``mcp_servers`` entry with no error (SKY-620).
     return (
         f"{_HERMES_PATH}; {_version_check('hermes', HERMES_VERSION_TOKEN)} || {{ "
         'd="$(mktemp -d)"; r=0; '

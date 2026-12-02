@@ -298,9 +298,9 @@ def _gateway_url(gateway: GatewayConfig) -> str:
 def _deerflow_config(model: str, gateway_url: str, reasoning_effort: str | None = None) -> str:
     """Return DeerFlow's config with one gateway model and the file and bash tools.
 
-    The URL sits in the file text, not the env, so the proposer step's run-time
-    substitution of the box URL points it at the sandbox-local mailbox. The runner adds
-    the workdir mount, because only it knows the absolute workdir.
+    The URL sits in the file text, so the proposer step's run-time substitution
+    of the box URL reaches it and points it at the sandbox-local mailbox. The
+    runner adds the workdir mount, because only it knows the absolute workdir.
 
     Args:
         model: Target model id as the gateway knows it.
@@ -345,7 +345,8 @@ def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
     """Return the runner that drives ``DeerFlowClient`` and prints a Pi-shaped result.
 
     The runner holds the gateway URL too, so the proposer step's run-time
-    substitution of the box URL moves it with the config and the runner refuses a config with any other route.
+    substitution of the box URL moves it with the config, and the runner
+    refuses a config with any other route.
     With proposer MCP servers, the runner also writes DeerFlow's
     ``extensions_config.json`` into the project root, so their URLs move too.
 

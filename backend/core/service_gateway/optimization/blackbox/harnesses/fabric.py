@@ -359,7 +359,6 @@ def _fabric_launch(
         install_command=_fabric_install(),
         files={FABRIC_CONFIG_FILE: _fabric_config(model, gateway, reasoning_effort, mcp_servers)},
         run_command=(
-            # ``&&`` and not ``;``, so a failed PATH setup stops the run before Fabric starts.
             f"{_FABRIC_PATH} && OPENAI_API_KEY= fabric -I -c {shlex.quote(_FABRIC_RUN_SCRIPT)} "
             f'"${ENV_HARNESS_DIR}/{FABRIC_CONFIG_FILE}"'
         ),
