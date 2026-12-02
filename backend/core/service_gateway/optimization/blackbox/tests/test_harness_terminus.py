@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import signal
 import subprocess
 import sys
@@ -17,14 +16,14 @@ import pytest
 from core.api.model_catalog import REASONING_EFFORTS
 from core.exceptions import ServiceError
 
-from ..harness import GatewayConfig, build_launch, harness_entry
+from ..harness import GatewayConfig, harness_entry
 from ..harness_bridge import parse_output, parse_pi_output
 from ..harnesses import REGISTRY
 from ..harnesses.base import _version_check
 from ..harnesses.terminus import ENV_REASONING_EFFORT, HARBOR_VERSION, HARNESS_ID, RUNNER_FILE, SPEC
 from .mocks import FakeGateway
+from .test_harness_openhands import _BOX_KEY, _BOX_URL, _GATEWAY, _run_entry
 
-_GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 _DIRECT_KEYS = (
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
@@ -497,61 +496,13 @@ def test_recorded_output_sample_parses_to_the_answer_and_usage() -> None:
     assert parse_pi_output(_RECORDED_STDOUT) == ("The file is written.", {"input_tokens": 200, "output_tokens": 40})
 
 
-# The box's own model proxy URL and key. The proposer step sets them, and the harness entry must use them
-# in place of the gateway URL and key that the launch got (SKY-1090).
-_BOX_URL = "http://127.0.0.1:9/box"
-_BOX_KEY = "box-key"
-
-
-def _run_entry(tmp_path: Path, effort: str | None) -> tuple[str, dict[str, str]]:
-    """Run the harness entry with the install left out and an env dump in place of the agent.
-
-    Args:
-        tmp_path: Test directory; the repository root and the harness folder live under it.
-        effort: The run's reasoning effort, or ``None``.
-
-    Returns:
-        The entry script and the environment that the agent command gets.
-    """
-    launch = build_launch(SPEC, "m", _GATEWAY, effort)
-    script = harness_entry(SPEC, "m", _GATEWAY, effort)
-    install = f"{{ {launch.install_command}; }} || exit $?\n"
-    assert install in script
-    assert script.endswith(f" && {launch.run_command}\n")
-    dump = tmp_path / "env.json"
-    dry = script.replace(install, "").removesuffix(f"{launch.run_command}\n") + (
-        f"python3 -c 'import json,os; print(json.dumps(dict(os.environ)))' > {shlex.quote(str(dump))}\n"
-    )
-    bin_dir = tmp_path / "entry-bin"
-    bin_dir.mkdir()
-    (bin_dir / "python3").symlink_to(sys.executable)
-    (tmp_path / "repo").mkdir()
-    result = subprocess.run(
-        ["bash", "-c", dry],
-        cwd=tmp_path / "repo",
-        env={
-            "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
-            "APP_HARNESS_DIR": str(tmp_path / "harness"),
-            "ASCENT_MODEL": "m",
-            "ASCENT_MODEL_URL": _BOX_URL,
-            "ASCENT_MODEL_KEY": _BOX_KEY,
-        },
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    return script, json.loads(dump.read_text())
-
-
 def test_harness_entry_writes_the_runner_under_the_harness_folder(tmp_path: Path) -> None:
-    """The entry installs Harbor online, puts the runner with the box URL in the harness folder and maps the effort.
+    """The entry has the install line, puts the runner with the box URL in the harness folder and maps the effort.
 
     Args:
         tmp_path: Test directory; the repository root and the harness folder live under it.
     """
-    script, env = _run_entry(tmp_path, "high")
+    script, env = _run_entry(SPEC, tmp_path, "high")
 
     assert _GATEWAY.api_key not in script
     assert _GATEWAY.url not in env.values()
@@ -566,3 +517,41 @@ def test_harness_entry_writes_the_runner_under_the_harness_folder(tmp_path: Path
     assert env["UV_OFFLINE"] == "1"
     with pytest.raises(ServiceError, match="ultra"):
         harness_entry(SPEC, "m", _GATEWAY, "ultra")
+
+
+# A fake uv: the offline probe passes only after a warm, and the warm fails when UV_OFFLINE is set.
+_FAKE_UV = f"""#!/bin/sh
+case " $* " in *" --script "*) echo "no such script" >&2; exit 2;; esac
+case " $* " in *" --no-project "*) ;; *) exit 3;; esac
+case " $* " in *" --with harbor=={HARBOR_VERSION} "*) ;; *) exit 4;; esac
+case " $* " in
+  *" --offline "*) test -f "$FAKE_UV_CACHE" || exit 5;;
+  *) test -z "$UV_OFFLINE" || exit 6; : > "$FAKE_UV_CACHE";;
+esac
+echo {HARBOR_VERSION}
+"""
+
+
+def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: Path) -> None:
+    """The harness step exports ``UV_OFFLINE=1`` before the install, and the warm step still downloads.
+
+    Args:
+        tmp_path: Test directory; the fake ``uv`` and its cache marker live under it.
+    """
+    bin_dir = tmp_path / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "uv").write_text(_FAKE_UV)
+    (bin_dir / "uv").chmod(0o755)
+    cache = tmp_path / "uv-cache"
+
+    result = subprocess.run(
+        ["bash", "-c", SPEC.launch("m", _GATEWAY).install_command],
+        env={"PATH": os.defpath, "HOME": str(tmp_path), "UV_OFFLINE": "1", "FAKE_UV_CACHE": str(cache)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert cache.exists()
