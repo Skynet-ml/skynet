@@ -460,12 +460,8 @@ export interface BlackboxProposer {
 
 export type BlackboxShinkaParentSelection = "weighted" | "power_law" | "beam_search";
 
-/** How ShinkaEvolve writes a version: one model call, or the Pi coding agent with file tools. */
-export type BlackboxShinkaEditor = "single_call" | "agent";
-
 /** ShinkaEvolve's search settings; a request without the block runs every default. */
 export interface BlackboxShinkaSettings {
-  editor: BlackboxShinkaEditor;
   num_islands: number;
   migration_interval: number;
   migration_rate: number;

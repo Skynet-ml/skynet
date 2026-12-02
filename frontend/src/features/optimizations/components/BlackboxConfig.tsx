@@ -38,7 +38,6 @@ import type {
   BlackboxBudget,
   BlackboxProposer,
   BlackboxScorer,
-  BlackboxShinkaSettings,
   BlackboxStrategy,
   BlackboxTarget,
   OptimizationStatusResponse,
@@ -235,7 +234,6 @@ export function BlackboxConfigCard({
   const target = (payload.target ?? {}) as Partial<BlackboxTarget>;
   const scorer = (payload.scorer ?? {}) as Partial<BlackboxScorer>;
   const proposer = (payload.proposer ?? null) as Partial<BlackboxProposer> | null;
-  const shinka = (payload.shinka ?? null) as Partial<BlackboxShinkaSettings> | null;
   // A single ShinkaEvolve run has no coding-agent proposer, so it shows no
   // proposer rows.
   const shinkaRun = strategy.mode === "single" && strategy.engine === "shinka_evolve";
@@ -464,18 +462,6 @@ export function BlackboxConfigCard({
         icon: <Terminal />,
       });
     }
-  }
-
-  if (shinka?.editor === "single_call" || shinka?.editor === "agent") {
-    optimizationRows.push({
-      label: (
-        <HelpTip text={tip("submit.blackbox.shinka.editor")}>
-          {msg("optimization.config.shinka_editor")}
-        </HelpTip>
-      ),
-      value: msg(`submit.blackbox.shinka.editor.${shinka.editor}`),
-      icon: <Gear />,
-    });
   }
 
   const targetRows: ConfigRow[] = [];

@@ -1185,25 +1185,22 @@ def test_agent_editor_adds_no_guard_without_a_hidden_list(tmp_path: Path, monkey
     assert "hidden_hashes" not in calls[0]["proposer"]
 
 
-def test_config_samples_only_full_rewrites_for_the_agent_editor(tmp_path: Path) -> None:
-    """Sample only full-rewrite prompts in agent mode.
+def test_on_the_engine_loop_the_config_samples_only_full_rewrites(tmp_path: Path) -> None:
+    """Sample only full-rewrite prompts on the engine loop, where every new version is a harness step (SKY-1095).
 
     Args:
         tmp_path: Results directory.
     """
-    settings = BlackboxShinkaSettings(editor="agent").model_dump()
-    evolution = shinka_runner.build_config(_payload(shinka=settings), str(tmp_path), 1)["evolution"]
+    settings = BlackboxShinkaSettings().model_dump()
+    evolution = shinka_runner.build_config(_payload(transport="stdio", shinka=settings), str(tmp_path), 1)["evolution"]
 
     assert evolution["patch_types"] == ["full"]
     assert evolution["patch_type_probs"] == [1.0]
 
 
-def test_editor_setting_accepts_only_the_two_modes() -> None:
-    """Default to upstream's single call and refuse an unknown editor."""
-    assert BlackboxShinkaSettings().editor == "single_call"
-    assert BlackboxShinkaSettings(editor="agent").editor == "agent"
-    with pytest.raises(ValueError):
-        BlackboxShinkaSettings(editor="swarm")
+def test_settings_load_a_stored_run_that_carries_the_removed_editor() -> None:
+    """Load a stored run's settings that still name an editor, and drop the key (SKY-1121)."""
+    assert "editor" not in BlackboxShinkaSettings.model_validate({"editor": "agent"}).model_dump()
 
 
 def test_agent_prompt_swaps_the_answer_format_for_editing_in_place(monkeypatch: Any) -> None:
@@ -2836,7 +2833,7 @@ def test_the_local_embedder_gives_fixed_vectors_in_every_process() -> None:
     )
 
 
-@pytest.mark.parametrize("settings", [{"editor": "agent", "novelty": True}, {"novelty": True}, {"editor": "agent"}, {}])
+@pytest.mark.parametrize("settings", [{"novelty": True}, {}])
 def test_on_the_engine_loop_execute_installs_the_command_editor_and_the_local_embedder(
     settings: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

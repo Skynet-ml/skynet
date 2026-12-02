@@ -856,7 +856,7 @@ def test_a_worker_without_the_shinka_interpreter_fails_the_loop_run_with_a_clear
         run_dir=str(tmp_path),
         call_model=lambda messages, tools: calls.append(messages),  # type: ignore[arg-type,return-value]
         native_options=SimpleNamespace(  # type: ignore[arg-type]
-            shinka={"editor": "agent"}, budget_route=None, repo=None
+            shinka={}, budget_route=None, repo=None
         ),
     )
 

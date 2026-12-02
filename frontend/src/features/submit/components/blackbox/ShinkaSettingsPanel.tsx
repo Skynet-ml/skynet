@@ -11,7 +11,6 @@ import { msg } from "@/shared/lib/messages";
 import { tip, type TooltipKey } from "@/shared/lib/tooltips";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
 import type {
-  BlackboxShinkaEditor,
   BlackboxShinkaParentSelection,
   BlackboxShinkaSettings,
 } from "@/shared/types/api";
@@ -23,8 +22,6 @@ import {
 } from "../../lib/shinka-settings";
 import { Disclosure } from "../Disclosure";
 import { Field } from "./shared";
-
-const EDITORS: readonly BlackboxShinkaEditor[] = ["single_call", "agent"];
 
 const PARENT_SELECTIONS: readonly BlackboxShinkaParentSelection[] = [
   "weighted",
@@ -113,23 +110,6 @@ export function ShinkaSettingsPanel({
       onOpenChange={onOpenChange}
     >
       <div className="space-y-6 pt-2 pb-1">
-        <Group title={msg("submit.blackbox.shinka.group.editor")}>
-          <Field label={msg("submit.blackbox.shinka.editor")} tip="submit.blackbox.shinka.editor">
-            <Segmented<BlackboxShinkaEditor>
-              label={msg("submit.blackbox.shinka.editor")}
-              value={s.editor}
-              onChange={(value) => updateShinka({ editor: value })}
-              options={EDITORS.map((value) => ({
-                value,
-                label: msg(`submit.blackbox.shinka.editor.${value}`),
-              }))}
-            />
-            <p className="text-xs text-muted-foreground">
-              {msg(`submit.blackbox.shinka.editor.${s.editor}_hint`)}
-            </p>
-          </Field>
-        </Group>
-
         <Group title={msg("submit.blackbox.shinka.group.search")}>
           <div className="grid gap-4 sm:grid-cols-2">
             {numberField("num_islands")}
