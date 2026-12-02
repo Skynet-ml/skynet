@@ -963,7 +963,9 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
         _, staged = _stage_with(files, monkeypatch, payload=payload(engine, value))
         staged.cleanup()
 
-    with pytest.raises(ConstraintsError, match=f"^{ENGINES[drops_it].label} runs only its built-in proposer") as caught:
+    with pytest.raises(
+        ConstraintsError, match=f"^{ENGINES[drops_it].label} does not read these proposer settings"
+    ) as caught:
         _stage_with(files, monkeypatch, payload=payload(drops_it, choice))
 
     assert (caught.value.section, caught.value.key) == ("proposer", setting)
@@ -990,10 +992,28 @@ def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.
     assert staged_payload["proposer"]["install_command"] is None
 
 
-def test_a_files_proposer_command_with_mcp_servers_fails_the_setup_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A custom command cannot load the relay's MCP servers yet, so the setup check names the cause.
+@pytest.mark.parametrize(
+    ("strategy", "message", "key"),
+    [
+        ({"mode": "single", "engine": "gepa"}, "GEPA runs its own proposer, .*entry, mcp", "entry"),
+        ({"mode": "auto"}, "Auto runs its own proposer, .*entry, mcp", "entry"),
+        (
+            {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE},
+            "runs its own proposer, .*entry, mcp",
+            "entry",
+        ),
+        (_AUTORESEARCH, r"custom proposer harness runs as one sandbox step, .*\[proposer\] mcp", "mcp"),
+    ],
+)
+def test_a_files_proposer_command_with_mcp_servers_fails_the_setup_check(
+    strategy: dict[str, Any], message: str, key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry with MCP servers gets the engine's refusal first; a harness-step engine gets the MCP one (SKY-1090).
 
     Args:
+        strategy: The run strategy.
+        message: A part of the refusal.
+        key: The setting that the refusal names.
         monkeypatch: Pytest fixture for the fake fetch.
     """
     files = {
@@ -1003,10 +1023,11 @@ def test_a_files_proposer_command_with_mcp_servers_fails_the_setup_check(monkeyp
         ),
         "agent.mcp.json": '{"mcpServers": {"web": {"url": "https://web.example.com/mcp"}}}',
     }
+    payload = {**_payload("c" * 40), "strategy": strategy}
 
-    with pytest.raises(ConstraintsError, match=r"custom proposer harness cannot load the \[proposer\] mcp") as caught:
-        _stage_with(files, monkeypatch)
-    assert (caught.value.section, caught.value.key) == ("proposer", "mcp")
+    with pytest.raises(ConstraintsError, match=message) as caught:
+        _stage_with(files, monkeypatch, payload=payload)
+    assert (caught.value.section, caught.value.key) == ("proposer", key)
 
 
 def test_a_resumed_run_with_different_rules_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

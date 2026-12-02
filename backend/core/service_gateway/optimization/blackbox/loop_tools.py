@@ -612,8 +612,8 @@ def _refuse_tool_loop_settings(options: NativeOptions, engine: str, *, mcp_serve
     ]
     if refused:
         raise ServiceError(
-            f"{engine} in the worker engine loop runs only its built-in proposer, so it cannot apply these "
-            f"settings: {', '.join(refused)}. Remove them, or choose another engine."
+            f"{engine} in the worker engine loop does not read these settings: {', '.join(refused)}."
+            " Remove them, or choose another engine."
         )
 
 

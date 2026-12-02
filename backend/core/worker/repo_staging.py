@@ -95,7 +95,6 @@ from ..service_gateway.optimization.blackbox import loop_tools, runner, sandbox_
 from ..service_gateway.optimization.blackbox.harness import (
     harness_step_mcp_unsupported,
     harness_step_unsupported,
-    mcp_unsupported,
 )
 from ..service_gateway.optimization.blackbox.harness_bridge import hidden_hashes
 from ..service_gateway.optimization.blackbox.harnesses import REGISTRY
@@ -495,9 +494,6 @@ def stage_repository(
             approved_setup=result["target"].get("setup_command"),
             approved_proposer=_names_proposer(result),
         )
-        # A custom command runs without the relay's MCP servers, so it would run without the file's tools.
-        if environment.proposer_entry is not None and environment.constraints.proposer.mcp_servers:
-            raise ConstraintsError(mcp_unsupported(BLACKBOX_HARNESS_CUSTOM), section="proposer", key="mcp")
         _refuse_unsupported_proposer(environment, result)
         record = environment.record(
             repository=repo["repository"],
@@ -719,8 +715,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
     if dropped := loop_tools.dropped_loop_settings(proposer, engine):
         name = ENGINES[engine].label if engine in ENGINES else engine
         raise ConstraintsError(
-            f"{name} runs only its built-in proposer, so it cannot apply these proposer settings: {', '.join(dropped)}."
-            " Remove them, or choose another engine.",
+            f"{name} does not read these proposer settings: {', '.join(dropped)}. Remove them, or choose another engine.",
             section="proposer",
             key=dropped[0],
         )

@@ -712,7 +712,7 @@ def test_the_tool_loop_runs_only_its_built_in_proposer(options: SimpleNamespace,
     if refused is None:
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
         return
-    with pytest.raises(ServiceError, match=rf"in the worker engine loop runs only its built-in proposer, .*{refused}"):
+    with pytest.raises(ServiceError, match=rf"in the worker engine loop does not read these settings: .*{refused}"):
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
 

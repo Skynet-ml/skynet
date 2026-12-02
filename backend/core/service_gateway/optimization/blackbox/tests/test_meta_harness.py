@@ -1001,7 +1001,7 @@ def test_a_proposer_setting_that_the_tool_loop_drops_is_refused(
     model = _Proposer()
     loop, boxes = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
 
-    with pytest.raises(ServiceError, match=rf"cannot apply these settings: .*\b{field}\b"):
+    with pytest.raises(ServiceError, match=rf"does not read these settings: .*\b{field}\b"):
         _run(loop, native_options=options)
     assert model.calls == []
     assert boxes.opened == 0
@@ -1026,7 +1026,7 @@ def test_a_files_proposer_with_no_repository_is_refused(
     loop, boxes = _loop(owner, engine, step_log, trees, tmp_path, model, generation=1)
 
     with pytest.raises(
-        ServiceError, match=r"^Meta-Harness in the worker engine loop runs only its built-in proposer, .*run_command"
+        ServiceError, match=r"^Meta-Harness in the worker engine loop does not read these settings: .*run_command"
     ):
         _run(loop, native_options=options)
     assert model.calls == []
