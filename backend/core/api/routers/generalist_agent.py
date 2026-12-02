@@ -81,6 +81,7 @@ from ...service_gateway.agents.steering import (
     SteerLimitError,
     get_steer_store,
 )
+from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel
@@ -599,6 +600,30 @@ def _write_session(job_store, session: Session | None) -> Iterator[Session]:
     with Session(job_store.engine) as own:
         yield own
         own.commit()
+
+
+# The browser's setup state outlives a setup it never submitted, so a plain chat
+# drops these fields and works only in its own stored environment.
+_SOURCE_FIELDS = frozenset(
+    {"repo_provider", "repository", "repo_path", "repo_branch"}
+    | {DRAFT_FILES_FIELD, DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, "ascent_toml"}
+)
+
+
+def _plain_chat_state(job_store, conversation_id: str | None, browser_state: WizardState) -> WizardState:
+    """Give a plain chat's turn its stored environment in place of the browser's setup source.
+
+    Args:
+        job_store: The store whose engine holds the conversation.
+        conversation_id: The chat of the turn; ``None`` for an unsaved chat.
+        browser_state: The wizard fields the browser sent with the turn.
+
+    Returns:
+        The browser's fields without any source or draft field, with the chat's
+        stored environment from :func:`_chat_environment` on top.
+    """
+    kept = {key: value for key, value in browser_state.items() if key not in _SOURCE_FIELDS}
+    return {**kept, **_chat_environment(job_store, conversation_id)}
 
 
 def _chat_environment(job_store, conversation_id: str | None) -> WizardState:
@@ -2134,7 +2159,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         conversation_id, title, user_message_id, held_media = await asyncio.to_thread(_setup_turn)
         if "wizard_screen" not in wizard_state:
             # A plain chat works in its stored environment; the setup screens send their own source.
-            wizard_state.update(await asyncio.to_thread(_chat_environment, job_store, conversation_id))
+            wizard_state = await asyncio.to_thread(_plain_chat_state, job_store, conversation_id, wizard_state)
         file_runner, file_tools = await asyncio.to_thread(
             chat_command_tools, engine, current_user.username, conversation_id
         )

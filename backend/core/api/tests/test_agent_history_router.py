@@ -27,6 +27,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
+from ...service_gateway.agents.generalist import WizardState
 from ...service_gateway.agents.scratch_tools import scratch_tools
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ...storage.remote import RemoteDBJobStore
@@ -35,7 +36,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
 from ..routers.agent_history import _fork_metadata, create_agent_history_router
-from ..routers.generalist_agent import _change_chat_environment, _chat_environment
+from ..routers.generalist_agent import _change_chat_environment, _chat_environment, _plain_chat_state
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -561,6 +562,41 @@ def test_a_turn_reads_the_chats_stored_environment() -> None:
     }
     assert _chat_environment(store, "c-2") == {}
     assert _chat_environment(store, None) == {}
+
+
+# A setup the user left without a submit: the browser still sends its repository and drafts.
+_STALE_SETUP: WizardState = {
+    "repo_provider": "github",
+    "repository": "octo/stale",
+    "repo_branch": "feature",
+    "workspace_base": "feature",
+    "workspace_files": {"a.py": "x = 1\n"},
+    "workspace_deleted": ["b.py"],
+    "ascent_toml": "[run]\n",
+    "github_connected": True,
+}
+
+
+def test_an_unbound_chat_drops_the_stale_setup_source() -> None:
+    """A chat with no environment gets none of the setup's repository or drafts, so it keeps its scratch tools."""
+    _, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+
+    assert _plain_chat_state(store, "c-1", _STALE_SETUP) == {"github_connected": True}
+    assert _plain_chat_state(store, None, _STALE_SETUP) == {"github_connected": True}
+
+
+def test_a_bound_chat_uses_only_its_own_repository_and_branch() -> None:
+    """A chat on a repository's default branch gets no stale branch or draft base from the setup."""
+    _, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _change_chat_environment(store, "c-1", "alice", _REPO)
+
+    assert _plain_chat_state(store, "c-1", _STALE_SETUP) == {
+        "github_connected": True,
+        "repo_provider": "github",
+        "repository": "octo/app",
+    }
 
 
 def test_the_agent_moves_its_chat_only_to_a_picked_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
