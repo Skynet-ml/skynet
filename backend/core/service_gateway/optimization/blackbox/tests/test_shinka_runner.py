@@ -436,8 +436,8 @@ def test_the_scorer_takes_each_request_out_of_the_queue_once_it_handles_it(tmp_p
     assert list((tmp_path / "queue/requests").iterdir()) == []
 
 
-def test_lineage_reporter_adds_the_agents_tool_calls_to_each_version(tmp_path: Path) -> None:
-    """Sum every agent session spent on a generation into that version's progress line.
+def test_lineage_reporter_adds_the_harness_steps_tool_calls_to_each_version(tmp_path: Path) -> None:
+    """Sum every harness step spent on a generation into that version's progress line.
 
     Args:
         tmp_path: Directory for a stand-in program database.
@@ -450,7 +450,7 @@ def test_lineage_reporter_adds_the_agents_tool_calls_to_each_version(tmp_path: P
     scorer = shinka_runner.ProgramScorer.__new__(shinka_runner.ProgramScorer)
     scorer._lock = shinka_runner.threading.Lock()
     scorer.scored = {generation: {"candidate": "x", "score": 0.1, "per_example": []} for generation in (0, 1)}
-    editor = shinka_runner.AgentEditor({}, tmp_path, ledger=shinka_runner.UsageLedger(None), deadline=1e12)
+    editor = shinka_runner.CommandEditor(cast(Any, _Mailbox()), tmp_path, bundle=None)
     editor.record_tool_calls(1, {"tool_calls": 40})
     editor.record_tool_calls(1, {"tool_calls": 100})
     mailbox = _Mailbox()
@@ -922,24 +922,6 @@ def test_repository_config_uses_the_file_aware_system_message(tmp_path: Path) ->
 _EDITOR_MODEL = "local/claude-test@https://gw.example/v1?api_key_env=APP_SHINKA_KEY_0"
 
 
-def _editor_config() -> dict[str, Any]:
-    """Build the ``shinka_editor`` payload block for one optimization model.
-
-    Returns:
-        The block, with a launch reading ``APP_SHINKA_KEY_0``.
-    """
-    launch = {
-        "run_command": "pi",
-        "files": {".app/pi/models.json": "{}"},
-        "env": {},
-        "output_format": "pi",
-        "model": "claude-test",
-        "key_env": "APP_SHINKA_KEY_0",
-        "price": {"input": 0.0, "output": 0.0},
-    }
-    return {"launches": [launch]}
-
-
 class _Selection:
     """Record the bandit updates the editor makes."""
 
@@ -964,121 +946,6 @@ class _Selection:
             cost: Its cost.
         """
         self.costs.append((arm, cost))
-
-
-def _fake_session(edit: Callable[[Path], None], calls: list[dict[str, Any]], *, returncode: int = 0) -> Any:
-    """Stand in for ``harness_bridge.run_session``: write the launch files, then apply an edit.
-
-    Args:
-        edit: Change the fake agent makes in its workspace.
-        calls: Receives each call's launch, prompt and key.
-        returncode: Exit status the session reports.
-
-    Returns:
-        The fake.
-    """
-
-    def run(proposer: dict[str, Any], *, workspace: Path, prompt: str, api_key: str, **_: Any) -> Any:
-        """Edit the workspace like an agent would.
-
-        Args:
-            proposer: The launch.
-            workspace: The scratch directory.
-            prompt: The agent's task.
-            api_key: The route key.
-            **_: Other run options.
-
-        Returns:
-            A finished session.
-        """
-        calls.append({"proposer": proposer, "prompt": prompt, "api_key": api_key})
-        for relative, content in proposer["files"].items():
-            (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
-            (workspace / relative).write_text(content)
-        edit(workspace)
-        return shinka_runner.harness_bridge.SessionOutcome(
-            text="Done.\nNAME: sharper_rules\nDESCRIPTION: Tightened the rules.",
-            stdout="",
-            stderr="boom" if returncode else "",
-            returncode=returncode,
-            usage={"input_tokens": 120, "output_tokens": 30},
-            cost_usd=0.25,
-            duration_seconds=1.0,
-            tool_calls=3,
-        )
-
-    return run
-
-
-def _install_editor(tmp_path: Path, bundle: Any = None, part_names: list[str] | None = None) -> tuple[Any, Any, Any]:
-    """Install the agent editor on a stand-in upstream runner.
-
-    Args:
-        tmp_path: Run folder.
-        bundle: Repository bundle, or ``None`` for a text target.
-        part_names: The text target's part names.
-
-    Returns:
-        ``(runner, selection, ledger)``.
-    """
-    ledger = shinka_runner.UsageLedger(None)
-    editor = shinka_runner.AgentEditor(
-        _editor_config(), tmp_path, ledger=ledger, deadline=1e12, part_names=part_names, bundle=bundle
-    )
-    sampler = SimpleNamespace(
-        task_sys_msg="TASK",
-        use_text_feedback=True,
-        sample=lambda **_: ("TASK\nANSWER FORMAT", "Current program\n\n# Task\nRewrite it.", "full"),
-    )
-    selection = _Selection()
-    runner = SimpleNamespace(
-        llm=SimpleNamespace(get_kwargs=lambda model_sample_probs=None: {"model_name": _EDITOR_MODEL}),
-        llm_selection=selection,
-        prompt_sampler=sampler,
-        results_dir=str(tmp_path / "results"),
-    )
-    shinka_runner.install_agent_editor(editor, runner)
-    return runner, selection, ledger
-
-
-def test_a_constrained_agent_edit_outside_the_paths_is_an_illegal_action(tmp_path: Path, monkeypatch: Any) -> None:
-    """Under a constraints file, refuse the agent's version for a file outside the editable paths, and log it.
-
-    The refused version is never written or scored, so it uses no evaluation.
-
-    Args:
-        tmp_path: Run folder.
-        monkeypatch: Replaces the harness session.
-    """
-    chunks, _ = _repo(tmp_path)
-    blocks: list[str] = []
-    bundle = shinka_bundle.RepoBundle.prepare(
-        {"chunks": chunks, "editable_paths": ["src"], "constrained": True},
-        "",
-        tmp_path / "constrained-checkout",
-        on_block=blocks.append,
-    )
-
-    def edit(workspace: Path) -> None:
-        """Change an editable file and a file outside the editable paths.
-
-        Args:
-            workspace: Scratch checkout.
-        """
-        (workspace / "src/util.py").write_text("SCALE = 9\n")
-        (workspace / "app.py").write_text("tampered\n")
-
-    monkeypatch.setattr(shinka_runner.harness_bridge, "run_session", _fake_session(edit, []))
-    runner, _, _ = _install_editor(tmp_path, bundle=bundle)
-    parent = SimpleNamespace(code=shinka_bundle.encode_bundle({}))
-
-    patch, meta, success = asyncio.run(runner._run_patch_async(parent, [], [], 2))
-
-    assert (patch, success) == (None, False)
-    assert meta["last_error_msg"] == repo_tree.ILLEGAL_ACTION_MESSAGE
-    assert len(blocks) == 1
-    assert "app.py" in blocks[0]
-    assert not (tmp_path / "results" / "gen_2").exists()
 
 
 def test_rule_blocker_writes_a_rule_block_run_event(capfd: pytest.CaptureFixture[str]) -> None:
@@ -1112,77 +979,6 @@ def test_refusal_logger_writes_a_proposer_refusal_run_event(capfd: pytest.Captur
     assert record["level"] == "WARNING"
     assert record["fields"] == {"tool": "read", "kind": "config"}
     assert "ascent.toml" not in lines[0]
-
-
-def test_agent_editor_guards_sessions_and_logs_their_refusals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pass the bundle's hidden hashes to each session and send its refusals to the run log; the edit still lands.
-
-    Args:
-        tmp_path: Run folder.
-        monkeypatch: Replaces the harness session.
-    """
-    chunks, _ = _repo(tmp_path)
-    refusals: list[dict[str, str]] = []
-    bundle = shinka_bundle.RepoBundle.prepare(
-        {
-            "chunks": chunks,
-            "editable_paths": ["src"],
-            "hidden_hashes": shinka_runner.harness_bridge.hidden_hashes(["ascent.toml", "eval/metric.py"]),
-        },
-        "",
-        tmp_path / "guarded-checkout",
-        on_refusal=refusals.append,
-    )
-    calls: list[dict[str, Any]] = []
-    fake = _fake_session(lambda workspace: (workspace / "src/util.py").write_text("SCALE = 7\n"), calls)
-
-    def refused(proposer: dict[str, Any], **kwargs: Any) -> Any:
-        """Run the fake session and report one refused read.
-
-        Args:
-            proposer: The launch.
-            **kwargs: Other run options.
-
-        Returns:
-            The finished session with a refusal.
-        """
-        outcome = fake(proposer, **kwargs)
-        outcome.refusals = [{"tool": "read", "kind": "config"}]
-        return outcome
-
-    monkeypatch.setattr(shinka_runner.harness_bridge, "run_session", refused)
-    runner, _, _ = _install_editor(tmp_path, bundle=bundle)
-    parent = SimpleNamespace(code=shinka_bundle.encode_bundle({}))
-
-    patch, _, success = asyncio.run(runner._run_patch_async(parent, [], [], 1))
-
-    assert calls[0]["proposer"]["hidden_hashes"] == shinka_runner.harness_bridge.hidden_hashes(
-        ["ascent.toml", "eval/metric.py"]
-    )
-    assert refusals == [{"tool": "read", "kind": "config"}]
-    assert success is True
-    assert patch is not None
-
-
-def test_agent_editor_adds_no_guard_without_a_hidden_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave the launch unguarded when the run hides no path.
-
-    Args:
-        tmp_path: Run folder.
-        monkeypatch: Replaces the harness session.
-    """
-    _, bundle = _repo(tmp_path)
-    calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        shinka_runner.harness_bridge,
-        "run_session",
-        _fake_session(lambda workspace: (workspace / "src/util.py").write_text("SCALE = 7\n"), calls),
-    )
-    runner, _, _ = _install_editor(tmp_path, bundle=bundle)
-
-    asyncio.run(runner._run_patch_async(SimpleNamespace(code=shinka_bundle.encode_bundle({})), [], [], 1))
-
-    assert "hidden_hashes" not in calls[0]["proposer"]
 
 
 def test_on_the_engine_loop_the_config_samples_only_full_rewrites(tmp_path: Path) -> None:
@@ -1220,127 +1016,7 @@ def test_agent_prompt_swaps_the_answer_format_for_editing_in_place(monkeypatch: 
     assert "Feedback: too long." in prompt
     assert prompt.startswith("TASK")
     assert "program.md" in prompt
-    assert "NAME:" in prompt
-
-
-def test_agent_answer_names_and_describes_the_edit() -> None:
-    """Read the closing NAME and DESCRIPTION lines, tolerating their absence."""
-    assert shinka_runner.parse_agent_answer("ok\n**NAME:** `tighter`\nDESCRIPTION: Cut filler.\nMore.") == (
-        "tighter",
-        "Cut filler.\nMore.",
-    )
-    assert shinka_runner.parse_agent_answer(None) == (None, None)
-    assert shinka_runner.parse_agent_answer("no markers") == (None, None)
-
-
-def test_agent_editor_writes_a_text_version_from_the_agents_edits(tmp_path: Path, monkeypatch: Any) -> None:
-    """Run the agent on the parent's file and hand upstream the edited program as a full replacement.
-
-    Args:
-        tmp_path: Run folder.
-        monkeypatch: Replaces the harness session and the route key.
-    """
-    monkeypatch.setenv("APP_SHINKA_KEY_0", "route-key")
-    calls: list[dict[str, Any]] = []
-
-    def edit(workspace: Path) -> None:
-        """Rewrite the system part.
-
-        Args:
-            workspace: Scratch directory.
-        """
-        program = workspace / "program.md"
-        program.write_text(program.read_text().replace("\nold\n", "\nnew rules\n"))
-
-    monkeypatch.setattr(shinka_runner.harness_bridge, "run_session", _fake_session(edit, calls))
-    runner, selection, ledger = _install_editor(tmp_path, part_names=["system", "user"])
-    parent = SimpleNamespace(code=shinka_runner.pack_program({"system": "old", "user": "keep"}))
-
-    patch, meta, success = asyncio.run(runner._run_patch_async(parent, [], [], 3, "notes"))
-
-    assert success is True
-    assert "+new rules" in patch
-    assert "-old" in patch
-    written = (tmp_path / "results" / "gen_3" / "main.md").read_text()
-    assert shinka_runner.unpack_program(written, ["system", "user"]) == {"system": "new rules", "user": "keep"}
-    assert meta["patch_type"] == "agent"
-    assert meta["patch_name"] == "sharper_rules"
-    assert meta["patch_description"] == "Tightened the rules."
-    assert meta["api_costs"] == pytest.approx(0.25)
-    assert meta["tool_calls"] == 3
-    assert meta["model_name"] == _EDITOR_MODEL
-    assert meta["num_applied"] == 1
-    assert selection.submitted == [_EDITOR_MODEL]
-    assert selection.costs == [(_EDITOR_MODEL, 0.25)]
-    assert ledger.usage_by_model["claude-test"]["total_tokens"] == 150
-    assert calls[0]["api_key"] == "route-key"
-    assert "max_tool_calls" not in calls[0]["proposer"]
-    assert calls[0]["proposer"]["instructions_file"] is None
-    assert "Current program" in calls[0]["prompt"]
-    assert not list((tmp_path / "agent-edits").iterdir())
-
-
-@pytest.mark.parametrize("returncode", [0, 1])
-def test_agent_editor_reports_no_version_for_an_unchanged_or_failed_session(
-    tmp_path: Path, monkeypatch: Any, returncode: int
-) -> None:
-    """Hand upstream a failed attempt when the agent changed nothing or its session failed.
-
-    Args:
-        tmp_path: Run folder.
-        monkeypatch: Replaces the harness session.
-        returncode: Exit status of the fake session.
-    """
-    monkeypatch.setattr(
-        shinka_runner.harness_bridge, "run_session", _fake_session(lambda _: None, [], returncode=returncode)
-    )
-    runner, selection, _ = _install_editor(tmp_path)
-    parent = SimpleNamespace(code=shinka_runner.pack_program("Answer briefly."))
-
-    patch, meta, success = asyncio.run(runner._run_patch_async(parent, [], [], 1))
-
-    assert (patch, success) == (None, False)
-    assert meta["patch_type"] == "agent"
-    assert meta["api_costs"] == pytest.approx(0.25)
-    assert ("unchanged" if returncode == 0 else "boom") in meta["last_error_msg"]
-    assert selection.costs == [(_EDITOR_MODEL, 0.25)]
-    assert not (tmp_path / "results" / "gen_1").exists()
-
-
-def test_agent_editor_runs_on_a_real_checkout_of_a_repository_version(tmp_path: Path, monkeypatch: Any) -> None:
-    """Lay the parent bundle out over the repository, and keep only allowed file changes.
-
-    Args:
-        tmp_path: Run folder.
-        monkeypatch: Replaces the harness session.
-    """
-    _, bundle = _repo(tmp_path)
-    seen: dict[str, str] = {}
-
-    def edit(workspace: Path) -> None:
-        """Change the editable file, a file outside the editable paths, and add one.
-
-        Args:
-            workspace: Scratch checkout.
-        """
-        seen["util"] = (workspace / "src/util.py").read_text()
-        (workspace / "src/util.py").write_text("SCALE = 9\n")
-        (workspace / "src/extra.py").write_text("EXTRA = 1\n")
-        (workspace / "app.py").write_text("tampered\n")
-
-    monkeypatch.setattr(shinka_runner.harness_bridge, "run_session", _fake_session(edit, []))
-    runner, _, _ = _install_editor(tmp_path, bundle=bundle)
-    parent = SimpleNamespace(code=shinka_bundle.encode_bundle({"src/util.py": "SCALE = 4\n"}))
-
-    patch, meta, success = asyncio.run(runner._run_patch_async(parent, [], [], 2))
-
-    assert success is True
-    assert seen["util"] == "SCALE = 4\n"
-    files = shinka_bundle.decode_bundle((tmp_path / "results" / "gen_2" / "main.md").read_text())
-    assert files == {"src/util.py": "SCALE = 9\n", "src/extra.py": "EXTRA = 1\n"}
-    assert "+SCALE = 9" in patch
-    assert meta["num_applied"] == 2
-    assert not list((tmp_path / "agent-edits").iterdir())
+    assert "NAME:" not in prompt
 
 
 def test_runner_git_refuses_a_bare_repository_layout(
@@ -2568,19 +2244,23 @@ class _ProposalMailbox:
         return self.reply
 
 
-def _install_command_editor(tmp_path: Path, mailbox: _ProposalMailbox, ignore: str = "") -> Any:
+def _install_command_editor(
+    tmp_path: Path, mailbox: _ProposalMailbox, ignore: str = "", bundle: shinka_bundle.RepoBundle | None = None
+) -> Any:
     """Make a stand-in upstream runner write each version with the command editor.
 
     Args:
         tmp_path: Run folder.
         mailbox: The fake worker.
         ignore: The repository's ``.gitignore``, or no file when empty.
+        bundle: The run's repository bundle, or the default checkout of ``_repo`` when ``None``.
 
     Returns:
         The runner.
     """
-    _, bundle = _repo(tmp_path, ignore)
-    editor = shinka_runner.CommandEditor(mailbox, tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=bundle)
+    if bundle is None:
+        _, bundle = _repo(tmp_path, ignore)
+    editor = shinka_runner.CommandEditor(mailbox, tmp_path, bundle=bundle)
     sampler = SimpleNamespace(task_sys_msg="TASK", use_text_feedback=True)
     runner = SimpleNamespace(
         llm=SimpleNamespace(get_kwargs=lambda model_sample_probs=None: {"model_name": _EDITOR_MODEL}),
@@ -2700,6 +2380,36 @@ def test_the_command_editor_refuses_a_path_the_rules_forbid(tmp_path: Path) -> N
 
     assert (patch, success) == (None, False)
     assert "Cannot change 'docs/x.md': it is outside the editable paths." in str(meta["last_error_msg"])
+
+
+def test_a_constrained_command_edit_outside_the_paths_is_an_illegal_action(tmp_path: Path) -> None:
+    """Under a constraints file, refuse a version with a file outside the editable paths, and log it.
+
+    The refused version is never written or scored, so it uses no evaluation.
+
+    Args:
+        tmp_path: Run folder.
+    """
+    chunks, _ = _repo(tmp_path)
+    blocks: list[str] = []
+    bundle = shinka_bundle.RepoBundle.prepare(
+        {"chunks": chunks, "editable_paths": ["src"], "constrained": True},
+        "",
+        tmp_path / "constrained-checkout",
+        on_block=blocks.append,
+    )
+    reply = {"files": {"src/util.py": "SCALE = 9\n", "app.py": "tampered\n"}}
+    runner = _install_command_editor(tmp_path, _ProposalMailbox(reply), bundle=bundle)
+
+    patch, meta, success = asyncio.run(
+        runner._run_patch_async(SimpleNamespace(code=shinka_bundle.encode_bundle({})), [], [], 2)
+    )
+
+    assert (patch, success) == (None, False)
+    assert meta["last_error_msg"] == repo_tree.ILLEGAL_ACTION_MESSAGE
+    assert len(blocks) == 1
+    assert "app.py" in blocks[0]
+    assert not (tmp_path / "results" / "gen_2").exists()
 
 
 def test_the_command_editor_leaves_out_ignored_output_before_the_rules_check(tmp_path: Path) -> None:
@@ -2885,19 +2595,20 @@ def test_on_the_engine_loop_execute_installs_the_command_editor_and_the_local_em
         assert not hasattr(runners[0], "embedding_client")
 
 
-def _install_text_command_editor(tmp_path: Path, mailbox: _ProposalMailbox) -> Any:
+def _install_text_command_editor(
+    tmp_path: Path, mailbox: _ProposalMailbox, part_names: Sequence[str] | None = None
+) -> Any:
     """Make a stand-in upstream runner write each text version with the command editor.
 
     Args:
         tmp_path: Run folder.
         mailbox: The fake worker.
+        part_names: The program's named parts, or ``None`` for a single-part program.
 
     Returns:
         The runner.
     """
-    editor = shinka_runner.CommandEditor(
-        cast(Any, mailbox), tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=None
-    )
+    editor = shinka_runner.CommandEditor(cast(Any, mailbox), tmp_path, bundle=None, part_names=part_names)
     runner = SimpleNamespace(
         llm=SimpleNamespace(get_kwargs=lambda model_sample_probs=None: {"model_name": _EDITOR_MODEL}),
         llm_selection=_Selection(),
@@ -2962,6 +2673,46 @@ def test_the_text_command_editor_reports_a_failed_attempt(reply: dict[str, Any],
     assert not (tmp_path / "results" / "gen_1").exists()
 
 
+def test_the_text_command_editor_files_a_version_with_named_parts(tmp_path: Path) -> None:
+    """Unpack the step's ``program.md`` into the run's named parts and file it packed again.
+
+    Args:
+        tmp_path: Run folder.
+    """
+    parts = ["system", "user"]
+    parent = shinka_runner.pack_program({"system": "old", "user": "keep"})
+    child = shinka_runner.pack_program({"system": "new rules", "user": "keep"})
+    runner = _install_text_command_editor(tmp_path, _ProposalMailbox({"files": {"program.md": child}}), parts)
+
+    patch, meta, success = asyncio.run(runner._run_patch_async(SimpleNamespace(code=parent), [], [], 3))
+
+    assert success is True
+    assert meta["model_name"] == _EDITOR_MODEL
+    assert runner.llm_selection.submitted == [_EDITOR_MODEL]
+    assert runner.llm_selection.costs == [(_EDITOR_MODEL, 0.0)]
+    assert "+new rules" in patch
+    assert "-old" in patch
+    written = (tmp_path / "results" / "gen_3" / "main.md").read_text()
+    assert shinka_runner.unpack_program(written, parts) == {"system": "new rules", "user": "keep"}
+
+
+def test_the_text_command_editor_reports_an_unchanged_program(tmp_path: Path) -> None:
+    """Hand upstream a failed attempt when the step sends back the parent's program unchanged.
+
+    Args:
+        tmp_path: Run folder.
+    """
+    parent = shinka_runner.pack_program("Answer briefly.")
+    runner = _install_text_command_editor(tmp_path, _ProposalMailbox({"files": {"program.md": parent}}))
+
+    patch, meta, success = asyncio.run(runner._run_patch_async(SimpleNamespace(code=parent), [], [], 1))
+
+    assert (patch, success) == (None, False)
+    assert "unchanged" in meta["last_error_msg"]
+    assert meta["error_attempt"] == "The command editor produced no new version"
+    assert not (tmp_path / "results" / "gen_1").exists()
+
+
 def test_a_repair_of_a_failed_version_is_a_harness_step_too(tmp_path: Path) -> None:
     """Write upstream's fix-mode repair as a harness step, from the fix prompt without its answer format (SKY-1095).
 
@@ -2993,9 +2744,7 @@ def test_a_repository_fix_prompt_loses_its_file_block_answer_format(tmp_path: Pa
         tmp_path: Run folder.
     """
     _, bundle = _repo(tmp_path)
-    editor = shinka_runner.CommandEditor(
-        cast(Any, _ProposalMailbox({})), tmp_path, ledger=shinka_runner.UsageLedger(None), bundle=bundle
-    )
+    editor = shinka_runner.CommandEditor(cast(Any, _ProposalMailbox({})), tmp_path, bundle=bundle)
     answer = shinka_bundle._OPEN_FORMAT.format(files=shinka_bundle.MAX_OPEN_FILES, rounds=shinka_bundle.OPEN_ROUNDS)
     sampler = SimpleNamespace(
         sample_fix=lambda **_: ("TASK" + answer + shinka_bundle._FULL_FORMAT, "The version failed: boom", "fix")
