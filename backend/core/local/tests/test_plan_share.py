@@ -392,6 +392,40 @@ def test_enforce_call_trips_the_money_budget_stop(tmp_path, monkeypatch: pytest.
         runtime.stop.check()
 
 
+class _FailingService(_Service):
+    """A budget service whose ``stop_admission`` fails, as on a short database error."""
+
+    def stop_admission(self, budget_id: str, username: str, *, reason: str) -> None:
+        """Fail the stop.
+
+        Args:
+            budget_id: The budget.
+            username: The owner.
+            reason: The stop reason.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        del budget_id, username, reason
+        raise RuntimeError("database unavailable")
+
+
+def test_enforce_call_trips_the_latch_when_stop_admission_fails(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed admission stop still trips the latch; ``meter_call`` reports a stop only once (SKY-1108)."""
+    settings = _settings(tmp_path)
+    register_run(settings, "b1", [_share(percent=1.0)], {"codex": _quota(40.0)})
+    monkeypatch.setattr(plan_share, "meter_call", functools.partial(meter_call, read_quotas=_Reader(41.0, 42.0)))
+    runtime = _Runtime()
+    runtime.service = _FailingService()
+
+    enforce_call(runtime, settings, cli="codex", model=None, tokens=100)
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        enforce_call(runtime, settings, cli="codex", model=None, tokens=100)
+
+    with pytest.raises(BudgetReached, match="1% share of the codex weekly limit"):
+        runtime.stop.check()
+
+
 def test_equal_readings_with_growing_tokens_do_not_lower_the_rate() -> None:
     """A whole-percent reading that stays the same says nothing new, so the rate stays."""
     state = new_share(_share(), _reading(40.0))
