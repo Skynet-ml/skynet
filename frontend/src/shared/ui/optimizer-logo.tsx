@@ -1,8 +1,8 @@
 import type { ComponentType } from "react";
 
 import {
-  Cube,
   DiceFive,
+  Engine,
   GitBranch,
   MagicWand,
   Robot,
@@ -31,7 +31,7 @@ export function OptimizerLogo({
   size?: number;
   className?: string;
 }) {
-  const Icon = OPTIMIZER_ICONS[id] ?? Cube;
+  const Icon = OPTIMIZER_ICONS[id] ?? Engine;
   return (
     <span
       aria-hidden="true"

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import {
-  ArrowClockwise,
+  ArrowCounterClockwise,
   CaretLeft,
   CaretRight,
   CircleNotch,
@@ -12,8 +12,8 @@ import {
   MagnifyingGlassPlus,
   Pause,
   Play,
-  WarningCircle,
   X,
+  XCircle,
 } from "@/shared/ui/icons";
 
 import { msg } from "@/shared/lib/messages";
@@ -96,8 +96,8 @@ export const MediaIconsContext = React.createContext<Record<IconSlot, SlotIcon>>
   next: CaretRight,
   download: DownloadSimple,
   close: X,
-  failed: WarningCircle,
-  retry: ArrowClockwise,
+  failed: XCircle,
+  retry: ArrowCounterClockwise,
 });
 
 /**
@@ -1012,7 +1012,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
   const progress = `${clock(time)} / ${clock(duration)}`;
   const Icon = playing ? icons.pause : icons.play;
   const playLabel = msg(playing ? "shared.agent.media_pause" : "shared.agent.media_play", { name });
-  const Center = ended ? ArrowClockwise : icons.play;
+  const Center = ended ? ArrowCounterClockwise : icons.play;
   const centerLabel = ended ? msg("shared.agent.media_replay", { name }) : playLabel;
   const tool =
     "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";

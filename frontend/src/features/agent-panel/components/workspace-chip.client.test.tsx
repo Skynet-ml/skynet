@@ -98,7 +98,7 @@ async function mount(bridge: Bridge | undefined) {
   document.body.append(container);
   const root = createRoot(container);
   await React.act(async () => root.render(<Controlled sent={sent} />));
-  const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Repository or folder for this chat"]')!;
+  const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Environment for this chat"]')!;
   await React.act(async () => chip().click());
   const item = (label: string) =>
     [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
@@ -119,7 +119,17 @@ void test("a browser without the desktop bridge offers no folder", async () => {
   const view = await mount(undefined);
   try {
     assert.ok(view.item("Choose repository…"), "the menu did not open");
-    assert.equal(view.item("Choose folder…"), undefined);
+    assert.equal(view.item("Open folder…"), undefined);
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("the local app offers both a folder and a repository", async () => {
+  const view = await mount({ pickFolder: async () => null });
+  try {
+    assert.ok(view.item("Open folder…"));
+    assert.ok(view.item("Choose repository…"));
   } finally {
     await view.unmount();
   }
@@ -128,7 +138,7 @@ void test("a browser without the desktop bridge offers no folder", async () => {
 void test("a folder pick binds the chat to the local folder", async () => {
   const view = await mount({ pickFolder: async () => "/Users/me/projects/ranker" });
   try {
-    await React.act(async () => view.item("Choose folder…")!.click());
+    await React.act(async () => view.item("Open folder…")!.click());
     assert.deepEqual(view.sent, [{ provider: "local", repository: null, path: "/Users/me/projects/ranker" }]);
     assert.equal(view.chip().textContent, "ranker");
     assert.equal(view.chip().title, "‎/Users/me/projects/ranker");
@@ -140,9 +150,9 @@ void test("a folder pick binds the chat to the local folder", async () => {
 void test("a cancelled folder dialog changes nothing", async () => {
   const view = await mount({ pickFolder: async () => null });
   try {
-    await React.act(async () => view.item("Choose folder…")!.click());
+    await React.act(async () => view.item("Open folder…")!.click());
     assert.deepEqual(view.sent, []);
-    assert.equal(view.chip().textContent, "No repository");
+    assert.equal(view.chip().textContent, "Environment");
     assert.equal(view.chip().title, "");
   } finally {
     await view.unmount();

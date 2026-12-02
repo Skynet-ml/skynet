@@ -10,31 +10,31 @@ import type { AgentToolCall } from "@/shared/ui/agent/types";
 import {
   Books,
   Brain,
-  CheckCircle,
+  Check,
   Columns,
   Copy,
   Cpu,
   Crown,
   Database,
+  Engine,
   FileCsv,
   FileMagnifyingGlass,
+  Gauge,
   Hash,
+  type Icon,
   Image,
   ListChecks,
   MagnifyingGlass,
   Play,
   SignIn,
   SignOut,
-  Sparkle,
   Table,
   Tag,
-  Target,
   TextAlignLeft,
   TextT,
   Users,
   Warning,
   XCircle,
-  type Icon,
 } from "@/shared/ui/icons";
 import { OptimizerLogo } from "@/shared/ui/optimizer-logo";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -176,7 +176,7 @@ export function OptimizerCatalogCard({ call }: { call: AgentToolCall }) {
   return (
     <SetupStep
       call={call}
-      icon={Sparkle}
+      icon={Engine}
       ok={view !== null}
       detail={
         view
@@ -256,7 +256,7 @@ export function OptimizerCatalogCard({ call }: { call: AgentToolCall }) {
                 </IconLine>
               )}
               {view.metricSignature && (
-                <IconLine icon={Target}>
+                <IconLine icon={Gauge}>
                   <span className="w-14 shrink-0 text-muted-foreground/70">
                     {msg("submit.blackbox.scorer.title")}
                   </span>
@@ -499,7 +499,7 @@ export function ValidateCodeCard({ call }: { call: AgentToolCall }) {
   return (
     <ValidationCard
       call={call}
-      icon={CheckCircle}
+      icon={Check}
       validKey="auto.features.agent.panel.lib.tool.renderers.literal.44"
       invalidKey="auto.features.agent.panel.lib.tool.renderers.literal.45"
     />

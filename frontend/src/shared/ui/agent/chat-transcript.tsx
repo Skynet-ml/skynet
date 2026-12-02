@@ -32,6 +32,8 @@ interface ChatTranscriptProps {
   renderToolCall?: (call: AgentToolCall, ctx: { isRetry: boolean }) => React.ReactNode;
   isStepCall?: (call: AgentToolCall) => boolean;
   stepKind?: (call: AgentToolCall) => ActivityKind;
+  /** The running step's line for its group's header, as Codex shows "Running npm test". */
+  stepLabel?: (call: AgentToolCall) => string | null;
   toolCallsBeforeContent?: boolean;
   onRunCode?: (code: string, language: string) => void;
   /** Which links in agent answers stay links; the rest render as plain text. */
@@ -66,6 +68,7 @@ export function ChatTranscript({
   renderToolCall,
   isStepCall,
   stepKind,
+  stepLabel,
   toolCallsBeforeContent,
   onRunCode,
   allowLink,
@@ -241,6 +244,7 @@ export function ChatTranscript({
                 renderToolCall={renderToolCall}
                 isStepCall={isStepCall}
                 stepKind={stepKind}
+                stepLabel={stepLabel}
                 toolCallsBeforeContent={toolCallsBeforeContent}
                 onRunCode={onRunCode}
                 allowLink={allowLink}

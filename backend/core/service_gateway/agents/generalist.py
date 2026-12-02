@@ -73,6 +73,7 @@ from ...models.blackbox import LOCAL_REPO_PROVIDER
 from ...models.unified import MIN_PAIRS_FOR_HELD_OUT
 from ...storage.artifacts import ArtifactJobStore
 from ...storage.models import AgentApprovalModel
+from ...storage.scratch_files import ScratchFiles
 from ..language_models import (
     SUBSCRIPTION_ROLE_KEY,
     apply_model_reasoning_config,
@@ -105,6 +106,7 @@ from .github_mcp import github_repo_tools, tool_from_mcp
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
+from .scratch_tools import EDIT_SCRATCH_TOOL, SCRATCH_PROMPT, SCRATCH_TOOLS, WRITE_SCRATCH_TOOL, scratch_tools
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .tool_output import ToolOutputStream, tool_stream
@@ -273,7 +275,20 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
 # never the user's repository. A Mac command can also read the user's files.
 # ``write_stdin`` asks too: a command that started in another trust mode, such
 # as a shell, would otherwise take new input with no prompt after a switch to Ask.
-_ASK_FILE_TOOLS: frozenset[str] = frozenset({WRITE_FILE_TOOL, EDIT_FILE_TOOL, EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL})
+# The scratch writes ask too: a later folder pick copies the scratch files into the user's project.
+# ``set_environment`` changes the chat's stored environment, as ``update_wizard_state`` changes the setup's.
+SET_ENVIRONMENT_TOOL = "set_environment"
+_ASK_FILE_TOOLS: frozenset[str] = frozenset(
+    {
+        WRITE_FILE_TOOL,
+        EDIT_FILE_TOOL,
+        EXEC_COMMAND_TOOL,
+        WRITE_STDIN_TOOL,
+        WRITE_SCRATCH_TOOL,
+        EDIT_SCRATCH_TOOL,
+        SET_ENVIRONMENT_TOOL,
+    }
+)
 
 # "Allow for this chat" never covers these (SKY-706). Each call starts a paid
 # run, or (``change_setting``) can switch the assistant engine or the data
@@ -774,7 +789,14 @@ def _placeholder_error(fields: dict[str, Any]) -> str | None:
 
 # These tools report a failure as ``{"error": ...}`` data, not as an exception.
 # API tools stay out: a field named "error" in their result is not a failure.
-_ERROR_RESULT_TOOLS = frozenset({LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL})
+# A plain chat bound to a folder or repository reads it like a coding agent reads its working directory.
+_CHAT_ENVIRONMENT_PROMPT = (
+    f"This chat works in the folder or repository that wizard_state names (repo_provider, and repo_path "
+    f"or repository and repo_branch). When the user's request is about that code, read it with "
+    f"{LIST_REPO_TOOL} and {READ_REPO_TOOL} before you answer. You cannot change its files from this chat. "
+    f"With no environment set, the read tools have nothing to read: work in the scratch files instead."
+)
+_ERROR_RESULT_TOOLS = frozenset({LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL, *SCRATCH_TOOLS})
 
 # These dataset routes return a wizard patch that the page applies. The turn
 # records it, so a later write compares against it. The file tools stay out:
@@ -2538,6 +2560,73 @@ def ask_user_tool(turn: _TurnAuthoringFlag) -> dspy.Tool:
                 '"description": <what picking it means, one short line>} objects, built from what the '
                 "user said and what is on view."
             ),
+        },
+    )
+
+
+def environment_tool(turn: _TurnAuthoringFlag, change: Callable[[dict[str, Any] | None], dict[str, Any]]) -> dspy.Tool:
+    """Build ``set_environment``: the agent moves its chat to another folder, repository or branch.
+
+    The user changes the same setting with the composer's environment picker.
+    A folder must be one the user opened in the app before, so the agent
+    never reaches a folder the user did not pick.
+
+    Args:
+        turn: The turn's shared flag; a change lands in its ``wizard_patch``,
+            so the read tools open the new source in the same turn.
+        change: Stores the chat's new binding, or clears it for ``None``, and
+            returns ``{"workspace": ...}`` or ``{"error": reason}``.
+
+    Returns:
+        The tool, unwrapped.
+    """
+
+    async def set_environment(kind: str, target: str = "", branch: str = "") -> Any:
+        """Store the chat's environment and point this turn's read tools at it.
+
+        Args:
+            kind: ``folder``, ``repository`` or ``none``.
+            target: The folder's absolute path, or the repository's ``owner/name``.
+            branch: The repository's branch; ``""`` for its default branch.
+
+        Returns:
+            The stored ``{"workspace": ...}``, or ``{"error": reason}``.
+        """
+        kind = kind.strip().lower()
+        if kind == "none":
+            raw: dict[str, Any] | None = None
+        elif kind == "folder":
+            raw = {"repo_provider": "local", "repo_path": target}
+        elif kind == "repository":
+            raw = {"repo_provider": "github", "repository": target, "repo_branch": branch or None}
+        else:
+            return {"error": "kind must be folder, repository or none."}
+        result = await asyncio.to_thread(change, raw)
+        if "error" in result:
+            return result
+        stored = result.get("workspace") or {}
+        turn.wizard_patch.update(
+            {
+                "repo_provider": stored.get("repo_provider"),
+                "repository": stored.get("repository"),
+                "repo_path": stored.get("repo_path"),
+                "repo_branch": stored.get("repo_branch"),
+            }
+        )
+        return result
+
+    return dspy.Tool(
+        set_environment,
+        name=SET_ENVIRONMENT_TOOL,
+        desc=(
+            "Change where this chat works: a folder on this computer that the user opened in the app before, "
+            "a GitHub repository and branch, or no environment. The user sees the change in the composer's "
+            "environment picker. Call it only when the user asks to work somewhere else."
+        ),
+        arg_desc={
+            "kind": "folder, repository or none.",
+            "target": "The folder's absolute path, or the repository's owner/name; empty for none.",
+            "branch": "The repository's branch; empty for its default branch.",
         },
     )
 
@@ -4797,6 +4886,7 @@ async def _drive_generalist_agent(
     chat_allowed_tools: list[str] | None = None,
     auto_review: AutoReviewer | None = None,
     file_tools: list[dspy.Tool] | None = None,
+    change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -4838,6 +4928,8 @@ async def _drive_generalist_agent(
             without a prompt, or ``None``.
         file_tools: The chat's ``exec_command`` and ``write_stdin`` tools,
             which read its attached files; ``None`` leaves them out.
+        change_environment: Stores the chat's new folder or repository
+            binding for ``set_environment``; ``None`` leaves the tool out.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -4894,23 +4986,36 @@ async def _drive_generalist_agent(
         )
         shell: list[FolderWorkspace | str] = []
         # A chat with no wizard screen still gets ``ask_user``; a screen chat
-        # has it among its own tools.
-        own_tools = (
-            [
-                *screen_nav_tools(wizard_state, authoring_flag),
-                *workspace_tools(
-                    wizard_state,
-                    authoring_flag,
-                    github_token=github_token,
-                    session_key=session_key,
-                    setup_secrets=setup_secrets,
-                    attachments=attachments,
-                    shell=shell,
-                ),
-            ]
-            if screen is not None
-            else [ask_user_tool(authoring_flag)]
-        )
+        # has it among its own tools. Both read the folder or repository the
+        # chat is bound to, when it has one.
+        own_tools = [
+            *(
+                screen_nav_tools(wizard_state, authoring_flag)
+                if screen is not None
+                else [
+                    ask_user_tool(authoring_flag),
+                    *([environment_tool(authoring_flag, change_environment)] if change_environment else []),
+                ]
+            ),
+            *workspace_tools(
+                wizard_state,
+                authoring_flag,
+                github_token=github_token,
+                session_key=session_key,
+                setup_secrets=setup_secrets,
+                attachments=attachments,
+                shell=shell,
+                movable=screen is None and change_environment is not None,
+            ),
+            # A saved plain chat with no environment works in its scratch files, as Claude Code does.
+            *(
+                scratch_tools(ScratchFiles(feedback_target.engine, feedback_target.conversation_id))
+                if screen is None
+                and feedback_target is not None
+                and not (wizard_state.get("repo_path") or wizard_state.get("repository"))
+                else []
+            ),
+        ]
         folder_shell = any(tool.name in FOLDER_SHELL_TOOLS for tool in own_tools)
         if folder_shell and file_tools:
             # The folder shell takes the attachment shell's tool names, so the copy opens now: a copy that
@@ -5019,6 +5124,10 @@ async def _drive_generalist_agent(
         )
         if files_prompt:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{files_prompt}")
+        if screen is None and LIST_REPO_TOOL in turn_tools:
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{_CHAT_ENVIRONMENT_PROMPT}")
+        if screen is None and SCRATCH_TOOLS & turn_tools:
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
@@ -5233,6 +5342,7 @@ async def run_generalist_agent(
     chat_allowed_tools: list[str] | None = None,
     auto_review_send: Callable[[dict[str, Any]], bytes] | None = None,
     file_tools: list[dspy.Tool] | None = None,
+    change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -5300,6 +5410,8 @@ async def run_generalist_agent(
             Jev reviews each safe mutation before it runs. ``None`` turns the
             review off.
         file_tools: The chat's tools that read its attached files, or ``None``.
+        change_environment: Stores the chat's new binding for
+            ``set_environment``, or ``None``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -5353,6 +5465,7 @@ async def run_generalist_agent(
             chat_allowed_tools=chat_allowed_tools,
             auto_review=reviewer,
             file_tools=file_tools,
+            change_environment=change_environment,
         )
     )
     try:

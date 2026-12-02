@@ -692,6 +692,7 @@ def workspace_tools(
     setup_secrets: Callable[[], list[SetupSecret]] | None = None,
     attachments: AttachmentLoader | None = None,
     shell: list[FolderWorkspace | str] | None = None,
+    movable: bool = False,
 ) -> list[dspy.Tool]:
     """Build the tools that read the repository and write the run's files.
 
@@ -716,16 +717,21 @@ def workspace_tools(
         shell: Holds the turn's :func:`open_folder_shell` result once the
             copy opens; a caller that opens the copy first puts its result
             here, and the shell tools use it.
+        movable: A plain chat whose agent can set its environment this turn;
+            it gets the read tools before it has a source.
 
     Returns:
         The four tools, unwrapped, on the Metric and Check screens, plus
         :data:`FOLDER_SHELL_TOOLS` for a local-folder run in the Mac app;
-        only the two read tools on the Repository screen; empty on any
-        other screen.
+        only the two read tools on the Repository screen and in a plain
+        chat bound to a folder or repository; empty otherwise.
     """
     # The Check screen fixes metric.py after a failed check, and only these tools write it.
     # The Repository screen reads the code it describes, and writes nothing (SKY-756).
-    if state.get("wizard_screen") not in ("metric", "check", "artifact"):
+    screen = state.get("wizard_screen")
+    # A plain chat reads the folder or repository it is bound to, and writes nothing.
+    bound = bool(state.get("repo_path") or state.get("repository"))
+    if screen not in ("metric", "check", "artifact") and not (screen is None and (bound or movable)):
         return []
     opened: list[tuple[RepoBrowser | None, str]] = []
     # The source ``opened`` holds, so a source set during the turn opens anew.
@@ -764,7 +770,12 @@ def workspace_tools(
         """
         async with lock:
             current = read_state()
-            source = (current.get("repository"), current.get("repo_branch"))
+            source = (
+                current.get("repo_provider"),
+                current.get("repository"),
+                current.get("repo_path"),
+                current.get("repo_branch"),
+            )
             if opened_for != [source]:
                 if opened and opened[0][0] is not None:
                     reads_spent[0] = opened[0][0]._reads
@@ -1369,7 +1380,7 @@ def workspace_tools(
         ),
     ]
     # The Repository agent described a repository it never read, so it reads; it writes nothing (SKY-756).
-    if state.get("wizard_screen") == "artifact":
+    if screen in ("artifact", None):
         return reads
     return [
         *reads,
