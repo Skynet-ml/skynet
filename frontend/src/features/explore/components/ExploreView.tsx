@@ -6,7 +6,7 @@ import * as React from "react";
 import { useSession } from "next-auth/react";
 import { motion } from "motion/react";
 import {
-  Clock,
+  ClockCounterClockwise,
   FunnelX,
   MagnifyingGlassMinus,
   PaperPlaneTilt,
@@ -359,7 +359,7 @@ function ListPane({
           <div className="flex flex-wrap items-center justify-center gap-2">
             {query.text.trim().length > 0 && (
               <Button type="button" variant="outline" size="sm" onClick={onClearQuery}>
-                <Clock className="size-3.5" aria-hidden="true" />
+                <ClockCounterClockwise className="size-3.5" aria-hidden="true" />
                 {msg("explore.results.empty.show_recent")}
               </Button>
             )}

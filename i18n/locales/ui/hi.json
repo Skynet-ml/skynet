@@ -802,7 +802,6 @@
   "optimization.blackbox.config.cases": "केस",
   "optimization.blackbox.config.cases_count": "{n} केस",
   "optimization.blackbox.config.engine": "इंजन",
-  "optimization.blackbox.config.intro": "सबमिट किए अनुसार रन का कॉन्फ़िगरेशन: रणनीति, इंजन, बजट, लक्ष्य और स्कोरर।",
   "optimization.blackbox.config.reflection_model": "ऑप्टिमाइज़ेशन मॉडल",
   "optimization.blackbox.config.scorer": "स्कोरर",
   "optimization.blackbox.config.split": "विभाजन (ट्रेन / वैल / टेस्ट)",

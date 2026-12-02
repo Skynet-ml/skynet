@@ -3,17 +3,17 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   CaretRight,
-  CheckCircle,
+  Check,
   Code,
   Eye,
   Gauge,
   GitDiff,
   Hash,
   Hourglass,
+  type Icon,
   Terminal,
   TextAlignLeft,
   XCircle,
-  type Icon,
 } from "@/shared/ui/icons";
 import {
   useCallback,
@@ -558,12 +558,10 @@ function NodeBody({
         {(view.kind === "rejected" || view.pending !== null || promptEntries.length > 0) &&
         !replayHidesFiles(blackbox.isRepository === true, promptEntries.length > 0, replay.shows) ? (
           <Section
-            // The file browser carries its own context; a kind word above it
-            // would only mislabel a whole repository.
-            title={repoBrowser && view.kind !== "rejected" ? undefined : msg(versionTitleKey)}
+            title={msg(versionTitleKey)}
             info={msg(versionInfoKey)}
             action={
-              promptEntries.length > 0 && !repoBrowser && (hasParent || canPreview) ? (
+              promptEntries.length > 0 && (hasParent || canPreview) ? (
                 <PromptViewToggle
                   view={effectiveView}
                   onChange={setPromptViewMode}
@@ -582,8 +580,6 @@ function NodeBody({
                     : "trajectory.blackbox.rejected.unavailable",
                 )}
               />
-            ) : repoBrowser ? (
-              repoBrowser(view.prompt, view.parentPrompt)
             ) : (
               <div className="space-y-2">
                 {blackboxParts.map((part) => (
@@ -1395,7 +1391,7 @@ function CaseRunRow({
 }) {
   const running = run.status === AGENT_RUN_STATUS_RUNNING;
   const ok = agentRunSucceeded(run);
-  const StatusIcon = ok ? CheckCircle : run.timed_out ? Hourglass : XCircle;
+  const StatusIcon = ok ? Check : run.timed_out ? Hourglass : XCircle;
   const tone = running
     ? "text-muted-foreground"
     : ok

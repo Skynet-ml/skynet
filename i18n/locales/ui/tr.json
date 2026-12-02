@@ -802,7 +802,6 @@
   "optimization.blackbox.config.cases": "Örnekler",
   "optimization.blackbox.config.cases_count": "{n} örnek",
   "optimization.blackbox.config.engine": "Motor",
-  "optimization.blackbox.config.intro": "Gönderildiği haliyle çalıştırmanın yapılandırması: strateji, motor, bütçe, hedef ve puanlayıcı.",
   "optimization.blackbox.config.reflection_model": "Optimizasyon modeli",
   "optimization.blackbox.config.scorer": "Puanlayıcı",
   "optimization.blackbox.config.split": "Bölme (eğitim / doğrulama / test)",

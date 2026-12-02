@@ -2581,7 +2581,6 @@
   "optimization.blackbox.versions.kind.json": "JSON",
   "optimization.blackbox.versions.kind.python": "Python",
   "optimization.blackbox.versions.kind.code": "Code",
-  "optimization.blackbox.config.intro": "The optimization's configuration as submitted: strategy, engine, budget, target and scorer.",
   "optimization.blackbox.config.strategy": "Strategy",
   "optimization.blackbox.config.engine": "Engine",
   "optimization.blackbox.config.budget": "Budget",

@@ -802,7 +802,6 @@
   "optimization.blackbox.config.cases": "Кейси",
   "optimization.blackbox.config.cases_count": "{n} кейсів",
   "optimization.blackbox.config.engine": "Рушій",
-  "optimization.blackbox.config.intro": "Конфігурація запуску в поданому вигляді: стратегія, рушій, бюджет, ціль та оцінювач.",
   "optimization.blackbox.config.reflection_model": "Модель оптимізації",
   "optimization.blackbox.config.scorer": "Оцінювач",
   "optimization.blackbox.config.split": "Розбиття (навч. / вал. / тест)",

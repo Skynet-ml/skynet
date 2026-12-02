@@ -18,7 +18,7 @@ import {
   Copy,
   Plus,
   Trash,
-  WarningCircle,
+  Warning,
   X,
   XCircle,
 } from "@/shared/ui/icons";
@@ -901,12 +901,12 @@ export function DatasetEditorView() {
           >
             {blocked ? (
               <>
-                <WarningCircle className="size-3.5" />
+                <Warning className="size-3.5" />
                 {msg("datasets.editor.autosave_empty")}
               </>
             ) : saveState === "error" ? (
               <>
-                <WarningCircle className="size-3.5" />
+                <XCircle className="size-3.5" />
                 <span className="text-destructive">{msg("datasets.editor.autosave_error")}</span>
                 <RetryIconButton
                   label={msg("shared.agent.regenerate")}
@@ -1036,7 +1036,7 @@ export function DatasetEditorView() {
                           aria-label={msg("datasets.editor.delete_column")}
                           className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                         >
-                          <X className="size-3.5" />
+                          <Trash className="size-3.5" />
                         </Button>
                       </div>
                     </TableHead>

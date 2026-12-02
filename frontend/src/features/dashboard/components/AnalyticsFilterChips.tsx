@@ -49,7 +49,9 @@ export function AnalyticsFilterChips({
     ? dateTo && dateTo !== date
       ? new Intl.DateTimeFormat(locale, dateFormat).formatRange(new Date(date), new Date(dateTo))
       : new Date(date).toLocaleDateString(locale, dateFormat)
-    : "";
+    : dateTo
+      ? `… – ${new Date(dateTo).toLocaleDateString(locale, dateFormat)}`
+      : "";
   const bucketClearLabel = msg("auto.features.dashboard.components.analyticstab.literal.2");
   const clearAllLabel = msg("auto.features.dashboard.components.analyticstab.3");
 
@@ -95,7 +97,7 @@ export function AnalyticsFilterChips({
           onClear={() => setOptimizer("all")}
         />
       )}
-      {date && (
+      {(date || dateTo) && (
         <FilterChip label={dateLabel} ariaLabel={bucketClearLabel} onClear={() => setDate(null)} />
       )}
       {improvement && (
@@ -163,9 +165,9 @@ function FilterChip({
   truncate?: boolean;
 }) {
   return (
-    <span className="group inline-flex items-center gap-1.5 rounded-lg border on-primary pe-1 ps-2.5 py-1 transition-all duration-150 hover:border-primary-fill/20 hover:bg-primary-fill/[0.1]">
+    <span className="group inline-flex items-center gap-1.5 rounded-lg border border-border bg-card pe-1 ps-2.5 py-1 transition-all duration-150 hover:bg-accent">
       <span
-        className={`text-[0.6875rem] font-medium text-primary/80 ${truncate ? "font-mono truncate max-w-[140px]" : ""}`}
+        className={`text-[0.6875rem] font-medium text-foreground/80 ${truncate ? "font-mono truncate max-w-[140px]" : ""}`}
         dir={dir}
         title={title}
       >
@@ -174,7 +176,7 @@ function FilterChip({
       <button
         type="button"
         onClick={onClear}
-        className="close-button [--close-btn-size:20px] [--close-btn-radius:6px] [--close-btn-icon:12px]"
+        className="close-button hover:text-primary [--close-btn-size:20px] [--close-btn-radius:6px] [--close-btn-icon:12px]"
         aria-label={ariaLabel}
       >
         <X />

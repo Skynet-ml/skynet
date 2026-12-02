@@ -61,7 +61,10 @@ const _ready: Promise<ModelCatalogResponse> =
 
 /** Check live priority support for the selected OpenRouter model. */
 export async function getModelFastMode(model: string): Promise<boolean> {
-  const res = await fetchWithAuthRetry(`${apiBase()}/models/fast-mode?model=${encodeURIComponent(model)}`, {});
+  const res = await fetchWithAuthRetry(
+    `${apiBase()}/models/fast-mode?model=${encodeURIComponent(model)}`,
+    {},
+  );
   if (!res.ok) return false;
   const data: unknown = await res.json();
   return (
@@ -229,6 +232,11 @@ export function rankModels(models: CatalogModel[], ranking: ModelRanking): Catal
   const rest = models
     .filter((m) => rankMeasure(m, ranking) === null)
     .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
-  const order = ranking === "fastest" ? bestFirst((m) => m.throughput_tps ?? 0) : ranking === "smartest" ? byScore : byValue;
+  const order =
+    ranking === "fastest"
+      ? bestFirst((m) => m.throughput_tps ?? 0)
+      : ranking === "smartest"
+        ? byScore
+        : byValue;
   return [...measured.sort(order), ...rest];
 }

@@ -802,7 +802,6 @@
   "optimization.blackbox.config.cases": "案例",
   "optimization.blackbox.config.cases_count": "{n} 個案例",
   "optimization.blackbox.config.engine": "引擎",
-  "optimization.blackbox.config.intro": "呢次執行提交時嘅設定：策略、引擎、預算、目標對象同評分器。",
   "optimization.blackbox.config.reflection_model": "最佳化模型",
   "optimization.blackbox.config.scorer": "評分器",
   "optimization.blackbox.config.split": "切分（訓練 / 驗證 / 測試）",

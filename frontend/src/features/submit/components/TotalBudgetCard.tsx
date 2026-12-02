@@ -13,7 +13,7 @@ import {
   Minus,
   Plus,
   Wallet,
-  WarningCircle,
+  XCircle,
 } from "@/shared/ui/icons";
 import { formatBudgetUsd, formatCentsUsd, type TokenSourceMode } from "@/features/billing";
 import { getSetupBilling } from "@/shared/lib/api";
@@ -307,7 +307,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
               dir="auto"
             >
               {fieldError ? (
-                <WarningCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                <XCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               ) : (
                 <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               )}
@@ -355,7 +355,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
               className="flex items-start gap-1.5 text-xs leading-snug text-destructive"
               dir="auto"
             >
-              <WarningCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+              <XCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               {budgetError}
             </p>
           )}

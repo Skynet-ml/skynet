@@ -30,10 +30,10 @@ const FONT_FILES = [
   "onest-latin-wght-normal.woff2",
   "heebo-hebrew-wght-normal.woff2",
   "heebo-latin-wght-normal.woff2",
-  "bricolage-grotesque-latin-opsz-normal.woff2",
-  "jetbrains-mono-latin-wght-normal.woff2",
+  "geist-latin-wght-normal.woff2",
   "OFL.txt",
 ];
+const GEIST_MONO = "geist-mono-latin-wght-normal.woff2";
 
 function run(cmd, args, opts = {}) {
   execFileSync(cmd, args, { stdio: "inherit", ...opts });
@@ -49,6 +49,11 @@ function copyStatic() {
   for (const file of FONT_FILES) {
     fs.copyFileSync(path.join(repoRoot, "frontend/public/fonts", file), path.join(rendererOut, "fonts", file));
   }
+  // The web app loads Geist Mono from its npm package, not public/fonts.
+  fs.copyFileSync(
+    path.join(repoRoot, "frontend/node_modules/@fontsource-variable/geist-mono/files", GEIST_MONO),
+    path.join(rendererOut, "fonts", GEIST_MONO),
+  );
   fs.mkdirSync(path.join(outDir, "icons"), { recursive: true });
   for (const file of ["dock-light.png", "dock-dark.png"]) {
     fs.copyFileSync(path.join(desktopDir, "build", file), path.join(outDir, "icons", file));
