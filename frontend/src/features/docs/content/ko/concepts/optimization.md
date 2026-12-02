@@ -80,7 +80,7 @@ def label(message):
 
 **Auto**는 모든 실행에서 마법사의 기본 선택입니다.
 
-1. Auto는 다섯 엔진으로 탐색합니다. GEPA, AutoResearch, ShinkaEvolve입니다.
+1. Auto는 세 엔진으로 탐색합니다. GEPA, AutoResearch, ShinkaEvolve입니다.
 2. 이 엔진들이 찾은 가장 좋은 버전을 고릅니다.
 3. 예산이 다 떨어질 때까지 그 버전에서 GEPA를 이어 갑니다.
 

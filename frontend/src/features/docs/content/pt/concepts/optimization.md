@@ -80,7 +80,7 @@ Os motores alteram apenas os arquivos nos caminhos que você permite. Leia [Moto
 
 O **Auto** é a escolha padrão no assistente, para todas as execuções.
 
-1. O Auto explora com cinco motores: GEPA, AutoResearch e ShinkaEvolve.
+1. O Auto explora com três motores: GEPA, AutoResearch e ShinkaEvolve.
 2. Ele escolhe a melhor versão que eles encontraram.
 3. Ele continua o GEPA a partir dessa versão até o orçamento acabar.
 

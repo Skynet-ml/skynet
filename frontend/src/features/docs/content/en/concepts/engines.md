@@ -1,4 +1,4 @@
-An engine is the search method that proposes new versions of your repository. Skynet has six native engines and **Auto**. Every engine works on repositories. This page says what each one does, when to pick it, and which settings it has.
+An engine is the search method that proposes new versions of your repository. Skynet has four native engines and **Auto**. Every engine works on repositories. This page says what each one does, when to pick it, and which settings it has.
 
 Read [How optimization works](/docs/concepts/optimization) first if you do not know which engine fits your task.
 

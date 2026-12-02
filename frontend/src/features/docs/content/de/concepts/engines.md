@@ -1,4 +1,4 @@
-Eine Engine ist die Suchmethode, die neue Versionen Ihres Repositorys vorschlägt. Skynet hat sechs native Engines und **Auto**. Jede Engine arbeitet mit Repositorys. Diese Seite erklärt, was jede tut, wann Sie sie wählen und welche Einstellungen sie hat.
+Eine Engine ist die Suchmethode, die neue Versionen Ihres Repositorys vorschlägt. Skynet hat vier native Engines und **Auto**. Jede Engine arbeitet mit Repositorys. Diese Seite erklärt, was jede tut, wann Sie sie wählen und welche Einstellungen sie hat.
 
 Lesen Sie zuerst [So funktioniert die Optimierung](/docs/concepts/optimization), wenn Sie nicht wissen, welche Engine zu Ihrer Aufgabe passt.
 

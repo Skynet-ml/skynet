@@ -3365,7 +3365,6 @@
   "submit.blackbox.run_disabled.runtime_reason": "所选的优化器运行位置不可用：{reason}",
   "submit.blackbox.run_disabled.runtime": "所选的优化器运行位置不可用。",
   "submit.blackbox.validation.auto_parts": "Auto 需要以单份文本或代码作为起点。如需分别优化不同部分，请选择 GEPA。",
-  "submit.blackbox.validation.auto_budget": "Auto 至少需要 6 次评分器运行，才能分配给它的五个引擎和后续阶段。",
   "submit.blackbox.shinka.title": "ShinkaEvolve 设置",
   "submit.blackbox.shinka.group.editor": "编辑器",
   "submit.blackbox.shinka.editor": "新版本的生成方式",

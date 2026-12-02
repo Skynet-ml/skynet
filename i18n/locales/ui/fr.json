@@ -3365,7 +3365,6 @@
   "submit.blackbox.run_disabled.runtime_reason": "L’emplacement choisi pour l’optimiseur n’est pas disponible : {reason}",
   "submit.blackbox.run_disabled.runtime": "L’emplacement choisi pour l’optimiseur n’est pas disponible.",
   "submit.blackbox.validation.auto_parts": "Auto nécessite un seul texte ou code comme point de départ. Choisissez GEPA pour optimiser des parties séparées.",
-  "submit.blackbox.validation.auto_budget": "Auto nécessite au moins 6 exécutions de notation pour répartir ses cinq moteurs et la poursuite.",
   "submit.blackbox.shinka.title": "Paramètres de ShinkaEvolve",
   "submit.blackbox.shinka.group.editor": "Éditeur",
   "submit.blackbox.shinka.editor": "Comment les nouvelles versions sont écrites",

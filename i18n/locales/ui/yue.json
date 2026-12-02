@@ -3365,7 +3365,6 @@
   "submit.blackbox.run_disabled.runtime_reason": "所選嘅最佳化執行位置暫時未能使用：{reason}",
   "submit.blackbox.run_disabled.runtime": "所選嘅最佳化執行位置暫時未能使用。",
   "submit.blackbox.validation.auto_parts": "Auto 需要一份文字或者程式碼作為起點。如果想分開最佳化各個部分，請揀 GEPA。",
-  "submit.blackbox.validation.auto_budget": "Auto 至少需要 6 次評分器執行，先可以將預算分配畀五個引擎同後續階段。",
   "submit.blackbox.shinka.title": "ShinkaEvolve 設定",
   "submit.blackbox.shinka.group.editor": "編輯器",
   "submit.blackbox.shinka.editor": "新版本點樣寫出嚟",

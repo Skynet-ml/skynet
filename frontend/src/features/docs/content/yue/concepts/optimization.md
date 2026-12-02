@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** 係精靈入面每次運行嘅預設選擇。
 
-1. Auto 用五個引擎探索：GEPA、AutoResearch 同 ShinkaEvolve。
+1. Auto 用三個引擎探索：GEPA、AutoResearch 同 ShinkaEvolve。
 2. 佢揀出呢啲引擎搵到最好嗰個版本。
 3. 佢由嗰個版本繼續行 GEPA，直到預算用完。
 

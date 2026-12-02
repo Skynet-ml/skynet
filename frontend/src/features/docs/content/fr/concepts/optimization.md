@@ -80,7 +80,7 @@ Les moteurs ne modifient que les fichiers des chemins que vous autorisez. Lisez 
 
 **Auto** est le choix par défaut dans l'assistant, pour chaque exécution.
 
-1. Auto explore avec cinq moteurs : GEPA, AutoResearch et ShinkaEvolve.
+1. Auto explore avec trois moteurs : GEPA, AutoResearch et ShinkaEvolve.
 2. Il choisit la meilleure version qu'ils ont trouvée.
 3. Il poursuit GEPA à partir de cette version jusqu'à épuisement du budget.
 

@@ -3365,7 +3365,6 @@
   "submit.blackbox.run_disabled.runtime_reason": "موقع تشغيل المُحسِّن المحدد غير متاح: {reason}",
   "submit.blackbox.run_disabled.runtime": "موقع تشغيل المُحسِّن المحدد غير متاح.",
   "submit.blackbox.validation.auto_parts": "يتطلب Auto نقطة بداية واحدة من نص أو شيفرة. اختر GEPA لتحسين أجزاء منفصلة.",
-  "submit.blackbox.validation.auto_budget": "يحتاج Auto إلى 6 عمليات تقييم على الأقل لتوزيعها على محرّكاته الخمسة ومرحلة المتابعة.",
   "submit.blackbox.shinka.title": "إعدادات ShinkaEvolve",
   "submit.blackbox.shinka.group.editor": "المحرر",
   "submit.blackbox.shinka.editor": "كيف تُكتب الإصدارات الجديدة",

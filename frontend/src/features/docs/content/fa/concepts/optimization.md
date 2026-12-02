@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** انتخاب پیش‌فرض در ویزارد است، برای همهٔ اجراها.
 
-1. ‏Auto با پنج موتور کاوش می‌کند: GEPA، AutoResearch و ShinkaEvolve.
+1. ‏Auto با سه موتور کاوش می‌کند: GEPA، AutoResearch و ShinkaEvolve.
 2. بهترین نسخه‌ای را که آن‌ها پیدا کردند انتخاب می‌کند.
 3. GEPA را از آن نسخه ادامه می‌دهد تا بودجه تمام شود.
 

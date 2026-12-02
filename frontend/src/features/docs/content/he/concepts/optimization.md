@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** היא בחירת ברירת המחדל באשף, לכל ריצה.
 
-1. ‏Auto מחפש עם חמישה מנועים: GEPA,‏ AutoResearch ו-ShinkaEvolve.
+1. ‏Auto מחפש עם שלושה מנועים: GEPA,‏ AutoResearch ו-ShinkaEvolve.
 2. הוא בוחר את הגרסה הטובה ביותר שהם מצאו.
 3. הוא ממשיך עם GEPA מהגרסה הזו עד שהתקציב נגמר.
 

@@ -80,7 +80,7 @@ Motorlar yalnızca izin verdiğiniz yollardaki dosyaları değiştirir. Her moto
 
 **Auto**, her çalıştırma için sihirbazdaki varsayılan seçimdir.
 
-1. Auto beş motorla keşfeder: GEPA, AutoResearch ve ShinkaEvolve.
+1. Auto üç motorla keşfeder: GEPA, AutoResearch ve ShinkaEvolve.
 2. Bu motorların bulduğu en iyi sürümü seçer.
 3. Bütçe bitene kadar o sürümden GEPA ile devam eder.
 

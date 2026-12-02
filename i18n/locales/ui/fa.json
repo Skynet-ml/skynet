@@ -3365,7 +3365,6 @@
   "submit.blackbox.run_disabled.runtime_reason": "محل انتخاب‌شده برای اجرای بهینه‌ساز در دسترس نیست: {reason}",
   "submit.blackbox.run_disabled.runtime": "محل انتخاب‌شده برای اجرای بهینه‌ساز در دسترس نیست.",
   "submit.blackbox.validation.auto_parts": "Auto به یک نقطهٔ شروع متنی یا کد نیاز دارد. برای بهینه‌سازی بخش‌های جداگانه، GEPA را انتخاب کنید.",
-  "submit.blackbox.validation.auto_budget": "Auto به حداقل ۶ اجرای امتیازدهی نیاز دارد تا آن‌ها را میان پنج موتور و مرحلهٔ ادامه تقسیم کند.",
   "submit.blackbox.shinka.title": "تنظیمات ShinkaEvolve",
   "submit.blackbox.shinka.group.editor": "ویرایشگر",
   "submit.blackbox.shinka.editor": "نسخه‌های جدید چگونه نوشته می‌شوند",

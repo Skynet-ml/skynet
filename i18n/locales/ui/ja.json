@@ -3365,7 +3365,6 @@
   "submit.blackbox.run_disabled.runtime_reason": "選択した最適化の実行先は利用できません：{reason}",
   "submit.blackbox.run_disabled.runtime": "選択した最適化の実行先は利用できません。",
   "submit.blackbox.validation.auto_parts": "Auto では、開始点として単一のテキストまたはコードが必要です。個別のパーツを最適化する場合は GEPA を選択してください。",
-  "submit.blackbox.validation.auto_budget": "Auto では、5 つのエンジンと継続処理に割り当てるため、少なくとも 6 回のスコアラー実行が必要です。",
   "submit.blackbox.shinka.title": "ShinkaEvolve の設定",
   "submit.blackbox.shinka.group.editor": "エディター",
   "submit.blackbox.shinka.editor": "新しいバージョンの作成方法",

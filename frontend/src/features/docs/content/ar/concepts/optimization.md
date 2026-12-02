@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** هو الاختيار الافتراضي في المعالج، لكل تشغيل.
 
-1. يستكشف Auto بخمسة محرّكات: GEPA وAutoResearch وShinkaEvolve.
+1. يستكشف Auto بثلاثة محرّكات: GEPA وAutoResearch وShinkaEvolve.
 2. يختار أفضل نسخة وجدتها.
 3. يتابع GEPA من تلك النسخة حتى تنفد الميزانية.
 

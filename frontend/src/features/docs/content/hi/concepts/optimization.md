@@ -80,7 +80,7 @@ def label(message):
 
 विज़ार्ड में हर रन के लिए **Auto** डिफ़ॉल्ट विकल्प है।
 
-1. Auto पाँच इंजनों से खोज करता है: GEPA, AutoResearch और ShinkaEvolve।
+1. Auto तीन इंजनों से खोज करता है: GEPA, AutoResearch और ShinkaEvolve।
 2. यह उनके मिले सबसे अच्छे संस्करण को चुनता है।
 3. यह बजट खत्म होने तक उसी संस्करण से GEPA जारी रखता है।
 

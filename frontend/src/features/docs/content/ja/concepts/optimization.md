@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** は、すべての実行で、ウィザードの既定の選択です。
 
-1. Auto は 5 つのエンジンで探索します。GEPA、AutoResearch、ShinkaEvolve です。
+1. Auto は 3 つのエンジンで探索します。GEPA、AutoResearch、ShinkaEvolve です。
 2. それらが見つけた最も良いバージョンを選びます。
 3. 予算がなくなるまで、そのバージョンから GEPA を続けます。
 

@@ -1,4 +1,4 @@
-Un motore è il metodo di ricerca che propone nuove versioni del tuo repository. Skynet ha sei motori nativi e **Auto**. Ogni motore lavora sui repository. Questa pagina spiega cosa fa ciascuno, quando sceglierlo e quali impostazioni ha.
+Un motore è il metodo di ricerca che propone nuove versioni del tuo repository. Skynet ha quattro motori nativi e **Auto**. Ogni motore lavora sui repository. Questa pagina spiega cosa fa ciascuno, quando sceglierlo e quali impostazioni ha.
 
 Leggi prima [Come funziona l'ottimizzazione](/docs/concepts/optimization) se non sai quale motore si adatta alla tua attività.
 

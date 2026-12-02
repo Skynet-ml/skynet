@@ -1,4 +1,4 @@
-Un moteur est la méthode de recherche qui propose de nouvelles versions de votre dépôt. Skynet a six moteurs natifs et **Auto**. Tous les moteurs travaillent sur des dépôts. Cette page explique ce que fait chacun, quand le choisir et quels paramètres il a.
+Un moteur est la méthode de recherche qui propose de nouvelles versions de votre dépôt. Skynet a quatre moteurs natifs et **Auto**. Tous les moteurs travaillent sur des dépôts. Cette page explique ce que fait chacun, quand le choisir et quels paramètres il a.
 
 Lisez d'abord [Fonctionnement de l'optimisation](/docs/concepts/optimization) si vous ne savez pas quel moteur convient à votre tâche.
 

@@ -80,7 +80,7 @@ Die Engines ändern nur die Dateien in den Pfaden, die Sie freigeben. Jede Engin
 
 **Auto** ist die Standardwahl im Assistenten, für jeden Durchlauf.
 
-1. Auto erkundet mit fünf Engines: GEPA, AutoResearch und ShinkaEvolve.
+1. Auto erkundet mit drei Engines: GEPA, AutoResearch und ShinkaEvolve.
 2. Es wählt die beste Version, die sie gefunden haben.
 3. Es setzt GEPA ab dieser Version fort, bis das Budget aufgebraucht ist.
 

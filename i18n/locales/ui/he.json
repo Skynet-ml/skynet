@@ -2849,7 +2849,6 @@
   "submit.blackbox.run_disabled.runtime_reason": "מיקום הרצת האופטימייזר שנבחר אינו זמין: {reason}",
   "submit.blackbox.run_disabled.runtime": "מיקום הרצת האופטימייזר שנבחר אינו זמין.",
   "submit.blackbox.validation.auto_parts": "Auto דורש נקודת התחלה אחת של טקסט או קוד. לאופטימיזציה של חלקים נפרדים יש לבחור GEPA.",
-  "submit.blackbox.validation.auto_budget": "Auto דורש לפחות 6 הרצות ניקוד כדי להקצות תקציב לחמשת המנועים ולשלב ההמשך.",
   "submit.blackbox.shinka.title": "הגדרות ShinkaEvolve",
   "submit.blackbox.shinka.group.editor": "עורך",
   "submit.blackbox.shinka.editor": "איך נכתבות גרסאות חדשות",

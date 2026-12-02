@@ -1,4 +1,4 @@
-Motor, deponuzun yeni sürümlerini öneren arama yöntemidir. Skynet'te altı yerel motor ve **Auto** vardır. Her motor depolarla çalışır. Bu sayfa her birinin ne yaptığını, ne zaman seçileceğini ve hangi ayarlara sahip olduğunu anlatır.
+Motor, deponuzun yeni sürümlerini öneren arama yöntemidir. Skynet'te dört yerel motor ve **Auto** vardır. Her motor depolarla çalışır. Bu sayfa her birinin ne yaptığını, ne zaman seçileceğini ve hangi ayarlara sahip olduğunu anlatır.
 
 Görevinize hangi motorun uyduğunu bilmiyorsanız önce [Optimizasyon nasıl çalışır](/docs/concepts/optimization) sayfasını okuyun.
 

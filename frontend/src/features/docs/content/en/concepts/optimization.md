@@ -80,7 +80,7 @@ The engines change only the files in the paths that you allow. Read [Engines](/d
 
 **Auto** is the default choice in the wizard, for every run.
 
-1. Auto explores with five engines: GEPA, AutoResearch and ShinkaEvolve.
+1. Auto explores with three engines: GEPA, AutoResearch and ShinkaEvolve.
 2. It picks the best version that they found.
 3. It continues GEPA from that version until the budget runs out.
 

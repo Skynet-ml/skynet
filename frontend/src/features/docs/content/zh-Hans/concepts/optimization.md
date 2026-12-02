@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** 是向导中每次运行的默认选项。
 
-1. Auto 用五个引擎进行探索：GEPA、AutoResearch 和 ShinkaEvolve。
+1. Auto 用三个引擎进行探索：GEPA、AutoResearch 和 ShinkaEvolve。
 2. 它选出这些引擎找到的最好版本。
 3. 它从该版本继续运行 GEPA，直到预算用完。
 

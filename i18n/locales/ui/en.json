@@ -2849,7 +2849,6 @@
   "submit.blackbox.run_disabled.runtime_reason": "The selected optimizer location is unavailable: {reason}",
   "submit.blackbox.run_disabled.runtime": "The selected optimizer location is unavailable.",
   "submit.blackbox.validation.auto_parts": "Auto requires a single text or code starting point. Choose GEPA to optimize separate parts.",
-  "submit.blackbox.validation.auto_budget": "Auto needs at least 6 scorer runs to allocate its five engines and continuation.",
   "submit.blackbox.shinka.title": "ShinkaEvolve settings",
   "submit.blackbox.shinka.group.editor": "Editor",
   "submit.blackbox.shinka.editor": "How new versions are written",

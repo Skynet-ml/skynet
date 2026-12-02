@@ -80,7 +80,7 @@ I motori modificano solo i file nei percorsi che consenti. Leggi [Motori](/docs/
 
 **Auto** è la scelta predefinita nella procedura guidata, per ogni esecuzione.
 
-1. Auto esplora con cinque motori: GEPA, AutoResearch e ShinkaEvolve.
+1. Auto esplora con tre motori: GEPA, AutoResearch e ShinkaEvolve.
 2. Sceglie la versione migliore che hanno trovato.
 3. Continua GEPA da quella versione finché il budget non si esaurisce.
 
