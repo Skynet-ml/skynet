@@ -80,10 +80,10 @@ from core.sandbox.image_build import (
 from core.sandbox.image_registry import EcrRegistry, ImageRegistryError, RegistryCredentials
 from core.sandbox.providers import vercel
 from core.sandbox.services import ComposeService
-from core.service_gateway.optimization.blackbox import repo_workspace, runner
+from core.service_gateway.optimization.blackbox import loop_tools, repo_workspace, runner
 from core.service_gateway.optimization.blackbox.harness import reads_harness_dir
 from core.service_gateway.optimization.blackbox.harness_bridge import hidden_hashes
-from core.service_gateway.optimization.blackbox.harnesses import REGISTRY
+from core.service_gateway.optimization.blackbox.harnesses import REGISTRY, HarnessSpec
 from core.service_gateway.optimization.blackbox.protocol import METRIC_ERROR, RUN_FAILED_STATUS
 from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_constraints import (
@@ -535,6 +535,21 @@ def _allow_proposer_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repo_staging, "_refuse_unsupported_proposer", lambda environment, payload: None)
 
 
+# The engine waves add engines to the harness-step set (SKY-1093 to SKY-1095), so the tests that need an engine
+# with no harness step pin the set to the engines that run one today.
+_PINNED_STEP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS})
+
+
+@pytest.fixture
+def pinned_step_engines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the harness-step engines, so GEPA, Best-of-N, ShinkaEvolve and Auto run no harness step.
+
+    Args:
+        monkeypatch: Pytest fixture for the engine set.
+    """
+    monkeypatch.setattr(loop_tools, "HARNESS_STEP_ENGINES", _PINNED_STEP_ENGINES)
+
+
 _ENTRY_ONLY = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n[proposer]\nentry = ["node", "agent.js"]\n'}
 
 
@@ -578,6 +593,7 @@ def test_a_run_that_writes_harness_steps_passes_the_setup_check_with_a_files_pro
     ],
     ids=["entry", "pi", "codex"],
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
     engine: str,
     files: dict[str, str],
@@ -721,6 +737,11 @@ _PROPOSER_MCP = {
 _PROPOSER_SERVICES = {
     "ascent.toml": _RUN_ONLY + '[proposer]\nservices = ["maps"]\n[services.maps]\nurl = "https://api.example.com/v1"\n'
 }
+_ENTRY_AND_MCP = {
+    "ascent.toml": _RUN_ONLY + '[proposer]\nentry = ["node", "agent.js"]\nmcp = "agent.mcp.json"\n',
+    "agent.mcp.json": '{"mcpServers": {"web": {"url": "https://web.example.com/mcp"}}}',
+}
+_STEP_ENGINES = " or ".join(ENGINES[step].label for step in sorted(_PINNED_STEP_ENGINES))
 _STEP_REFUSALS = [
     ({"install_command": "npm ci"}, {}, "install_command", "one harness step"),
     ({"host_cli": "codex"}, {}, "host_cli", "one harness step"),
@@ -742,6 +763,7 @@ _STEP_REFUSALS = [
     ],
 )
 @pytest.mark.parametrize(("proposer", "files", "setting", "message"), _STEP_REFUSALS)
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_every_engine_refuses_each_setting_that_the_harness_step_does_not_run(
     engine: str,
     proposer: dict[str, Any],
@@ -808,6 +830,7 @@ _PROPOSER_HEADED_MCP = {
     "strategy",
     [{"strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE}}, {"strategy": {"mode": "auto"}}],
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_a_headed_proposer_mcp_server_fails_the_setup_check(
     strategy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -998,8 +1021,36 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
             r"Remove them\. The aider proposer harness cannot run as a harness step yet",
             "harness",
         ),
+        (
+            "gepa",
+            {},
+            _ENTRY_AND_MCP,
+            r"^GEPA runs its own proposer, so it cannot run these proposer settings: entry, mcp\. "
+            rf"Only a single {_STEP_ENGINES} run takes these settings yet: entry\. "
+            r"Remove them, or choose one of those engines\. No engine runs these settings yet: mcp\. Remove them\.$",
+            "entry",
+        ),
+        (
+            "gepa",
+            {"harness": "aider"},
+            {"ascent.toml": _RUN_ONLY},
+            r"^GEPA runs its own proposer, so it cannot run these proposer settings: harness\. "
+            r"No engine runs these settings yet: harness\. Remove them\. "
+            r"The aider proposer harness cannot run as a harness step yet",
+            "harness",
+        ),
+        (
+            "gepa",
+            {},
+            _ENTRY_ONLY,
+            r"^GEPA runs its own proposer, so it cannot run these proposer settings: entry\. "
+            rf"Only a single {_STEP_ENGINES} run takes these settings yet: entry\. "
+            r"Remove them, or choose one of those engines\.$",
+            "entry",
+        ),
     ],
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_one_refusal_names_every_proposer_setting_that_the_run_cannot_use(
     engine: str,
     proposer: dict[str, Any],
@@ -1016,8 +1067,22 @@ def test_one_refusal_names_every_proposer_setting_that_the_run_cannot_use(
         files: The fetched tree.
         message: The start of the refusal.
         key: The setting that the refusal names first.
-        monkeypatch: Pytest fixture for the fake fetch.
+        monkeypatch: Pytest fixture for the fake fetch and the harness readiness.
     """
+
+    def ready(spec: HarnessSpec) -> bool:
+        """Report Aider as not ready, and every other harness as the registry says.
+
+        Args:
+            spec: A registered harness.
+
+        Returns:
+            Whether the harness step can run the harness.
+        """
+        return spec is not REGISTRY["aider"] and reads_harness_dir(spec)
+
+    # Later waves make every harness ready (SKY-1099, SKY-1104), so the test marks Aider as not ready itself.
+    monkeypatch.setattr(loop_tools, "reads_harness_dir", ready)
     payload = {**_payload("c" * 40), "strategy": {"mode": "single", "engine": engine}, "proposer": proposer}
 
     with pytest.raises(ConstraintsError, match=message) as caught:
@@ -1050,8 +1115,18 @@ def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.
 @pytest.mark.parametrize(
     ("strategy", "message", "key"),
     [
-        ({"mode": "single", "engine": "gepa"}, "GEPA runs its own proposer, .*entry, mcp", "entry"),
-        ({"mode": "auto"}, "Auto runs its own proposer, .*entry, mcp", "entry"),
+        (
+            {"mode": "single", "engine": "gepa"},
+            r"GEPA runs its own proposer, .*entry, mcp\. .*takes these settings yet: entry\. .*"
+            r"No engine runs these settings yet: mcp\.",
+            "entry",
+        ),
+        (
+            {"mode": "auto"},
+            r"Auto runs its own proposer, .*entry, mcp\. .*takes these settings yet: entry\. .*"
+            r"No engine runs these settings yet: mcp\.",
+            "entry",
+        ),
         (
             {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE},
             "runs its own proposer, .*entry, mcp",
@@ -1060,6 +1135,7 @@ def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.
         (_AUTORESEARCH, r"custom proposer harness runs as one sandbox step, .*\[proposer\] mcp", "mcp"),
     ],
 )
+@pytest.mark.usefixtures("pinned_step_engines")
 def test_a_files_proposer_command_with_mcp_servers_fails_the_setup_check(
     strategy: dict[str, Any], message: str, key: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
