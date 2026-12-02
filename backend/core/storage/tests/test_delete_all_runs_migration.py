@@ -10,16 +10,19 @@ schema and drops it afterwards. Never point the URL at staging or production.
 from __future__ import annotations
 
 import importlib.util
+import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import Connection, create_engine, text
+from sqlalchemy import Connection, Engine, create_engine, text
+from sqlalchemy.exc import OperationalError
 
 from ...config import app_env
 from ..models import Base
@@ -63,22 +66,32 @@ _SIDE_TABLES = (
 
 
 @pytest.fixture
-def conn() -> Iterator[Connection]:
-    """Yield a connection to a fresh schema made from the ORM models, dropped after."""
+def engine() -> Iterator[Engine]:
+    """Yield an engine on a fresh schema made from the ORM models, dropped after."""
     schema = f"sky1089_test_{uuid4().hex}"
     admin = create_engine(TEST_DB_URL)
     with admin.begin() as setup:
         setup.execute(text(f'CREATE SCHEMA "{schema}"'))
-    engine = create_engine(TEST_DB_URL, connect_args={"options": f"-csearch_path={schema},public"})
+    schema_engine = create_engine(TEST_DB_URL, connect_args={"options": f"-csearch_path={schema},public"})
     try:
-        Base.metadata.create_all(engine)
-        with engine.connect() as connection:
-            yield connection
+        Base.metadata.create_all(schema_engine)
+        yield schema_engine
     finally:
-        engine.dispose()
+        schema_engine.dispose()
         with admin.begin() as teardown:
             teardown.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         admin.dispose()
+
+
+@pytest.fixture
+def conn(engine: Engine) -> Iterator[Connection]:
+    """Yield a connection to the test schema.
+
+    Args:
+        engine: The test schema engine.
+    """
+    with engine.connect() as connection:
+        yield connection
 
 
 def _seed(connection: Connection) -> None:
@@ -304,3 +317,140 @@ def test_upgrade_runs_twice_with_no_change(conn: Connection) -> None:
         migration.downgrade()
     conn.commit()
     assert _snapshot(conn) == before
+
+
+def _reserve_concurrently(engine: Engine) -> bool:
+    """Reserve 7 more units on budget ``budget-b`` from another session, as ``reserve()`` does.
+
+    ``reserve()`` locks the budget, not the job. A lock timeout stands for a reserve that must wait for the
+    migration.
+
+    Args:
+        engine: The test schema engine.
+
+    Returns:
+        True when the reserve committed, False when it had to wait.
+    """
+    now = datetime.now(UTC)
+    try:
+        with engine.begin() as other:
+            other.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            other.execute(text("SELECT id FROM execution_budgets WHERE id = 'budget-b' FOR UPDATE"))
+            other.execute(
+                Base.metadata.tables["execution_operations"].insert(),
+                [
+                    {
+                        "id": "op-late",
+                        "budget_id": "budget-b",
+                        "operation_key": "late",
+                        "attempt": 1,
+                        "generation": 0,
+                        "phase": "run",
+                        "cost_kind": "model",
+                        "request_fingerprint": "r",
+                        "admission_fingerprint": "a",
+                        "price_snapshot": {},
+                        "state": "reserved",
+                        "max_units": 7,
+                        "max_wallet_units": 3,
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                ],
+            )
+            other.execute(
+                text(
+                    "UPDATE execution_budgets SET reserved_units = reserved_units + 7, "
+                    "wallet_reserved_units = wallet_reserved_units + 3 WHERE id = 'budget-b'"
+                )
+            )
+        return True
+    except OperationalError:
+        return False
+
+
+def test_upgrade_keeps_budget_units_consistent_with_a_concurrent_reserve(
+    conn: Connection, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Make a reserve that starts between the budget UPDATEs wait, so no held unit is lost.
+
+    Budget ``budget-b`` holds no units, so the first UPDATE does not lock it. Without the budget row locks, the
+    reserve commits there and the next UPDATE releases its operation but keeps its units.
+    """
+    _seed(conn)
+    now = datetime.now(UTC)
+    conn.execute(
+        Base.metadata.tables["execution_budgets"].insert(),
+        [
+            {
+                "id": "budget-b",
+                "username": "u",
+                "creation_key": "budget-b",
+                "creation_fingerprint": "f",
+                "total_cents": 100,
+                "state": "open",
+                "job_id": "run-b",
+                "reserved_units": 0,
+                "wallet_reserved_units": 0,
+                "created_at": now,
+                "updated_at": now,
+            }
+        ],
+    )
+    conn.commit()
+    real_op = migration.op
+    reserved: list[bool] = []
+
+    def execute(sql: object, *args: object, **kwargs: object) -> object:
+        """Run the statement, then try a reserve right after the first budget UPDATE.
+
+        Args:
+            sql: The statement.
+            *args: Positional arguments for ``op.execute``.
+            **kwargs: Keyword arguments for ``op.execute``.
+
+        Returns:
+            The result of ``op.execute``.
+        """
+        result = real_op.execute(sql, *args, **kwargs)
+        if not reserved and "UPDATE execution_budgets AS budget" in str(sql):
+            reserved.append(_reserve_concurrently(engine))
+        return result
+
+    monkeypatch.setattr(migration, "op", SimpleNamespace(execute=execute, get_bind=real_op.get_bind))
+
+    _upgrade(conn)
+
+    assert reserved == [False]
+    budgets = conn.execute(
+        text("SELECT id, state, reserved_units, wallet_reserved_units FROM execution_budgets ORDER BY id")
+    ).all()
+    assert [tuple(row) for row in budgets] == [("budget", "closed", 0, 0), ("budget-b", "closed", 0, 0)]
+    assert conn.execute(text("SELECT count(*) FROM execution_operations WHERE state = 'reserved'")).scalar_one() == 0
+
+
+def test_upgrade_waits_for_a_worker_that_holds_a_job_row(conn: Connection, engine: Engine) -> None:
+    """Let a worker that holds a job row with FOR UPDATE and then updates it finish with no deadlock."""
+    _seed(conn)
+    errors: list[BaseException] = []
+
+    def run_migration() -> None:
+        """Run the upgrade and keep any error."""
+        try:
+            _upgrade(conn)
+        except BaseException as exc:
+            errors.append(exc)
+
+    with engine.connect() as worker:
+        worker.execute(text("SELECT optimization_id FROM jobs WHERE optimization_id = 'run-a' FOR UPDATE"))
+        thread = threading.Thread(target=run_migration)
+        thread.start()
+        # Give the migration time to queue for its table lock; deadlock_timeout is 1 s.
+        time.sleep(1.5)
+        worker.execute(text("UPDATE jobs SET status = 'paused' WHERE optimization_id = 'run-a'"))
+        worker.commit()
+    thread.join(timeout=30)
+
+    assert not thread.is_alive()
+    assert errors == []
+    assert _count(conn, "jobs") == 0

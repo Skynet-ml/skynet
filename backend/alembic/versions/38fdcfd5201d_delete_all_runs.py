@@ -56,7 +56,6 @@ _JOB_ID_TABLES = (
     "notifications",
     "optimization_share_links",
     "optimization_share_grants",
-    "run_folder_items",
 )
 
 
@@ -83,6 +82,9 @@ def _close_budgets() -> None:
     if not (_has_table("execution_budgets") and _has_table("execution_operations")):
         return
     budgets = "SELECT id FROM execution_budgets WHERE job_id IN (SELECT optimization_id FROM jobs)"
+    # Each UPDATE below reads a new snapshot. A reserve() locks the wallet and the budget, not the job, so
+    # without these locks a reserve could commit between the UPDATEs and leave its units held for good.
+    op.execute(f"{budgets} ORDER BY id FOR UPDATE")
     op.execute(
         f"""
         UPDATE execution_budgets AS budget
@@ -127,10 +129,9 @@ def upgrade() -> None:
     """Lock the jobs, close the budgets, mark the packs, then delete every job and every row that names one."""
     if op.get_bind().dialect.name != "postgresql":
         return
-    # Take the job locks before any budget lock, as the app does (job, wallet, budget; SKY-733). The
-    # table lock stops new jobs; the row locks wait for a worker that holds a job row with FOR UPDATE.
-    op.execute("LOCK TABLE jobs IN SHARE ROW EXCLUSIVE MODE")
-    op.execute("SELECT optimization_id FROM jobs ORDER BY optimization_id FOR UPDATE")
+    # Lock the jobs before any budget, as the app does (job, wallet, budget; SKY-733). EXCLUSIVE also
+    # conflicts with a worker's SELECT ... FOR UPDATE, so the migration waits for that worker to commit.
+    op.execute("LOCK TABLE jobs IN EXCLUSIVE MODE")
     _close_budgets()
     _mark_packs()
     if _has_table("continuous_cycles"):
