@@ -26,10 +26,7 @@ unchanged. Skynet contributes only:
   changes, with the prompts, edit application and novelty input replaced by
   ``shinka_bundle``'s file-aware versions, and every write into the checkout
   kept inside it;
-* optionally, an agent editor: each new version is written by a Pi coding
-  agent (file tools only) editing the parent's files in a scratch directory,
-  instead of upstream's single model call answering with a patch;
-* or, on the engine loop, a command editor for every new version and every
+* on the engine loop, a command editor for every new version and every
   repair (upstream's fix mode): the worker runs one harness step on the
   parent's tree, and the tree it leaves is the new version (SKY-815,
   SKY-1095). Meta notes and the novelty judge stay plain model calls, and
@@ -65,7 +62,6 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, TextIO
 
 try:
@@ -141,13 +137,6 @@ _AGENT_PROGRAM_FILE = "program.md"
 _AGENT_CONFIG_DIR = ".app"
 # Git in a scratch worktree runs no hook and no fsmonitor, so files a version writes cannot run code (SKY-815).
 _HOOKLESS_GIT = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
-_AGENT_KEY_ENV = re.compile(r"[?&]api_key_env=([A-Za-z0-9_]+)$")
-_AGENT_NAME = re.compile(r"^\W*NAME\W*:[\s*_]*(.+?)\s*$", re.MULTILINE | re.IGNORECASE)
-_AGENT_DESCRIPTION = re.compile(r"^\W*DESCRIPTION\W*:[\s*_]*(.+)", re.MULTILINE | re.IGNORECASE | re.DOTALL)
-_AGENT_FINISH = (
-    "When you are done editing, reply with one line `NAME: <short_lowercase_name_with_underscores>` "
-    "followed by one line `DESCRIPTION: <what you changed and why it should score higher>`."
-)
 _AGENT_TEXT_TASK = (
     f"# Task\nThe current program is the file `{_AGENT_PROGRAM_FILE}` in your working directory. Improve it so "
     "it scores higher by editing that file in place with your tools. Change only the text between the "
@@ -1432,21 +1421,19 @@ class LocalEmbedder:
         return self.embed(text), 0.0
 
 
-def agent_prompt(system: str, user: str, *, repo: bool, reads_answer: bool = True) -> str:
+def agent_prompt(system: str, user: str, *, repo: bool) -> str:
     """Turn a mutation prompt into the task a coding agent gets.
 
     Upstream's text prompt ends its system message with a full-rewrite (or a
     fix) answer format and its user message with a task asking for that
     answer; both are replaced by an instruction to edit the files in place. A
     repository prompt built with the ``agent`` kind carries no answer format
-    already; :meth:`AgentEditor.fix_prompt` strips a repository fix prompt's.
+    already; :meth:`CommandEditor.fix_prompt` strips a repository fix prompt's.
 
     Args:
         system: The sampled system message.
         user: The sampled user message.
         repo: Whether the version is a repository bundle.
-        reads_answer: Whether the editor reads a name and description from the agent's reply, so the task asks
-            for them.
 
     Returns:
         One prompt: the system context, the version context, then the task.
@@ -1461,28 +1448,7 @@ def agent_prompt(system: str, user: str, *, repo: bool, reads_answer: bool = Tru
         if task_at >= 0:
             user = user[:task_at]
     task = _AGENT_REPO_TASK if repo else _AGENT_TEXT_TASK
-    if reads_answer:
-        task += f" {_AGENT_FINISH}"
     return "\n\n".join(part.strip() for part in (system, user, task) if part.strip()) + "\n"
-
-
-def parse_agent_answer(text: str | None) -> tuple[str | None, str | None]:
-    """Read the edit name and description an agent finished with.
-
-    Args:
-        text: The agent's final message.
-
-    Returns:
-        ``(name, description)``; either is ``None`` when the agent left it out.
-    """
-    if not text:
-        return None, None
-    name = _AGENT_NAME.search(text)
-    description = _AGENT_DESCRIPTION.search(text)
-    return (
-        name.group(1).strip().strip("`*_ ") if name else None,
-        description.group(1).strip() if description else None,
-    )
 
 
 def _git(cwd: Path, *arguments: str) -> str:
@@ -1533,39 +1499,36 @@ def _ignored_paths(cwd: Path, paths: list[str]) -> set[str]:
     return set(filter(None, result.stdout.split("\0")))
 
 
-class AgentEditor:
-    """Write a new version by letting a Pi coding agent edit the parent's files."""
+class CommandEditor:
+    """Write a new version with one harness step in the worker (SKY-815, SKY-1095).
 
-    # The session's reply names the edit, so the task asks for a name and a description.
-    reads_answer = True
+    The worker runs the run's proposer harness (or the contract file's ``[proposer] entry``) once over the
+    parent's tree, with this editor's task, and sends back the files of the tree the step leaves. That tree is
+    the new version: it goes through the run's path rules and bundle limits.
+    """
+
+    # The worker request that writes a version, and the writer's name in an error.
+    kind = "propose"
+    writer = "harness step"
 
     def __init__(
         self,
-        config: Mapping[str, Any],
+        mailbox: EvaluatorMailbox,
         workdir: Path,
         *,
-        ledger: UsageLedger,
-        deadline: float,
+        bundle: Any,
         part_names: Sequence[str] | None = None,
-        bundle: Any = None,
     ) -> None:
-        """Bind the editor to the run.
+        """Bind the editor to the worker.
 
         Args:
-            config: Payload ``shinka_editor``: ``launches`` (one serialized Pi
-                launch per optimization model, each naming its ``key_env``).
+            mailbox: Sends each proposal to the worker.
             workdir: Run folder the scratch directories go under.
-            ledger: Usage ledger the sessions' tokens are counted in.
-            deadline: ``time.monotonic()`` value no session may run past.
+            bundle: ``shinka_bundle.RepoBundle`` of a repository run, or ``None`` for a text run.
             part_names: The starting version's part names, or ``None`` for a text version.
-            bundle: ``shinka_bundle.RepoBundle`` for a repository target. Its
-                ``hidden_hashes`` guard each session, and its ``on_refusal``
-                receives the session's refusals.
         """
-        self.launches = {str(launch["key_env"]): dict(launch) for launch in config.get("launches") or ()}
+        self.mailbox = mailbox
         self.workdir = workdir
-        self.ledger = ledger
-        self.deadline = deadline
         self.part_names = part_names
         self.bundle = bundle
         self._git_lock = threading.Lock()
@@ -1573,14 +1536,14 @@ class AgentEditor:
         self.tool_calls_by_generation: dict[int, dict[str, Any]] = {}
 
     def record_tool_calls(self, generation: int, report: Mapping[str, Any]) -> None:
-        """Add one session's tool calls to the version upstream files under a generation.
+        """Add one harness step's tool calls to the version upstream files under a generation.
 
         Upstream may retry a generation (novelty or resample attempts), so
-        every session spent on it counts towards that version.
+        every step spent on it counts towards that version.
 
         Args:
-            generation: Generation the session wrote for.
-            report: The session report from :meth:`edit`.
+            generation: Generation the step wrote for.
+            report: The step report from :meth:`edit`.
         """
         with self._tool_lock:
             entry = self.tool_calls_by_generation.setdefault(generation, {"tool_calls": 0, "agent_sessions": 0})
@@ -1599,24 +1562,6 @@ class AgentEditor:
         with self._tool_lock:
             entry = self.tool_calls_by_generation.get(generation)
             return dict(entry) if entry is not None else None
-
-    def launch_for(self, model_name: str) -> dict[str, Any]:
-        """Find the Pi launch routed like an upstream model.
-
-        Args:
-            model_name: Upstream ``local/...`` model name the bandit picked.
-
-        Returns:
-            The serialized launch.
-
-        Raises:
-            ValueError: When no launch reads the model's key variable.
-        """
-        match = _AGENT_KEY_ENV.search(model_name)
-        launch = self.launches.get(match.group(1)) if match else None
-        if launch is None:
-            raise ValueError(f"No agent editor launch is configured for {model_name!r}.")
-        return launch
 
     def prompt(
         self,
@@ -1647,14 +1592,14 @@ class AgentEditor:
                 meta_recommendations=meta_recommendations,
                 use_text_feedback=bool(getattr(sampler, "use_text_feedback", True)),
             )
-            return agent_prompt(system, user, repo=True, reads_answer=self.reads_answer)
+            return agent_prompt(system, user, repo=True)
         system, user, _ = sampler.sample(
             parent=parent,
             archive_inspirations=list(archive_inspirations),
             top_k_inspirations=list(top_k_inspirations),
             meta_recommendations=meta_recommendations,
         )
-        return agent_prompt(system, user, repo=False, reads_answer=self.reads_answer)
+        return agent_prompt(system, user, repo=False)
 
     def fix_prompt(self, sampler: Any, incorrect: Any, ancestors: Sequence[Any]) -> str:
         """Build the agent's task that repairs a version that failed to score (upstream's fix mode).
@@ -1674,67 +1619,84 @@ class AgentEditor:
                 files=shinka_bundle.MAX_OPEN_FILES, rounds=shinka_bundle.OPEN_ROUNDS
             )
             system = system.replace(answer + shinka_bundle._FULL_FORMAT, "")
-        return agent_prompt(system, user, repo=self.bundle is not None, reads_answer=self.reads_answer)
+        return agent_prompt(system, user, repo=self.bundle is not None)
 
     def edit(self, parent_code: str, prompt: str, model_name: str, patch_dir: Path) -> dict[str, Any]:
-        """Run one agent session on a copy of the parent and read back the version it leaves.
+        """Have the worker run one harness step on the parent's files, and read back the version it leaves.
 
         Args:
-            parent_code: The parent's program text or bundle.
-            prompt: The agent's task.
-            model_name: Upstream model name the bandit picked.
+            parent_code: The parent's bundle, or its program text on a text run.
+            prompt: The task the harness step gets.
+            model_name: Upstream model name the bandit picked; the worker picks the model.
             patch_dir: Upstream's generation folder; the new version is written there.
 
         Returns:
-            ``cost``, ``tool_calls``, ``name``,
-            ``description``, and either ``code``, ``patch``, ``patch_path`` and
-            ``changed`` for a new version or ``error`` when there is none.
+            ``cost``, ``tool_calls``, ``name`` and ``description`` (no cost: the worker bills the step, and
+            the engine adds its spend to the run's model cost), and either ``code``, ``patch``, ``patch_path``
+            and ``changed`` for a new version or ``error`` when there is none.
+
+        Raises:
+            EvaluationStopped: When the run stopped or the worker did not reply.
         """
-        launch = self.launch_for(model_name)
-        scratch = uuid.uuid4().hex[:12]
-        workspace = self.workdir / "agent-edits" / scratch
-        session_dir = self.workdir / "agent-sessions" / scratch
-        self._prepare(parent_code, workspace)
-        hidden = dict(self.bundle.hidden_hashes) if self.bundle is not None else {}
-        try:
-            outcome = harness_bridge.run_session(
-                {
-                    **launch,
-                    "instructions_file": None,
-                    **({"hidden_hashes": hidden} if hidden else {}),
-                },
-                workspace=workspace,
-                prompt=prompt,
-                model=str(launch["model"]),
-                session_dir=session_dir,
-                timeout_seconds=max(1.0, self.deadline - time.monotonic()),
-                api_key=os.environ.get(str(launch["key_env"]), ""),
-            )
-            self.ledger.record(
-                model_name,
-                SimpleNamespace(
-                    input_tokens=outcome.usage.get("input_tokens", 0),
-                    output_tokens=outcome.usage.get("output_tokens", 0),
-                ),
-            )
-            if self.bundle is not None and self.bundle.on_refusal is not None:
-                for refusal in outcome.refusals:
-                    self.bundle.on_refusal(refusal)
-            name, description = parse_agent_answer(outcome.text)
-            report: dict[str, Any] = {
-                "cost": outcome.cost_usd,
-                "tool_calls": outcome.tool_calls,
-                "name": name,
-                "description": description,
-            }
-            if outcome.failed:
-                report["error"] = "The agent session failed: " + harness_bridge.failure_detail(outcome, limit=1000)
+        parent = (
+            shinka_bundle.decode_bundle(parent_code) if self.bundle is not None else {_AGENT_PROGRAM_FILE: parent_code}
+        )
+        reply = self.mailbox.ask(self.kind, {"files": parent, "task": prompt})
+        # The worker sends back only the files or an error, so the step has no name, description or tool count.
+        report: dict[str, Any] = {"cost": 0.0, "tool_calls": 0, "name": None, "description": None}
+        files = reply.get("files")
+        if "error" in reply or not isinstance(files, dict):
+            report["error"] = str(reply.get("error") or "The worker sent no new version.")
+            return report
+        if not all(isinstance(path, str) and isinstance(text, str) for path, text in files.items()):
+            report["error"] = "The worker sent a malformed version."
+            return report
+        # The harness step's box is untrusted: check every path before anything is written.
+        for path in files:
+            if any(part.lower() == ".git" for part in path.split("/")):
+                # A case-insensitive file system reads ``.GIT`` as ``.git`` (SKY-810).
+                report["error"] = f"The {self.writer} may not write Git metadata: '{path}'."
                 return report
+        workspace = self.workdir / "command-edits" / uuid.uuid4().hex[:12]
+        workspace.parent.mkdir(parents=True, exist_ok=True)
+        if self.bundle is None:
+            # A text version is the one program file; the writer's other files are its own scratch work.
+            if not isinstance(files.get(_AGENT_PROGRAM_FILE), str):
+                report["error"] = f"The {self.writer} left no {_AGENT_PROGRAM_FILE}."
+                return report
+            workspace.mkdir()
             try:
+                (workspace / _AGENT_PROGRAM_FILE).write_text(files[_AGENT_PROGRAM_FILE], encoding="utf-8")
                 code, patch, changed = self._collect(parent_code, workspace)
             except ValueError as exc:
                 report["error"] = str(exc)
                 return report
+            finally:
+                self._discard(workspace)
+            return self._save_version(report, parent_code, code, patch, changed, patch_dir)
+        with self._git_lock:
+            _git(self.bundle.checkout, "worktree", "add", "--quiet", "--detach", str(workspace), self.bundle.start)
+        try:
+            # git check-ignore fails on a path outside the checkout, and its message names the worker's scratch
+            # folder. Refuse such paths first, with a message that names only the path.
+            targets = {path: checked_target(workspace, path) for path in files}
+            # The version's own ``.gitignore`` files decide what ``git add --all`` keeps, so the files are written
+            # before the ignore check, and the check and ``_collect`` read the same rules.
+            for path, text in files.items():
+                targets[path].parent.mkdir(parents=True, exist_ok=True)
+                targets[path].write_text(text, encoding="utf-8")
+            # The step's tree holds its ignored output too, such as ``.pytest_cache``. ``_collect``'s
+            # ``git add`` leaves those out, so the rules must not refuse the version for them.
+            ignored = _ignored_paths(workspace, list(files))
+            for path in files:
+                problem = None if path in ignored else self.bundle.rule_problem(path)
+                if problem is not None:
+                    report["error"] = self.bundle.refusal(path, problem)
+                    return report
+            code, patch, changed = self._collect(parent_code, workspace)
+        except ValueError as exc:
+            report["error"] = str(exc)
+            return report
         finally:
             self._discard(workspace)
         return self._save_version(report, parent_code, code, patch, changed, patch_dir)
@@ -1743,10 +1705,10 @@ class AgentEditor:
     def _save_version(
         report: dict[str, Any], parent_code: str, code: str, patch: str, changed: int, patch_dir: Path
     ) -> dict[str, Any]:
-        """Write a new version where upstream reads it, and add it to the session report.
+        """Write a new version where upstream reads it, and add it to the step report.
 
         Args:
-            report: The session report.
+            report: The step report.
             parent_code: The parent's program text or bundle.
             code: The new version's program text or bundle.
             patch: The unified diff from the parent.
@@ -1764,31 +1726,12 @@ class AgentEditor:
         report.update(code=code, patch=patch, patch_path=patch_path, changed=changed)
         return report
 
-    def _prepare(self, parent_code: str, workspace: Path) -> None:
-        """Lay the parent version out as real files in a fresh scratch directory.
-
-        Args:
-            parent_code: The parent's program text or bundle.
-            workspace: Scratch directory to create.
-        """
-        workspace.parent.mkdir(parents=True, exist_ok=True)
-        if self.bundle is None:
-            workspace.mkdir()
-            (workspace / _AGENT_PROGRAM_FILE).write_text(parent_code, encoding="utf-8")
-            return
-        with self._git_lock:
-            _git(self.bundle.checkout, "worktree", "add", "--quiet", "--detach", str(workspace), self.bundle.start)
-        for path, text in shinka_bundle.decode_bundle(parent_code).items():
-            target = workspace / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
-
     def _collect(self, parent_code: str, workspace: Path) -> tuple[str, str, int]:
         """Read the version the agent left back into a program.
 
         Args:
             parent_code: The parent's program text or bundle.
-            workspace: The session's scratch directory.
+            workspace: The step's scratch directory.
 
         Returns:
             ``(code, unified_diff, changed_files)``.
@@ -1846,7 +1789,7 @@ class AgentEditor:
         return shinka_bundle.encode_bundle(files), patch, changed
 
     def _discard(self, workspace: Path) -> None:
-        """Remove a session's scratch directory.
+        """Remove a step's scratch directory.
 
         Args:
             workspace: The scratch directory.
@@ -1860,122 +1803,7 @@ class AgentEditor:
                 _git(self.bundle.checkout, "worktree", "prune")
 
 
-class CommandEditor(AgentEditor):
-    """Write a new version with one harness step in the worker (SKY-815, SKY-1095).
-
-    The worker runs the run's proposer harness (or the contract file's ``[proposer] entry``) once over the
-    parent's tree, with this editor's task, and sends back the files of the tree the step leaves. That tree is
-    the new version: it goes through the same path rules and bundle limits as an agent session's workspace.
-    """
-
-    # The worker request that writes a version, and the writer's name in an error.
-    kind = "propose"
-    writer = "harness step"
-    # The worker sends back only files, so the task asks for no name or description.
-    reads_answer = False
-
-    def __init__(
-        self,
-        mailbox: EvaluatorMailbox,
-        workdir: Path,
-        *,
-        ledger: UsageLedger,
-        bundle: Any,
-        part_names: Sequence[str] | None = None,
-    ) -> None:
-        """Bind the editor to the worker.
-
-        Args:
-            mailbox: Sends each proposal to the worker.
-            workdir: Run folder the scratch directories go under.
-            ledger: Usage ledger; the worker meters the writer's model use, so it is not in it.
-            bundle: ``shinka_bundle.RepoBundle`` of a repository run, or ``None`` for a text run.
-            part_names: The starting version's part names, or ``None`` for a text version.
-        """
-        super().__init__({}, workdir, ledger=ledger, deadline=math.inf, part_names=part_names, bundle=bundle)
-        self.mailbox = mailbox
-
-    def edit(self, parent_code: str, prompt: str, model_name: str, patch_dir: Path) -> dict[str, Any]:
-        """Have the worker run one harness step on the parent's files, and read back the version it leaves.
-
-        Args:
-            parent_code: The parent's bundle, or its program text on a text run.
-            prompt: The task the harness step gets.
-            model_name: Upstream model name the bandit picked; the worker picks the model.
-            patch_dir: Upstream's generation folder; the new version is written there.
-
-        Returns:
-            The report of :meth:`AgentEditor.edit`, with no cost: the worker bills the step, and the engine
-            adds its spend to the run's model cost.
-
-        Raises:
-            EvaluationStopped: When the run stopped or the worker did not reply.
-        """
-        parent = (
-            shinka_bundle.decode_bundle(parent_code) if self.bundle is not None else {_AGENT_PROGRAM_FILE: parent_code}
-        )
-        reply = self.mailbox.ask(self.kind, {"files": parent, "task": prompt})
-        # The worker sends back only the files or an error, so the step has no name, description or tool count.
-        report: dict[str, Any] = {"cost": 0.0, "tool_calls": 0, "name": None, "description": None}
-        files = reply.get("files")
-        if "error" in reply or not isinstance(files, dict):
-            report["error"] = str(reply.get("error") or "The worker sent no new version.")
-            return report
-        if not all(isinstance(path, str) and isinstance(text, str) for path, text in files.items()):
-            report["error"] = "The worker sent a malformed version."
-            return report
-        # The harness step's box is untrusted: check every path before anything is written.
-        for path in files:
-            if any(part.lower() == ".git" for part in path.split("/")):
-                # A case-insensitive file system reads ``.GIT`` as ``.git`` (SKY-810).
-                report["error"] = f"The {self.writer} may not write Git metadata: '{path}'."
-                return report
-        workspace = self.workdir / "command-edits" / uuid.uuid4().hex[:12]
-        workspace.parent.mkdir(parents=True, exist_ok=True)
-        if self.bundle is None:
-            # A text version is the one program file; the writer's other files are its own scratch work.
-            if not isinstance(files.get(_AGENT_PROGRAM_FILE), str):
-                report["error"] = f"The {self.writer} left no {_AGENT_PROGRAM_FILE}."
-                return report
-            workspace.mkdir()
-            try:
-                (workspace / _AGENT_PROGRAM_FILE).write_text(files[_AGENT_PROGRAM_FILE], encoding="utf-8")
-                code, patch, changed = self._collect(parent_code, workspace)
-            except ValueError as exc:
-                report["error"] = str(exc)
-                return report
-            finally:
-                self._discard(workspace)
-            return self._save_version(report, parent_code, code, patch, changed, patch_dir)
-        with self._git_lock:
-            _git(self.bundle.checkout, "worktree", "add", "--quiet", "--detach", str(workspace), self.bundle.start)
-        try:
-            # git check-ignore fails on a path outside the checkout, and its message names the worker's scratch
-            # folder. Refuse such paths first, with a message that names only the path.
-            targets = {path: checked_target(workspace, path) for path in files}
-            # The version's own ``.gitignore`` files decide what ``git add --all`` keeps, so the files are written
-            # before the ignore check, and the check and ``_collect`` read the same rules.
-            for path, text in files.items():
-                targets[path].parent.mkdir(parents=True, exist_ok=True)
-                targets[path].write_text(text, encoding="utf-8")
-            # The step's tree holds its ignored output too, such as ``.pytest_cache``. An agent session's
-            # ``git add`` leaves those out, so the rules must not refuse the version for them.
-            ignored = _ignored_paths(workspace, list(files))
-            for path in files:
-                problem = None if path in ignored else self.bundle.rule_problem(path)
-                if problem is not None:
-                    report["error"] = self.bundle.refusal(path, problem)
-                    return report
-            code, patch, changed = self._collect(parent_code, workspace)
-        except ValueError as exc:
-            report["error"] = str(exc)
-            return report
-        finally:
-            self._discard(workspace)
-        return self._save_version(report, parent_code, code, patch, changed, patch_dir)
-
-
-def install_agent_editor(editor: AgentEditor, runner: Any) -> None:
+def install_agent_editor(editor: CommandEditor, runner: Any) -> None:
     """Make upstream write every new version, and every repair, with the agent editor.
 
     Only the patch steps change: upstream still picks the parent,
@@ -1998,7 +1826,7 @@ def install_agent_editor(editor: AgentEditor, runner: Any) -> None:
         resample_attempt: int,
         model_sample_probs: list[float] | None,
     ) -> tuple[str | None, dict[str, Any], bool]:
-        """Run one agent session on a parent and report it as upstream reports one patch.
+        """Run one harness step on a parent and report it as upstream reports one patch.
 
         Args:
             build_prompt: Builds the agent's task.
@@ -2066,7 +1894,7 @@ def install_agent_editor(editor: AgentEditor, runner: Any) -> None:
         model_sample_probs: list[float] | None = None,
         model_posterior: list[float] | None = None,
     ) -> tuple[str | None, dict[str, Any], bool]:
-        """Stand in for upstream's ``_run_patch_async`` with one agent session.
+        """Stand in for upstream's ``_run_patch_async`` with one harness step.
 
         Args:
             parent_program: Version being mutated.
@@ -2101,7 +1929,7 @@ def install_agent_editor(editor: AgentEditor, runner: Any) -> None:
         model_sample_probs: list[float] | None = None,
         model_posterior: list[float] | None = None,
     ) -> tuple[str | None, dict[str, Any], bool]:
-        """Stand in for upstream's ``_run_fix_patch_async`` with one agent session.
+        """Stand in for upstream's ``_run_fix_patch_async`` with one harness step.
 
         Args:
             incorrect_program: Version that failed to score.
@@ -2424,7 +2252,7 @@ class LineageReporter:
     """Report each scored version once upstream has filed it with its parent."""
 
     def __init__(
-        self, mailbox: EvaluatorMailbox, scorer: ProgramScorer, db_path: Path, editor: AgentEditor | None = None
+        self, mailbox: EvaluatorMailbox, scorer: ProgramScorer, db_path: Path, editor: CommandEditor | None = None
     ) -> None:
         """Bind the reporter to the scorer's results and upstream's database.
 
@@ -2641,17 +2469,7 @@ def execute(payload: dict[str, Any]) -> dict[str, Any]:
         install_repo_mode(bundle, runner)
     editor = None
     if stepped:
-        editor = CommandEditor(mailbox, workdir, ledger=ledger, bundle=bundle, part_names=part_names)
-        install_agent_editor(editor, runner)
-    elif payload.get("shinka_editor"):
-        editor = AgentEditor(
-            payload["shinka_editor"],
-            workdir,
-            ledger=ledger,
-            deadline=time.monotonic() + timeout,
-            part_names=part_names,
-            bundle=bundle,
-        )
+        editor = CommandEditor(mailbox, workdir, bundle=bundle, part_names=part_names)
         install_agent_editor(editor, runner)
     reporter = LineageReporter(mailbox, scorer, Path(config["database"]["db_path"]), editor)
     document: dict[str, Any] = {}
