@@ -78,7 +78,7 @@ Bu ayarlar AutoResearch, Meta-Harness ve AutoSaddler için geçerlidir.
 
 | Ayar                                   | Varsayılan | Aralık                                            |
 | -------------------------------------- | ---------- | ------------------------------------------------- |
-| Kodlama ajanı                          | Codex      | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Özel komut      |
+| Kodlama ajanı                          | Pi         | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, Özel komut      |
 | Yineleme başına aday                   | 3          | 1 ila 8. |
 
 ### ShinkaEvolve ayarları
