@@ -172,6 +172,19 @@ def test_button_is_centered() -> None:
     assert "text-align:center" in button_row
 
 
+def test_emails_use_the_app_fonts() -> None:
+    """Headlines use Geist and code uses Geist Mono, the app's own faces."""
+    _, html, _ = render_notification_email("finished", "Run", None, "/x")
+
+    assert "family=Geist:wght@600;700" in html
+    assert "family=Geist+Mono:wght@500" in html
+    assert "font-family:'Geist'," in html
+    assert "Bricolage" not in html
+    assert "JetBrains" not in html
+    _, code_html, _ = render_account_email("sign_in", "482913")
+    assert "font-family:'Geist Mono'," in code_html
+
+
 def test_rtl_content_is_mirrored() -> None:
     """Content built with an RTL locale still sets RTL direction and right alignment."""
     html = render_email_html(EmailContent(locale="he", subject="S", headline="H"))
