@@ -446,7 +446,15 @@ def test_novelty_rejection_runs_on_the_engine_loop(
         tmp_path: Pytest's temporary folder.
     """
     loop, _, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
-    options = SimpleNamespace(shinka={"novelty": True}, budget_route=None, repo=None, shinka_models=None, model="m")
+    options = SimpleNamespace(
+        shinka={"novelty": True},
+        budget_route=None,
+        repo=None,
+        shinka_models=None,
+        model="m",
+        proposer=BlackboxProposer(),
+        reasoning_effort=None,
+    )
     scorer = _scorer(_tree(trees, "README", "seed"), _tree(trees, "metric.txt", "len"))
 
     result = ShinkaEvolveEngine(_fake_python(tmp_path)).run(
@@ -479,11 +487,49 @@ def test_proposer_mcp_servers_are_refused_before_any_step(
         run_dir=str(tmp_path),
         call_model=lambda prompt, tools: calls.append(prompt),  # type: ignore[arg-type,return-value]
         native_options=SimpleNamespace(  # type: ignore[arg-type]
-            shinka={}, budget_route=route, repo=repo, proposer=SimpleNamespace(harness="pi")
+            shinka={}, budget_route=route, repo=repo, proposer=BlackboxProposer(), reasoning_effort=None
         ),
+        repo_seed=RepoSeed("tree", hidden_hashes={}),
     )
 
     with pytest.raises(ServiceError, match=r"pi proposer harness .* cannot load the \[proposer\] mcp servers"):
+        ShinkaEvolveEngine(_fake_python(tmp_path)).run(
+            Task("seed"), EvalServer(lambda candidate, case: (calls.append(candidate), (1.0, {}))[1], max_evals=5), ctx
+        )
+    assert calls == []
+    assert not (tmp_path / "shinka_evolve").exists()
+
+
+@pytest.mark.parametrize(
+    ("route", "proposer", "message"),
+    [
+        ({MCP_RELAY_ROUTE_KEY: {"services": ["db"]}}, BlackboxProposer(), "cannot apply these settings: services"),
+        (None, BlackboxProposer(install_command="npm ci"), "cannot apply these settings: install_command"),
+    ],
+)
+def test_a_proposer_setting_that_the_harness_step_does_not_run_is_refused_before_any_step(
+    route: dict[str, object] | None, proposer: BlackboxProposer, message: str, tmp_path: Path
+) -> None:
+    """Refuse a proposer setting that the harness step drops before the seed is scored, as the other engines do.
+
+    Args:
+        route: The run's budget route.
+        proposer: The run's proposer settings.
+        message: A part of the refusal.
+        tmp_path: Pytest's temporary folder.
+    """
+    calls: list[object] = []
+    ctx = EngineContext(
+        reflection_lm=calls.append,
+        run_dir=str(tmp_path),
+        call_model=lambda prompt, tools: calls.append(prompt),  # type: ignore[arg-type,return-value]
+        native_options=SimpleNamespace(  # type: ignore[arg-type]
+            shinka={}, budget_route=route, repo={}, proposer=proposer, reasoning_effort=None
+        ),
+        repo_seed=RepoSeed("tree", hidden_hashes={}),
+    )
+
+    with pytest.raises(ServiceError, match=f"^ShinkaEvolve runs its proposer as one harness step, .*{message}"):
         ShinkaEvolveEngine(_fake_python(tmp_path)).run(
             Task("seed"), EvalServer(lambda candidate, case: (calls.append(candidate), (1.0, {}))[1], max_evals=5), ctx
         )
@@ -513,7 +559,12 @@ def test_the_repository_options_must_hide_the_same_paths_as_the_runs_repository_
         reflection_lm=lambda prompt: "",
         run_dir=str(tmp_path),
         call_model=lambda messages, tools: None,  # type: ignore[arg-type,return-value]
-        native_options=SimpleNamespace(shinka={}, budget_route=None, repo=repo),  # type: ignore[arg-type]
+        native_options=cast(
+            Any,
+            SimpleNamespace(
+                shinka={}, budget_route=None, repo=repo, proposer=BlackboxProposer(), reasoning_effort=None
+            ),
+        ),
         repo_seed=None if seed_hidden is None else RepoSeed("tree", hidden_hashes=seed_hidden),
     )
 

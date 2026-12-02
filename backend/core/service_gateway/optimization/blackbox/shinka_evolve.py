@@ -43,13 +43,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import IO, Any
 
-from ....billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from ....exceptions import ServiceError
 from ....i18n import t
 from ....sandbox.trees import TreeRejectedError
 from ....worker.engine_loop import ModelCallFailedError
 from ..budget_stop import BudgetReached
-from . import sandbox_log, shinka_bundle
+from . import loop_tools, sandbox_log, shinka_bundle
 from .feedback import emit_candidate, emit_case_scored, emit_scorer_feedback
 from .harness import harness_step_mcp_unsupported
 from .native_runtime import (
@@ -162,12 +161,13 @@ class ShinkaEvolveEngine:
         if not Path(self.python).exists():
             raise ServiceError(t("blackbox.shinka_interpreter_missing"))
         settings = dict((options.shinka if options is not None else None) or {})
-        # The route's type says ``str`` values, but the MCP relay key holds a dict.
-        route: Any = ((options.budget_route if options is not None else None) or {}).get(MCP_RELAY_ROUTE_KEY) or {}
-        if options is not None and (route.get("servers") or (options.repo or {}).get("proposer_mcp")):
-            # ctx.propose refuses MCP servers too (SKY-1090), but only at the first new version: refuse before
-            # upstream spends a scorer call on the seed.
-            raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
+        if options is not None:
+            # ctx.propose refuses these settings too (SKY-1090), but only at the first new version: refuse them
+            # before upstream spends a scorer call on the seed.
+            loop_tools.refuse_unsupported_proposer(options, "ShinkaEvolve", file_proposer=ctx.repo_seed is not None)
+            # That check reads only the relay route's servers; the snapshot's servers fail the first step too.
+            if (options.repo or {}).get("proposer_mcp"):
+                raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
         repo = options.repo if options is not None else None
         # The loop checks the seed's hidden paths against its own (SKY-719), so
         # the bundle must refuse the same paths, or a model could read what a box hides.
