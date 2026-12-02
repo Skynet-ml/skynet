@@ -19,10 +19,12 @@ import pytest
 from gepa.oa.config import OptimizeAnythingConfig
 from sqlalchemy.engine import Engine
 
+from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.constants import PROGRESS_CANDIDATE
 from core.exceptions import ServiceError
+from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.service_gateway.optimization.blackbox import autoresearch as ar_mod
-from core.service_gateway.optimization.blackbox import native_engines
+from core.service_gateway.optimization.blackbox import loop_tools, native_engines
 from core.service_gateway.optimization.blackbox.autoresearch import AutoResearchEngine
 from core.service_gateway.optimization.blackbox.protocol import (
     EngineContext,
@@ -40,6 +42,7 @@ from core.worker.tests.test_engine_loop import (
     RUN_ID,
     _Boxes,
     _CountingSource,
+    _Model,
     _new_generation,
     _store,
     _tree,
@@ -56,36 +59,83 @@ _LAB = ar_mod._REPO_LAB
 
 
 class _Agent:
-    """A fake harness step: it runs one shell command over the tree in a box, as ``ctx.propose`` runs the agent."""
+    """A fake harness proposer: each step runs one shell command in a box, with the engine's lab over the tree."""
 
-    def __init__(self, command: str | None = None) -> None:
-        """Set the command.
+    def __init__(self, command: str | None = None, cost: float = 0.0) -> None:
+        """Set the command and the cost of each step.
 
         Args:
             command: The shell command; ``{n}`` is the round number and ``{x}`` is ``n`` times ``x``. ``None``
                 changes nothing and opens no box.
+            cost: The model spend that each step reports, in US dollars.
         """
         self.command = command
+        self.cost = cost
         self.tasks: list[str] = []
+        self.sessions: list[str | None] = []
 
-    def __call__(self, ctx: EngineContext, task_text: str, tree: str) -> str:
-        """Run the command once, and give back the tree it left, or ``tree`` when it failed.
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
+        """Run one step with no lab files, as ``ctx.propose`` does.
+
+        Args:
+            ctx: The engine context.
+            task_text: The task prompt.
+            tree: The tree the step starts from.
+            session: The engine's label for the step.
+
+        Returns:
+            The version, or ``tree`` when the step failed.
+        """
+        return self.in_lab(ctx, task_text, tree, ".propose", {}, session=session)[0]
+
+    def in_lab(
+        self,
+        ctx: EngineContext,
+        task_text: str,
+        tree: str,
+        lab: str,
+        lab_files: Any,
+        *,
+        session: str | None = None,
+    ) -> tuple[str, str | None]:
+        """Put the lab over ``tree``, run the command once, and remove the lab from the tree it left.
 
         Args:
             ctx: The engine context.
             task_text: The round's task prompt.
             tree: The tree the step starts from.
+            lab: The engine's lab folder.
+            lab_files: The lab file bytes, keyed by path inside ``lab``.
+            session: The engine's label for the step.
 
         Returns:
-            The edited tree, or ``tree`` when the command failed, as the real step does.
+            The version and the step's last tree, or ``(tree, None)`` when the command failed, as the real step does.
         """
         self.tasks.append(task_text)
+        self.sessions.append(session)
         if self.command is None:
-            return tree
+            return tree, None
         assert ctx.run_command is not None
-        n = int(re.search(r"This is round (\d+)", task_text).group(1))
-        result, after = ctx.run_command(tree, self.command.format(n=n, x="x" * n), ())
-        return after if result.exit_code == 0 and not result.timed_out else tree
+        found = re.search(r"This is round (\d+)", task_text)
+        assert found is not None
+        n = int(found.group(1))
+        start = loop_tools.put_lab(ctx, tree, lab, dict(lab_files))
+        result, after = ctx.run_command(start, self.command.format(n=n, x="x" * n), ())
+        if result.exit_code != 0 or result.timed_out:
+            return tree, None
+        removed, version = ctx.run_command(after, f"rm -rf {lab}", ())
+        return (version, after) if removed.exit_code == 0 else (tree, None)
+
+    def cost_usd(self, session: str | None = None) -> float:
+        """Return the fixed spend of one step, or of every step when ``session`` is ``None``.
+
+        Args:
+            session: The label of the step.
+
+        Returns:
+            The spend in US dollars.
+        """
+        return self.cost * (len(self.sessions) if session is None else self.sessions.count(session))
 
 
 def _no_model(prompt: Any, tools: Any = None) -> Any:
@@ -124,6 +174,7 @@ def _loop(
     tmp_path: Path,
     *,
     generation: int = 1,
+    spend: bool = False,
 ) -> tuple[EngineLoop, _Boxes]:
     """Start the run at a generation and build a loop over local boxes.
 
@@ -134,6 +185,7 @@ def _loop(
         trees: The tree store.
         tmp_path: Pytest's temporary folder.
         generation: The job's execution generation.
+        spend: Give the loop a fake model with a 1-cent reply; else the model fails the test.
 
     Returns:
         The loop and its box counter.
@@ -155,7 +207,7 @@ def _loop(
         trees=trees,
         candidates=_CountingSource(boxes),
         metrics=_CountingSource(boxes),
-        model=_no_model,
+        model=_Model(boxes) if spend else _no_model,
         model_max_cents=2,
         run_dir=tmp_path / f"loop-{generation}",
     )
@@ -329,7 +381,7 @@ def test_each_round_is_one_harness_step_and_the_engine_scores_its_tree_without_t
     assert versions[0] == seed
     assert len(versions) == 3
     assert (result.best_candidate, result.best_score) == (versions[2], 3.0)
-    assert len(agent.tasks) == 2
+    assert agent.sessions == ["autoresearch-round1", "autoresearch-round2"]
     assert [data["score"] for kind, data in events if kind == PROGRESS_CANDIDATE] == [1.0, None, 3.0]
     # The agent's notebook comes back from each round's lab.
     notebook = next(tmp_path.rglob("lab/notebook.md")).read_text()
@@ -472,7 +524,7 @@ def test_a_round_that_changes_only_the_notebook_spends_no_budget_and_ends_the_ru
 def test_a_failed_harness_step_leaves_no_version_and_ends_the_run_without_an_error(
     owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
 ) -> None:
-    """A step that fails gives back its start tree, so the round's version is the seed: nothing is swept again.
+    """A step that fails gives back the parent, so the round's version is the seed: nothing is swept again.
 
     Args:
         owner: Alice and her budget generation.
@@ -483,37 +535,10 @@ def test_a_failed_harness_step_leaves_no_version_and_ends_the_run_without_an_err
     """
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
     seed = _tree(trees, "a.py", "a")
-    commands = _recorder(loop)
 
     result = _run(loop, _Agent("printf x >> a.py; exit 1"), seed)
 
     assert (result.best_candidate, result.total_evals, result.metadata["rounds"]) == (seed, 2, 1)
-    # The failed step left its start tree, so no box removes the lab.
-    assert not any(command.startswith("rm ") for command in commands)
-
-
-def test_a_harness_step_that_changes_nothing_opens_no_box_to_remove_the_lab(
-    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
-) -> None:
-    """A step that gives back its start tree leaves the parent, so no ``rm`` box opens (SKY-825).
-
-    Args:
-        owner: Alice and her budget generation.
-        engine: The database.
-        step_log: The step log.
-        trees: The tree store.
-        tmp_path: Pytest's temporary folder.
-    """
-    loop, boxes = _loop(owner, engine, step_log, trees, tmp_path)
-    commands = _recorder(loop)
-    seed = _tree(trees, "a.py", "a")
-
-    result = _run(loop, _Agent(), seed)
-
-    assert (result.best_candidate, result.total_evals, result.metadata["rounds"]) == (seed, 2, 1)
-    # The only command checks that the seed has no lab folder of its own.
-    assert commands == [f"test ! -e {_LAB} && test ! -L {_LAB}"]
-    assert boxes.opened == 1
 
 
 def test_a_budget_that_cannot_score_a_version_stops_before_the_harness_step(
@@ -631,7 +656,7 @@ def test_a_notebook_that_a_harness_step_deletes_does_not_come_back(
 def test_a_resume_replays_each_harness_step_with_no_box(
     owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
 ) -> None:
-    """Each harness step and each lab removal is a committed step, so a new generation replays the run with no box.
+    """Each command of a harness step is a committed step, so a new generation replays the run with no box.
 
     Args:
         owner: Alice and her budget generation.
@@ -707,37 +732,6 @@ def test_a_lab_path_check_that_times_out_fails_without_blaming_the_repository(
     with pytest.raises(ServiceError, match="the check timed out"):
         _run(loop, agent, _tree(trees, "a.py", "a"))
     assert agent.tasks == []
-
-
-@pytest.mark.parametrize("failure", [{"exit_code": 1}, {"exit_code": 0, "timed_out": True}], ids=["exit", "timeout"])
-def test_a_lab_removal_that_fails_leaves_no_version_and_ends_the_run(
-    failure: dict[str, Any],
-    owner: tuple[User, int],
-    engine: Engine,
-    step_log: StepLogStore,
-    trees: TreeStore,
-    tmp_path: Path,
-) -> None:
-    """The ``rm`` of the lab fails or times out, so the round leaves no version: nothing is swept (SKY-825).
-
-    Args:
-        failure: The fields that mark the removal's result as failed.
-        owner: Alice and her budget generation.
-        engine: The database.
-        step_log: The step log.
-        trees: The tree store.
-        tmp_path: Pytest's temporary folder.
-    """
-    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
-    _recorder(
-        loop,
-        lambda command, result: dataclasses.replace(result, **failure) if command.startswith("rm -rf ") else result,
-    )
-    seed = _tree(trees, "a.py", "a")
-
-    result = _run(loop, _Agent("printf %s {x} >> a.py"), seed)
-
-    assert (result.best_candidate, result.total_evals, result.metadata["rounds"]) == (seed, 2, 1)
 
 
 def test_a_task_that_holds_the_metric_source_is_refused(
@@ -836,3 +830,197 @@ def test_the_result_names_the_upstream_source_and_revision(
 
     assert result.metadata["upstream_source"] == f"skynet:autoresearch@{native_engines.AUTORESEARCH_VERSION}"
     assert result.metadata["upstream_revision"] == native_engines.AUTORESEARCH_VERSION
+
+
+def _harness_options(
+    entry: str,
+    setup: list[str],
+    *,
+    budget_route: dict[str, Any] | None = None,
+    max_token_cost: float | None = None,
+) -> SimpleNamespace:
+    """Build the native options of a run whose ``[proposer] entry`` is a shell command.
+
+    Args:
+        entry: The ``[proposer] entry`` command.
+        setup: The ``[proposer] setup`` argv.
+        budget_route: The run's budget route, or ``None`` for an unprotected run.
+        max_token_cost: The proposer spend cap in US dollars, or ``None``.
+
+    Returns:
+        The options that :class:`loop_tools.HarnessProposer` reads.
+    """
+    return SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command=entry),
+        reasoning_effort=None,
+        max_token_cost=max_token_cost,
+        gateway=SimpleNamespace(url="https://gw.example/v1", api_key="managed-key"),
+        budget_route=budget_route,
+        repo={"file_proposer": True, "proposer_setup": setup, "proposer_hosts": []},
+    )
+
+
+def test_each_round_of_the_real_harness_step_gets_the_setup_output(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """The ``[proposer] setup`` output is in every round's tree and in no version (SKY-1091 review).
+
+    The setup adds the ``deps`` root once. The entry fails when ``deps`` is missing, so each round that edits
+    ``a.py`` proves that its start tree had the setup output.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    entry = f"test -f deps/lib && printf x >> a.py && printf n >> {_LAB}/notebook.md"
+    options = _harness_options(entry, ["sh", "-c", "mkdir deps && printf lib > deps/lib"])
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    ctx = loop.context(
+        stop_at_score=3.0,
+        repo_seed=RepoSeed(tree_id=_tree(trees, "a.py", "a")),
+        proposer=loop_tools.HarnessProposer(),
+        native_options=options,
+    )
+
+    result = AutoResearchEngine().run(Task("seed", cases=list(_CASES)), loop.server(_score_a_py, max_evals=20), ctx)
+
+    best = result.best_candidate
+    assert isinstance(best, str)
+    assert loop.read_file(best, "a.py") == b"axx"
+    assert result.metadata["rounds"] == 2
+    assert loop.list_files(best, "deps") is None
+    assert loop.list_files(best, _LAB) is None
+
+
+def test_a_run_with_proposer_services_is_refused(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """The harness step gets no service list, so a run that names ``[proposer] services`` fails before any step.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    agent = _Agent("printf x >> a.py")
+    route = {MCP_RELAY_ROUTE_KEY: {"services": ["search"]}}
+    loop, boxes = _loop(owner, engine, step_log, trees, tmp_path)
+    ctx = loop.context(
+        repo_seed=RepoSeed(tree_id=_tree(trees, "a.py", "a")),
+        proposer=agent,
+        native_options=_harness_options("true", [], budget_route=route),
+    )
+
+    with pytest.raises(ServiceError, match=r"^AutoResearch .*cannot apply these settings: services\."):
+        AutoResearchEngine().run(Task("seed", cases=list(_CASES)), loop.server(_score_a_py, max_evals=20), ctx)
+    assert agent.tasks == []
+    assert boxes.opened == 0
+
+
+def test_the_step_cost_is_the_round_cost(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """Each round reports its own step's spend, and the result sums it.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+
+    result = _run(loop, _Agent("printf x >> a.py", cost=0.25), _tree(trees, "a.py", "a"), stop_at_score=3.0)
+
+    assert result.metadata["rounds"] == 2
+    assert result.metadata["proposer_cost_usd"] == pytest.approx(0.5)
+
+
+def _run_with_spend(loop: EngineLoop, seed: str, cap: float, monkeypatch: pytest.MonkeyPatch) -> Result:
+    """Run AutoResearch with the real harness proposer; each entry step spends one cent of the run budget.
+
+    The wrapper asks the loop's model once before each entry command, so the spend is a committed step between the
+    step's two room reads, as an agent's model calls are.
+
+    Args:
+        loop: The engine loop, with a spending model.
+        seed: The seed tree id.
+        cap: The proposer spend cap in US dollars.
+        monkeypatch: Pytest's monkeypatch, which wraps the loop's command runner.
+
+    Returns:
+        The engine's result.
+    """
+    run = loop.run
+
+    def spending(tree_id: str, command: str, grants: tuple[Any, ...], **kwargs: Any) -> Any:
+        """Spend one cent before the entry command, then run the command.
+
+        Args:
+            tree_id: The tree to run in.
+            command: The shell command.
+            grants: The command's grants.
+            **kwargs: The time limit and the environment.
+
+        Returns:
+            The command result and the tree it left.
+        """
+        if "ASCENT_TASK" in command:
+            loop.model("spend")
+        return run(tree_id, command, grants, **kwargs)
+
+    monkeypatch.setattr(loop, "run", spending)
+    ctx = loop.context(
+        repo_seed=RepoSeed(tree_id=seed),
+        proposer=loop_tools.HarnessProposer(),
+        native_options=_harness_options("printf x >> a.py", [], max_token_cost=cap),
+    )
+    return AutoResearchEngine().run(Task("seed", cases=list(_CASES)), loop.server(_score_a_py, max_evals=20), ctx)
+
+
+def test_the_proposer_budget_stops_the_rounds_and_a_resume_gets_the_same_cost(
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each step spends one cent, so a cap of 1.5 cents stops the run after round two, with evaluations left.
+
+    The step's cost is the drop of the committed room reads, so a new generation replays the same cost with no box.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's monkeypatch.
+    """
+    seed = _tree(trees, "a.py", "a")
+    first, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1, spend=True)
+    live = _run_with_spend(first, seed, 0.015, monkeypatch)
+
+    assert live.metadata["rounds"] == 2
+    assert live.metadata["proposer_cost_usd"] == pytest.approx(0.02)
+    assert live.total_evals == 6
+    best = live.best_candidate
+    assert isinstance(best, str)
+    assert first.read_file(best, "a.py") == b"axx"
+
+    _new_generation(engine)
+    loop, boxes = _loop(owner, engine, step_log, trees, tmp_path, generation=2, spend=True)
+    replayed = _run_with_spend(loop, seed, 0.015, monkeypatch)
+    loop.finish()
+
+    assert replayed.metadata["proposer_cost_usd"] == live.metadata["proposer_cost_usd"]
+    assert (replayed.best_candidate, replayed.metadata["rounds"]) == (live.best_candidate, 2)
+    assert boxes.opened == 0

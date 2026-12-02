@@ -13,6 +13,10 @@ leader's tree, or the seed's in the first round, with the lab under
 round's version, and the engine gives it a full evaluation. After a round, only
 the agent's ``notebook.md`` comes back from the tree. The engine runs only on
 the worker engine loop (SKY-728).
+
+Each step's committed model spend is the round's proposer cost, so the native
+loop stops at ``max_token_cost`` after the round that reaches it. The run's
+gateway budget limits the spend inside one step.
 """
 
 from __future__ import annotations
@@ -469,14 +473,16 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
     def _session(self, server: Any, directive: str, *, max_budget_usd: float | None) -> native_engines.ProposerOutcome:
         """Run one round as one harness step: the coding agent edits the leader's tree with the lab over it.
 
-        The engine scores the tree that the step leaves, without the lab, as the round's version. A failed step
-        leaves the start tree, so the version is the parent: it was swept before, the round spends nothing, and
-        the native stop rule ends the run without an error.
+        The step starts on the parent's setup base, so the ``[proposer] setup`` output is there in every round. The
+        engine scores the version that the step leaves, without the lab, as the round's version. A failed step
+        gives back the parent: it was swept before, the round spends no evaluation, and the native stop rule ends
+        the run without an error. The round's cost is the step's committed model spend.
 
         Args:
             server: The upstream server adapter, with the engine's recording wrappers.
             directive: This round's directive.
-            max_budget_usd: Proposer spend still allowed, or ``None``. The harness step has its own model budget.
+            max_budget_usd: Proposer spend still allowed, or ``None``. Not used: a step takes no spend cap, so the
+                native loop stops after the round that reaches ``max_token_cost``.
 
         Returns:
             The session's outcome.
@@ -484,6 +490,8 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         del max_budget_usd
         ctx = self._ctx
         name = f"round{self.round}"
+        # Each round's label is unique in the run, also next to the other lanes of an Auto run.
+        session = f"autoresearch-{name}"
         parent = self._repo_parent(server)
         if parent is None:
             return native_engines.ProposerOutcome(
@@ -493,14 +501,20 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
             path: (self.work_dir / path).read_bytes() for path in _REPO_LAB_FILES if (self.work_dir / path).is_file()
         }
         task = loop_tools.task_text(self._round_prompt(directive), _REPO_LAB, files, _REPO_LAB_FILES)
-        start = loop_tools.put_lab(ctx, parent, _REPO_LAB, files)
-        tree = ctx.propose(task.decode("utf-8", errors="replace"), start)
-        self._pull_notebook(tree)
-        version = loop_tools.drop_lab(ctx, start, tree, parent, _REPO_LAB)
+        version, last = ctx.propose_in_lab(
+            task.decode("utf-8", errors="replace"), parent, _REPO_LAB, files, session=session
+        )
+        if last is not None:
+            self._pull_notebook(last)
         # A version that was scored before gets no second sweep, so the round spends nothing and the run stops.
-        exhausted = version is not None and version not in self._swept and not self._sweep(server, version)
+        exhausted = version not in self._swept and not self._sweep(server, version)
         return native_engines.ProposerOutcome(
-            session_id=name, cost_usd=0.0, is_error=False, text="", budget_exhausted=exhausted, killed=False
+            session_id=name,
+            cost_usd=ctx.propose_cost_usd(session),
+            is_error=False,
+            text="",
+            budget_exhausted=exhausted,
+            killed=False,
         )
 
     def _record(self, server: Any) -> Callable[[], None]:
@@ -598,7 +612,8 @@ class AutoResearchEngine:
             The best server-verified candidate and the loop's evidence.
 
         Raises:
-            ServiceError: When the context is not a repository run on the worker engine loop; when the task
+            ServiceError: When the context is not a repository run on the worker engine loop; when the run names a
+                proposer setting that the harness step does not run, such as ``[proposer] services``; when the task
                 would expose the metric source; or when a repository has a file at the lab path.
             BudgetExhaustedError: When no scorer call is left.
             RuntimeError: When the run cannot score its seed.
@@ -607,6 +622,9 @@ class AutoResearchEngine:
         if ctx.repo_seed is None or ctx.proposer is None or None in loop_calls:
             raise ServiceError("AutoResearch runs only on a repository in the worker engine loop.")
         options = ctx.native_options
+        if options is not None:
+            # Staging refuses the same settings; this check covers a stored run.
+            loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)
         # A candidate is a tree id, so the seed is the visible seed tree.
         seed_tree = loop_tools.repo_seed_tree(ctx, _REPO_LAB, "AutoResearch")
         payload = native_task_payload(self.name, task)
