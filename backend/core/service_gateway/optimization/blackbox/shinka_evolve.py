@@ -76,6 +76,8 @@ _INPUT_FILE = "native_input.json"
 _RESULT_FILE = "native_result.json"
 _REPO_CHUNK_DIR = "repo-tree"
 _WORKDIR = "shinka_evolve"
+# The label of the run's harness steps; ``ctx.propose_cost_usd`` sums their spend by it.
+_PROPOSE_SESSION = "shinka_evolve"
 # The runner never calls this URL: its model calls come back to the worker. Upstream
 # still needs a well-formed ``local/<model>@<url>`` name for its bandit.
 _ROUTE_URL = "http://engine-loop.invalid/v1"
@@ -249,7 +251,7 @@ class ShinkaEvolveEngine:
         if isinstance(outcome, Result):
             return outcome
         result = self._result(workdir, outcome, requests)
-        result.metadata["model_cost_cents"] = str(requests.cost_cents)
+        result.metadata["model_cost_cents"] = str(requests.model_cost_cents())
         return result
 
     def _drive(self, requests: _Requests, workdir: Path) -> int | Result:
@@ -571,7 +573,7 @@ class _Proposer:
             self.seed_ids = self.ctx.file_ids(self.seed) if self.seed is not None else {}
         try:
             parent = self.ctx.put_files({path: text.encode() for path, text in files.items()}, self.seed)
-            after = self.ctx.propose(task, parent)
+            after = self.ctx.propose(task, parent, session=_PROPOSE_SESSION)
         except (ValueError, TreeRejectedError) as exc:
             # The version would hold a path that a box may not write; upstream counts a failed mutation.
             return {"error": f"The harness step left no usable version: {exc}"}
@@ -690,8 +692,18 @@ class _Requests:
             best_candidate=self.best["candidate"],
             best_score=self.best["score"],
             total_evals=self.evals,
-            metadata={"native_artifacts_dir": str(workdir), "model_cost_cents": str(self.cost_cents)},
+            metadata={"native_artifacts_dir": str(workdir), "model_cost_cents": str(self.model_cost_cents())},
         )
+
+    def model_cost_cents(self) -> Decimal:
+        """Return the run's model spend in cents: the engine's own model calls and its harness steps.
+
+        Returns:
+            The spend in cents.
+        """
+        # The worker bills each harness step itself; this sum only reports the spend in the run's metadata.
+        steps = Decimal(str(self.ctx.propose_cost_usd(_PROPOSE_SESSION))) * 100
+        return self.cost_cents + steps if steps else self.cost_cents
 
     def recorded_score(self, candidate: Any) -> float | None:
         """Return the eval server's own mean score of a version the child names.

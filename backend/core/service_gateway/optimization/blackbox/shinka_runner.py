@@ -149,12 +149,12 @@ _AGENT_FINISH = (
 _AGENT_TEXT_TASK = (
     f"# Task\nThe current program is the file `{_AGENT_PROGRAM_FILE}` in your working directory. Improve it so "
     "it scores higher by editing that file in place with your tools. Change only the text between the "
-    "EVOLVE-BLOCK markers, and keep every marker and every APP-PART line exactly as it is. " + _AGENT_FINISH
+    "EVOLVE-BLOCK markers, and keep every marker and every APP-PART line exactly as it is."
 )
 _AGENT_REPO_TASK = (
     "# Task\nYour working directory is the repository as the current version holds it. Improve it so it "
     "scores higher by editing files with your tools; read any file you need first. Only changes to the text "
-    "files you may change are kept, and deleting a file is not. " + _AGENT_FINISH
+    "files you may change are kept, and deleting a file is not."
 )
 _TASK_SYSTEM_MESSAGE = (
     "You are an expert at improving text artifacts such as prompts, instructions and agent "
@@ -723,7 +723,10 @@ def build_config(
     if stepped or settings.get("editor") == "agent":
         # The agent edits files itself, so the prompt it gets is built from a
         # full-rewrite prompt with the answer format stripped. On the engine
-        # loop every new version is a harness step (SKY-1095).
+        # loop every new version is a harness step (SKY-1095). A step writes
+        # whole files, so the patch-type mix (patch_diff, patch_full,
+        # patch_cross, max_patch_attempts) does not apply; a follow-up issue
+        # refuses or removes those settings.
         patch_types, patch_type_probs = ["full"], [1.0]
     else:
         patch_types = ["diff", "full", "cross"]
@@ -1434,7 +1437,7 @@ class LocalEmbedder:
         return self.embed(text), 0.0
 
 
-def agent_prompt(system: str, user: str, *, repo: bool) -> str:
+def agent_prompt(system: str, user: str, *, repo: bool, reads_answer: bool = True) -> str:
     """Turn a mutation prompt into the task a coding agent gets.
 
     Upstream's text prompt ends its system message with a full-rewrite (or a
@@ -1447,6 +1450,8 @@ def agent_prompt(system: str, user: str, *, repo: bool) -> str:
         system: The sampled system message.
         user: The sampled user message.
         repo: Whether the version is a repository bundle.
+        reads_answer: Whether the editor reads a name and description from the agent's reply, so the task asks
+            for them.
 
     Returns:
         One prompt: the system context, the version context, then the task.
@@ -1461,6 +1466,8 @@ def agent_prompt(system: str, user: str, *, repo: bool) -> str:
         if task_at >= 0:
             user = user[:task_at]
     task = _AGENT_REPO_TASK if repo else _AGENT_TEXT_TASK
+    if reads_answer:
+        task += f" {_AGENT_FINISH}"
     return "\n\n".join(part.strip() for part in (system, user, task) if part.strip()) + "\n"
 
 
@@ -1533,6 +1540,9 @@ def _ignored_paths(cwd: Path, paths: list[str]) -> set[str]:
 
 class AgentEditor:
     """Write a new version by letting a Pi coding agent edit the parent's files."""
+
+    # The session's reply names the edit, so the task asks for a name and a description.
+    reads_answer = True
 
     def __init__(
         self,
@@ -1642,14 +1652,14 @@ class AgentEditor:
                 meta_recommendations=meta_recommendations,
                 use_text_feedback=bool(getattr(sampler, "use_text_feedback", True)),
             )
-            return agent_prompt(system, user, repo=True)
+            return agent_prompt(system, user, repo=True, reads_answer=self.reads_answer)
         system, user, _ = sampler.sample(
             parent=parent,
             archive_inspirations=list(archive_inspirations),
             top_k_inspirations=list(top_k_inspirations),
             meta_recommendations=meta_recommendations,
         )
-        return agent_prompt(system, user, repo=False)
+        return agent_prompt(system, user, repo=False, reads_answer=self.reads_answer)
 
     def fix_prompt(self, sampler: Any, incorrect: Any, ancestors: Sequence[Any]) -> str:
         """Build the agent's task that repairs a version that failed to score (upstream's fix mode).
@@ -1669,7 +1679,7 @@ class AgentEditor:
                 files=shinka_bundle.MAX_OPEN_FILES, rounds=shinka_bundle.OPEN_ROUNDS
             )
             system = system.replace(answer + shinka_bundle._FULL_FORMAT, "")
-        return agent_prompt(system, user, repo=self.bundle is not None)
+        return agent_prompt(system, user, repo=self.bundle is not None, reads_answer=self.reads_answer)
 
     def edit(self, parent_code: str, prompt: str, model_name: str, patch_dir: Path) -> dict[str, Any]:
         """Run one agent session on a copy of the parent and read back the version it leaves.
@@ -1866,6 +1876,8 @@ class CommandEditor(AgentEditor):
     # The worker request that writes a version, and the writer's name in an error.
     kind = "propose"
     writer = "harness step"
+    # The worker sends back only files, so the task asks for no name or description.
+    reads_answer = False
 
     def __init__(
         self,
@@ -1898,7 +1910,8 @@ class CommandEditor(AgentEditor):
             patch_dir: Upstream's generation folder; the new version is written there.
 
         Returns:
-            The report of :meth:`AgentEditor.edit`, with no cost: the worker bills the writer's model use.
+            The report of :meth:`AgentEditor.edit`, with no cost: the worker bills the step, and the engine
+            adds its spend to the run's model cost.
 
         Raises:
             EvaluationStopped: When the run stopped or the worker did not reply.

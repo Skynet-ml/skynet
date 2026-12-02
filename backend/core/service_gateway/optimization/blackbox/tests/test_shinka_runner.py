@@ -2933,6 +2933,9 @@ def test_the_command_editor_files_the_text_version_the_harness_step_leaves(tmp_p
     assert success is True
     [(kind, fields)] = mailbox.requests
     assert (kind, fields["files"]) == ("propose", {"program.md": parent})
+    # The worker sends back only files, so the step's task asks for no name or description.
+    assert "program.md" in fields["task"]
+    assert "NAME:" not in fields["task"]
     assert "+Answer in one line." in patch
     assert (tmp_path / "results" / "gen_3" / "main.md").read_text() == child
     assert (meta["patch_name"], meta["patch_description"], meta["tool_calls"]) == (None, None, 0)
@@ -2981,6 +2984,7 @@ def test_a_repair_of_a_failed_version_is_a_harness_step_too(tmp_path: Path) -> N
     assert (kind, fields["files"]) == ("propose", {"program.md": parent})
     assert "Error: boom" in fields["task"]
     assert "Analyze it." not in fields["task"]
+    assert "NAME:" not in fields["task"]
     assert "+Answer in one line." in patch
     assert meta["patch_type"] == "fix"
     assert (tmp_path / "results" / "gen_4" / "main.md").read_text() == child
@@ -3005,6 +3009,7 @@ def test_a_repository_fix_prompt_loses_its_file_block_answer_format(tmp_path: Pa
 
     assert prompt.startswith("TASK\n\nThe version failed: boom")
     assert shinka_bundle._FULL_FORMAT.strip() not in prompt
+    assert "NAME:" not in prompt
 
 
 def test_agent_prompt_drops_upstreams_fix_format(monkeypatch: Any) -> None:

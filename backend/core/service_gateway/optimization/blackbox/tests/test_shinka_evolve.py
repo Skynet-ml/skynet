@@ -279,45 +279,67 @@ _START = "<!-- EVOLVE-BLOCK-START -->\n"
 _END = "\n<!-- EVOLVE-BLOCK-END -->"
 
 
-def _fake_harness_step(ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
+class _FakeHarnessStep:
     """Stand in for the run's harness step: ask the loop's model for the block's new text, and write it back.
 
     The real step runs a coding agent in a box (SKY-1090). This fake keeps one model step per new version, so
-    the loop's step kinds and the resume tests stay as they were.
-
-    Args:
-        ctx: The engine's context.
-        task_text: ShinkaEvolve's task for the step.
-        tree: The parent's tree.
-        session: The engine's label for the step; not used.
-
-    Returns:
-        The tree with the new ``program.md``.
+    the loop's step kinds and the resume tests stay as they were. It sums each session's model spend, as
+    ``HarnessProposer.cost_usd`` does.
     """
-    del session
-    assert ctx.read_file is not None
-    assert ctx.call_model is not None
-    assert ctx.put_files is not None
-    program = (ctx.read_file(tree, "program.md") or b"").decode()
-    block = program.split(_START)[1].split(_END)[0]
-    reply = ctx.call_model(
-        [{"role": "system", "content": task_text}, {"role": "user", "content": f"improve {block}"}], None
-    )
-    # The fake model echoes the end of the printed message list; keep only the word.
-    text = reply.text.replace("'}]", "")
-    return ctx.put_files({"program.md": program.replace(_START + block + _END, _START + text + _END).encode()}, tree)
+
+    def __init__(self) -> None:
+        """Start with no spend."""
+        self.cents: dict[str | None, Decimal] = {}
+
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
+        """Write the model's new block text into the parent's ``program.md``.
+
+        Args:
+            ctx: The engine's context.
+            task_text: ShinkaEvolve's task for the step.
+            tree: The parent's tree.
+            session: The engine's label for the step; the spend is summed by it.
+
+        Returns:
+            The tree with the new ``program.md``.
+        """
+        assert ctx.read_file is not None
+        assert ctx.call_model is not None
+        assert ctx.put_files is not None
+        program = (ctx.read_file(tree, "program.md") or b"").decode()
+        block = program.split(_START)[1].split(_END)[0]
+        reply = ctx.call_model(
+            [{"role": "system", "content": task_text}, {"role": "user", "content": f"improve {block}"}], None
+        )
+        self.cents[session] = self.cents.get(session, Decimal(0)) + reply.cost_cents
+        # The fake model echoes the end of the printed message list; keep only the word.
+        text = reply.text.replace("'}]", "")
+        return ctx.put_files(
+            {"program.md": program.replace(_START + block + _END, _START + text + _END).encode()}, tree
+        )
+
+    def cost_usd(self, session: str | None = None) -> float:
+        """Return the model spend of one session's steps.
+
+        Args:
+            session: The steps' label.
+
+        Returns:
+            The spend in US dollars.
+        """
+        return float(self.cents.get(session, Decimal(0)) / 100)
 
 
 def _harness(ctx: EngineContext) -> EngineContext:
-    """Give a loop context the fake harness step as its proposer.
+    """Give a loop context a fake harness step as its proposer.
 
     Args:
         ctx: The loop context.
 
     Returns:
-        The context, whose ``ctx.propose`` runs :func:`_fake_harness_step`.
+        The context, whose ``ctx.propose`` runs a new :class:`_FakeHarnessStep`.
     """
-    return replace(ctx, proposer=_fake_harness_step)
+    return replace(ctx, proposer=cast(Any, _FakeHarnessStep()))
 
 
 def test_each_upstream_model_reply_and_scorer_command_is_one_loop_step(
@@ -340,9 +362,8 @@ def test_each_upstream_model_reply_and_scorer_command_is_one_loop_step(
     )
 
     assert (result.best_candidate, result.best_score, result.total_evals) == ("seedxx", 6.0, 3)
-    # The fake model costs one cent a call.
-    # The worker bills a harness step's model use, so no model call goes through the engine (SKY-1095).
-    assert result.metadata["model_cost_cents"] == "0"
+    # The fake harness step makes one model call of one cent for each new version (SKY-1095).
+    assert result.metadata["model_cost_cents"] == "2.00"
     assert [prompt.rsplit("'content': ", 1)[-1] for prompt in model.prompts] == [
         "'improve seed'}]",
         "'improve seedx'}]",
@@ -623,8 +644,8 @@ def test_a_budget_stop_carries_the_best_version_scored_so_far(
 
     result = stopped.value.result
     assert (result.best_candidate, result.best_score) == ("seedx", 5.0)
-    # The worker bills a harness step's model use, so no model call goes through the engine (SKY-1095).
-    assert result.metadata["model_cost_cents"] == "0"
+    # The fake harness step makes one model call of one cent for each new version (SKY-1095).
+    assert result.metadata["model_cost_cents"] == "2.00"
     assert stopped.value.evidence == {
         "selection_scope": "validation",
         "final_evaluation_completed": False,
@@ -719,8 +740,8 @@ def test_the_scorer_cap_mid_run_returns_the_best_version_scored_so_far(
     )
 
     assert (result.best_candidate, result.best_score, result.total_evals) == ("seedx", 5.0, 2)
-    # The worker bills a harness step's model use, so no model call goes through the engine (SKY-1095).
-    assert result.metadata["model_cost_cents"] == "0"
+    # The fake harness step makes one model call of one cent for each new version (SKY-1095).
+    assert result.metadata["model_cost_cents"] == "2.00"
 
 
 def test_a_run_starts_in_an_empty_child_folder(
@@ -960,6 +981,39 @@ def _model_request(request_id: str) -> str:
     return "APP_NATIVE_RPC n " + json.dumps(
         {"id": request_id, "kind": "model", "messages": [{"role": "user", "content": "improve"}]}
     )
+
+
+def test_the_runs_model_cost_adds_the_spend_of_its_harness_steps(tmp_path: Path) -> None:
+    """Report the harness steps' model spend in the run's model cost, beside the engine's own calls (SKY-1095).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    sessions: list[str | None] = []
+
+    def cost_usd(session: str | None = None) -> float:
+        """Return 4 cents for the engine's steps.
+
+        Args:
+            session: The steps' label.
+
+        Returns:
+            The spend in US dollars.
+        """
+        sessions.append(session)
+        return 0.04
+
+    requests = _requests(
+        tmp_path,
+        lambda candidate, case: (1.0, {}),
+        lambda messages, tools: SimpleNamespace(text="ok", cost_cents=Decimal(5)),
+    )
+    requests.ctx = replace(requests.ctx, proposer=cast(Any, SimpleNamespace(cost_usd=cost_usd)))
+
+    requests.line(_model_request("1"), io.StringIO())
+
+    assert requests.model_cost_cents() == Decimal(9)
+    assert sessions == ["shinka_evolve"]
 
 
 def test_a_failed_model_call_adds_its_billed_cost_to_the_runs_model_cost(tmp_path: Path) -> None:
