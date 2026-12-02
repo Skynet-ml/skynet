@@ -399,18 +399,44 @@ def test_runner_refuses_without_the_gateway_token(tmp_path: Path) -> None:
     assert not record.exists()
 
 
-# A fake uv that refuses the workspace script, needs the exact pins, and
-# answers an offline run only from a warmed cache (the marker file).
+# A fake uv that refuses the workspace script, needs the exact pins, answers
+# an offline run only from a warmed cache (the marker file), and, like uv,
+# cannot warm the cache while UV_OFFLINE is set.
 _FAKE_UV = """#!/bin/sh
 case " $* " in *" --script "*) echo "no such script" >&2; exit 2;; esac
 case " $* " in *" --no-project "*) ;; *) exit 3;; esac
 case " $* " in *" --with google-antigravity==0.1.20 "*) ;; *) exit 4;; esac
 case " $* " in
   *" --offline "*) test -f "$FAKE_UV_CACHE" || exit 5;;
-  *) : > "$FAKE_UV_CACHE";;
+  *) test -z "$UV_OFFLINE" || exit 6; : > "$FAKE_UV_CACHE";;
 esac
 echo 0.1.20
 """
+
+
+def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: Path) -> None:
+    """The harness step exports ``UV_OFFLINE=1`` before the install, and the warm step still downloads.
+
+    Args:
+        tmp_path: Test directory; the fake ``uv`` and its cache marker live under it.
+    """
+    bin_dir = tmp_path / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "uv").write_text(_FAKE_UV)
+    (bin_dir / "uv").chmod(0o755)
+    cache = tmp_path / "uv-cache"
+
+    result = subprocess.run(
+        ["bash", "-c", SPEC.launch("m", _GATEWAY).install_command],
+        env={"PATH": os.defpath, "HOME": str(tmp_path), "UV_OFFLINE": "1", "FAKE_UV_CACHE": str(cache)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert cache.exists()
 
 
 def test_recorded_output_sample_parses_to_the_final_answer_and_usage() -> None:
