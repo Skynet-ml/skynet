@@ -38,7 +38,8 @@ export function tailLines(file: string, maxLines = TAIL_LINES, maxBytes = TAIL_B
 
 // A name that says the value is a secret, then "=" or ":", for NAME=value pairs. The secret word
 // must end the name or come before "_", so KeyError and keyboard keep their values.
-// Every repeat has an upper bound: a long line must not take quadratic time in the main process.
+// A long line must not take quadratic time in the main process: each open repeat has an upper bound,
+// or its pattern cannot start again inside the run that the repeat scans.
 const SECRET_NAME =
   String.raw`\b([A-Za-z0-9_]{0,64}(?:key|token|secret|password|passwd|cookie)` +
   String.raw`(?:s|_[A-Za-z0-9_]{0,64})?["']?\s*[=:]\s*)`;
@@ -46,8 +47,10 @@ const SECRET_NAME =
 const QUOTED_SECRET = new RegExp(String.raw`${SECRET_NAME}(["'])(?:\\.|\\$|(?!\2)[^\\\r\n])*(?:\2|$)`, "gim");
 const BARE_SECRET = new RegExp(`${SECRET_NAME}[^\\s"',}]+`, "gi");
 // Token shapes that carry no name: Anthropic and OpenAI keys, GitHub tokens, JWTs, Slack tokens.
+// A token starts only after a character that is not a word character or "-" (\b also matches after "-").
+// The repeats stay open, so a long token is masked to its end.
 const TOKEN_SHAPES = new RegExp(
-  String.raw`\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{20,}` +
+  String.raw`(?<![\w-])(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{20,}` +
     String.raw`|eyJ[\w-]+\.[\w-]+\.[\w-]+|xox[abposr]-[\w-]{8,})`,
   "g",
 );

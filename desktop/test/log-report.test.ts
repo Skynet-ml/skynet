@@ -114,6 +114,24 @@ describe("redact", () => {
     expect(performance.now() - start).toBeLessThan(1000);
   });
 
+  it("redacts a long line of JWT starts in linear time", () => {
+    const line = "eyJ-".repeat(12_288);
+    const start = performance.now();
+    expect(redact(line)).toBe(line);
+    expect(performance.now() - start).toBeLessThan(100);
+  });
+
+  it("runs every pattern in linear time on 24 KB adversarial lines", () => {
+    const seeds = [
+      "eyJ-", "eyJa.", "eyJa.a.", "sk-", ".sk-a", "ghp_", "github_pat_", "xoxb-", "bearer ", "bearer a",
+      "a@", "a@a.", "a@a-", "key=", "key='", 'key="a\\', "x_key: ", "a://", "a://a:", "a://:a", "?a=", "&",
+      "cookie:", "authorization: ", "a.", "a-", "?", "key", "a_", "%",
+    ];
+    const start = performance.now();
+    for (const seed of seeds) redact(seed.repeat(Math.ceil(24_576 / seed.length)));
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it("keeps ordinary log text", () => {
     const text = "2026-11-28T01:30:34Z state error (postgres): Postgres was not ready after 90 s";
     expect(redact(text)).toBe(text);
