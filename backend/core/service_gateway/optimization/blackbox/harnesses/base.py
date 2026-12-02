@@ -21,6 +21,12 @@ ENV_ANSWER_FILE = "APP_ANSWER_FILE"
 ENV_HARNESS_DIR = "APP_HARNESS_DIR"
 # A custom ``[proposer] entry`` command reads the run's reasoning effort here; a built-in harness gets it in its launch.
 ENV_REASONING_EFFORT = "APP_REASONING_EFFORT"
+# The box image (backend/Dockerfile) ships the wheels of the uv-script harnesses here. A harness step box has
+# no network unless the user grants hosts, and a local box's read-only root refuses uv's cache lock, so a
+# read-only wheel folder is the offline source (SKY-1112). uv refuses a missing ``--find-links`` folder, so the
+# flag appears only when the folder exists. The value is shell: put it unquoted in a ``uv`` command.
+HARNESS_WHEELS_DIR = "/opt/skynet-harness-wheels"
+UV_HARNESS_WHEELS = f"$([ -d {HARNESS_WHEELS_DIR} ] && echo --find-links={HARNESS_WHEELS_DIR})"
 
 Usage = dict[str, int]
 OutputParser = Callable[[str], tuple[str | None, Usage]]

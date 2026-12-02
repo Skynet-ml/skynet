@@ -15,7 +15,7 @@ from core.exceptions import ServiceError
 from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_pi_output
 from ..harnesses import REGISTRY
-from ..harnesses.base import _version_check
+from ..harnesses.base import HARNESS_WHEELS_DIR, _version_check
 from ..harnesses.openhands_sdk import (
     EFFORTS,
     ENV_REASONING_EFFORT,
@@ -268,7 +268,9 @@ def test_launch_routes_through_the_gateway_without_a_direct_key() -> None:
     assert ENV_REASONING_EFFORT not in launch.env
     assert list(launch.files) == [RUNNER_FILE]
     assert (
-        launch.run_command == f'PATH="$HOME/.local/bin:$PATH" uv run --quiet --script "$APP_HARNESS_DIR/{RUNNER_FILE}"'
+        launch.run_command == 'PATH="$HOME/.local/bin:$PATH" uv run --quiet '
+        "$([ -d /opt/skynet-harness-wheels ] && echo --find-links=/opt/skynet-harness-wheels) "
+        f'--script "$APP_HARNESS_DIR/{RUNNER_FILE}"'
     )
     assert _GATEWAY.api_key not in launch.run_command
     assert launch.instructions_file == "AGENTS.md"
@@ -591,6 +593,14 @@ def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: 
 
     assert result.returncode == 0, result.stderr
     assert cache.exists()
+
+
+def test_box_image_ships_the_sdk_wheels() -> None:
+    """The Dockerfile builds wheels for exactly the runner's pins, so a protected box installs offline (SKY-1112)."""
+    dockerfile = (Path(__file__).resolve().parents[5] / "Dockerfile").read_text()
+
+    assert '"' + " ".join(_PINS) + '"' in dockerfile
+    assert f"--wheel-dir {HARNESS_WHEELS_DIR} " in dockerfile
 
 
 def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
