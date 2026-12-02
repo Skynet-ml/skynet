@@ -53,7 +53,7 @@ def _spec(
         return HarnessLaunch(
             instructions_file="AGENTS.md",
             run_command=run_command,
-            parse_output=lambda stdout, stderr: stdout,
+            parse_output=lambda stdout: (stdout, {}),
             install_command=install,
             files=dict(files or {}),
             env={"FAKE_MODEL": model, "FAKE_EFFORT": reasoning_effort or "", **(env or {})},
@@ -184,6 +184,47 @@ def test_a_failed_install_stops_the_entry(tmp_path: Path) -> None:
     result = _run(harness_entry(spec, "m", _GATEWAY, None), tmp_path, APP_HARNESS_DIR=str(tmp_path / "h"))
 
     assert result.returncode == 7
+    assert "ran" not in result.stdout
+
+
+@pytest.mark.parametrize("harness", ["pi", "codex"])
+def test_a_failed_file_write_stops_the_harness_command(harness: str, tmp_path: Path) -> None:
+    """The agent never starts without its config files, also when Codex gets a guard file.
+
+    Args:
+        harness: The registered harness id.
+        tmp_path: The working folder.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, version in (("pi", "0.87.1"), ("codex", "codex-cli 0.153.0")):
+        stub = bin_dir / name
+        stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo "{version}" && exit 0\necho ran\n')
+        stub.chmod(0o755)
+    harness_dir = tmp_path / "h"
+    # A folder in the place of the config file makes only the write fail; the guard copy still works.
+    (harness_dir / {"pi": "pi/models.json", "codex": ".app/codex/config.toml"}[harness]).mkdir(parents=True)
+    guard = tmp_path / "hooks.json"
+    guard.write_text("{}")
+    task = tmp_path / "task.md"
+    task.write_text("task")
+
+    result = subprocess.run(
+        ["bash", "-c", harness_entry(REGISTRY[harness], "m", _GATEWAY, None)],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "APP_HARNESS_DIR": str(harness_dir),
+            "APP_GUARD_CODEX": str(guard),
+            "ASCENT_TASK": str(task),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
     assert "ran" not in result.stdout
 
 

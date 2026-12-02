@@ -12,7 +12,9 @@ import logging
 import os
 import subprocess
 import tempfile
+import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,7 +27,7 @@ from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.sandbox.grants import Grant
 from core.sandbox.trees import BoxFailureError, TreeRejectedError
 from core.service_gateway.optimization.blackbox import loop_tools
-from core.service_gateway.optimization.blackbox.harness import harness_step_mcp_unsupported
+from core.service_gateway.optimization.blackbox.harness import harness_step_mcp_unsupported, harness_step_unsupported
 from core.service_gateway.optimization.blackbox.protocol import (
     EngineContext,
     FileTooLargeError,
@@ -126,7 +128,7 @@ def _proposer(
         read_file=lambda tree, path, limit=None: b"",
         list_files=lambda tree, path="", executable=False: [],
     )
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"),
         reasoning_effort=None,
@@ -681,6 +683,23 @@ def test_a_harness_step_refusal_names_the_settings() -> None:
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)  # type: ignore[arg-type]
 
 
+def test_a_not_ready_harness_with_services_gets_one_refusal_that_names_both() -> None:
+    """A not-ready harness and services fail in one message, with the harness explanation."""
+    options: Any = SimpleNamespace(
+        proposer=BlackboxProposer(harness="aider"),
+        budget_route={MCP_RELAY_ROUTE_KEY: {"services": [{"name": "maps"}]}},
+        reasoning_effort=None,
+    )
+
+    with pytest.raises(ServiceError) as error:
+        loop_tools.refuse_unsupported_proposer(options, "AutoResearch", file_proposer=True)
+
+    assert str(error.value).startswith(
+        "AutoResearch runs its proposer as one harness step, so it cannot apply these settings: harness, services."
+    )
+    assert str(error.value).endswith(harness_step_unsupported("aider"))
+
+
 @pytest.mark.parametrize(
     ("options", "refused"),
     [
@@ -710,7 +729,7 @@ def test_the_tool_loop_runs_only_its_built_in_proposer(options: SimpleNamespace,
     if refused is None:
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
         return
-    with pytest.raises(ServiceError, match=rf"in the worker engine loop runs only its built-in proposer, .*{refused}"):
+    with pytest.raises(ServiceError, match=rf"in the worker engine loop does not read these settings: .*{refused}"):
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
 
@@ -723,7 +742,7 @@ def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() ->
     assert "max_no_eval_seconds" not in proposer.model_dump()
 
 
-def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_route: object = None) -> SimpleNamespace:
+def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_route: object = None) -> Any:
     """Build an engine context for :class:`loop_tools.HarnessProposer` over the fake command call.
 
     Args:
@@ -772,7 +791,7 @@ def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_rout
 def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_without_the_lab() -> None:
     """The default proposer is Pi: one step runs it over the task, and one ``rm`` removes the propose folder."""
     commands = _Commands()
-    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"))
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
 
     tree = loop_tools.HarnessProposer()(ctx, "Make it faster.", "parent")  # type: ignore[arg-type]
 
@@ -787,7 +806,9 @@ def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_withou
 
 def test_ctx_propose_gives_back_the_parent_when_the_step_fails() -> None:
     """A failed step leaves no version, so the engine gets the tree it gave."""
-    ctx = _harness_ctx(_Commands({"export ASCENT_MODEL": CommandResult(1)}), repo_seed=RepoSeed(tree_id="seed"))
+    ctx = _harness_ctx(
+        _Commands({"export ASCENT_MODEL": CommandResult(1)}), repo_seed=RepoSeed(tree_id="seed"), budget_route={}
+    )
 
     assert loop_tools.HarnessProposer()(ctx, "task", "parent") == "parent"  # type: ignore[arg-type]
 
@@ -796,13 +817,14 @@ def test_ctx_propose_gives_back_the_parent_when_the_step_fails() -> None:
     ("repo_seed", "budget_route", "message"),
     [
         (None, None, "needs a repository run"),
+        (RepoSeed(tree_id="seed"), None, "needs the run's model route"),
         (RepoSeed(tree_id="seed"), {MCP_RELAY_ROUTE_KEY: {"servers": [{"name": "docs"}]}}, "mcp"),
     ],
 )
 def test_ctx_propose_refuses_a_run_that_the_step_cannot_serve(
     repo_seed: RepoSeed | None, budget_route: object, message: str
 ) -> None:
-    """With no repository, or with MCP servers, the first call fails before any box.
+    """With no repository, no model route for the harness key, or MCP servers, the first call fails before any box.
 
     Args:
         repo_seed: The run's repository seed.
@@ -909,13 +931,13 @@ class _DirBox:
 
 def test_propose_in_lab_keeps_the_setup_output_across_two_rounds(tmp_path: Path) -> None:
     """The second round starts on the first version with the setup's ``deps/``, and no version holds a lab."""
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0\n"})
     entry = (
         'test -f deps/lib || exit 9; cat "$ASCENT_TASK" >> main.py; '
         'echo seen >> .autoresearch/notebook.md; mkdir -p "$APP_HARNESS_DIR"; echo cfg > "$APP_HARNESS_DIR/c"'
     )
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command=entry),
         reasoning_effort=None,
@@ -929,7 +951,7 @@ def test_propose_in_lab_keeps_the_setup_output_across_two_rounds(tmp_path: Path)
         run_command=box.run,
         put_files=box.put_files,
         read_file=box.read_file,
-        list_files=lambda tree, path="", executable=False: sorted(box.trees[tree]),
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
         repo_seed=RepoSeed(tree_id=seed),
         native_options=options,  # type: ignore[arg-type]
         proposer=loop_tools.HarnessProposer(),
@@ -947,11 +969,55 @@ def test_propose_in_lab_keeps_the_setup_output_across_two_rounds(tmp_path: Path)
     assert sum("mkdir deps" in command for command in box.commands) == 1
 
 
+def test_two_lanes_that_propose_at_the_same_time_run_the_setup_once(tmp_path: Path) -> None:
+    """Auto's lanes share one proposer from their own threads, so a slow setup still runs once."""
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0\n"})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command='cat "$ASCENT_TASK" >> main.py'),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="managed-key"),
+        budget_route=None,
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "sleep 0.3 && mkdir deps"]},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+        proposer=loop_tools.HarnessProposer(),
+    )
+    start = threading.Barrier(2)
+
+    def lane(task: str) -> str:
+        """Propose once, after the other lane is ready.
+
+        Args:
+            task: The task text.
+
+        Returns:
+            The version tree.
+        """
+        start.wait()
+        return ctx.propose(task, seed)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        versions = list(pool.map(lane, ["a\n", "b\n"]))
+
+    assert [box.trees[version] for version in versions] == [{"main.py": b"v0\na\n"}, {"main.py": b"v0\nb\n"}]
+    assert sum("mkdir deps" in command for command in box.commands) == 1
+
+
 def test_propose_in_lab_gives_back_the_parent_and_no_last_tree_when_the_step_fails(tmp_path: Path) -> None:
     """A failed step leaves no version and no notes."""
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0"})
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="exit 3"),
         reasoning_effort=None,
@@ -987,10 +1053,10 @@ def _cost_ctx(
     Returns:
         The context and its seed tree.
     """
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0\n"})
     reads = iter(rooms)
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command=entry),
         reasoning_effort=None,
@@ -1019,6 +1085,7 @@ def test_each_propose_step_reports_its_spend_by_session_and_a_failure_counts_too
     ctx, seed = _cost_ctx(tmp_path, [10.0, 7.5, 7.5, 7.0], "test -f stop && exit 3; echo r >> main.py")
 
     ctx.propose("t", seed, session="explore")
+    assert ctx.put_files is not None
     with caplog.at_level(logging.WARNING):
         failed = ctx.propose_in_lab("t", ctx.put_files({"stop": b""}, seed), ".lab", {}, session="exploit")
 
@@ -1106,10 +1173,10 @@ def test_a_resumed_run_gets_the_same_propose_cost_without_running_the_agent_agai
 
 def test_a_tree_that_no_session_left_gets_the_setup_output_and_its_version_drops_it(tmp_path: Path) -> None:
     """Best-of-N's patched seed or a continuation's tree is unknown to the proposer, so the setup runs over it once."""
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0\n"})
     patched = box.store({"main.py": b"patched\n"})
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(
             harness=BLACKBOX_HARNESS_CUSTOM, run_command="test -f deps/lib || exit 9; echo r >> main.py"
@@ -1125,7 +1192,7 @@ def test_a_tree_that_no_session_left_gets_the_setup_output_and_its_version_drops
         run_command=box.run,
         put_files=box.put_files,
         read_file=box.read_file,
-        list_files=lambda tree, path="", executable=False: sorted(box.trees[tree]),
+        list_files=lambda tree_id, path="", *, executable=False: sorted(box.trees[tree_id]),
         repo_seed=RepoSeed(tree_id=seed),
         native_options=options,  # type: ignore[arg-type]
         proposer=loop_tools.HarnessProposer(),
@@ -1141,10 +1208,10 @@ def test_a_tree_that_no_session_left_gets_the_setup_output_and_its_version_drops
 
 def test_a_setup_that_adds_a_new_top_path_on_an_unknown_tree_is_refused(tmp_path: Path) -> None:
     """A path that the seed's setup did not add would enter every version, so the run stops."""
-    box = _DirBox(tmp_path)
+    box: Any = _DirBox(tmp_path)
     seed = box.store({"main.py": b"v0"})
     other = box.store({"main.py": b"v1", "flag": b""})
-    options = SimpleNamespace(
+    options: Any = SimpleNamespace(
         model="m",
         proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
         reasoning_effort=None,
@@ -1173,6 +1240,82 @@ def test_a_setup_that_adds_a_new_top_path_on_an_unknown_tree_is_refused(tmp_path
     assert file.base(seed) != seed
 
     with pytest.raises(ServiceError, match="did not add on the seed: more"):
+        file.base(other)
+
+
+def test_a_setup_that_changes_a_file_of_an_unknown_tree_is_refused(tmp_path: Path) -> None:
+    """The setup over a tree that no session left gets the same check as on the seed (SKY-1090).
+
+    Args:
+        tmp_path: The folder for the box's trees.
+    """
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0"})
+    other = box.store({"main.py": b"v1", "flag": b""})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={
+            "file_proposer": True,
+            "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/l; if [ -f flag ]; then echo z > main.py; fi"],
+        },
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: [] if executable else sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+    )
+    file = loop_tools.FileProposer(ctx, options, ".lab")  # type: ignore[arg-type]
+
+    assert file.base(seed) != seed
+
+    with pytest.raises(ServiceError, match=r"changed or removed files of the repository: main\.py\. "):
+        file.base(other)
+
+
+def test_a_failed_listing_check_fails_the_setup_over_an_unknown_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed first check of the setup's new paths fails the setup; it never passes an empty list on (SKY-1090).
+
+    Args:
+        tmp_path: The folder for the box's trees.
+        monkeypatch: Makes the new-path check fail after the seed's setup.
+    """
+    box: Any = _DirBox(tmp_path)
+    seed = box.store({"main.py": b"v0"})
+    other = box.store({"main.py": b"v1"})
+    options: Any = SimpleNamespace(
+        model="m",
+        proposer=BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="true"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="", api_key="k"),
+        budget_route=None,
+        repo={"file_proposer": True, "proposer_setup": ["sh", "-c", "mkdir deps && echo x > deps/l"]},
+    )
+    ctx = EngineContext(
+        reflection_lm=lambda prompt: "",
+        run_dir=str(tmp_path),
+        run_command=box.run,
+        put_files=box.put_files,
+        read_file=box.read_file,
+        list_files=lambda tree_id, path="", *, executable=False: [] if executable else sorted(box.trees[tree_id]),
+        repo_seed=RepoSeed(tree_id=seed),
+        native_options=options,  # type: ignore[arg-type]
+    )
+    file = loop_tools.FileProposer(ctx, options, ".lab")  # type: ignore[arg-type]
+    file.base(seed)
+    monkeypatch.setattr(loop_tools, "_NEW_ROOTS", "import sys; sys.exit(5)")
+
+    with pytest.raises(ServiceError, match="failed with exit code 5"):
         file.base(other)
 
 
@@ -1240,12 +1383,24 @@ class _FixedProposer:
         """
         return "linked"
 
-    def in_lab(self, ctx: EngineContext, *args: Any, session: str | None = None) -> tuple[str, str | None]:
+    def in_lab(
+        self,
+        ctx: EngineContext,
+        task_text: str,
+        tree: str,
+        lab: str,
+        lab_files: Mapping[str, bytes],
+        *,
+        session: str | None = None,
+    ) -> tuple[str, str | None]:
         """Return the version and a last tree.
 
         Args:
             ctx: Not used.
-            *args: Not used.
+            task_text: Not used.
+            tree: Not used.
+            lab: Not used.
+            lab_files: Not used.
             session: Not used.
 
         Returns:

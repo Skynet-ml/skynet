@@ -35,6 +35,7 @@ from ..harness_bridge import (
     result_document,
     run_session,
 )
+from ..harness_capture import snapshot_session
 
 _PLAIN = {"run_command": 'cat "$ASCENT_TASK"', "output_format": "plain", "files": {}, "env": {}}
 
@@ -1555,20 +1556,194 @@ def test_run_session_without_hidden_paths_installs_no_guard(tmp_path: Path) -> N
 
 
 def test_codex_launch_installs_the_guard_hooks_before_it_starts(tmp_path: Path) -> None:
-    """Copy the guard hooks into the session's Codex home only when the guard is set.
+    """Copy the guard hooks into the Codex home under the harness folder only when the guard is set.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
     command = harness._codex_launch("m1", harness.GatewayConfig(url="https://gw.example/v1", api_key="k")).run_command
     assert command.startswith(harness._GUARD_CODEX_COPY)
-    (tmp_path / ".app" / "codex").mkdir(parents=True)
+    assert 'CODEX_HOME="$APP_HARNESS_DIR/.app/codex"' in command
+    workspace, harness_dir = tmp_path / "work", tmp_path / "harness"
+    workspace.mkdir()
     (tmp_path / "hooks.json").write_text("{}")
-    subprocess.run(["bash", "-c", harness._GUARD_CODEX_COPY], cwd=tmp_path, env={}, check=True)
-    assert not (tmp_path / ".app" / "codex" / "hooks.json").exists()
-    env = {"APP_GUARD_CODEX": str(tmp_path / "hooks.json")}
-    subprocess.run(["bash", "-c", harness._GUARD_CODEX_COPY], cwd=tmp_path, env=env, check=True)
-    assert (tmp_path / ".app" / "codex" / "hooks.json").read_text() == "{}"
+    subprocess.run(["bash", "-c", harness._GUARD_CODEX_COPY], cwd=workspace, env={}, check=True)
+    assert not (harness_dir / ".app" / "codex" / "hooks.json").exists()
+    env = {"APP_GUARD_CODEX": str(tmp_path / "hooks.json"), "APP_HARNESS_DIR": str(harness_dir)}
+    subprocess.run(["bash", "-c", harness._GUARD_CODEX_COPY], cwd=workspace, env=env, check=True)
+    assert (harness_dir / ".app" / "codex" / "hooks.json").read_text() == "{}"
+    assert list(workspace.iterdir()) == []
+
+
+@pytest.mark.parametrize("broken", ["no_harness_dir", "missing_hooks"])
+def test_the_codex_guard_copy_stops_the_command_when_it_cannot_write_the_hook(tmp_path: Path, broken: str) -> None:
+    """Stop before Codex starts when the guard is set but its hook cannot be written.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        broken: Which part of the copy fails.
+    """
+    (tmp_path / "hooks.json").write_text("{}")
+    env = {"APP_GUARD_CODEX": str(tmp_path / "hooks.json"), "APP_HARNESS_DIR": str(tmp_path / "harness")}
+    if broken == "no_harness_dir":
+        del env["APP_HARNESS_DIR"]
+    else:
+        env["APP_GUARD_CODEX"] = str(tmp_path / "absent.json")
+    done = subprocess.run(
+        ["bash", "-c", f"{harness._GUARD_CODEX_COPY}touch ran"], cwd=tmp_path, env=env, capture_output=True, check=False
+    )
+    assert done.returncode != 0
+    assert not (tmp_path / "ran").exists()
+
+
+def test_run_session_sets_the_harness_folder_outside_the_workspace(tmp_path: Path) -> None:
+    """Write a contract launch's files under ``APP_HARNESS_DIR``, outside the workspace, and keep the rest there.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    workspace, session = tmp_path / "work", tmp_path / "session"
+    proposer = {
+        **_PLAIN,
+        "run_command": 'printf %s "$APP_HARNESS_DIR"; cat "$APP_HARNESS_DIR/pi/models.json"',
+        "files": {"pi/models.json": "MODELS"},
+    }
+    outcome = run_session(proposer, workspace=workspace, prompt="go", model="m1", session_dir=session)
+    harness_dir = session / harness_bridge.HARNESS_DIR
+    assert outcome.text == f"{harness_dir}MODELS"
+    assert not harness_dir.resolve().is_relative_to(workspace.resolve())
+    assert not (workspace / "pi").exists()
+    legacy = {**_PLAIN, "run_command": "cat .app/config", "files": {".app/config": "OLD"}}
+    assert run_session(legacy, workspace=workspace, prompt="go", model="m1", session_dir=session).text == "OLD"
+
+
+class _MemoryTrees:
+    """Keep the blobs and trees of a capture in memory, so a test can read the captured paths."""
+
+    def __init__(self) -> None:
+        """Start with no objects."""
+        self.objects: dict[str, Any] = {}
+
+    def put_blob(self, run_id: str, data: bytes) -> str:
+        """Store one file.
+
+        Args:
+            run_id: The owning job, not used.
+            data: The file bytes.
+
+        Returns:
+            The blob id.
+        """
+        object_id = f"b{len(self.objects)}"
+        self.objects[object_id] = data
+        return object_id
+
+    def put_tree(self, run_id: str, entries: list[Any]) -> str:
+        """Store one folder.
+
+        Args:
+            run_id: The owning job, not used.
+            entries: The folder's entries.
+
+        Returns:
+            The tree id.
+        """
+        object_id = f"t{len(self.objects)}"
+        self.objects[object_id] = list(entries)
+        return object_id
+
+    def paths(self, tree_id: str, prefix: str = "") -> set[str]:
+        """List the file paths under a tree.
+
+        Args:
+            tree_id: The tree.
+            prefix: The tree's path, with a trailing slash.
+
+        Returns:
+            The file paths.
+        """
+        found: set[str] = set()
+        for entry in self.objects[tree_id]:
+            if entry.mode == "tree":
+                found |= self.paths(entry.object_id, f"{prefix}{entry.name}/")
+            else:
+                found.add(prefix + entry.name)
+        return found
+
+
+@pytest.mark.parametrize(
+    ("launch_file", "run_command"),
+    [("pi/models.json", 'pi --models "$APP_HARNESS_DIR/pi/models.json"'), (".app/codex/config.toml", "codex")],
+    ids=["contract", "legacy"],
+)
+def test_a_repository_file_at_a_launch_path_stays_in_the_capture_when_the_launch_reads_the_harness_folder(
+    tmp_path: Path, launch_file: str, run_command: str
+) -> None:
+    """Capture a repository file at a launch path when the launch writes it under ``$APP_HARNESS_DIR`` (SKY-1090).
+
+    A legacy launch writes the file into the workspace, so the capture leaves it out, as before.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        launch_file: The launch's file path, which the repository also holds.
+        run_command: The launch's run command.
+    """
+    workspace, session = tmp_path / "work", tmp_path / "home" / harness_bridge.SESSIONS_DIR / "s1"
+    (workspace / launch_file).parent.mkdir(parents=True)
+    (workspace / launch_file).write_text("REPO", encoding="utf-8")
+    session.mkdir(parents=True)
+    proposer = {**_PLAIN, "run_command": run_command, "files": {launch_file: "LAUNCH"}}
+    trees: Any = _MemoryTrees()
+
+    snapshot = snapshot_session(trees, "job", workspace, session, proposer=proposer, route_key="fake-route-key")
+
+    captured = trees.paths(snapshot.tree_id)
+    assert (launch_file in captured) is (harness_bridge.HARNESS_DIR_ENV in run_command)
+    assert harness_bridge.workspace_files(proposer) == (
+        [] if harness_bridge.HARNESS_DIR_ENV in run_command else [launch_file]
+    )
+
+
+@pytest.mark.parametrize("ending", ["normal", "failure"])
+def test_run_session_keeps_the_harness_folder_out_of_a_workspace_that_holds_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """Use a temp folder outside the workspace when the session folder is inside it, and delete it at the end.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest monkeypatch.
+        ending: Whether the session ends normally or with an error.
+    """
+    folders: list[Path] = []
+    make_folder = harness_bridge.tempfile.mkdtemp
+
+    def recording_mkdtemp(**kwargs: Any) -> str:
+        """Record each temp folder that the session makes.
+
+        Args:
+            **kwargs: The arguments of ``tempfile.mkdtemp``.
+
+        Returns:
+            The new folder.
+        """
+        folder = make_folder(dir=tmp_path.parent, **kwargs)
+        folders.append(Path(folder))
+        return folder
+
+    monkeypatch.setattr(harness_bridge.tempfile, "mkdtemp", recording_mkdtemp)
+    proposer = {**_PLAIN, "run_command": 'printf %s "$APP_HARNESS_DIR"', "files": {"pi/models.json": "KEY"}}
+    if ending == "failure":
+        proposer["files"] = {"../escape.json": "KEY"}
+        with pytest.raises(ValueError, match="workspace-relative"):
+            run_session(proposer, workspace=tmp_path, prompt="go", model="m1", session_dir=tmp_path / "session")
+    else:
+        outcome = run_session(proposer, workspace=tmp_path, prompt="go", model="m1", session_dir=tmp_path / "session")
+        assert folders == [Path(str(outcome.text))]
+        assert not folders[0].resolve().is_relative_to(tmp_path.resolve())
+    assert len(folders) == 1
+    assert not folders[0].exists()
+    assert harness_bridge._LIVE_HARNESS_DIRS == []
 
 
 class _FakeResponses(http.server.BaseHTTPRequestHandler):
