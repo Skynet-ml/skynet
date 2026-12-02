@@ -162,89 +162,64 @@ U+2066 to U+2069), because they can hide what a command does.
   A setting of that proposer that the engine does not apply fails the setup
   check (see "What fails the setup check").
 - `setup` without `entry` fails the setup check.
-- Only a single AutoResearch run can use `entry` today.
-  Every other run with `entry` fails the setup check, and the message names
-  `[proposer] entry`. This includes a single GEPA, Best-of-N or
-  ShinkaEvolve run, and every Auto run. GEPA and Best-of-N ran
-  the command in a native box, and every run now uses the worker's engine
-  loop (SKY-728). SKY-828 brings the command back to those engines. The
-  notes below about GEPA and Best-of-N apply from then.
-- `setup` runs once in each proposer box, in the repository checkout where
-  the command runs, before the first proposer session, also in a protected
-  run. The run keeps a copy of the files that `setup` adds in the git
-  folder, also the files that `.gitignore` names (such as `node_modules/`).
-  GEPA and Best-of-N reset the checkout before and after each version. Each later session gets the
-  kept copy back, and `setup` does not run again. A file of the version at
-  the same path stays, and the copy does not replace it. The copy keeps
-  symbolic links as links. The copy
-  uses disk space in the box, and each later session spends time to copy it.
-  The files it adds never join a version. In GEPA and Best-of-N,
-  it has 30 minutes, but never more than the time that the proposer session
-  has left: the setup time counts inside the session's time limit. If it fails
-  or runs out of time, the run stops, and the message names the command and
-  its output. When `setup` ends, the run stops every process that it left
-  running. When the run stops a proposer session, it also stops a `setup` that
-  runs.
-- `setup` can write only files that git does not track. If it changes,
-  adds to the index or removes a tracked file, the run stops. The message
-  names the command and the changed files, because the change would join
-  every version. Edits that the version made before `setup` ran do not count.
-  The same applies to the new files of the version that git does not track
-  yet (GEPA and Best-of-N): if `setup` changes or removes one, the run stops.
-  If `setup` makes a commit or checks out another commit, the run stops too.
-- In GEPA and Best-of-N, a file or folder name that `setup`
-  adds must be UTF-8. It cannot hold a control character (such as a new
-  line) or end in a space. The run cannot keep such a name out of the
-  versions, so the run stops, and the message names the file. AutoResearch
-  keeps any UTF-8 name out of the versions. A name that is
-  not UTF-8 stops the run there, because the run cannot store it.
+- Every run can use `entry`: a single GEPA, Best-of-N, AutoResearch or
+  ShinkaEvolve run, and an Auto run. Each of these engines writes each new
+  version as one harness step, and the step runs the command (SKY-1090).
+  Auto gives the step to every lane (SKY-1097).
+- `setup` runs once for each run, over the first version, before the first
+  command, also in a protected run. The run keeps the files that `setup`
+  adds, also the files that `.gitignore` names (such as `node_modules/`).
+  Each later command gets the kept files back, and `setup` does not run
+  again for a version that a command left. The kept files use disk space in
+  the box, and each later command spends time to copy them. The files that
+  `setup` adds never join a version. `setup` has 30 minutes. If it fails or
+  runs out of time, the run stops, and the message names the command and
+  its output.
+- A tree that no command left, such as the patched seed of Best-of-N or the
+  seed tree of a continued run, has no `setup` files yet. `setup` runs once
+  more over that tree. There it must add the same top-level paths as on the
+  first version, or the run stops.
+- `setup` can only add new files and folders. If it changes or removes a
+  file of the repository, the run stops. The message names the command and
+  the changed files, because the change would join every version. If
+  `setup` adds too many top-level paths, the run stops: put its output in
+  fewer folders. If the run cannot remove the files that `setup` added (for
+  example, a read-only folder), the run stops too.
+- A file or folder name that `setup` adds must be UTF-8. A name that is not
+  UTF-8 stops the run, because the run cannot store it.
 - The command runs in the proposer's box, under the `[proposer]` rules. Its
   working directory is the repository checkout. It gets the absolute task file path in
   `ASCENT_TASK`, the model in `ASCENT_MODEL`, the model relay in
   `ASCENT_MODEL_URL` and the relay key in `ASCENT_MODEL_KEY`. The arguments run exactly as written: `{model}` and the
-  other custom-harness placeholders stay plain text. In GEPA and Best-of-N,
-  the files it changes are the new version.
-- ShinkaEvolve refuses `entry` today. The command may reach a model only on
-  your own model key, never on Skynet's key, and its box has no such model
-  route until a metered relay lands. Its command support is on the worker's
-  engine loop, but the engine does not turn it on yet. In that support, `setup`
-  runs once, in its own box. Only the files that it writes into the
-  repository carry over to each command box: the box is disposable, and the
-  tree is the truth. If `setup` changes or removes a file of the repository,
-  the run stops, and the message names the files.
+  other custom-harness placeholders stay plain text. The files it changes
+  are the new version.
 - The command runs only in a repository checkout.
 - The run record names the command in a note: "The run uses the proposer
   command in the contract file: ...". The run page shows the command as the
   proposer.
-- AutoResearch runs the command on the worker's engine
-  loop, in a single run. The engine runs the command once for
-  each new version, over the parent version's tree. The engine keeps its own
-  search and lab state. `ASCENT_TASK` names `.autoresearch/ascent-task.md`.
-  The file holds the goal, the past
-  versions, their scores and the lab notes. The tree that the command
-  leaves, without the lab folder and without the files that `setup` added,
-  is the new version, and the engine scores it. `setup` runs once for each
-  run, over the first version, before the first command. If `setup`
-  changes or removes a file of the repository, the run stops, and the
-  message names the command and the changed files. If the run cannot remove
-  the files that `setup` added (for example, a read-only folder), the run
-  stops too. `setup` and each `entry` command have 30 minutes each. A
-  `setup` that runs out of time stops the run. An `entry` command that runs
-  out of time gives no version. A command that fails gives no version: it is
-  a failed attempt, not a failed run. AutoResearch then ends the run,
-  because a round with no version ends it. In this engine, the command gets `ASCENT_TASK` and
-  `ASCENT_MODEL`. In a protected run, `setup` and the command also get the
-  model relay in `ASCENT_MODEL_URL` and the run's scoped key in
+- The engine runs the command once for each new version, over the parent
+  version's tree. The engine keeps its own search and lab state. The lab
+  folder holds the task file, and `ASCENT_TASK` names it:
+  `.autoresearch/ascent-task.md` in AutoResearch, and
+  `.ascent-propose/ascent-task.md` in GEPA, Best-of-N and ShinkaEvolve.
+  The file holds the engine's task for the new version. In AutoResearch, it
+  holds the goal, the past versions, their scores and the lab notes. The
+  tree that the command leaves, without the lab folders and without the
+  files that `setup` added, is the new version, and the engine scores it.
+  Each `entry` command has 30 minutes. An `entry` command that runs out of
+  time gives no version. A command that fails gives no version: it is a
+  failed attempt, not a failed run. AutoResearch then ends the run, because
+  a round with no version ends it.
+- `setup` and the command get `ASCENT_MODEL`, and the command gets
+  `ASCENT_TASK`. When the run sets a reasoning effort, they also get it in
+  `APP_REASONING_EFFORT`. In a protected run, `setup` and the command also
+  get the model relay in `ASCENT_MODEL_URL` and the run's scoped key in
   `ASCENT_MODEL_KEY`. Their output shows `[redacted]` in place of the key.
   Skynet redacts only values of 8 or more characters, so a short value
   cannot change other output. A run that is not protected gets no model
-  relay and no key. The engine loop does not give the command `[proposer]
-  services` or a reasoning effort. So a single AutoResearch run with
-  `entry` and one of these settings fails the setup check. The message
-  names the setting.
-- ShinkaEvolve cannot use the command, because it writes versions with its
-  own editor. A single ShinkaEvolve run with `entry` fails the setup check,
-  and the message names `[proposer] entry`.
+  relay and no key. The harness step does not give the command `[proposer]
+  services`. So a run with `entry` and `[proposer] services` fails the
+  setup check. The message names the setting.
 - Every repository file or folder that `entry` or `setup` names by its
   exact path, such as `agent/my-agent.js`, `scripts/setup.sh` or `agent` in
   `["npm", "ci", "--prefix", "agent"]`, is protected, like `ascent.toml`.
@@ -1394,7 +1369,7 @@ catch the failure in the program, as above, and let the metric score it.
 | `[paths] editable` | The parent checks every version before it is scored or published. A path outside the approved editable paths fails the setup check. |
 | `[paths] protected` | The parent rejects a version that changes a protected path, in its patch or while its code runs. A write that the code undoes before it exits also counts. The rejection names the path and the rule, with secret values hidden. `ascent.toml` itself is always protected and hidden. |
 | `[proposer] network` | The proposer's box reaches the model relay and nothing else, except the hosts below. With no `network` key, it also reaches the package registries: `pypi.org`, `files.pythonhosted.org` and `registry.npmjs.org`. `network = []` gives the relay only. `network = ["docs.python.org"]` gives the relay, the registries and that host. The run record shows the effective hosts under `roles`. |
-| `[proposer] entry`, `[proposer] setup` | The command runs as the run's proposer, in the proposer's box, in the repository checkout, under the `[proposer]` rules. The repository files that `entry` and `setup` name by exact path are protected. Put the proposer's folder in `[paths] protected` to protect the files that it imports. A proposer that the run names replaces it. Only a single AutoResearch run can use it today; every other run refuses it. |
+| `[proposer] entry`, `[proposer] setup` | The command runs as the run's proposer, in the proposer's box, in the repository checkout, under the `[proposer]` rules. The repository files that `entry` and `setup` name by exact path are protected. Put the proposer's folder in `[paths] protected` to protect the files that it imports. A proposer that the run names replaces it. Every engine, and Auto, runs it as the harness step. |
 | `[setup] command` | Runs once on the starting commit, in its own box, with package-registry network and no secrets. No version runs in that box. |
 | `[metric] setup` | Runs once in the metric setup box, in the folder of the metric files, with package-registry network and no secrets. No version file is in that box. A failure stops the run before the first version. |
 | `[run] network`, `[metric] network` | The candidate box or the metric box reaches only these hosts, besides the relay. With no `network` key, or `network = []`, the box is offline except for the relay. |
@@ -1421,8 +1396,7 @@ catch the failure in the program, as above, and let the metric score it.
 - A `[proposer] entry` or `setup` that is not a list of non-empty strings,
   or a part with a control character, or that contains `__ASCENT_MODEL_KEY__`
   or an older key token. A `setup` without `entry`. An `entry` together with
-  `[proposer] mcp`. An `entry` in any run that is not a single AutoResearch
-  run.
+  `[proposer] mcp`. An `entry` together with `[proposer] services`.
 - A proposer setting that the run's engine does not apply (SKY-728). Every
   run uses the worker's engine loop, and each engine runs only its built-in
   proposer there. The setup check refuses these settings before paid work,
@@ -1516,10 +1490,9 @@ mcp = "eval/.mcp.json"
   proposer's own list, fills the secrets in the parent, and returns
   redirects without following them. Every other engine refuses
   `[proposer] services` at the setup check (see "What fails the setup
-  check"). The `[proposer] entry` command of AutoResearch
-  does not get the services. A single AutoResearch run with `entry` and
-  `[proposer] services` fails the setup check, and the message names
-  `services`.
+  check"). The `[proposer] entry` command does not get the services. A run
+  with `entry` and `[proposer] services` fails the setup check, and the
+  message names `services`.
 - `[proposer]`, `[run]`, `[metric]` and each `[target.<name>]` can name a
   standard `.mcp.json` file with `mcp = "<path>"`. A role sees only the
   servers of its own file, so the proposer gets none of the metric's
