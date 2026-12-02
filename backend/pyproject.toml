@@ -258,6 +258,11 @@ hf_sandbox = [
 # once a dspy release relaxes the pin.
 override-dependencies = [
     "gepa[dspy] @ git+https://github.com/gepa-ai/gepa@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407",
+    # wcmatch < 11.2 has a ReDoS (GHSA-53pm-wgxf-c6qf), and the uv audit CI gate
+    # blocks it. novita-sandbox 2.1.4 caps wcmatch<11.0 in its metadata; <12 keeps
+    # e2b's own cap. Drop this override once a novita-sandbox release lifts its
+    # cap (SKY-1087).
+    "wcmatch>=11.2,<12",
 ]
 # prime-sandboxes 0.5.x pins connectrpc<0.12, and current e2b needs a newer
 # connectrpc. Without this, one universal lock downgrades e2b for every install.
