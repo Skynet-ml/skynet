@@ -12,7 +12,16 @@ import json
 
 from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
-from .base import ENV_API_KEY, ENV_MODEL, ENV_PROMPT_FILE, GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import (
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_MODEL,
+    ENV_PROMPT_FILE,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _version_check,
+)
 
 AIDER_ID = "aider"
 AIDER_PACKAGE = "aider-chat"
@@ -20,7 +29,8 @@ AIDER_VERSION = "0.86.2"
 # The pinned uv release installs the pinned Aider; ``aider-chat`` needs Python < 3.13.
 AIDER_UV_VERSION = "0.13.11"
 AIDER_PYTHON = "3.12"
-AIDER_CONFIG_FILE = ".app/aider/aider.conf.yml"
+# Relative to the harness folder, which the step keeps out of every version (SKY-1099).
+AIDER_CONFIG_FILE = "aider/aider.conf.yml"
 # Aider runs on LiteLLM, which routes an ``openai/`` model to the OpenAI-style
 # base URL in the config file; the gateway receives the id after the prefix.
 _LITELLM_PREFIX = "openai/"
@@ -137,7 +147,7 @@ def _aider_launch(model: str, gateway: GatewayConfig, *, reasoning_effort: str |
         files={AIDER_CONFIG_FILE: _aider_config(gateway, reasoning_effort)},
         run_command=(
             f"{_AIDER_PATH}; {_SNAPSHOT_UNTRACKED_WORKSPACE}"
-            f'OPENAI_API_KEY="${ENV_API_KEY}" aider --config {AIDER_CONFIG_FILE} '
+            f'OPENAI_API_KEY="${ENV_API_KEY}" aider --config "${ENV_HARNESS_DIR}/{AIDER_CONFIG_FILE}" '
             f'--model "{_LITELLM_PREFIX}${ENV_MODEL}" --message-file "${ENV_PROMPT_FILE}"'
         ),
         env=_base_env(model, gateway),

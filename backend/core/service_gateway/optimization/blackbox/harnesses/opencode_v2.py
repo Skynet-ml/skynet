@@ -6,8 +6,8 @@ config with the native openai-compatible package, effort as the
 ``provider/model#variant`` model suffix, and ``opencode2 run --standalone
 --format json --auto``. Harbor installs the npm package and passes the
 config in ``OPENCODE_CONFIG_CONTENT``; Skynet pins one GitHub release, checks
-its sha256 digest, and writes the config to a workspace file, so a protected
-run's relay rewrite reaches the gateway URL.
+its sha256 digest, and writes the config to a launch file in the harness
+folder, so a protected run's relay rewrite reaches the gateway URL.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from . import HarnessSpec, register
 from .base import (
     _PROMPT_ARG,
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_MODEL,
     PROVIDER,
     GatewayConfig,
@@ -39,6 +40,10 @@ OPENCODE_V2_VERSION_OUTPUT = f"v{OPENCODE_V2_VERSION}"
 # V2's npm package also installs a global ``opencode`` bin, which would take
 # V1's name; the ``opencode2`` alias keeps both harnesses on one PATH.
 OPENCODE_V2_BINARY = "opencode2"
+# The config is a launch file in the harness folder, which the step keeps out
+# of every version (SKY-1099). The run sets ``OPENCODE_CONFIG`` to it, over the
+# protected run's empty value.
+OPENCODE_V2_CONFIG_FILE = "opencode_v2/opencode.json"
 _RELEASE_URL = f"https://github.com/anomalyco/opencode/releases/download/v{OPENCODE_V2_VERSION}"
 # sha256 digests the GitHub release API reports for the glibc tarballs, so a
 # swapped asset fails the install instead of running. Linux x64 uses the
@@ -202,6 +207,7 @@ def _opencode_v2_launch(
     # background service; ``--auto`` approves tool permissions with no prompt.
     run_command = (
         f'export PATH={_LOCAL_BIN}:"$PATH" && '
+        f'OPENCODE_CONFIG="${ENV_HARNESS_DIR}/{OPENCODE_V2_CONFIG_FILE}" '
         f"{OPENCODE_V2_BINARY} run --standalone --format json --auto "
         f'--model "{PROVIDER}/${ENV_MODEL}{variant}" -- {_PROMPT_ARG} < /dev/null'
     )
@@ -210,7 +216,7 @@ def _opencode_v2_launch(
     return HarnessLaunch(
         instructions_file="AGENTS.md",
         install_command=_opencode_v2_install(),
-        files={"opencode.json": json.dumps(config, indent=2)},
+        files={OPENCODE_V2_CONFIG_FILE: json.dumps(config, indent=2)},
         run_command=run_command,
         env=env,
         parse_output=parse_opencode_output,

@@ -25,6 +25,7 @@ from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
 from .base import (
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_PROMPT_FILE,
     PROVIDER,
     GatewayConfig,
@@ -41,17 +42,17 @@ CODE_PUPPY_VERSION = "0.0.967"
 CODE_PUPPY_UV_VERSION = "0.13.11"
 CODE_PUPPY_PYTHON = "3.13"
 # A protected run's relay rewrite expects the gateway URL in every launch file,
-# so the model file ships in the workspace (the bridge keeps launch files out of
-# the version patch). It holds no key.
-CODE_PUPPY_MODELS_FILE = ".app/code_puppy/extra_models.json"
+# so the model file ships as a launch file in the harness folder, which the step
+# keeps out of every version (SKY-1099). It holds no key.
+CODE_PUPPY_MODELS_FILE = "code_puppy/extra_models.json"
 # Code Puppy 0.0.967 loads MCP servers from ``$XDG_CONFIG_HOME/code_puppy/
 # mcp_servers.json`` and starts only the servers that
 # ``mcp_agent_bindings.json`` binds with ``auto_start`` to the default agent,
 # also in a headless ``--prompt`` run. A project ``.code_puppy/mcp_servers.json``
 # loads only after ``/mcp trust``, so the workspace cannot add a server (SKY-621).
 CODE_PUPPY_MCP_FILES = {
-    ".app/code_puppy/mcp_servers.json": "mcp_servers.json",
-    ".app/code_puppy/mcp_agent_bindings.json": "mcp_agent_bindings.json",
+    "code_puppy/mcp_servers.json": "mcp_servers.json",
+    "code_puppy/mcp_agent_bindings.json": "mcp_agent_bindings.json",
 }
 _CODE_PUPPY_AGENT = "code-puppy"
 # Code Puppy reads ``$XDG_CONFIG_HOME/code_puppy/puppy.cfg`` and
@@ -273,7 +274,7 @@ def _mcp_files(gateway: GatewayConfig, mcp_servers: tuple[str, ...]) -> dict[str
         mcp_servers: Names of the proposer MCP servers.
 
     Returns:
-        The launch files by workspace path, or no files when there are no servers.
+        The launch files by harness-folder path, or no files when there are no servers.
     """
     if not mcp_servers:
         return {}
@@ -315,7 +316,8 @@ def _code_puppy_launch(
     """
     mcp_files = _mcp_files(gateway, mcp_servers)
     copy_mcp_files = "".join(
-        f'cp {path} "$XDG_CONFIG_HOME/code_puppy/{CODE_PUPPY_MCP_FILES[path]}" && ' for path in mcp_files
+        f'cp "${ENV_HARNESS_DIR}/{path}" "$XDG_CONFIG_HOME/code_puppy/{CODE_PUPPY_MCP_FILES[path]}" && '
+        for path in mcp_files
     )
     xdg_exports = " ".join(f'{name}="$_cp_dir/{folder}"' for name, folder in _XDG_DIRS.items())
     run_command = (
@@ -324,7 +326,7 @@ def _code_puppy_launch(
         f"export {xdg_exports}; "
         'mkdir -p "$XDG_CONFIG_HOME/code_puppy" "$XDG_DATA_HOME/code_puppy" && '
         f"{_RANDOM_KEY_ENV} && "
-        f'sed "s/[$]{_CUSTOM_API_KEY_ENV}/\\$$_cp_key/" {CODE_PUPPY_MODELS_FILE} '
+        f'sed "s/[$]{_CUSTOM_API_KEY_ENV}/\\$$_cp_key/" "${ENV_HARNESS_DIR}/{CODE_PUPPY_MODELS_FILE}" '
         '> "$XDG_DATA_HOME/code_puppy/extra_models.json" && '
         f"{copy_mcp_files}"
         f"printf '%s' {shlex.quote(_puppy_cfg(reasoning_effort))} > \"$XDG_CONFIG_HOME/code_puppy/puppy.cfg\" || exit 1; "

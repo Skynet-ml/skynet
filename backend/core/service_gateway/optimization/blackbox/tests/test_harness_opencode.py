@@ -1,0 +1,84 @@
+"""Tests for the OpenCode harness launch: harness-folder config, gateway-only model route and effort pass-through."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from core.models.blackbox import BLACKBOX_HARNESS_OPENCODE, BlackboxProposer
+
+from ..harness import harness_entry
+from ..harnesses import REGISTRY
+from ..harnesses.base import GatewayConfig
+from ..harnesses.opencode import OPENCODE_CONFIG_FILE, OPENCODE_VERSION, SPEC
+from ..service import _check_proposer_effort
+
+_GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
+
+
+def test_registry_lists_opencode_with_its_pin_and_parser() -> None:
+    """OpenCode registers under its own id with a pinned release, the OpenCode parser and no effort limit."""
+    assert REGISTRY[BLACKBOX_HARNESS_OPENCODE] is SPEC
+    assert (SPEC.binary, SPEC.version, SPEC.output_format) == ("opencode", OPENCODE_VERSION, "opencode")
+    assert SPEC.supported_efforts is None
+
+
+def test_config_lives_in_the_harness_folder_and_the_run_names_it() -> None:
+    """Write the config under the harness folder, not the repository root, and point ``OPENCODE_CONFIG`` at it."""
+    launch = SPEC.launch("m", _GATEWAY)
+
+    assert list(launch.files) == [OPENCODE_CONFIG_FILE] == ["opencode/opencode.json"]
+    assert launch.run_command.startswith('OPENCODE_CONFIG="$APP_HARNESS_DIR/opencode/opencode.json" opencode run ')
+    assert launch.install_command is not None
+    assert f"opencode-ai@{OPENCODE_VERSION}" in launch.install_command
+
+
+def test_config_routes_the_model_to_the_gateway_and_reads_the_key_from_the_env() -> None:
+    """The config holds the gateway URL and an env reference for the key, never the key itself."""
+    launch = SPEC.launch("m", _GATEWAY)
+
+    text = launch.files[OPENCODE_CONFIG_FILE]
+    provider = json.loads(text)["provider"]["app"]
+    assert provider["options"] == {"baseURL": _GATEWAY.url, "apiKey": "{env:ASCENT_MODEL_KEY}"}
+    assert "secret-key" not in text
+    assert "secret-key" not in launch.run_command
+    assert launch.env["ASCENT_MODEL_KEY"] == "secret-key"
+    assert '--model "app/$ASCENT_MODEL"' in launch.run_command
+    assert '"$(cat "$ASCENT_TASK")"' in launch.run_command
+
+
+@pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+def test_every_effort_reaches_the_model_options_unchanged(effort: str) -> None:
+    """With no declared levels, submit accepts every effort and the config sends it as given.
+
+    Args:
+        effort: A Skynet effort level.
+    """
+    _check_proposer_effort(BlackboxProposer(harness=BLACKBOX_HARNESS_OPENCODE), effort)
+
+    config = json.loads(SPEC.launch("m", _GATEWAY, reasoning_effort=effort).files[OPENCODE_CONFIG_FILE])
+
+    assert config["provider"]["app"]["models"]["m"]["options"] == {"reasoningEffort": effort}
+
+
+def test_no_effort_keeps_the_opencode_default() -> None:
+    """No effort leaves the model entry without options."""
+    config = json.loads(SPEC.launch("m", _GATEWAY).files[OPENCODE_CONFIG_FILE])
+
+    assert config["provider"]["app"]["models"]["m"] == {"name": "m"}
+
+
+def test_harness_entry_installs_then_writes_the_files_in_the_harness_folder() -> None:
+    """The proposer entry installs OpenCode, writes its files under the harness folder, runs it, and holds no key."""
+    spec = SPEC
+    launch = spec.launch("m", _GATEWAY)
+
+    script = harness_entry(spec, "m", _GATEWAY, None)
+
+    assert "secret-key" not in script
+    assert launch.install_command is not None
+    assert f"{{ {launch.install_command}; }} || exit $?" in script
+    assert "python3 -I -c " in script
+    assert all(f'"{name}"' in script for name in launch.files)
+    assert script.rstrip("\n").endswith(launch.run_command)

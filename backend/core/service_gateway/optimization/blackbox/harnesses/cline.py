@@ -20,6 +20,7 @@ from . import HarnessSpec, register
 from .base import (
     _PROMPT_ARG,
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_MODEL,
     GatewayConfig,
     HarnessLaunch,
@@ -33,13 +34,15 @@ CLINE_VERSION = "3.0.74"
 # Cline's "OpenAI Compatible" provider; it is the one that takes ``--baseurl``.
 CLINE_PROVIDER = "openai"
 # The gateway URL lives in this file rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches it.
-CLINE_BASE_URL_FILE = ".app/cline/base_url"
+# protected run's relay rewrite of generated files reaches it. Launch file
+# paths are relative to the harness folder, which the step keeps out of every
+# version (SKY-1099).
+CLINE_BASE_URL_FILE = "cline/base_url"
 # The [proposer] MCP servers, for the same relay rewrite. Cline 3.0.74 reads
 # MCP servers only from ``CLINE_MCP_SETTINGS_PATH`` or, without it,
 # ``$CLINE_DATA_DIR/settings/cline_mcp_settings.json`` (@cline/shared 0.2.0
 # storage), so the run copies this file there and the workspace adds none.
-CLINE_MCP_SETTINGS_FILE = ".app/cline/mcp_settings.json"
+CLINE_MCP_SETTINGS_FILE = "cline/mcp_settings.json"
 _GLOBAL_STATE = '{"welcomeViewCompleted": true, "isNewUser": false}'
 # The ``--thinking`` levels of the pinned release (its README options table).
 # Skynet's ``minimal`` and ``max`` are other levels, not other spellings, so
@@ -135,7 +138,7 @@ def _cline_launch(
         mcp_setup = (
             'export CLINE_MCP_SETTINGS_PATH="$CLINE_DATA_DIR/settings/cline_mcp_settings.json" && '
             'mkdir -p "$CLINE_DATA_DIR/settings" && '
-            f'cp {CLINE_MCP_SETTINGS_FILE} "$CLINE_MCP_SETTINGS_PATH" && '
+            f'cp "${ENV_HARNESS_DIR}/{CLINE_MCP_SETTINGS_FILE}" "$CLINE_MCP_SETTINGS_PATH" && '
         )
     key = f'"${ENV_API_KEY}"'
     model_arg = f'"${ENV_MODEL}"'
@@ -144,7 +147,7 @@ def _cline_launch(
         f'printf %s {shlex.quote(_GLOBAL_STATE)} > "$CLINE_DATA_DIR/globalState.json" && '
         f"{mcp_setup}"
         f"cline auth --provider {CLINE_PROVIDER} --apikey {key} --modelid {model_arg} "
-        f'--baseurl "$(cat {CLINE_BASE_URL_FILE})" >/dev/null && '
+        f'--baseurl "$(cat "${ENV_HARNESS_DIR}/{CLINE_BASE_URL_FILE}")" >/dev/null && '
         f"OPENAI_API_KEY={key} cline -P {CLINE_PROVIDER} -k {key} -m {model_arg} --yolo "
         f"{_cline_thinking(reasoning_effort)}-- {_PROMPT_ARG} < /dev/null"
     )

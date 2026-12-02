@@ -11,6 +11,7 @@ from . import HarnessSpec, register
 from .base import (
     _PROMPT_ARG,
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_MODEL,
     PROVIDER,
     GatewayConfig,
@@ -20,6 +21,10 @@ from .base import (
 )
 
 OPENCODE_VERSION = "1.18.27"
+# The config is a launch file in the harness folder, which the step keeps out
+# of every version (SKY-1099). ``OPENCODE_CONFIG`` names it, because OpenCode
+# looks for a project ``opencode.json`` only in the repository.
+OPENCODE_CONFIG_FILE = "opencode/opencode.json"
 # A protected sandbox has no route to the internet, so OpenCode must not try
 # to update itself or fetch models, default plugins or language servers.
 _PROTECTED_ENV = {
@@ -82,8 +87,11 @@ def _opencode_launch(
     return HarnessLaunch(
         instructions_file="AGENTS.md",
         install_command=_npm_install("opencode", "opencode-ai", OPENCODE_VERSION),
-        files={"opencode.json": json.dumps(config, indent=2)},
-        run_command=f'opencode run --format json --model "{PROVIDER}/${ENV_MODEL}" {_PROMPT_ARG}',
+        files={OPENCODE_CONFIG_FILE: json.dumps(config, indent=2)},
+        run_command=(
+            f'OPENCODE_CONFIG="${ENV_HARNESS_DIR}/{OPENCODE_CONFIG_FILE}" '
+            f'opencode run --format json --model "{PROVIDER}/${ENV_MODEL}" {_PROMPT_ARG}'
+        ),
         env=_base_env(model, gateway),
         parse_output=parse_opencode_output,
     )
