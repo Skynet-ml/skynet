@@ -16,14 +16,20 @@ from gepa.oa.ensemble import optimize_best_of
 
 from core.billing.usage_tags import current_tags
 from core.exceptions import ServiceError
-from core.models.blackbox import MAX_SCORER_RUNS, UNCAPPED_PLAN_RUNS, BlackboxLaneResult, BlackboxStrategy
+from core.models.blackbox import (
+    MAX_SCORER_RUNS,
+    UNCAPPED_PLAN_RUNS,
+    BlackboxLaneResult,
+    BlackboxProposer,
+    BlackboxStrategy,
+)
 
 from ...budget_stop import BudgetReached
 from ...cost_ceiling import CostCeilingExceededError
-from .. import auto
+from .. import auto, loop_tools
 from ..harness import GatewayConfig
 from ..native_runtime import NativeOptions
-from ..protocol import EngineContext, EvalServer, Result, ScorerAbortError, Task
+from ..protocol import Candidate, EngineContext, EvalServer, Result, ScorerAbortError, Task
 from ..registry import EngineCapabilities
 from ..upstream import AUTO_ENGINES, GEPA_SOURCE
 from .mocks import make_ctx
@@ -82,7 +88,7 @@ class FixtureEngine:
         """
 
 
-def score(candidate: str, example: Any = None) -> tuple[float, dict[str, Any]]:
+def score(candidate: Candidate, example: Any = None) -> tuple[float, dict[str, Any]]:
     """Rank fixture engines with negative scores to catch truthiness-based ranking.
 
     Args:
@@ -131,6 +137,68 @@ def test_auto_matches_direct_pinned_recipe(tmp_path: Path, fixture_engines: None
     assert result.metadata["upstream_source"] == GEPA_SOURCE
     assert result.metadata["upstream_recipe"] == "omni-gepa"
     assert "all_results" not in result.metadata
+
+
+def test_every_auto_lane_receives_the_runs_harness_and_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pass the run's harness and effort to every exploration lane and to the continuation (SKY-1097).
+
+    Args:
+        tmp_path: Artifact directory.
+        monkeypatch: Patch fixture.
+    """
+    received: list[tuple[str, str, str | None]] = []
+
+    class HarnessEngine(FixtureEngine):
+        """Record the harness choice that each lane gets."""
+
+        def run(self, task: Any, server: Any, ctx: EngineContext | None = None) -> Any:
+            """Record the lane's harness and effort, then score the fixture.
+
+            Args:
+                task: Scheduler-selected task.
+                server: Scoring allowance.
+                ctx: The lane's context.
+
+            Returns:
+                Deterministic candidate result.
+            """
+            assert ctx is not None
+            assert ctx.native_options is not None
+            options = ctx.native_options
+            received.append((self.name, options.proposer.harness, options.reasoning_effort))
+            return super().run(task, server, ctx)
+
+    monkeypatch.setattr(auto, "get_engine", lambda name, caps: HarnessEngine(name))
+    native = NativeOptions(
+        runtime="vercel",
+        model="openai/test",
+        gateway=GatewayConfig(url="https://example.com", api_key="key"),
+        max_token_cost=None,
+        proposer=BlackboxProposer(harness="codex"),
+        reasoning_effort="high",
+    )
+    server = EvalServer(score, max_evals=2 * (len(AUTO_ENGINES) + 1))
+
+    auto.run_strategy(
+        BlackboxStrategy(), Task("seed"), server, make_ctx(str(tmp_path), native_options=native), caps=CAPS
+    )
+
+    assert sorted(received) == sorted((name, "codex", "high") for name in (*AUTO_ENGINES, "gepa"))
+
+
+@pytest.mark.parametrize("missing", [None, *AUTO_ENGINES])
+def test_auto_takes_the_harness_step_settings_only_when_every_lane_runs_a_step(
+    missing: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staging lets Auto take a harness and an entry only when every lane's engine runs a harness step (SKY-1097).
+
+    Args:
+        missing: An Auto lane's engine that runs no harness step, or ``None`` when every lane runs one.
+        monkeypatch: Patch fixture.
+    """
+    monkeypatch.setattr(loop_tools, "HARNESS_STEP_ENGINES", frozenset(AUTO_ENGINES) - {missing})
+
+    assert loop_tools.runs_harness_step(None) is (missing is None)
 
 
 def test_single_uses_entire_budget(tmp_path: Path, fixture_engines: None) -> None:

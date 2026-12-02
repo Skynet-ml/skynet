@@ -91,8 +91,9 @@ from ...models.common import ModelConfig, OptimizationType
 from ...models.unified import METRIC_SIGNATURE, RUN_ENTRY
 from ...sandbox.bridge import default_provider
 from ...service_gateway.agents.folder_workspace import close_workspace
-from ...service_gateway.optimization.blackbox.registry import ENGINES
+from ...service_gateway.optimization.blackbox.loop_tools import HARNESS_STEP_ENGINES
 from ...service_gateway.optimization.blackbox.service import engine_catalog, validate_blackbox_payload
+from ...service_gateway.optimization.blackbox.upstream import AUTO_ENGINES
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import AgentConversationModel, JobModel
 from ...storage.preflights import PreflightStore, setup_seed
@@ -931,14 +932,17 @@ def _optimizer_option(
     available = True
     reason: str | None = None
     native_proposer = False
+    # The flag tells the wizard that the run takes a proposer, harness and commands. GEPA and Best-of-N take them
+    # since they run harness steps (SKY-1090), though their registry entry does not require a proposer (SKY-1119).
     if family == "auto":
         available = catalog.auto_available
         reason = catalog.auto_unavailable_reason
+        native_proposer = HARNESS_STEP_ENGINES.issuperset(AUTO_ENGINES)
     elif family == "blackbox":
         engine = next((entry for entry in catalog.engines if entry.id == resolved), None)
         available = engine is not None and engine.available
         reason = engine.unavailable_reason if engine is not None else None
-        native_proposer = ENGINES[resolved].requires_proposer if resolved in ENGINES else False
+        native_proposer = resolved in HARNESS_STEP_ENGINES
     return OptimizerOption(
         id=resolved,
         family=family,
