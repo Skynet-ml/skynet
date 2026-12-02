@@ -460,8 +460,8 @@ def _reasoning_level(reasoning_effort: str | None) -> str | None:
 def _agent_source(model: str, gateway: GatewayConfig, reasoning: str | None = None) -> str:
     """Return the eve ``agent/agent.ts`` that sends every model call to the Skynet gateway.
 
-    The gateway URL is a literal so a protected run's relay rewrite finds it;
-    the key stays in the environment and never lands in a file.
+    The gateway URL is a literal so the proposer step's run-time substitution
+    of the box URL finds it; the key stays in the environment and never lands in a file.
 
     Args:
         model: Target model id as the gateway knows it.
@@ -492,7 +492,8 @@ def _agent_source(model: str, gateway: GatewayConfig, reasoning: str | None = No
 def _connection_source(name: str, gateway: GatewayConfig) -> str:
     """Return the eve ``agent/connections/<name>.ts`` for one proposer MCP server.
 
-    The gateway URL is a literal so a protected run's relay rewrite finds it.
+    The gateway URL is a literal so the proposer step's run-time substitution
+    of the box URL finds it.
     The relay needs no token, so the connection has no ``auth``.
 
     Args:

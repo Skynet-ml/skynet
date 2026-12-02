@@ -103,8 +103,8 @@ _PROTECTED_ENV = {
     "DO_NOT_TRACK": "1",
 }
 # Runs inside the box with the venv's Python and only the standard library. It
-# goes inline on the command line, not as a launch file: the protected relay
-# rewrite needs every launch file to carry the gateway URL.
+# goes inline on the command line, not as a launch file: the proposer step's
+# run-time substitution of the box URL needs every launch file to carry the gateway URL.
 # Fabric's state, Codex's home (the adapter puts it under the artifacts
 # folder) and the logs go to a fresh directory outside the workspace, so they
 # never show up in the scored workspace. The script removes it on exit: one box
@@ -224,8 +224,8 @@ def _uv_install() -> str:
         f"{pattern}) a={arch}; s={FABRIC_UV_SHA256[arch]};;"
         for pattern, arch in (("x86_64|amd64", "x86_64"), ("aarch64|arm64", "aarch64"))
     )
-    # Same shape as the goose install: ``|| r=$?`` keeps the bootstrap's
-    # ``set -e`` from skipping the cleanup, and no EXIT trap replaces the caller's.
+    # ``|| r=$?`` keeps the cleanup after a failed download, and no EXIT trap
+    # replaces the caller's. The step script stops on a nonzero install status.
     return (
         f'case "$(uname -m)" in {arch_cases} *) echo "fabric: unsupported architecture" >&2; exit 1;; esac; '
         'f="uv-$a-unknown-linux-musl.tar.gz"; d="$(mktemp -d)"; r=0; '
@@ -270,8 +270,9 @@ def _fabric_config(
 ) -> str:
     """Build the Fabric agent config that runs Codex against the gateway.
 
-    The gateway URL lives in this file rather than on the command line, so a
-    protected run's relay rewrite reaches it. The key stays in the environment.
+    The gateway URL lives in this file rather than on the command line, so the
+    proposer step's run-time substitution of the box URL reaches it. The key
+    stays in the environment.
 
     Args:
         model: Target model id as the gateway knows it.
@@ -360,8 +361,7 @@ def _fabric_launch(
         install_command=_fabric_install(),
         files={FABRIC_CONFIG_FILE: _fabric_config(model, gateway, reasoning_effort, mcp_servers)},
         run_command=(
-            # ``&&`` and not ``;``: the protected relay rewrite goes in front with
-            # ``&&``, and a failed rewrite must stop the run before Fabric starts.
+            # ``&&`` and not ``;``, so a failed PATH setup stops the run before Fabric starts.
             f"{_FABRIC_PATH} && OPENAI_API_KEY= fabric -I -c {shlex.quote(_FABRIC_RUN_SCRIPT)} "
             f'"${ENV_HARNESS_DIR}/{FABRIC_CONFIG_FILE}"'
         ),

@@ -53,8 +53,8 @@ _RUN_COMMAND = (
     f"{_temp_root(_DATA_DIR, 'deerflow')} && "
     f'DEER_FLOW_PROJECT_ROOT="${_DATA_DIR}/project" DEER_FLOW_HOME="${_DATA_DIR}/home" {_RUNNER}'
 )
-# The probe needs no workspace file, so the protected bootstrap can run it
-# before any launch file exists. ``python -c`` ignores the ``--version`` arg.
+# The probe needs no launch file, so the install can run it before the
+# proposer step writes the launch files. ``python -c`` ignores the ``--version`` arg.
 _VERSION_PROBE = (
     "import importlib.metadata as m, pathlib, sys; "
     f"m.version({DEERFLOW_PACKAGE!r}); "
@@ -298,8 +298,8 @@ def _gateway_url(gateway: GatewayConfig) -> str:
 def _deerflow_config(model: str, gateway_url: str, reasoning_effort: str | None = None) -> str:
     """Return DeerFlow's config with one gateway model and the file and bash tools.
 
-    The URL sits in the file text, not the env, so the protected relay rewrite
-    of generated files points it at the sandbox-local mailbox. The runner adds
+    The URL sits in the file text, not the env, so the proposer step's run-time
+    substitution of the box URL points it at the sandbox-local mailbox. The runner adds
     the workdir mount, because only it knows the absolute workdir.
 
     Args:
@@ -344,8 +344,8 @@ def _deerflow_config(model: str, gateway_url: str, reasoning_effort: str | None 
 def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
     """Return the runner that drives ``DeerFlowClient`` and prints a Pi-shaped result.
 
-    The runner holds the gateway URL too, so the protected relay rewrite moves
-    it with the config and the runner refuses a config with any other route.
+    The runner holds the gateway URL too, so the proposer step's run-time
+    substitution of the box URL moves it with the config and the runner refuses a config with any other route.
     With proposer MCP servers, the runner also writes DeerFlow's
     ``extensions_config.json`` into the project root, so their URLs move too.
 

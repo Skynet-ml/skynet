@@ -90,7 +90,7 @@ _BOX_URL = "http://127.0.0.1:9/v1"
 
 
 def _write_step_files(tmp_path: Path, effort: str | None) -> None:
-    """Run the proposer step's file writer for one Hermes launch with a fake box URL and key.
+    """Run the proposer step's file writer for one Hermes launch with a fake box URL.
 
     Args:
         tmp_path: The folder that stands in for ``$APP_HARNESS_DIR``.
