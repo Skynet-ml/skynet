@@ -618,7 +618,8 @@ class BlackboxTarget(BaseModel):
 # ``host_cli`` offers only Codex and Claude Code: Droid has no flag that skips
 # the user's own config, hooks and MCP servers, so it cannot run isolated.
 class BlackboxProposer(BaseModel):
-    harness: str = BLACKBOX_HARNESS_CODEX
+    # Pi is the default coding agent of the harness step (SKY-1090).
+    harness: str = BLACKBOX_HARNESS_PI
     install_command: str | None = None
     run_command: str | None = None
     max_candidates_per_iter: int | None = Field(default=None, ge=1, le=8)

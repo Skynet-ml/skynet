@@ -100,6 +100,7 @@ from .auto import LaneOutcome, run_strategy
 from .feedback import FEEDBACK_KEY, named_scores, without_images
 from .harness import GatewayConfig
 from .harnesses import REGISTRY
+from .loop_tools import HarnessProposer
 from .native_runtime import NativeOptions, native_runtime_unavailable_reason
 from .protocol import (
     METRIC_ERROR,
@@ -1404,7 +1405,7 @@ def _run_job(
     token_budget = None
     if job.max_cost_cents is not None and job.reflection_model_settings.token_source != "byok":
         token_budget = job.max_cost_cents * CENT_USD_VALUE / usage_markup()
-    # The engine loop's tool loop reads these options: the contract file's command and the settings it refuses.
+    # The harness step and the refusals read these options: the gateway, the harness and its settings (SKY-1090).
     budget_route = job.reflection_model_settings.extra.get(ROUTE_KEY)
     gateway = (
         GatewayConfig(url=budget_route["url"], api_key=budget_route["token"])
@@ -1436,7 +1437,9 @@ def _run_job(
                 "constrained": bool(repo_snapshot.get("constrained")),
                 "proposer_hosts": list(repo_snapshot.get("proposer_hosts") or ()),
                 "hidden_hashes": dict(repo_snapshot.get("hidden_hashes") or {}),
-                "file_proposer": bool(repo_snapshot.get("file_proposer")),
+                # Every repository run writes its versions as harness steps (SKY-1090); the snapshot flag only
+                # says that the step runs the file's [proposer] entry.
+                "file_proposer": True,
                 "proposer_setup": list(repo_snapshot.get("proposer_setup") or ()),
                 "proposer_mcp": [dict(server) for server in repo_snapshot.get("proposer_mcp") or ()],
             }
@@ -1467,6 +1470,8 @@ def _run_job(
         "max_iterations": job.budget.max_iterations,
         "progress_callback": engine_progress,
     }
+    if native_options.repo is not None:
+        fields["proposer"] = HarnessProposer()
     # The loop gives its own model and run directory, so that each step has one place in its log.
     ctx = (
         loop.context(**fields)
