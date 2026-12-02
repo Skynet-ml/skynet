@@ -29,7 +29,7 @@ from ...cost_ceiling import CostCeilingExceededError
 from .. import auto, loop_tools
 from ..harness import GatewayConfig
 from ..native_runtime import NativeOptions
-from ..protocol import EngineContext, EvalServer, Result, ScorerAbortError, Task
+from ..protocol import Candidate, EngineContext, EvalServer, Result, ScorerAbortError, Task
 from ..registry import EngineCapabilities
 from ..upstream import AUTO_ENGINES, GEPA_SOURCE
 from .mocks import make_ctx
@@ -88,7 +88,7 @@ class FixtureEngine:
         """
 
 
-def score(candidate: str, example: Any = None) -> tuple[float, dict[str, Any]]:
+def score(candidate: Candidate, example: Any = None) -> tuple[float, dict[str, Any]]:
     """Rank fixture engines with negative scores to catch truthiness-based ranking.
 
     Args:
