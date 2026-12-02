@@ -20,6 +20,7 @@ from gepa.oa.task import seed_as_text
 from ....exceptions import ServiceError
 from ....models.blackbox import UNCAPPED_PLAN_RUNS
 from ....sandbox.trees import BoxFailureError, TreeRejectedError
+from ....storage.step_log_store import OBJECT_ID
 from ..budget_stop import BudgetReached
 from .feedback import emit_candidate
 from .harness_bridge import hashed_kind
@@ -149,7 +150,7 @@ class BestOfNEngine:
                 # SKY-1094: each sample is one harness step. The step runs in this process, not behind the
                 # loopback model endpoint, because a step can run longer than any model client's timeout.
                 task_text = _repository_task(task, ctx.repo_seed)
-                result = _harness_samples(upstream, ctx, task_text, _start_tree(task, ctx))
+                result, budget_stop = _harness_samples(upstream, ctx, task_text, _start_tree(task, ctx))
             else:
                 with reflection_endpoint(ctx) as connection:
                     config.engine_config["lm_kwargs"] = connection
@@ -224,7 +225,9 @@ def _repository_task(task: Task, seed: RepoSeed) -> str:
     return "\n\n".join(lines)
 
 
-def _harness_samples(upstream: UpstreamEvalServer, ctx: EngineContext, task_text: str, start: str) -> UpstreamResult:
+def _harness_samples(
+    upstream: UpstreamEvalServer, ctx: EngineContext, task_text: str, start: str
+) -> tuple[UpstreamResult, BudgetReached | None]:
     """Draw and score samples as upstream's Best-of-N loop does, with one harness step for each sample.
 
     Each sample starts from the same tree, and its candidate is the tree that the step leaves. The loop's scorer
@@ -239,7 +242,8 @@ def _harness_samples(upstream: UpstreamEvalServer, ctx: EngineContext, task_text
         start: The tree that every sample starts from.
 
     Returns:
-        The result in upstream's form: the best scored sample, or the task's seed when no sample has a score.
+        The result in upstream's form (the best scored sample, or the task's seed when no sample has a score), and
+        the platform budget stop of a step that could not reserve its spend, if any.
     """
     budget = upstream.budget
     examples = upstream.task.train_set or upstream.task.val_set or []
@@ -247,9 +251,15 @@ def _harness_samples(upstream: UpstreamEvalServer, ctx: EngineContext, task_text
     best_score = -math.inf
     best_candidate = seed_as_text(upstream.task.seed_candidate)
     log: list[dict[str, Any]] = []
+    budget_stop = None
     # A harness step is a full paid agent session, so it starts only when the budget can score all its cases.
     while budget.remaining is None or budget.remaining >= per_sample:
-        tree = ctx.propose(task_text, start)
+        try:
+            tree = ctx.propose(task_text, start)
+        except BudgetReached as stop:
+            # The step could not reserve its spend. ``run`` raises this stop with the samples that already scored.
+            budget_stop = stop
+            break
         if tree == start:
             log.append({"sample": len(log) + 1, "unchanged": True})
             break
@@ -263,13 +273,14 @@ def _harness_samples(upstream: UpstreamEvalServer, ctx: EngineContext, task_text
         log.append({"sample": len(log) + 1, "score": score, "best_score": best_score})
         if ctx.stop_at_score is not None and best_score >= ctx.stop_at_score:
             break
-    return UpstreamResult(
+    result = UpstreamResult(
         best_candidate=best_candidate,
         best_score=best_score if math.isfinite(best_score) else 0.0,
         total_evals=len(log),
         eval_log=log,
         metadata={"n_samples": len(log), "bon_cost_log": list(log)},
     )
+    return result, budget_stop
 
 
 def _start_tree(task: Task, ctx: EngineContext) -> str:
@@ -297,14 +308,15 @@ def _start_tree(task: Task, ctx: EngineContext) -> str:
     # A silent fallback would sample from the run's seed in place of the version that the caller gave.
     if not isinstance(seed, str):
         raise ServiceError("The Best-of-N seed is not a version of this run.")
+    # Only a tree id goes to the tree calls; any other text is a patch.
+    if not OBJECT_ID.fullmatch(seed):
+        return _patched_seed(ctx, ctx.repo_seed.tree_id, seed)
     try:
         if ctx.list_files(seed, "") is not None:
             return seed
-    except LookupError as error:
-        # The loop raises a plain ``LookupError`` for a tree that the run cannot see; a subclass is a bug.
-        if type(error) is not LookupError:
-            raise
-    return _patched_seed(ctx, ctx.repo_seed.tree_id, seed)
+    except LookupError:
+        pass
+    raise ServiceError("The Best-of-N seed is not a version of this run.")
 
 
 def _patched_seed(ctx: EngineContext, base: str, seed: str) -> str:

@@ -47,6 +47,8 @@ from ..sandbox_contract import CommandResult, SandboxSession
 from ..tree_sandbox import RuntimeBoxSource
 
 _SEED_TREE = "seed-tree"
+# A tree id of the run, in the store's id form, as a task seed gives it.
+_WINNER_TREE = "a" * 64
 _CASES = [{"id": "a"}, {"id": "b"}]
 
 
@@ -114,7 +116,7 @@ def _scorer(scores: dict[str, float], scored: list[tuple[Any, Any]] | None = Non
 
 
 def _list_files(tree: str, path: str) -> list[str] | None:
-    """List a fake tree: every id that ends with ``tree`` is a tree of the run; any other id is unknown.
+    """List a fake tree: ``_WINNER_TREE`` and every id that ends with ``tree`` are trees of the run.
 
     Args:
         tree: The tree id.
@@ -126,7 +128,7 @@ def _list_files(tree: str, path: str) -> list[str] | None:
     Raises:
         LookupError: For a tree that the run cannot see.
     """
-    if not tree.endswith("tree"):
+    if not tree.endswith("tree") and tree != _WINNER_TREE:
         raise LookupError(tree)
     return ["answer.txt"]
 
@@ -237,12 +239,28 @@ def test_a_seed_tree_is_the_start_of_every_sample(tmp_path: Path) -> None:
     harness = _Harness(["one-tree", "two-tree"])
 
     BestOfNEngine().run(
-        Task("winner-tree", cases=list(_CASES)),
+        Task(_WINNER_TREE, cases=list(_CASES)),
         EvalServer(_scorer({"one-tree": 1.0, "two-tree": 2.0}), max_evals=4),
         _context(tmp_path, harness),
     )
 
-    assert [tree for _, tree in harness.calls] == ["winner-tree", "winner-tree"]
+    assert [tree for _, tree in harness.calls] == [_WINNER_TREE, _WINNER_TREE]
+
+
+def test_a_tree_id_that_the_run_cannot_see_fails_before_any_step(tmp_path: Path) -> None:
+    """A seed in the tree id form that the run cannot see fails the run; it is never read as a patch."""
+    harness = _Harness(["one-tree"])
+    commands: list[tuple[str, str]] = []
+
+    with pytest.raises(ServiceError, match="not a version of this run"):
+        BestOfNEngine().run(
+            Task("b" * 64, cases=list(_CASES)),
+            EvalServer(_scorer({"one-tree": 1.0}), max_evals=2),
+            _context(tmp_path, harness, put_files=lambda files, base=None, **_: "t", run_command=_box(0, commands)),
+        )
+
+    assert harness.calls == []
+    assert commands == []
 
 
 def test_a_seed_that_is_not_a_tree_of_the_run_fails_before_any_step(tmp_path: Path) -> None:
@@ -391,11 +409,28 @@ def test_a_patch_seed_from_a_continuous_run_is_applied_to_the_seed_tree(tmp_path
         written.append((dict(files), base_tree_id))
         return "patch-file-tree"
 
+    listed: list[str] = []
+
+    def list_files(tree: str, path: str) -> list[str]:
+        """Record a tree call; a patch seed must never reach one.
+
+        Args:
+            tree: The tree id.
+            path: The folder in the tree.
+
+        Returns:
+            One file name.
+        """
+        listed.append(tree)
+        return ["answer.txt"]
+
     BestOfNEngine().run(
         Task(_CONTINUOUS_PATCH, cases=list(_CASES)),
         EvalServer(_scorer({"one-tree": 1.0, "two-tree": 2.0}), max_evals=4),
-        _context(tmp_path, harness, put_files=put_files, run_command=_box(0, commands)),
+        _context(tmp_path, harness, put_files=put_files, run_command=_box(0, commands), list_files=list_files),
     )
+
+    assert listed == []
 
     [(files, base)] = written
     assert base == _SEED_TREE
@@ -507,6 +542,44 @@ def test_a_platform_budget_stop_keeps_the_best_harness_sample(tmp_path: Path) ->
     assert len(harness.calls) == 2
     assert stop.value.result is not None
     assert (stop.value.result.best_candidate, stop.value.result.best_score) == ("one-tree", 1.0)
+    assert stop.value.evidence["selection_scope"] == "training"
+
+
+def test_a_step_that_cannot_reserve_its_spend_keeps_the_best_scored_sample(tmp_path: Path) -> None:
+    """Samples 1 and 2 score; the third step's lease is refused, and the stop carries the best of the first two."""
+    trees = ["one-tree", "two-tree"]
+    calls: list[str] = []
+
+    def harness(ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
+        """Give the next tree; the third step cannot reserve its spend.
+
+        Args:
+            ctx: The engine context.
+            task_text: The step's task text.
+            tree: The tree the step starts from.
+            session: Not used.
+
+        Returns:
+            The step's tree id.
+
+        Raises:
+            BudgetReached: For the third step.
+        """
+        calls.append(tree)
+        if len(calls) == 3:
+            raise BudgetReached("lease refused")
+        return trees[len(calls) - 1]
+
+    with pytest.raises(BudgetReached) as stop:
+        BestOfNEngine().run(
+            Task("", cases=list(_CASES)),
+            EvalServer(_scorer({"one-tree": 0.8, "two-tree": 0.5}), max_evals=10),
+            _context(tmp_path, _Harness([]), proposer=harness),
+        )
+
+    assert len(calls) == 3
+    assert stop.value.result is not None
+    assert (stop.value.result.best_candidate, stop.value.result.best_score) == ("one-tree", 0.8)
     assert stop.value.evidence["selection_scope"] == "training"
 
 
