@@ -7,12 +7,15 @@ upstream and Skynet never share dependencies. Skynet contributes only a
 scenario plugin (``autosaddler_runner.py`` and ``autosaddler_plugin/``).
 
 The child holds no capability of its own. It asks this host for each model
-call, command, tree read and tree write, and for each evaluation, one JSON line
-at a time over its stdin and stdout. This follows Cloudflare's capability RPC
-pattern (Workers service bindings and Cap'n Web): the isolated code gets only
-the calls that the host binds for it. Each model call and command is one step
-of the engine loop. A resume starts the child again from its start, and the
-loop answers each committed step from its log. This is the replay pattern of
+call, command, harness session, tree read and tree write, and for each
+evaluation, one JSON line at a time over its stdin and stdout. This follows
+Cloudflare's capability RPC pattern (Workers service bindings and Cap'n Web):
+the isolated code gets only the calls that the host binds for it. Each model
+call, command and harness session is one step of the engine loop. A session
+that writes a candidate (``evolve`` and ``diagnose_patch``) runs the run's
+coding agent through ``ctx.propose`` (SKY-1096); the plain ``reflect`` session
+is one model call with no tools. A resume starts the child again from its
+start, and the loop answers each committed step from its log. This is the replay pattern of
 Cloudflare Workflows, where ``step.do`` results are durable and the workflow
 code runs again from the top. So the child must ask the same calls in the
 same order; the runner keeps its prompts free of clocks, random ids and set
@@ -101,6 +104,8 @@ class AutoSaddlerEngine:
             or ctx.put_files is None
             or ctx.read_file is None
             or ctx.list_files is None
+            or ctx.file_ids is None
+            or ctx.proposer is None
         ):
             raise ServiceError("AutoSaddler runs only on the worker engine loop.")
         # Upstream refuses an evaluation budget of 0, so a spent budget would fail as a crash.
@@ -225,6 +230,8 @@ class AutoSaddlerEngine:
                     reply = _model(ctx, request)
                 elif op == "command":
                     reply = _command(ctx, request)
+                elif op == "propose":
+                    reply = _propose(ctx, request)
                 elif op == "put_files":
                     reply = _put_files(ctx, request)
                 elif op == "read_file":
@@ -292,21 +299,49 @@ def _send(stream: IO[str] | None, line: str) -> None:
 
 
 def _model(ctx: EngineContext, request: dict[str, Any]) -> dict[str, Any]:
-    """Call the model as one step.
+    """Call the model once, with no tools, as one step.
+
+    A session that edits files runs as a harness step (:func:`_propose`), so the model gets no tool here.
 
     Args:
         ctx: The engine loop's context.
-        request: The child's prompt and tool definitions.
+        request: The child's prompt.
 
     Returns:
-        The reply text, tool calls and cost in cents, or the failure and the cost that the step committed.
+        The reply text and cost in cents, or the failure and the cost that the step committed.
     """
     assert ctx.call_model is not None
     try:
-        reply = ctx.call_model(request["prompt"], request.get("tools"))
+        reply = ctx.call_model(request["prompt"], None)
     except ModelCallFailedError as error:
         return {"error": f"{type(error).__name__}: {error}", "cost_cents": str(error.cost_cents)}
-    return {"text": reply.text, "tool_calls": reply.tool_calls, "cost_cents": str(reply.cost_cents)}
+    return {"text": reply.text, "cost_cents": str(reply.cost_cents)}
+
+
+def _propose(ctx: EngineContext, request: dict[str, Any]) -> dict[str, Any]:
+    """Run the run's coding agent once over a tree, as one harness step.
+
+    Args:
+        ctx: The engine loop's context.
+        request: The child's task text and the tree the agent starts from.
+
+    Returns:
+        The tree the agent left, with the paths it wrote and the paths it deleted, or the box error that the
+        step committed.
+    """
+    assert ctx.file_ids is not None
+    tree_id = str(request["tree_id"])
+    try:
+        new_tree_id = ctx.propose(str(request["task"]), tree_id)
+    except _STEP_ERRORS as error:
+        # The type alone: the live message and the replayed message differ in their step prefix.
+        return {"error": type(error).__name__}
+    before, after = ctx.file_ids(tree_id), ctx.file_ids(new_tree_id)
+    return {
+        "tree_id": new_tree_id,
+        "changed": sorted(path for path, content in after.items() if before.get(path) != content),
+        "deleted": sorted(set(before) - set(after)),
+    }
 
 
 def _command(ctx: EngineContext, request: dict[str, Any]) -> dict[str, Any]:

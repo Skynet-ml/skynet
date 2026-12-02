@@ -5,10 +5,10 @@ The file has two modes. It imports no backend application code in either.
 - Worker mode (``--worker``, SKY-723). The worker starts this file with the
   isolated AutoSaddler interpreter, as ``python -s -P``, so Skynet's own
   ``autosaddler`` module can not shadow upstream's. The process holds no
-  capability of its own: each model call, box command, tree read and tree
-  write, and each evaluation is one request to the worker over this process's
-  stdin and stdout (see ``autosaddler.py``). The worker runs each model call
-  and command as one engine-loop step.
+  capability of its own: each model call, box command, harness session, tree
+  read and tree write, and each evaluation is one request to the worker over
+  this process's stdin and stdout (see ``autosaddler.py``). The worker runs
+  each model call, command and harness session as one engine-loop step.
 - Native mode (a payload file argument). The native runtime copies this file
   into an isolated sandbox next to the app plugin assets. The parent owns the
   scorer and its cases and answers evaluations over the filesystem mailbox
@@ -18,9 +18,11 @@ The file has two modes. It imports no backend application code in either.
 Everything the app contributes is expressed through the upstream ports: a
 scenario whose evaluator scores candidates through the worker's evaluator
 budget, an evidence builder that surfaces the scorer's per-case feedback, a
-prompt pack composed from the upstream methodology plus the app plugin, and a
-transport that runs each upstream session as a model tool loop. The engine
-loop, policies and run store are upstream's own.
+prompt pack composed from the upstream methodology plus the app plugin, and
+transports for the upstream sessions. In worker mode a session that writes a
+candidate runs the run's coding agent as one harness step, and ``reflect`` is
+one model call with no tools (SKY-1096). The engine loop, policies and run
+store are upstream's own.
 
 A resume runs this process again from its start, and the worker answers each
 committed step from its log. So the requests must be the same in each run: the
@@ -123,13 +125,6 @@ _CAPABILITIES = frozenset({"read_workspace", "edit_workspace", "load_skills"})
 _HARNESS_CAPABILITY_TOOLS = dict.fromkeys(
     ("read_workspace", "edit_workspace", "run_commands", "load_skills", "network"), ()
 )
-# The worker-mode renderer names these tools in the instruction file; the transport below serves them.
-_CAPABILITY_TOOLS = {
-    "read_workspace": ("list_files", "read_file"),
-    "edit_workspace": ("write_file",),
-    "run_commands": ("run_command",),
-    "load_skills": ("read_file",),
-}
 _SKILL_DIRECTORY = ".agents/skills"
 # Under ``.autosaddler`` so it never collides with a repository's own instruction file.
 _INSTRUCTION_FILE = ".autosaddler/INSTRUCTIONS.md"
@@ -152,82 +147,20 @@ _NO_SCORE_FLOOR = -1e300
 # cases, so any number at or below this bound comes from the floor.
 _NO_SCORE_BOUND = _NO_SCORE_FLOOR / 1e9
 _MODEL_LABEL = "engine-loop"
-_MAX_TURNS = 40
 # Upstream bounds each session with ``asyncio.wait_for`` on the real clock (30 s by default). In worker mode a
 # timeout leaves the old session thread on the channel while upstream retries, and a replay would not time out
 # where the live run did. The engine loop bounds each step instead, so this fixed bound is never reached.
 _STEP_SESSION_TIMEOUT_SECONDS = 365 * 24 * 3600.0
-_TOOL_OUTPUT_CHARS = 16_000
+# The reflect session gets its files in one prompt; this bounds their text.
+_REFLECT_FILE_CHARS = 200_000
+_REFLECT_NOTE = (
+    "You have no tools in this session. The files of your workspace follow. Answer with only the final JSON "
+    "object, with no other text; your answer is the content of `.autosaddler/session_output.json`."
+)
 # The model sees this in place of the process's own folder, which differs between a run and its resume.
 _WORK_ROOT = "/work"
 _CLOCK_START = datetime(2000, 1, 1, tzinfo=UTC)
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
-# The engine loop's flat tool form; its model client converts the tools to the provider's form.
-_TOOLS = [
-    {
-        "name": "list_files",
-        "description": "List the files below a workspace folder.",
-        "input_schema": {
-            "type": "object",
-            "properties": {"path": {"type": "string", "description": "Workspace-relative folder."}},
-            "required": [],
-        },
-    },
-    {
-        "name": "read_file",
-        "description": "Read one workspace file as text.",
-        "input_schema": {
-            "type": "object",
-            "properties": {"path": {"type": "string", "description": "Workspace-relative file."}},
-            "required": ["path"],
-        },
-    },
-    {
-        "name": "write_file",
-        "description": "Write one workspace file, and make its folders.",
-        "input_schema": {
-            "type": "object",
-            "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
-            "required": ["path", "content"],
-        },
-    },
-    {
-        "name": "run_command",
-        "description": (
-            "Run a shell command in a fresh box over a copy of the workspace, with no network. "
-            "Its file changes do not come back to the workspace."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {"command": {"type": "string"}},
-            "required": ["command"],
-        },
-    },
-]
-
-
-def _openai_call(call: Mapping[str, Any]) -> dict[str, Any]:
-    """Give one flat tool call of the engine loop in the OpenAI form that the next prompt's history holds.
-
-    Args:
-        call: The flat ``{"id", "name", "arguments"}`` call.
-
-    Returns:
-        ``{"id", "type": "function", "function": {"name", "arguments"}}``, with the arguments as JSON object text;
-        arguments that are no JSON object read as ``{}``.
-    """
-    arguments = call.get("arguments")
-    return {
-        "id": call.get("id"),
-        "type": "function",
-        "function": {
-            "name": call.get("name"),
-            # Sorted keys give the same text for a live reply and for its replay from the step log. A provider
-            # adapter can parse the arguments of each earlier call, so raw text that is no JSON object would fail
-            # every later call; only the tool's error result tells the model about it.
-            "arguments": json.dumps(arguments, sort_keys=True) if isinstance(arguments, dict) else "{}",
-        },
-    }
 
 
 class EvaluationStopped(BaseException):
@@ -585,22 +518,19 @@ def fix_clocks() -> None:
                         setattr(module, key, tick)
 
 
-def scrub(text: str, root: Path, *, times: bool = True) -> str:
-    """Remove the parts of a text that differ between a run and its resume.
+def scrub(text: str, root: Path) -> str:
+    """Remove the parts of a session prompt that differ between a run and its resume.
+
+    A replay matches the prompt hash, and upstream builds the prompts live, so the prompts hide clock times.
 
     Args:
-        text: Text for the model.
+        text: Text for the model or the agent.
         root: This process's folder, which the worker makes new for each run.
-        times: Whether to also hide clock times. Only the session prompts need it: a replay matches the prompt
-            hash, and upstream builds those prompts live. A tool output needs no time scrub, because a replay gives
-            the committed command output and the same workspace files; a ``<time>`` there would corrupt a file
-            that the model reads and writes back, and would hide log times.
 
     Returns:
-        The text with ``root`` as ``/work`` and, when ``times``, each clock time as ``<time>``.
+        The text with ``root`` as ``/work`` and each clock time as ``<time>``.
     """
-    text = text.replace(str(root), _WORK_ROOT)
-    return _TIMESTAMP.sub("<time>", text) if times else text
+    return _TIMESTAMP.sub("<time>", text.replace(str(root), _WORK_ROOT))
 
 
 def candidate_value(components: Mapping[str, str]) -> str | dict[str, str]:
@@ -1869,13 +1799,12 @@ class AppPromptPack:
         return payload.decode("utf-8")
 
 
-class StepTransport:
-    """Run one rendered AutoSaddler session as a model tool loop: each model reply and command is one step.
+class ProposeTransport:
+    """Run one rendered session that writes a candidate as one harness step (SKY-1096).
 
-    This is the tool loop of Cloudflare's Agents SDK: the model asks for a
-    tool, the host runs it and sends the result back, until the model answers
-    with text. File tools act on the local session workspace and are no steps.
-    A command runs in a box over a copy of the workspace.
+    The ``evolve`` and ``diagnose_patch`` sessions use it. The session workspace goes up as a tree. The worker
+    runs the run's coding agent over that tree through ``ctx.propose``, as one engine-loop step. The files that
+    the agent wrote come back into the workspace, with the structured output file that upstream reads.
     """
 
     def __init__(self, channel: WorkerChannel, root: Path, base_tree_id: str | None, repo_base: str | None) -> None:
@@ -1883,8 +1812,8 @@ class StepTransport:
 
         Args:
             channel: Worker connection.
-            root: This process's folder, which the model sees as ``/work``.
-            base_tree_id: The seed tree a command workspace starts from, ``None`` for text runs.
+            root: This process's folder, which the agent sees as ``/work``.
+            base_tree_id: The seed tree the session tree starts from, ``None`` for text runs.
             repo_base: The base commit of a repository run, whose tree is ``base_tree_id``.
         """
         self.channel = channel
@@ -1893,120 +1822,89 @@ class StepTransport:
         self.repo_base = repo_base
 
     async def run(self, session: Any, timeout_seconds: float) -> Any:
-        """Run the session's tool loop and report its cost.
+        """Run the session as one harness step.
 
-        The instruction file the renderer wrote carries the system context.
-        The engine loop bounds each step, so this transport sets no clock
-        deadline: a deadline would make a resume differ from its run. Upstream
-        still wraps this call in ``asyncio.wait_for``, and a timeout there
-        would leave the thread on the channel, so ``execute_worker`` gives
-        upstream a session timeout that no run reaches.
+        The engine loop bounds each step, so this transport sets no clock deadline: a deadline would make a
+        resume differ from its run. Upstream still wraps this call in ``asyncio.wait_for``, and a timeout there
+        would leave the thread on the channel, so ``execute_worker`` gives upstream a session timeout that no run
+        reaches.
 
         Args:
-            session: Rendered session with workspace, prompt and identifiers.
+            session: Rendered session with workspace, prompt and output path.
             timeout_seconds: Not used; see above.
 
         Returns:
-            Transport outcome whose raw response is the model's final text.
+            Transport outcome whose raw response is the session output, or why the session failed.
         """
-        return await asyncio.to_thread(self.converse, Path(session.workspace), str(session.task_prompt))
+        return await asyncio.to_thread(
+            self.propose, Path(session.workspace), str(session.task_prompt), Path(session.output_path)
+        )
 
-    def converse(self, workspace: Path, task_prompt: str) -> Any:
-        """Call the model until it answers with no tool call, or until the turn limit.
+    def propose(self, workspace: Path, task_prompt: str, output_path: Path) -> Any:
+        """Send the workspace up, run the agent over it, and bring its files back.
 
         Args:
             workspace: The session workspace.
             task_prompt: The session's task prompt.
+            output_path: The structured output file the agent must write.
 
         Returns:
-            Transport outcome with the final text and the session's cost.
+            Transport outcome with the output file's text, or a failed outcome.
         """
         instructions = workspace / _INSTRUCTION_FILE
         system = instructions.read_text(encoding="utf-8") if instructions.is_file() else ""
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": scrub(system, self.root)},
-            {"role": "user", "content": scrub(task_prompt, self.root)},
-        ]
-        cost_cents = Decimal(0)
-        for _ in range(_MAX_TURNS):
-            reply = self.channel.call("model", prompt=messages, tools=_TOOLS)
-            if "error" in reply:
-                # A failed call can still be billed, and its step committed that cost.
-                cost_cents += Decimal(str(reply.get("cost_cents", "0")))
-                return self._outcome(f"The model call failed: {reply['error']}", cost_cents, failed=True)
-            cost_cents += Decimal(str(reply["cost_cents"]))
-            calls = list(reply.get("tool_calls") or [])
-            if not calls:
-                return self._outcome(str(reply["text"]), cost_cents, failed=False)
-            messages.append(
-                {"role": "assistant", "content": reply["text"], "tool_calls": [_openai_call(call) for call in calls]}
+        # The agent runs in the root of the session tree, so workspace paths become relative ones.
+        task = scrub(f"{system.rstrip()}\n\n{task_prompt}".replace(str(workspace), "."), self.root)
+        try:
+            tree_id = self.channel.put_files(self.workspace_files(workspace), self.base_tree_id)
+        except ValueError as error:
+            return _outcome(f"The tree store refused the session workspace: {error}", failed=True)
+        deleted = self.deleted_paths(workspace)
+        if deleted:
+            # The session tree starts from the seed tree, and a tree write can not delete a file.
+            result = self.channel.call(
+                "command", tree_id=tree_id, command=f"rm -f -- {' '.join(shlex.quote(path) for path in deleted)}"
             )
-            messages.extend(
-                {
-                    "role": "tool",
-                    "tool_call_id": call.get("id"),
-                    "content": clip(
-                        call.get("name"),
-                        scrub(self.tool(workspace, call), self.root, times=False),
-                    ),
-                }
-                for call in calls
-            )
-        return self._outcome(f"The session reached its limit of {_MAX_TURNS} model turns.", cost_cents, failed=True)
+            if "error" in result or result["exit_code"] != 0:
+                return _outcome(f"The box could not delete the removed files: {result.get('error')}", failed=True)
+            tree_id = str(result["tree_id"])
+        reply = self.channel.call("propose", task=task, tree_id=tree_id)
+        if "error" in reply:
+            return _outcome(f"The harness step failed: {reply['error']}", failed=True)
+        self.pull(workspace, str(reply["tree_id"]), reply["changed"], reply["deleted"])
+        if not output_path.is_file():
+            return _outcome("The harness step wrote no session output.", failed=True)
+        return _outcome(output_path.read_text(encoding="utf-8", errors="replace"), failed=False)
 
-    def tool(self, workspace: Path, call: Mapping[str, Any]) -> str:
-        """Run one tool call; a bad call becomes an error text for the model, not a failure.
+    def pull(self, workspace: Path, tree_id: str, changed: Sequence[str], deleted: Sequence[str]) -> None:
+        """Copy the agent's changes from its tree into the session workspace.
+
+        The instruction file and the skills are the renderer's, so the agent's copies of them do not come back.
 
         Args:
             workspace: The session workspace.
-            call: The engine loop's flat ``{"id", "name", "arguments"}``; the arguments are an object, or the raw
-                text of arguments that are no JSON object.
-
-        Returns:
-            The tool's output.
+            tree_id: The tree the agent left.
+            changed: The paths the agent wrote.
+            deleted: The paths the agent deleted.
         """
-        name = call.get("name")
-        try:
-            arguments = call.get("arguments")
-            if not isinstance(arguments, dict):
-                raise TypeError("the tool arguments must be a JSON object")
-            if name == "list_files":
-                folder = _inside(workspace, str(arguments.get("path") or "."))
-                return "\n".join(
-                    path.relative_to(workspace).as_posix()
-                    for path in sorted(folder.rglob("*"))
-                    if path.is_file() and not _in_git(path.relative_to(workspace))
-                )
-            if name == "read_file":
-                return _inside(workspace, str(arguments["path"])).read_text(encoding="utf-8", errors="replace")
-            if name == "write_file":
-                target = _inside(workspace, str(arguments["path"]))
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(str(arguments["content"]), encoding="utf-8")
-                return f"Wrote {target.relative_to(workspace).as_posix()}."
-            if name == "run_command":
-                tree_id = self.channel.put_files(self.workspace_files(workspace), self.base_tree_id)
-                command = str(arguments["command"])
-                deleted = self.deleted_paths(workspace)
-                if deleted:
-                    # The box starts from the seed tree, and a tree write can not delete a file.
-                    command = f"rm -f -- {' '.join(shlex.quote(path) for path in deleted)}\n{command}"
-                result = self.channel.call("command", tree_id=tree_id, command=command)
-                if "error" in result:
-                    return f"Error: the box failed: {result['error']}"
-                return (
-                    f"exit code {result['exit_code']}{' (timed out)' if result['timed_out'] else ''}\n"
-                    f"stdout:\n{result['stdout']}\nstderr:\n{result['stderr']}"
-                )
-        except (KeyError, TypeError, ValueError, OSError) as error:
-            return f"Error: {type(error).__name__}: {error}"
-        return f"Error: unknown tool {name!r}."
+        for path in deleted:
+            if _workspace_path(path):
+                _inside(workspace, path).unlink(missing_ok=True)
+        for path in changed:
+            if not _workspace_path(path):
+                continue
+            data = self.channel.read_file(tree_id, path)
+            if data is None:
+                continue
+            target = _inside(workspace, path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
 
     def workspace_files(self, workspace: Path) -> dict[str, bytes]:
-        """Collect the workspace files a command box needs over the base tree.
+        """Collect the workspace files the session tree needs over the base tree.
 
-        In a repository run the box starts from the seed tree, so only the
-        files that differ from the base commit go up.
+        In a repository run the tree starts from the seed tree, so only the files that differ from the base
+        commit go up, with the instruction file and the skills that every version leaves out.
 
         Args:
             workspace: The session workspace.
@@ -2017,12 +1915,13 @@ class StepTransport:
         if self.repo_base is not None and (workspace / ".git").exists():
             changed = _git_output(workspace, "diff", "--name-only", "--no-renames", "-z", self.repo_base).split("\0")
             changed += _git_output(workspace, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
-            paths = sorted({workspace / name for name in changed if name})
+            paths = {workspace / name for name in changed if name}
+            paths |= {workspace / _INSTRUCTION_FILE, *(workspace / _SKILL_DIRECTORY).rglob("*")}
         else:
-            paths = sorted(path for path in workspace.rglob("*") if not _in_git(path.relative_to(workspace)))
+            paths = {path for path in workspace.rglob("*") if not _in_git(path.relative_to(workspace))}
         return {
             path.relative_to(workspace).as_posix(): path.read_bytes()
-            for path in paths
+            for path in sorted(paths)
             if path.is_file() and not path.is_symlink()
         }
 
@@ -2040,61 +1939,155 @@ class StepTransport:
         output = _git_output(workspace, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", self.repo_base)
         return sorted(name for name in output.split("\0") if name)
 
-    def _outcome(self, text: str, cost_cents: Decimal, *, failed: bool) -> Any:
-        """Build the upstream outcome of one session.
+
+class ReflectTransport:
+    """Run the ``reflect`` session as one model call with no tools (SKY-1096).
+
+    Reflection writes only lessons in its structured output and no candidate, so it needs no harness step. The
+    prompt holds the session's ``.autosaddler`` files and skills, which a harness would read from its workspace.
+    """
+
+    def __init__(self, channel: WorkerChannel, root: Path) -> None:
+        """Bind the transport to the worker.
 
         Args:
-            text: The final reply, or why the session failed.
-            cost_cents: What the session's model steps cost.
-            failed: Whether the session failed.
+            channel: Worker connection.
+            root: This process's folder, which the model sees as ``/work``.
+        """
+        self.channel = channel
+        self.root = root
+
+    async def run(self, session: Any, timeout_seconds: float) -> Any:
+        """Ask the model once; see :meth:`ProposeTransport.run` for the unused deadline.
+
+        Args:
+            session: Rendered session with workspace and prompt.
+            timeout_seconds: Not used.
 
         Returns:
-            The upstream transport outcome.
+            Transport outcome whose raw response is the model's JSON answer.
         """
-        cost = float(cost_cents / 100) or None
-        # Upstream's usage record refuses a cost with no unit; model step costs are in US dollars.
-        usage = SessionUsage(
-            input_tokens=0,
-            output_tokens=0,
-            model=_MODEL_LABEL,
-            provider_cost=cost,
-            provider_cost_unit="usd" if cost is not None else None,
-            duration_seconds=0.0,
-            status="failed" if failed else "success",
-            error_type="ModelSession" if failed else None,
-            usage_incomplete=False,
+        return await asyncio.to_thread(self.ask, Path(session.workspace), str(session.task_prompt))
+
+    def ask(self, workspace: Path, task_prompt: str) -> Any:
+        """Call the model with the session files in the prompt.
+
+        Args:
+            workspace: The session workspace.
+            task_prompt: The session's task prompt.
+
+        Returns:
+            Transport outcome with the answer and the call's cost.
+        """
+        instructions = workspace / _INSTRUCTION_FILE
+        system = instructions.read_text(encoding="utf-8") if instructions.is_file() else ""
+        user = f"{task_prompt.rstrip()}\n\n{_REFLECT_NOTE}\n\n{session_files_text(workspace)}"
+        reply = self.channel.call(
+            "model",
+            prompt=[
+                {"role": "system", "content": scrub(system, self.root)},
+                {"role": "user", "content": scrub(user, self.root)},
+            ],
         )
-        return TransportOutcome(raw_response=text, usage=(usage,))
+        cost_cents = Decimal(str(reply.get("cost_cents", "0")))
+        if "error" in reply:
+            # A failed call can still be billed, and its step committed that cost.
+            return _outcome(f"The model call failed: {reply['error']}", failed=True, cost_cents=cost_cents)
+        return _outcome(json_answer(str(reply["text"])), failed=False, cost_cents=cost_cents)
 
 
-def clip(name: Any, text: str) -> str:
-    """Cut a long tool output to the model's limit, and say what was cut.
-
-    A file read keeps its start, so the model knows that it does not have the whole file. A command keeps its
-    end, where the result and the errors are.
+def session_files_text(workspace: Path) -> str:
+    """Show the session's ``.autosaddler`` files and skills as one text, in path order, up to a size limit.
 
     Args:
-        name: The tool name.
-        text: The tool output.
+        workspace: The session workspace.
 
     Returns:
-        The text, with a notice line when it was cut.
+        One section for each file, with a notice where the limit cut the text.
     """
-    cut = len(text) - _TOOL_OUTPUT_CHARS
-    if cut <= 0:
-        return text
-    if name == "read_file":
-        return (
-            f"{text[:_TOOL_OUTPUT_CHARS]}\n[The file goes on: {cut} more characters were cut. Do not write this "
-            "file back from this text.]"
-        )
-    return f"[The first {cut} characters were cut.]\n{text[-_TOOL_OUTPUT_CHARS:]}"
+    paths = sorted(
+        path
+        for folder in (workspace / ".autosaddler", workspace / _SKILL_DIRECTORY)
+        for path in folder.rglob("*")
+        if path.is_file() and not path.is_symlink() and path != workspace / _INSTRUCTION_FILE
+    )
+    sections: list[str] = []
+    left = _REFLECT_FILE_CHARS
+    for path in paths:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        name = path.relative_to(workspace).as_posix()
+        if len(text) > left:
+            sections.append(f"## {name}\n\n{text[:left]}\n[The limit cut this file and every file after it.]")
+            break
+        sections.append(f"## {name}\n\n{text}")
+        left -= len(text)
+    return "\n\n".join(sections)
+
+
+def json_answer(text: str) -> str:
+    """Remove a Markdown code fence around a JSON answer, which upstream would not parse.
+
+    Args:
+        text: The model's answer.
+
+    Returns:
+        The text in the fence, or the whole text when it has no fence.
+    """
+    text = text.strip()
+    if text.startswith("```") and text.endswith("```"):
+        text = text.removesuffix("```").split("\n", 1)[-1]
+    return text.strip()
+
+
+def _outcome(text: str, *, failed: bool, cost_cents: Decimal = Decimal(0)) -> Any:
+    """Build the upstream outcome of one session.
+
+    Args:
+        text: The session output, or why the session failed.
+        failed: Whether the session failed.
+        cost_cents: What the session's model step cost. The engine loop meters a harness step, so its cost is 0
+            here.
+
+    Returns:
+        The upstream transport outcome.
+    """
+    cost = float(cost_cents / 100) or None
+    # Upstream's usage record refuses a cost with no unit; model step costs are in US dollars.
+    usage = SessionUsage(
+        input_tokens=0,
+        output_tokens=0,
+        model=_MODEL_LABEL,
+        provider_cost=cost,
+        provider_cost_unit="usd" if cost is not None else None,
+        duration_seconds=0.0,
+        status="failed" if failed else "success",
+        error_type="ModelSession" if failed else None,
+        usage_incomplete=False,
+    )
+    return TransportOutcome(raw_response=text, usage=(usage,))
+
+
+def _workspace_path(path: str) -> bool:
+    """Tell whether an agent's path may come back into the session workspace.
+
+    Args:
+        path: The tree path.
+
+    Returns:
+        False for ``.git`` paths, the instruction file and the skills, which the renderer owns.
+    """
+    relative = PurePosixPath(path)
+    return not (
+        any(part.casefold() == ".git" for part in relative.parts)
+        or path == _INSTRUCTION_FILE
+        or relative.is_relative_to(_SKILL_DIRECTORY)
+    )
 
 
 def _in_git(path: Path) -> bool:
     """Tell whether a workspace-relative path is in, or is, a ``.git`` entry.
 
-    A case-insensitive disk opens ``.GIT`` as ``.git``, so a write there could point git at a model-made config.
+    A case-insensitive disk opens ``.GIT`` as ``.git``, so a write there could point git at an agent-made config.
 
     Args:
         path: The workspace-relative path.
@@ -2106,11 +2099,11 @@ def _in_git(path: Path) -> bool:
 
 
 def _inside(workspace: Path, path: str) -> Path:
-    """Resolve a model-given path, and refuse one outside the workspace or in ``.git``.
+    """Resolve an agent's tree path, and refuse one outside the workspace or in ``.git``.
 
     Args:
         workspace: The session workspace.
-        path: The workspace-relative path; ``/work/...`` is read as relative too.
+        path: The workspace-relative path.
 
     Returns:
         The absolute path.
@@ -2119,10 +2112,36 @@ def _inside(workspace: Path, path: str) -> Path:
         ValueError: When the path leaves the workspace or enters ``.git``.
     """
     base = workspace.resolve()
-    target = (base / path.removeprefix(_WORK_ROOT + "/").lstrip("/")).resolve()
+    target = (base / path.lstrip("/")).resolve()
     if not target.is_relative_to(base) or _in_git(target.relative_to(base)):
         raise ValueError(f"The path {path!r} is outside the workspace.")
     return target
+
+
+class SessionRouter:
+    """Send each upstream session to its provider: ``reflect`` to one model call, the others to a harness step."""
+
+    def __init__(self, propose: Any, reflect: Any) -> None:
+        """Hold the two providers.
+
+        Args:
+            propose: The provider for the sessions that write a candidate.
+            reflect: The provider for the ``reflect`` session.
+        """
+        self.propose = propose
+        self.reflect = reflect
+
+    async def run(self, request: Any) -> Any:
+        """Run one session on the provider for its kind.
+
+        Args:
+            request: Upstream session request.
+
+        Returns:
+            Upstream session result.
+        """
+        provider = self.reflect if request.spec.kind == "reflect" else self.propose
+        return await provider.run(request)
 
 
 def step_provider(channel: WorkerChannel, root: Path, base_tree_id: str | None, repo_base: str | None) -> Any:
@@ -2135,15 +2154,18 @@ def step_provider(channel: WorkerChannel, root: Path, base_tree_id: str | None, 
         repo_base: The base commit of a repository run, else ``None``.
 
     Returns:
-        A ``BaseAgentProvider`` rendering the instruction file the transport reads.
+        A router over two ``BaseAgentProvider`` objects that render the instruction file the transports read.
     """
     renderer = WorkspaceRenderer(
         provider=_PLUGIN_NAME,
         instruction_file=_INSTRUCTION_FILE,
         skill_directory=_SKILL_DIRECTORY,
-        capability_tools=_CAPABILITY_TOOLS,
+        capability_tools=_HARNESS_CAPABILITY_TOOLS,
     )
-    return BaseAgentProvider(renderer, StepTransport(channel, root, base_tree_id, repo_base))
+    return SessionRouter(
+        BaseAgentProvider(renderer, ProposeTransport(channel, root, base_tree_id, repo_base)),
+        BaseAgentProvider(renderer, ReflectTransport(channel, root)),
+    )
 
 
 class HarnessTransport:

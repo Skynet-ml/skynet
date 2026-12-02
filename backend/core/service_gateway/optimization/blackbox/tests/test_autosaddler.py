@@ -1,9 +1,11 @@
 """Tests for the AutoSaddler engine in the worker engine loop (SKY-723).
 
 The engine drives a child runner. These tests give it a fake runner that uses
-the real runner's channel and tool loop, but not the upstream package, which
-the backend venv does not carry. The loop uses a SQLite file, local subprocess
-boxes and a fake model: no network and no paid call.
+the real runner's channel and session transports, but not the upstream package,
+which the backend venv does not carry. A session that writes a candidate runs
+as one harness step through ``ctx.propose`` (SKY-1096); here a fake proposer
+makes that step one local box command. The loop uses a SQLite file, local
+subprocess boxes and a fake model: no network and no paid call.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from core.billing.budgets import BudgetService
 from core.exceptions import ServiceError
+from core.sandbox.trees import BoxFailureError
 from core.service_gateway.optimization.blackbox import autosaddler, autosaddler_runner
 from core.service_gateway.optimization.blackbox.autosaddler import AutoSaddlerEngine
 from core.service_gateway.optimization.blackbox.harness_bridge import hidden_hashes
@@ -40,7 +43,6 @@ from core.service_gateway.optimization.blackbox.protocol import (
     ModelReply,
     RepoSeed,
     Task,
-    ToolCall,
 )
 from core.service_gateway.optimization.blackbox.sandbox import LocalSubprocessRuntime, SandboxSpec
 from core.service_gateway.optimization.blackbox.tree_sandbox import RuntimeBoxSource
@@ -57,11 +59,13 @@ from .mocks import make_ctx
 RUN_ID = "run-1"
 _SPEC = SandboxSpec(lifetime_seconds=60, allowed_hosts=(), operation_key="op")
 _METRIC = "wc -c < outputs/answer.txt"
-# The session's steps, then the scorer's two box commands.
-_KINDS = ["model", "model", "command", "model", "command", "command"]
+# The fake harness: write the session output and a note, and delete one workspace file.
+_HARNESS_COMMAND = "mkdir -p .autosaddler && printf %s seedx > .autosaddler/session_output.json && printf %s n > notes.md && rm old.txt"
+# The harness step (a tree write is no step), the reflect call, then the scorer's two box commands.
+_KINDS = ["command", "model", "command", "command"]
 
-# A stand-in for the runner: the real channel and tool loop, with the upstream outcome types made plain. The
-# task prompt names the process folder, which differs in a resume, so a resume matches only through ``scrub``.
+# A stand-in for the runner: the real channel and session transports, with the upstream outcome types made plain.
+# The prompts name the process folder, which differs in a resume, so a resume matches only through ``scrub``.
 _SESSION_RUNNER = """
 import importlib.util, json, sys
 from pathlib import Path
@@ -78,13 +82,18 @@ runner.seed_ids()
 payload = json.loads(sys.stdin.readline())
 root = Path.cwd().resolve()
 workspace = root / "session"
-workspace.mkdir()
-transport = runner.StepTransport(channel, root, None, None)
+(workspace / ".autosaddler").mkdir(parents=True)
+(workspace / ".autosaddler" / "INSTRUCTIONS.md").write_text("Write the answer.")
+(workspace / "old.txt").write_text("old")
+output = workspace / ".autosaddler" / "session_output.json"
 seed = payload["task"]["seed_candidate"]
 try:
-    outcome = transport.converse(workspace, f"improve {{seed}} in {{root}}")
+    outcome = runner.ProposeTransport(channel, root, None, None).propose(workspace, f"improve {{seed}} in {{workspace}}", output)
+    lesson = runner.ReflectTransport(channel, root).ask(workspace, f"reflect in {{root}}")
     score, info = channel.evaluate(outcome["text"])
-    result = {{"best_candidate": outcome["text"], "best_score": score, "metadata": {{"usage": outcome["usage"][0]}}}}
+    files = sorted(path.relative_to(workspace).as_posix() for path in workspace.rglob("*") if path.is_file())
+    metadata = {{"usage": outcome["usage"][0], "reflect_usage": lesson["usage"][0], "lesson": lesson["text"], "files": files}}
+    result = {{"best_candidate": outcome["text"], "best_score": score, "metadata": metadata}}
 except runner.BudgetStopped:
     result = {{"best_candidate": seed, "best_score": None, "stop_reason": "budget_reached"}}
 channel.writer.write(json.dumps({{"op": "result", "result": result}}) + "\\n")
@@ -193,7 +202,7 @@ def owner(engine: Engine) -> tuple[User, int]:
 
 
 class _Model:
-    """A fake model with a fixed session: write the answer, check it in a box, then give it."""
+    """A fake model for the reflect session: it answers lessons in a code fence."""
 
     def __init__(self, die_at: int | None = None) -> None:
         """Set the call in which the worker dies.
@@ -208,14 +217,14 @@ class _Model:
         self.lock = threading.Lock()
 
     def __call__(self, prompt: Any, tools: list[dict[str, Any]] | None) -> ModelReply:
-        """Answer by the session's turn, which the number of messages gives.
+        """Record the call and answer with no lesson.
 
         Args:
             prompt: The session's messages.
             tools: The tool definitions.
 
         Returns:
-            A tool call, or the final text.
+            The fenced JSON answer.
 
         Raises:
             _WorkerDiedError: In the call at ``die_at``.
@@ -227,26 +236,49 @@ class _Model:
             raise _WorkerDiedError
         self.prompts.append(prompt)
         self.tools.append(tools)
-        turn = len(prompt)
-        if turn == 2:
-            return ModelReply("", Decimal(1), [_call("c1", "write_file", {"path": "answer.txt", "content": "seedx"})])
-        if turn == 4:
-            return ModelReply("", Decimal(1), [_call("c2", "run_command", {"command": "cat answer.txt"})])
-        return ModelReply("seedx", Decimal(1), [])
+        return ModelReply('```json\n{"lessons": []}\n```', Decimal(1), [])
 
 
-def _call(call_id: str, name: str, arguments: dict[str, Any]) -> ToolCall:
-    """Build one tool call in the engine loop's flat shape.
+class _Harness:
+    """A fake harness proposer: one committed box command over the session tree."""
+
+    def __init__(self, loop: EngineLoop) -> None:
+        """Bind the proposer to the loop.
+
+        Args:
+            loop: The engine loop that commits the step.
+        """
+        self.loop = loop
+        self.tasks: list[str] = []
+
+    def __call__(self, ctx: EngineContext, task_text: str, tree: str) -> str:
+        """Run the harness command over the tree, as ``ctx.propose`` does.
+
+        Args:
+            ctx: The engine context; not used.
+            task_text: The session task.
+            tree: The session tree.
+
+        Returns:
+            The tree after the step.
+        """
+        self.tasks.append(task_text)
+        _, tree_id = self.loop.run(tree, _HARNESS_COMMAND)
+        return tree_id
+
+
+def _ctx(loop: EngineLoop, harness: _Harness | None = None, **fields: Any) -> EngineContext:
+    """Return the loop's context with a fake harness proposer, which a repository run gets from ``service.py``.
 
     Args:
-        call_id: The call id.
-        name: The tool name.
-        arguments: The arguments.
+        loop: The engine loop.
+        harness: The proposer; a new one over the loop when not given.
+        **fields: Other context fields.
 
     Returns:
-        The tool call.
+        The context.
     """
-    return {"id": call_id, "name": name, "arguments": arguments}
+    return replace(loop.context(**fields), proposer=harness or _Harness(loop))
 
 
 def _tree(trees: TreeStore, name: str, text: str) -> str:
@@ -379,7 +411,7 @@ def _runner(tmp_path: Path, source: str) -> AutoSaddlerEngine:
 
 
 def _session_engine(tmp_path: Path) -> AutoSaddlerEngine:
-    """Return an engine whose child runs one session over the real runner's channel and tool loop.
+    """Return an engine whose child runs one session over the real runner's channel and session transports.
 
     Args:
         tmp_path: Pytest's temporary folder.
@@ -437,7 +469,7 @@ def test_the_loop_path_runs_the_child_in_the_worker(
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
     scorer = _scorer(_tree(trees, "README", "seed"), _tree(trees, "metric.txt", "len"))
 
-    result = _session_engine(tmp_path).run(Task("seed"), loop.server(scorer, max_evals=4), loop.context())
+    result = _session_engine(tmp_path).run(Task("seed"), loop.server(scorer, max_evals=4), _ctx(loop))
 
     assert result.best_candidate == "seedx"
 
@@ -485,17 +517,17 @@ def test_a_hidden_path_is_not_visible_to_the_engine(
     seed = RepoSeed(tree, editable_paths=("src",), hidden_hashes=hidden)
     child = _runner(tmp_path, _CHECKOUT_RUNNER.format(runner=str(autosaddler.RUNNER)))
 
-    result = child.run(Task(""), loop.server(lambda *_: (1.0, {}), max_evals=1), loop.context(repo_seed=seed))
+    result = child.run(Task(""), loop.server(lambda *_: (1.0, {}), max_evals=1), _ctx(loop, repo_seed=seed))
 
     assert result.metadata["seen"] == ["src", "src/a.py"]
     assert result.metadata["read"] is None
     assert result.metadata["listed"] is None
 
 
-def test_each_model_reply_and_command_is_one_step(
+def test_a_session_runs_as_one_harness_step_and_reflect_as_one_model_call(
     owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
 ) -> None:
-    """Run a session: one step for each model reply and each command, and the scorer goes through the loop.
+    """The writing session is one harness step, reflect is one model call with no tools, and the scorer uses the loop.
 
     Args:
         owner: Alice and her budget generation.
@@ -505,18 +537,50 @@ def test_each_model_reply_and_command_is_one_step(
         tmp_path: Pytest's temporary folder.
     """
     loop, model = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    harness = _Harness(loop)
     scorer = _scorer(_tree(trees, "README", "seed"), _tree(trees, "metric.txt", "len"))
 
-    result = _session_engine(tmp_path).run(Task("seed"), loop.server(scorer, max_evals=4), loop.context())
+    result = _session_engine(tmp_path).run(Task("seed"), loop.server(scorer, max_evals=4), _ctx(loop, harness))
 
     assert (result.best_candidate, result.best_score, result.total_evals) == ("seedx", 5.0, 1)
     assert result.metadata["upstream_revision"] == autosaddler.AUTOSADDLER_REVISION
-    assert result.metadata["usage"]["provider_cost"] == 0.03
     assert [kind for kind, _ in _steps(engine)] == _KINDS
-    assert model.tools == [autosaddler_runner._TOOLS] * 3
-    # The model sees the box's output, and no worker folder.
-    assert model.prompts[-1][-1]["content"].startswith("exit code 0\nstdout:\nseedx")
-    assert model.prompts[0][1]["content"] == "improve seed in /work"
+    # The harness sees the instructions and relative paths, and no worker folder.
+    assert harness.tasks == ["Write the answer.\n\nimprove seed in ."]
+    # The harness's files come back into the workspace, and its delete removes the workspace file.
+    assert result.metadata["files"] == [".autosaddler/INSTRUCTIONS.md", ".autosaddler/session_output.json", "notes.md"]
+    assert result.metadata["usage"]["provider_cost"] is None
+    # Reflect gets the session files in its one prompt, no tools, and its answer loses the code fence.
+    assert model.tools == [None]
+    system, user = model.prompts[0]
+    assert system == {"role": "system", "content": "Write the answer."}
+    assert user["content"].startswith("reflect in /work\n\n")
+    assert "## .autosaddler/session_output.json\n\nseedx" in user["content"]
+    assert "INSTRUCTIONS" not in user["content"]
+    assert result.metadata["lesson"] == '{"lessons": []}'
+    assert result.metadata["reflect_usage"]["provider_cost"] == 0.01
+
+
+def test_a_failed_harness_step_fails_the_session_and_the_run_goes_on(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """A harness step that wrote no session output gives a failed session outcome, not a run failure.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    scorer = _scorer(_tree(trees, "README", "seed"), _tree(trees, "metric.txt", "len"))
+    ctx = replace(_ctx(loop), proposer=lambda _ctx, _task, tree: tree)
+
+    result = _session_engine(tmp_path).run(Task("seed"), loop.server(scorer, max_evals=4), ctx)
+
+    assert result.best_candidate == "The harness step wrote no session output."
+    assert result.metadata["usage"]["status"] == "failed"
 
 
 def test_a_killed_run_resumes_from_its_last_step(
@@ -527,7 +591,7 @@ def test_a_killed_run_resumes_from_its_last_step(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Kill the worker in the third model call, then resume on a new generation from the committed steps.
+    """Kill the worker in the reflect call, then resume on a new generation from the committed steps.
 
     Args:
         owner: Alice and her budget generation.
@@ -538,13 +602,13 @@ def test_a_killed_run_resumes_from_its_last_step(
         monkeypatch: Records the child.
     """
     seed_tree, metric_tree = _tree(trees, "README", "seed"), _tree(trees, "metric.txt", "len")
-    first, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1, die_at=2)
+    first, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1, die_at=0)
     children = _record_children(monkeypatch)
     with pytest.raises(_WorkerDiedError):
         _session_engine(tmp_path).run(
-            Task("seed"), first.server(_scorer(seed_tree, metric_tree), max_evals=4), first.context()
+            Task("seed"), first.server(_scorer(seed_tree, metric_tree), max_evals=4), _ctx(first)
         )
-    assert [kind for kind, _ in _steps(engine)] == _KINDS[:3]
+    assert [kind for kind, _ in _steps(engine)] == _KINDS[:1]
     # The worker's death stops the child too.
     assert children[0].poll() is not None
 
@@ -553,13 +617,13 @@ def test_a_killed_run_resumes_from_its_last_step(
         session.commit()
     loop, model = _loop(owner, engine, step_log, trees, tmp_path, generation=2)
     result = _session_engine(tmp_path).run(
-        Task("seed"), loop.server(_scorer(seed_tree, metric_tree), max_evals=4), loop.context()
+        Task("seed"), loop.server(_scorer(seed_tree, metric_tree), max_evals=4), _ctx(loop)
     )
 
     assert (result.best_candidate, result.best_score) == ("seedx", 5.0)
-    # The two committed replies come back from the log; only the call that never committed runs again.
+    # The harness step comes back from the log; only the call that never committed runs again.
     assert model.calls == 1
-    assert _steps(engine) == [(kind, 1) for kind in _KINDS[:3]] + [(kind, 2) for kind in _KINDS[3:]]
+    assert _steps(engine) == [(kind, 1) for kind in _KINDS[:1]] + [(kind, 2) for kind in _KINDS[1:]]
 
 
 def test_a_resume_in_the_same_run_folder_replays_from_its_last_step(
@@ -580,10 +644,10 @@ def test_a_resume_in_the_same_run_folder_replays_from_its_last_step(
     """
     seed_tree, metric_tree = _tree(trees, "README", "seed"), _tree(trees, "metric.txt", "len")
     run_dir = tmp_path / "loop"
-    first, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1, die_at=2, run_dir=run_dir)
+    first, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1, die_at=0, run_dir=run_dir)
     with pytest.raises(_WorkerDiedError):
         _session_engine(tmp_path).run(
-            Task("seed"), first.server(_scorer(seed_tree, metric_tree), max_evals=4), first.context()
+            Task("seed"), first.server(_scorer(seed_tree, metric_tree), max_evals=4), _ctx(first)
         )
     assert (run_dir / "autosaddler").is_dir()
 
@@ -592,12 +656,12 @@ def test_a_resume_in_the_same_run_folder_replays_from_its_last_step(
         session.commit()
     loop, model = _loop(owner, engine, step_log, trees, tmp_path, generation=2, run_dir=run_dir)
     result = _session_engine(tmp_path).run(
-        Task("seed"), loop.server(_scorer(seed_tree, metric_tree), max_evals=4), loop.context()
+        Task("seed"), loop.server(_scorer(seed_tree, metric_tree), max_evals=4), _ctx(loop)
     )
 
     assert (result.best_candidate, result.best_score) == ("seedx", 5.0)
     assert model.calls == 1
-    assert _steps(engine) == [(kind, 1) for kind in _KINDS[:3]] + [(kind, 2) for kind in _KINDS[3:]]
+    assert _steps(engine) == [(kind, 1) for kind in _KINDS[:1]] + [(kind, 2) for kind in _KINDS[1:]]
 
 
 def test_a_spent_budget_fails_before_the_child_starts(
@@ -623,7 +687,7 @@ def test_a_spent_budget_fails_before_the_child_starts(
     scorer = _scorer(_tree(trees, "README", "seed"), _tree(trees, "metric.txt", "len"))
 
     with pytest.raises(BudgetExhaustedError):
-        _session_engine(tmp_path).run(Task("seed"), loop.server(scorer, max_evals=0), loop.context())
+        _session_engine(tmp_path).run(Task("seed"), loop.server(scorer, max_evals=0), _ctx(loop))
 
     assert not children
     assert not _steps(engine)
@@ -650,7 +714,7 @@ def test_an_evaluation_past_the_budget_gets_a_budget_stop(
         'print(json.dumps({"op": "result", "result": result}), flush=True)\n'
     )
 
-    result = _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), loop.context())
+    result = _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), _ctx(loop))
 
     first, second = result.metadata["replies"]
     assert first["score"] == 1.0
@@ -676,7 +740,7 @@ def test_a_failure_envelope_is_a_service_error(
     )
 
     with pytest.raises(ServiceError, match="boom"):
-        _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), loop.context())
+        _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), _ctx(loop))
 
 
 @pytest.mark.parametrize(
@@ -712,7 +776,7 @@ def test_a_child_that_breaks_the_protocol_is_stopped(
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
 
     with pytest.raises(ServiceError, match=message):
-        _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), loop.context())
+        _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), _ctx(loop))
 
     assert not _steps(engine)
 
@@ -739,7 +803,7 @@ def test_the_child_gets_only_its_four_environment_variables(
         'print(json.dumps({"op": "result", "result": result}), flush=True)\n'
     )
 
-    result = _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), loop.context())
+    result = _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), _ctx(loop))
 
     assert result.metadata["env"] == ["HOME", "LANG", "PATH", "PYTHONHASHSEED"]
     assert Path(result.metadata["home"]).resolve() == Path(result.metadata["cwd"]).resolve()
@@ -769,6 +833,8 @@ def test_the_child_honors_the_fixed_hash_seed_and_does_not_see_its_own_folder(tm
         put_files=lambda *_: None,
         read_file=lambda *_: None,
         list_files=lambda *_: None,
+        file_ids=lambda *_: None,
+        proposer=lambda *_: None,
     )
 
     result = engine.run(Task("seed"), EvalServer(lambda *_: (1.0, {}), max_evals=1), ctx)
@@ -778,39 +844,97 @@ def test_the_child_honors_the_fixed_hash_seed_and_does_not_see_its_own_folder(tm
 
 
 def test_a_nan_in_a_reply_reaches_the_child_as_null(tmp_path: Path) -> None:
-    """A NaN in a model's tool arguments or in the scorer's side information does not stop the run.
+    """A NaN in the scorer's side information does not stop the run.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
-    lines = [
-        {"op": "model", "prompt": [{"role": "user", "content": "go"}], "tools": None},
-        {"op": "evaluate", "candidate": "seed", "example": None, "candidate_id": 0},
-    ]
-    script = (
-        "import json, sys\nsys.stdin.readline()\nreplies = []\n"
-        + "".join(
-            f"print({json.dumps(line)!r}, flush=True)\nreplies.append(json.loads(sys.stdin.readline()))\n"
-            for line in lines
-        )
-        + 'result = {"best_candidate": "seed", "best_score": 1.0, "metadata": {"replies": replies}}\n'
-        'print(json.dumps({"op": "result", "result": result}), flush=True)\n'
-    )
-    ctx = make_ctx(
-        str(tmp_path),
-        call_model=lambda *_: ModelReply("", Decimal(1), [_call("c1", "write_file", {"path": "a", "n": math.nan})]),
-        run_command=lambda *_: None,
-        put_files=lambda *_: None,
-        read_file=lambda *_: None,
-        list_files=lambda *_: None,
-    )
+    lines = [{"op": "evaluate", "candidate": "seed", "example": None, "candidate_id": 0}]
     server = EvalServer(lambda *_: (1.0, {"note": math.nan, "list": [math.inf, 2.0]}), max_evals=1)
 
-    result = _runner(tmp_path, script).run(Task("seed"), server, ctx)
+    result = _runner(tmp_path, _chat_script(lines)).run(Task("seed"), server, _bare_ctx(tmp_path))
 
-    model, evaluation = result.metadata["replies"]
-    assert model["tool_calls"] == [{"id": "c1", "name": "write_file", "arguments": {"path": "a", "n": None}}]
-    assert evaluation == {"score": 1.0, "info": {"note": None, "list": [None, 2.0]}}
+    assert result.metadata["replies"] == [{"score": 1.0, "info": {"note": None, "list": [None, 2.0]}}]
+
+
+def test_a_model_request_gets_no_tools(tmp_path: Path) -> None:
+    """The host calls the model with no tools, also when the child sends tool definitions (SKY-1096).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    asked: list[Any] = []
+    prompt = [{"role": "user", "content": "go"}]
+    lines = [{"op": "model", "prompt": prompt, "tools": [{"name": "write_file"}]}]
+    ctx = replace(
+        _bare_ctx(tmp_path), call_model=lambda *args: asked.append(args) or ModelReply("done", Decimal(1), [])
+    )
+
+    result = _runner(tmp_path, _chat_script(lines)).run(
+        Task("seed"), EvalServer(lambda *_: (1.0, {}), max_evals=1), ctx
+    )
+
+    assert asked == [(prompt, None)]
+    assert result.metadata["replies"] == [{"text": "done", "cost_cents": "1"}]
+
+
+def test_a_propose_request_reports_the_changed_and_deleted_paths(tmp_path: Path) -> None:
+    """The host runs ``ctx.propose`` over the child's tree and compares the two trees' files.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    files = {"before": {"a": "1", "b": "2", "c": "3"}, "after": {"a": "1", "b": "9", "d": "4"}}
+    proposed: list[tuple[str, str]] = []
+
+    def propose(_: EngineContext, task_text: str, tree: str) -> str:
+        """Record the call and return the tree after it.
+
+        Args:
+            _: The context; not used.
+            task_text: The task.
+            tree: The tree.
+
+        Returns:
+            The tree after the step.
+        """
+        proposed.append((task_text, tree))
+        return "after"
+
+    ctx = replace(_bare_ctx(tmp_path), file_ids=files.__getitem__, proposer=propose)
+    lines = [{"op": "propose", "task": "edit", "tree_id": "before"}]
+
+    result = _runner(tmp_path, _chat_script(lines)).run(
+        Task("seed"), EvalServer(lambda *_: (1.0, {}), max_evals=1), ctx
+    )
+
+    assert proposed == [("edit", "before")]
+    assert result.metadata["replies"] == [{"tree_id": "after", "changed": ["b", "d"], "deleted": ["c"]}]
+
+
+def test_a_failed_harness_step_is_an_error_reply(tmp_path: Path) -> None:
+    """A box error in the harness step reaches the child as its type, with no message.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+
+    def fail(*_: Any) -> str:
+        """Fail as a broken box does.
+
+        Raises:
+            BoxFailureError: Always.
+        """
+        raise BoxFailureError("run-1:root:0", "box gone")
+
+    ctx = replace(_bare_ctx(tmp_path), proposer=fail)
+    lines = [{"op": "propose", "task": "edit", "tree_id": "t"}]
+
+    result = _runner(tmp_path, _chat_script(lines)).run(
+        Task("seed"), EvalServer(lambda *_: (1.0, {}), max_evals=1), ctx
+    )
+
+    assert result.metadata["replies"] == [{"error": "BoxFailureError"}]
 
 
 def test_a_log_record_reaches_the_run_log_with_the_context_owner(
@@ -840,6 +964,8 @@ def test_a_log_record_reaches_the_run_log_with_the_context_owner(
         put_files=lambda *_: None,
         read_file=lambda *_: None,
         list_files=lambda *_: None,
+        file_ids=lambda *_: None,
+        proposer=lambda *_: None,
         log_owner=RUN_ID,
     )
 
@@ -869,7 +995,7 @@ def test_a_candidate_with_the_wrong_shape_is_never_scored(
     )
 
     with pytest.raises(ServiceError, match="wrong shape"):
-        _runner(tmp_path, script).run(Task("seed"), server, loop.context())
+        _runner(tmp_path, script).run(Task("seed"), server, _ctx(loop))
 
     assert scored == []
     assert server.used == 0
@@ -896,7 +1022,7 @@ def test_a_case_index_outside_the_cases_is_never_scored(
     script = f"import sys\nsys.stdin.readline()\nprint({request!r}, flush=True)\nsys.stdin.readline()\n"
 
     with pytest.raises(ServiceError, match="unknown case"):
-        _runner(tmp_path, script).run(Task("seed", cases=["a", "b"]), server, loop.context())
+        _runner(tmp_path, script).run(Task("seed", cases=["a", "b"]), server, _ctx(loop))
 
     assert scored == []
     assert server.used == 0
@@ -929,7 +1055,7 @@ def test_a_version_event_with_a_bad_candidate_is_dropped(
     _runner(tmp_path, script).run(
         Task("seed"),
         loop.server(lambda *_: (1.0, {}), max_evals=1),
-        loop.context(progress_callback=lambda kind, payload: events.append((kind, payload))),
+        _ctx(loop, progress_callback=lambda kind, payload: events.append((kind, payload))),
     )
 
     assert [kind for kind, _ in events] == ["candidate"]
@@ -972,6 +1098,8 @@ def _bare_ctx(tmp_path: Path) -> EngineContext:
         put_files=lambda *_: None,
         read_file=lambda *_: None,
         list_files=lambda *_: None,
+        file_ids=lambda *_: None,
+        proposer=lambda *_: None,
     )
 
 
@@ -1083,7 +1211,7 @@ def test_a_best_candidate_with_the_wrong_shape_is_a_service_error(
     )
 
     with pytest.raises(ServiceError, match="best candidate with the wrong shape"):
-        _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), loop.context())
+        _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), _ctx(loop))
 
 
 @pytest.mark.parametrize(
@@ -1104,7 +1232,7 @@ def test_a_best_candidate_with_the_wrong_shape_is_a_service_error(
             for line in (
                 '{"op": "read_file", "path": "a"}',
                 '{"op": "list_files"}',
-                '{"op": "model", "tools": null}',
+                '{"op": "model"}',
                 '{"op": "command", "command": "true"}',
                 '{"op": "put_files", "files": [1]}',
                 '{"op": "read_file", "tree_id": "missing", "path": "a"}',
@@ -1149,7 +1277,7 @@ def test_a_broken_or_silent_child_is_a_service_error_and_is_stopped(
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
 
     with pytest.raises(ServiceError, match=message):
-        _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), loop.context())
+        _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), _ctx(loop))
 
     assert children[0].poll() is not None
 
@@ -1191,7 +1319,7 @@ def test_a_request_that_arrives_as_the_watchdog_fires_is_not_served(
     monkeypatch.setattr(autosaddler, "threading", SimpleNamespace(**{**vars(threading), "Timer": _LateWatchdog}))
     children = _record_children(monkeypatch)
     calls: list[Any] = []
-    request = json.dumps({"op": "model", "prompt": [{"role": "user", "content": "go"}], "tools": None})
+    request = json.dumps({"op": "model", "prompt": [{"role": "user", "content": "go"}]})
     script = f"import sys\nsys.stdin.readline()\nprint({request!r}, flush=True)\nsys.stdin.readline()\n"
     ctx = make_ctx(
         str(tmp_path),
@@ -1200,6 +1328,8 @@ def test_a_request_that_arrives_as_the_watchdog_fires_is_not_served(
         put_files=lambda *_: None,
         read_file=lambda *_: None,
         list_files=lambda *_: None,
+        file_ids=lambda *_: None,
+        proposer=lambda *_: None,
     )
 
     with pytest.raises(ServiceError, match="sent no request"):
@@ -1258,7 +1388,7 @@ def test_a_child_that_does_not_exit_after_its_result_is_stopped(
         "time.sleep(30)\n"
     )
 
-    result = _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), loop.context())
+    result = _runner(tmp_path, script).run(Task("seed"), loop.server(lambda *_: (1.0, {}), max_evals=1), _ctx(loop))
 
     assert result.best_candidate == "seed"
     assert children[0].returncode == -signal.SIGKILL
