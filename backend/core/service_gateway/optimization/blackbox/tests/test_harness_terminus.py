@@ -19,8 +19,16 @@ from core.exceptions import ServiceError
 from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_output, parse_pi_output
 from ..harnesses import REGISTRY
-from ..harnesses.base import _version_check
-from ..harnesses.terminus import ENV_REASONING_EFFORT, HARBOR_VERSION, HARNESS_ID, RUNNER_FILE, SPEC
+from ..harnesses.base import HARNESS_WHEELS_DIR, UV_HARNESS_WHEELS, _version_check
+from ..harnesses.terminus import (
+    _SCRIPT_PINS,
+    ENV_REASONING_EFFORT,
+    HARBOR_VERSION,
+    HARNESS_ID,
+    RUNNER_FILE,
+    SPEC,
+    TMUX_CHECK,
+)
 from .mocks import FakeGateway
 from .test_harness_openhands import _BOX_KEY, _BOX_URL, _GATEWAY, _run_entry
 
@@ -242,7 +250,9 @@ def test_launch_routes_through_the_gateway_with_blank_provider_keys_and_no_telem
     launch = SPEC.launch("gpt-x", _GATEWAY)
 
     assert launch.run_command == (
-        'PATH="$HOME/.local/bin:$PATH" uv run --quiet --script "$APP_HARNESS_DIR/terminus/run_agent.py"'
+        'PATH="$HOME/.local/bin:$PATH" uv run --quiet '
+        "$([ -d /opt/skynet-harness-wheels ] && echo --find-links=/opt/skynet-harness-wheels) "
+        '--script "$APP_HARNESS_DIR/terminus/run_agent.py"'
     )
     assert launch.instructions_file == "AGENTS.md"
     assert launch.env["ASCENT_MODEL_KEY"] == _GATEWAY.api_key
@@ -274,7 +284,9 @@ def test_install_checks_the_pin_then_installs_uv_and_warms_the_cache() -> None:
     install = SPEC.launch("m", _GATEWAY).install_command
 
     assert install is not None
-    assert install.startswith(f'export PATH="$HOME/.local/bin:$PATH"; {_version_check(SPEC.binary, HARBOR_VERSION)} ||')
+    assert install.startswith(
+        f'export PATH="$HOME/.local/bin:$PATH"; {TMUX_CHECK}; {_version_check(SPEC.binary, HARBOR_VERSION)} ||'
+    )
     assert "uv==0.13.11" in install
     assert "uv run --quiet --no-project" in install
 
@@ -543,6 +555,8 @@ def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: 
     bin_dir.mkdir(parents=True)
     (bin_dir / "uv").write_text(_FAKE_UV)
     (bin_dir / "uv").chmod(0o755)
+    (bin_dir / "tmux").write_text("#!/bin/sh\n")
+    (bin_dir / "tmux").chmod(0o755)
     cache = tmp_path / "uv-cache"
 
     install = SPEC.launch("m", _GATEWAY).install_command
@@ -559,6 +573,66 @@ def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: 
 
     assert result.returncode == 0, result.stderr
     assert cache.exists()
+
+
+def test_install_without_tmux_stops_before_any_download(tmp_path: Path) -> None:
+    """A box without tmux fails the install with a clear error, and uv never runs (SKY-1112).
+
+    Args:
+        tmp_path: Test directory; the fake ``uv`` and its cache marker live under it.
+    """
+    bin_dir = tmp_path / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "uv").write_text(_FAKE_UV)
+    (bin_dir / "uv").chmod(0o755)
+    cache = tmp_path / "uv-cache"
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+
+    install = SPEC.launch("m", _GATEWAY).install_command
+    assert install is not None
+
+    result = subprocess.run(
+        ["/bin/bash", "-c", install],
+        env={"PATH": str(empty), "HOME": str(tmp_path), "FAKE_UV_CACHE": str(cache)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "needs tmux" in result.stderr
+    assert not cache.exists()
+
+
+def test_box_image_ships_tmux_and_the_harbor_wheels() -> None:
+    """The Dockerfile installs tmux and builds wheels for exactly the runner's pins (SKY-1112)."""
+    dockerfile = (Path(__file__).resolve().parents[5] / "Dockerfile").read_text()
+
+    assert "libglu1-mesa tmux tzdata" in dockerfile
+    assert '"' + " ".join(_SCRIPT_PINS) + '"' in dockerfile
+    assert f"--wheel-dir {HARNESS_WHEELS_DIR} " in dockerfile
+
+
+def test_wheel_flag_appears_only_when_the_wheel_folder_exists(tmp_path: Path) -> None:
+    """uv refuses a missing ``--find-links`` folder, so the flag expands to nothing without the folder.
+
+    Args:
+        tmp_path: Test directory that stands in for the image's wheel folder.
+    """
+    wheels = tmp_path / "wheels"
+    fragment = UV_HARNESS_WHEELS.replace(HARNESS_WHEELS_DIR, str(wheels))
+
+    def expand() -> str:
+        """Return what the shell makes of the flag."""
+        return subprocess.run(
+            ["bash", "-c", f"printf '%s' {fragment}"], capture_output=True, text=True, timeout=10, check=True
+        ).stdout
+
+    assert expand() == ""
+    wheels.mkdir()
+    assert expand() == f"--find-links={wheels}"
 
 
 def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:

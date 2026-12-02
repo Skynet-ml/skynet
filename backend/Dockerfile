@@ -53,9 +53,11 @@ WORKDIR /app
 
 # OSMesa gives PyOpenGL renderers (pyrender, trimesh viewers) a software GL
 # context in the headless sandbox; the scorer runs with PYOPENGL_PLATFORM=osmesa.
+# The Terminus harness drives a tmux terminal, and the box user cannot install
+# packages, so the image carries tmux (SKY-1112).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential ca-certificates curl unzip git git-lfs \
-        libosmesa6 libgl1 libglu1-mesa tzdata \
+        libosmesa6 libgl1 libglu1-mesa tmux tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 # Use UID 1001 with GID 0 — works everywhere (Docker, Podman, OpenShift restricted-v2 SCC).
@@ -310,22 +312,27 @@ RUN umask 0002; \
         && rm /tmp/swe-agent-tree-sitter.txt \
         && "$PY" -c "from tree_sitter_languages import get_parser; get_parser('python')"
 
-# SWE-agent 1.1.0 hard-codes /root for its tools (/root/tools), its state
-# (/root/state.json, /root/.swe-agent-env) and its patch copy (/root/model.patch),
-# and no setting moves them. /root stays root-owned, so UID 1001 cannot plant
-# dotfiles that a root command reads. Root-owned links send only those four
-# paths to /opt/swe-agent-root, which UID 1001 and GID 0 own. Mode 0711 lets
-# UID 1001 follow the links and read the stock /root/.bashrc that SWE-agent
-# sources, but not list or create entries in /root. The build leaves
-# group-writable caches in /root (umask 0002), so each top-level entry except
-# the stock dotfiles closes to root. A recursive chmod would copy the 722 MB uv
-# cache into this layer and pass the registry layer limit.
-RUN install -d -o 1001 -g 0 -m 0770 /opt/swe-agent-root /opt/swe-agent-root/tools \
-    && find /root -mindepth 1 -maxdepth 1 ! -name .bashrc ! -name .profile -exec chmod go-rwx {} + \
-    && chmod 0711 /root \
-    && for P in tools state.json model.patch .swe-agent-env; do \
-        ln -s "/opt/swe-agent-root/$P" "/root/$P" || exit 1; \
+# The uv-script harnesses (Terminus, OpenHands SDK) resolve their pins from
+# these wheels with uv --find-links (UV_HARNESS_WHEELS in harnesses/base.py).
+# A harness step box has no network unless the user grants hosts, and a local
+# box's read-only root refuses uv's cache lock, so a read-only wheel folder is
+# the offline source (SKY-1112). Each set equals the module's _SCRIPT_PINS, and
+# a test checks it. Each set resolves on its own, as uv resolves each harness.
+# pip wheel also builds the few dependencies that ship only as an sdist.
+RUN for PINS in "harbor==0.25.0 litellm==1.93.0 openai==2.24.0" \
+        "openhands-sdk==1.61.0 openhands-tools==1.61.0 fastapi==0.136.3"; do \
+        python -m pip wheel --no-cache-dir --disable-pip-version-check \
+            --wheel-dir /opt/skynet-harness-wheels $PINS || exit 1; \
     done
+
+# SWE-agent keeps its /root paths in its own install folder (SKY-1112), so the
+# box user needs nothing in /root. /root stays root-owned, so UID 1001 cannot
+# plant dotfiles that a root command reads. The build leaves group-writable
+# caches in /root (umask 0002), so each top-level entry except the stock
+# dotfiles closes to root. A recursive chmod would copy the 722 MB uv cache
+# into this layer and pass the registry layer limit.
+RUN find /root -mindepth 1 -maxdepth 1 ! -name .bashrc ! -name .profile -exec chmod go-rwx {} + \
+    && chmod 0711 /root
 
 ARG GIT_SHA=unknown
 
