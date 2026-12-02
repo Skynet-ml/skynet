@@ -35,6 +35,7 @@ from ....exceptions import ServiceError
 from ....models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_BEST_OF_N,
+    BLACKBOX_ENGINE_GEPA,
     BLACKBOX_ENGINE_META_HARNESS,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
@@ -510,6 +511,7 @@ HARNESS_STEP_ENGINES = frozenset(
     {
         BLACKBOX_ENGINE_AUTORESEARCH,
         BLACKBOX_ENGINE_BEST_OF_N,
+        BLACKBOX_ENGINE_GEPA,
         BLACKBOX_ENGINE_META_HARNESS,
         BLACKBOX_ENGINE_SHINKA_EVOLVE,
     }
@@ -519,8 +521,8 @@ HARNESS_STEP_ENGINES = frozenset(
 def runs_harness_step(engine: str | None) -> bool:
     """Tell whether a run takes the harness step's settings: a ``[proposer] entry``, a harness and its commands.
 
-    An Auto run takes none yet: its ShinkaEvolve lane fails at start with a ``[proposer] entry``, and its GEPA and
-    AutoSaddler lanes ignore the settings. Its AutoResearch and Meta-Harness lanes still run the default harness.
+    An Auto run takes none yet: its ShinkaEvolve lane fails at start with a ``[proposer] entry``, and its AutoSaddler
+    lane ignores the settings. Its AutoResearch, GEPA and Meta-Harness lanes still run the default harness.
     SKY-1097 (Auto lanes) turns the settings on for Auto.
 
     Args:
