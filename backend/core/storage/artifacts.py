@@ -359,10 +359,26 @@ def release_conversation_artifacts(session: Session, conversation_ids: list[str]
     """
     if not conversation_ids:
         return 0
+    # Lock the jobs that report to these chats before the chats go: also the
+    # jobs with no chat of their own, which report to their artifact's chat.
+    # A worker that ends one of them then either commits its notice before the
+    # delete, or waits and reads the cleared chat; it never inserts a notice
+    # into a chat that the delete removes under it.
     jobs = session.scalars(
-        select(ArtifactJobModel).where(ArtifactJobModel.conversation_id.in_(conversation_ids)).with_for_update()
+        select(ArtifactJobModel)
+        .join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id)
+        .where(
+            or_(
+                ArtifactJobModel.conversation_id.in_(conversation_ids),
+                ArtifactJobModel.conversation_id.is_(None) & ArtifactModel.conversation_id.in_(conversation_ids),
+            )
+        )
+        .options(defer(ArtifactJobModel.request))
+        .with_for_update(of=ArtifactJobModel)
     )
     for job in jobs:
+        if job.conversation_id is None:
+            continue
         job.conversation_id = None
         result = job.result or {}
         if result.get("noticed"):
