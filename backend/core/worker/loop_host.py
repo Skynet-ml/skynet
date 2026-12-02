@@ -27,7 +27,7 @@ import tempfile
 import time
 import traceback
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -52,10 +52,12 @@ from ..billing.model_dispatch import (
 )
 from ..billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from ..billing.signals import BudgetStopLatch
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..local.cli_catalog import parse_subscription_model_id
+from ..local.plan_share import enforce_call
 from ..sandbox.grants import Grant, resolve_grants
 from ..sandbox.trees import tar_to_tree, tree_to_tar
 from ..service_gateway.optimization.blackbox.protocol import (
@@ -133,6 +135,20 @@ _RETRYABLE_STATUSES = frozenset({408, 424, 429})
 _REFUSED_STATUSES = frozenset({400, 422})
 
 
+@dataclass
+class PlanShareMeter:
+    """Meter a run's subscription calls against its plan shares (SKY-1107).
+
+    :func:`enforce_call` reads these fields, as it does on a ``BudgetRuntime``. The loop host has no
+    ``BudgetRuntime``: the lease is the one ledger path of a model call.
+    """
+
+    budget_id: str
+    username: str
+    service: BudgetService
+    stop: BudgetStopLatch = field(default_factory=BudgetStopLatch)
+
+
 class LeaseModelClient:
     """Call the run's proposer model with no budget hold: the loop's lease pays for each call."""
 
@@ -144,6 +160,7 @@ class LeaseModelClient:
         managed_key: str,
         data_policy: DataPolicy = DEFAULT_DATA_POLICY,
         client: httpx.Client | None = None,
+        plan_share: PlanShareMeter | None = None,
     ) -> None:
         """Bind the client to the run's resolved proposer model.
 
@@ -153,6 +170,7 @@ class LeaseModelClient:
             managed_key: The worker's OpenRouter key, for a managed model.
             data_policy: The owner's model data privacy setting, for a managed call.
             client: The HTTP client of managed calls; tests give a fake transport.
+            plan_share: The run's plan-share meter, for a subscription model; ``None`` meters nothing.
 
         Raises:
             ValueError: When the source is not managed, BYOK or subscription, the model has no key, a BYOK call
@@ -164,9 +182,11 @@ class LeaseModelClient:
         extra = dict(config.get("extra") or {})
         self._source = source
         self._cli: CliDispatcher | None = None
+        self._plan_share = plan_share
         self._owns_client = False
         if source == TOKEN_SOURCE_SUBSCRIPTION:
-            # A local-mode run: the user's own CLI answers each call, and the wallet records it at zero cents.
+            # A local-mode run: the user's own CLI answers each call, and the plan-share meter counts its tokens.
+            # The dispatcher has no BudgetRuntime, so it records no usage row itself.
             name = str(config.get("name") or extra.get("model") or "").strip("/").removeprefix("openrouter/")
             cli, slug = parse_subscription_model_id(name) or (config.get("cli_provider"), name)
             self._cli = CliDispatcher(None, cli, slug, "optimization", settings)
@@ -312,8 +332,13 @@ class LeaseModelClient:
 
         Raises:
             ServiceError: When the CLI call fails or its answer cannot be read.
+            BudgetReached: When the run's plan share was reached, by this call or by an earlier one. The reply of
+                the call that reached it is dropped, so the run stops at once with its budget outcome.
         """
         assert self._cli is not None
+        share = self._plan_share
+        if share is not None:
+            share.stop.check()
         answer = self._cli.dispatch("/chat/completions", request)
         try:
             body = json.loads(answer.body)
@@ -322,6 +347,17 @@ class LeaseModelClient:
         if answer.status != 200:
             detail = str((body.get("error") or {}).get("message") or "")[:_PROVIDER_MESSAGE_CHARS]
             raise ServiceError(f"The subscription model call failed (HTTP {answer.status}): {detail}")
+        usage = body.get("usage")
+        if share is not None and isinstance(usage, dict):
+            # The meter closes the budget's admission and trips the latch when the share is reached (SKY-1107).
+            enforce_call(
+                share,
+                settings,
+                cli=str(usage.get("cli_provider") or self._cli.cli),
+                model=self._cli.model,
+                tokens=int(usage.get("total_tokens") or 0),
+            )
+            share.stop.check()
         try:
             message = body["choices"][0]["message"]
             return ModelReply(str(message.get("content") or ""), Decimal(0), tool_calls_from_openai(message))
@@ -936,13 +972,14 @@ def run_loop_job(payload: dict[str, Any], artifact_id: str, event_queue: Any, _s
             descriptor = payload["_budget_gateway_descriptor"]
             runtime = RemoteSandboxRuntime(descriptor["url"], descriptor["control_token"])
             managed_key = settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key else ""
+            engine = get_job_store().engine
             model = LeaseModelClient(
                 host["reflection_model"],
                 payload_token_source=host.get("token_source"),
                 managed_key=managed_key,
                 data_policy=host.get("data_policy", DEFAULT_DATA_POLICY),
+                plan_share=PlanShareMeter(str(host["budget_id"]), str(host["username"]), BudgetService(engine=engine)),
             )
-            engine = get_job_store().engine
             objects = pack_store()
             if objects is None:
                 raise ValueError("SKYNET_TREE_BUCKET is not set")

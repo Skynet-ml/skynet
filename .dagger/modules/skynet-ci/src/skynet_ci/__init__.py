@@ -297,6 +297,19 @@ class SkynetCi:
                 ]
             )
             .with_exec(["bash", "-c", requirements_sync])
+            # Block known-vulnerable locked versions (SKY-1087). PYSEC-2026-2447
+            # is the diskcache pickle advisory with no fixed release; the worker
+            # disables the DSPy disk cache, so diskcache never loads untrusted
+            # data. --ignore-until-fixed ends the ignore once a fix ships.
+            .with_exec(
+                [
+                    "uv",
+                    "audit",
+                    "--frozen",
+                    "--ignore-until-fixed",
+                    "PYSEC-2026-2447",
+                ]
+            )
             .with_service_binding("postgres", postgres)
             .with_env_variable(
                 "SKYNET_BUDGET_TEST_DB_URL",
