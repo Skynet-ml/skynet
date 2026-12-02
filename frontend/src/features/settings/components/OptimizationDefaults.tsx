@@ -12,7 +12,7 @@ import {
   BLACKBOX_OPTIMIZERS,
   type OptimizerChoice,
 } from "@/shared/types/unified-run";
-import { ArrowCounterClockwise, Cpu, Sparkle, Target } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, Brain, Cpu, Engine } from "@/shared/ui/icons";
 import { ModelChip } from "@/shared/ui/model-chip";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Button } from "@/shared/ui/primitives/button";
@@ -100,7 +100,7 @@ export function OptimizationDefaults() {
         {msg("settings.optimization.title")}
       </h3>
       <SettingsRow
-        icon={Sparkle}
+        icon={Engine}
         label={msg("settings.optimization.engine.label")}
         description={msg("settings.optimization.engine.description")}
       >
@@ -136,7 +136,7 @@ export function OptimizationDefaults() {
       )}
 
       <SettingsRow
-        icon={Target}
+        icon={Brain}
         label={msg("settings.optimization.max_runs.label")}
         description={
           <>

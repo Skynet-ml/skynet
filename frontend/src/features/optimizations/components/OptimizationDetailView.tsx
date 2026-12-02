@@ -13,7 +13,6 @@ import {
   Hash,
   TextAlignLeft,
   Code,
-  Terminal,
   TrendUp,
   Copy,
   Gear,
@@ -22,9 +21,10 @@ import {
   Pause,
   HardDrive,
   Package,
-  Cube,
   Coins,
   Repeat,
+  CubeTransparent,
+  Scroll,
 } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 
@@ -974,7 +974,7 @@ export function OptimizationDetailView({
               <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground">
                 {jobIsBlackbox ? (
                   <span className="flex items-center gap-1.5">
-                    <Cube className="size-3.5" />
+                    <CubeTransparent className="size-3.5" />
                     {msg("optimization.blackbox.badge")}
                   </span>
                 ) : null}
@@ -1229,7 +1229,7 @@ export function OptimizationDetailView({
               {showLogsTab && (
                 <TabsTrigger value="logs" className={tabCls}>
                   {activeDetailTab === "logs" && <DetailTabUnderline />}
-                  <Terminal className="size-3.5" />
+                  <Scroll className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.18")}
                   {pingActive && <PingDot className="ms-1" />}
                 </TabsTrigger>

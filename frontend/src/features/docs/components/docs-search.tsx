@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowUpRight,
+  ArrowSquareOut,
   FileText,
   Hash,
   MagnifyingGlass,
@@ -384,7 +384,7 @@ export function DocsSearch({
                                 {isAsk ? (
                                   <PaperPlaneTilt className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
                                 ) : (
-                                  <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                                  <ArrowSquareOut className="size-3.5" aria-hidden="true" />
                                 )}
                               </span>
                             )}

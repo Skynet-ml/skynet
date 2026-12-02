@@ -5,7 +5,7 @@ import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
-import { CircleNotch, Globe, Lock, User, UserPlus, Users, X } from "@/shared/ui/icons";
+import { CircleNotch, Globe, Lock, ShareNetwork, User, UserPlus, X } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
@@ -218,7 +218,7 @@ export function DatasetShareDialog({
             onClick={() => handleOpenChange(true)}
             aria-label={msg("share.button")}
           >
-            <Users className="size-4" />
+            <ShareNetwork className="size-4" />
           </Button>
         </TooltipButton>
       )}

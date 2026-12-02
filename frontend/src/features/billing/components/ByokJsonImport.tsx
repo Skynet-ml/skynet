@@ -5,7 +5,7 @@ import * as React from "react";
 import {
   BracketsCurly,
   CaretDown,
-  CheckCircle,
+  Check,
   CircleNotch,
   Eraser,
   Lightbulb,
@@ -324,7 +324,7 @@ export function ByokJsonImport() {
                   disabled={!text.trim()}
                   aria-label={msg("settings.keys.json_validate")}
                 >
-                  <CheckCircle className="size-4" aria-hidden="true" />
+                  <Check className="size-4" aria-hidden="true" />
                 </Button>
               </TooltipButton>
             </div>
@@ -350,7 +350,7 @@ export function ByokJsonImport() {
               ) : (
                 <>
                   <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--success)]">
-                    <CheckCircle className="size-3.5 shrink-0" />
+                    <Check className="size-3.5 shrink-0" />
                     <span>
                       {formatMsg("settings.keys.json_valid", { count: result.connections.length })}
                     </span>

@@ -42,6 +42,9 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { RangeControl } = await import("./AnalyticsParts");
+const { useAnalyticsFilters } = await import("../hooks/use-analytics-filters");
+const { filterDateLabel } = await import("./AnalyticsFilterChips");
+type Filters = ReturnType<typeof useAnalyticsFilters>;
 
 after(() => dom.window.close());
 
@@ -59,7 +62,7 @@ void test("the calendar button opens the presets and a click picks that range", 
   await React.act(async () => {
     root.render(
       <TooltipProvider>
-        <RangeControl value="30d" onChange={(next) => calls.push(next)} />
+        <RangeControl value="30d" onPreset={(next) => calls.push(next)} onCustom={() => {}} />
       </TooltipProvider>,
     );
   });
@@ -76,5 +79,70 @@ void test("the calendar button opens the presets and a click picks that range", 
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
+  }
+});
+
+void test("a picked day sets a custom range in the filters and a preset clears it", async () => {
+  let filters: Filters | null = null;
+  function Harness() {
+    const f = useAnalyticsFilters();
+    filters = f;
+    return (
+      <RangeControl
+        value={f.range}
+        from={f.date}
+        to={f.dateTo}
+        onPreset={f.setRange}
+        onCustom={f.setCustomRange}
+      />
+    );
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => {
+    root.render(
+      <TooltipProvider>
+        <Harness />
+      </TooltipProvider>,
+    );
+  });
+  try {
+    await click(container.querySelector("button")!);
+    await React.act(async () => {
+      document.querySelector<HTMLButtonElement>('[role="radio"]')!.click();
+    });
+    assert.equal(filters!.range, "7d");
+    const fromPicker = document.querySelector<HTMLButtonElement>('button[aria-label="From"]')!;
+    await click(fromPicker);
+    const days = [...document.querySelectorAll<HTMLButtonElement>('[role="gridcell"]:not(:disabled)')];
+    await click(days[0]!);
+    const picked = filters!.date;
+    assert.match(picked ?? "", /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(filters!.range, "all");
+    assert.ok(filters!.dateTo != null && filters!.dateTo >= picked!);
+    assert.equal(filters!.hasFilters, true);
+
+    const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    assert.ok(radios.every((radio) => radio.getAttribute("aria-checked") !== "true"));
+    await click(radios[1]!);
+    assert.equal(filters!.range, "30d");
+    assert.equal(filters!.date, null);
+    assert.equal(filters!.dateTo, null);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("the date chip shows the picked days, also west of UTC", () => {
+  const previous = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  try {
+    assert.equal(filterDateLabel("2026-03-05", "2026-03-10", "en-US"), "Mar 5\u2009–\u200910, 2026");
+    assert.equal(filterDateLabel("2026-03-05", null, "en-US"), "Mar 5, 2026");
+    assert.equal(filterDateLabel(null, "2026-03-10", "en-US"), "… – Mar 10, 2026");
+  } finally {
+    process.env.TZ = previous;
   }
 });

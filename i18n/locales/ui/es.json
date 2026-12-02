@@ -802,7 +802,6 @@
   "optimization.blackbox.config.cases": "Casos",
   "optimization.blackbox.config.cases_count": "{n} casos",
   "optimization.blackbox.config.engine": "Motor",
-  "optimization.blackbox.config.intro": "La configuración de la ejecución tal como se envió: estrategia, motor, presupuesto, destino y evaluador.",
   "optimization.blackbox.config.reflection_model": "Modelo de optimización",
   "optimization.blackbox.config.scorer": "Evaluador",
   "optimization.blackbox.config.split": "División (entrenamiento / validación / prueba)",

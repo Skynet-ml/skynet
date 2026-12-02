@@ -12,7 +12,7 @@ import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { HarnessLogo } from "@/shared/ui/harness-logo";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ArrowCounterClockwise, CheckCircle, Coins, Gift, Info, Warning } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, Check, Coins, Gift, Info, Warning } from "@/shared/ui/icons";
 import { ComposerLoader } from "@/shared/ui/agent/composer-loader";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
@@ -246,7 +246,7 @@ function CodexCredits({
             )}
           >
             {success ? (
-              <CheckCircle className="size-4 shrink-0" aria-hidden="true" />
+              <Check className="size-4 shrink-0" aria-hidden="true" />
             ) : outcome === "error" ? (
               <Warning className="size-4 shrink-0" aria-hidden="true" />
             ) : null}

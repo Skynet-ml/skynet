@@ -1583,7 +1583,6 @@
   "optimization.blackbox.config.cases": "מקרים",
   "optimization.blackbox.config.cases_count": "{n} מקרים",
   "optimization.blackbox.config.engine": "מנוע",
-  "optimization.blackbox.config.intro": "הגדרות האופטימיזציה כפי שנשלחו: אסטרטגיה, מנוע, תקציב, יעד ומדד.",
   "optimization.blackbox.config.reflection_model": "מודל אופטימיזציה",
   "optimization.blackbox.config.scorer": "מדד",
   "optimization.blackbox.config.split": "חלוקה (אימון / ולידציה / מבחן)",

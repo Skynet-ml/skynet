@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Clock, TrendUp } from "@/shared/ui/icons";
+import { ClockCounterClockwise, TrendUp } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
 interface SearchSuggestionsProps {
@@ -57,7 +57,10 @@ export function SearchSuggestions({
               onClick={() => onSelect(q)}
               className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-start text-[13.5px] text-foreground/80 transition-colors cursor-pointer hover:bg-accent focus-visible:outline-none focus-visible:bg-accent"
             >
-              <Clock className="size-3.5 shrink-0 text-foreground/35" aria-hidden="true" />
+              <ClockCounterClockwise
+                className="size-3.5 shrink-0 text-foreground/35"
+                aria-hidden="true"
+              />
               <span className="min-w-0 truncate">{q}</span>
             </button>
           ))}
