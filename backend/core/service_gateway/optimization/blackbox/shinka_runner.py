@@ -117,6 +117,8 @@ _MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 _TOKEN_NAMES = ("prompt_tokens", "completion_tokens")
 _LANGUAGE = "markdown"
 _LANGUAGE_EXT = "md"
+# Upstream's default diff, full-rewrite and crossover shares, used only off the engine loop (SKY-1113).
+_UPSTREAM_PATCH_TYPE_PROBS = [0.6, 0.3, 0.1]
 _BLOCK_START = "<!-- EVOLVE-BLOCK-START -->"
 _BLOCK_END = "<!-- EVOLVE-BLOCK-END -->"
 _PART_PREFIX = "<!-- APP-PART "
@@ -724,17 +726,10 @@ def build_config(
         # The agent edits files itself, so the prompt it gets is built from a
         # full-rewrite prompt with the answer format stripped. On the engine
         # loop every new version is a harness step (SKY-1095). A step writes
-        # whole files, so the patch-type mix (patch_diff, patch_full,
-        # patch_cross, max_patch_attempts) does not apply; a follow-up issue
-        # refuses or removes those settings.
+        # whole files, so the request takes no patch-type mix (SKY-1113).
         patch_types, patch_type_probs = ["full"], [1.0]
     else:
-        patch_types = ["diff", "full", "cross"]
-        patch_type_probs = [
-            float(settings.get("patch_diff", 0.6)),
-            float(settings.get("patch_full", 0.3)),
-            float(settings.get("patch_cross", 0.1)),
-        ]
+        patch_types, patch_type_probs = ["diff", "full", "cross"], _UPSTREAM_PATCH_TYPE_PROBS
     evolution = {
         "task_sys_msg": system_message,
         "patch_types": patch_types,
@@ -743,7 +738,7 @@ def build_config(
         "max_patch_resamples": int(settings.get("max_patch_resamples", 3)),
         # A repository answer that only opens files spends an attempt; the
         # extra rounds keep those reads from eating the edit attempts.
-        "max_patch_attempts": int(settings.get("max_patch_attempts", 1)) + (shinka_bundle.OPEN_ROUNDS if repo else 0),
+        "max_patch_attempts": 1 + (shinka_bundle.OPEN_ROUNDS if repo else 0),
         "job_type": "local",
         "language": _LANGUAGE,
         "llm_models": models,
