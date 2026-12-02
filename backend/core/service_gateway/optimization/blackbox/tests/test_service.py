@@ -6,10 +6,12 @@ import json
 import logging
 import re
 import shlex
+import sys
 import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -68,9 +70,11 @@ from ..protocol import (
     NO_FEEDBACK_WARNING,
     RUN_FAILED_STATUS,
     UNSCORED,
+    BudgetExhaustedError,
     Candidate,
     EngineContext,
     EvalServer,
+    RepoSeed,
     Result,
     Task,
     candidate_key,
@@ -2561,6 +2565,64 @@ def test_a_repository_run_hands_the_files_proposer_and_its_setup_to_the_native_e
     assert built[0]["repo"]["file_proposer"] is True
     assert built[0]["repo"]["proposer_setup"] == setup
     assert built[0]["repo"]["proposer_mcp"] == servers
+
+
+def test_a_shinka_evolve_repository_run_without_a_proposer_entry_starts(
+    fake_lm: FakeReflectionLM, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service keeps the snapshot's own flag, so ShinkaEvolve passes its [proposer] entry check (SKY-1090).
+
+    The engine stops at its empty evaluation budget, the first check after the proposer checks.
+
+    Args:
+        fake_lm: Fake reflection model for the run.
+        tmp_path: Log folder for the run.
+        monkeypatch: The options capture.
+    """
+    built: list[dict[str, Any]] = []
+
+    def capture(**options: Any) -> NativeOptions:
+        """Keep the native options and stop the run.
+
+        Args:
+            **options: The options the service builds.
+
+        Raises:
+            _NativeOptionsBuiltError: Always, after it keeps the options.
+        """
+        built.append(options)
+        raise _NativeOptionsBuiltError
+
+    monkeypatch.setattr(service_mod, "NativeOptions", capture)
+    monkeypatch.setattr(service_mod, "native_runtime_unavailable_reason", lambda _runtime, _settings: None)
+    monkeypatch.setattr(service_mod, "gateway_from_settings", lambda _settings: _TEST_GATEWAY)
+    payload = _payload(strategy={"mode": "single", "engine": "shinka_evolve"}, max_cost_cents=100)
+    job = replace(
+        service_mod.job_spec_from_payload(payload),
+        target=BlackboxTarget(kind="repo", repo=BlackboxRepoSource(repository="o/r", editable_paths=["src"])),
+    )
+    with pytest.raises(_NativeOptionsBuiltError):
+        service_mod.run_job(
+            job,
+            _build_scorer(payload.scorer, job_id="job-shinka-repo"),
+            service_mod.legacy_case_splits(list(payload.cases or []), payload.seed),
+            artifact_id="job-shinka-repo",
+            started=time.perf_counter(),
+            progress_callback=None,
+            gepa_log_dir_path=str(tmp_path),
+            repo_snapshot={"chunks": []},
+        )
+    options = NativeOptions(**built[0])
+    assert options.repo is not None
+    assert options.repo["file_proposer"] is False
+    ctx: Any = SimpleNamespace(
+        call_model=lambda *args, **kwargs: None, native_options=options, repo_seed=RepoSeed(tree_id="seed")
+    )
+    engine = shinka_evolve_mod.ShinkaEvolveEngine(python=sys.executable)
+    empty: Any = SimpleNamespace(remaining=0)
+
+    with pytest.raises(BudgetExhaustedError):
+        engine.run(Task(seed_candidate="seed"), empty, ctx)
 
 
 def test_a_run_where_every_case_scores_a_valid_zero_succeeds(
