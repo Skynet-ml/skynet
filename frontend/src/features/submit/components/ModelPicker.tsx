@@ -17,7 +17,6 @@ import {
   Stack,
   Timer,
   Warning,
-  Lightning,
 } from "@/shared/ui/icons";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 

@@ -18,7 +18,6 @@ import {
   Key,
   Lock,
   Package,
-  Plant,
   Repeat,
   Robot,
   RocketLaunch,

@@ -558,10 +558,12 @@ function NodeBody({
         {(view.kind === "rejected" || view.pending !== null || promptEntries.length > 0) &&
         !replayHidesFiles(blackbox.isRepository === true, promptEntries.length > 0, replay.shows) ? (
           <Section
-            title={msg(versionTitleKey)}
+            // The file browser carries its own context; a kind word above it
+            // would only mislabel a whole repository.
+            title={repoBrowser && view.kind !== "rejected" ? undefined : msg(versionTitleKey)}
             info={msg(versionInfoKey)}
             action={
-              promptEntries.length > 0 && (hasParent || canPreview) ? (
+              promptEntries.length > 0 && !repoBrowser && (hasParent || canPreview) ? (
                 <PromptViewToggle
                   view={effectiveView}
                   onChange={setPromptViewMode}
@@ -580,6 +582,8 @@ function NodeBody({
                     : "trajectory.blackbox.rejected.unavailable",
                 )}
               />
+            ) : repoBrowser ? (
+              repoBrowser(view.prompt, view.parentPrompt)
             ) : (
               <div className="space-y-2">
                 {blackboxParts.map((part) => (
