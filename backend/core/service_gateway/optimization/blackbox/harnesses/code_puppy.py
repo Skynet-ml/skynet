@@ -74,10 +74,10 @@ _USAGE_FILE = '"$_cp_dir/usage.json"'
 # ``$XDG_CACHE_HOME/code_puppy/autosaves``; the usage file gives the tokens and
 # one Pi ``tool_execution_start`` line per tool call, so the bridge's cost and
 # tool-call stops read them. The answer line comes first, because a stop
-# signals the whole group while the script prints. The step's file writer
-# replaces the gateway URL in each launch file, and this script must not
-# change, so it runs inline (``python3 -I -c '...'``) and not from ``files``.
-# It must hold no single quote.
+# signals the whole group while the script prints. A script in ``files`` would
+# sit in the harness folder, which is inside the repository, and Code Puppy can
+# edit it before the script runs to fake the usage, cost and tool-call lines.
+# So it runs inline (``python3 -I -c '...'``) and must hold no single quote.
 CODE_PUPPY_TO_PI = """import glob
 import json
 import os
