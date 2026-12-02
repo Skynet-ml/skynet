@@ -60,13 +60,26 @@ SWE_AGENT_EXCLUDE_NEWER = "2026-10-01T00:00:00Z"
 # harness step's rewrite of launch files reaches it. The path is relative to
 # ``$APP_HARNESS_DIR``, under the step's lab folder (SKY-1090).
 SWE_AGENT_BASE_URL_FILE = "swe_agent/base_url"
-# SWE-agent 1.1.0 installs its tools under /root/tools and writes /root/state.json
-# and /root/model.patch, all hard-coded. Without a writable /root it fails deep
-# in its tool setup, so the run stops first with a clear message.
-SWE_AGENT_ROOT_GUARD = (
-    "[ -w /root ] || { echo 'swe_agent: SWE-agent 1.1.0 needs a writable /root for its tools' >&2; exit 1; }"
-)
 _HOME = '"$HOME/.local/share/swe-agent"'
+# SWE-agent 1.1.0 hard-codes /root for its tools (/root/tools), its state
+# (/root/state.json, /root/.swe-agent-env), its patch copies and the .bashrc its
+# shell sources, and no setting moves them. A box's /root is read-only or not
+# the box user's, so the install rewrites every "/root/" in the clone's Python
+# and tool scripts to ``"$h/home/"``, a folder in the install (SKY-1112). The
+# script takes the clone and the home as arguments and works on bytes, so files
+# that are not UTF-8 stay as they are.
+_REWRITE_ROOT = (
+    "import pathlib, sys\n"
+    "src, home = pathlib.Path(sys.argv[1]), sys.argv[2].encode() + b'/'\n"
+    "for f in [*(src / 'sweagent').rglob('*'), *(src / 'tools').rglob('*')]:\n"
+    "    if f.is_file() and not f.is_symlink() and b'/root/' in (data := f.read_bytes()):\n"
+    "        f.write_bytes(data.replace(b'/root/', home))\n"
+)
+# Without that folder SWE-agent fails deep in its tool setup, so the run stops
+# first with a clear message. It needs ``h`` set to the install folder.
+SWE_AGENT_HOME_GUARD = (
+    '{ [ -w "$h/home" ] || { echo "swe_agent: SWE-agent needs a writable home at $h/home" >&2; exit 1; }; }'
+)
 _VENV_PYTHON = '"$HOME/.local/share/swe-agent/venv/bin/python"'
 # SWE-agent sends an ``openai/`` model to the ``api_base`` through LiteLLM; the
 # gateway receives the id after the prefix.
@@ -134,9 +147,11 @@ def _swe_agent_install() -> str:
 
     Returns:
         The shell command. It clones the tag at depth 1, checks the commit,
-        and installs the clone editable, with pinned LiteLLM and SWE-ReX, into
-        a uv venv. SWE-agent finds its config and tool bundles relative to its
-        source folder, so a plain install from the clone cannot start.
+        rewrites the clone's ``/root`` paths to ``"$h/home"``, and installs
+        the clone editable, with pinned LiteLLM and SWE-ReX, into a uv venv.
+        SWE-agent finds its config and tool bundles relative to its source
+        folder, so a plain install from the clone cannot start. An install
+        without that home, from before the rewrite, does not pass the check.
         It removes the partial install folder and exits non-zero when a step
         fails.
     """
@@ -149,13 +164,15 @@ def _swe_agent_install() -> str:
     # trap it would delete the install when the script exits.
     return (
         f'export PATH="$HOME/.local/bin:$PATH"; h={_HOME}; '
-        f"{check} || {{ r=0; "
+        f'{{ [ -f "$h/home/.bashrc" ] && {check}; }} || {{ r=0; '
         "{ command -v uv >/dev/null 2>&1 || "
         f"curl -LsSf https://astral.sh/uv/{SWE_AGENT_UV_VERSION}/install.sh | sh; }} && "
         'rm -rf "$h" && mkdir -p "$h" && '
         f'git -c advice.detachedHead=false clone -q --depth 1 --branch v{SWE_AGENT_VERSION} {SWE_AGENT_REPO_URL} "$h/src" && '
         f'[ "$(git -C "$h/src" rev-parse HEAD)" = {SWE_AGENT_COMMIT} ] && '
         f'uv venv -q --python {SWE_AGENT_PYTHON} "$h/venv" && '
+        f'"$h/venv/bin/python" -I -c {shlex.quote(_REWRITE_ROOT)} "$h/src" "$h/home" && '
+        'mkdir -p "$h/home" && : > "$h/home/.bashrc" && '
         f'uv pip install -q --python "$h/venv/bin/python" --exclude-newer {SWE_AGENT_EXCLUDE_NEWER} '
         f'-e "$h/src" swe-rex=={SWE_AGENT_SWEREX_VERSION} litellm=={SWE_AGENT_LITELLM_VERSION} >/dev/null || r=$?; '
         '[ "$r" -eq 0 ] || { rm -rf "$h"; exit "$r"; }; } '
@@ -222,12 +239,11 @@ def _swe_agent_launch(model: str, gateway: GatewayConfig, *, reasoning_effort: s
         ServiceError: When the effort level is not in :data:`SWE_AGENT_EFFORTS`.
     """
     run_command = (
-        f"{SWE_AGENT_ROOT_GUARD}; "
-        f"h={_HOME} && {_temp_root('d', 'swe_agent')} && "
+        f"h={_HOME} && {SWE_AGENT_HOME_GUARD} && {_temp_root('d', 'swe_agent')} && "
         f"{{ {_SNAPSHOT_WORKSPACE}; }} && "
         # SWE-agent reads these fixed paths again when a submission fails, so a
         # copy from an earlier run in a reused sandbox must not stand in.
-        "{ rm -f /root/model.patch /root/state.json 2>/dev/null || :; } && "
+        '{ rm -f "$h/home/model.patch" "$h/home/state.json" 2>/dev/null || :; } && '
         f'{{ if [ -f AGENTS.md ]; then cat AGENTS.md; echo; fi; cat "${ENV_PROMPT_FILE}"; }} > "$d/problem.md" && '
         ': > "$d/empty.env" && '
         "{ status=0; "

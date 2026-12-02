@@ -17,6 +17,7 @@ from .base import (
     ENV_HARNESS_DIR,
     ENV_MODEL,
     ENV_PROMPT_FILE,
+    UV_HARNESS_WHEELS,
     GatewayConfig,
     HarnessLaunch,
     _base_env,
@@ -40,18 +41,18 @@ _REQUIRES_PYTHON = ">=3.12,<3.15"
 # never enters the repository tree (SKY-1090).
 RUNNER_FILE = "openhands_sdk/run_agent.py"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
-_RUNNER = f'uv run --quiet --script "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
+_RUNNER = f'uv run --quiet {UV_HARNESS_WHEELS} --script "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
 # ``harness_entry`` runs the install before it writes the launch files under
 # ``$APP_HARNESS_DIR``, so the probe resolves the script's pins
 # without the runner file. ``--version`` lands in ``sys.argv`` and is ignored.
 _SDK_ENV = (
     f"--no-project --python {shlex.quote(_REQUIRES_PYTHON)} "
     + " ".join(f"--with {pin}" for pin in _SCRIPT_PINS)
-    + " python -c "
+    + f" {UV_HARNESS_WHEELS} python -c "
     + shlex.quote('import importlib.metadata as m; print(m.version("openhands-sdk"))')
 )
 # The check never downloads: in open mode the install has warmed the uv cache,
-# and a protected image must already carry it.
+# and in a protected box uv resolves the pins from the image's wheel folder.
 _PROBE = f"uv run --quiet --offline {_SDK_ENV}"
 # The harness step exports the protected env, UV_OFFLINE included, before the
 # install. The warm step must download, so it clears that one name.
