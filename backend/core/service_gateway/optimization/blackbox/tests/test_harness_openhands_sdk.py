@@ -12,7 +12,7 @@ import pytest
 
 from core.exceptions import ServiceError
 
-from ..harness import GatewayConfig
+from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_pi_output
 from ..harnesses import REGISTRY
 from ..harnesses.base import _version_check
@@ -24,8 +24,8 @@ from ..harnesses.openhands_sdk import (
     RUNNER_FILE,
     SPEC,
 )
+from .test_harness_openhands import _BOX_KEY, _BOX_URL, _GATEWAY, _run_entry
 
-_GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 _DIRECT_KEYS = (
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
@@ -204,26 +204,40 @@ def _fake_sdk(root: Path) -> Path:
     return root
 
 
-def _run_runner(tmp_path: Path, launch_files: dict[str, str], **env: str) -> subprocess.CompletedProcess:
+def _run_runner(
+    tmp_path: Path, launch_files: dict[str, str], env: dict[str, str], workspace_files: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     """Run the generated runner with the current Python against the fake SDK.
 
+    The launch files go into the harness folder, as the harness step writes them, and the
+    runner starts in the workspace.
+
     Args:
-        tmp_path: Test directory; the workspace and fake SDK live under it.
-        launch_files: Generated launch files to write into the workspace.
-        **env: Extra environment variables.
+        tmp_path: Test directory; the workspace, harness folder and fake SDK live under it.
+        launch_files: Generated launch files to write into the harness folder.
+        env: Extra environment variables.
+        workspace_files: Files to write into the workspace.
 
     Returns:
         The finished process.
     """
     workspace = tmp_path / "ws"
-    for name, content in launch_files.items():
-        path = workspace / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
+    workspace.mkdir(exist_ok=True)
+    harness_dir = tmp_path / "harness"
+    for root, files in ((harness_dir, launch_files), (workspace, workspace_files or {})):
+        for name, content in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
     return subprocess.run(
-        [sys.executable, RUNNER_FILE],
+        [sys.executable, str(harness_dir / RUNNER_FILE)],
         cwd=workspace,
-        env={"PATH": os.defpath, "PYTHONPATH": str(_fake_sdk(tmp_path / "fake")), **env},
+        env={
+            "PATH": os.defpath,
+            "PYTHONPATH": str(_fake_sdk(tmp_path / "fake")),
+            "APP_HARNESS_DIR": str(harness_dir),
+            **env,
+        },
         capture_output=True,
         text=True,
         timeout=30,
@@ -253,7 +267,9 @@ def test_launch_routes_through_the_gateway_without_a_direct_key() -> None:
     assert launch.env["OPENHANDS_SUPPRESS_BANNER"] == "1"
     assert ENV_REASONING_EFFORT not in launch.env
     assert list(launch.files) == [RUNNER_FILE]
-    assert launch.run_command == f'PATH="$HOME/.local/bin:$PATH" uv run --quiet --script {RUNNER_FILE}'
+    assert (
+        launch.run_command == f'PATH="$HOME/.local/bin:$PATH" uv run --quiet --script "$APP_HARNESS_DIR/{RUNNER_FILE}"'
+    )
     assert _GATEWAY.api_key not in launch.run_command
     assert launch.instructions_file == "AGENTS.md"
 
@@ -323,7 +339,7 @@ def test_runner_sends_the_effort_in_the_extra_body_for_gpt5_ids(tmp_path: Path, 
     record = tmp_path / "record.json"
 
     result = _run_runner(
-        tmp_path, launch.files, **{**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)}
+        tmp_path, launch.files, {**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)}
     )
 
     assert result.returncode == 0, result.stderr
@@ -344,7 +360,7 @@ def test_runner_sends_no_effort_without_a_choice(tmp_path: Path) -> None:
     record = tmp_path / "record.json"
 
     result = _run_runner(
-        tmp_path, launch.files, **{**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)}
+        tmp_path, launch.files, {**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)}
     )
 
     assert result.returncode == 0, result.stderr
@@ -414,7 +430,7 @@ def test_runner_sends_the_turn_to_the_gateway_and_prints_a_pi_event(tmp_path: Pa
     result = _run_runner(
         tmp_path,
         launch.files,
-        **{
+        {
             **launch.env,
             "ASCENT_TASK": str(prompt),
             "OPENAI_API_KEY": "leaked-direct-key",
@@ -449,12 +465,14 @@ def test_runner_sends_the_turn_to_the_gateway_and_prints_a_pi_event(tmp_path: Pa
     assert seen["banner_off"] == "1"
     assert seen["ambient_plugins"] == {}
     assert seen["workspace"] == str(workspace)
-    assert Path(seen["scratch"]).resolve().is_relative_to(workspace / ".app/openhands_sdk")
+    state = (tmp_path / "harness/openhands_sdk").resolve()
+    assert Path(seen["scratch"]).resolve().is_relative_to(state)
     assert not Path(seen["scratch"]).exists()
-    assert Path(seen["persistence_dir"]).is_relative_to(workspace / ".app/openhands_sdk")
+    assert Path(seen["persistence_dir"]).resolve().is_relative_to(state)
     assert seen["persistence_files"] == []
     assert not Path(seen["persistence_dir"]).exists()
-    assert list((workspace / ".app/openhands_sdk").iterdir()) == [workspace / RUNNER_FILE]
+    assert [path.name for path in state.iterdir()] == ["run_agent.py"]
+    assert list(workspace.iterdir()) == []
     assert parse_pi_output(result.stdout) == ("answer to Fix the bug.", {"input_tokens": 11, "output_tokens": 7})
     assert result.stdout.strip().count("\n") == 0
 
@@ -473,8 +491,9 @@ def test_runner_gives_the_candidate_instructions_to_the_agent(tmp_path: Path) ->
 
     result = _run_runner(
         tmp_path,
-        {**launch.files, launch.instructions_file: candidate},
-        **{**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)},
+        launch.files,
+        {**launch.env, "ASCENT_TASK": str(prompt), "FAKE_SDK_RECORD": str(record)},
+        {launch.instructions_file: candidate},
     )
 
     assert result.returncode == 0, result.stderr
@@ -492,25 +511,25 @@ def test_runner_refuses_without_the_gateway_token(tmp_path: Path) -> None:
     launch = SPEC.launch("m", _GATEWAY)
     record = tmp_path / "record.json"
 
-    result = _run_runner(
-        tmp_path, launch.files, **{**launch.env, "ASCENT_MODEL_KEY": "", "FAKE_SDK_RECORD": str(record)}
-    )
+    result = _run_runner(tmp_path, launch.files, {**launch.env, "ASCENT_MODEL_KEY": "", "FAKE_SDK_RECORD": str(record)})
 
     assert result.returncode != 0
     assert "gateway" in result.stderr
     assert not record.exists()
-    assert list((tmp_path / "ws/.app/openhands_sdk").iterdir()) == [tmp_path / "ws" / RUNNER_FILE]
+    assert [path.name for path in (tmp_path / "harness/openhands_sdk").iterdir()] == ["run_agent.py"]
+    assert list((tmp_path / "ws").iterdir()) == []
 
 
-# A fake uv that refuses the workspace script, needs the exact pins, and
-# answers an offline run only from a warmed cache (the marker file).
+# A fake uv that refuses any ``--script`` run (the runner file does not exist
+# yet), needs the exact pins, answers an offline run only from a warmed cache
+# (the marker file), and, like uv, cannot warm the cache while UV_OFFLINE is set.
 _FAKE_UV = """#!/bin/sh
 case " $* " in *" --script "*) echo "no such script" >&2; exit 2;; esac
 case " $* " in *" --no-project "*) ;; *) exit 3;; esac
 case " $* " in *" --with openhands-sdk==1.61.0 "*) ;; *) exit 4;; esac
 case " $* " in
   *" --offline "*) test -f "$FAKE_UV_CACHE" || exit 5;;
-  *) : > "$FAKE_UV_CACHE";;
+  *) test -z "$UV_OFFLINE" || exit 6; : > "$FAKE_UV_CACHE";;
 esac
 echo 1.61.0
 """
@@ -522,3 +541,58 @@ def test_recorded_output_sample_parses_to_the_final_answer_and_usage() -> None:
         "Fixed the off-by-one in pager.py; tests pass.",
         {"input_tokens": 9120, "output_tokens": 733},
     )
+
+
+def test_harness_entry_writes_the_runner_under_the_harness_folder(tmp_path: Path) -> None:
+    """The entry has the install line, puts the runner with the box URL in the harness folder and maps the effort.
+
+    Args:
+        tmp_path: Test directory; the repository root and the harness folder live under it.
+    """
+    script, env = _run_entry(SPEC, tmp_path, "high")
+
+    assert _GATEWAY.api_key not in script
+    assert _GATEWAY.url not in env.values()
+    assert env["ASCENT_MODEL_URL"] == _BOX_URL
+    assert env["ASCENT_MODEL_KEY"] == _BOX_KEY
+    assert list((tmp_path / "repo").iterdir()) == []
+    runner = (tmp_path / "harness" / RUNNER_FILE).read_text()
+    assert f"GATEWAY_URL = {_BOX_URL!r}" in runner
+    assert '--script "$APP_HARNESS_DIR/openhands_sdk/run_agent.py"' in script
+    assert env[ENV_REASONING_EFFORT] == "high"
+    assert env["UV_OFFLINE"] == "1"
+    with pytest.raises(ServiceError, match="OpenHands SDK"):
+        harness_entry(SPEC, "m", _GATEWAY, "ultra")
+
+
+def test_install_warms_the_cache_although_the_step_exports_uv_offline(tmp_path: Path) -> None:
+    """The harness step exports ``UV_OFFLINE=1`` before the install, and the warm step still downloads.
+
+    Args:
+        tmp_path: Test directory; the fake ``uv`` and its cache marker live under it.
+    """
+    bin_dir = tmp_path / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "uv").write_text(_FAKE_UV)
+    (bin_dir / "uv").chmod(0o755)
+    cache = tmp_path / "uv-cache"
+
+    install = SPEC.launch("m", _GATEWAY).install_command
+    assert install is not None
+
+    result = subprocess.run(
+        ["bash", "-c", install],
+        env={"PATH": os.defpath, "HOME": str(tmp_path), "UV_OFFLINE": "1", "FAKE_UV_CACHE": str(cache)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert cache.exists()
+
+
+def test_launch_reads_the_harness_folder_so_staging_and_the_step_accept_it() -> None:
+    """The OpenHands SDK launch reads ``$APP_HARNESS_DIR``, so staging and the harness step accept the harness (SKY-1090)."""
+    assert reads_harness_dir(SPEC)

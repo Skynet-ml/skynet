@@ -12,7 +12,16 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_OPENHANDS_SDK
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import ENV_API_KEY, ENV_MODEL, ENV_PROMPT_FILE, GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import (
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_MODEL,
+    ENV_PROMPT_FILE,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _version_check,
+)
 
 HARNESS_ID = BLACKBOX_HARNESS_OPENHANDS_SDK
 OPENHANDS_SDK_VERSION = "1.61.0"
@@ -27,11 +36,13 @@ _SCRIPT_PINS = (
 _UV_PIN = "uv==0.13.11"
 # openhands-sdk 1.61.0 requires Python 3.12 or newer.
 _REQUIRES_PYTHON = ">=3.12,<3.15"
-RUNNER_FILE = ".app/openhands_sdk/run_agent.py"
+# Relative to ``$APP_HARNESS_DIR``, under the step's lab folder, so the runner
+# never enters the repository tree (SKY-1090).
+RUNNER_FILE = "openhands_sdk/run_agent.py"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
-_RUNNER = f"uv run --quiet --script {RUNNER_FILE}"
-# The native proposer bootstrap checks and installs the harness before any
-# launch file is in the workspace, so the probe resolves the script's pins
+_RUNNER = f'uv run --quiet --script "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
+# ``harness_entry`` runs the install before it writes the launch files under
+# ``$APP_HARNESS_DIR``, so the probe resolves the script's pins
 # without the runner file. ``--version`` lands in ``sys.argv`` and is ignored.
 _SDK_ENV = (
     f"--no-project --python {shlex.quote(_REQUIRES_PYTHON)} "
@@ -42,7 +53,9 @@ _SDK_ENV = (
 # The check never downloads: in open mode the install has warmed the uv cache,
 # and a protected image must already carry it.
 _PROBE = f"uv run --quiet --offline {_SDK_ENV}"
-_WARM = f"uv run --quiet {_SDK_ENV}"
+# The harness step exports the protected env, UV_OFFLINE included, before the
+# install. The warm step must download, so it clears that one name.
+_WARM = f"env -u UV_OFFLINE uv run --quiet {_SDK_ENV}"
 ENV_REASONING_EFFORT = "OPENHANDS_SDK_REASONING_EFFORT"
 INSTRUCTIONS_FILE = "AGENTS.md"
 # The provider-neutral values that ``LLM.reasoning_effort`` documents in
@@ -98,7 +111,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-STATE_DIR = Path({state_dir!r})
+# The state stays in the harness folder, under the step's lab folder, so it
+# never enters the repository tree (SKY-1090).
+STATE_DIR = Path(os.environ[{env_harness_dir!r}]) / {state_dir!r}
 # The SDK reads saved LLM profiles, SOUL.md and other user state from
 # ~/.openhands, and freezes that folder when it is imported. A saved vision
 # profile adds a tool that calls the profile's own base URL and key, not the
@@ -274,9 +289,8 @@ def _gateway_url(gateway: GatewayConfig) -> str:
 def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
     """Return the pinned uv script that runs the SDK against ``gateway_url``.
 
-    The URL sits in the script text, not the env, so the protected relay
-    rewrite of generated files points it at the sandbox-local mailbox. The
-    MCP urls sit there too, for the same reason.
+    The URL sits in the script text, not the env, so the harness step fills it
+    with ``$ASCENT_MODEL_URL`` at run time. The MCP urls sit there too.
 
     Args:
         gateway_url: Validated gateway base URL.
@@ -293,7 +307,8 @@ def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
         dependencies="\n".join(f'#   "{pin}",' for pin in _SCRIPT_PINS),
         requires_python=_REQUIRES_PYTHON,
         gateway_url=gateway_url,
-        state_dir=".app/openhands_sdk",
+        env_harness_dir=ENV_HARNESS_DIR,
+        state_dir="openhands_sdk",
         env_api_key=ENV_API_KEY,
         env_model=ENV_MODEL,
         env_prompt_file=ENV_PROMPT_FILE,

@@ -26,6 +26,7 @@ from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
 from .base import (
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_MODEL,
     ENV_PROMPT_FILE,
     GatewayConfig,
@@ -46,13 +47,15 @@ OPENHANDS_LITELLM_VERSION = "1.80.10"
 OPENHANDS_PYTHON = "3.12"
 OPENHANDS_UV_VERSION = "0.13.11"
 OPENHANDS_VENV = '"$HOME/.local/share/openhands-venv"'
-# The gateway URL lives in this file rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches it.
-OPENHANDS_BASE_URL_FILE = ".app/openhands/base_url"
-# The [proposer] MCP servers, for the same relay rewrite. The run copies the
-# file to the ``--config-file`` path, whose ``[mcp]`` section OpenHands 1.6.0
-# reads (core/config/utils.py ``load_from_toml``).
-OPENHANDS_MCP_CONFIG_FILE = ".app/openhands/config.toml"
+# The gateway URL lives in this file rather than on the command line, so the
+# harness step's rewrite of launch files reaches it. Launch file paths are
+# relative to ``$APP_HARNESS_DIR``, under the lab folder, so no config enters
+# the repository tree (SKY-1090).
+OPENHANDS_BASE_URL_FILE = "openhands/base_url"
+# The [proposer] MCP servers, for the same rewrite. The run copies the file to
+# the ``--config-file`` path, whose ``[mcp]`` section OpenHands 1.6.0 reads
+# (core/config/utils.py ``load_from_toml``).
+OPENHANDS_MCP_CONFIG_FILE = "openhands/config.toml"
 # OpenHands runs on LiteLLM, which routes an ``openai/`` model to the
 # OpenAI-style base URL; the gateway receives the id after the prefix.
 _LITELLM_PREFIX = "openai/"
@@ -135,9 +138,8 @@ def _openhands_install() -> str:
         ``$HOME/.local/bin`` and logs the version that will run. It exits
         non-zero when a step fails.
     """
-    # The bootstrap runs this inside its own ``set -eu`` script, where a
-    # failure inside an ``||`` list does not stop the script, so the step
-    # exits with the failed status itself.
+    # ``harness_entry`` runs this as ``{ ...; } || exit $?`` with no ``set -e``,
+    # so each guard exits with the failed status itself.
     return (
         f'export PATH={_LOCAL_BIN}:"$PATH"; '
         f"{_version_check('openhands', OPENHANDS_VERSION)} || "
@@ -242,7 +244,7 @@ def _openhands_launch(
     mcp_setup = ""
     if mcp_servers:
         files[OPENHANDS_MCP_CONFIG_FILE] = _openhands_mcp_config(gateway.url, mcp_servers)
-        mcp_setup = f'cp {OPENHANDS_MCP_CONFIG_FILE} "$OPENHANDS_ROOT/config.toml" && '
+        mcp_setup = f'cp "${ENV_HARNESS_DIR}/{OPENHANDS_MCP_CONFIG_FILE}" "$OPENHANDS_ROOT/config.toml" && '
     run_command = (
         f'export PATH={_LOCAL_BIN}:"$PATH" && '
         f"{_temp_root('OPENHANDS_ROOT', 'openhands')} && "
@@ -250,7 +252,7 @@ def _openhands_launch(
         f"{mcp_setup}"
         f"{{ if [ -f {_INSTRUCTIONS_FILE} ]; then cat {_INSTRUCTIONS_FILE}; printf '\\n\\n'; fi; "
         f'cat "${ENV_PROMPT_FILE}"; }} > "$OPENHANDS_ROOT/task.md" && '
-        f'LLM_BASE_URL="$(cat {OPENHANDS_BASE_URL_FILE})" LLM_API_KEY="${ENV_API_KEY}" '
+        f'LLM_BASE_URL="$(cat "${ENV_HARNESS_DIR}/{OPENHANDS_BASE_URL_FILE}")" LLM_API_KEY="${ENV_API_KEY}" '
         f'LLM_MODEL="{_LITELLM_PREFIX}${ENV_MODEL}" '
         'FILE_STORE_PATH="$OPENHANDS_ROOT/store" CACHE_DIR="$OPENHANDS_ROOT/cache" '
         'SANDBOX_VOLUMES="$PWD:/workspace:rw" USER="$(id -un)" HOME="$OPENHANDS_ROOT/home" TMPDIR="$OPENHANDS_ROOT/tmp" '
