@@ -16,6 +16,7 @@ from ..harnesses import REGISTRY
 from ..harnesses.aider import (
     _SNAPSHOT_UNTRACKED_WORKSPACE,
     AIDER_CONFIG_FILE,
+    AIDER_HIDDEN_FILES_NOTE,
     AIDER_REPO_CONFIG_FILES,
     AIDER_VERSION,
     SPEC,
@@ -47,7 +48,7 @@ def test_config_lives_in_the_harness_folder_and_routes_to_the_gateway() -> None:
     assert launch.env["ASCENT_MODEL_KEY"] == "secret-key"
     assert (
         'OPENAI_API_KEY="$ASCENT_MODEL_KEY" aider --config "$APP_HARNESS_DIR/aider/aider.conf.yml" '
-        '--openai-api-key "$ASCENT_MODEL_KEY" --model "openai/$ASCENT_MODEL" --message-file "$ASCENT_TASK" )'
+        '--openai-api-key "$ASCENT_MODEL_KEY" --model "openai/$ASCENT_MODEL" --message-file "$_aider_task" )'
     ) in launch.run_command
     assert launch.install_command is not None
     assert f"aider-chat=={AIDER_VERSION}" in launch.install_command
@@ -95,14 +96,16 @@ _SHELLS = [shell for shell in ("sh", "bash", "dash") if shutil.which(shell)]
 
 
 # Records what Aider would see: which repository config files exist, the key
-# flag and the key in the environment. It fails, so the test also covers the
-# restore after a failed run.
+# flag, the key in the environment and (in ``$HOME/seen-task.md``) the task
+# text. It fails, so the tests also cover the restore after a failed run.
+_TASK = "Fix the failing test.\n"
 _FAKE_AIDER = """#!/bin/sh
 for f in .env .aider.conf.yml .aider.model.settings.yml .aider.model.metadata.json; do
   [ -e "$f" ] && echo "seen $f"
 done
 while [ $# -gt 0 ]; do
   [ "$1" = --openai-api-key ] && echo "flag $2"
+  [ "$1" = --message-file ] && cp "$2" "$HOME/seen-task.md"
   shift
 done
 echo "env $OPENAI_API_KEY"
@@ -131,6 +134,7 @@ def _run_aider_step(
     fake.parent.mkdir(parents=True)
     fake.write_text(fake_aider)
     fake.chmod(0o755)
+    (home / "task.md").write_text(_TASK)
     env = {
         "PATH": os.environ.get("PATH", os.defpath),
         "HOME": str(home),
@@ -138,7 +142,7 @@ def _run_aider_step(
         "APP_HARNESS_DIR": str(harness_dir),
         "ASCENT_MODEL_KEY": "gateway-key",
         "ASCENT_MODEL": "m",
-        "ASCENT_TASK": str(workspace / "task.md"),
+        "ASCENT_TASK": str(home / "task.md"),
     }
     return subprocess.run(
         [shell, "-c", SPEC.launch("m", _GATEWAY).run_command],
@@ -178,6 +182,55 @@ def test_repository_config_files_stay_away_from_aider_and_come_back_unchanged(tm
     assert result.stdout.splitlines() == ["flag gateway-key", "env gateway-key"]
     assert {name: (workspace / name).read_text() for name in originals} == originals
     assert list(stale.iterdir()) == []
+    assert result.stderr.splitlines()[-1:] == [
+        "aider: discarded the changes to .env, which Skynet hides during the run"
+    ]
+    assert "repo-key" not in result.stderr
+    assert "agent wrote this" not in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_the_task_text_names_the_hidden_files(tmp_path: Path) -> None:
+    """Aider's task text starts with a note that names the hidden files, then holds the task unchanged."""
+    workspace, home = tmp_path / "repo", tmp_path / "home"
+    workspace.mkdir()
+    (workspace / ".env").write_text("A=1\n")
+    (workspace / ".aider.conf.yml").write_text("lint: true\n")
+
+    result = _run_aider_step(workspace, home)
+
+    assert result.returncode == 3, result.stderr
+    assert (home / "seen-task.md").read_text() == (
+        f"{AIDER_HIDDEN_FILES_NOTE[0]} .env .aider.conf.yml\n{AIDER_HIDDEN_FILES_NOTE[1]}\n\n{_TASK}"
+    )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_without_repository_config_the_task_and_new_files_stay_as_they_are(tmp_path: Path) -> None:
+    """With no hidden file, Aider gets the task as given, and a new ``.env`` it writes stays with no warning."""
+    workspace, home = tmp_path / "repo", tmp_path / "home"
+    workspace.mkdir()
+
+    result = _run_aider_step(workspace, home)
+
+    assert result.returncode == 3, result.stderr
+    assert (home / "seen-task.md").read_text() == _TASK
+    assert (workspace / ".env").read_text() == "agent wrote this\n"
+    assert "discarded" not in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_an_unchanged_copy_gives_no_warning(tmp_path: Path) -> None:
+    """A file that the agent writes with the original contents gives no warning."""
+    workspace, home = tmp_path / "repo", tmp_path / "home"
+    workspace.mkdir()
+    (workspace / ".env").write_text("KEEP=1\n")
+
+    result = _run_aider_step(workspace, home, "#!/bin/sh\nprintf 'KEEP=1\\n' > .env\n")
+
+    assert result.returncode == 0, result.stderr
+    assert (workspace / ".env").read_text() == "KEEP=1\n"
+    assert "discarded" not in result.stderr
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")

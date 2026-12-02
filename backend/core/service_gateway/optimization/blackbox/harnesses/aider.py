@@ -9,6 +9,7 @@ file, and keeps its own plain transcript format.
 from __future__ import annotations
 
 import json
+import shlex
 
 from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
@@ -58,17 +59,36 @@ _SNAPSHOT_UNTRACKED_WORKSPACE = (
 # harness folder and puts them back when Aider stops, also after a failure or a
 # stop signal, so the version tree does not change (SKY-1099). The folder is
 # emptied first, so a file left by a killed run never enters the repository.
+# The other harnesses can edit these files, so the task text tells Aider which
+# ones are hidden, and the restore names on stderr each file whose changes it
+# drops. ``cmp`` can be missing from an image; then every dropped copy counts
+# as changed. The warning never prints file contents: ``.env`` holds secrets.
 AIDER_REPO_CONFIG_FILES = (".env", ".aider.conf.yml", ".aider.model.settings.yml", ".aider.model.metadata.json")
+AIDER_TASK_FILE = "aider/task.md"
+AIDER_HIDDEN_FILES_NOTE = (
+    "Note: Skynet hides these repository files from you for this run:",
+    "You cannot read them, and Skynet discards any change you make to them when the run ends.",
+)
 _HIDDEN_DIR = f'"${ENV_HARNESS_DIR}/aider/repo-files"'
 _HIDE_REPO_CONFIG = (
     f"rm -rf {_HIDDEN_DIR} && mkdir -p {_HIDDEN_DIR} || exit 1; "
     "_aider_restore() { "
     f"for _f in {' '.join(AIDER_REPO_CONFIG_FILES)}; do "
     f'if [ -e {_HIDDEN_DIR}/"$_f" ] || [ -L {_HIDDEN_DIR}/"$_f" ]; then '
+    'if { [ -e "./$_f" ] || [ -L "./$_f" ]; } '
+    f'&& ! cmp -s {_HIDDEN_DIR}/"$_f" "./$_f" 2>/dev/null; then '
+    'echo "aider: discarded the changes to $_f, which Skynet hides during the run" >&2; fi; '
     f'rm -rf "./$_f"; mv {_HIDDEN_DIR}/"$_f" "./$_f"; fi; done; }}; '
     "trap _aider_restore EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; "
+    "_aider_hidden=; "
     f"for _f in {' '.join(AIDER_REPO_CONFIG_FILES)}; do "
-    f'if [ -e "./$_f" ] || [ -L "./$_f" ]; then mv "./$_f" {_HIDDEN_DIR}/"$_f" || exit 1; fi; done; '
+    f'if [ -e "./$_f" ] || [ -L "./$_f" ]; then mv "./$_f" {_HIDDEN_DIR}/"$_f" || exit 1; '
+    '_aider_hidden="$_aider_hidden $_f"; fi; done; '
+    f'_aider_task="${ENV_PROMPT_FILE}"; '
+    'if [ -n "$_aider_hidden" ]; then '
+    f'_aider_task="${ENV_HARNESS_DIR}/{AIDER_TASK_FILE}"; '
+    f"{{ printf '%s%s\\n%s\\n\\n' {shlex.quote(AIDER_HIDDEN_FILES_NOTE[0])} \"$_aider_hidden\" "
+    f'{shlex.quote(AIDER_HIDDEN_FILES_NOTE[1])} && cat "${ENV_PROMPT_FILE}"; }} > "$_aider_task" || exit 1; fi; '
 )
 # Every Aider option also reads an ``AIDER_*`` variable, so these hold even
 # when the run replaces the built-in command or config. A protected sandbox has
@@ -173,7 +193,7 @@ def _aider_launch(model: str, gateway: GatewayConfig, *, reasoning_effort: str |
             f"( {_HIDE_REPO_CONFIG}"
             f'OPENAI_API_KEY="${ENV_API_KEY}" aider --config "${ENV_HARNESS_DIR}/{AIDER_CONFIG_FILE}" '
             f'--openai-api-key "${ENV_API_KEY}" '
-            f'--model "{_LITELLM_PREFIX}${ENV_MODEL}" --message-file "${ENV_PROMPT_FILE}" )'
+            f'--model "{_LITELLM_PREFIX}${ENV_MODEL}" --message-file "$_aider_task" )'
         ),
         env=_base_env(model, gateway),
         parse_output=parse_plain_output,
