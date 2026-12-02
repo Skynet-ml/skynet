@@ -1907,15 +1907,8 @@ class CommandEditor(AgentEditor):
             shinka_bundle.decode_bundle(parent_code) if self.bundle is not None else {_AGENT_PROGRAM_FILE: parent_code}
         )
         reply = self.mailbox.ask(self.kind, {"files": parent, "task": prompt})
-        text = reply.get("text")
-        name, description = parse_agent_answer(text if isinstance(text, str) else None)
-        tool_calls = reply.get("tool_calls")
-        report: dict[str, Any] = {
-            "cost": 0.0,
-            "tool_calls": tool_calls if type(tool_calls) is int else 0,
-            "name": name,
-            "description": description,
-        }
+        # The worker sends back only the files or an error, so the step has no name, description or tool count.
+        report: dict[str, Any] = {"cost": 0.0, "tool_calls": 0, "name": None, "description": None}
         files = reply.get("files")
         if "error" in reply or not isinstance(files, dict):
             report["error"] = str(reply.get("error") or "The worker sent no new version.")

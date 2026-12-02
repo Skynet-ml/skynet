@@ -77,8 +77,6 @@ _INPUT_FILE = "native_input.json"
 _RESULT_FILE = "native_result.json"
 _REPO_CHUNK_DIR = "repo-tree"
 _WORKDIR = "shinka_evolve"
-# A harness step leaves its task in this file. It is never part of a version.
-_TASK_PATH = ".ascent/task.md"
 # The runner never calls this URL: its model calls come back to the worker. Upstream
 # still needs a well-formed ``local/<model>@<url>`` name for its bandit.
 _ROUTE_URL = "http://engine-loop.invalid/v1"
@@ -578,9 +576,7 @@ class _Proposer:
             return {"error": f"The harness step left no usable version: {exc}"}
         if after == parent:
             return {"error": "The harness step failed or changed no file."}
-        version = _tree_version(
-            self.ctx, after, parent, files, self.seed_ids, self.seed_ids, shinka_bundle._MAX_TREE_ENTRIES
-        )
+        version = _tree_version(self.ctx, after, parent, files, self.seed_ids, shinka_bundle._MAX_TREE_ENTRIES)
         if version is None:
             return {
                 "error": f"The harness step added or changed more than {shinka_bundle._MAX_TREE_ENTRIES} files."
@@ -595,14 +591,12 @@ def _tree_version(
     parent_tree: str,
     parent: dict[str, str],
     seed_ids: dict[str, str],
-    base_ids: dict[str, str],
     max_files: int,
 ) -> dict[str, str] | None:
     """Read the files of a tree that make up a new version.
 
     A version holds the text files that differ from the seed, as an agent session's workspace does. The
-    setup's own output and the task file are not part of it. The content ids tell which files changed, so only
-    those are read.
+    content ids tell which files changed, so only those are read.
 
     Args:
         ctx: The run context, with the loop's tree reads.
@@ -610,7 +604,6 @@ def _tree_version(
         parent_tree: The tree the work started from.
         parent: The parent's files that differ from the seed.
         seed_ids: The content id of each file of the seed.
-        base_ids: The content id of each file of the tree every session starts from.
         max_files: The most files the work may add or change.
 
     Returns:
@@ -623,15 +616,14 @@ def _tree_version(
     version: dict[str, str] = {}
     changed: list[str] = []
     for path, oid in ctx.file_ids(after).items():
-        setup_output = path in base_ids and path not in seed_ids
         # A ``.git`` part in any letter case is Git metadata, never a version file (SKY-810).
         git_part = any(part.lower() == ".git" for part in path.split("/"))
-        if git_part or path == _TASK_PATH or (setup_output and path not in parent):
+        if git_part:
             continue
         if path in parent and parent_ids.get(path) == oid:
             version[path] = parent[path]
             continue
-        if path not in parent and base_ids.get(path) == oid:
+        if path not in parent and seed_ids.get(path) == oid:
             continue
         changed.append(path)
     # The editor drops ignored files only after it writes them, so a command that leaves an install

@@ -2916,20 +2916,14 @@ def _install_text_command_editor(tmp_path: Path, mailbox: _ProposalMailbox) -> A
 
 
 def test_the_command_editor_files_the_text_version_the_harness_step_leaves(tmp_path: Path) -> None:
-    """Send a text parent as ``program.md``, and file the step's ``program.md`` with its name and tool use (SKY-1095).
+    """Send a text parent as ``program.md``, and file the step's ``program.md`` with no name or tool use (SKY-1095).
 
     Args:
         tmp_path: Run folder.
     """
     parent = shinka_runner.pack_program("Answer briefly.")
     child = shinka_runner.pack_program("Answer in one line.")
-    mailbox = _ProposalMailbox(
-        {
-            "files": {"program.md": child, "notes.txt": "scratch"},
-            "text": "Name: shorter\nDescription: Ask for one line.",
-            "tool_calls": 7,
-        }
-    )
+    mailbox = _ProposalMailbox({"files": {"program.md": child, "notes.txt": "scratch"}})
     runner = _install_text_command_editor(tmp_path, mailbox)
 
     patch, meta, success = asyncio.run(runner._run_patch_async(SimpleNamespace(code=parent), [], [], 3))
@@ -2939,7 +2933,7 @@ def test_the_command_editor_files_the_text_version_the_harness_step_leaves(tmp_p
     assert (kind, fields["files"]) == ("propose", {"program.md": parent})
     assert "+Answer in one line." in patch
     assert (tmp_path / "results" / "gen_3" / "main.md").read_text() == child
-    assert (meta["patch_name"], meta["patch_description"], meta["tool_calls"]) == ("shorter", "Ask for one line.", 7)
+    assert (meta["patch_name"], meta["patch_description"], meta["tool_calls"]) == (None, None, 0)
     assert meta["patch_type"] == "agent"
 
 

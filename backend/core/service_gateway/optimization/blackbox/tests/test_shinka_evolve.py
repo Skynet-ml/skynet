@@ -32,8 +32,10 @@ from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.billing.usage_tags import current_tags
 from core.exceptions import ServiceError
 from core.i18n import t
+from core.models.blackbox import BLACKBOX_HARNESS_CUSTOM, BlackboxProposer
 from core.sandbox.trees import TreeRejectedError
 from core.service_gateway.optimization.blackbox import sandbox_log, shinka_bundle, shinka_evolve
+from core.service_gateway.optimization.blackbox.loop_tools import HarnessProposer
 from core.service_gateway.optimization.blackbox.protocol import (
     BudgetExhaustedError,
     EngineContext,
@@ -2385,6 +2387,48 @@ def test_each_proposal_is_one_harness_step_on_the_parents_tree_and_files_the_tre
     assert calls == [("Improve this program:\nparent\n", {"main.py": b"parent\n", "other.py": b"same\n"})]
 
 
+def test_a_step_from_a_parent_rebuilt_over_the_seed_gets_the_proposer_setup_output(
+    owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """Give the step the ``[proposer] setup`` output on a parent tree that no step returned (SKY-1095).
+
+    ``put_files`` rebuilds a parent over the seed, so its tree id can differ from every version a step left. The
+    entry fails without ``deps/lib.txt``, and the setup output is never part of the version.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop, _, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    seed = loop_tests._store(trees, {"main.py": b"seed\n"})
+    options = SimpleNamespace(
+        model="m",
+        max_token_cost=None,
+        reasoning_effort=None,
+        budget_route=None,
+        gateway=SimpleNamespace(url=""),
+        proposer=BlackboxProposer(
+            harness=BLACKBOX_HARNESS_CUSTOM, run_command='[ "$(cat deps/lib.txt)" = lib ] && printf x >> main.py'
+        ),
+        repo={
+            "file_proposer": True,
+            "proposer_setup": ["sh", "-c", "mkdir deps && printf lib > deps/lib.txt"],
+            "proposer_hosts": [],
+        },
+    )
+    ctx = replace(loop.context(repo_seed=RepoSeed(seed), native_options=options), proposer=HarnessProposer())
+    requests = _requests_for(ctx)
+
+    first = _propose(requests, "1", {"main.py": "parent\n"}, "task")
+    second = _propose(requests, "2", {"main.py": "other\n"}, "task")
+
+    assert first == {"id": "1", "files": {"main.py": "parent\nx"}}
+    assert second == {"id": "2", "files": {"main.py": "other\nx"}}
+
+
 def test_a_harness_step_that_fails_or_changes_nothing_is_a_failed_mutation(tmp_path: Path) -> None:
     """Fail the mutation when ``ctx.propose`` gives back the parent's tree, as it does for a failed step (SKY-1095).
 
@@ -2453,14 +2497,14 @@ def test_a_malformed_proposal_stops_the_run(tmp_path: Path) -> None:
         requests.line('APP_NATIVE_RPC n {"id": "2", "kind": "propose", "files": {"a": 1}, "task": "t"}', io.StringIO())
 
 
-def test_the_version_leaves_out_the_task_file_and_each_git_part(tmp_path: Path) -> None:
-    """Leave the task file and ``.git`` parts, in any letter case, out of the version (SKY-1095).
+def test_the_version_leaves_out_each_git_part(tmp_path: Path) -> None:
+    """Leave ``.git`` parts, in any letter case, out of the version (SKY-1095).
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
     ids = {
-        "after": {"main.py": "a", "sub/.GIT/x": "b", ".git/config": "c", shinka_evolve._TASK_PATH: "d"},
+        "after": {"main.py": "a", "sub/.GIT/x": "b", ".git/config": "c"},
         "parent": {},
     }
     ctx = _propose_context(
