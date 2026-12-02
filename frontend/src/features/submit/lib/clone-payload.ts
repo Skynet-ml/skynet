@@ -99,8 +99,6 @@ const OPTIMIZER_CHOICES: readonly OptimizerChoice[] = [
   "gepa",
   "best_of_n",
   "autoresearch",
-  "meta_harness",
-  "autosaddler",
   "shinka_evolve",
 ];
 

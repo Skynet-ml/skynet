@@ -10,7 +10,7 @@ Skynet は、あなた自身のデータとスコアラーに対してリポジ�
 
 Skynet は Optimize Anything です。すべての実行はリポジトリを最適化します。すでにお持ちの GitHub、GitLab、または Bitbucket リポジトリを使うか、タスクとデータから Skynet に新しいリポジトリを作成させます。コードはどのライブラリでも使えます。
 
-すべてのエンジンがリポジトリで動作します。GEPA、Best-of-N、Meta-Harness、AutoResearch、AutoSaddler、ShinkaEvolve です。
+すべてのエンジンがリポジトリで動作します。GEPA、Best-of-N、AutoResearch、ShinkaEvolve です。
 
 **Auto** が既定です。複数のエンジンで探索し、その後、最も良いバージョンから GEPA を続けます。[最適化の仕組み](/docs/concepts/optimization) と [エンジン](/docs/concepts/engines) を参照してください。
 

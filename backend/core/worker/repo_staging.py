@@ -68,7 +68,6 @@ from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
-    BLACKBOX_ENGINE_META_HARNESS,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
     HOST_CLI_AUTO_KEY,
@@ -678,11 +677,11 @@ def stage_repository(
 
 
 # The engines that run [proposer] entry in the worker engine loop (SKY-816).
-_ENGINE_LOOP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS})
+_ENGINE_LOOP_ENGINES = frozenset({BLACKBOX_ENGINE_AUTORESEARCH})
 
 
 def runs_proposer_entry(strategy: Mapping[str, Any]) -> bool:
-    """Tell whether a run is a single AutoResearch or Meta-Harness run, which runs the file's command.
+    """Tell whether a run is a single AutoResearch run, which runs the file's command.
 
     Every run is on the engine loop since the cutover (SKY-728), but only these single runs give the
     command to the engine's tool loop.
@@ -699,7 +698,7 @@ def runs_proposer_entry(strategy: Mapping[str, Any]) -> bool:
 def _refuse_engine_loop_settings(environment: RepoEnvironment, payload: Mapping[str, Any]) -> None:
     """Refuse the settings that the engine loop cannot give ``[proposer] entry``, before the engine starts.
 
-    AutoResearch and Meta-Harness run the file's command in the engine loop (SKY-816). That loop gives it no
+    AutoResearch runs the file's command in the engine loop (SKY-816). That loop gives it no
     relay for ``[proposer] services`` and no reasoning effort, so the engine would fail at start.
 
     Args:
@@ -712,8 +711,7 @@ def _refuse_engine_loop_settings(environment: RepoEnvironment, payload: Mapping[
     fix = "Remove it, or remove [proposer] entry."
     if environment.constraints is not None and environment.constraints.proposer.services:
         raise ConstraintsError(
-            f"{CONSTRAINTS_FILE}: AutoResearch and Meta-Harness cannot give [proposer] services to the"
-            f" [proposer] entry command. {fix}",
+            f"{CONSTRAINTS_FILE}: AutoResearch cannot give [proposer] services to the [proposer] entry command. {fix}",
             section="proposer",
             key="services",
         )
@@ -721,7 +719,7 @@ def _refuse_engine_loop_settings(environment: RepoEnvironment, payload: Mapping[
     effort = ((payload.get("reflection_model_config") or {}).get("extra") or {}).get("reasoning_effort")
     if effort:
         raise ConstraintsError(
-            f"{CONSTRAINTS_FILE}: AutoResearch and Meta-Harness cannot give the reasoning_effort setting to the"
+            f"{CONSTRAINTS_FILE}: AutoResearch cannot give the reasoning_effort setting to the"
             f" [proposer] entry command. {fix}",
             section="proposer",
             key="entry",
@@ -729,23 +727,23 @@ def _refuse_engine_loop_settings(environment: RepoEnvironment, payload: Mapping[
 
 
 def _refuse_other_runs(strategy: Mapping[str, Any]) -> None:
-    """Refuse ``[proposer] entry`` for every run but a single AutoResearch or Meta-Harness run.
+    """Refuse ``[proposer] entry`` for every run but a single AutoResearch run.
 
-    Only those two loop engines give the file's command to their tool loop (SKY-816). GEPA, Best-of-N and
-    AutoSaddler ran it in the native box, which the cutover removed (SKY-728); on the loop they would use the
-    built-in proposer in silence. ShinkaEvolve never runs it (SKY-753), and an Auto run would keep only lanes
+    Only that loop engine gives the file's command to its tool loop (SKY-816). GEPA and Best-of-N ran it in
+    the native box, which the cutover removed (SKY-728); on the loop they would use the built-in proposer in
+    silence. ShinkaEvolve never runs it (SKY-753), and an Auto run would keep only lanes
     that ignore it. The check refuses the run here, before a paid box starts (SKY-815). SKY-828 lifts it.
 
     Args:
         strategy: The stored run request's ``strategy``.
 
     Raises:
-        ConstraintsError: When the run is not a single AutoResearch or Meta-Harness run.
+        ConstraintsError: When the run is not a single AutoResearch run.
     """
     if not runs_proposer_entry(strategy):
         raise ConstraintsError(
-            f"{CONSTRAINTS_FILE}: Only a single AutoResearch or Meta-Harness run can use the [proposer] entry"
-            " command yet. Remove [proposer] entry, or choose one of those engines.",
+            f"{CONSTRAINTS_FILE}: Only a single AutoResearch run can use the [proposer] entry"
+            " command yet. Remove [proposer] entry, or choose AutoResearch.",
             section="proposer",
             key="entry",
         )

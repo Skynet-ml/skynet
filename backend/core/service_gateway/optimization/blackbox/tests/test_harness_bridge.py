@@ -39,8 +39,8 @@ from ..harness_bridge import (
 _PLAIN = {"run_command": 'cat "$ASCENT_TASK"', "output_format": "plain", "files": {}, "env": {}}
 
 
-def test_cli_parser_accepts_the_meta_harness_and_autoresearch_shapes() -> None:
-    """Parse both upstream argv layouts without leaving unknown arguments behind."""
+def test_cli_parser_accepts_the_print_and_resume_shapes() -> None:
+    """Parse the ``--print`` and ``--resume`` argv layouts without leaving unknown arguments behind."""
     meta, unknown = _cli_parser().parse_known_args(
         [
             "--print",
@@ -2618,7 +2618,7 @@ def test_a_setup_that_leaves_the_parent_versions_tracked_edits_alone_passes(tmp_
 
 
 def test_a_files_command_outside_a_checkout_runs_the_default_agent(tmp_path: Path) -> None:
-    """An AutoSaddler reflect folder is no checkout, so the shipped default agent answers there (SKY-753).
+    """A plain folder is no checkout, so the shipped default agent answers there (SKY-753).
 
     Args:
         tmp_path: The plain folder and the session folder.

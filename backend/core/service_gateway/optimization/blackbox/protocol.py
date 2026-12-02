@@ -715,8 +715,8 @@ class EngineContext:
     remaining_cost_usd: Callable[[], float] | None = None
     seed: int = 0
     stop_at_score: float | None = None
-    # Cap on proposer rounds for engines that iterate (Meta-Harness,
-    # AutoSaddler, ShinkaEvolve generations); ``None``
+    # Cap on proposer rounds for engines that iterate (ShinkaEvolve
+    # generations); ``None``
     # runs until the scorer budget is spent.
     max_iterations: int | None = None
     # Job-level progress sink. Engines that can narrate their run (GEPA via

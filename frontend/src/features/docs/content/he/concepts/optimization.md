@@ -72,7 +72,7 @@ def label(message):
 - **Auto** הוא ברירת המחדל. הוא מנסה כמה מנועים, ואז ממשיך עם GEPA מהגרסה הטובה ביותר.
 - **GEPA** מפתח גרסאות בעזרת רפלקציה ושומר חזית Pareto.
 - **Best-of-N** מבקש ממודל הרפלקציה הצעות בלתי תלויות ושומר את הטובה ביותר.
-- **AutoResearch**,‏ **Meta-Harness**,‏ **AutoSaddler** ו-**ShinkaEvolve** משתמשים בסוכן קוד כדי להציע גרסאות.
+- **AutoResearch** ו-**ShinkaEvolve** משתמשים בסוכן קוד כדי להציע גרסאות.
 
 המנועים משנים רק את הקבצים בנתיבים שמותר להם לשנות. קרא/י את [מנועים](/docs/concepts/engines) כדי להכיר כל מנוע ואת ההגדרות שלו.
 
@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** היא בחירת ברירת המחדל באשף, לכל ריצה.
 
-1. ‏Auto מחפש עם חמישה מנועים: GEPA,‏ AutoResearch,‏ Meta-Harness,‏ AutoSaddler ו-ShinkaEvolve.
+1. ‏Auto מחפש עם חמישה מנועים: GEPA,‏ AutoResearch ו-ShinkaEvolve.
 2. הוא בוחר את הגרסה הטובה ביותר שהם מצאו.
 3. הוא ממשיך עם GEPA מהגרסה הזו עד שהתקציב נגמר.
 

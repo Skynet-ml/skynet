@@ -52,8 +52,6 @@ from core.models.results import ModelTokenUsage
 from core.models.tests.test_blackbox import _repo_request
 
 from .. import autoresearch as autoresearch_mod
-from .. import autosaddler as autosaddler_mod
-from .. import meta_harness as meta_harness_mod
 from .. import runner, sandbox_log
 from .. import scorer as scorer_mod
 from .. import service as service_mod
@@ -434,8 +432,6 @@ def fake_native_proposers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, En
     # These engines run only on the worker engine loop (SKY-728), so each fake replaces the engine's whole run.
     for engine_class in (
         autoresearch_mod.AutoResearchEngine,
-        meta_harness_mod.MetaHarnessEngine,
-        autosaddler_mod.AutoSaddlerEngine,
         shinka_evolve_mod.ShinkaEvolveEngine,
     ):
         monkeypatch.setattr(
@@ -514,8 +510,6 @@ def test_run_scores_baseline_and_best_in_a_separate_final_run(fake_lm: FakeRefle
         {"mode": "single", "engine": "gepa"},
         {"mode": "single", "engine": "best_of_n"},
         {"mode": "single", "engine": "autoresearch"},
-        {"mode": "single", "engine": "meta_harness"},
-        {"mode": "single", "engine": "autosaddler"},
         {"mode": "single", "engine": "shinka_evolve"},
     ],
 )
@@ -577,19 +571,15 @@ def test_auto_run_hands_off_between_engines(
 
     assert response.optimizer_name == "auto"
     assert response.strategy_mode == "auto"
-    assert {(lane.engine, lane.phase) for lane in response.lanes[:5]} == {
+    assert {(lane.engine, lane.phase) for lane in response.lanes[:3]} == {
         ("gepa", "explore"),
         ("autoresearch", "explore"),
-        ("meta_harness", "explore"),
-        ("autosaddler", "explore"),
         ("shinka_evolve", "explore"),
     }
     assert (response.lanes[-1].engine, response.lanes[-1].phase) == ("gepa", "continue")
     assert response.engine_used == "gepa"
     assert {engine for engine, _ in fake_native_proposers} == {
         "autoresearch",
-        "meta_harness",
-        "autosaddler",
         "shinka_evolve",
     }
     shinka = next(ctx.native_options for engine, ctx in fake_native_proposers if engine == "shinka_evolve")
@@ -1104,7 +1094,7 @@ _JUDGE_SCORER_CODE = "def score(candidate, case=None):\n    return {'score': flo
     [
         {"mode": "auto"},
         {"mode": "single", "engine": "autoresearch"},
-        {"mode": "single", "engine": "meta_harness"},
+        {"mode": "single", "engine": "shinka_evolve"},
     ],
 )
 def test_unavailable_native_recipe_fails_before_building_a_scorer(
@@ -1150,8 +1140,6 @@ def test_unavailable_native_recipe_fails_before_building_a_scorer(
         {"mode": "single", "engine": "gepa"},
         {"mode": "single", "engine": "best_of_n"},
         {"mode": "single", "engine": "autoresearch"},
-        {"mode": "single", "engine": "meta_harness"},
-        {"mode": "single", "engine": "autosaddler"},
     ],
 )
 @pytest.mark.parametrize("cases", [None, _CASES[:1], _CASES])
@@ -1197,7 +1185,6 @@ def test_combined_usage_preserves_distinct_native_model_keys() -> None:
     "strategy",
     [
         {"mode": "auto"},
-        {"mode": "single", "engine": "meta_harness"},
         {"mode": "single", "engine": "autoresearch"},
         {"mode": "single", "engine": "gepa"},
         {"mode": "single", "engine": "best_of_n"},
@@ -1236,7 +1223,7 @@ def test_native_model_controls_are_rejected_for_every_engine(
         validate_blackbox_payload(payload)
 
 
-@pytest.mark.parametrize("strategy", [{"mode": "auto"}, {"mode": "single", "engine": "meta_harness"}])
+@pytest.mark.parametrize("strategy", [{"mode": "auto"}, {"mode": "single", "engine": "autoresearch"}])
 @pytest.mark.parametrize(
     ("declared", "effort", "accepted"),
     [
@@ -1976,7 +1963,7 @@ def test_budget_stop_during_the_final_run_keeps_the_winner_unscored(fake_lm, tmp
 
 @pytest.mark.parametrize(
     "strategy",
-    [{"mode": "auto"}, {"mode": "single", "engine": "meta_harness"}],
+    [{"mode": "auto"}, {"mode": "single", "engine": "autoresearch"}],
 )
 def test_budget_backed_native_run_leaves_its_cost_ceiling_to_the_ledger(
     monkeypatch: pytest.MonkeyPatch, strategy: dict[str, str]

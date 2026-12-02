@@ -697,7 +697,7 @@ export function restoreWorkspaceFile(
 /**
  * The contract file's proposer command when it is the run's proposer (SKY-771).
  *
- * Only a single AutoResearch or Meta-Harness run gives the file's command to
+ * Only a single AutoResearch run gives the file's command to
  * its tool loop; the server refuses it for every other engine (SKY-816).
  *
  * Args:
@@ -719,7 +719,7 @@ export function fileProposerCommand(
   return proposerCommand;
 }
 
-const FILE_PROPOSER_OPTIMIZERS: ReadonlySet<string> = new Set(["autoresearch", "meta_harness"]);
+const FILE_PROPOSER_OPTIMIZERS: ReadonlySet<string> = new Set(["autoresearch"]);
 
 export interface WizardV2Context {
   state: WizardV2State;

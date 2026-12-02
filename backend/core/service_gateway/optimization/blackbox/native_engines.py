@@ -1,41 +1,26 @@
-"""Meta-Harness and AutoResearch loops behind the gepa.oa ``Engine`` contract.
+"""The AutoResearch loop behind the gepa.oa ``Engine`` contract.
 
-The worker engine loop subclasses these loops (``autoresearch.py``,
-``meta_harness.py``, SKY-728). The upstream Meta-Harness repository is a research script
-locked to its own domain (memory systems for text classification), so it cannot
-be imported as a library. This module reimplements its loop structure, state
-files and proposer prompt, swapping the domain-specific evaluation for the
-gepa.oa ``EvalServer`` the run scores with. That prompt is derived at run time
-from the verbatim upstream file under ``upstream_prompts/`` through
-exact-snippet substitutions, so a pin bump that changes the upstream wording
-fails loudly instead of drifting silently.
-
+The worker engine loop subclasses this loop (``autoresearch.py``, SKY-728).
 AutoResearch is Skynet's own engine: round-based, directive-driven research
 over a per-example Pareto frontier, with the evidence recorded by the engine
 rather than by the agent.
 
-Attribution, all MIT-licensed: Meta-Harness, Copyright (c) 2026 Yoonho Lee
-(stanford-iris-lab/meta-harness); gepa.oa, Copyright (c) 2025 Lakshya A Agrawal
-(gepa-ai/gepa). License texts ship in ``upstream_prompts/``
-and ``backend/THIRD_PARTY_NOTICES.md``.
+Attribution, MIT-licensed: gepa.oa, Copyright (c) 2025 Lakshya A Agrawal
+(gepa-ai/gepa). The license text ships in ``backend/THIRD_PARTY_NOTICES.md``.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
-import re
 import shutil
 import threading
-import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from gepa.oa.budget import BudgetExhausted
 from gepa.oa.config import OptimizeAnythingConfig
 from gepa.oa.engine import Result
 from gepa.oa.eval_server import EvalServer
@@ -43,9 +28,7 @@ from gepa.oa.task import Task, seed_as_text
 
 from . import repo_tree
 
-META_HARNESS_REVISION = "0cbc31e97c9e6d24232d1dc754827c02e1ec415c"
 AUTORESEARCH_VERSION = "1"
-PROMPTS_DIR = Path(__file__).with_name("upstream_prompts")
 # Mirrors core.run_log.RECORD_ATTR: this module runs in the sandbox without Skynet's code.
 RUN_LOG_ATTR = "run_log"
 run_log = logging.getLogger("app.engine")
@@ -88,11 +71,7 @@ def log_event(
     )
 
 
-ASSET_CHECKSUMS = {
-    "meta_harness/SKILL.md": "fce9a51d2e95d8a2d59c60b91106adc0309232a8d6b2fe0fa0785395dcb78d1c",
-}
 BUDGET_EXHAUSTED_MARKER = "BUDGET_EXHAUSTED"
-_SAFE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,80}$")
 # The CLI stderr tail carried into a failed run's error and its run log.
 _FAILURE_TAIL_CHARS = 2000
 
@@ -127,47 +106,14 @@ def _shown(score: float) -> str:
 
 # The engines see every score on one scale where higher is better (SKY-750).
 _SCALE_NOTE = "Scores are on the engine scale: higher is always better, and a score may be negative."
-# SKY-775: val.json shows named scores raw, but the frontier columns stay negated for minimize scores.
-_RAW_NAMED_NOTE = (
-    "Exception: each `named_scores` value in val.json is the metric's raw value and follows its `direction`; one"
-    ' with `"direction": "minimize"` is better when lower. `avg_val`, the per-example `scores` and the'
-    " `frontier_val.json` columns are on the engine scale (higher is better)."
-)
 # Mirror protocol.SCORE_DIRECTION_KEY and feedback.LOWER_IS_BETTER_KEY: this module runs in the sandbox
 # without Skynet's code. A ``[metric.scores]`` minimize named score carries the marker raw (SKY-775).
 _DIRECTION_KEY = "direction"
 _MINIMIZE = "minimize"
 _LOWER_IS_BETTER_KEY = "Lower is better"
 _NEGATED_NOTE = "Lower is better; this column holds the negated value."
-# The engine reads these files into memory, and the worker runs it in its own process, so a file past its cap
-# is refused before it is read. A pending list of a few candidates is far smaller than its cap.
-MAX_PENDING_BYTES = 1024 * 1024
+# The engine reads a candidate file into memory, so it caps each read at the patch cap.
 MAX_CANDIDATE_BYTES = repo_tree.MAX_PATCH_BYTES
-CANDIDATE_MISSING = "candidate file must exist under agents/"
-CANDIDATE_TOO_LARGE = "candidate file is larger than a version may be"
-
-
-def load_asset(relative: str) -> str:
-    """Read a vendored upstream prompt and verify it is the pinned revision's text.
-
-    Args:
-        relative: Path under ``upstream_prompts/``.
-
-    Returns:
-        The verbatim upstream file.
-
-    Raises:
-        RuntimeError: When the file is missing or differs from the pinned checksum.
-    """
-    path = PROMPTS_DIR / relative
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise RuntimeError(f"Missing pinned upstream prompt {relative}: {exc}") from exc
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    if digest != ASSET_CHECKSUMS[relative]:
-        raise RuntimeError(f"Pinned upstream prompt {relative} drifted (sha256 {digest}).")
-    return text
 
 
 def adapt(text: str, edits: list[tuple[str, ...]]) -> str:
@@ -235,10 +181,6 @@ TEXT_CANDIDATE_KEY = "current_candidate"
 # Mirrors protocol.RUN_FAILED_STATUS: guest modules import no app code. The
 # status marks a case whose [run] entry failed (SKY-751).
 RUN_FAILED_STATUS = "run_failed"
-# Mirrors the parent's and shinka_runner's warning, so every engine says the same (SKY-751).
-NO_VERSION_SCORED_MESSAGE = (
-    "No version has a score: each one failed on at least one case. The run keeps the starting version."
-)
 
 
 def run_failed(info: Any) -> bool:
@@ -251,25 +193,6 @@ def run_failed(info: Any) -> bool:
         Whether its ``status`` is the run-failed status.
     """
     return isinstance(info, dict) and info.get("status") == RUN_FAILED_STATUS
-
-
-def _sample_run_failed(info: Any) -> bool:
-    """Tell whether a scored sample has a failed ``[run]`` entry on any case.
-
-    Args:
-        info: The side info of one sample: a single case's, or a sweep's with ``infos`` by case.
-
-    Returns:
-        Whether that side info, or the side info of a case with no score, marks a failed ``[run]`` entry.
-    """
-    if not isinstance(info, dict):
-        return False
-    scores = info.get("scores") if isinstance(info.get("scores"), dict) else {}
-    infos = info.get("infos") if isinstance(info.get("infos"), dict) else {}
-    return run_failed(info) or any(
-        run_failed(infos.get(case)) and not (isinstance(score, int | float) and math.isfinite(score))
-        for case, score in scores.items()
-    )
 
 
 def fill_unscored(keys: list[str], scores: list[float], infos: list[Any] | None = None) -> list[float]:
@@ -1303,584 +1226,5 @@ class AutoResearchEngine:
                 "frontier": [{"id": self._ids[c], "score": round(ranking[c], 6)} for c in pareto_front(table, ranking)],
                 "work_dir": str(self.work_dir),
                 "seed_len": len(seed_as_text(task.seed_candidate)),
-            },
-        )
-
-
-class MetaHarnessEngine:
-    """stanford-iris-lab/meta-harness ``run_evolve`` at the pinned revision, driven against the evaluation server.
-
-    Phase 0 benchmarks the seed; every iteration then shows the frontier, asks the
-    proposer for a fixed number of candidates through the upstream skill, validates
-    and benchmarks each one on every visible example, recomputes the frontier and
-    appends the upstream ``evolution_summary.jsonl`` rows.
-    """
-
-    name = "meta_harness"
-    # The worker host (SKY-722) turns this off: its workspace is a tree, and a
-    # clock value in it would change the tree ids that a resume replays.
-    record_timing = True
-
-    def __init__(self, config: OptimizeAnythingConfig) -> None:
-        """Pop the engine knobs from the shared config.
-
-        Args:
-            config: Cross-engine run configuration.
-        """
-        engine_config = dict(config.engine_config)
-        self.model = str(engine_config.pop("model"))
-        # Upstream CLI default: ``--iterations 20``.
-        self.max_iterations = int(engine_config.pop("max_iterations", 20))
-        self.candidates_per_iter = max(1, int(engine_config.pop("max_candidates_per_iter", 3)))
-        self.max_token_cost = config.max_token_cost
-        self.stop_at_score = config.stop_at_score
-        self.suffix = ".txt"
-        self.run_dir = Path(config.run_dir or "meta-harness-run").resolve()
-        self.work_dir = self.run_dir / "meta_harness"
-        self.logs_dir = self.work_dir / "logs" / "run"
-        self.session_ids: list[str] = []
-        self.cost_usd = 0.0
-        self.example_ids: list[str] = []
-        self.results: dict[str, dict[str, Any]] = {}
-
-    def run(self, task: Task, server: EvalServer) -> Result:
-        """Run the baseline and the evolution iterations.
-
-        Args:
-            task: Task with a text seed candidate.
-            server: Evaluation server that benchmarks candidates.
-
-        Returns:
-            The frontier's best candidate, verified by the server.
-        """
-        self.example_ids = visible_example_ids(server)
-        self._layout(task)
-        iterations = 0
-        stop_reason = "max_iterations"
-        try:
-            self._benchmark(server, "seed", seed_as_text(task.seed_candidate))
-            self._write_frontier()
-            for iteration in range(1, self.max_iterations + 1):
-                best = self._best(scored=True)
-                if _reached(self.stop_at_score, None if best is None else best[1]):
-                    stop_reason = "stop_at_score"
-                    break
-                remaining = _remaining_cost(self.max_token_cost, self.cost_usd)
-                if remaining is not None and remaining <= 0:
-                    stop_reason = "proposer_budget"
-                    break
-                if server.budget.remaining is not None and server.budget.remaining < max(1, len(self.example_ids)):
-                    stop_reason = "eval_budget"
-                    break
-                iterations = iteration
-                self._iteration(server, iteration, remaining)
-        except BudgetExhausted:
-            stop_reason = "eval_budget"
-        return self._result(server, iterations, stop_reason)
-
-    def incumbent(self, server: EvalServer) -> tuple[str, float] | None:
-        """Return the frontier's best candidate text and score.
-
-        Args:
-            server: Unused; the frontier is the engine's own verified record.
-
-        Returns:
-            ``(candidate, score)`` or ``None`` before the baseline finished.
-        """
-        del server
-        return self._leader()
-
-    def process_result(self, result: Result, output_dir: str | Path) -> None:
-        """Write the final candidate and run metadata beside the evaluator artifacts.
-
-        Args:
-            result: Result returned by ``run``.
-            output_dir: Evaluator output directory.
-        """
-        target = Path(output_dir) / self.name
-        target.mkdir(parents=True, exist_ok=True)
-        (target / f"best_candidate{self.suffix}").write_text(result.best_candidate, encoding="utf-8")
-        (target / "metadata.json").write_text(json.dumps(result.metadata, indent=2, default=str), encoding="utf-8")
-
-    def _layout(self, task: Task) -> None:
-        """Create the upstream workspace: ``agents/``, the run logs and the skill.
-
-        Args:
-            task: Task providing the seed and description.
-        """
-        if self.work_dir.exists():
-            shutil.rmtree(self.work_dir)
-        for sub in ("agents", "logs/run/reports", "logs/run/claude_sessions", "logs/run/results"):
-            (self.work_dir / sub).mkdir(parents=True)
-        seed = seed_as_text(task.seed_candidate) if task.seed_candidate is not None else ""
-        (self.work_dir / "agents" / f"seed{self.suffix}").write_text(seed, encoding="utf-8")
-        brief = task_brief(task, self.example_ids)
-        (self.work_dir / "task.md").write_text(brief, encoding="utf-8")
-        skill_dir = self.work_dir / ".claude" / "skills" / "meta-harness"
-        skill_dir.mkdir(parents=True)
-        skill_dir.joinpath("SKILL.md").write_text(self.skill(), encoding="utf-8")
-        (self.logs_dir / "evolution_summary.jsonl").write_text("", encoding="utf-8")
-
-    def skill(self) -> str:
-        """Derive the sandbox skill from the pinned upstream ``SKILL.md``.
-
-        Returns:
-            The adapted skill text.
-        """
-        n = self.candidates_per_iter
-        names = ", ".join(f"<name{i}>" for i in range(1, n + 1))
-        edits: list[tuple[str, ...]] = [
-            (
-                "description: Run one iteration of memory system evolution. Called by meta_harness.py or "
-                "interactively via /meta-harness.",
-                "description: Run one iteration of candidate evolution. Called by the Meta-Harness driver.",
-            ),
-            ("# Meta-Harness (Memory System Evolution)", "# Meta-Harness (Candidate Evolution)"),
-            ("Run ONE iteration of memory system evolution.", "Run ONE iteration of candidate evolution."),
-            (
-                "You analyze results + prediction traces, prototype changes, and implement new systems. The outer "
-                "loop (`meta_harness.py`) handles benchmarking separately.",
-                "You analyze results + evaluation traces, prototype changes, and write new candidates. The outer "
-                "loop (the Meta-Harness driver) handles benchmarking separately.",
-            ),
-            (
-                "- You MUST implement 3 new memory systems every iteration.",
-                f"- You MUST write {_plural(n, 'new candidate')} every iteration.",
-            ),
-            (
-                "- Design exactly 3 candidates per iteration: mix of exploitation and exploration.",
-                f"- Design exactly {_plural(n, 'candidate')} per iteration: "
-                + ("mix of exploitation and exploration." if n > 1 else "exploitation or exploration."),
-            ),
-            (
-                "The most common failure mode is creating systems that are just parameter variants of existing "
-                "ones. Check `evolution_summary.jsonl` for what's been tried — parameter sweeps (pool sizes, "
-                "retrieval counts, context budgets, similarity metrics) almost always regress or tie.",
-                "The most common failure mode is creating candidates that are just cosmetic variants of existing "
-                "ones. Check `evolution_summary.jsonl` for what's been tried — cosmetic sweeps (synonyms, "
-                "reordering, small number tweaks) almost always regress or tie.",
-            ),
-            (
-                "- A new retrieval algorithm",
-                "- A new memory structure (e.g. separate fast/slow pools, hierarchical organization, compressed "
-                "representations)",
-                "- A new structure (e.g. organize around the task's decision points instead of a linear list)\n"
-                "- A new strategy (e.g. an explicit procedure, worked examples, self-checks, a different framing)\n"
-                "- A new failure defense (e.g. address the error classes the traces show, not the ones you assume)\n"
-                "- A new representation (e.g. compressed rules instead of prose, or the reverse)",
-            ),
-            (
-                "**Bad candidates just tune numbers.** If the logic in `predict()` and `learn_from_batch()` is "
-                "identical to the base except for constants, it's a parameter variant.",
-                "**Bad candidates just tweak wording.** If the candidate is identical to the base except for a few "
-                "constants or synonyms, it's a cosmetic variant.",
-            ),
-            (
-                "**Combining systems is valid.** Take the retrieval strategy from system A and the memory format "
-                "from system B,",
-                "**Combining candidates is valid.** Take the structure from candidate A and the strategy from "
-                "candidate B,",
-            ),
-            (
-                "Exploitation axes: A=Prompt template, B=Memory content, C=Selection algorithm, D=Memory sizing, "
-                "E=Learning trigger, F=LLM usage in learning.",
-                "Exploitation axes: A=Structure, B=Content, C=Strategy, D=Length, E=Framing, F=Failure handling.",
-            ),
-            (
-                "- **No dataset-specific hints.** Do not hardcode knowledge about specific datasets. Memory systems "
-                "must be general-purpose.\n- **Never mention dataset names** in system code, prompts, or comments.",
-                "- **No example-specific hints.** Do not hardcode answers to specific evaluation examples. "
-                "Candidates must generalize to unseen cases.\n- **Never copy example ids or expected outputs** "
-                "into a candidate.",
-            ),
-            ("which datasets improved/regressed and why", "which examples improved/regressed and why"),
-            (
-                "   - `frontier_val.json` — current best per dataset (val accuracy)\n"
-                "   - `config.yaml` for current datasets and baselines\n"
-                "   - recent `logs/<dataset>/<agent>/<model>/log.jsonl` traces if they exist",
-                "   - `frontier_val.json` — current best per example (score)\n"
-                "   - `task.md` for the objective, background and the evaluation examples\n"
-                "   - recent `results/<candidate>/val.json` traces if they exist",
-            ),
-            (
-                "2. Formulate 3 hypotheses",
-                f"2. Formulate {_plural(n, 'hypothesis').replace('hypothesiss', 'hypotheses')}",
-            ),
-            (
-                "1. Write a test script in `/tmp/` that exercises the core retrieval/learning logic in isolation.\n"
-                "2. Pull real examples from `logs/<dataset>/<memory>/<model>/log.jsonl` to test against.",
-                "1. Draft the change in a scratch file under `/tmp/` and reason it through against concrete cases.\n"
-                "2. Pull real cases and evaluator feedback from `results/<candidate>/val.json` to test against.",
-            ),
-            ("4. Delete scripts when done.", "4. Delete scratch files when done."),
-            ("For each of the 3 candidates:", f"For each of the {_plural(n, 'candidate')}:"),
-            (
-                "1. Copy a top-performing base system to `agents/<name>.py`, then make targeted modifications. This "
-                "copy-then-edit approach ensures correct imports and proven patterns.",
-                "1. Copy a top-performing base candidate to `agents/<name>.txt`, then make targeted modifications. "
-                "This copy-then-edit approach keeps proven patterns.",
-            ),
-            (
-                "After implementing, re-read the file and check: does this system introduce a genuinely NEW "
-                "mechanism, or is it just a parameter variant? If the logic in `predict()` and "
-                "`learn_from_batch()` is identical to the base except for numbers, REWRITE with a truly novel "
-                "mechanism.\n"
-                "4. Validate: `uv run python -c \"from text_classification.agents.<name> import *; print('OK')\"`\n\n"
-                "Do not edit `config.yaml` just to register candidates. The benchmark auto-discovers files in "
-                "`agents/`.",
-                "After writing, re-read the file and check: does this candidate introduce a genuinely NEW "
-                "mechanism, or is it just a cosmetic variant? If it is identical to the base except for a few "
-                "words or numbers, REWRITE with a truly novel mechanism.\n"
-                "4. Validate: `test -s agents/<name>.txt && echo OK` — the file must exist and be non-empty; its "
-                "whole content is what gets evaluated.\n\n"
-                "Do not edit `task.md`. The benchmark reads exactly the files listed in `pending_eval.json`.",
-            ),
-            ('"file": "agents/<name>.py",', f'"file": "agents/<name>{self.suffix}",'),
-            ("Output: `CANDIDATES: <name1>, <name2>, <name3>`", f"Output: `CANDIDATES: {names}`"),
-            (
-                "## MemorySystem Interface",
-                "- Test results: `results/<dataset>/<memory>/<model>/test.json` (separate dir, never exposed during "
-                "evolution)",
-                "## Candidate Format\n\n"
-                "- Each candidate is a plain text file under `agents/`; its whole content is submitted to the "
-                "evaluator.\n"
-                "- `task.md` says what the candidate is for and how it is judged.\n"
-                "- `agents/seed.txt` is the starting candidate the run began from.\n\n"
-                "## Directory Structure\n\n"
-                "- Val results: `results/<candidate>/val.json` (`avg_val` plus per-example `scores` and evaluator "
-                "`infos`). " + _SCALE_NOTE + " " + _RAW_NAMED_NOTE + "\n"
-                "- Frontier: `frontier_val.json` (`_pareto` ranks candidates by average score; every other key "
-                "is an example or a named score `score:<name>` with the candidate that leads it)\n"
-                "- Named scores: `results/<candidate>/val.json` `named_scores` maps each to its score and "
-                "feedback; a candidate that leads one is worth building on",
-            ),
-            (
-                '{"iteration": 1, "system": "example_system", "avg_val": 45.0, "axis": "exploitation", '
-                '"hypothesis": "...", "delta": +2.1, "outcome": "45.0% (+2.1)", "components": ["tag1", "tag2", '
-                '"tag3"]}',
-                '{"iteration": 1, "system": "example_candidate", "avg_val": 0.45, "axis": "exploitation", '
-                '"hypothesis": "...", "delta": 0.021, "outcome": "0.4500 (+0.0210)", "components": ["tag1", '
-                '"tag2", "tag3"]}',
-            ),
-            (
-                "Treat `evolution_summary.jsonl`, `frontier_val.json`, and recent training traces as the only "
-                "shipped history sources in this trimmed repo.",
-                "Treat `evolution_summary.jsonl`, `frontier_val.json`, and `results/<candidate>/val.json` as the "
-                "only history sources in this workspace.",
-            ),
-        ]
-        return adapt(load_asset("meta_harness/SKILL.md"), edits)
-
-    def _task_prompt(self, iteration: int) -> str:
-        """Render the per-iteration prompt with upstream's wording and this run's paths.
-
-        Args:
-            iteration: One-based iteration number.
-
-        Returns:
-            The prompt text.
-        """
-        logs = self.logs_dir.relative_to(self.work_dir)
-        count = len(self.example_ids) or 1
-        return (
-            f"Run iteration {iteration} of the evolution loop. There are {_plural(count, 'evaluation example')}.\n\n"
-            "## Run directories\n"
-            f"All logs and results for this run are under `{logs}/`.\n"
-            f"- `{logs / 'evolution_summary.jsonl'}` — past results\n"
-            f"- `{logs / 'frontier_val.json'}` — frontier\n"
-            f"- `{logs / 'reports'}/` — post-eval reports\n"
-            f"- `{logs / 'results'}/<candidate>/val.json` — per-example scores and evaluator feedback\n"
-            f"- Write pending_eval.json to: `{logs / 'pending_eval.json'}`\n\n"
-            "Follow the meta-harness skill in `.claude/skills/meta-harness/SKILL.md`."
-        )
-
-    def _iteration(self, server: EvalServer, iteration: int, remaining_cost: float | None) -> None:
-        """Run one propose-validate-benchmark iteration.
-
-        Args:
-            server: Evaluation server that benchmarks candidates.
-            iteration: One-based iteration number.
-            remaining_cost: Proposer spend still allowed, or ``None``.
-
-        Raises:
-            ProposerFailedError: When the iteration's CLI session failed on its own.
-        """
-        best = self._leader()
-        log_event(
-            "iteration.start",
-            f"Iteration {iteration} started, frontier {best[1]:.4f}"
-            if best
-            else f"Iteration {iteration} started, no frontier yet",
-            iteration=iteration,
-            frontier=best[1] if best else None,
-        )
-        pending = self.logs_dir / "pending_eval.json"
-        started = time.monotonic()
-        outcome = self._propose(iteration, remaining_cost)
-        propose_seconds = time.monotonic() - started
-        self.cost_usd += outcome.cost_usd
-        self.session_ids.append(outcome.session_id)
-        outcome.raise_if_failed(f"iter{iteration}")
-        candidates = self._read_pending(pending)
-        if not candidates:
-            log_event(
-                "iteration.end", f"Iteration {iteration} produced no candidates", iteration=iteration, candidates=0
-            )
-            return
-        previous_best = best[1] if best else None
-        rows: list[dict[str, Any]] = []
-        bench_started = time.monotonic()
-        for spec in candidates:
-            name = str(spec.get("name") or "")
-            failure = self._validate(spec)
-            row: dict[str, Any] = {
-                "iteration": iteration,
-                "system": name,
-                "axis": spec.get("axis"),
-                "hypothesis": spec.get("hypothesis"),
-            }
-            if failure:
-                row.update({"avg_val": None, "delta": None, "outcome": f"failed: {failure}"})
-                rows.append(row)
-                continue
-            text = (self.work_dir / str(spec["file"])).read_text(encoding="utf-8")
-            avg = self._benchmark(server, name, text)
-            # SKY-751: a version with a failed [run] entry, or no scored case, has no score, never -Infinity.
-            scored = math.isfinite(avg)
-            # A seed with a failed [run] entry can lead at -inf, so check the leader too.
-            delta = None
-            if scored and previous_best is not None and math.isfinite(previous_best):
-                delta = round(avg - previous_best, 4)
-            row.update(
-                {
-                    "avg_val": avg if scored else None,
-                    "delta": delta,
-                    "outcome": (f"{avg:.4f}" + ("" if delta is None else f" ({delta:+.4f})")) if scored else "no score",
-                }
-            )
-            if "components" in spec:
-                row["components"] = spec["components"]
-            rows.append(row)
-        if self.record_timing:
-            rows[0]["timing_s"] = {
-                "propose": round(propose_seconds, 1),
-                "bench": round(time.monotonic() - bench_started, 1),
-                "wall": round(time.monotonic() - started, 1),
-            }
-        with (self.logs_dir / "evolution_summary.jsonl").open("a", encoding="utf-8") as handle:
-            for row in rows:
-                handle.write(json.dumps(row) + "\n")
-        self._write_frontier()
-        new_best = self._leader()
-        improved = bool(new_best and (previous_best is None or new_best[1] > previous_best))
-        log_event(
-            "iteration.end",
-            f"Iteration {iteration} new best {new_best[1]:.4f}"
-            if improved and new_best
-            else f"Iteration {iteration} brought no improvement",
-            iteration=iteration,
-            candidates=len(rows),
-            improved=improved,
-            best=new_best[1] if new_best else None,
-        )
-
-    def _read_pending(self, pending: Path) -> list[dict[str, Any]]:
-        """Read the proposer's ``pending_eval.json`` candidate list.
-
-        Args:
-            pending: Path the prompt told the proposer to write.
-
-        Returns:
-            At most ``candidates_per_iter`` candidate specs; empty when absent or malformed.
-        """
-        try:
-            if pending.stat().st_size > MAX_PENDING_BYTES:
-                return []
-            document = json.loads(pending.read_text(encoding="utf-8"))
-        # Deeply nested JSON makes the parser raise RecursionError, which would end the run.
-        except (OSError, ValueError, RecursionError):
-            return []
-        candidates = document.get("candidates") if isinstance(document, dict) else None
-        if not isinstance(candidates, list):
-            return []
-        return [spec for spec in candidates if isinstance(spec, dict)][: self.candidates_per_iter]
-
-    def _validate(self, spec: dict[str, Any]) -> str | None:
-        """Check a candidate spec the way upstream import-checks a new system.
-
-        Args:
-            spec: One ``pending_eval.json`` candidate entry.
-
-        Returns:
-            A failure reason, or ``None`` when the candidate can be benchmarked.
-        """
-        name = spec.get("name")
-        if not isinstance(name, str) or not _SAFE_NAME.match(name):
-            return "invalid candidate name"
-        if name in self.results:
-            return "duplicate candidate name"
-        file = spec.get("file")
-        if not isinstance(file, str):
-            return "missing file"
-        # ``resolve`` raises ValueError on a null byte, which would end the run.
-        if "\0" in file:
-            return "invalid candidate file"
-        agents = (self.work_dir / "agents").resolve()
-        # An over-long name makes ``is_file`` raise "File name too long", and before Python 3.13 a symlink loop
-        # makes ``resolve`` raise RuntimeError. Either would end the run.
-        try:
-            path = (self.work_dir / file).resolve()
-            if not path.is_relative_to(agents) or not path.is_file():
-                return CANDIDATE_MISSING
-            if path.stat().st_size > MAX_CANDIDATE_BYTES:
-                return CANDIDATE_TOO_LARGE
-        except (OSError, RuntimeError):
-            return CANDIDATE_MISSING
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            return "candidate file is not UTF-8 text"
-        if not text.strip():
-            return "candidate file is empty"
-        return None
-
-    def _benchmark(self, server: EvalServer, name: str, candidate: str) -> float:
-        """Score one candidate on every visible example and record the trace.
-
-        Args:
-            server: Evaluation server.
-            name: Candidate name used for the results directory.
-            candidate: Candidate text.
-
-        Returns:
-            The average score.
-        """
-        ids = self.example_ids or None
-        avg, info = server.evaluate_examples(candidate, example_ids=ids)
-        avg = float(avg)
-        server.log_progress(avg, candidate=candidate)
-        infos = info.get("infos", {})
-        scored = list(infos.values()) if isinstance(infos, dict) else [info]
-        named, named_feedback = named_score_columns(scored)
-        lower = minimized_columns(scored)
-        # SKY-751: the agent reads these files, so a case or version with no score shows null, never -Infinity.
-        record = {
-            "system": name,
-            "avg_val": avg if math.isfinite(avg) else None,
-            "scores": {
-                case: score if not isinstance(score, float) or math.isfinite(score) else None
-                for case, score in (info.get("scores") or {}).items()
-            },
-            "infos": infos,
-            # SKY-775: the agent reads the metric's own value here; the frontier columns stay engine scale.
-            "named_scores": {
-                column.removeprefix(NAMED_PREFIX): {
-                    "score": -value if column in lower else value,
-                    "feedback": named_feedback[column].removeprefix(_NEGATED_NOTE).removeprefix(" | "),
-                    **({_DIRECTION_KEY: _MINIMIZE} if column in lower else {}),
-                }
-                for column, value in named.items()
-            },
-        }
-        self.results[name] = {
-            "avg_val": avg,
-            "scores": {**record["scores"], **named},
-            "candidate": candidate,
-            "crashed": bool(info.get(UNSCORED_CASES_KEY)),
-        }
-        target = self.logs_dir / "results" / name
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "val.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
-        return avg
-
-    def _write_frontier(self) -> None:
-        """Write ``frontier_val.json``: per-example leaders plus the ``_pareto`` ranking.
-
-        A version with a crashed case holds filled scores (SKY-367), so it neither
-        ranks nor leads a case. Its own ``val.json`` still records it.
-        """
-        ranked = sorted(
-            ((name, entry) for name, entry in self.results.items() if not entry.get("crashed")),
-            key=lambda item: -item[1]["avg_val"],
-        )
-        frontier: dict[str, Any] = {
-            "_pareto": [{"system": name, "val_accuracy": entry["avg_val"]} for name, entry in ranked]
-        }
-        named = [
-            column for entry in self.results.values() for column in entry["scores"] if column.startswith(NAMED_PREFIX)
-        ]
-        for eid in [*(self.example_ids or ["_single"]), *dict.fromkeys(named)]:
-            leader = max(
-                ((name, entry["scores"].get(eid)) for name, entry in ranked if entry["scores"].get(eid) is not None),
-                key=lambda item: item[1],
-                default=None,
-            )
-            if leader is not None:
-                frontier[eid] = {"system": leader[0], "val_accuracy": leader[1]}
-        (self.logs_dir / "frontier_val.json").write_text(json.dumps(frontier, indent=2), encoding="utf-8")
-
-    def _best(self, scored: bool = False) -> tuple[str, float] | None:
-        """Return the frontier leader's candidate text and average score.
-
-        Args:
-            scored: Skip versions with a crashed case. Their average holds filled scores (SKY-367),
-                so it must not stop the run.
-
-        Returns:
-            ``(candidate, score)`` or ``None`` when nothing has been benchmarked.
-        """
-        names = [key for key, entry in self.results.items() if not (scored and entry.get("crashed"))]
-        if not names:
-            return None
-        name = max(names, key=lambda key: self.results[key]["avg_val"])
-        return self.results[name]["candidate"], float(self.results[name]["avg_val"])
-
-    def _leader(self) -> tuple[str, float] | None:
-        """Return the best fully scored version, else the seed, else the best filled average.
-
-        A version with a crashed case has a filled average (SKY-367), so it leads
-        only when no fully scored version and no seed exist.
-
-        Returns:
-            ``(candidate, score)`` or ``None`` when nothing has been benchmarked.
-        """
-        if (best := self._best(scored=True)) is not None:
-            return best
-        if "seed" in self.results:
-            return self.results["seed"]["candidate"], float(self.results["seed"]["avg_val"])
-        return self._best()
-
-    def _result(self, server: EvalServer, iterations: int, stop_reason: str) -> Result:
-        """Build the result from the frontier.
-
-        Args:
-            server: Evaluation server with the run's evidence.
-            iterations: Iterations that ran.
-            stop_reason: Why the loop ended.
-
-        Returns:
-            The frontier's best candidate.
-
-        Raises:
-            RuntimeError: When even the baseline could not be scored.
-        """
-        best = self._leader()
-        if best is None:
-            raise RuntimeError("Meta-Harness could not benchmark the seed candidate.")
-        candidate, score = best
-        return Result(
-            best_candidate=candidate,
-            best_score=score,
-            total_evals=server.budget.used,
-            eval_log=list(server.eval_log),
-            metadata={
-                "engine": self.name,
-                "upstream_revision": META_HARNESS_REVISION,
-                "session_ids": list(self.session_ids),
-                "iterations": iterations,
-                "stop_reason": stop_reason,
-                "proposer_cost_usd": round(self.cost_usd, 6),
-                "candidates_evaluated": len(self.results),
-                "work_dir": str(self.work_dir),
             },
         )

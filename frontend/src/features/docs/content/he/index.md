@@ -18,7 +18,7 @@ Skynet משפר קוד שכבר יש לך, או קוד שהוא כותב בשב�
 
 ## מוצר אחד, הרבה מנועים
 
-‏**Auto** הוא ברירת המחדל לכל ריצה. הוא מנסה את GEPA,‏ AutoResearch,‏ Meta-Harness,‏ AutoSaddler ו-ShinkaEvolve, ואז ממשיך עם GEPA מהגרסה הטובה ביותר. אפשר גם לבחור מנוע אחד: GEPA,‏ Best-of-N,‏ AutoResearch,‏ Meta-Harness,‏ AutoSaddler או ShinkaEvolve. קרא/י את [איך האופטימיזציה עובדת](/docs/concepts/optimization) ואת [מנועים](/docs/concepts/engines).
+‏**Auto** הוא ברירת המחדל לכל ריצה. הוא מנסה את GEPA,‏ AutoResearch ו-ShinkaEvolve, ואז ממשיך עם GEPA מהגרסה הטובה ביותר. אפשר גם לבחור מנוע אחד: GEPA,‏ Best-of-N,‏ AutoResearch או ShinkaEvolve. קרא/י את [איך האופטימיזציה עובדת](/docs/concepts/optimization) ואת [מנועים](/docs/concepts/engines).
 
 ## איך ריצה עובדת
 

@@ -72,7 +72,7 @@ Tous les moteurs travaillent sur des dépôts :
 - **Auto** est l'option par défaut. Il essaie plusieurs moteurs, puis poursuit GEPA à partir de la meilleure version.
 - **GEPA** fait évoluer les versions par réflexion et conserve un front de Pareto.
 - **Best-of-N** demande au modèle de réflexion des propositions indépendantes et conserve la meilleure.
-- **AutoResearch**, **Meta-Harness**, **AutoSaddler** et **ShinkaEvolve** utilisent un agent de code pour proposer des versions.
+- **AutoResearch** et **ShinkaEvolve** utilisent un agent de code pour proposer des versions.
 
 Les moteurs ne modifient que les fichiers des chemins que vous autorisez. Lisez [Moteurs](/docs/concepts/engines) pour le détail de chaque moteur et de ses paramètres.
 
@@ -80,7 +80,7 @@ Les moteurs ne modifient que les fichiers des chemins que vous autorisez. Lisez 
 
 **Auto** est le choix par défaut dans l'assistant, pour chaque exécution.
 
-1. Auto explore avec cinq moteurs : GEPA, AutoResearch, Meta-Harness, AutoSaddler et ShinkaEvolve.
+1. Auto explore avec cinq moteurs : GEPA, AutoResearch et ShinkaEvolve.
 2. Il choisit la meilleure version qu'ils ont trouvée.
 3. Il poursuit GEPA à partir de cette version jusqu'à épuisement du budget.
 

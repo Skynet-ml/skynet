@@ -72,7 +72,7 @@ Her motor depolarla çalışır:
 - **Auto** varsayılandır. Birkaç motoru dener, ardından en iyi sürümden GEPA ile devam eder.
 - **GEPA**, sürümleri yansıtma yoluyla evrimleştirir ve bir Pareto cephesi tutar.
 - **Best-of-N**, yansıtma modelinden bağımsız öneriler ister ve en iyisini saklar.
-- **AutoResearch**, **Meta-Harness**, **AutoSaddler** ve **ShinkaEvolve** sürüm önermek için bir kodlama ajanı kullanır.
+- **AutoResearch** ve **ShinkaEvolve** sürüm önermek için bir kodlama ajanı kullanır.
 
 Motorlar yalnızca izin verdiğiniz yollardaki dosyaları değiştirir. Her motor ve ayarları için [Motorlar](/docs/concepts/engines) sayfasını okuyun.
 
@@ -80,7 +80,7 @@ Motorlar yalnızca izin verdiğiniz yollardaki dosyaları değiştirir. Her moto
 
 **Auto**, her çalıştırma için sihirbazdaki varsayılan seçimdir.
 
-1. Auto beş motorla keşfeder: GEPA, AutoResearch, Meta-Harness, AutoSaddler ve ShinkaEvolve.
+1. Auto beş motorla keşfeder: GEPA, AutoResearch ve ShinkaEvolve.
 2. Bu motorların bulduğu en iyi sürümü seçer.
 3. Bütçe bitene kadar o sürümden GEPA ile devam eder.
 

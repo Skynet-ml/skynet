@@ -10,8 +10,6 @@ Görevinize hangi motorun uyduğunu bilmiyorsanız önce [Optimizasyon nasıl ç
 | GEPA         | Hayır                                  | Hayır                |
 | Best-of-N    | Hayır                                  | Hayır                |
 | AutoResearch | Evet                                   | Hayır                |
-| Meta-Harness | Evet                                   | Evet                 |
-| AutoSaddler  | Evet                                   | Evet                 |
 | ShinkaEvolve | Hayır. Kendi düzenleyici ayarı vardır. | Evet                 |
 
 Sihirbaz GEPA ve Auto'yu puanlayıcınızdan gelen geri bildirim metnini kullanan optimize ediciler olarak işaretler.
@@ -20,7 +18,7 @@ Sihirbaz GEPA ve Auto'yu puanlayıcınızdan gelen geri bildirim metnini kullana
 
 Auto, her çalıştırma için varsayılandır. İki aşamada çalışır:
 
-1. GEPA, AutoResearch, Meta-Harness, AutoSaddler ve ShinkaEvolve ile keşfeder.
+1. GEPA, AutoResearch ve ShinkaEvolve ile keşfeder.
 2. Keşfin bulduğu en iyi sürümden GEPA ile devam eder.
 
 **Şu durumda seçin:** hangi motorun uyduğunu bilmiyorsunuz. Başlamak için en iyi yer burasıdır.
@@ -43,18 +41,6 @@ Bir kodlama ajanı araştırma turları çalıştırır. Bütçe bitene kadar d�
 
 **Şu durumda seçin:** iyi bir değişiklik, örneğin bir Kod yapıtında.
 
-## Meta-Harness
-
-Bir kodlama ajanı her yinelemede bir aday grubu önerir. Adayların ve puanların tüm geçmişini kullanır.
-
-**Şu durumda seçin:** önceki tüm denemelerin geçmişinden öğrenen bir ajan istiyorsunuz. Grup boyutunu ayarlamak için **Yineleme başına aday** ayarını kullanın.
-
-## AutoSaddler
-
-Bir kodlama ajanı puanlayıcınızdan gelen geri bildirimi okur ve sürüme yama uygular. Skynet yalnızca yeni bir puanlayıcı çalıştırmasının doğruladığı yamaları saklar.
-
-**Şu durumda seçin:** puanlayıcı geri bildiriminiz açık, yerel kusurlara işaret ediyor.
-
 ## ShinkaEvolve
 
 "Birçok sürümü paralel adalarda evrimleştirir ve onları en çok hangi modellerin iyileştirdiğini öğrenir." Bir aday popülasyonu üzerinde, bir modelin yazdığı mutasyonlar ve çaprazlamalarla yapılan evrimsel bir aramadır.
@@ -68,18 +54,17 @@ Bir kodlama ajanı puanlayıcınızdan gelen geri bildirimi okur ve sürüme yam
 | Ayar                                  | Varsayılan | Aralık                                                          |
 | ------------------------------------- | ---------- | --------------------------------------------------------------- |
 | Maksimum puanlayıcı çalıştırması      | 200        | 1 ila 100000                                    |
-| Maks. yineleme                        | Kapalı     | 1 ila 1000. Yalnızca Meta-Harness, AutoSaddler ve ShinkaEvolve. |
+| Maks. yineleme                        | Kapalı     | 1 ila 1000. Yalnızca ShinkaEvolve. |
 
 Bir puanlayıcı çalıştırması, puanlayıcınızın tek bir vaka üzerinde bir kez çağrılmasıdır. Başlangıç sürümünün ve kazananın son yeniden puanlaması **Maksimum puanlayıcı çalıştırması** sınırına sayılmaz.
 
 ### Kodlama ajanı ayarları
 
-Bu ayarlar AutoResearch, Meta-Harness ve AutoSaddler için geçerlidir.
+Bu ayarlar AutoResearch için geçerlidir.
 
 | Ayar                                   | Varsayılan | Aralık                                            |
 | -------------------------------------- | ---------- | ------------------------------------------------- |
 | Kodlama ajanı                          | Codex      | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Özel komut      |
-| Yineleme başına aday                   | 3          | 1 ila 8. |
 
 ### ShinkaEvolve ayarları
 

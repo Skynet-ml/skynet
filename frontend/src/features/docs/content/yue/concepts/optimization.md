@@ -72,7 +72,7 @@ def label(message):
 - **Auto** 係預設選擇。佢會試幾個引擎，然後由最好嗰個版本繼續行 GEPA。
 - **GEPA** 用反思演化版本，並保留一個 Pareto 前沿。
 - **Best-of-N** 叫反思模型提出獨立提案，然後保留最好嗰個。
-- **AutoResearch**、**Meta-Harness**、**AutoSaddler** 同 **ShinkaEvolve** 用編程代理提出版本。
+- **AutoResearch** 同 **ShinkaEvolve** 用編程代理提出版本。
 
 引擎只會改你准改嘅路徑入面嘅檔案。每個引擎同佢嘅設定，請睇 [引擎](/docs/concepts/engines)。
 
@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** 係精靈入面每次運行嘅預設選擇。
 
-1. Auto 用五個引擎探索：GEPA、AutoResearch、Meta-Harness、AutoSaddler 同 ShinkaEvolve。
+1. Auto 用五個引擎探索：GEPA、AutoResearch 同 ShinkaEvolve。
 2. 佢揀出呢啲引擎搵到最好嗰個版本。
 3. 佢由嗰個版本繼續行 GEPA，直到預算用完。
 

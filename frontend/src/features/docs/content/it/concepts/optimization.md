@@ -72,7 +72,7 @@ Ogni motore lavora sui repository:
 - **Auto** è il valore predefinito. Prova diversi motori, poi continua GEPA dalla versione migliore.
 - **GEPA** fa evolvere le versioni tramite riflessione e mantiene un fronte di Pareto.
 - **Best-of-N** chiede al modello di riflessione proposte indipendenti e conserva la migliore.
-- **AutoResearch**, **Meta-Harness**, **AutoSaddler** e **ShinkaEvolve** usano un agente di programmazione per proporre versioni.
+- **AutoResearch** e **ShinkaEvolve** usano un agente di programmazione per proporre versioni.
 
 I motori modificano solo i file nei percorsi che consenti. Leggi [Motori](/docs/concepts/engines) per ogni motore e le sue impostazioni.
 
@@ -80,7 +80,7 @@ I motori modificano solo i file nei percorsi che consenti. Leggi [Motori](/docs/
 
 **Auto** è la scelta predefinita nella procedura guidata, per ogni esecuzione.
 
-1. Auto esplora con cinque motori: GEPA, AutoResearch, Meta-Harness, AutoSaddler e ShinkaEvolve.
+1. Auto esplora con cinque motori: GEPA, AutoResearch e ShinkaEvolve.
 2. Sceglie la versione migliore che hanno trovato.
 3. Continua GEPA da quella versione finché il budget non si esaurisce.
 

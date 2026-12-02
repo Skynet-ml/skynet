@@ -10,7 +10,7 @@ Skynet היא פלטפורמה שמבצעת אופטימיזציה למאגרי 
 
 Skynet הוא Optimize Anything: כל ריצה מבצעת אופטימיזציה למאגר קוד. אפשר להשתמש במאגר GitHub, GitLab או Bitbucket שכבר יש לך, או לתת ל-Skynet ליצור מאגר חדש מהמשימה ומהנתונים שלך. הקוד יכול להשתמש בכל ספרייה.
 
-כל מנוע עובד על מאגרי קוד: GEPA,‏ Best-of-N,‏ Meta-Harness,‏ AutoResearch,‏ AutoSaddler ו-ShinkaEvolve.
+כל מנוע עובד על מאגרי קוד: GEPA,‏ Best-of-N,‏ AutoResearch ו-ShinkaEvolve.
 
 **Auto** הוא ברירת המחדל. הוא מחפש עם כמה מנועים, ואז ממשיך עם GEPA מהגרסה הטובה ביותר. קרא/י את [איך האופטימיזציה עובדת](/docs/concepts/optimization) ואת [מנועים](/docs/concepts/engines).
 

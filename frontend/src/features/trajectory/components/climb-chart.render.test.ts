@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 // node --test only loads .ts, so the .tsx climb tests run in a jiti child.
-void it("MetaHarnessClimb client tests pass", () => {
+void it("ClimbChart client tests pass", () => {
   const result = spawnSync(
     path.join(frontend, "node_modules/.bin/jiti"),
-    ["src/features/trajectory/components/meta-harness-climb.client.test.tsx"],
+    ["src/features/trajectory/components/climb-chart.client.test.tsx"],
     {
       cwd: frontend,
       encoding: "utf8",

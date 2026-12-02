@@ -1153,8 +1153,8 @@ class BackgroundWorker:
                 if staged_snapshot.get("file_proposer") and not runs_proposer_entry(payload_dict.get("strategy") or {}):
                     raise ValueError(
                         "The stored job runs the [proposer] entry command of ascent.toml, but only a single"
-                        " AutoResearch or Meta-Harness run can use it now. Remove [proposer] entry, or choose"
-                        " one of those engines, and start the run again."
+                        " AutoResearch run can use it now. Remove [proposer] entry, or choose"
+                        " AutoResearch, and start the run again."
                     )
                 # After the exposure check: the worker's own child runs this run, not a guest box, so it may
                 # hold the proposer model's resolved key. The run and budget fields come from the claimed row.

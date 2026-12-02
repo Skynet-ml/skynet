@@ -92,7 +92,7 @@ def score(candidate: str, example: Any = None) -> tuple[float, dict[str, Any]]:
     Returns:
         Deterministic score and empty feedback.
     """
-    return (-1.0 if "meta_harness" in candidate else -2.0), {}
+    return (-1.0 if "shinka_evolve" in candidate else -2.0), {}
 
 
 @pytest.fixture(name="fixture_engines")
@@ -262,7 +262,7 @@ def test_auto_continuation_stops_after_cumulative_spend(tmp_path: Path, monkeypa
             context,
             caps=CAPS,
         )
-    assert stopped.value.result.best_candidate == "seed:meta_harness"
+    assert stopped.value.result.best_candidate == "seed:shinka_evolve"
     assert stopped.value.result.best_score == -1.0
     assert stopped.value.evidence["selection_scope"] == "validation"
     assert spent[0] == budget
@@ -284,7 +284,7 @@ def test_auto_runs_with_zero_one_or_many_cases(tmp_path: Path, fixture_engines: 
         BlackboxStrategy(), Task("seed", cases=cases), server, make_ctx(str(tmp_path)), caps=CAPS
     )
 
-    assert result.best_candidate == "seed:meta_harness:gepa"
+    assert result.best_candidate == "seed:shinka_evolve:gepa"
     assert all(lane.status != "failed" for lane in lanes)
 
 
@@ -319,7 +319,7 @@ def test_a_failed_auto_lane_does_not_sink_the_run(tmp_path: Path, monkeypatch: p
 
     result, lanes = auto.run_strategy(BlackboxStrategy(), Task("seed"), server, make_ctx(str(tmp_path)), caps=CAPS)
 
-    assert result.best_candidate == "seed:meta_harness:gepa"
+    assert result.best_candidate == "seed:shinka_evolve:gepa"
     [failed] = [lane for lane in lanes if lane.status == "failed"]
     assert failed.engine == "autoresearch"
     assert "engine crashed" in (failed.error or "")

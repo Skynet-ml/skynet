@@ -2329,7 +2329,7 @@ class ProgramScorer:
                 # The version stays in the tree, so its children keep a parent;
                 # the parent shows it with no score. Its filled mean still guides
                 # parent selection, but it cannot become best or stop the run, as
-                # in Best-of-N and AutoSaddler (SKY-751).
+                # in Best-of-N (SKY-751).
                 self.failed_versions += 1
                 return {"correct": True, "error": None, "metrics": metrics}
             if self.best is None or metrics["combined_score"] > self.best["best_score"]:

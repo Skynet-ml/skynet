@@ -10,7 +10,7 @@ O Skynet é uma plataforma que otimiza repositórios com seus próprios dados e 
 
 O Skynet é o Optimize Anything: toda execução otimiza um repositório. Use um repositório do GitHub, GitLab ou Bitbucket que você já tem, ou deixe o Skynet criar um novo a partir da sua tarefa e dos seus dados. O código pode usar qualquer biblioteca.
 
-Todos os motores trabalham com repositórios: GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler e ShinkaEvolve.
+Todos os motores trabalham com repositórios: GEPA, Best-of-N, AutoResearch e ShinkaEvolve.
 
 O **Auto** é o padrão. Ele explora com vários motores e depois continua o GEPA a partir da melhor versão. Leia [Como a otimização funciona](/docs/concepts/optimization) e [Motores](/docs/concepts/engines).
 

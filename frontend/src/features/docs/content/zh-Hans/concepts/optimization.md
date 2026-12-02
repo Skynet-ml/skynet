@@ -72,7 +72,7 @@ def label(message):
 - **Auto** 是默认选项。它尝试多个引擎，然后从最好的版本继续运行 GEPA。
 - **GEPA** 通过反思演化版本，并维护一个 Pareto 前沿。
 - **Best-of-N** 让反思模型给出相互独立的提议，并保留最好的一个。
-- **AutoResearch**、**Meta-Harness**、**AutoSaddler** 和 **ShinkaEvolve** 使用编程智能体来提出版本。
+- **AutoResearch** 和 **ShinkaEvolve** 使用编程智能体来提出版本。
 
 引擎只修改你允许的路径中的文件。关于每个引擎及其设置，请阅读[引擎](/docs/concepts/engines)。
 
@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** 是向导中每次运行的默认选项。
 
-1. Auto 用五个引擎进行探索：GEPA、AutoResearch、Meta-Harness、AutoSaddler 和 ShinkaEvolve。
+1. Auto 用五个引擎进行探索：GEPA、AutoResearch 和 ShinkaEvolve。
 2. 它选出这些引擎找到的最好版本。
 3. 它从该版本继续运行 GEPA，直到预算用完。
 

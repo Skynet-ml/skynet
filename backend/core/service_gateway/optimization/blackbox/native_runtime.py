@@ -24,12 +24,7 @@ from .agent_eval import gateway_from_settings
 from .harness import GatewayConfig
 from .protocol import Task
 from .sandbox import SandboxRuntime, current_sandbox_runtime, sandbox_unavailable_reason
-from .upstream import (
-    AUTORESEARCH_VERSION,
-    AUTOSADDLER_REVISION,
-    META_HARNESS_REVISION,
-    SHINKA_VERSION,
-)
+from .upstream import AUTORESEARCH_VERSION, SHINKA_VERSION
 
 GEPA_SOURCE = "0632cdb5dcc052e690eab439e1b4a7e3e9cfe407"
 # The only task fields a child process or box may receive; Task.context, valset and the
@@ -44,11 +39,8 @@ SHINKA_META_KEY_ENV = "APP_SHINKA_META_KEY"
 # The image bakes ShinkaEvolve into its own venv (backend/Dockerfile),
 # because its pinned closure conflicts with the backend's own dependencies.
 SHINKA_IMAGE_PYTHON = "/opt/shinka/venv/bin/python"
-# Upstream AutoSaddler v2 declares Python 3.12+ (its usage dataclasses rely on
-# 3.12 default semantics); the ShinkaEvolve pins need the same floor.
-AUTOSADDLER_PYTHON_FLOOR = (3, 12)
-# The image bakes the AutoSaddler pins into their own venv (backend/Dockerfile, SKY-645).
-AUTOSADDLER_IMAGE_PYTHON = "/opt/autosaddler/venv/bin/python"
+# The ShinkaEvolve pins declare Python 3.12+.
+ENGINE_PYTHON_FLOOR = (3, 12)
 # A cold interpreter start on a busy worker can take seconds; the probe itself imports nothing.
 _PROBE_TIMEOUT_SECONDS = 20
 
@@ -143,7 +135,7 @@ def _own_venv_ready(python: str, package: str) -> bool:
         return False
     probe = (
         "import importlib.util,sys; "
-        f"sys.exit(0 if sys.version_info >= {AUTOSADDLER_PYTHON_FLOOR!r} and importlib.util.find_spec(sys.argv[1]) else 1)"
+        f"sys.exit(0 if sys.version_info >= {ENGINE_PYTHON_FLOOR!r} and importlib.util.find_spec(sys.argv[1]) else 1)"
     )
     try:
         checked = subprocess.run(
@@ -157,13 +149,13 @@ def _own_venv_ready(python: str, package: str) -> bool:
 def check_native_runtime() -> dict[str, Any]:
     """Check the engine dependencies of this worker image, with no box and no model call.
 
-    The engines run in the worker (SKY-728): AutoSaddler and ShinkaEvolve as
-    child processes of their own image interpreters. The API and the worker run
+    The engines run in the worker (SKY-728): ShinkaEvolve as a child process
+    of its own image interpreter. The API and the worker run
     one backend image (``infra/terraform/scripts/build-push.sh``), so the API's
     Continue check reads the worker's dependencies here.
 
     Returns:
-        The pinned engine sources, and whether the AutoSaddler and ShinkaEvolve interpreters are ready.
+        The pinned engine sources, and whether the ShinkaEvolve interpreter is ready.
 
     Raises:
         ServiceError: When the installed GEPA is not the approved commit.
@@ -173,10 +165,7 @@ def check_native_runtime() -> dict[str, Any]:
         raise ServiceError(f"Native optimizers require GEPA commit {GEPA_SOURCE}.")
     return {
         "gepa_source": GEPA_SOURCE,
-        "meta_harness_source": META_HARNESS_REVISION,
         "autoresearch_version": AUTORESEARCH_VERSION,
-        "autosaddler_source": AUTOSADDLER_REVISION,
-        "autosaddler_ready": _own_venv_ready(AUTOSADDLER_IMAGE_PYTHON, "autosaddler"),
         "shinka_version": SHINKA_VERSION,
         "shinka_ready": _own_venv_ready(SHINKA_IMAGE_PYTHON, "shinka"),
     }

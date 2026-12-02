@@ -10,8 +10,6 @@ Lee primero [Cómo funciona la optimización](/docs/concepts/optimization) si no
 | GEPA         | No                                    | No                         |
 | Best-of-N    | No                                    | No                         |
 | AutoResearch | Sí                                    | No                         |
-| Meta-Harness | Sí                                    | Sí                         |
-| AutoSaddler  | Sí                                    | Sí                         |
 | ShinkaEvolve | No. Tiene su propio ajuste de editor. | Sí                         |
 
 El asistente marca GEPA y Auto como optimizadores que usan el texto de los comentarios de tu evaluador.
@@ -20,7 +18,7 @@ El asistente marca GEPA y Auto como optimizadores que usan el texto de los comen
 
 Auto es la opción predeterminada para todas las ejecuciones. Trabaja en dos fases:
 
-1. Explora con GEPA, AutoResearch, Meta-Harness, AutoSaddler y ShinkaEvolve.
+1. Explora con GEPA, AutoResearch y ShinkaEvolve.
 2. Continúa GEPA desde la mejor versión que encontró la exploración.
 
 **Elígelo cuando** no sepas qué motor encaja. Es el mejor punto de partida.
@@ -43,18 +41,6 @@ Un agente de código hace rondas de investigación. Edita, puntúa y conserva lo
 
 **Elígelo cuando** un buen cambio requiera varios pasos de investigación.
 
-## Meta-Harness
-
-Un agente de código propone un lote de candidatos en cada iteración. Usa el historial completo de candidatos y puntuaciones.
-
-**Elígelo cuando** quieras un agente que aprenda del historial de todos los intentos anteriores. Usa **Candidatos por iteración** para fijar el tamaño del lote.
-
-## AutoSaddler
-
-Un agente de código lee los comentarios de tu evaluador y aplica parches a la versión. Skynet solo conserva los parches que confirma una nueva ejecución del evaluador.
-
-**Elígelo cuando** los comentarios de tu evaluador señalen defectos claros y localizados.
-
 ## ShinkaEvolve
 
 «Evoluciona muchas versiones en islas paralelas y aprende qué modelos las mejoran más». Es una búsqueda evolutiva sobre una población de candidatos, con mutaciones y cruces que escribe un modelo.
@@ -68,18 +54,17 @@ Un agente de código lee los comentarios de tu evaluador y aplica parches a la v
 | Ajuste                                  | Valor predeterminado | Rango                                                             |
 | --------------------------------------- | -------------------- | ----------------------------------------------------------------- |
 | Máximo de ejecuciones del evaluador     | 200                  | De 1 a 100000                                  |
-| Iteraciones máx.                        | Desactivado          | De 1 a 1000. Solo Meta-Harness, AutoSaddler y ShinkaEvolve.       |
+| Iteraciones máx.                        | Desactivado          | De 1 a 1000. Solo ShinkaEvolve.       |
 
 Una ejecución del evaluador es una llamada de tu evaluador sobre un caso. La nueva puntuación final de la versión inicial y de la ganadora no cuenta para **Máximo de ejecuciones del evaluador**.
 
 ### Ajustes del agente de código
 
-Estos ajustes se aplican a AutoResearch, Meta-Harness y AutoSaddler.
+Estos ajustes se aplican a AutoResearch.
 
 | Ajuste                                   | Valor predeterminado | Rango                                                     |
 | ---------------------------------------- | -------------------- | --------------------------------------------------------- |
 | Agente de código                         | Codex                | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, comando personalizado   |
-| Candidatos por iteración                 | 3                    | De 1 a 8. |
 
 ### Ajustes de ShinkaEvolve
 

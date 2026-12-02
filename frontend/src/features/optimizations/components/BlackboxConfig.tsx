@@ -18,7 +18,6 @@ import {
   Robot,
   RocketLaunch,
   Shuffle,
-  Sparkle,
   Stack,
   Tag,
   Target,
@@ -432,17 +431,6 @@ export function BlackboxConfigCard({
         ),
         value: proposerLabel,
         icon: <Robot />,
-      });
-    }
-    if (proposer.max_candidates_per_iter != null) {
-      optimizationRows.push({
-        label: (
-          <HelpTip text={tip("submit.blackbox.proposer_candidates")}>
-            {msg("submit.blackbox.proposer.max_candidates")}
-          </HelpTip>
-        ),
-        value: String(proposer.max_candidates_per_iter),
-        icon: <Sparkle />,
       });
     }
     if (typeof proposer.ralph === "boolean") {

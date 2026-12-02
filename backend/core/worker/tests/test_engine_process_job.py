@@ -1772,7 +1772,7 @@ def test_a_stored_job_with_the_files_proposer_fails_on_an_engine_that_ignores_it
     publish.assert_not_called()
     job = store._jobs["repo-hardened"]
     assert job["status"] == "failed"
-    assert "only a single AutoResearch or Meta-Harness run can use it" in str(job)
+    assert "only a single AutoResearch run can use it" in str(job)
 
 
 _MAPS_TOML = (

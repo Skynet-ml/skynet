@@ -94,7 +94,7 @@ class WizardUpdateRequest(BaseModel):
         default=None,
         description=(
             "Optimizer step: 'auto' or one repository engine id (gepa, best_of_n, autoresearch, "
-            "meta_harness, autosaddler, shinka_evolve). Other ids are rejected (see GET /optimizers)."
+            "shinka_evolve). Other ids are rejected (see GET /optimizers)."
         ),
     )
     primary_model: dict[str, Any] | None = Field(

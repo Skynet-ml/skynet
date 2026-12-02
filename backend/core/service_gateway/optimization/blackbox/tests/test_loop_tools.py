@@ -663,7 +663,7 @@ def test_only_a_host_cli_that_the_user_picked_is_refused(auto: bool, refused: bo
         loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("engine", ["best_of_n", "gepa", "autoresearch", "meta_harness"])
+@pytest.mark.parametrize("engine", ["best_of_n", "gepa", "autoresearch", "shinka_evolve"])
 def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused(engine: str) -> None:
     """A stored proposer from before SKY-1034 loads with its cap keys, and no engine refuses them.
 
@@ -704,17 +704,15 @@ def test_proposer_services_are_refused_only_when_the_file_command_runs(file_prop
     assert "cannot apply these settings: services." in str(error.value)
 
 
-@pytest.mark.parametrize("engine", ["AutoResearch", "Meta-Harness"])
-def test_a_tool_loop_lane_accepts_the_loop_settings_of_the_other_lane(engine: str) -> None:
-    """Accept every Auto loop setting at engine start, because each Auto lane gets the whole proposer (SKY-728).
-
-    Args:
-        engine: The engine's display name.
-    """
+def test_the_tool_loop_accepts_ralph_and_refuses_a_candidate_count() -> None:
+    """Accept the AutoResearch ralph setting, and refuse a candidate count that no engine reads (SKY-1105)."""
     options = SimpleNamespace(
-        proposer=BlackboxProposer(max_candidates_per_iter=5, ralph=False),
+        proposer=BlackboxProposer(ralph=False),
         budget_route=None,
         reasoning_effort=None,
     )
+    loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]
 
-    loop_tools.refuse_unsupported_proposer(options, engine)  # type: ignore[arg-type]
+    options.proposer = BlackboxProposer(max_candidates_per_iter=5)
+    with pytest.raises(ServiceError, match="cannot apply these settings: max_candidates_per_iter"):
+        loop_tools.refuse_unsupported_proposer(options, "AutoResearch")  # type: ignore[arg-type]

@@ -60,7 +60,7 @@ from core.i18n_keys import I18nKey
 from core.local import folder_tree
 from core.models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
-    BLACKBOX_ENGINE_META_HARNESS,
+    BLACKBOX_ENGINE_GEPA,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CODEX,
     BLACKBOX_HARNESS_CUSTOM,
@@ -528,7 +528,6 @@ _ENTRY_ONLY = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n[propo
     [
         {"mode": "single", "engine": "gepa"},
         {"mode": "single", "engine": "best_of_n"},
-        {"mode": "single", "engine": "autosaddler"},
         {"mode": "single", "engine": BLACKBOX_ENGINE_SHINKA_EVOLVE},
         {"mode": "auto"},
     ],
@@ -536,7 +535,7 @@ _ENTRY_ONLY = {"ascent.toml": 'version = 1\n[run]\nentry = "run.py:main"\n[propo
 def test_a_run_that_cannot_use_a_files_proposer_fails_the_setup_check(
     strategy: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only a single AutoResearch or Meta-Harness run on the engine loop runs the file's command (SKY-728).
+    """Only a single AutoResearch run on the engine loop runs the file's command (SKY-728).
 
     Args:
         strategy: A run strategy that cannot use the file's proposer command.
@@ -544,16 +543,16 @@ def test_a_run_that_cannot_use_a_files_proposer_fails_the_setup_check(
     """
     payload = {**_payload("c" * 40), "strategy": strategy}
 
-    with pytest.raises(ConstraintsError, match=re.escape("Only a single AutoResearch or Meta-Harness run")) as caught:
+    with pytest.raises(ConstraintsError, match=re.escape("Only a single AutoResearch run")) as caught:
         _stage_with(_ENTRY_ONLY, monkeypatch, payload=payload)
     assert (caught.value.section, caught.value.key) == ("proposer", "entry")
 
 
-@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS])
+@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH])
 def test_a_single_run_on_the_engine_loop_with_a_files_proposer_passes_the_setup_check(
     engine: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The engine loop runs the file's command for AutoResearch and Meta-Harness, so the check passes (SKY-816).
+    """The engine loop runs the file's command for AutoResearch, so the check passes (SKY-816).
 
     Args:
         engine: An engine that runs the file's command.
@@ -629,7 +628,6 @@ def _filled_in_proposer() -> dict[str, Any]:
     "strategy",
     [
         {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
-        {"mode": "single", "engine": BLACKBOX_ENGINE_META_HARNESS},
         {"mode": "single", "engine": "gepa"},
         {"mode": "auto"},
     ],
@@ -653,7 +651,7 @@ def test_a_filled_in_host_cli_with_no_files_proposer_is_cleared_from_the_staged_
     assert HOST_CLI_AUTO_KEY not in staged_payload["proposer"]
 
 
-@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS])
+@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH])
 def test_a_picked_host_cli_with_no_files_proposer_fails_the_setup_check(
     engine: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -693,7 +691,7 @@ _MODEL_ONLY_REFUSALS = [
 ]
 
 
-@pytest.mark.parametrize("engine", ["gepa", "best_of_n", "autosaddler", BLACKBOX_ENGINE_SHINKA_EVOLVE])
+@pytest.mark.parametrize("engine", ["gepa", "best_of_n", BLACKBOX_ENGINE_SHINKA_EVOLVE])
 @pytest.mark.parametrize(("proposer", "files", "setting"), _MODEL_ONLY_REFUSALS)
 def test_an_engine_with_a_model_only_proposer_refuses_each_tool_setting_at_staging(
     engine: str, proposer: dict[str, Any], files: dict[str, str], setting: str, monkeypatch: pytest.MonkeyPatch
@@ -715,7 +713,7 @@ def test_an_engine_with_a_model_only_proposer_refuses_each_tool_setting_at_stagi
     assert (caught.value.section, caught.value.key) == ("proposer", setting)
 
 
-@pytest.mark.parametrize("engine", ["gepa", "best_of_n", "autosaddler"])
+@pytest.mark.parametrize("engine", ["gepa", "best_of_n"])
 @pytest.mark.parametrize("proposer", [{}, {"max_tool_calls": 100, "max_no_eval_seconds": 1_800}])
 def test_an_engine_with_a_model_only_proposer_applies_the_reasoning_effort(
     engine: str, proposer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
@@ -808,7 +806,6 @@ def test_a_tool_loop_proposer_runs_its_services_and_ignores_a_stored_tool_cap(
 
 _TOOL_LOOP_RUNS = [
     ({"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH}, "AutoResearch"),
-    ({"mode": "single", "engine": BLACKBOX_ENGINE_META_HARNESS}, "Meta-Harness"),
     ({"mode": "auto"}, "Auto"),
 ]
 
@@ -826,7 +823,7 @@ def test_a_tool_loop_proposer_refuses_mcp_and_a_reasoning_effort_at_staging(
     setting: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Refuse [proposer] mcp and a reasoning effort for AutoResearch, Meta-Harness and Auto (SKY-728).
+    """Refuse [proposer] mcp and a reasoning effort for AutoResearch and Auto (SKY-728).
 
     Args:
         strategy: A run strategy whose proposer is the tool loop.
@@ -851,8 +848,7 @@ def test_a_tool_loop_proposer_refuses_mcp_and_a_reasoning_effort_at_staging(
 @pytest.mark.parametrize(
     ("setting", "default", "choice", "runs_it", "drops_it"),
     [
-        ("max_candidates_per_iter", 3, 5, BLACKBOX_ENGINE_META_HARNESS, BLACKBOX_ENGINE_AUTORESEARCH),
-        ("ralph", True, False, BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS),
+        ("ralph", True, False, BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_GEPA),
     ],
 )
 def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
@@ -891,6 +887,32 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(
         _stage_with(files, monkeypatch, payload=payload(drops_it, choice))
 
     assert (caught.value.section, caught.value.key) == ("proposer", setting)
+
+
+@pytest.mark.parametrize(
+    ("engine", "label"),
+    [(BLACKBOX_ENGINE_AUTORESEARCH, "AutoResearch"), (BLACKBOX_ENGINE_GEPA, "GEPA"), (None, "Auto")],
+)
+def test_every_engine_refuses_a_candidate_count_other_than_the_default(
+    engine: str | None, label: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No engine reads ``max_candidates_per_iter`` (SKY-1105), so only the wizard's default passes staging.
+
+    Args:
+        engine: The single engine, or ``None`` for Auto.
+        label: The run's name in the refusal.
+        monkeypatch: Pytest fixture for the fake fetch.
+    """
+    strategy = {"mode": "auto"} if engine is None else {"mode": "single", "engine": engine}
+    payload = {**_payload("c" * 40), "strategy": strategy}
+    files = {"ascent.toml": _RUN_ONLY}
+
+    _, staged = _stage_with(files, monkeypatch, payload={**payload, "proposer": {"max_candidates_per_iter": 3}})
+    staged.cleanup()
+
+    with pytest.raises(ConstraintsError, match=f"^{label} runs only its built-in proposer") as caught:
+        _stage_with(files, monkeypatch, payload={**payload, "proposer": {"max_candidates_per_iter": 5}})
+    assert (caught.value.section, caught.value.key) == ("proposer", "max_candidates_per_iter")
 
 
 def test_the_files_proposer_clears_an_empty_install_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5802,7 +5824,7 @@ _ENTRY_WITH_SERVICES = {
 _EFFORT = {"reflection_model_config": {"name": "m", "extra": {"reasoning_effort": "high"}}}
 
 
-@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS])
+@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH])
 @pytest.mark.parametrize(
     ("files", "extra", "setting", "key"),
     [

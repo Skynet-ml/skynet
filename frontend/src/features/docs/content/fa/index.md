@@ -18,7 +18,7 @@ Skynet کدی را که از قبل دارید، یا کدی را که برای 
 
 ## یک محصول، موتورهای متعدد
 
-**Auto** پیش‌فرض همهٔ اجراهاست. این گزینه GEPA، AutoResearch، Meta-Harness، AutoSaddler و ShinkaEvolve را امتحان می‌کند و سپس GEPA را از بهترین نسخه ادامه می‌دهد. همچنین می‌توانید یک موتور را انتخاب کنید: GEPA، Best-of-N، AutoResearch، Meta-Harness، AutoSaddler یا ShinkaEvolve. [بهینه‌سازی چگونه کار می‌کند](/docs/concepts/optimization) و [موتورها](/docs/concepts/engines) را بخوانید.
+**Auto** پیش‌فرض همهٔ اجراهاست. این گزینه GEPA، AutoResearch و ShinkaEvolve را امتحان می‌کند و سپس GEPA را از بهترین نسخه ادامه می‌دهد. همچنین می‌توانید یک موتور را انتخاب کنید: GEPA، Best-of-N، AutoResearch یا ShinkaEvolve. [بهینه‌سازی چگونه کار می‌کند](/docs/concepts/optimization) و [موتورها](/docs/concepts/engines) را بخوانید.
 
 ## یک اجرا چگونه کار می‌کند
 

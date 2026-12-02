@@ -23,7 +23,7 @@ Skynet is Optimize Anything: every run optimizes a repository. You write one fun
 
 ## Features
 
-- Engines: GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler and ShinkaEvolve. Auto is the default: it explores with several engines, then continues GEPA from the best version. [Engines](https://skynetml.com/docs/concepts/engines)
+- Engines: GEPA, Best-of-N, AutoResearch and ShinkaEvolve. Auto is the default: it explores with several engines, then continues GEPA from the best version. [Engines](https://skynetml.com/docs/concepts/engines)
 - Your code runs in an isolated sandbox. Each run has a spending limit, and Skynet reserves it before any paid work starts. [Billing](https://skynetml.com/docs/concepts/billing) · [Security](https://skynetml.com/docs/security)
 - Claude, Codex and other MCP clients can check, start, follow and stop runs through the hosted MCP server (`https://mcp.skynetml.com/mcp`, OAuth 2.1). The [Skynet plugin](plugins/skynet) adds skills for Claude and Codex. [MCP](https://skynetml.com/docs/mcp)
 - Skynet for Mac runs the whole stack on your Mac. Model calls go through Claude Code or Codex, so your existing CLI plan pays for them. [Mac app](https://skynetml.com/docs/guides/mac-app) · [desktop/](desktop)

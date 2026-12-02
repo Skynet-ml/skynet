@@ -1,9 +1,9 @@
 """Share the tool-loop parts of the agent engines that run in the worker engine loop.
 
-Meta-Harness (SKY-722) and AutoResearch (SKY-725) run their proposer sessions as
-tool loops on the engine context. Both use the budget view, the proposer
-refusal, the command run, the model retry, the output cut and the prompt byte
-measure here. Both bound the prompt in UTF-8 bytes, as SKY-722 decided.
+AutoResearch (SKY-725) runs its proposer sessions as tool loops on the engine
+context. It uses the budget view, the proposer refusal, the command run, the
+model retry, the output cut and the prompt byte measure here. It bounds the
+prompt in UTF-8 bytes, as SKY-722 decided.
 
 In a repository run (SKY-825), a version is a tree. A session starts on the
 parent version's tree with the engine's lab folder over it, and the tree it
@@ -29,7 +29,6 @@ from ....billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from ....exceptions import ServiceError
 from ....models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
-    BLACKBOX_ENGINE_META_HARNESS,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CODEX,
     BLACKBOX_HARNESS_CUSTOM,
@@ -211,8 +210,6 @@ def _refused_text(text: str) -> bool:
 
 def openai_call(call: Mapping[str, Any]) -> dict[str, Any]:
     """Give one flat tool call of the engine loop in the OpenAI form that the next prompt's history holds.
-
-    The AutoSaddler port (SKY-723) sends the same form, so every port sends one transcript shape.
 
     Args:
         call: The flat ``{"id", "name", "arguments"}`` call.
@@ -465,16 +462,15 @@ def _run_command(ctx: EngineContext, tree: str, command: str) -> tuple[str, str]
 
 
 # The proposer settings, besides the default harness, that each engine's built-in proposer reads on the worker
-# engine loop. AutoResearch and Meta-Harness run tool loops, which reach the services.
+# engine loop. AutoResearch runs a tool loop, which reaches the services.
 # Every engine's model calls go through the loop's model client, which applies the reasoning effort (SKY-829);
-# the two tool-loop engines keep their older refusal of it. The ShinkaEvolve agent editor is a tool loop that
-# loads the [proposer] mcp servers but not the services. Only AutoResearch reads ralph, and only Meta-Harness
-# reads max_candidates_per_iter. An Auto run has both lanes, and each lane refuses at start what the shared
-# tool-loop rule refuses, so Auto takes both sets.
+# the AutoResearch tool loop keeps its older refusal of it. The ShinkaEvolve agent editor is a tool loop that
+# loads the [proposer] mcp servers but not the services. Only AutoResearch reads ralph. No engine reads
+# max_candidates_per_iter (SKY-1105), so every engine refuses another value. An Auto
+# run has an AutoResearch lane, which refuses at start what the shared tool-loop rule refuses, so Auto takes its set.
 TOOL_LOOP_SETTINGS = frozenset({"services"})
 _AUTORESEARCH_SETTINGS = TOOL_LOOP_SETTINGS | {"ralph"}
-_META_HARNESS_SETTINGS = TOOL_LOOP_SETTINGS | {"max_candidates_per_iter"}
-_AUTO_SETTINGS = _AUTORESEARCH_SETTINGS | _META_HARNESS_SETTINGS
+_AUTO_SETTINGS = _AUTORESEARCH_SETTINGS
 _MODEL_ONLY_SETTINGS = frozenset({"reasoning_effort"})
 _SHINKA_AGENT_SETTINGS = frozenset({"mcp", "reasoning_effort"})
 # The submit wizard sends these values in every run (frontend/src/features/submit/lib/wizard-v2.ts), and a run
@@ -490,14 +486,12 @@ def proposer_support(engine: str | None, shinka_editor: str | None = None) -> fr
         shinka_editor: The ShinkaEvolve editor setting; only ``agent`` loads the [proposer] mcp servers.
 
     Returns:
-        A subset of ``services``, ``mcp``, ``reasoning_effort``, ``ralph`` and ``max_candidates_per_iter``.
+        A subset of ``services``, ``mcp``, ``reasoning_effort`` and ``ralph``.
     """
     if engine is None:
         return _AUTO_SETTINGS
     if engine == BLACKBOX_ENGINE_AUTORESEARCH:
         return _AUTORESEARCH_SETTINGS
-    if engine == BLACKBOX_ENGINE_META_HARNESS:
-        return _META_HARNESS_SETTINGS
     if engine == BLACKBOX_ENGINE_SHINKA_EVOLVE and shinka_editor == "agent":
         return _SHINKA_AGENT_SETTINGS
     return _MODEL_ONLY_SETTINGS
@@ -557,7 +551,7 @@ def unsupported_proposer_settings(
 
 
 def refuse_unsupported_proposer(options: NativeOptions, engine: str, *, file_proposer: bool = False) -> None:
-    """Refuse a proposer setting that the AutoResearch or Meta-Harness tool loop does not run, so the run fails.
+    """Refuse a proposer setting that the AutoResearch tool loop does not run, so the run fails.
 
     Repository staging refuses each engine's own unsupported settings before paid work. This check accepts the Auto
     set of settings, because each lane of an Auto run gets the whole proposer.
@@ -688,8 +682,8 @@ class FileProposer:
     The command starts on the parent's tree with the engine's lab folder over it, and ``ASCENT_TASK`` names the
     task file there. The tree it leaves, without the lab folder and without the files that ``[proposer] setup``
     added, is the new version, so the command needs no ``eval.sh`` or ``save.sh``. Each command is one committed
-    ``command`` step, so a resume replays it. A failed command gives no version. Meta-Harness then goes on to
-    its next iteration; AutoResearch's native stop rule ends the run, because the round spent nothing.
+    ``command`` step, so a resume replays it. A failed command gives no version. AutoResearch's native stop rule
+    then ends the run, because the round spent nothing.
     """
 
     def __init__(self, ctx: EngineContext, options: NativeOptions, lab: str) -> None:
@@ -793,7 +787,7 @@ class FileProposer:
         Returns:
             The version's tree id, or ``None`` when a box could not remove the paths. The entry command can write
             a path that ``rm`` cannot remove, so a warning names the failure and the run does not stop with an
-            error: Meta-Harness goes on to its next iteration, and AutoResearch ends the run as its stop rule says.
+            error: AutoResearch ends the run as its stop rule says.
         """
         if tree == start:
             return parent

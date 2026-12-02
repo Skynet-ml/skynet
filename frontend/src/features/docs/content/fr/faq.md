@@ -10,7 +10,7 @@ Skynet est une plateforme qui optimise des dépôts selon vos propres données e
 
 Skynet, c'est Optimize Anything : chaque exécution optimise un dépôt. Utilisez un dépôt GitHub, GitLab ou Bitbucket que vous avez déjà, ou laissez Skynet en créer un nouveau à partir de votre tâche et de vos données. Le code peut utiliser n'importe quelle bibliothèque.
 
-Tous les moteurs travaillent sur des dépôts : GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler et ShinkaEvolve.
+Tous les moteurs travaillent sur des dépôts : GEPA, Best-of-N, AutoResearch et ShinkaEvolve.
 
 **Auto** est le choix par défaut. Il explore avec plusieurs moteurs, puis poursuit GEPA à partir de la meilleure version. Lisez [Fonctionnement de l'optimisation](/docs/concepts/optimization) et [Moteurs](/docs/concepts/engines).
 

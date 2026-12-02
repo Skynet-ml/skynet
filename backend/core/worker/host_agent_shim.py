@@ -40,7 +40,7 @@ AGENT_CONFIG_NAMES = frozenset({".claude", ".codex", ".factory", ".agents", ".mc
 # The rendered system context of each CLI's turn. The host CLIs run with their own
 # project-file loading off, so the parent puts this file into the prompt instead.
 INSTRUCTIONS_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md"}
-# Skill folders the engines write (meta-harness, AutoSaddler). They are agent
+# Skill folders that an engine can write. They are agent
 # config, so they stay here, but the prompt points the proposer at them.
 SKILL_DIRECTORIES = (".claude/skills", ".agents/skills")
 _SKILLS_NOTE = (

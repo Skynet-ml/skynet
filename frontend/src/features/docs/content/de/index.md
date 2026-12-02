@@ -18,7 +18,7 @@ Jeder Durchlauf nutzt denselben Vertrag. Ihr Scorer definiert `score(repo_path, 
 
 ## Ein Produkt, viele Engines
 
-**Auto** ist der Standard für jeden Durchlauf. Es probiert GEPA, AutoResearch, Meta-Harness, AutoSaddler und ShinkaEvolve aus und setzt dann GEPA ab der besten Version fort. Sie können auch eine Engine wählen: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler oder ShinkaEvolve. Lesen Sie [So funktioniert die Optimierung](/docs/concepts/optimization) und [Engines](/docs/concepts/engines).
+**Auto** ist der Standard für jeden Durchlauf. Es probiert GEPA, AutoResearch und ShinkaEvolve aus und setzt dann GEPA ab der besten Version fort. Sie können auch eine Engine wählen: GEPA, Best-of-N, AutoResearch oder ShinkaEvolve. Lesen Sie [So funktioniert die Optimierung](/docs/concepts/optimization) und [Engines](/docs/concepts/engines).
 
 ## So läuft ein Durchlauf ab
 

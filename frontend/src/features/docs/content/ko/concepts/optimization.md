@@ -72,7 +72,7 @@ def label(message):
 - **Auto**는 기본값입니다. 여러 엔진을 시도한 다음, 가장 좋은 버전에서 GEPA를 이어 갑니다.
 - **GEPA**는 리플렉션으로 버전을 진화시키고 파레토 프런트를 유지합니다.
 - **Best-of-N**은 리플렉션 모델에 독립적인 제안을 요청하고 가장 좋은 것을 유지합니다.
-- **AutoResearch**, **Meta-Harness**, **AutoSaddler**, **ShinkaEvolve**는 코딩 에이전트로 버전을 제안합니다.
+- **AutoResearch**, **ShinkaEvolve**는 코딩 에이전트로 버전을 제안합니다.
 
 엔진은 허용한 경로의 파일만 변경합니다. 각 엔진과 설정은 [엔진](/docs/concepts/engines)을 읽어 보세요.
 
@@ -80,7 +80,7 @@ def label(message):
 
 **Auto**는 모든 실행에서 마법사의 기본 선택입니다.
 
-1. Auto는 다섯 엔진으로 탐색합니다. GEPA, AutoResearch, Meta-Harness, AutoSaddler, ShinkaEvolve입니다.
+1. Auto는 다섯 엔진으로 탐색합니다. GEPA, AutoResearch, ShinkaEvolve입니다.
 2. 이 엔진들이 찾은 가장 좋은 버전을 고릅니다.
 3. 예산이 다 떨어질 때까지 그 버전에서 GEPA를 이어 갑니다.
 

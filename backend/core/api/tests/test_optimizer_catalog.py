@@ -42,7 +42,7 @@ def test_repo_offers_auto_first_then_the_blackbox_engines(monkeypatch: pytest.Mo
     body = _catalog(monkeypatch, "pairs")
 
     by_id = {option["id"]: option for option in body["options"]}
-    assert list(by_id) == ["auto", "gepa", "best_of_n", "autoresearch", "meta_harness", "autosaddler", "shinka_evolve"]
+    assert list(by_id) == ["auto", "gepa", "best_of_n", "autoresearch", "shinka_evolve"]
     assert body["default"] == "auto"
     assert body["auto_resolves_to"] == ["auto"]
     assert by_id["auto"]["family"] == "auto"

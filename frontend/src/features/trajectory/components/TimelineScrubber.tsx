@@ -20,7 +20,7 @@ export interface TimelineScrubberProps {
 }
 
 /**
- * A slider over the steps of a run — GEPA's generations, the meta-harness's
+ * A slider over the steps of a run — GEPA's generations, a climbing engine's
  * versions — that filters the view below it to the steps up to the knob. The
  * far end is live: everything so far, pulsing while the run still grows.
  *

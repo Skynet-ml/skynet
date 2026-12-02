@@ -200,8 +200,6 @@ class I18nKey(StrEnum):
     DATASET_SPLIT_RATIONALE_BEST_OF_N_POOLED = 'dataset.split.rationale.best_of_n.pooled'
     DATASET_SPLIT_RATIONALE_LARGE = 'dataset.split.rationale.large'
     DATASET_SPLIT_RATIONALE_MEDIUM = 'dataset.split.rationale.medium'
-    DATASET_SPLIT_RATIONALE_META_HARNESS_HOLDOUT = 'dataset.split.rationale.meta_harness.holdout'
-    DATASET_SPLIT_RATIONALE_META_HARNESS_POOLED = 'dataset.split.rationale.meta_harness.pooled'
     DATASET_SPLIT_RATIONALE_SMALL = 'dataset.split.rationale.small'
     DATASET_SPLIT_RATIONALE_TINY = 'dataset.split.rationale.tiny'
     EMAIL_ACCOUNT_ENTER_CODE = 'email.account.enter_code'

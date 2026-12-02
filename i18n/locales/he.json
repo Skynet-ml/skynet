@@ -213,8 +213,6 @@
     "dataset.split.rationale.best_of_n.capped": "הדאטאסט גדול ({total} {term.examplePlural}). Best-of-N מדרג כל הצעה על סט ה{term.splitVal}, ולכן הוא הוגבל ל-{val_count} {term.examplePlural} כדי שכל הצעה תישאר זולה; {test_count} נשמרו בצד כ{term.splitTest}, ו-{train_count} הנותרות נשארות ב{term.splitTrain}, שבו Best-of-N לא משתמש.",
     "dataset.split.rationale.best_of_n.holdout": "Best-of-N לא מאמן — הוא מדרג כל הצעה על סט ה{term.splitVal} — ולכן {val_count} {term.examplePlural} הוקצו ל{term.splitVal} ו-{test_count} נשמרו בצד כ{term.splitTest} לבדיקת הגרסה המנצחת.",
     "dataset.split.rationale.best_of_n.pooled": "הדאטאסט קטן מאוד ({total} {term.examplePlural}). Best-of-N לא מאמן — הוא מדרג כל הצעה על סט אחד — ולכן כל ה{term.examplePlural} נכנסות לסט הזה, שמשמש גם להערכה הסופית.",
-    "dataset.split.rationale.meta_harness.holdout": "Meta-Harness מריץ את הסוכן על מקרי ה{term.splitTrain} וה{term.splitVal} באותו אופן, ולכן הם אוחדו: {train_count} {term.examplePlural} מניעות את ה{term.optimization} ו-{test_count} נשמרו בצד כ{term.splitTest} לבדיקת הגרסה המנצחת.",
-    "dataset.split.rationale.meta_harness.pooled": "הדאטאסט קטן מאוד ({total} {term.examplePlural}). Meta-Harness מריץ את הסוכן על מקרי ה{term.splitTrain} וה{term.splitVal} באותו אופן, ולכן כל ה{term.examplePlural} מאוחדות למאגר אחד, שמשמש גם להערכה הסופית.",
     "dataset.library.too_large": "ה{term.dataset} גדול מדי לשמירה בספרייה (המגבלה היא {max_mb}MB בדחיסה).",
     "dataset.library.not_found": "ה{term.dataset} לא נמצא בספרייה שלך.",
     "dataset.library.forbidden": "אין לך הרשאה לבצע פעולה זו על ה{term.dataset}.",

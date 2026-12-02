@@ -2,10 +2,9 @@
 
 Modules: :mod:`protocol` (task / eval server / engine contract),
 :mod:`scorer` (score normalization and the remote scorer adapter), :mod:`gepa_engine`,
-:mod:`best_of_n` and :mod:`meta_harness` (in-process engines),
+:mod:`best_of_n` and :mod:`autoresearch` (in-process engines),
 :mod:`registry` (engine catalog and capability-based availability),
-:mod:`autosaddler` and :mod:`shinka_evolve` (pinned upstream packages run in
-the sandbox), :mod:`auto` (the Auto explore → continue strategy) and :mod:`service` (job
+:mod:`shinka_evolve` (the pinned upstream package run in the sandbox), :mod:`auto` (the Auto explore → continue strategy) and :mod:`service` (job
 entry points used by the worker subprocess and the submissions router).
 
 The repository side uses :mod:`harness` (how each coding agent is installed,
