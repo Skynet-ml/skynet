@@ -129,6 +129,10 @@ _HARNESS_CAPABILITY_TOOLS = dict.fromkeys(
 _SKILL_DIRECTORY = ".agents/skills"
 # Under ``.autosaddler`` so it never collides with a repository's own instruction file.
 _INSTRUCTION_FILE = ".autosaddler/INSTRUCTIONS.md"
+# Upstream's session copy leaves these root entries out, with ``.git`` (``_prepare_session_attempt_workspace`` in
+# ``core/engine.py``). The set is local to that function, so a test checks this copy against it. A repository
+# session never deletes, uploads or brings back these seed paths, so every candidate keeps the user's files.
+_SESSION_SKIPPED_ROOT = frozenset({".github", ".claude", ".copilot", "AGENTS.md", "CLAUDE.md"})
 _GIT_IDENTITY = ("-c", "user.name=app", "-c", "user.email=app@localhost", "-c", "commit.gpgsign=false")
 # Repository runs read their prompts and skills from this plugin subfolder.
 _REPO_ASSETS = "repo/"
@@ -1881,6 +1885,7 @@ class ProposeTransport:
         """Copy the agent's changes from its tree into the session workspace.
 
         The instruction file and the skills are the renderer's, so the agent's copies of them do not come back.
+        In a repository run, neither do the root paths that upstream leaves out of the session copy.
 
         Args:
             workspace: The session workspace.
@@ -1890,7 +1895,7 @@ class ProposeTransport:
         """
         base = workspace.resolve()
         for path in deleted:
-            if not _workspace_path(path):
+            if not _workspace_path(path) or self.skipped(path):
                 continue
             target = _inside(workspace, path)
             target.unlink(missing_ok=True)
@@ -1900,7 +1905,7 @@ class ProposeTransport:
                 folder.rmdir()
                 folder = folder.parent
         for path in changed:
-            if not _workspace_path(path):
+            if not _workspace_path(path) or self.skipped(path):
                 continue
             data = self.channel.read_file(tree_id, path)
             if data is None:
@@ -1932,13 +1937,28 @@ class ProposeTransport:
         if self.base_tree_id is None:
             return files
         seed = self.seed_digests()
-        return {path: data for path, data in files.items() if seed.get(path) != hashlib.sha256(data).digest()}
+        return {
+            path: data
+            for path, data in files.items()
+            if not self.skipped(path) and seed.get(path) != hashlib.sha256(data).digest()
+        }
+
+    def skipped(self, path: str) -> bool:
+        """Tell whether a path is one that upstream leaves out of a repository session copy.
+
+        Args:
+            path: The workspace-relative path.
+
+        Returns:
+            True in a repository run for a path under a root entry of ``_SESSION_SKIPPED_ROOT``.
+        """
+        return self.base_tree_id is not None and PurePosixPath(path).parts[0] in _SESSION_SKIPPED_ROOT
 
     def deleted_paths(self, workspace: Path) -> list[str]:
         """List the seed files that the session workspace does not have, in a repository run.
 
-        The parent version deleted these files, or upstream left them out of the session copy. The agent's
-        tree starts from the seed tree, so it must lose them too.
+        The parent version deleted these files, so the agent's tree, which starts from the seed tree, must lose
+        them too. The seed paths that upstream leaves out of the session copy stay.
 
         Args:
             workspace: The session workspace.
@@ -1951,7 +1971,7 @@ class ProposeTransport:
         return sorted(path for path in self.seed_digests() if not (workspace / path).is_file())
 
     def seed_digests(self) -> dict[str, bytes]:
-        """Read the seed tree once, and keep the digest of each file outside ``.git``.
+        """Read the seed tree once, and keep the digest of each file that the session copy holds.
 
         Returns:
             The SHA-256 digest of each seed file by path.
@@ -1966,7 +1986,7 @@ class ProposeTransport:
                 raise RuntimeError("Could not list the seed tree.")
             self._seed = {}
             for path in sorted(paths):
-                if _in_git(PurePosixPath(path)):
+                if _in_git(PurePosixPath(path)) or self.skipped(path):
                     continue
                 data = self.channel.read_file(self.base_tree_id, path)
                 if data is not None:

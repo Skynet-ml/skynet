@@ -1646,7 +1646,7 @@ def test_a_text_session_tree_leaves_out_git_paths_in_any_case(tmp_path: Path) ->
 
 
 def _seed_replies(files: dict[str, str]) -> list[dict[str, Any]]:
-    """Give the worker's replies to one listing of the seed tree and a read of each file outside ``.git``.
+    """Give the worker's replies to one listing of the seed tree and a read of each file the session copy holds.
 
     Args:
         files: The seed tree's file text by path.
@@ -1658,6 +1658,7 @@ def _seed_replies(files: dict[str, str]) -> list[dict[str, Any]]:
         {"data": base64.b64encode(files[path].encode()).decode("ascii")}
         for path in sorted(files)
         if ".git" not in PurePosixPath(path).parts
+        and PurePosixPath(path).parts[0] not in autosaddler_runner._SESSION_SKIPPED_ROOT
     ]
     return [{"paths": sorted(files)}, *reads]
 
@@ -1747,6 +1748,95 @@ def test_a_repository_session_with_no_deletion_runs_no_command_and_reads_the_see
     transport.workspace_files(workspace)
 
     assert [request["op"] for request in _requests(writer)] == ["list_files", "read_file", "put_files", "propose"]
+
+
+def test_a_repository_session_keeps_the_seed_files_that_upstream_leaves_out_of_the_session_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The seed's .github, AGENTS.md and CLAUDE.md are never deleted, sent or brought back, so the candidate keeps them.
+
+    Args:
+        tmp_path: The process folder.
+        monkeypatch: Replaces the upstream outcome types.
+    """
+    _plain_outcomes(monkeypatch)
+    seed = {".github/workflows/x.yml": "on: push", "AGENTS.md": "rules", "CLAUDE.md": "rules", "a.txt": "a"}
+    # Upstream's session copy has no .github, AGENTS.md or CLAUDE.md.
+    workspace = _upstream_workspace(tmp_path, {"a.txt": "a"})
+    output = workspace / ".autosaddler" / "session_output.json"
+    agent_changes = [".autosaddler/session_output.json", "a.txt", "AGENTS.md", ".github/workflows/x.yml"]
+    channel, writer = _channel(
+        *_seed_replies(seed),
+        {"tree_id": "t1"},
+        {"tree_id": "t2", "changed": agent_changes, "deleted": ["CLAUDE.md"]},
+        {"data": base64.b64encode(b"{}").decode("ascii")},
+        {"data": base64.b64encode(b"edited").decode("ascii")},
+    )
+    transport = autosaddler_runner.ProposeTransport(channel, tmp_path, "seed")
+
+    outcome = transport.propose(workspace, "go", output)
+    (workspace / "a.txt").write_text("next")
+    files = transport.workspace_files(workspace)
+
+    assert outcome["usage"][0]["status"] == "success"
+    requests = _requests(writer)
+    # The seed tree is the base and no command runs, so the session tree keeps all three files unchanged.
+    assert [request["op"] for request in requests] == [
+        "list_files",
+        "read_file",
+        "put_files",
+        "propose",
+        "read_file",
+        "read_file",
+    ]
+    assert requests[1]["path"] == "a.txt"
+    assert requests[2]["files"] == {}
+    assert requests[2]["base_tree_id"] == "seed"
+    assert [request["path"] for request in requests[4:]] == [".autosaddler/session_output.json", "a.txt"]
+    assert sorted(path.relative_to(workspace).as_posix() for path in workspace.rglob("*") if path.is_file()) == [
+        ".autosaddler/session_output.json",
+        "a.txt",
+    ]
+    assert files == {".autosaddler/session_output.json": b"{}", "a.txt": b"next"}
+    assert transport.deleted_paths(workspace) == []
+
+
+_UPSTREAM_SESSION_COPY = """
+import tempfile
+from pathlib import Path
+
+import autosaddler_runner as runner
+from autosaddler.v2.core.engine import _prepare_session_attempt_workspace
+
+names = {".git", *runner._SESSION_SKIPPED_ROOT, "kept.txt", ".agents"}
+with tempfile.TemporaryDirectory() as folder:
+    source, destination = Path(folder, "source"), Path(folder, "destination")
+    source.mkdir()
+    for name in names:
+        (source / name).write_text("x")
+    _prepare_session_attempt_workspace(source, destination)
+    print(sorted(names - {path.name for path in destination.iterdir()}))
+"""
+
+
+def test_the_skipped_root_paths_match_the_upstream_session_copy(tmp_path: Path) -> None:
+    """The runner's copy of the root paths that upstream leaves out of a session matches upstream's rule.
+
+    Args:
+        tmp_path: Folder with the runner files and the probe script.
+    """
+    python = _upstream_python()
+    if python is None:
+        pytest.skip(f"set {_PYTHON_ENV} to a Python 3.12 interpreter with the pinned autosaddler package")
+    for name, text in _runner_files().items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    (tmp_path / "probe.py").write_text(_UPSTREAM_SESSION_COPY)
+
+    run = subprocess.run([python, "probe.py"], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
+
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == repr(sorted({".git", *autosaddler_runner._SESSION_SKIPPED_ROOT}))
 
 
 def test_a_folder_that_becomes_a_file_comes_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
