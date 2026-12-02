@@ -44,6 +44,7 @@ from .protocol import (
     Task,
     engine_score,
     score_batch,
+    step_entry_refusal,
 )
 from .repo_tree import EXPLOITS_DIR, inside, patch_paths, with_git_headers
 from .repo_workspace import GIT
@@ -359,7 +360,7 @@ class _HarnessProposer:
             The proposer, or ``None`` when the context has no harness proposer or lacks a call the version kind
             needs.
         """
-        calls = (ctx.list_files, ctx.file_ids) if ctx.repo_seed is not None else (ctx.put_files, ctx.read_file)
+        calls = (ctx.list_files, ctx.tree_entries) if ctx.repo_seed is not None else (ctx.put_files, ctx.read_file)
         if ctx.proposer is None or any(call is None for call in calls):
             return None
         return cls(ctx, task)
@@ -385,6 +386,7 @@ class _HarnessProposer:
             return seed
         if seed is None or seed == "":
             return self.seed.tree_id
+        assert self.ctx.list_files is not None
         if isinstance(seed, str) and _unless_unseen(self.ctx.list_files, seed, "") is not None:
             return seed
         if isinstance(seed, str) and patch_paths(with_git_headers(seed)):
@@ -416,9 +418,9 @@ class _HarnessProposer:
         result, tree = self.ctx.run_command(base, command)
         if not result.ok:
             raise ServiceError("The GEPA seed patch does not apply to the run's repository.")
-        problems = [problem for path in self.changed(self.seed.tree_id, tree) if (problem := self.path_problem(path))]
-        if problems:
-            logger.warning("The GEPA seed patch breaks the path rules: %s", "; ".join(problems))
+        _changed, refusal = self.changed(self.seed.tree_id, tree)
+        if refusal is not None:
+            logger.warning("The GEPA seed patch breaks the path rules: %s", refusal)
             raise ServiceError("The GEPA seed patch changes a path that this run may not change.")
         return tree
 
@@ -477,27 +479,36 @@ class _HarnessProposer:
         new_tree = self.ctx.propose(self.brief(records), parent)
         if new_tree == parent:
             return None
-        changed = self.changed(parent, new_tree)
-        problems = [problem for path in changed if (problem := self.path_problem(path))]
-        if problems:
+        changed, refusal = self.changed(parent, new_tree)
+        if refusal is not None:
             # A step that breaks a rule gives no version; GEPA goes on to its next proposal.
-            logger.info("GEPA proposal broke the editing rules: %s", " ".join(problems))
+            logger.info("GEPA proposal broke the editing rules: %s", refusal)
             return None
         return new_tree if changed else None
 
-    def changed(self, parent: str, new_tree: str) -> list[str]:
-        """List the paths that a step added, changed or removed.
+    def changed(self, parent: str, new_tree: str) -> tuple[list[str], str | None]:
+        """List the entries that a step added, changed or removed, and say why the change is refused.
+
+        File ids alone miss a new symlink, a gitlink, an empty folder and a mode-only change, so this compares the
+        full ``(mode, object_id)`` entries. A changed entry must be a file at a path that the path rules allow; an
+        entry that the start tree already held and the step left alone stays allowed.
 
         Args:
             parent: The tree the step started from.
             new_tree: The tree the step left.
 
         Returns:
-            The sorted paths whose content differs. Hidden paths never appear, because ``file_ids`` leaves them out.
+            The sorted paths whose entry differs, and the refusal reason or ``None``. Hidden paths never appear,
+            because ``tree_entries`` leaves them out.
         """
-        assert self.ctx.file_ids is not None
-        before, after = self.ctx.file_ids(parent), self.ctx.file_ids(new_tree)
-        return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+        assert self.ctx.tree_entries is not None
+        before, after = self.ctx.tree_entries(parent), self.ctx.tree_entries(new_tree)
+        changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+        refusal = step_entry_refusal(before, after, lambda path: self.path_problem(path) is None)
+        if refusal is not None:
+            problems = [problem for path in changed if (problem := self.path_problem(path))]
+            refusal = " ".join([refusal, *problems])
+        return changed, refusal
 
     def text(self, parent: str, records: list[dict[str, Any]]) -> str | None:
         """Put the parent text in a file, let the harness edit the file, and read the file back as the new text.
@@ -509,6 +520,8 @@ class _HarnessProposer:
         Returns:
             The new text, or ``None`` when the step removed the file or left the text as it was.
         """
+        assert self.ctx.put_files is not None
+        assert self.ctx.read_file is not None
         tree = self.ctx.put_files({_TEXT_FILE: parent.encode()}, None)
         new_tree = self.ctx.propose(self.brief(records), tree)
         if new_tree == tree:

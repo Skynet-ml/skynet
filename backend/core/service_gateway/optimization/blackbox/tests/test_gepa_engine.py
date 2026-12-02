@@ -447,13 +447,14 @@ class _RepoHarness:
         self.calls = 0
         self.tasks: list[str] = []
 
-    def __call__(self, ctx: Any, task: str, tree_id: str) -> str:
+    def __call__(self, ctx: Any, task: str, tree_id: str, **_: Any) -> str:
         """Edit the tree with one committed command step.
 
         Args:
             ctx: The engine context, not used.
             task: The task text of the step.
             tree_id: The parent tree.
+            **_: The step's session, not used.
 
         Returns:
             The edited tree.
@@ -593,7 +594,7 @@ def test_a_killed_repository_run_resumes_to_the_population_of_a_clean_run(stores
 def test_a_harness_step_that_changes_a_path_outside_the_editable_paths_gives_no_version_on_a_real_loop(
     stores: _Stores, tmp_path: Path
 ) -> None:
-    """The proposer compares the file ids of the parent and the new tree, so a change outside the rules is refused.
+    """The proposer compares the tree entries of the parent and the new tree, so a change outside the rules is refused.
 
     Args:
         stores: The stores of the run.
@@ -621,13 +622,14 @@ def test_a_harness_step_that_changes_a_path_outside_the_editable_paths_gives_no_
     )
     seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
 
-    def harness(ctx: Any, task: str, tree_id: str) -> str:
+    def harness(ctx: Any, task: str, tree_id: str, **_: Any) -> str:
         """Edit the allowed file and a file outside the editable paths.
 
         Args:
             ctx: Not used.
             task: Not used.
             tree_id: The parent tree.
+            **_: The step's session, not used.
 
         Returns:
             The edited tree.
@@ -642,10 +644,76 @@ def test_a_harness_step_that_changes_a_path_outside_the_editable_paths_gives_no_
     assert proposer.failure is None
 
 
+@pytest.mark.parametrize(
+    ("command", "gives_version"),
+    [
+        ("chmod +x notes.txt", False),
+        ("rm answer.txt && ln -s notes.txt answer.txt", False),
+        ("ln -s answer.txt link.txt", False),
+        ("chmod +x answer.txt", True),
+    ],
+    ids=["mode-only-outside", "symlink-at-an-editable-path", "new-symlink", "mode-only-inside"],
+)
+def test_a_harness_step_is_checked_by_its_full_tree_entries_on_a_real_loop(
+    command: str, gives_version: bool, stores: _Stores, tmp_path: Path
+) -> None:
+    """A mode change is a change, and a step may not leave a symlink, even at a path that it may edit.
+
+    Args:
+        command: The harness step's command.
+        gives_version: Whether the step gives a version.
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop = _plain_loop(stores, tmp_path / "loop")
+    seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
+    ctx = loop.context(
+        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt", "link.txt")),
+        proposer=lambda ctx, task, tree, **_: loop.run(tree, command)[1],
+    )
+    proposer = _bind(ctx)
+
+    new = proposer({"c": seed_tree}, {"c": []}, ["c"])
+
+    assert proposer.failure is None
+    assert bool(new) is gives_version
+
+
+@pytest.mark.parametrize(
+    ("edit", "gives_version"),
+    [
+        ({"src/rules.toml": ("symlink", "../answer.txt")}, False),
+        ({"src/a.py": ("symlink", "rules.toml")}, False),
+        ({"src/rules.toml": ("exec", "r\n")}, False),
+        ({"src/a.py": ("exec", "a\n")}, True),
+    ],
+    ids=["symlink-at-a-refused-path", "symlink-at-an-editable-path", "mode-only-refused", "mode-only-editable"],
+)
+def test_the_entry_check_refuses_links_and_counts_mode_changes(
+    edit: dict[str, Any], gives_version: bool, tmp_path: Path
+) -> None:
+    """The proposer reads ``(mode, object_id)`` of each entry itself, not only the file ids, nor only ``ctx.propose``.
+
+    Args:
+        edit: The step's edit, with ``(mode, text)`` entries.
+        gives_version: Whether the step gives a version.
+        tmp_path: Pytest's temporary folder.
+    """
+    fake = _FakeTrees([edit])
+    proposer = _bind(fake.ctx(tmp_path))
+    new_tree = fake.propose("", fake.seed)
+
+    changed, refusal = proposer.changed(fake.seed, new_tree)
+
+    assert changed == sorted(edit)
+    assert (refusal is None) is gives_version
+
+
 class _FakeTrees:
     """The loop's calls for the proposer over trees held in memory, with a scripted harness step.
 
-    A tree id is the content of the tree, so a step that changes nothing gives the parent's id, as on the loop.
+    A tree id is the content of the tree, so a step that changes nothing gives the parent's id, as on the loop. An
+    entry is a file's text, or a ``(mode, text)`` pair for an entry of another mode, such as a symlink.
     """
 
     def __init__(self, edits: list[Any] | None = None) -> None:
@@ -656,16 +724,16 @@ class _FakeTrees:
                 exception to raise. With no edits, each step adds an ``x`` to ``answer.txt`` or ``candidate.txt``.
         """
         self.edits = edits
-        self.trees: dict[str, dict[str, str]] = {}
+        self.trees: dict[str, dict[str, Any]] = {}
         self.tasks: list[str] = []
         self.bases: list[str] = []
         self.seed = self.add({"answer.txt": "a\n", "src/a.py": "a\n", "src/rules.toml": "r\n"})
 
-    def add(self, files: dict[str, str]) -> str:
+    def add(self, files: dict[str, Any]) -> str:
         """Store a tree, and give a stored tree with the same files its old id.
 
         Args:
-            files: The file text by path.
+            files: The entry by path.
 
         Returns:
             The tree id.
@@ -729,8 +797,10 @@ class _FakeTrees:
         Returns:
             The file, or ``None`` when the tree has no such file.
         """
-        text = self.trees[tree_id].get(path)
-        return None if text is None else text.encode()
+        entry = self.trees[tree_id].get(path)
+        if isinstance(entry, tuple):
+            entry = entry[1]
+        return None if entry is None else entry.encode()
 
     def list_files(self, tree_id: str, path: str = "") -> list[str] | None:
         """List the files of a tree.
@@ -749,16 +819,18 @@ class _FakeTrees:
             raise LookupError(f"run cannot see tree {tree_id}")
         return sorted(self.trees[tree_id])
 
-    def file_ids(self, tree_id: str) -> dict[str, str]:
-        """Map each file of a tree to its content.
+    def tree_entries(self, tree_id: str) -> dict[str, tuple[str, str]]:
+        """Map each entry of a tree to its mode and content.
 
         Args:
             tree_id: The tree.
 
         Returns:
-            The text of each file, which stands for its content id.
+            ``(mode, text)`` of each entry; the text stands for its object id.
         """
-        return dict(self.trees[tree_id])
+        return {
+            path: entry if isinstance(entry, tuple) else ("file", entry) for path, entry in self.trees[tree_id].items()
+        }
 
     def ctx(self, tmp_path: Path, **overrides: Any) -> Any:
         """Build an engine context over these calls and a repository seed with each kind of path rule.
@@ -777,12 +849,12 @@ class _FakeTrees:
             constrained_paths=("src/rules.toml",),
             hidden_hashes=hidden_hashes(["eval/metric.py", "secret"]),
         )
-        fields = {
-            "proposer": lambda ctx, task, tree_id: self.propose(task, tree_id),
+        fields: dict[str, Any] = {
+            "proposer": lambda ctx, task, tree_id, **_: self.propose(task, tree_id),
             "put_files": self.put,
             "read_file": self.read,
             "list_files": self.list_files,
-            "file_ids": self.file_ids,
+            "tree_entries": self.tree_entries,
             "repo_seed": seed,
         }
         return make_ctx(str(tmp_path), **{**fields, **overrides})
@@ -1107,7 +1179,7 @@ def test_a_repository_run_with_no_loop_is_refused(tmp_path: Path) -> None:
     server = EvalServer(lambda candidate, case: (1.0, {}), max_evals=4)
     fake = _FakeTrees()
     no_propose = fake.ctx(tmp_path, native_options=_OPTIONS, proposer=None)
-    no_calls = fake.ctx(tmp_path, native_options=_OPTIONS, file_ids=None)
+    no_calls = fake.ctx(tmp_path, native_options=_OPTIONS, tree_entries=None)
     no_seed = fake.ctx(tmp_path, native_options=_OPTIONS, repo_seed=None)
     no_loop = make_ctx(str(tmp_path), native_options=_OPTIONS)
 
@@ -1226,7 +1298,7 @@ def test_the_start_tree_is_the_task_seed_only_when_the_real_loop_can_see_it(stor
     seed_tree = loop.put_files({"answer.txt": b"a\n"})
     winner = loop.put_files({"answer.txt": b"axx\n"})
     ctx = loop.context(
-        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=lambda ctx, task, tree: tree
+        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=lambda ctx, task, tree, **_: tree
     )
 
     def start(seed: str | None) -> str:
@@ -1369,7 +1441,7 @@ def test_a_seed_patch_becomes_the_start_tree_on_a_real_loop(patch: str, stores: 
     loop = _plain_loop(stores, tmp_path / "loop")
     seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
     seed = RepoSeed(seed_tree, editable_paths=("answer.txt",))
-    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, proposer=lambda ctx, task, tree: tree)
+    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, proposer=lambda ctx, task, tree, **_: tree)
 
     start = _bind(ctx, Task(patch)).start()
 
@@ -1381,13 +1453,24 @@ def test_a_seed_patch_becomes_the_start_tree_on_a_real_loop(patch: str, stores: 
     assert GepaEngine().run(Task(patch, cases=list(_CASES)), server, ctx).best_candidate == start
 
 
+# Replaces the editable ``answer.txt`` with a symlink to the protected ``notes.txt``.
+_SYMLINK_PATCH = (
+    "diff --git a/answer.txt b/answer.txt\ndeleted file mode 100644\n--- a/answer.txt\n+++ /dev/null\n"
+    "@@ -1 +0,0 @@\n-a\n"
+    "diff --git a/answer.txt b/answer.txt\nnew file mode 120000\n--- /dev/null\n+++ b/answer.txt\n"
+    "@@ -0,0 +1 @@\n+notes.txt\n\\ No newline at end of file\n"
+)
+
+
 @pytest.mark.parametrize(
     ("patch", "message"),
     [
         (_SEED_PATCH_TEXT.replace("-a\n", "-z\n"), "does not apply"),
         (_SEED_PATCH_TEXT.replace("answer.txt", "notes.txt").replace("-a\n", "-n\n"), "may not change"),
+        ("diff --git a/notes.txt b/notes.txt\nold mode 100644\nnew mode 100755\n", "may not change"),
+        (_SYMLINK_PATCH, "may not change"),
     ],
-    ids=["does-not-apply", "outside-the-editable-paths"],
+    ids=["does-not-apply", "outside-the-editable-paths", "mode-only-outside-the-editable-paths", "symlink"],
 )
 def test_a_seed_patch_that_fails_or_breaks_a_path_rule_ends_the_run(
     patch: str, message: str, stores: _Stores, tmp_path: Path
@@ -1403,7 +1486,7 @@ def test_a_seed_patch_that_fails_or_breaks_a_path_rule_ends_the_run(
     loop = _plain_loop(stores, tmp_path / "loop")
     seed_tree = loop.put_files({"answer.txt": b"a\n", "notes.txt": b"n\n"})
     ctx = loop.context(
-        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=lambda ctx, task, tree: tree
+        repo_seed=RepoSeed(seed_tree, editable_paths=("answer.txt",)), proposer=lambda ctx, task, tree, **_: tree
     )
 
     with pytest.raises(ServiceError, match=message):
@@ -1425,13 +1508,14 @@ def test_a_harness_step_slower_than_a_model_client_timeout_runs_in_the_engine_th
     fake = _FakeTrees()
     threads: list[threading.Thread] = []
 
-    def slow(ctx: Any, task: str, tree_id: str) -> str:
+    def slow(ctx: Any, task: str, tree_id: str, **_: Any) -> str:
         """Run a step that outlasts the model client's timeout.
 
         Args:
             ctx: Not used.
             task: The task text.
             tree_id: The parent tree.
+            **_: The step's session, not used.
 
         Returns:
             The edited tree.
