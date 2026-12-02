@@ -34,6 +34,7 @@ from ....billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from ....exceptions import ServiceError
 from ....models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
+    BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_ENGINE_META_HARNESS,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
@@ -506,7 +507,12 @@ _DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,)}
 # The engines whose repository runs write each version as a harness step (SKY-1090). The other engines run their
 # own proposer and never read the harness or the [proposer] entry. A wave PR that moves an engine adds it here.
 HARNESS_STEP_ENGINES = frozenset(
-    {BLACKBOX_ENGINE_AUTORESEARCH, BLACKBOX_ENGINE_META_HARNESS, BLACKBOX_ENGINE_SHINKA_EVOLVE}
+    {
+        BLACKBOX_ENGINE_AUTORESEARCH,
+        BLACKBOX_ENGINE_BEST_OF_N,
+        BLACKBOX_ENGINE_META_HARNESS,
+        BLACKBOX_ENGINE_SHINKA_EVOLVE,
+    }
 )
 
 
