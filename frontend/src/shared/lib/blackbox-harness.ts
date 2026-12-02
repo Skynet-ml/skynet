@@ -35,9 +35,11 @@ export const BLACKBOX_HARNESSES: readonly BlackboxHarness[] = [
 export const DEFAULT_HARNESS: BlackboxHarness = "pi";
 
 /**
- * Whether the picker's "no harness" choice means the default harness. A host
- * CLI or the repository's `[proposer] entry` runs instead, under every engine
- * (Auto and AutoSaddler too), so it means the default only without both.
+ * Whether the picker's "no harness" choice means the default harness. The
+ * default label hides when a host CLI is set or the repository has a
+ * `[proposer] entry` command, under every engine. Today the backend accepts
+ * that command only for a single AutoResearch or Meta-Harness run
+ * (`_refuse_other_runs` in `repo_staging.py`) and refuses the other runs.
  */
 export function showsDefaultHarness(
   proposer: Pick<BlackboxProposer, "host_cli">,

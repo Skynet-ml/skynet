@@ -158,6 +158,8 @@ export function runProposerHarness(
   if (!proposer) return null;
   if (proposer.harness) return proposer.harness;
   if (target.repo?.environment?.proposer_entry) return "custom";
+  // SKY-1089 deletes every run from before the Pi default (SKY-1090), so an
+  // unset harness always means Pi, never the old Codex default.
   return target.repo && !target.repo.environment ? null : DEFAULT_HARNESS;
 }
 

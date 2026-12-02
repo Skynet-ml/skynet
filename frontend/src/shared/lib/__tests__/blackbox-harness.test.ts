@@ -86,7 +86,8 @@ test("the default harness shows only when no host CLI or repository command repl
   const command = ["bash", "propose.sh"];
   assert.equal(showsDefaultHarness(unset, null), true);
   assert.equal(showsDefaultHarness(unset, []), true);
-  // The repository's [proposer] entry runs under every engine, Auto included.
+  // A repository command hides the default label under every engine. The
+  // backend accepts the command only for AutoResearch and Meta-Harness today.
   assert.equal(showsDefaultHarness(unset, command), false);
   assert.equal(showsDefaultHarness({ ...unset, host_cli: "codex" }, null), false);
 });
