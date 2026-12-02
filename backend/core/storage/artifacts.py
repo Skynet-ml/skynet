@@ -345,8 +345,10 @@ def release_conversation_artifacts(session: Session, conversation_ids: list[str]
 
     An artifact is a workspace object, so a chat delete keeps it and only
     clears the chat that made it. A job that the chat started goes back to
-    its artifact's chat. The FKs do the same on Postgres; these updates also
-    cover a database that does not enforce them.
+    its artifact's chat. A job whose notice the chat already got counts as
+    delivered, so the artifact's chat does not take a notice for a job it
+    never started. The FKs clear the chat ids on Postgres too; these updates
+    also cover a database that does not enforce them.
 
     Args:
         session: An open session; the caller commits.
@@ -357,12 +359,13 @@ def release_conversation_artifacts(session: Session, conversation_ids: list[str]
     """
     if not conversation_ids:
         return 0
-    session.execute(
-        update(ArtifactJobModel)
-        .where(ArtifactJobModel.conversation_id.in_(conversation_ids))
-        .values(conversation_id=None),
-        execution_options={"synchronize_session": False},
-    )
+    jobs = session.scalars(select(ArtifactJobModel).where(ArtifactJobModel.conversation_id.in_(conversation_ids)))
+    for job in jobs:
+        job.conversation_id = None
+        result = job.result or {}
+        if result.get("noticed"):
+            job.result = {**result, "delivered": True}
+    session.flush()
     result = session.execute(
         update(ArtifactModel).where(ArtifactModel.conversation_id.in_(conversation_ids)).values(conversation_id=None),
         execution_options={"synchronize_session": False},
@@ -2163,8 +2166,8 @@ class ArtifactJobStore:
         Args:
             username: The owner.
             artifact_id: Only this artifact's jobs, or None for every artifact of the owner.
-            conversation_id: Only the jobs that this chat started, and the jobs that its own artifacts
-                started; None for every chat. Another user's chat gives an empty list,
+            conversation_id: Only the jobs that this chat started, and the jobs with no starting chat
+                whose artifact this chat made; None for every chat. Another user's chat gives an empty list,
                 because the owner filter holds too.
             limit: The most jobs to return.
 

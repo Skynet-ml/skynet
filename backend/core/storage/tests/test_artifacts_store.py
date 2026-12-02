@@ -1131,7 +1131,10 @@ def test_the_chat_filter_lists_only_that_chats_jobs_and_keeps_ended_ones(engine:
 
 
 def test_a_job_that_another_chat_starts_reports_to_that_chat(engine: Engine) -> None:
-    """A job started from another chat lists and notices there; after that chat's delete, in the artifact's chat."""
+    """A job started from another chat lists and notices there; after that chat's delete, in the artifact's chat.
+
+    A notice that the deleted chat already got never reaches the artifact's chat.
+    """
     with Session(engine) as session:
         session.add(AgentConversationModel(id="chat-owner-2", username=_OWNER, title="t"))
         session.commit()
@@ -1149,12 +1152,18 @@ def test_a_job_that_another_chat_starts_reports_to_that_chat(engine: Engine) -> 
     assert jobs.take_notices(_OWNER, "chat-owner") == []
     assert [job.id for job in jobs.take_notices(_OWNER, "chat-owner-2")] == [started.id]
 
+    unread = jobs.create(_OWNER, artifact_id, _SCRIPT, "chat-owner-2")
+    jobs.stop(_OWNER, unread.id)
     moved = jobs.create(_OWNER, artifact_id, _SCRIPT, "chat-owner-2")
     with Session(engine) as session:
         release_conversation_artifacts(session, ["chat-owner-2"])
         session.delete(session.get(AgentConversationModel, "chat-owner-2"))
         session.commit()
-    assert {job.id for job in jobs.list_jobs(_OWNER, conversation_id="chat-owner")} == {moved.id, started.id}
+    assert {job.id for job in jobs.list_jobs(_OWNER, conversation_id="chat-owner")} == {
+        moved.id,
+        started.id,
+        unread.id,
+    }
     jobs.stop(_OWNER, moved.id)
     assert [job.id for job in jobs.take_notices(_OWNER, "chat-owner")] == [moved.id]
 

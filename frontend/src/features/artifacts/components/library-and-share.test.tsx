@@ -322,12 +322,13 @@ void it("shows the Artifacts tab with the artifacts of other chats, and opens th
   assert.ok(rows[0]!.textContent?.includes(formatMsg("artifacts.library.from_chat", { title: "Other chat" })));
   assert.ok(rows[1]!.textContent?.includes(msg("artifacts.library.chat_deleted")));
   assert.ok(view.host.textContent?.includes(msg("artifacts.library.empty")), "the saved UIs keep their own list");
+  const artifactReads = called("GET", "/artifacts").length;
   const libraryReads = called("GET", "/artifact-library").length;
   const shareReads = called("GET", "/artifact-library/shares/received").length;
   await click(msg("artifacts.library.open"), rows[0]!);
   assert.deepEqual(opened, [{ id: "a1", title: "Report", kind: "markdown" }]);
   assert.equal(calls.filter((c) => c.method === "POST").length, 0, "open makes no copy");
-  assert.equal(called("GET", "/artifacts").length >= 2, true, "an open reads the list again");
+  assert.equal(called("GET", "/artifacts").length, artifactReads + 1, "an open reads the list again");
   assert.equal(called("GET", "/artifact-library").length, libraryReads, "an open does not read the library");
   assert.equal(called("GET", "/artifact-library/shares/received").length, shareReads, "an open does not read the shares");
   window.removeEventListener(ARTIFACT_OPEN_EVENT, onOpen);
