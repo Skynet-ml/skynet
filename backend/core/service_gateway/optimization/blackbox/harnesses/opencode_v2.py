@@ -5,10 +5,12 @@ Adapted from Harbor 0.25.0 (Apache-2.0), agents/installed/opencode_v2: the
 config with the native openai-compatible package, effort as the
 ``provider/model#variant`` model suffix, and ``opencode2 run --standalone
 --format json --auto``. Harbor installs the npm package and passes the
-config in ``OPENCODE_CONFIG_CONTENT``; Skynet pins one GitHub release, checks
-its sha256 digest, and writes the config to a launch file in the harness
-folder, so the step's file writer replaces the gateway URL with
-``$ASCENT_MODEL_URL``; the step does not change the run command.
+config in ``OPENCODE_CONFIG_CONTENT``. Skynet pins one GitHub release and
+checks its sha256 digest. It writes the config to a launch file in the
+harness folder and passes the same text in ``OPENCODE_CONFIG_CONTENT``, with
+project config off. The step's file writer replaces the gateway URL in the
+launch file with ``$ASCENT_MODEL_URL``; the step does not change the run
+command.
 """
 
 from __future__ import annotations
@@ -92,8 +94,8 @@ _ENV = {
 # A protected sandbox has no internet route, so the models.dev fetch is off.
 # V2 merges ``OPENCODE_CONFIG`` and ``OPENCODE_CONFIG_CONTENT`` into the
 # run's config, so an inherited one could add a provider (the run command
-# sets both values again). An empty
-# object, not an empty string, because V2 parses any set content as JSON.
+# sets both values again). An empty object, not an empty string, because V2
+# parses any set content as JSON.
 # An inherited ``OPENCODE_CONFIG_DIR`` would move the global config dir.
 # Both project-disable flags are true, so no repository config file reaches
 # a run (the run command sets them again). Both, because V2 reads them with
@@ -101,10 +103,10 @@ _ENV = {
 # ``run --standalone --format json`` takes the CLI path (cli/src/index.ts:145)
 # and the ``serve --stdio`` server path (cli/src/server-process.ts:39,123-125,
 # server/src/routes.ts:135). Those paths read the dir with a truthy check, so
-# an empty value acts as unset. The ``??``
-# readers (util/src/global.ts:79, tui/src/mini/theme.ts:324) would keep an
-# empty dir, but this run never reaches them: both paths replace the default
-# Global layer, and only the interactive TUI loads the mini theme.
+# an empty value acts as unset. The ``??`` readers (util/src/global.ts:79,
+# tui/src/mini/theme.ts:324) would keep an empty dir, but this run never
+# reaches them: both paths replace the default Global layer, and only the
+# interactive TUI loads the mini theme.
 _PROTECTED_ENV = {
     "OPENCODE_CONFIG": "",
     "OPENCODE_CONFIG_CONTENT": "{}",
@@ -156,10 +158,10 @@ def _opencode_v2_install() -> str:
         f"{pattern}) a={arch}; s={OPENCODE_V2_SHA256[arch]};;"
         for pattern, arch in (("x86_64|amd64", "x64-baseline"), ("aarch64|arm64", "arm64"))
     )
-    # The bootstrap runs this inside its own ``set -eu`` script, so the step
-    # records its status with ``|| r=$?`` (exempt from ``set -e``) and removes
-    # the download folder before it fails, rather than with an EXIT trap that
-    # would replace the caller's.
+    # The install runs in the step's main shell with no ``set -e`` (the step
+    # script runs ``{ install; } || exit $?``). The install records its status
+    # with ``|| r=$?`` and removes the download folder inline before it fails,
+    # because an EXIT trap set here would stay set for the rest of the step.
     return (
         f'export PATH={_LOCAL_BIN}:"$PATH"; '
         f"{_version_check(OPENCODE_V2_BINARY, OPENCODE_V2_VERSION_OUTPUT)} || {{ "

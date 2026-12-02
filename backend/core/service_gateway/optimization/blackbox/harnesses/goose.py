@@ -89,10 +89,10 @@ def _goose_install() -> str:
         f"{pattern}) a={arch}; s={GOOSE_SHA256[arch]};;"
         for pattern, arch in (("x86_64|amd64", "x86_64"), ("aarch64|arm64", "aarch64"))
     )
-    # The bootstrap runs this inside its own ``set -eu`` script, so the step
-    # records its status with ``|| r=$?`` (exempt from ``set -e``) and removes
-    # the download folder before it fails, rather than with an EXIT trap that
-    # would replace the caller's.
+    # The install runs in the step's main shell with no ``set -e`` (the step
+    # script runs ``{ install; } || exit $?``). The install records its status
+    # with ``|| r=$?`` and removes the download folder inline before it fails,
+    # because an EXIT trap set here would stay set for the rest of the step.
     return (
         f'export PATH={_LOCAL_BIN}:"$PATH"; '
         f"{_version_check('goose', GOOSE_VERSION)} || {{ "
@@ -162,9 +162,9 @@ def _goose_launch(
     # ``--no-profile`` also skips the plugin MCP servers that a workspace can
     # declare. The urls come from a launch file, one per line, because the
     # step's file writer replaces the gateway URL only in launch files, not in
-    # the run command. A quoted name has no whitespace, so
-    # goose reads the whole line as the url. Goose 1.57.0 only prints an
-    # extension that fails to start and has no option to fail the run (SKY-620).
+    # the run command. A quoted name has no whitespace, so goose reads the
+    # whole line as the url. Goose 1.57.0 only prints an extension that fails
+    # to start and has no option to fail the run (SKY-620).
     mcp_urls = [f"{gateway.url}/mcp/{quote(name, safe='')}" for name in mcp_servers]
     mcp_flags = "".join(
         f' --with-streamable-http-extension "$(sed -n {line}p "${ENV_HARNESS_DIR}/{GOOSE_MCP_URLS_FILE}")"'
