@@ -971,33 +971,23 @@ def test_an_engine_refuses_a_loop_setting_that_only_another_engine_reads(monkeyp
     assert (caught.value.section, caught.value.key) == ("proposer", setting)
 
 
-@pytest.mark.parametrize(
-    ("engine", "label"),
-    [(BLACKBOX_ENGINE_AUTORESEARCH, "AutoResearch"), ("gepa", "GEPA"), (None, "Auto")],
-)
-def test_every_run_refuses_a_candidate_count_other_than_the_default(
-    engine: str | None, label: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("engine", [BLACKBOX_ENGINE_AUTORESEARCH, "gepa", None])
+def test_a_stored_candidate_count_does_not_block_the_staging(
+    engine: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No engine reads ``max_candidates_per_iter`` (SKY-1105), so only the wizard's default passes staging.
+    """No engine reads ``max_candidates_per_iter`` (SKY-1105), so an older run's stored value does not block staging.
+
+    Clones and continuous re-runs of such a run still carry the value, and the wizard no longer shows the field.
 
     Args:
         engine: The single engine, or ``None`` for Auto.
-        label: The run's name in the refusal.
         monkeypatch: Pytest fixture for the fake fetch.
     """
     strategy = {"mode": "auto"} if engine is None else {"mode": "single", "engine": engine}
-    payload = {**_payload("c" * 40), "strategy": strategy}
-    files = {"ascent.toml": _RUN_ONLY}
+    payload = {**_payload("c" * 40), "strategy": strategy, "proposer": {"max_candidates_per_iter": 5}}
 
-    _, staged = _stage_with(files, monkeypatch, payload={**payload, "proposer": {"max_candidates_per_iter": 3}})
+    _, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
     staged.cleanup()
-
-    with pytest.raises(
-        ConstraintsError,
-        match=f"^{label} does not read these proposer settings: max_candidates_per_iter\\. Remove them\\.$",
-    ) as caught:
-        _stage_with(files, monkeypatch, payload={**payload, "proposer": {"max_candidates_per_iter": 5}})
-    assert (caught.value.section, caught.value.key) == ("proposer", "max_candidates_per_iter")
 
 
 @pytest.mark.parametrize(
@@ -1010,14 +1000,6 @@ def test_every_run_refuses_a_candidate_count_other_than_the_default(
             r"^GEPA runs its own proposer, so it cannot run these proposer settings: entry\. "
             r"GEPA also does not read these proposer settings: ralph\.",
             "entry",
-        ),
-        (
-            BLACKBOX_ENGINE_AUTORESEARCH,
-            {"max_candidates_per_iter": 5, "install_command": "npm ci"},
-            {"ascent.toml": _RUN_ONLY},
-            r"^AutoResearch does not read these proposer settings: max_candidates_per_iter\. "
-            r"The harness step also cannot apply these proposer settings: install_command\.",
-            "max_candidates_per_iter",
         ),
         (
             BLACKBOX_ENGINE_AUTORESEARCH,

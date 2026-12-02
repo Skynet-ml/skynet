@@ -488,15 +488,13 @@ def _run_command(ctx: EngineContext, tree: str, command: str) -> tuple[str, str]
     return json.dumps(output, ensure_ascii=False), tree
 
 
-# Only AutoResearch reads ralph, and an Auto run has an AutoResearch lane. No engine reads max_candidates_per_iter
-# (SKY-1105), so every run, Auto too, refuses another value.
-_LOOP_KNOB_ENGINES = {
-    "max_candidates_per_iter": frozenset(),
-    "ralph": frozenset({BLACKBOX_ENGINE_AUTORESEARCH}),
-}
+# Only AutoResearch reads ralph; an Auto run has an AutoResearch lane. No engine reads max_candidates_per_iter
+# (SKY-1105), so it is not here: staging ignores the value that older runs stored, so their clones and continuous
+# re-runs still start, as with max_tool_calls (SKY-1034).
+_LOOP_KNOB_ENGINES = {"ralph": frozenset({BLACKBOX_ENGINE_AUTORESEARCH})}
 # The submit wizard sends these values in every run (frontend/src/features/submit/lib/wizard-v2.ts), and a run
 # request can leave a value unset, so only another value is a choice that an engine would drop.
-_DEFAULT_LOOP_KNOBS = {"max_candidates_per_iter": (None, 3), "ralph": (True,)}
+_DEFAULT_LOOP_KNOBS = {"ralph": (True,)}
 
 
 # The engines whose repository runs write each version as a harness step (SKY-1090). The other engines run their
@@ -523,8 +521,6 @@ def runs_harness_step(engine: str | None) -> bool:
 def dropped_loop_settings(proposer: BlackboxProposer, engine: str | None) -> list[str]:
     """List the loop settings with a chosen value that the run's engine does not read.
 
-    An Auto run reads a setting that any engine reads, because one of its lanes reads it.
-
     Args:
         proposer: The run's proposer settings.
         engine: The single run's engine, or ``None`` for an Auto run.
@@ -535,8 +531,7 @@ def dropped_loop_settings(proposer: BlackboxProposer, engine: str | None) -> lis
     return [
         name
         for name, engines in _LOOP_KNOB_ENGINES.items()
-        if (not engines if engine is None else engine not in engines)
-        and getattr(proposer, name) not in _DEFAULT_LOOP_KNOBS[name]
+        if engine is not None and engine not in engines and getattr(proposer, name) not in _DEFAULT_LOOP_KNOBS[name]
     ]
 
 

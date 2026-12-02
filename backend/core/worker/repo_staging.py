@@ -753,13 +753,13 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
                     message += " A ShinkaEvolve run with the agent editor loads [proposer] mcp."
             raise ConstraintsError(message, section="proposer", key=named[0])
     if dropped:
-        name = ENGINES[engine].label if engine in ENGINES else "Auto"
+        name = ENGINES[engine].label if engine in ENGINES else engine
         # A harness-step engine can drop a loop setting and refuse a step setting in the same run; one message
         # names both, so the user fixes the run in one try.
         also = f" The harness step also cannot apply these proposer settings: {', '.join(refused)}." if refused else ""
         raise ConstraintsError(
-            # No engine reads max_candidates_per_iter (SKY-1105), so the message offers no other engine.
-            f"{name} does not read these proposer settings: {', '.join(dropped)}.{also}{why} Remove them.",
+            f"{name} does not read these proposer settings: {', '.join(dropped)}.{also}{why}"
+            " Remove them, or choose another engine.",
             section="proposer",
             key=dropped[0],
         )
