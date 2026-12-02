@@ -2554,7 +2554,7 @@ class ArtifactJobModel(Base):
         String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
     )
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    # The chat that started the job, when it is not the artifact's own chat; its notice goes there.
+    # The chat that started the job; its notice goes there. NULL for a start from the artifact's frame.
     conversation_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("agent_conversations.id", ondelete="SET NULL"), nullable=True, index=True
     )

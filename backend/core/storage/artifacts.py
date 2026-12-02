@@ -1,7 +1,9 @@
 """Persistence for artifacts and their immutable versions (SKY-1046).
 
-An artifact is a page the agent builds next to one chat. Each change writes a
-new full copy of the content as the next version; no version is ever changed.
+An artifact is a page the agent builds in a chat. It is a workspace object:
+any chat of its owner can list, open and change it (SKY-1111). Each change
+writes a new full copy of the content as the next version; no version is ever
+changed.
 Every read and write names the owner, so a caller never sees or changes an
 artifact of another account: the store answers as if it did not exist.
 """
@@ -460,7 +462,7 @@ class ArtifactStore:
 
         Args:
             username: The owner.
-            conversation_id: The owner's chat that the artifact belongs to.
+            conversation_id: The owner's chat that makes the artifact.
             kind: One of :data:`ArtifactKind`.
             title: The title.
             content: The full content of version 1.

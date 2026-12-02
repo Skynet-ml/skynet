@@ -4685,6 +4685,7 @@ async def _projected_artifact_specs() -> dict[str, Any]:
     """
     app = FastAPI()
     app.include_router(create_artifacts_router(job_store=MagicMock()))
+    app.include_router(create_artifact_jobs_router(job_store=MagicMock()))
     mcp = FastMCP.from_fastapi(
         app=app,
         name="test",
@@ -4715,6 +4716,23 @@ async def test_projected_create_tool_asks_for_a_title_and_binds_the_chat() -> No
     }
     assert session.calls == [
         ("create_artifact", {"kind": "html", "title": "Runs", "content": "<p>x</p>", "conversation_id": "c1"})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_projected_job_start_tool_binds_the_turns_chat() -> None:
+    """The real job start tool sends the turn's chat id at the top level, and the model cannot send one."""
+    specs = await _projected_artifact_specs()
+    session = _RecordingMCPSession()
+
+    tool = generalist_module.scope_artifact_tool(tool_from_mcp(cast(Any, session), specs["job_start"]), "c1")
+    with pytest.raises(ValueError, match="conversation_id"):
+        await tool.acall(artifact_id="a1", kind="script", command="echo", conversation_id="other")
+    await tool.acall(artifact_id="a1", kind="script", command="echo")
+
+    assert "conversation_id" not in (tool.args or {})
+    assert session.calls == [
+        ("job_start", {"artifact_id": "a1", "kind": "script", "command": "echo", "conversation_id": "c1"})
     ]
 
 

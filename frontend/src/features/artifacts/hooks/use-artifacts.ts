@@ -483,29 +483,39 @@ export function useUiLibrary(enabled = true): UiLibrary {
   const [shares, setShares] = React.useState<readonly ReceivedShare[]>([]);
   const [artifacts, setArtifacts] = React.useState<readonly ArtifactSummary[]>([]);
   const [tick, setTick] = React.useState(0);
+  const [artifactTick, setArtifactTick] = React.useState(0);
   const reload = React.useCallback(() => setTick((n) => n + 1), []);
+  const reloadArtifacts = React.useCallback(() => setArtifactTick((n) => n + 1), []);
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
     void listLibrary().then((list) => live && setEntries(list), () => undefined);
     void listReceivedShares().then((list) => live && setShares(list), () => undefined);
-    void listWorkspaceArtifacts().then((list) => live && setArtifacts(list), () => undefined);
     return () => {
       live = false;
     };
   }, [enabled, tick]);
   React.useEffect(() => {
     if (!enabled) return;
+    let live = true;
+    void listWorkspaceArtifacts().then((list) => live && setArtifacts(list), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [enabled, tick, artifactTick]);
+  React.useEffect(() => {
+    if (!enabled) return;
     // A share from another account arrives with no event here, so a return to the tab reads again.
-    // An artifact that a chat opens can be new, so the workspace list reads again.
+    // A finished agent write opens its artifact, so an open reads the workspace list again (new
+    // artifact, new change time); it does not read the library or the shares.
     window.addEventListener(LIBRARY_CHANGED_EVENT, reload);
-    window.addEventListener(ARTIFACT_OPEN_EVENT, reload);
+    window.addEventListener(ARTIFACT_OPEN_EVENT, reloadArtifacts);
     window.addEventListener("focus", reload);
     return () => {
       window.removeEventListener(LIBRARY_CHANGED_EVENT, reload);
-      window.removeEventListener(ARTIFACT_OPEN_EVENT, reload);
+      window.removeEventListener(ARTIFACT_OPEN_EVENT, reloadArtifacts);
       window.removeEventListener("focus", reload);
     };
-  }, [enabled, reload]);
+  }, [enabled, reload, reloadArtifacts]);
   return { entries, shares, artifacts, reload };
 }

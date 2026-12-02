@@ -9,9 +9,9 @@ names the chat that made it. The upgrade makes the column nullable and
 changes its FK from ``ON DELETE CASCADE`` to ``ON DELETE SET NULL``.
 
 A background job can start from a chat that did not make its artifact. The
-new ``artifact_jobs.conversation_id`` names that chat, so the job's notice and
-its Background-tab row go there. It is NULL when the artifact's own chat or
-the artifact's frame starts the job.
+new ``artifact_jobs.conversation_id`` names the chat that started the job, so
+the job's notice and its Background-tab row go there. It is NULL when the
+artifact's frame starts the job.
 
 Postgres only, like the revision that added the table: the SQLite test schema
 comes from the ORM models. The downgrade restores the CASCADE FK but keeps the

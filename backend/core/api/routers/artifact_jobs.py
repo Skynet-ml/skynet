@@ -401,7 +401,8 @@ def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
         Args:
             user: The caller.
             artifact_id: Only this artifact's jobs.
-            conversation_id: Only the jobs of this chat's artifacts.
+            conversation_id: Only the jobs that this chat started, and the jobs with no
+                starting chat whose artifact this chat made.
 
         Returns:
             The jobs.
