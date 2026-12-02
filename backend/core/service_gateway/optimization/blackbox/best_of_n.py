@@ -143,10 +143,10 @@ class BestOfNEngine:
             stop_at_score=ctx.stop_at_score,
             engine_config={"model": "openai/app-reflection"},
         )
-        engine = UpstreamBestOfN(config)
         try:
             if on_loop:
                 assert ctx.repo_seed is not None
+                engine = UpstreamBestOfN(config)
                 # SKY-1094: each sample is one harness step. The step runs in this process, not behind the
                 # loopback model endpoint, because a step can run longer than any model client's timeout.
                 task_text = _repository_task(task, ctx.repo_seed)
@@ -232,11 +232,11 @@ def _harness_samples(
 
     Each sample starts from the same tree, and its candidate is the tree that the step leaves. The loop's scorer
     turns a tree id into its patch. A step that fails or changes nothing gives the start tree back. Then the loop
-    stops and does not score that tree, as GEPA stops on a failed proposer step, so a harness that always fails
-    cannot spend the budget on the start tree.
+    stops and does not score that tree. Such a step spends no scorer budget, so a loop that went on would repeat
+    paid harness steps with no end.
 
     Args:
-        upstream: Upstream's scoring server, with its budget and its train and validation cases.
+        upstream: Upstream's scoring server, with its budget and its train cases.
         ctx: The engine context, with the run's harness proposer and the stop score.
         task_text: The task text of every sample.
         start: The tree that every sample starts from.
@@ -246,7 +246,7 @@ def _harness_samples(
         the platform budget stop of a step that could not reserve its spend, if any.
     """
     budget = upstream.budget
-    examples = upstream.task.train_set or upstream.task.val_set or []
+    examples = upstream.task.train_set or []
     per_sample = max(1, len(examples))
     best_score = -math.inf
     best_candidate = seed_as_text(upstream.task.seed_candidate)
