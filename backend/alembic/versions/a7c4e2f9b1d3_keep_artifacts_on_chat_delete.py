@@ -1,7 +1,7 @@
 """Keep an artifact when the chat that made it is deleted.
 
 Revision ID: a7c4e2f9b1d3
-Revises: 38fdcfd5201d
+Revises: f6c1a2b3d4e5
 
 An artifact is a workspace object, not a part of one chat: any chat of its
 owner can list, open and change it. ``artifacts.conversation_id`` now only
@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a7c4e2f9b1d3"
-down_revision: str | Sequence[str] | None = "38fdcfd5201d"
+down_revision: str | Sequence[str] | None = "f6c1a2b3d4e5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
