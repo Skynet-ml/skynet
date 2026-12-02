@@ -114,7 +114,7 @@ RUN if [ "$PKG_MANAGER" = "pip" ]; then \
         pip install --no-cache-dir --no-deps -r requirements.txt; \
     else \
         umask 0002; \
-        pip install --no-cache-dir uv \
+        pip install --no-cache-dir uv==0.13.11 \
         && chmod 0755 /usr/local/bin/uv /usr/local/bin/uvx \
         && UV_PYTHON_DOWNLOADS=never uv sync --frozen --no-install-project; \
     fi
