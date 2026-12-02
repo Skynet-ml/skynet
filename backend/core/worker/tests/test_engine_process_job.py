@@ -1218,7 +1218,7 @@ def test_a_stored_job_with_a_files_proposer_runs_only_on_an_engine_with_a_harnes
     """A stored job with ``[proposer] entry`` fails before the loop when its engine runs no harness step (SKY-1090).
 
     Args:
-        engine: The single run's engine, or ``auto`` for an Auto run, which runs no harness step yet (SKY-1097).
+        engine: The single run's engine, or ``auto`` for an Auto run, which the pinned set leaves without a harness step.
         runs: Whether the engine runs the file's command as its harness step.
         worker: The worker under test.
         store: The fake job store that holds the run.

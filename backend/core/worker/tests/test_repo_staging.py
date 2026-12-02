@@ -484,7 +484,7 @@ def test_staging_refuses_a_file_that_asks_for_more(
     assert not workdirs[0].exists()
 
 
-# Auto runs no harness step yet (SKY-1097), so the tests of the step's own rules use a single AutoResearch run.
+# The tests of the step's own rules use a single AutoResearch run, so they do not depend on the Auto lane set.
 _AUTORESEARCH = {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH}
 
 
@@ -599,7 +599,7 @@ def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
 ) -> None:
     """An engine with its own proposer would ignore the step or fail at start, so staging refuses it (SKY-1090).
 
-    Auto runs no harness step yet: its ShinkaEvolve lane fails at start with an entry. SKY-1097 turns it on.
+    Auto runs no harness step only while the pinned set leaves out one of its lane engines.
 
     Args:
         engine: The single run's engine, or ``auto`` for an Auto run, which runs no harness step.
@@ -878,8 +878,9 @@ def test_every_run_takes_a_reasoning_effort_and_refuses_proposer_mcp(
     _, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
     staged.cleanup()
 
-    # Auto runs no harness step yet, so it gets the engine refusal (SKY-1097 turns the step on).
-    message = "runs its own proposer" if strategy["mode"] == "auto" else "cannot load the \\[proposer\\] mcp servers"
+    # Auto runs the step only when every lane's engine runs one (SKY-1097); otherwise it gets the engine refusal.
+    own = strategy["mode"] == "auto" and not loop_tools.runs_harness_step(None)
+    message = "runs its own proposer" if own else "cannot load the \\[proposer\\] mcp servers"
     with pytest.raises(ConstraintsError, match=message) as caught:
         _stage_with(_PROPOSER_MCP, monkeypatch, payload=payload)
 
