@@ -756,7 +756,7 @@ test("the LiteLLM to BYOK map is the exact reverse of the billing bridge", () =>
   assert.deepEqual({ ...LITELLM_TO_BYOK_PROVIDER }, reverse);
 });
 
-test("a local folder run sends provider local with its path, and runs in the local Docker box (SKY-993)", () => {
+test("a local folder run sends provider local with its path, and runs in the box of the local server (SKY-993, SKY-878)", () => {
   const state = repoState();
   state.task.repo = { ...state.task.repo, localPath: " /Users/me/Documents/Skynet/app ", secrets: [] };
   state.optimizer.sandboxProvider = "vercel";
@@ -774,7 +774,8 @@ test("a local folder run sends provider local with its path, and runs in the loc
     },
     setup_command: "npm ci",
   });
-  assert.equal(request.sandbox_provider, "docker");
+  // The local server picks its own box (docker or apple_container, SKY-878).
+  assert.equal(request.sandbox_provider, undefined);
 });
 
 test("a local folder run sends the shell deletes that no draft writes again (SKY-997)", () => {

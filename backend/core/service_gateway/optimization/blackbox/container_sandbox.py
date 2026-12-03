@@ -23,21 +23,20 @@ from ....sandbox.providers.apple_container import AppleContainerEnvironment
 # English, like the cloud sandbox reasons in ``sandbox.py``.
 CONTAINER_UNAVAILABLE = "The local container runtime is not running. Restart the app to start it."
 # Local run boxes ask for no network or an allowlist (repository workspaces,
-# the sandbox broker). An artifact app with network asks for open egress,
-# which this provider has but cannot restrict. So until the provider has both
-# modes, the runtime reports not ready, and ``AsyncBridgeRuntime.open``
-# refuses every box on it in any network mode, also for callers that never
-# ask for availability (see ``container_jobs_refused_reason``).
-# The network modes are not the only gap. Other paths still accept only Docker:
-# the local-folder run paths (``blackbox.py``, ``local_folder.py`` and its
-# ``ensure_runs_here``, ``wizard-v2.ts``, ``repo-run.ts``), which SKY-878 must
-# change, and the runtime catalog label in ``execution_runtimes.py``, which
-# SKY-1129 must change. The local sweep (``sweep.py`` ``stop_job_sandboxes``,
-# ``engine.py``) removes only Docker boxes; SKY-1128 must add the
-# apple_container sweep. Remove this refusal only after all three are done.
+# the sandbox broker). The provider enforces both (SKY-878): no network
+# attachment, or a host-only network whose only way out is an egress proxy on
+# the Mac. It has no open mode, so ``AsyncBridgeRuntime.open`` refuses an
+# artifact app that asks for open egress. If the provider ever loses one of
+# the two modes, the runtime reports not ready and ``open`` refuses every box
+# on it, also for callers that never ask for availability (see
+# ``container_jobs_refused_reason``). Known gaps: the runtime catalog label in
+# ``execution_runtimes.py`` (SKY-1129), and the local sweep (``sweep.py``
+# ``stop_job_sandboxes``, ``engine.py``), which removes only Docker boxes
+# (SKY-1128). Until SKY-1128, a box of a killed worker stays until its
+# lifetime ends.
 LOCAL_JOB_NETWORK_MODES = frozenset({NetworkMode.DENY_ALL, NetworkMode.ALLOWLIST})
 CONTAINER_NETWORK_UNSUPPORTED = (
-    "The local container sandbox cannot run jobs yet. It needs the deny-all and allowlist network modes (SKY-878)."
+    "The local container sandbox cannot run jobs. It needs the deny-all and allowlist network modes."
 )
 _PROBE_TIMEOUT_SECONDS = 10.0
 # One catalog request asks for availability several times; a short-lived answer
@@ -48,7 +47,7 @@ _probe_cache_lock = threading.Lock()
 
 
 def container_jobs_refused_reason() -> str | None:
-    """Return the SKY-878 refusal while the provider lacks the local job network modes.
+    """Return a refusal when the provider lacks a network mode of local jobs.
 
     It makes no CLI call, so a box open and an availability check can both
     use it.

@@ -821,7 +821,7 @@ async def test_apple_container_logs_in_over_stdin_before_the_pull(monkeypatch: p
 
     monkeypatch.setattr(apple_provider, "_cli", cli)
     env = AppleContainerEnvironment(
-        _spec(image=USER_IMAGE, network_disabled=False),
+        _spec(image=USER_IMAGE, network_disabled=True),
         container_bin="container",
         pull_credentials=("reader", "s3cret"),
     )
@@ -868,7 +868,7 @@ async def test_apple_container_pulls_after_a_successful_login(monkeypatch: pytes
 
     monkeypatch.setattr(apple_provider, "_cli", cli)
     env = AppleContainerEnvironment(
-        _spec(image=USER_IMAGE, network_disabled=False),
+        _spec(image=USER_IMAGE, network_disabled=True),
         container_bin="container",
         pull_credentials=("reader", "s3cret"),
     )
