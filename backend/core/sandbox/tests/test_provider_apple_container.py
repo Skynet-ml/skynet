@@ -39,6 +39,18 @@ from core.sandbox.resources import ResourceMode, ResourceRequest, SandboxSpec
 from core.sandbox.tests.test_environment import SandboxEnvironmentContract
 
 IMAGE = "docker.io/library/python:3.12-slim"
+MOUNT_ARGS = [
+    "--tmpfs",
+    "/workspace:rw,exec,nosuid,mode=1777,size=4g",
+    "--tmpfs",
+    "/tmp:rw,exec,nosuid,mode=1777,size=1g",
+    "--tmpfs",
+    "/etc/codex:rw,noexec,nosuid,mode=0755,size=1m",
+    "--tmpfs",
+    "/run/skynet-exec:rw,noexec,nosuid,mode=1733,size=1m",
+    "--workdir",
+    "/workspace",
+]
 STATE_ENV = "SKYNET_FAKE_CONTAINER_STATE"
 
 FAKE_CONTAINER = textwrap.dedent(
@@ -99,6 +111,7 @@ FAKE_CONTAINER = textwrap.dedent(
         record = {"configuration": {"id": name, "labels": labels}, "status": "running", "args": args}
         (boxes / f"{name}.json").write_text(json.dumps(record))
         (state / "root" / name / "tmp").mkdir(parents=True, exist_ok=True)
+        (state / "root" / name / "run" / "skynet-exec").mkdir(parents=True, exist_ok=True)
         print(name)
     elif verb == "list":
         print(json.dumps([json.loads(path.read_text()) for path in sorted(boxes.glob("*.json"))]))
@@ -120,6 +133,9 @@ FAKE_CONTAINER = textwrap.dedent(
         root = state / "root" / name
         os.chdir(root)
         env = {"PATH": os.environ["PATH"], "TMPDIR": str(root / "tmp")}
+        # The host cannot write /run; map the exec state mount into this
+        # container's root, as the VM's tmpfs does.
+        command = [arg.replace("/run/skynet-exec", str(root / "run" / "skynet-exec")) for arg in command]
         os.execvpe(command[0], command, env)
     else:
         sys.stderr.write(f"fake container: unknown call {args}\\n")
@@ -275,6 +291,17 @@ def test_preflight_fails_when_the_service_is_stopped(container_state: Path) -> N
         AppleContainerEnvironment.preflight()
 
 
+def test_preflight_uses_the_given_cli(container_state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the CLI that the caller names, for example the Mac app's bundled copy."""
+    monkeypatch.setattr(factory.settings, "app_environment", "")
+    bundled = AppleContainerEnvironment.default_container_bin
+    monkeypatch.setattr(AppleContainerEnvironment, "default_container_bin", str(container_state / "no-container"))
+    factory.preflight("apple_container", container_bin=bundled)
+    assert _calls(container_state) == [["system", "status"]]
+    with pytest.raises(SandboxFatalError, match="no-bundled-container"):
+        AppleContainerEnvironment.preflight(str(container_state / "no-bundled-container"))
+
+
 def test_preflight_fails_when_the_cli_is_missing(container_state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Raise SandboxFatalError when no ``container`` is on PATH."""
     monkeypatch.setattr(AppleContainerEnvironment, "default_container_bin", str(container_state / "no-container"))
@@ -335,15 +362,15 @@ async def test_run_bounds_the_container_and_carries_the_job_label(container_stat
         (ResourceMode.AUTO, ["--cpus", "2", "--memory", "512M"]),
         (ResourceMode.LIMIT, ["--cpus", "2", "--memory", "512M"]),
         (ResourceMode.GUARANTEE, ["--cpus", "2", "--memory", "512M"]),
-        (ResourceMode.IGNORE, []),
+        (ResourceMode.IGNORE, ["--memory", "4096M"]),
     ],
 )
 def test_resources_follow_the_resource_mode(mode: ResourceMode, expected: list[str]) -> None:
-    """Size the VM in every mode but IGNORE, and never pass a disk size."""
+    """Size the VM in every mode, keep the CLI's CPU count for IGNORE, and never pass a disk size."""
     spec = _spec(resources=ResourceRequest(cpus=2, memory_mb=512, disk_mb=1024, mode=mode))
     args = AppleContainerEnvironment(spec)._run_args("box-1")
     image_at = args.index(IMAGE)
-    assert args[6:image_at] == expected
+    assert args[6:image_at] == [*expected, *MOUNT_ARGS]
     assert "1024" not in " ".join(args)
 
 
@@ -387,6 +414,23 @@ async def test_exec_timeout_kills_the_command_and_reports_timed_out(container_st
         plain = await env.exec("exit 124", timeout_sec=5)
         assert plain.exit_code == 124
         assert not plain.timed_out
+
+
+async def test_exec_state_stays_off_the_workload_tmp(container_state: Path) -> None:
+    """Keep the wrapper state in its own mount, so a full or locked /tmp still times out cleanly."""
+    async with AppleContainerEnvironment(_spec()) as env:
+        root = container_state / "root" / str(env.container_name)
+        (root / "tmp").chmod(0o555)
+        try:
+            result = await env.exec("sleep 30", timeout_sec=1)
+        finally:
+            (root / "tmp").chmod(0o755)
+        assert result.timed_out
+        assert result.exit_code == 124
+        assert list((root / "tmp").iterdir()) == []
+    assert apple_provider.EXEC_STATE_DIR == "/run/skynet-exec"
+    assert "/run/skynet-exec:rw,noexec,nosuid,mode=1733,size=1m" in apple_provider.TMPFS_MOUNTS
+    assert 'state="/run/skynet-exec/$1"' in apple_provider._EXEC_WRAPPER
 
 
 def _alive(pid: int) -> bool:
@@ -476,6 +520,37 @@ async def test_start_pulls_the_image_with_a_long_deadline_before_run(
     assert calls[1][0] == "run"
     assert deadlines["image"] == apple_provider._PULL_TIMEOUT_SECONDS
     assert deadlines["run"] == apple_provider._CLI_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    "image",
+    ["skynet-local-sandbox:0.4.1", "skynet-local-sandbox@sha256:" + "a" * 64],
+)
+async def test_the_mac_app_image_boots_with_no_pull(container_state: Path, image: str) -> None:
+    """Boot the Mac app's loaded image with no pull: no registry holds it (SKY-877)."""
+    async with AppleContainerEnvironment(_spec(image=image)):
+        pass
+    calls = _calls(container_state)
+    assert "image" not in _verbs(container_state)
+    assert calls[0][0] == "run"
+    assert image in calls[0]
+
+
+@pytest.mark.parametrize(("cpus", "memory"), [(1, "2048M"), (2, "4096M"), (4, "8192M")])
+def test_memory_defaults_to_two_gib_for_each_cpu(cpus: int, memory: str) -> None:
+    """Give the VM 2 GiB for each CPU when the spec asks for no memory, as Docker does."""
+    spec = _spec(resources=ResourceRequest(cpus=cpus, mode=ResourceMode.REQUEST))
+    args = AppleContainerEnvironment(spec)._run_args("box-1")
+    assert args[args.index("--memory") + 1] == memory
+
+
+async def test_run_mounts_the_harness_paths_and_works_in_the_workspace(container_state: Path) -> None:
+    """Mount the same sized tmpfs paths as the Docker box and start in /workspace."""
+    async with AppleContainerEnvironment(_spec()):
+        pass
+    args = _run_args(container_state)
+    image_at = args.index(IMAGE)
+    assert args[image_at - len(MOUNT_ARGS) : image_at] == MOUNT_ARGS
 
 
 async def test_a_failed_pull_raises_before_any_run(container_state: Path) -> None:

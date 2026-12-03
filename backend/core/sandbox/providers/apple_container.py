@@ -13,7 +13,14 @@ Adapted from Harbor 0.25.0 (Apache-2.0), apple_container.py. Changes:
   pull credentials, the box first runs ``container registry login``, which
   keeps them in the macOS Keychain, as a manual login does.
 - No host mounts. Harbor mounts log directories into the container; files
-  here move only through ``upload_files`` and ``download_file``.
+  here move only through ``upload_files`` and ``download_file``. The box
+  gets the same tmpfs mounts, options and sizes as the Docker box:
+  ``/workspace`` (the working directory), ``/tmp``, ``/etc/codex`` and the
+  exec state directory ``/run/skynet-exec`` (SKY-877).
+- The VM always gets an explicit memory size, as the Docker box does. The
+  CLI default (1 GiB) is too small for the tmpfs mounts and the harness.
+- The Mac app's own job image is loaded with ``container image load`` and is
+  in no registry, so the box boots it with no pull (SKY-877).
 - The container carries a job label for ``stop_job_sandboxes``, and its idle
   process exits when the spec lifetime ends, so a container that a crashed
   worker leaves behind stops by itself.
@@ -47,6 +54,8 @@ from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypeVar
 
+from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
+
 from ..capabilities import EnvironmentCapabilities, NetworkMode, SandboxSpecError
 from ..environment import JOB_TAG, ExecResult, OutputSink, SandboxEnvironment
 from ..errors import SandboxFatalError, SandboxInfraError, StartTimeoutError
@@ -63,6 +72,26 @@ APPLE_CONTAINER_CAPABILITIES = EnvironmentCapabilities(
 DEFAULT_CONTAINER_BIN = "container"
 JOB_LABEL = "skynet.job"
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "sandbox"}
+WORKSPACE_DIR = "/workspace"
+EXEC_STATE_DIR = "/run/skynet-exec"
+# The same paths, options, sizes and modes as the Docker box. container 1.7.1
+# passes the options after the colon unchanged (``Parser.tmpfsMounts``), and
+# the guest mount in containerization 0.54.0 turns ``rw``, ``exec``,
+# ``noexec`` and ``nosuid`` into mount flags and the rest into tmpfs data
+# (``Mount.parseMountOptions``). Exec state has its own small mount, so a
+# workload that fills /tmp cannot stop the wrapper from recording its process
+# group or its timeout marker.
+TMPFS_MOUNTS = (
+    f"{WORKSPACE_DIR}:rw,exec,nosuid,mode=1777,size=4g",
+    "/tmp:rw,exec,nosuid,mode=1777,size=1g",
+    "/etc/codex:rw,noexec,nosuid,mode=0755,size=1m",
+    f"{EXEC_STATE_DIR}:rw,noexec,nosuid,mode=1733,size=1m",
+)
+# Docker gives a box 2 GiB for each CPU. A tmpfs uses VM memory, so the VM
+# must hold the 5 GiB of tmpfs space as well as the harness processes.
+MEMORY_MB_PER_CPU = 2048
+DEFAULT_MEMORY_MB = 4096
+_LOCAL_IMAGE = re.compile(LOCAL_CONTAINER_IMAGE_PATTERN)
 
 # PID 1 must answer SIGTERM, or every stop waits the full grace period. It
 # exits when the lifetime ($0) ends, so a leaked container stops by itself.
@@ -83,16 +112,16 @@ _SHELL = ("bash", "--noprofile", "--norc", "-c")
 # Reads NUL-terminated NAME=value pairs from stdin, so secrets never appear
 # on a command line that ``ps`` in the container or on the Mac shows.
 _ENV_LOADER = 'pairs=(); while IFS= read -r -d "" pair; do pairs+=("$pair"); done; exec env -- "${pairs[@]}" "$@"'
-# The state files live under the container's own TMPDIR. The wrapper runs
-# outside the env loader, so a command env that sets TMPDIR cannot move them
-# away from the kill and marker scripts. Job control (``set -m``) puts the
+# The state files live in the exec state mount, apart from the workload's
+# /tmp. The path is fixed, so a command env cannot move them away from the
+# kill and marker scripts. Job control (``set -m``) puts the
 # command in its own process group, and keeps its stdin, which carries the
 # env stream. Bash prints a job notice on its own stderr when it reaps a
 # killed job, so the real stderr stays on fd 3 for the command alone. The
 # timer leaves a marker, so a command that exits 124 by itself is not a
 # timeout. A cancel can come before the wrapper writes the group id: the kill
 # leaves a cancel marker, and the wrapper checks it before and after the write.
-_STATE = 'state="${TMPDIR:-/tmp}/skynet-exec-$1"'
+_STATE = f'state="{EXEC_STATE_DIR}/$1"'
 _EXEC_WRAPPER = (
     f"{_STATE}; limit=$2; shift 2; timer=; "
     'if [ -e "$state.cancel" ]; then rm -f -- "$state.cancel"; exit 137; fi; '
@@ -335,21 +364,22 @@ def _resource_args(spec: SandboxSpec) -> list[str]:
     """Map the spec's resource request onto ``container run`` options.
 
     The VM gets exactly the size it asks for, so every mode but ``IGNORE``
-    sets it. The CLI has no disk size option, so ``disk_mb`` has no effect.
+    sets it. With no memory request, the VM gets 2 GiB for each CPU, as a
+    Docker box does. ``IGNORE`` keeps the CLI's CPU count but still sets
+    ``DEFAULT_MEMORY_MB``, because the CLI default is too small. The CLI has
+    no disk size option, so ``disk_mb`` has no effect.
 
     Args:
         spec: The sandbox spec.
 
     Returns:
-        The ``--cpus`` and ``--memory`` options; empty for ``IGNORE``.
+        The ``--cpus`` and ``--memory`` options; only ``--memory`` for ``IGNORE``.
     """
     request = spec.resources
     if request.mode is ResourceMode.IGNORE:
-        return []
-    args = ["--cpus", str(request.cpus)]
-    if request.memory_mb is not None:
-        args += ["--memory", f"{request.memory_mb}M"]
-    return args
+        return ["--memory", f"{DEFAULT_MEMORY_MB}M"]
+    memory_mb = request.memory_mb or request.cpus * MEMORY_MB_PER_CPU
+    return ["--cpus", str(request.cpus), "--memory", f"{memory_mb}M"]
 
 
 def _label_args(labels: Mapping[str, str]) -> list[str]:
@@ -501,8 +531,11 @@ class AppleContainerEnvironment(SandboxEnvironment):
         return self._name
 
     @classmethod
-    def preflight(cls) -> None:
+    def preflight(cls, container_bin: str | None = None) -> None:
         """Check for an Apple silicon Mac, the CLI on PATH and a running system service.
+
+        Args:
+            container_bin: The CLI name or path. ``None`` uses ``default_container_bin``.
 
         Raises:
             SandboxFatalError: The host is not an Apple silicon Mac, the CLI is
@@ -510,14 +543,13 @@ class AppleContainerEnvironment(SandboxEnvironment):
         """
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise SandboxFatalError("The Apple container sandbox runs only on an Apple silicon Mac (macOS on arm64).")
-        container_bin = shutil.which(cls.default_container_bin)
-        if container_bin is None:
-            raise SandboxFatalError(
-                f"The Apple container sandbox needs the container CLI ({cls.default_container_bin!r}) on PATH."
-            )
+        wanted = container_bin or cls.default_container_bin
+        found = shutil.which(wanted)
+        if found is None:
+            raise SandboxFatalError(f"The Apple container sandbox needs the container CLI ({wanted!r}) on PATH.")
         try:
             result = subprocess.run(
-                [container_bin, "system", "status"], capture_output=True, timeout=_STATUS_TIMEOUT_SECONDS, check=False
+                [found, "system", "status"], capture_output=True, timeout=_STATUS_TIMEOUT_SECONDS, check=False
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise SandboxFatalError(f"container system status did not answer: {error}") from error
@@ -546,6 +578,9 @@ class AppleContainerEnvironment(SandboxEnvironment):
             name,
             *_label_args(labels),
             *_resource_args(self.spec),
+            *[item for path in TMPFS_MOUNTS for item in ("--tmpfs", path)],
+            "--workdir",
+            WORKSPACE_DIR,
             str(self._image),
             "sh",
             "-c",
@@ -580,15 +615,16 @@ class AppleContainerEnvironment(SandboxEnvironment):
             )
             if login.returncode != 0:
                 raise _service_error(f"The container CLI could not log in to pull the image {self._image}", login)
-        # A pull creates no container, so a cancel can kill it at once.
-        pulled = await _cli(
-            self._bin,
-            ["image", "pull", "--progress", "none", str(self._image)],
-            cli_seconds=_PULL_TIMEOUT_SECONDS,
-            kill_on_cancel=True,
-        )
-        if pulled.returncode != 0:
-            raise _service_error(f"The container CLI could not pull the image {self._image}", pulled)
+        if not _LOCAL_IMAGE.fullmatch(str(self._image)):
+            # A pull creates no container, so a cancel can kill it at once.
+            pulled = await _cli(
+                self._bin,
+                ["image", "pull", "--progress", "none", str(self._image)],
+                cli_seconds=_PULL_TIMEOUT_SECONDS,
+                kill_on_cancel=True,
+            )
+            if pulled.returncode != 0:
+                raise _service_error(f"The container CLI could not pull the image {self._image}", pulled)
         name = _container_name(self.spec.name)
         self._name = name
         try:
@@ -699,7 +735,7 @@ class AppleContainerEnvironment(SandboxEnvironment):
 
         Args:
             command: The shell command, run by ``bash --noprofile --norc -c``.
-            cwd: The working directory; the default is the image's.
+            cwd: The working directory; the default is ``/workspace``.
             env: Extra environment variables for this command.
             timeout_sec: After this long, kill the command's process group and
                 return ``timed_out=True``; ``None`` sets no limit.

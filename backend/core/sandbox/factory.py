@@ -103,7 +103,7 @@ def create_environment(name: str, spec: SandboxSpec, **kwargs: Any) -> SandboxEn
     return load_provider(name)(spec, **kwargs)
 
 
-def preflight(name: str) -> None:
+def preflight(name: str, **options: Any) -> None:
     """Check that the named provider can run here, before any sandbox starts.
 
     The registry gates run first. Then the provider's own ``preflight``
@@ -112,6 +112,7 @@ def preflight(name: str) -> None:
 
     Args:
         name: The provider name, a key of ``PROVIDERS``.
+        **options: Host options for the provider's check, for example ``container_bin``.
 
     Raises:
         UnknownProviderError: The name is not in the registry.
@@ -120,7 +121,7 @@ def preflight(name: str) -> None:
     """
     check = getattr(load_provider(name), "preflight", None)
     if callable(check):
-        check()
+        check(**options)
 
 
 def load_provider(name: str) -> type[SandboxEnvironment]:
