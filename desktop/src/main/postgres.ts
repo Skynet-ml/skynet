@@ -257,13 +257,14 @@ export class MigrationNoticeError extends Error {
    *
    * Args:
    *   kind: The onboarding screen to show.
-   *   detail: The cause, added after the notice text.
+   *   detail: The cause, shown in place of the notice text. The screen title
+   *     already says what failed.
    */
   constructor(
     readonly kind: MigrationNotice,
     detail?: string,
   ) {
-    super(detail ? `${NOTICES[kind]} ${detail}` : NOTICES[kind]);
+    super(detail || NOTICES[kind]);
   }
 }
 
