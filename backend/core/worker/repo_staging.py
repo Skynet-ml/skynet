@@ -2325,7 +2325,7 @@ def _user_image(
     its copy needs the owner's repository.
 
     Args:
-        registry: The user image registry, or ``None`` when local Docker keeps the images.
+        registry: The user image registry, or ``None`` when local Docker or the Apple container store keeps the images.
         username: The run's owner.
         role: ``run`` or ``metric``.
         image: The box image reference.
@@ -2367,7 +2367,7 @@ def _run_pull_access(
 
     Args:
         staged: The staged tree, with the box access of an earlier prepare.
-        registry: The user image registry, or ``None`` when local Docker keeps the images.
+        registry: The user image registry, or ``None`` when local Docker or the Apple container store keeps the images.
         username: The run's owner.
 
     Returns:
@@ -3019,7 +3019,7 @@ def _check_image_user(registry: ImageRegistry | None, user_image: UserImage, rol
     own programs can read that file.
 
     Args:
-        registry: The user image registry, or ``None`` when local Docker keeps the images.
+        registry: The user image registry, or ``None`` when local Docker or the Apple container store keeps the images.
         user_image: The checked box image.
         role: ``run`` or ``metric``.
         username: The run's owner.
