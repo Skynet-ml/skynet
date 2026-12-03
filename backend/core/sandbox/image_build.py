@@ -1,10 +1,11 @@
-"""Builder interface for user images, with AWS CodeBuild and local Docker builders (SKY-888).
+"""Builder interface for user images, with AWS CodeBuild and local Docker and Apple container builders (SKY-888).
 
 A power user can bring a Dockerfile for the candidate box or the metric box
 (SKY-737). A builder builds it with its build context and returns the image
 digest, the image size, an input hash, the build log and a short tail of
 that log for the user. A cloud run builds on CodeBuild and pushes to the
-owner's registry repository; a local run builds with the local Docker engine.
+owner's registry repository; a local run builds with the local Docker engine,
+or with the Apple ``container`` CLI when that is the local sandbox provider (SKY-1131).
 
 The input hash covers the builder kind and platform, the Dockerfile path and
 bytes, every path, mode and byte in the build context, and the build args, so
@@ -90,6 +91,9 @@ _USER_LOG_PHASE = "BUILD"
 # After a kill, the reader thread ends when the pipe closes.
 _READER_JOIN_SECONDS = 5.0
 LOCAL_IMAGE_NAME = "skynet-user-image"
+# The Apple container sandbox boots an image of this name from its own store
+# with no pull (``LOCAL_CONTAINER_IMAGE_PATTERN``); any other name it pulls.
+LOCAL_CONTAINER_IMAGE_NAME = "skynet-local-sandbox"
 CODEBUILD_PLATFORM = "linux/amd64"
 # BuildKit from the ECR Public mirror of moby/buildkit:buildx-stable-1, pinned
 # by index digest, so no build pulls an unpinned image from Docker Hub.
@@ -1259,6 +1263,50 @@ def _size_message(size_bytes: int, limits: BuildLimits) -> str:
     return f"image is {size_bytes / 1e9:.2f} GB, over the {limits.max_size_bytes / 1e9:g} GB limit"
 
 
+def _run_local_build(command: list[str], limits: BuildLimits) -> tuple[int, str]:
+    """Run a local build CLI, stream its capped log and stop it at the time limit.
+
+    Args:
+        command: The full build command.
+        limits: The build limits, whose time limit stops the CLI.
+
+    Returns:
+        The exit code and the capped log.
+
+    Raises:
+        ImageBuildTimeoutError: The build ran longer than the time limit.
+    """
+    capped = _CappedLog()
+    # A thread reads the output while it streams, so the log never
+    # holds more than the cap and the pipe never fills.
+    # A new session puts the CLI and its children in one process group,
+    # so a timeout or an interrupt kills them all and the pipe closes.
+    # The session also keeps the terminal's Ctrl-C from the CLI, so the
+    # builder must kill the group itself on every way out.
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as process:
+        reader = threading.Thread(target=_read_capped, args=(process.stdout, capped), daemon=True)
+        reader.start()
+        try:
+            returncode = process.wait(timeout=limits.timeout_seconds)
+        except BaseException as exc:
+            _kill_group(process)
+            process.wait()
+            _release_output(process, reader)
+            if not isinstance(exc, subprocess.TimeoutExpired):
+                raise
+            log = capped.text()
+            raise ImageBuildTimeoutError(
+                f"image build ran longer than the {limits.timeout_seconds / 60:g}-minute limit",
+                log=log,
+                log_tail=log_tail(log),
+            ) from exc
+        # A child that the CLI left in its group can hold the pipe open
+        # after a normal exit, so kill the group here too.
+        _kill_group(process)
+        _release_output(process, reader)
+    return returncode, capped.text()
+
+
 class LocalDockerImageBuilder:
     """Build user images with the local Docker engine, for local runs.
 
@@ -1335,37 +1383,7 @@ class LocalDockerImageBuilder:
                 *(arg for k, v in sorted(request.build_args.items()) for arg in ("--build-arg", f"{k}={v}")),
                 str(request.context_dir),
             ]
-            capped = _CappedLog()
-            # A thread reads the output while it streams, so the log never
-            # holds more than the cap and the pipe never fills.
-            # A new session puts docker and its children in one process group,
-            # so a timeout or an interrupt kills them all and the pipe closes.
-            # The session also keeps the terminal's Ctrl-C from docker, so the
-            # builder must kill the group itself on every way out.
-            with subprocess.Popen(
-                command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
-            ) as process:
-                reader = threading.Thread(target=_read_capped, args=(process.stdout, capped), daemon=True)
-                reader.start()
-                try:
-                    returncode = process.wait(timeout=self._limits.timeout_seconds)
-                except BaseException as exc:
-                    _kill_group(process)
-                    process.wait()
-                    _release_output(process, reader)
-                    if not isinstance(exc, subprocess.TimeoutExpired):
-                        raise
-                    log = capped.text()
-                    raise ImageBuildTimeoutError(
-                        f"image build ran longer than the {self._limits.timeout_seconds / 60:g}-minute limit",
-                        log=log,
-                        log_tail=log_tail(log),
-                    ) from exc
-                # A child that docker left in its group can hold the pipe open
-                # after a normal exit, so kill the group here too.
-                _kill_group(process)
-                _release_output(process, reader)
-            log = capped.text()
+            returncode, log = _run_local_build(command, self._limits)
             tail = log_tail(log)
             image_id = iidfile.read_text().strip() if iidfile.exists() else ""
         if returncode != 0 or not image_id:
@@ -1403,3 +1421,134 @@ class LocalDockerImageBuilder:
         if done.returncode != 0:
             raise ImageBuildError(f"docker image inspect failed: {done.stderr.strip()}")
         return int(done.stdout.strip())
+
+
+def inspect_container_image(container: str, image: str, *, timeout: float | None = None) -> list[dict[str, Any]]:
+    """Return the platform variants of an image in the Apple container store.
+
+    Args:
+        container: The ``container`` CLI path.
+        image: The image reference.
+        timeout: The time limit of the inspect, or ``None`` for no limit.
+
+    Returns:
+        Each platform variant, with its ``size`` and its OCI image ``config``.
+        Attestation variants are left out.
+
+    Raises:
+        ImageBuildError: The CLI cannot inspect the image or prints no platform variant.
+    """
+    try:
+        done = subprocess.run(
+            [container, "image", "inspect", image], capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ImageBuildError(f"container image inspect failed: {error}") from error
+    if done.returncode != 0:
+        raise ImageBuildError(f"container image inspect failed: {done.stderr.strip()}")
+    try:
+        variants = [variant for item in json.loads(done.stdout) for variant in item["variants"]]
+    except (ValueError, TypeError, KeyError) as error:
+        raise ImageBuildError(f"container image inspect printed no variants: {error}") from error
+    if not all(isinstance(variant, dict) for variant in variants):
+        raise ImageBuildError("container image inspect printed no variants")
+    # A multi-platform image lists an attestation manifest for each platform,
+    # with an "unknown" platform and an empty config. It is no runnable image,
+    # so it has no USER to check and is not part of the image size.
+    variants = [variant for variant in variants if not _attestation_variant(variant)]
+    if not variants:
+        raise ImageBuildError("container image inspect printed no platform variants")
+    return variants
+
+
+def _attestation_variant(variant: dict[str, Any]) -> bool:
+    """Tell whether an Apple container image variant is an attestation manifest, not a platform image.
+
+    Args:
+        variant: One variant from ``container image inspect``.
+
+    Returns:
+        True when the variant's platform os or architecture is ``unknown``.
+    """
+    platform = variant.get("platform")
+    if not isinstance(platform, dict):
+        return False
+    return "unknown" in (platform.get("os"), platform.get("architecture"))
+
+
+class LocalContainerImageBuilder:
+    """Build user images with the Apple ``container`` CLI, for local runs on that provider (SKY-1131).
+
+    The image stays in the CLI's local store and is not pushed. ``container
+    build`` has no image id file, so ``image`` and ``digest`` are the tag. The
+    tag holds the input hash, so one tag always names one set of inputs.
+    """
+
+    kind = "local-container"
+
+    def __init__(self, *, container: str = "container", limits: BuildLimits | None = None) -> None:
+        """Bind the builder to a ``container`` CLI and the limits.
+
+        Args:
+            container: The ``container`` CLI path.
+            limits: The time and size limits. ``None`` reads the settings.
+        """
+        self._container = container
+        self._limits = limits or BuildLimits.from_settings()
+
+    def build(
+        self,
+        request: BuildRequest,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+        on_start: Callable[[str], None] | None = None,
+    ) -> BuildResult:
+        """Build the image with ``container build``.
+
+        Args:
+            request: The Dockerfile, the build context and the build args.
+            cancelled: Not used: a local build pushes to no registry, so a
+                cancel does not need to stop it.
+            on_start: Not used: a local build ends with the worker.
+
+        Returns:
+            The local image tag, its size, the input hash and the log.
+
+        Raises:
+            ImageBuildError: The request or the context is invalid, or the
+                CLI failed or cannot inspect the image.
+            ImageBuildTimeoutError: The build ran longer than the time limit.
+            ImageTooLargeError: The image is larger than the size limit.
+        """
+        dockerfile = _check_request(request)
+        input_hash = compute_input_hash(
+            request, builder=self.kind, platform="", max_context_bytes=self._limits.max_context_bytes
+        )
+        image = f"{LOCAL_CONTAINER_IMAGE_NAME}:user-{_hex(input_hash)[:32]}"
+        command = [
+            self._container,
+            "build",
+            "--progress",
+            "plain",
+            "--file",
+            str(dockerfile.path),
+            "--tag",
+            image,
+            *(arg for k, v in sorted(request.build_args.items()) for arg in ("--build-arg", f"{k}={v}")),
+            str(request.context_dir),
+        ]
+        returncode, log = _run_local_build(command, self._limits)
+        tail = log_tail(log)
+        if returncode != 0:
+            raise ImageBuildError(f"container build exited with code {returncode}", log=log, log_tail=tail)
+        try:
+            size_bytes = sum(int(variant["size"]) for variant in inspect_container_image(self._container, image))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ImageBuildError(f"container image inspect gave no size: {error}", log=log, log_tail=tail) from error
+        except ImageBuildError as error:
+            raise ImageBuildError(str(error), log=log, log_tail=tail) from error
+        if size_bytes > self._limits.max_size_bytes:
+            raise ImageTooLargeError(_size_message(size_bytes, self._limits), log=log, log_tail=tail)
+        return BuildResult(
+            image=image, digest=image, size_bytes=size_bytes, input_hash=input_hash, log=log, log_tail=tail
+        )

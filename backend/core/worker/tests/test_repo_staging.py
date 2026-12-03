@@ -53,6 +53,7 @@ from core.billing.protected_credentials import has_exposed_execution_credentials
 from core.billing.runtime import UsagePendingError
 from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
+from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
 from core.connectors.github_publish import HardeningSummary, PublishedChange, RepoPublishError
 from core.connectors.github_repo import RepoFetchError, RepoRateLimitError, RepoSnapshot
 from core.exceptions import InfrastructureInterruptionError, ServiceError
@@ -75,6 +76,7 @@ from core.sandbox.image_build import (
     CodeBuildImageBuilder,
     ImageBuildCancelledError,
     ImageBuildError,
+    LocalContainerImageBuilder,
     LocalDockerImageBuilder,
 )
 from core.sandbox.image_registry import EcrRegistry, ImageRegistryError, RegistryCredentials
@@ -10681,7 +10683,159 @@ def test_a_cloud_deployment_without_every_build_setting_has_no_builder(
     setattr(config, unset, None)
 
     assert repo_staging.image_builder(config) is None
-    assert isinstance(repo_staging.image_builder(SimpleNamespace(local_mode=True)), LocalDockerImageBuilder)
+    local = SimpleNamespace(local_mode=True, local_sandbox_provider="docker")
+    assert isinstance(repo_staging.image_builder(local), LocalDockerImageBuilder)
+
+
+def _fake_container_cli(tmp_path: Path, *, build_code: int = 0, inspect: str = "") -> tuple[Path, Path]:
+    """Write a fake Apple ``container`` CLI that logs each call and answers ``build`` and ``image inspect``.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        build_code: The exit code of ``container build``.
+        inspect: The JSON that ``container image inspect`` prints; empty makes it fail.
+
+    Returns:
+        The CLI path and the file that logs each call's arguments.
+    """
+    calls = tmp_path / "calls"
+    answer = tmp_path / "inspect.json"
+    answer.write_text(inspect)
+    cli = tmp_path / "container"
+    cli.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {shlex.quote(os.fspath(calls))}\n'
+        f'if [ "$1" = build ]; then echo "#1 building"; exit {build_code}; fi\n'
+        f"if [ -s {shlex.quote(os.fspath(answer))} ]; then cat {shlex.quote(os.fspath(answer))}; exit 0; fi\n"
+        "echo 'not found' >&2; exit 1\n"
+    )
+    cli.chmod(0o755)
+    return cli, calls
+
+
+def _container_inspect(*users: str | None, size: int = 1234) -> str:
+    """Return a ``container image inspect`` answer in the shape that container 1.7.1 prints.
+
+    Each platform variant comes with an attestation variant, as in a real
+    multi-platform image: an ``unknown`` platform, an empty config and its own size.
+
+    Args:
+        users: The config USER of each linux platform variant, or ``None`` for one with no USER.
+        size: The size in bytes of each platform variant.
+
+    Returns:
+        The JSON text.
+    """
+    architectures = ["amd64", "arm64", "riscv64"]
+    variants: list[dict[str, Any]] = []
+    for architecture, user in zip(architectures, users, strict=False):
+        config = {} if user is None else {"User": user}
+        variants.append(
+            {
+                "platform": {"os": "linux", "architecture": architecture},
+                "size": size,
+                "digest": "sha256:" + "1" * 64,
+                "config": {"architecture": architecture, "os": "linux", "config": config},
+            }
+        )
+        variants.append(
+            {
+                "platform": {"os": "unknown", "architecture": "unknown"},
+                "size": 999,
+                "digest": "sha256:" + "2" * 64,
+                "config": {},
+            }
+        )
+    item = {"configuration": {"name": "skynet-local-sandbox:user-x"}, "id": "sha256:" + "3" * 64, "variants": variants}
+    return json.dumps([item])
+
+
+def test_apple_container_local_mode_builds_with_the_container_cli(tmp_path: Path) -> None:
+    """With Apple container as the local provider, the builder runs ``container build``, not Docker (SKY-1131).
+
+    Args:
+        tmp_path: The pytest temporary directory.
+    """
+    cli, calls = _fake_container_cli(tmp_path, inspect=_container_inspect("1001", "1001", size=4321))
+    config = SimpleNamespace(local_mode=True, local_sandbox_provider="apple_container", container_bin=os.fspath(cli))
+    builder = repo_staging.image_builder(config)
+    assert isinstance(builder, LocalContainerImageBuilder)
+    context = tmp_path / "ctx"
+    context.mkdir()
+    (context / "Dockerfile").write_text("FROM scratch\n")
+    request = image_build.BuildRequest(
+        context_dir=context, owner=image_registry.image_owner("alice"), build_args={"A": "1"}
+    )
+
+    result = builder.build(request)
+
+    # The Apple container sandbox boots only this name from its store with no pull.
+    assert re.fullmatch(LOCAL_CONTAINER_IMAGE_PATTERN, result.image)
+    assert result.digest == result.image
+    # The attestation variants are not part of the image size.
+    assert result.size_bytes == 2 * 4321
+    assert result.log_tail == "#1 building"
+    build, inspected = calls.read_text().splitlines()
+    assert build.startswith("build --progress plain --file ")
+    assert f"--tag {result.image} --build-arg A=1 {context}" in build
+    assert inspected == f"image inspect {result.image}"
+
+
+def test_a_failed_container_build_reports_its_log(tmp_path: Path) -> None:
+    """A ``container build`` that exits non-zero fails with its log and inspects nothing (SKY-1131).
+
+    Args:
+        tmp_path: The pytest temporary directory.
+    """
+    cli, calls = _fake_container_cli(tmp_path, build_code=2)
+    context = tmp_path / "ctx"
+    context.mkdir()
+    (context / "Dockerfile").write_text("FROM scratch\n")
+    builder = LocalContainerImageBuilder(container=os.fspath(cli))
+
+    with pytest.raises(ImageBuildError, match="container build exited with code 2") as caught:
+        builder.build(image_build.BuildRequest(context_dir=context, owner=image_registry.image_owner("alice")))
+
+    assert caught.value.log_tail == "#1 building"
+    assert len(calls.read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "users", "held"),
+    [
+        (_container_inspect("1001", "1001"), ("1001", "1001"), True),
+        (_container_inspect(None), ("",), True),
+        (
+            json.dumps([{"variants": [{"platform": {"os": "unknown", "architecture": "unknown"}, "config": {}}]}]),
+            None,
+            False,
+        ),
+        ("", None, False),
+        ("not json", None, False),
+    ],
+    ids=["user", "no-user", "attestation-only", "missing", "garbled"],
+)
+def test_apple_container_reads_local_images_from_its_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, users: tuple[str, ...] | None, held: bool
+) -> None:
+    """On Apple container, the image USER and reuse checks ask ``container image inspect``, not Docker (SKY-1131).
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        monkeypatch: Pytest monkeypatch.
+        answer: What the fake ``container image inspect`` prints.
+        users: The USER that the read must give.
+        held: Whether the reuse check finds the image in the store.
+    """
+    cli, calls = _fake_container_cli(tmp_path, inspect=answer)
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_sandbox_provider", "apple_container")
+    monkeypatch.setattr(repo_staging.settings, "container_bin", os.fspath(cli))
+    image = "skynet-local-sandbox:user-abc"
+
+    assert _LOCAL_IMAGE_USER(image) == users
+    assert repo_staging.still_held(None, LocalContainerImageBuilder.kind, "owner", image) is held
+    assert set(calls.read_text().splitlines()) == {f"image inspect {image}"}
 
 
 _APT_BASE = "skynet-default@sha256:" + "d" * 64
@@ -10901,3 +11055,30 @@ def test_staging_removes_the_files_the_setup_deleted_and_keeps_the_list_from_the
     assert "ascent.toml" in names
     assert (folder / "old.py").read_text() == "gone\n"
     staged.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("users", "refusal"),
+    [(("1000", "1000"), None), (("1000", "0"), "sets no USER, or sets root"), ((None,), "sets no USER, or sets root")],
+    ids=["non-root", "one-root-platform", "no-user"],
+)
+def test_apple_container_checks_the_user_of_platform_variants_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, users: tuple[str | None, ...], refusal: str | None
+) -> None:
+    """The USER check skips attestation variants, whose empty config reads as root, but not a root platform (SKY-1131).
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        monkeypatch: Pytest monkeypatch.
+        users: The config USER of each platform variant.
+        refusal: The expected refusal, or ``None`` when the image passes.
+    """
+    cli, _calls = _fake_container_cli(tmp_path, inspect=_container_inspect(*users))
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_sandbox_provider", "apple_container")
+    monkeypatch.setattr(repo_staging.settings, "container_bin", os.fspath(cli))
+    monkeypatch.setattr(repo_staging, "_local_image_user", _LOCAL_IMAGE_USER)
+    user_image = UserImage("skynet-local-sandbox:user-abc", repository=None, credentials=None)
+
+    with pytest.raises(repo_staging.BoxImageError, match=refusal) if refusal else contextlib.nullcontext():
+        repo_staging._check_image_user(None, user_image, "run", "alice")
