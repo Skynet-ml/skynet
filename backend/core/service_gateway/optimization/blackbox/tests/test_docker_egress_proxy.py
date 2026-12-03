@@ -426,6 +426,15 @@ def test_main_reads_a_star_as_record_only(monkeypatch: pytest.MonkeyPatch) -> No
     assert served == [(None, proxy.RECORD_ONLY_MAX_CLIENTS), (frozenset({"pypi.org"}), proxy.MAX_CLIENTS)]
 
 
+def test_main_refuses_host_mode_without_a_peer_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse ``--host`` without ``--peer`` before the proxy listens, so it never serves every client."""
+    created: list[tuple] = []
+    monkeypatch.setattr(proxy.socket, "create_server", lambda *args, **kwargs: created.append(args))
+    with pytest.raises(ValueError, match="--peer"):
+        proxy.main(["--host", "192.168.64.1", "0", "60", "pypi.org"])
+    assert created == []
+
+
 def _open_tunnel(target: str, allowed: frozenset[str] | None) -> tuple[socket.socket, threading.Thread, bytes]:
     """Start ``handle`` on one end of a socket pair and open a tunnel through it.
 
