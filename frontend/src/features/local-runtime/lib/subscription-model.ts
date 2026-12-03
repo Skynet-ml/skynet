@@ -38,7 +38,11 @@ export interface CliStatus {
 export interface LocalStatus {
   local_mode: true;
   version: string;
-  docker: { available: boolean; error: string | null };
+  /** The local sandbox provider. The backend returns `container` for
+   * `apple_container` and `docker` for every other provider. */
+  sandbox_provider: string;
+  docker?: { available: boolean; error: string | null };
+  container?: { available: boolean; error: string | null };
   sandbox_image: string;
   clis: CliStatus[];
 }

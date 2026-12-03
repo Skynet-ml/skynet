@@ -25,9 +25,13 @@ CONTAINER_UNAVAILABLE = "The local container runtime is not running. Restart the
 # Every local job box asks for no network or an allowlist (repository
 # workspaces, the sandbox broker, artifact jobs). The bridge refuses a box
 # whose mode the provider lacks, so the runtime is not ready until it has both.
-# SKY-878 adds both modes to the provider. The check then passes by itself, and
-# SKY-878 can delete these two constants, the check in
-# ``container_sandbox_unavailable_reason`` and their tests.
+# The network modes are not the only gap. Other paths still accept only Docker:
+# the local-folder run paths (``blackbox.py``, ``local_folder.py`` and its
+# ``ensure_runs_here``, ``wizard-v2.ts``, ``repo-run.ts``), which SKY-878 must
+# change, and the runtime catalog label in ``execution_runtimes.py``, which
+# SKY-1129 must change. The local sweep (``sweep.py`` ``stop_job_sandboxes``,
+# ``engine.py``) removes only Docker boxes; SKY-1128 must add the
+# apple_container sweep. Remove this refusal only after all three are done.
 LOCAL_JOB_NETWORK_MODES = frozenset({NetworkMode.DENY_ALL, NetworkMode.ALLOWLIST})
 CONTAINER_NETWORK_UNSUPPORTED = (
     "The local container sandbox cannot run jobs yet. It needs the deny-all and allowlist network modes (SKY-878)."

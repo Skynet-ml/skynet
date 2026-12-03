@@ -32,6 +32,7 @@ from core.sandbox.providers.vercel import VercelEnvironment
 from core.sandbox.tests.test_provider_vercel import FakeClient, FakeClock, FakeCopier, FakeUsage, make_env, readback
 from core.sandbox.vcr_copy import VcrCopier
 from core.service_gateway.optimization.blackbox import sandbox_runtime
+from core.service_gateway.optimization.blackbox.container_sandbox import CONTAINER_NETWORK_UNSUPPORTED
 from core.service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec, UserImage
 from core.worker import repo_staging
 
@@ -511,7 +512,7 @@ def test_async_unavailable_reason_checks_local_docker(monkeypatch: pytest.Monkey
 
 
 def test_async_unavailable_reason_checks_the_local_container_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the Apple container preflight with the app's CLI, then the local probe (SKY-877)."""
+    """Run the Apple container preflight with the app's CLI when the local probe passes (SKY-877)."""
     checked: list[tuple[str, dict[str, Any]]] = []
 
     def preflight(name: str, **options: Any) -> None:
@@ -519,10 +520,26 @@ def test_async_unavailable_reason_checks_the_local_container_runtime(monkeypatch
         checked.append((name, options))
 
     monkeypatch.setattr(bridge, "preflight", preflight)
-    monkeypatch.setattr(bridge, "local_sandbox_unavailable_reason", lambda settings: "no image")
+    monkeypatch.setattr(bridge, "local_sandbox_unavailable_reason", lambda settings: None)
     local = _settings(local_mode=True, local_sandbox_provider="apple_container", container_bin="/app/container")
-    assert bridge.protected_unavailable_reason(local) == "no image"
+    assert bridge.protected_unavailable_reason(local) is None
     assert checked == [("apple_container", {"container_bin": "/app/container"})]
+
+
+def test_async_unavailable_reason_refuses_the_container_runtime_before_any_cli_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Return the cached local refusal and skip the slow, uncached provider preflight (SKY-877)."""
+    checked: list[str] = []
+
+    def preflight(name: str, **options: Any) -> None:
+        """Record the provider check, which must not run."""
+        checked.append(name)
+
+    monkeypatch.setattr(bridge, "preflight", preflight)
+    local = _settings(local_mode=True, local_sandbox_provider="apple_container", container_bin="/app/container")
+    assert bridge.protected_unavailable_reason(local) == CONTAINER_NETWORK_UNSUPPORTED
+    assert checked == []
 
 
 def test_async_unavailable_reason_reports_a_failed_container_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -533,6 +550,7 @@ def test_async_unavailable_reason_reports_a_failed_container_preflight(monkeypat
         raise SandboxFatalError("The Apple container sandbox needs the container CLI.")
 
     monkeypatch.setattr(bridge, "preflight", preflight)
+    monkeypatch.setattr(bridge, "local_sandbox_unavailable_reason", lambda settings: None)
     local = _settings(local_mode=True, local_sandbox_provider="apple_container")
     assert bridge.protected_unavailable_reason(local) == "The Apple container sandbox needs the container CLI."
 

@@ -310,6 +310,13 @@ def protected_unavailable_reason(settings: Settings) -> str | None:
     if current_sandbox_runtime() is not None:
         return None
     name = default_provider(settings)
+    # The local probe is cached and refuses apple_container before any CLI call
+    # (SKY-878). The provider preflight below is an uncached CLI call with a
+    # 10-second timeout, so it must not run when the probe already refuses.
+    if settings.local_mode and name == "apple_container":
+        reason = local_sandbox_unavailable_reason(settings)
+        if reason is not None:
+            return reason
     options = {"container_bin": settings.container_bin} if name == "apple_container" else {}
     try:
         preflight(name, **options)
