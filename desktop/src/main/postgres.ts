@@ -1,4 +1,6 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { DockerStatus } from "./cli-detect";
 import { deleteVolume, lastLine, stopContainer, volumeExists, type RuntimeCtx } from "./container-runtime";
@@ -24,18 +26,59 @@ export function pgVolume(env: NodeJS.ProcessEnv = process.env): string {
 export const PG_DB = "skynet";
 export const PG_USER = "skynet";
 
-export function databaseUrl(password: string, port: number): string {
-  return `postgresql://${PG_USER}:${encodeURIComponent(password)}@127.0.0.1:${port}/${PG_DB}`;
+/** The Postgres socket that `--publish-socket` makes on the host, in socketDir. */
+export const PG_SOCKET = ".s.PGSQL.5432";
+/** The image's socket. /var/run is a symlink to /run, and the socket relay does not follow it. */
+const PG_VM_SOCKET = `/run/postgresql/${PG_SOCKET}`;
+
+/** The longest Unix socket path that macOS accepts, in bytes (sun_path is 104 bytes with the NUL). */
+const MAX_SOCKET_PATH = 103;
+
+/** A folder that fits the socket limit, stays intact in the URL query (SQLAlchemy reads "+" as a space and "%" as an escape), and has no ":", which splits the --publish-socket value. */
+function usableSocketDir(dir: string): boolean {
+  return Buffer.byteLength(path.join(dir, PG_SOCKET)) <= MAX_SOCKET_PATH && !/[%+&#:]/.test(dir);
 }
 
 /**
- * Start the Postgres VM on 127.0.0.1:<port>. A leftover VM from a crashed
+ * The folder for the published socket. It is dataDir/pg when that is usable.
+ * Otherwise it is ~/.skynet-pg-<hash of dataDir>: short, stable for one dataDir,
+ * and out of $TMPDIR, which macOS cleans of files older than 3 days.
+ * The caller makes the folder 0700, because the image trusts its local socket.
+ * The folder is absolute: libpq reads a host that does not start with "/" as a TCP host name.
+ */
+export function pgSocketDir(dataDir: string, home: string = os.homedir()): string {
+  const absDataDir = path.resolve(dataDir);
+  const dir = path.join(absDataDir, "pg");
+  if (usableSocketDir(dir)) return dir;
+  const hash = crypto.createHash("sha256").update(absDataDir).digest("hex").slice(0, 8);
+  const fallback = path.join(home, `.skynet-pg-${hash}`);
+  if (usableSocketDir(fallback)) return fallback;
+  throw new Error(`No usable Postgres socket folder: ${dir} and ${fallback} are too long for a Unix socket or contain %, +, &, # or :.`);
+}
+
+/**
+ * The URL of the published socket. The host is not percent-encoded:
+ * Alembic's set_main_option rejects "%", pgSocketDir refuses the characters
+ * that the query parser changes, and SQLAlchemy and libpq read a raw path with spaces.
+ */
+export function databaseUrl(password: string, socketDir: string): string {
+  return `postgresql://${PG_USER}:${encodeURIComponent(password)}@/${PG_DB}?host=${socketDir}`;
+}
+
+/**
+ * Start the Postgres VM, published as a Unix socket in socketDir (SKY-1135).
+ * A published TCP port fails with "No route to host" when macOS Local
+ * Network privacy blocks the runtime's port forwarder. The socket relay uses
+ * vsock, which that setting does not block. The image trusts its local
+ * socket, so socketDir must be private (0700). A leftover VM from a crashed
  * session is deleted first; the data lives in the named volume, so deleting
  * the VM loses nothing. POSTGRES_PASSWORD only takes effect when the volume is
  * empty, which is why the password step below runs on every start.
  */
-export async function startPostgres(ctx: RuntimeCtx, port: number, password: string): Promise<void> {
+export async function startPostgres(ctx: RuntimeCtx, socketDir: string, password: string): Promise<void> {
   await runCommand(ctx.bin, ["delete", "--force", PG_CONTAINER], { env: ctx.env, timeoutMs: 60_000 });
+  const socket = path.join(socketDir, PG_SOCKET);
+  fs.rmSync(socket, { force: true });
   const run = await runCommand(
     ctx.bin,
     [
@@ -44,8 +87,8 @@ export async function startPostgres(ctx: RuntimeCtx, port: number, password: str
       "--rm",
       "--name",
       PG_CONTAINER,
-      "-p",
-      `127.0.0.1:${port}:5432`,
+      "--publish-socket",
+      `${socket}:${PG_VM_SOCKET}`,
       "-v",
       `${pgVolume()}:/var/lib/postgresql/data`,
       "-e",
@@ -388,7 +431,7 @@ async function dropVolume(ctx: RuntimeCtx, volume: string): Promise<void> {
  * from a copy that stopped half way, so it is deleted first. When the
  * restore fails, the new volume is deleted, so the next try copies again.
  */
-async function copyIntoNewVolume(ctx: RuntimeCtx, docker: DockerCtx, stateDir: string, port: number, password: string): Promise<void> {
+async function copyIntoNewVolume(ctx: RuntimeCtx, docker: DockerCtx, stateDir: string, socketDir: string, password: string): Promise<void> {
   const volume = pgVolume();
   const dumpDir = path.join(stateDir, "migrate");
   try {
@@ -399,7 +442,7 @@ async function copyIntoNewVolume(ctx: RuntimeCtx, docker: DockerCtx, stateDir: s
       await dropVolume(ctx, volume);
     }
     try {
-      await startPostgres(ctx, port, password);
+      await startPostgres(ctx, socketDir, password);
       await restoreDump(ctx, dump);
     } catch (err) {
       // On a quit the next launch deletes this volume: it has no done marker and no empty start.
@@ -419,7 +462,7 @@ async function copyIntoNewVolume(ctx: RuntimeCtx, docker: DockerCtx, stateDir: s
  * Raises:
  *   Error: Before anything is deleted, when the backup is not a file with data.
  */
-async function putBackBackup(ctx: RuntimeCtx, port: number, password: string, backup: string): Promise<void> {
+async function putBackBackup(ctx: RuntimeCtx, socketDir: string, password: string, backup: string): Promise<void> {
   let size = 0;
   try {
     const stat = fs.statSync(backup);
@@ -439,7 +482,7 @@ async function putBackBackup(ctx: RuntimeCtx, port: number, password: string, ba
     ctx.log?.(`${(err as Error).message}; the volume is gone, so the put-back goes on`);
   }
   haltOnQuit();
-  await startPostgres(ctx, port, password);
+  await startPostgres(ctx, socketDir, password);
   haltOnQuit();
   await restoreDump(ctx, backup);
 }
@@ -451,26 +494,26 @@ async function putBackBackup(ctx: RuntimeCtx, port: number, password: string, ba
  * The pending marker stays until the caller settles the copy, so a quit or a
  * power loss half way puts the backup back on the next launch.
  */
-async function replaceWithCopy(ctx: RuntimeCtx, docker: DockerCtx, stateDir: string, port: number, password: string): Promise<void> {
+async function replaceWithCopy(ctx: RuntimeCtx, docker: DockerCtx, stateDir: string, socketDir: string, password: string): Promise<void> {
   const volume = pgVolume();
   const dumpDir = path.join(stateDir, "migrate");
   const pendingFile = path.join(stateDir, REPLACE_PENDING_FILE);
   try {
     const dump = await dumpFromDocker(docker, dumpDir);
-    await startPostgres(ctx, port, password);
+    await startPostgres(ctx, socketDir, password);
     const backup = path.join(stateDir, BACKUP_DIR, `before-docker-copy-${new Date().toISOString().replace(/[:.]/g, "-")}.dump`);
     await backupDatabase(ctx, backup);
     writeMarker(pendingFile, backup);
     await dropVolume(ctx, volume);
     try {
-      await startPostgres(ctx, port, password);
+      await startPostgres(ctx, socketDir, password);
       await restoreDump(ctx, dump);
     } catch (err) {
       // The pending marker stays, so the next launch puts the backup back.
       if (shuttingDown) throw err;
       const reason = (err as Error).message;
       try {
-        await putBackBackup(ctx, port, password, backup);
+        await putBackBackup(ctx, socketDir, password, backup);
       } catch (undo) {
         throw new Error(`The copy of the earlier database failed (${reason}), and putting back the current database failed too (${(undo as Error).message}). The backup is at ${backup}.`);
       }
@@ -493,7 +536,7 @@ export async function startPostgresWithMigration(
   ctx: RuntimeCtx,
   docker: { status: DockerStatus; env: Record<string, string> },
   stateDir: string,
-  port: number,
+  socketDir: string,
   password: string,
   choice: CopyChoice | null,
 ): Promise<void> {
@@ -503,7 +546,7 @@ export async function startPostgresWithMigration(
   const pendingFile = path.join(stateDir, REPLACE_PENDING_FILE);
   const settle = () => writeMarker(doneFile, new Date().toISOString());
   // A test volume must never touch the real Docker data.
-  if (process.env.SKYNET_DESKTOP_PG_VOLUME) return startPostgres(ctx, port, password);
+  if (process.env.SKYNET_DESKTOP_PG_VOLUME) return startPostgres(ctx, socketDir, password);
   if (fs.existsSync(pendingFile)) {
     // With the done marker, the replace finished and only the marker removal was lost.
     if (fs.existsSync(doneFile)) {
@@ -511,7 +554,7 @@ export async function startPostgresWithMigration(
     } else {
       const backup = fs.readFileSync(pendingFile, "utf8").trim();
       try {
-        await putBackBackup(ctx, port, password, backup);
+        await putBackBackup(ctx, socketDir, password, backup);
       } catch (err) {
         const where = backup ? `The backup is at ${backup}.` : `Your backups are in ${path.join(stateDir, BACKUP_DIR)}.`;
         throw new Error(`An earlier replace of the database stopped half way, and putting back the database failed (${(err as Error).message}). ${where}`);
@@ -520,16 +563,16 @@ export async function startPostgresWithMigration(
       throw new Error(`An earlier replace of the database stopped half way, so Skynet put back your database from the backup at ${backup}. Try again to continue.`);
     }
   }
-  if (fs.existsSync(doneFile)) return startPostgres(ctx, port, password);
+  if (fs.existsSync(doneFile)) return startPostgres(ctx, socketDir, password);
   if (choice === "empty") {
     // Without an empty start, a volume is from a copy that stopped half way (see copyIntoNewVolume).
     if (!fs.existsSync(emptyFile) && (await volumeExists(ctx, pgVolume()))) await dropVolume(ctx, pgVolume());
     writeMarker(emptyFile, new Date().toISOString());
-    return startPostgres(ctx, port, password);
+    return startPostgres(ctx, socketDir, password);
   }
   if (!docker.status.running || !docker.status.path) {
     // After an empty start the user saw a notice, and the volume can hold new data: start it with no new notice.
-    if (fs.existsSync(emptyFile)) return startPostgres(ctx, port, password);
+    if (fs.existsSync(emptyFile)) return startPostgres(ctx, socketDir, password);
     const notice: MigrationNotice = docker.status.path ? "copy_docker_stopped" : "copy_docker_missing";
     let warned: string | null = null;
     try {
@@ -542,7 +585,7 @@ export async function startPostgresWithMigration(
       throw new MigrationNoticeError(notice);
     }
     writeMarker(emptyFile, new Date().toISOString());
-    return startPostgres(ctx, port, password);
+    return startPostgres(ctx, socketDir, password);
   }
   const dockerCtx = { docker: docker.status.path, env: docker.env };
   const copyFailed = (err: unknown) =>
@@ -554,7 +597,7 @@ export async function startPostgresWithMigration(
     throw copyFailed(err);
   }
   if (!hasOldData) {
-    await startPostgres(ctx, port, password);
+    await startPostgres(ctx, socketDir, password);
     settle();
     return;
   }
@@ -563,15 +606,15 @@ export async function startPostgresWithMigration(
     if (choice === null) throw new MigrationNoticeError("copy_ask");
     if (choice === "keep") {
       settle();
-      return startPostgres(ctx, port, password);
+      return startPostgres(ctx, socketDir, password);
     }
-    await replaceWithCopy(ctx, dockerCtx, stateDir, port, password);
+    await replaceWithCopy(ctx, dockerCtx, stateDir, socketDir, password);
     settle();
     fs.rmSync(pendingFile, { force: true });
     return;
   }
   try {
-    await copyIntoNewVolume(ctx, dockerCtx, stateDir, port, password);
+    await copyIntoNewVolume(ctx, dockerCtx, stateDir, socketDir, password);
   } catch (err) {
     throw copyFailed(err);
   }

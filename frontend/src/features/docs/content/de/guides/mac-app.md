@@ -160,7 +160,6 @@ Alle lokalen Dienste lauschen nur auf `127.0.0.1`:
 | -------- | -------------- |
 | API      | 48100 bis 48119 |
 | Web-App  | 48120 bis 48139 |
-| Postgres | 48140 bis 48159 |
 
 Die App speichert ihre Daten in `~/Library/Application Support/Skynet`. Der Ordner `logs/` enthält `desktop.log`, `api.log`, `frontend.log`, `migrate.log` und `sandbox-build.log`.
 
@@ -176,6 +175,7 @@ Beenden Sie zuerst die App. Führen Sie dann aus:
 ```bash
 /Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## Nächste Schritte
