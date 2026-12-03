@@ -364,6 +364,8 @@ def release_conversation_artifacts(session: Session, conversation_ids: list[str]
     # A worker that ends one of them then either commits its notice before the
     # delete, or waits and reads the cleared chat; it never inserts a notice
     # into a chat that the delete removes under it.
+    # Every query that locks many job rows locks them in id order, so two of
+    # them never wait on each other in a cycle.
     jobs = session.scalars(
         select(ArtifactJobModel)
         .join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id)
@@ -374,6 +376,7 @@ def release_conversation_artifacts(session: Session, conversation_ids: list[str]
             )
         )
         .options(defer(ArtifactJobModel.request))
+        .order_by(ArtifactJobModel.id)
         .with_for_update(of=ArtifactJobModel)
     )
     for job in jobs:
@@ -2150,7 +2153,15 @@ class ArtifactJobStore:
             if artifact.setup_state == SETUP_PENDING:
                 raise ArtifactSetupPendingError
             if conversation_id is not None:
-                chat = session.get(AgentConversationModel, conversation_id) if is_storable(conversation_id) else None
+                # A key-share lock holds off a concurrent chat delete until this job is in;
+                # the FK then clears the job's chat, as for a job that the chat started before.
+                chat = (
+                    session.get(
+                        AgentConversationModel, conversation_id, with_for_update={"read": True, "key_share": True}
+                    )
+                    if is_storable(conversation_id)
+                    else None
+                )
                 if chat is None or chat.username != username:
                     raise ArtifactChatNotFoundError
             # A shared UI gets the network only after the receiver turns it on (SKY-1057).
@@ -2607,6 +2618,7 @@ class ArtifactJobStore:
                 select(ArtifactJobModel)
                 .where(ArtifactJobModel.id.in_(stale), ArtifactJobModel.status.in_(("running", "stopped")))
                 .options(defer(ArtifactJobModel.request))
+                .order_by(ArtifactJobModel.id)
                 .with_for_update()
             ).all()
             for row in rows:
@@ -2647,6 +2659,7 @@ class ArtifactJobStore:
                     ArtifactJobModel.result["ended_at"].as_string().is_not(None),
                 )
                 .options(defer(ArtifactJobModel.request))
+                .order_by(ArtifactJobModel.id)
                 .with_for_update()
             ).all()
             for row in rows:
@@ -2718,7 +2731,7 @@ class ArtifactJobStore:
                         ArtifactJobModel.result["delivered"].as_boolean() == false(),
                     ),
                 )
-                .order_by(ArtifactJobModel.updated_at)
+                .order_by(ArtifactJobModel.id)
                 # Lock only the job rows; the chat's artifacts stay free for other writers.
                 .with_for_update(of=ArtifactJobModel)
             ).all()
@@ -2730,7 +2743,7 @@ class ArtifactJobStore:
                 taken.append(_job_record(row, request=dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True))))
             if taken:
                 session.commit()
-            return taken
+            return sorted(taken, key=lambda job: job.updated_at)
 
 
 # The app runtime (SKY-1055) keeps its builds as ``artifact_jobs`` rows. Each

@@ -1185,6 +1185,37 @@ def test_a_frame_job_of_an_artifact_with_no_chat_writes_no_notice(engine: Engine
     assert [(job.id, job.status) for job in jobs.list_jobs(_OWNER, artifact_id)] == [(started.id, "stopped")]
 
 
+def test_a_start_from_another_chat_holds_off_its_delete(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A start reads the chat it names with a key-share lock, so a chat delete cannot remove it mid-start.
+
+    SQLite drops row locks, so the test checks the lock that the read asks for; a
+    Postgres run showed that the delete waits and the start then succeeds.
+    """
+    locks: list[object] = []
+    get = Session.get
+
+    def recording_get(self: Session, entity: Any, ident: Any, **kwargs: Any) -> Any:
+        """Record the lock of each chat read.
+
+        Args:
+            self: The session.
+            entity: The model.
+            ident: The primary key.
+            **kwargs: The read options.
+
+        Returns:
+            The row.
+        """
+        if entity is AgentConversationModel:
+            locks.append(kwargs.get("with_for_update"))
+        return get(self, entity, ident, **kwargs)
+
+    artifact = _artifact(engine)
+    monkeypatch.setattr(Session, "get", recording_get)
+    ArtifactJobStore(engine).create(_OWNER, artifact, _SCRIPT, "chat-owner")
+    assert locks == [{"read": True, "key_share": True}]
+
+
 def test_a_chat_delete_locks_the_jobs_that_report_to_the_chat(engine: Engine) -> None:
     """A chat delete locks its own jobs and its artifacts' frame jobs, and no job of another chat.
 
