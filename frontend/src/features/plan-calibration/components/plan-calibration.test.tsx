@@ -116,7 +116,7 @@ void describe("PlanCalibrationView", () => {
   void it("before a start, lists what it stops, offers Start and the schedule, with no inline warning", () => {
     const html = render(idle);
     // The intro sits in the title's "i" tooltip, not under the title.
-    assert.match(html, /aria-label="planCalibration\.intro"/);
+    assert.match(html, /aria-label="planCalibration\.about"/);
     assert.doesNotMatch(html, /<p[^>]*>planCalibration\.intro/);
     assert.match(html, /planCalibration\.wouldStop\.title/);
     assert.match(html, /planCalibration\.kind\.run/);
@@ -126,7 +126,7 @@ void describe("PlanCalibrationView", () => {
     assert.doesNotMatch(html, /planCalibration\.warning/);
     assert.match(html, /planCalibration\.start</);
     assert.match(html, /planCalibration\.schedule\.off/);
-    assert.match(html, /planCalibration\.schedule\.note/);
+    assert.match(html, /aria-label="planCalibration\.schedule\.about"/);
     assert.doesNotMatch(html, /planCalibration\.(running|cancel|status\.|schedule\.next)/);
   });
 
@@ -272,7 +272,7 @@ void describe("PlanCalibrationView schedule note", () => {
           </TooltipProvider>,
         );
       });
-      const info = container.querySelector<HTMLButtonElement>('button[aria-label="planCalibration.schedule.note"]');
+      const info = container.querySelector<HTMLButtonElement>('button[aria-label="planCalibration.schedule.about"]');
       assert.ok(info);
       assert.equal(document.querySelector('[role="tooltip"]'), null);
       await act(async () => {
@@ -311,7 +311,7 @@ void describe("PlanCalibrationView info tooltips", () => {
           </TooltipProvider>,
         );
       });
-      assert.match(await tipFor("planCalibration.intro"), /planCalibration\.intro/);
+      assert.match(await tipFor("planCalibration.about"), /planCalibration\.intro/);
       const details = await tipFor("planCalibration.session.details");
       assert.match(details, /planCalibration\.session\.meta/);
       assert.match(details, /\/Users\/me\/\.codex\/sessions\/2026\/11\/20\/rollout-1\.jsonl/);

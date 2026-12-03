@@ -80,7 +80,7 @@ function CliMark({ label }: { label: string }) {
 }
 
 /** An "i" button that shows its content in a tooltip on hover and keyboard focus. */
-function InfoTip({ label, children }: { label: string; children: ReactNode }) {
+function InfoTip({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -92,7 +92,7 @@ function InfoTip({ label, children }: { label: string; children: ReactNode }) {
           <Info className="size-3.5" aria-hidden="true" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="top" className="max-w-72 leading-relaxed" dir={getActiveDir()}>
+      <TooltipContent side="top" className={cn("max-w-72 leading-relaxed", className)} dir={getActiveDir()}>
         {children}
       </TooltipContent>
     </Tooltip>
@@ -206,7 +206,7 @@ export function PlanCalibrationView({
     <section data-setup="plan-calibration" className="flex flex-col gap-4 rounded-lg border border-border p-4">
       <div className="flex items-center gap-1.5">
         <p className="text-base font-medium text-foreground">{msg("planCalibration.title")}</p>
-        <InfoTip label={msg("planCalibration.intro")}>{msg("planCalibration.intro")}</InfoTip>
+        <InfoTip label={msg("planCalibration.about")}>{msg("planCalibration.intro")}</InfoTip>
       </div>
 
       {failed && !state && <InlineErrorRow message={msg("planCalibration.loadFailed")} />}
@@ -287,20 +287,9 @@ export function PlanCalibrationView({
             <p className="text-sm font-medium">
               {msg("planCalibration.schedule.label")}
             </p>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={msg("planCalibration.schedule.note")}
-                  className="inline-flex cursor-default rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <Info className="size-3.5" aria-hidden="true" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top" className="max-w-64 text-center leading-relaxed" dir={getActiveDir()}>
-                {msg("planCalibration.schedule.note")}
-              </TooltipContent>
-            </Tooltip>
+            <InfoTip label={msg("planCalibration.schedule.about")} className="max-w-64 text-center">
+              {msg("planCalibration.schedule.note")}
+            </InfoTip>
           </div>
           <Segmented
             value={scheduleValue(state.interval_days)}
