@@ -4,8 +4,10 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -83,7 +85,20 @@ const received = (id: string, over: Row = {}): Row => ({
   ...over,
 });
 
+const summary = (id: string, over: Row = {}): Row => ({
+  id,
+  conversation_id: "c2",
+  conversation_title: "Other chat",
+  kind: "markdown",
+  title: `artifact ${id}`,
+  latest_version: 1,
+  created_at: "2026-11-01T10:00:00Z",
+  updated_at: "2026-11-01T10:00:00Z",
+  ...over,
+});
+
 let entries: Row[] = [];
+let workspace: Row[] = [];
 let shares: Row[] = [];
 let sent: Row[] = [];
 let answers: Record<string, () => Response> = {};
@@ -96,6 +111,7 @@ async function route(url: string, init: RequestInit): Promise<Response> {
   const answer = answers[`${method} ${parsed.pathname}`];
   if (answer) return answer();
   if (method === "GET" && parsed.pathname.endsWith("/artifact-library")) return Response.json(entries);
+  if (method === "GET" && parsed.pathname.endsWith("/artifacts")) return Response.json(workspace);
   if (parsed.pathname.endsWith("/artifact-library/shares/received")) return Response.json(shares);
   if (parsed.pathname.endsWith("/artifact-library/shares/sent")) return Response.json(sent);
   return new Promise<Response>(() => {});
@@ -105,6 +121,7 @@ const called = (method: string, suffix: string) => calls.filter((c) => c.method 
 after(() => dom.window.close());
 afterEach(() => {
   entries = [];
+  workspace = [];
   shares = [];
   sent = [];
   answers = {};
@@ -120,7 +137,7 @@ const { ShareNotice } = await import("./ShareNotice");
 const { SetupStage, setupLines } = await import("./SetupStage");
 const { ArtifactApiError } = await import("../lib/api");
 const { isShareable } = await import("../lib/types");
-const { ARTIFACT_OPEN_EVENT, LIBRARY_CHANGED_EVENT } = await import("../hooks/use-artifacts");
+const { ARTIFACT_OPEN_EVENT, CONVERSATIONS_CHANGED_EVENT, LIBRARY_CHANGED_EVENT } = await import("../hooks/use-artifacts");
 const { formatMsg, msg } = await import("@/shared/lib/messages");
 
 const CHANGES = "changes-pane";
@@ -289,6 +306,57 @@ void it("opens an entry in this chat, and names the columns that do not fit", as
     formatMsg("artifacts.library.columns_missing", { columns: "label, score" }),
   );
   window.removeEventListener(ARTIFACT_OPEN_EVENT, onOpen);
+  await view.unmount();
+});
+
+void it("shows the Artifacts tab with the artifacts of other chats, and opens the same artifact", async () => {
+  workspace = [summary("a1", { title: "Report" }), summary("a2", { conversation_id: null, conversation_title: null })];
+  const opened: unknown[] = [];
+  const onOpen = (e: Event) => opened.push((e as CustomEvent).detail);
+  window.addEventListener(ARTIFACT_OPEN_EVENT, onOpen);
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  const tab = libraryTab(view.host);
+  assert.ok(tab, "an artifact of another chat is enough for the tab");
+  await act(async () => tab.click());
+  await flush();
+  const rows = [...view.host.querySelectorAll<HTMLElement>("[data-artifact]")];
+  assert.deepEqual(rows.map((r) => r.dataset.artifact), ["a1", "a2"]);
+  assert.ok(rows[0]!.textContent?.includes(formatMsg("artifacts.library.from_chat", { title: "Other chat" })));
+  assert.ok(rows[1]!.textContent?.includes(msg("artifacts.library.chat_deleted")));
+  assert.ok(view.host.textContent?.includes(msg("artifacts.library.empty")), "the saved UIs keep their own list");
+  const artifactReads = called("GET", "/artifacts").length;
+  const libraryReads = called("GET", "/artifact-library").length;
+  const shareReads = called("GET", "/artifact-library/shares/received").length;
+  await click(msg("artifacts.library.open"), rows[0]!);
+  assert.deepEqual(opened, [{ id: "a1", title: "Report", kind: "markdown" }]);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0, "open makes no copy");
+  assert.equal(called("GET", "/artifacts").length, artifactReads + 1, "an open reads the list again");
+  assert.equal(called("GET", "/artifact-library").length, libraryReads, "an open does not read the library");
+  assert.equal(called("GET", "/artifact-library/shares/received").length, shareReads, "an open does not read the shares");
+  window.removeEventListener(ARTIFACT_OPEN_EVENT, onOpen);
+  await view.unmount();
+});
+
+void it("reads the workspace artifacts again after a chat delete or rename", async () => {
+  const store = readFileSync(
+    fileURLToPath(new URL("../../agent-panel/hooks/use-conversation-store.ts", import.meta.url)),
+    "utf8",
+  );
+  assert.ok(
+    store.includes(`CONVERSATIONS_CHANGED_EVENT = "${CONVERSATIONS_CHANGED_EVENT}"`),
+    "the chat store sends the event that this list listens to",
+  );
+  workspace = [summary("a1", { title: "Report" })];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  assert.ok(view.host.textContent?.includes(formatMsg("artifacts.library.from_chat", { title: "Other chat" })));
+  workspace = [summary("a1", { title: "Report", conversation_id: null, conversation_title: null })];
+  const libraryReads = called("GET", "/artifact-library").length;
+  await act(async () => window.dispatchEvent(new CustomEvent(CONVERSATIONS_CHANGED_EVENT)));
+  await flush();
+  assert.ok(view.host.textContent?.includes(msg("artifacts.library.chat_deleted")), "the deleted chat shows at once");
+  assert.equal(called("GET", "/artifact-library").length, libraryReads, "a chat change does not read the library");
   await view.unmount();
 });
 

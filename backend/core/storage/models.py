@@ -2405,8 +2405,10 @@ class McpServerConnectionModel(Base):
     __table_args__ = (UniqueConstraint("username", "name", name="uq_mcp_server_connections_owner_name"),)
 
 
-# An artifact is a page the agent builds next to one chat (SKY-1046). It has
-# one owner and one chat; deleting the chat deletes it. ``latest_version`` is
+# An artifact is a page the agent builds (SKY-1046). It is a workspace object
+# of its one owner: every chat of the owner can list, open and change it.
+# ``conversation_id`` only names the chat that made it; deleting that chat
+# sets it to NULL and keeps the artifact. ``latest_version`` is
 # the number of its newest row in ``artifact_versions``. ``dataset_id`` is the
 # dataset it binds to (SKY-1049), ``budget_id`` its execution budget and
 # ``budget_cap_cents`` the cap the user set (SKY-1050, null until set).
@@ -2417,8 +2419,8 @@ class ArtifactModel(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    conversation_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="SET NULL"), nullable=True, index=True
     )
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -2552,6 +2554,11 @@ class ArtifactJobModel(Base):
         String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
     )
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    # The chat that started the job; its notice goes there. NULL for a start from the artifact's frame,
+    # or after the chat that started it is deleted.
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", server_default="queued")
     request: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)

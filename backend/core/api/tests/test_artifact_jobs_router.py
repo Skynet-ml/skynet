@@ -149,6 +149,21 @@ def test_start_returns_the_queued_job_at_once(harness: _Harness) -> None:
     assert harness.client.get(f"/artifact-jobs/{job['id']}").json()["status"] == "queued"
 
 
+def test_a_start_from_another_chat_lists_in_that_chat(harness: _Harness) -> None:
+    """A start that names the caller's other chat lists there; another user's chat is not found, and "" is invalid."""
+    with Session(harness.store.engine) as session:
+        session.add(AgentConversationModel(id="chat-a2", username="alice", title="a2"))
+        session.commit()
+    artifact_id = harness.artifact()
+    foreign = harness.start(artifact_id, conversation_id="chat-b")
+    assert (foreign.status_code, foreign.json()["code"]) == (404, "agent.conversation.not_found")
+    assert harness.start(artifact_id, conversation_id="").status_code == 422
+    job_id = harness.start(artifact_id, conversation_id="chat-a2").json()["id"]
+    for chat, expected in (("chat-a2", [job_id]), ("chat-a", [])):
+        listed = harness.client.get("/artifact-jobs", params={"conversation_id": chat}).json()
+        assert [row["id"] for row in listed] == expected
+
+
 def test_network_is_off_by_default(harness: _Harness) -> None:
     """A script job starts with no network unless the start turns it on."""
     assert harness.start(harness.artifact()).json()["network"] is False
@@ -162,7 +177,10 @@ def test_stop_ends_the_job(harness: _Harness) -> None:
 
 
 def test_start_without_a_budget_answers_budget_needed(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An artifact with no budget gets the budget question, or the no-credit error with an empty wallet."""
+    """An artifact with no budget gets the budget question, or the no-credit error with an empty wallet.
+
+    A start that names a foreign chat gets the chat error first.
+    """
     artifact_id = harness.artifact(budget=False)
     monkeypatch.setattr(artifact_jobs, "has_funds", lambda _engine, _user: True)
     response = harness.start(artifact_id)
@@ -171,6 +189,8 @@ def test_start_without_a_budget_answers_budget_needed(harness: _Harness, monkeyp
     monkeypatch.setattr(artifact_jobs, "has_funds", lambda _engine, _user: False)
     response = harness.start(artifact_id)
     assert (response.status_code, response.json()["code"]) == (402, "billing.insufficient_funds")
+    foreign = harness.start(artifact_id, conversation_id="chat-b")
+    assert (foreign.status_code, foreign.json()["code"]) == (404, "agent.conversation.not_found")
     assert harness.client.get("/artifact-jobs").json() == []
 
 

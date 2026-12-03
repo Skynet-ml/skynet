@@ -10,6 +10,7 @@ import type { BridgeRowWrite, ModelEstimate } from "./bridge-protocol";
 import type {
   Artifact,
   ArtifactRuntimeState,
+  ArtifactSummary,
   ArtifactSetup,
   ArtifactVersion,
   BridgeDataPage,
@@ -61,6 +62,11 @@ const bridge = (id: string) => `${one(id)}/bridge`;
 
 export function getArtifact(id: string): Promise<Artifact> {
   return call(one(id));
+}
+
+/** List the newest artifacts of the whole workspace, from every chat, the newest change first. */
+export function listWorkspaceArtifacts(): Promise<ArtifactSummary[]> {
+  return call("/artifacts");
 }
 
 export function listArtifactVersions(id: string): Promise<ArtifactVersion[]> {

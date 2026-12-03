@@ -3906,8 +3906,9 @@ def test_artifact_rule_says_what_the_issue_asks() -> None:
     assert "longer than about 15 lines" in text
     assert "Do not make one for a short answer" in text
     assert "Make at most one artifact for each message, unless the user asks for more." in text
-    assert "``list_artifacts`` returns this chat's artifacts with their newest content" in text
-    assert "call ``get_artifact`` only for an artifact you did not just list" in text
+    assert "Artifacts and runs belong to the workspace, not to one chat" in text
+    assert "``list_artifacts`` returns the newest artifacts of the whole workspace with no content" in text
+    assert "Call ``get_artifact`` to read one." in text
     assert "Read the newest content before you change it." in text
     assert "For a small change, call ``update_artifact``" in text
     assert "For a large change, call ``rewrite_artifact``" in text
@@ -4272,6 +4273,18 @@ async def test_scope_artifact_tool_sends_no_chat_id_to_a_route_by_artifact_id() 
 
     assert set(scoped.args) == {"artifact_id", "content"}
     assert seen == {"artifact_id": "a1", "content": "new"}
+
+
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_starts_a_job_from_the_turns_chat() -> None:
+    """A job start gets the turn's chat id, so the job reports to the chat that started it."""
+    tool, seen = _artifact_tool("job_start", {"artifact_id", "kind", "command", "conversation_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c2")
+    await scoped.func(artifact_id="a1", kind="script", command="echo", conversation_id="other")
+
+    assert set(scoped.args or {}) == {"artifact_id", "kind", "command"}
+    assert seen == {"artifact_id": "a1", "kind": "script", "command": "echo", "conversation_id": "c2"}
 
 
 def test_scope_artifact_tool_leaves_other_tools() -> None:
@@ -4672,6 +4685,7 @@ async def _projected_artifact_specs() -> dict[str, Any]:
     """
     app = FastAPI()
     app.include_router(create_artifacts_router(job_store=MagicMock()))
+    app.include_router(create_artifact_jobs_router(job_store=MagicMock()))
     mcp = FastMCP.from_fastapi(
         app=app,
         name="test",
@@ -4706,8 +4720,25 @@ async def test_projected_create_tool_asks_for_a_title_and_binds_the_chat() -> No
 
 
 @pytest.mark.asyncio
+async def test_projected_job_start_tool_binds_the_turns_chat() -> None:
+    """The real job start tool sends the turn's chat id at the top level, and the model cannot send one."""
+    specs = await _projected_artifact_specs()
+    session = _RecordingMCPSession()
+
+    tool = generalist_module.scope_artifact_tool(tool_from_mcp(cast(Any, session), specs["job_start"]), "c1")
+    with pytest.raises(ValueError, match="conversation_id"):
+        await tool.acall(artifact_id="a1", kind="script", command="echo", conversation_id="other")
+    await tool.acall(artifact_id="a1", kind="script", command="echo")
+
+    assert "conversation_id" not in (tool.args or {})
+    assert session.calls == [
+        ("job_start", {"artifact_id": "a1", "kind": "script", "command": "echo", "conversation_id": "c1"})
+    ]
+
+
+@pytest.mark.asyncio
 async def test_projected_artifact_tools_keep_their_own_arguments() -> None:
-    """The other artifact tools lose only the runtime ids, and only create and list get the chat id."""
+    """The other artifact tools lose only the runtime ids; the workspace list gets no chat id."""
     specs = await _projected_artifact_specs()
     session = _RecordingMCPSession()
     tools = {
@@ -4728,7 +4759,7 @@ async def test_projected_artifact_tools_keep_their_own_arguments() -> None:
         ("rewrite_artifact", {"artifact_id": "a1", "content": "new"}),
         ("update_artifact", {"artifact_id": "a1", "old_string": "x", "new_string": "y"}),
         ("get_artifact", {"artifact_id": "a1"}),
-        ("list_artifacts", {"conversation_id": "c1"}),
+        ("list_artifacts", {}),
     ]
 
 

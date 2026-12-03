@@ -1,7 +1,9 @@
 """Persistence for artifacts and their immutable versions (SKY-1046).
 
-An artifact is a page the agent builds next to one chat. Each change writes a
-new full copy of the content as the next version; no version is ever changed.
+An artifact is a page the agent builds in a chat. It is a workspace object:
+any chat of its owner can list, open and change it (SKY-1111). Each change
+writes a new full copy of the content as the next version; no version is ever
+changed.
 Every read and write names the owner, so a caller never sees or changes an
 artifact of another account: the store answers as if it did not exist.
 """
@@ -15,11 +17,11 @@ import secrets
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import Select, case, delete, false, func, or_, select, text, update
-from sqlalchemy.engine import Engine, Row
+from sqlalchemy import ColumnElement, Select, case, delete, false, func, or_, select, text, update
+from sqlalchemy.engine import CursorResult, Engine, Row
 from sqlalchemy.orm import Session, defer
 
 from ..billing.budget_amounts import ceil_cents
@@ -106,7 +108,8 @@ class ArtifactRecord:
 
     id: str
     username: str
-    conversation_id: str
+    # The chat that made it; None after that chat is deleted.
+    conversation_id: str | None
     kind: str
     title: str
     dataset_id: str | None
@@ -119,6 +122,24 @@ class ArtifactRecord:
     # A shared UI's setup stage (SKY-1057); None for an artifact that did not come from a share.
     setup_state: str | None = None
     network_enabled: bool = False
+
+
+# The most artifacts one workspace list returns.
+WORKSPACE_LIST_LIMIT = 200
+
+
+@dataclass(frozen=True)
+class ArtifactSummaryRecord:
+    """One artifact in the workspace list: no content, and the chat that made it."""
+
+    id: str
+    conversation_id: str | None
+    conversation_title: str | None
+    kind: str
+    title: str
+    latest_version: int
+    created_at: datetime
+    updated_at: datetime
 
 
 @dataclass(frozen=True)
@@ -305,6 +326,14 @@ def delete_artifact_rows(session: Session, artifact_ids: list[str]) -> int:
     """
     if not artifact_ids:
         return 0
+    # A bulk DELETE locks rows in physical order; lock the jobs in id order first,
+    # as every query that locks many job rows does, so a chat delete cannot deadlock it.
+    session.execute(
+        select(ArtifactJobModel.id)
+        .where(ArtifactJobModel.artifact_id.in_(artifact_ids))
+        .order_by(ArtifactJobModel.id)
+        .with_for_update()
+    )
     deleted = 0
     for model in _ARTIFACT_CHILDREN:
         result = session.execute(
@@ -319,22 +348,76 @@ def delete_artifact_rows(session: Session, artifact_ids: list[str]) -> int:
     return deleted + (result.rowcount or 0)
 
 
-def delete_conversation_artifacts(session: Session, conversation_ids: list[str]) -> int:
-    """Delete the artifacts of the given chats, in the caller's transaction.
+def owns_chat(engine: Engine, username: str, conversation_id: str) -> bool:
+    """Tell whether a chat exists and belongs to a user.
+
+    Args:
+        engine: The database.
+        username: The user.
+        conversation_id: The chat.
+
+    Returns:
+        True when the chat is the user's.
+    """
+    if not is_storable(conversation_id):
+        return False
+    with Session(engine) as session:
+        chat = session.get(AgentConversationModel, conversation_id)
+        return chat is not None and chat.username == username
+
+
+def release_conversation_artifacts(session: Session, conversation_ids: list[str]) -> int:
+    """Unlink the artifacts and jobs of chats about to be deleted, in the caller's transaction.
+
+    An artifact is a workspace object, so a chat delete keeps it and only
+    clears the chat that made it. A job that the chat started goes back to
+    its artifact's chat. A job whose notice the chat already got counts as
+    delivered, so the artifact's chat does not take a notice for a job it
+    never started. The FKs clear the chat ids on Postgres too; these updates
+    also cover a database that does not enforce them.
 
     Args:
         session: An open session; the caller commits.
-        conversation_ids: The chats whose artifacts go.
+        conversation_ids: The chats about to be deleted.
 
     Returns:
-        The number of deleted rows.
+        The number of unlinked artifacts.
     """
     if not conversation_ids:
         return 0
-    artifact_ids = list(
-        session.scalars(select(ArtifactModel.id).where(ArtifactModel.conversation_id.in_(conversation_ids)))
+    # Lock the jobs that report to these chats before the chats go: also the
+    # jobs with no chat of their own, which report to their artifact's chat.
+    # A worker that ends one of them then either commits its notice before the
+    # delete, or waits and reads the cleared chat; it never inserts a notice
+    # into a chat that the delete removes under it.
+    # Every query that locks many job rows locks them in id order, so two of
+    # them never wait on each other in a cycle.
+    jobs = session.scalars(
+        select(ArtifactJobModel)
+        .join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id)
+        .where(
+            or_(
+                ArtifactJobModel.conversation_id.in_(conversation_ids),
+                ArtifactJobModel.conversation_id.is_(None) & ArtifactModel.conversation_id.in_(conversation_ids),
+            )
+        )
+        .options(defer(ArtifactJobModel.request))
+        .order_by(ArtifactJobModel.id)
+        .with_for_update(of=ArtifactJobModel)
     )
-    return delete_artifact_rows(session, artifact_ids)
+    for job in jobs:
+        if job.conversation_id is None:
+            continue
+        job.conversation_id = None
+        result = job.result or {}
+        if result.get("noticed"):
+            job.result = {**result, "delivered": True}
+    session.flush()
+    result = session.execute(
+        update(ArtifactModel).where(ArtifactModel.conversation_id.in_(conversation_ids)).values(conversation_id=None),
+        execution_options={"synchronize_session": False},
+    )
+    return cast(CursorResult[Any], result).rowcount or 0
 
 
 class ArtifactStore:
@@ -429,7 +512,7 @@ class ArtifactStore:
 
         Args:
             username: The owner.
-            conversation_id: The owner's chat that the artifact belongs to.
+            conversation_id: The owner's chat that makes the artifact.
             kind: One of :data:`ArtifactKind`.
             title: The title.
             content: The full content of version 1.
@@ -567,30 +650,34 @@ class ArtifactStore:
             if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
                 raise ArtifactSetupPendingError
 
-    def list_for_conversation(self, username: str, conversation_id: str) -> list[ArtifactRecord]:
-        """List the owner's artifacts in one chat, oldest first.
+    def list_summaries(self, username: str, *, limit: int = WORKSPACE_LIST_LIMIT) -> list[ArtifactSummaryRecord]:
+        """List the owner's artifacts from every chat, newest change first, with no content.
 
         Args:
             username: The owner.
-            conversation_id: The chat.
+            limit: The most artifacts to return.
 
         Returns:
-            The artifacts with their newest content; empty for another account's chat.
+            The artifacts.
         """
-        if not is_storable(conversation_id):
-            return []
         with Session(self._engine) as session:
             rows = session.execute(
-                select(ArtifactModel, ArtifactVersionModel.content)
-                .outerjoin(
-                    ArtifactVersionModel,
-                    (ArtifactVersionModel.artifact_id == ArtifactModel.id)
-                    & (ArtifactVersionModel.number == ArtifactModel.latest_version),
+                select(
+                    ArtifactModel.id,
+                    ArtifactModel.conversation_id,
+                    AgentConversationModel.title,
+                    ArtifactModel.kind,
+                    ArtifactModel.title,
+                    ArtifactModel.latest_version,
+                    ArtifactModel.created_at,
+                    ArtifactModel.updated_at,
                 )
-                .where(ArtifactModel.username == username, ArtifactModel.conversation_id == conversation_id)
-                .order_by(ArtifactModel.created_at, ArtifactModel.id)
+                .outerjoin(AgentConversationModel, AgentConversationModel.id == ArtifactModel.conversation_id)
+                .where(ArtifactModel.username == username)
+                .order_by(ArtifactModel.updated_at.desc(), ArtifactModel.id)
+                .limit(limit)
             ).all()
-            return [_to_record(row, content or "") for row, content in rows]
+            return [ArtifactSummaryRecord(*row) for row in rows]
 
     def list_versions(self, username: str, artifact_id: str) -> list[ArtifactVersionRecord]:
         """List every version of an artifact, oldest first.
@@ -884,6 +971,14 @@ class ArtifactSetupPendingError(ArtifactNotFoundError):
 
     It is a not-found error, so a route that knows nothing of the setup stage
     answers 404 and runs nothing.
+    """
+
+
+class ArtifactChatNotFoundError(ArtifactNotFoundError):
+    """The chat that a job start names does not exist for this owner.
+
+    It is a not-found error, so a caller that only knows artifacts still
+    answers 404; the job route names the chat in its error code.
     """
 
 
@@ -1649,6 +1744,18 @@ JOB_COST_SETTLE_SECONDS = 60 * 60
 _BACKGROUND_JOB = ArtifactJobModel.request["runtime"].as_string().is_(None)
 
 
+def _in_job_chat(conversation_id: str) -> ColumnElement[bool]:
+    """Match the jobs of a chat: the chat that started a job, else its artifact's chat.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        The condition; the query must join ``ArtifactModel``.
+    """
+    return func.coalesce(ArtifactJobModel.conversation_id, ArtifactModel.conversation_id) == conversation_id
+
+
 class ArtifactJobNotFoundError(LookupError):
     """The job does not exist for this owner, or not for this artifact."""
 
@@ -1930,7 +2037,9 @@ def _notice(session: Session, row: ArtifactJobModel) -> None:
         return
     if result.get("noticed"):
         return
-    conversation_id = session.scalar(select(ArtifactModel.conversation_id).where(ArtifactModel.id == row.artifact_id))
+    conversation_id = row.conversation_id or session.scalar(
+        select(ArtifactModel.conversation_id).where(ArtifactModel.id == row.artifact_id)
+    )
     result["noticed"] = True
     if conversation_id is not None:
         millis = int(datetime.now(UTC).timestamp() * 1000)
@@ -2040,20 +2149,25 @@ class ArtifactJobStore:
             raise ArtifactJobNotFoundError
         return row
 
-    def create(self, username: str, artifact_id: str, request: dict[str, Any]) -> ArtifactJobRecord:
+    def create(
+        self, username: str, artifact_id: str, request: dict[str, Any], conversation_id: str | None = None
+    ) -> ArtifactJobRecord:
         """Queue a job of the owner's artifact after both running-job limits pass.
 
         Args:
             username: The owner.
             artifact_id: The artifact.
             request: The checked start request: kind, title, network, max_seconds and the kind's fields.
+            conversation_id: The owner's chat that starts the job; its notice goes there.
+                None sends the notice to the artifact's chat.
 
         Returns:
             The queued job.
 
         Raises:
-            ArtifactNotFoundError: When the artifact does not exist for this owner,
-                or (as :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
+            ArtifactNotFoundError: When the artifact does not exist for this owner, (as
+                :class:`ArtifactChatNotFoundError`) when the chat does not, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
             ArtifactJobLimitError: When the artifact or the user already has the most active jobs.
             ArtifactTextUnstorableError: When a text in the request holds a NUL or a lone surrogate.
         """
@@ -2064,6 +2178,18 @@ class ArtifactJobStore:
             artifact = self._artifacts._owned(session, username, artifact_id, lock=True)
             if artifact.setup_state == SETUP_PENDING:
                 raise ArtifactSetupPendingError
+            if conversation_id is not None:
+                # A key-share lock holds off a concurrent chat delete until this job is in;
+                # the FK then clears the job's chat, as for a job that the chat started before.
+                chat = (
+                    session.get(
+                        AgentConversationModel, conversation_id, with_for_update={"read": True, "key_share": True}
+                    )
+                    if is_storable(conversation_id)
+                    else None
+                )
+                if chat is None or chat.username != username:
+                    raise ArtifactChatNotFoundError
             # A shared UI gets the network only after the receiver turns it on (SKY-1057).
             if artifact.setup_state is not None and not artifact.network_enabled:
                 request = {**request, "network": False}
@@ -2080,6 +2206,7 @@ class ArtifactJobStore:
                 id=str(uuid4()),
                 artifact_id=artifact_id,
                 username=username,
+                conversation_id=conversation_id,
                 status="queued",
                 request=request,
                 result={},
@@ -2103,8 +2230,9 @@ class ArtifactJobStore:
         Args:
             username: The owner.
             artifact_id: Only this artifact's jobs, or None for every artifact of the owner.
-            conversation_id: Only the jobs of this chat's artifacts, or None for every chat.
-                Another user's chat gives an empty list, because the owner filter holds too.
+            conversation_id: Only the jobs that this chat started, and the jobs with no starting chat
+                whose artifact this chat made; None for every chat. Another user's chat gives an empty list,
+                because the owner filter holds too.
             limit: The most jobs to return.
 
         Returns:
@@ -2120,7 +2248,7 @@ class ArtifactJobStore:
                 query = query.where(ArtifactJobModel.artifact_id == artifact_id)
             if conversation_id is not None:
                 query = query.join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id).where(
-                    ArtifactModel.conversation_id == conversation_id, ArtifactModel.username == username
+                    _in_job_chat(conversation_id), ArtifactModel.username == username
                 )
             rows = session.execute(_job_rows(query.order_by(ArtifactJobModel.created_at.desc()).limit(limit)))
             return [_row_record(found) for found in rows]
@@ -2516,6 +2644,7 @@ class ArtifactJobStore:
                 select(ArtifactJobModel)
                 .where(ArtifactJobModel.id.in_(stale), ArtifactJobModel.status.in_(("running", "stopped")))
                 .options(defer(ArtifactJobModel.request))
+                .order_by(ArtifactJobModel.id)
                 .with_for_update()
             ).all()
             for row in rows:
@@ -2556,6 +2685,7 @@ class ArtifactJobStore:
                     ArtifactJobModel.result["ended_at"].as_string().is_not(None),
                 )
                 .options(defer(ArtifactJobModel.request))
+                .order_by(ArtifactJobModel.id)
                 .with_for_update()
             ).all()
             for row in rows:
@@ -2617,7 +2747,7 @@ class ArtifactJobStore:
                 _view_request(select(ArtifactJobModel))
                 .join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id)
                 .where(
-                    ArtifactModel.conversation_id == conversation_id,
+                    _in_job_chat(conversation_id),
                     ArtifactJobModel.username == username,
                     ArtifactJobModel.status.in_(TERMINAL_JOB_STATES),
                     ArtifactJobModel.result["noticed"].as_boolean(),
@@ -2627,7 +2757,7 @@ class ArtifactJobStore:
                         ArtifactJobModel.result["delivered"].as_boolean() == false(),
                     ),
                 )
-                .order_by(ArtifactJobModel.updated_at)
+                .order_by(ArtifactJobModel.id)
                 # Lock only the job rows; the chat's artifacts stay free for other writers.
                 .with_for_update(of=ArtifactJobModel)
             ).all()
@@ -2639,7 +2769,7 @@ class ArtifactJobStore:
                 taken.append(_job_record(row, request=dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True))))
             if taken:
                 session.commit()
-            return taken
+            return sorted(taken, key=lambda job: job.updated_at)
 
 
 # The app runtime (SKY-1055) keeps its builds as ``artifact_jobs`` rows. Each

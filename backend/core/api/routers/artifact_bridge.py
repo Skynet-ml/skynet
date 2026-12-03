@@ -967,6 +967,10 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
     def bridge_job_start(artifact_id: str, body: ArtifactJobSpec, user: AuthenticatedUserDep) -> ArtifactJobResponse:
         """Queue a job of this artifact and return its id at once.
 
+        A frame start names no chat, so the job's notice goes to the chat that
+        made the artifact (SKY-1111). When that chat is deleted, the job writes
+        no notice; the artifact's own job list still shows it.
+
         Args:
             artifact_id: The artifact; the job always belongs to it.
             body: The kind and the kind's fields.

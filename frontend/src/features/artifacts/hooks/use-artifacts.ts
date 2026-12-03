@@ -2,8 +2,8 @@
 
 import * as React from "react";
 
-import { listLibrary, listReceivedShares } from "../lib/api";
-import type { ArtifactKind, LibraryEntry, ReceivedShare } from "../lib/types";
+import { listLibrary, listReceivedShares, listWorkspaceArtifacts } from "../lib/api";
+import type { ArtifactKind, ArtifactSummary, LibraryEntry, ReceivedShare } from "../lib/types";
 
 /**
  * The pane's tabs: Changes, then one tab for each open artifact. The chat's
@@ -26,6 +26,13 @@ export const LIBRARY_TAB = "library";
 
 /** The library or the received shares changed, so every list reads them again. */
 export const LIBRARY_CHANGED_EVENT = "skynet:ui-library-changed";
+
+/**
+ * The agent panel's chat store sends this after a chat delete or rename. The workspace artifact
+ * list shows each artifact's chat title, so it reads again. The name is the store's own
+ * ``CONVERSATIONS_CHANGED_EVENT``; an import from agent-panel would make a cycle of features.
+ */
+export const CONVERSATIONS_CHANGED_EVENT = "skynet:conversations-changed";
 
 const FIXED_TABS: ReadonlySet<string> = new Set([CHANGES_TAB, JOBS_TAB, LIBRARY_TAB]);
 
@@ -463,24 +470,29 @@ export function announceLibraryChange(): void {
 export interface UiLibrary {
   entries: readonly LibraryEntry[];
   shares: readonly ReceivedShare[];
-  /** Read both lists again. */
+  /** The artifacts of every chat in the workspace. */
+  artifacts: readonly ArtifactSummary[];
+  /** Read the lists again. */
   reload: () => void;
 }
 
 /**
- * Hold the user's UI library and received shares (SKY-1057).
+ * Hold the user's UI library, received shares (SKY-1057) and workspace artifacts.
  *
  * Args:
  *   enabled: False reads nothing, so the lists stay empty.
  *
  * Returns:
- *   The entries, the pending shares and a reload. A failed read keeps the last lists.
+ *   The entries, the pending shares, the artifacts and a reload. A failed read keeps the last lists.
  */
 export function useUiLibrary(enabled = true): UiLibrary {
   const [entries, setEntries] = React.useState<readonly LibraryEntry[]>([]);
   const [shares, setShares] = React.useState<readonly ReceivedShare[]>([]);
+  const [artifacts, setArtifacts] = React.useState<readonly ArtifactSummary[]>([]);
   const [tick, setTick] = React.useState(0);
+  const [artifactTick, setArtifactTick] = React.useState(0);
   const reload = React.useCallback(() => setTick((n) => n + 1), []);
+  const reloadArtifacts = React.useCallback(() => setArtifactTick((n) => n + 1), []);
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
@@ -492,13 +504,27 @@ export function useUiLibrary(enabled = true): UiLibrary {
   }, [enabled, tick]);
   React.useEffect(() => {
     if (!enabled) return;
+    let live = true;
+    void listWorkspaceArtifacts().then((list) => live && setArtifacts(list), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [enabled, tick, artifactTick]);
+  React.useEffect(() => {
+    if (!enabled) return;
     // A share from another account arrives with no event here, so a return to the tab reads again.
+    // A finished agent write opens its artifact, so an open reads the workspace list again (new
+    // artifact, new change time); it does not read the library or the shares.
     window.addEventListener(LIBRARY_CHANGED_EVENT, reload);
+    window.addEventListener(ARTIFACT_OPEN_EVENT, reloadArtifacts);
+    window.addEventListener(CONVERSATIONS_CHANGED_EVENT, reloadArtifacts);
     window.addEventListener("focus", reload);
     return () => {
       window.removeEventListener(LIBRARY_CHANGED_EVENT, reload);
+      window.removeEventListener(ARTIFACT_OPEN_EVENT, reloadArtifacts);
+      window.removeEventListener(CONVERSATIONS_CHANGED_EVENT, reloadArtifacts);
       window.removeEventListener("focus", reload);
     };
-  }, [enabled, reload]);
-  return { entries, shares, reload };
+  }, [enabled, reload, reloadArtifacts]);
+  return { entries, shares, artifacts, reload };
 }

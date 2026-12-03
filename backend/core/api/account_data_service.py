@@ -808,7 +808,7 @@ def delete_account(
     _run_delete(delete(DatasetShareGrantModel).where(DatasetShareGrantModel.grantee_username == username))
     _run_delete(delete(DatasetShareGrantModel).where(DatasetShareGrantModel.created_by == username))
 
-    # Artifacts go before the chats they belong to. The account's rows on
+    # Artifacts and their jobs go before the chats. The account's rows on
     # artifacts of other accounts (library entries, shares, jobs, grants) go too.
     artifact_ids = list(session.scalars(select(ArtifactModel.id).where(ArtifactModel.username == username)))
     deleted += delete_artifact_rows(session, artifact_ids)
