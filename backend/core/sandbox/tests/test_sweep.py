@@ -309,8 +309,8 @@ def test_apple_container_sweep_skips_a_mac_without_the_service(monkeypatch: pyte
     assert fake.calls == []
 
 
-def test_orphan_cleanup_removes_every_skynet_job_vm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The cleanup removes each VM with the Skynet and job labels, and keeps a probe and a user VM."""
+def test_orphan_cleanup_removes_job_vms_without_an_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job VM with no owner label, as from an older build, is an orphan; a probe and a user VM stay."""
     fake = _install_container(monkeypatch, _LISTED)
 
     assert sweep.remove_orphan_container_sandboxes("/opt/container") == 2
