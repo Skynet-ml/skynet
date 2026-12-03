@@ -14,6 +14,7 @@ import {
   BACKUP_DIR,
   databaseUrl,
   MigrationNoticeError,
+  OneTryChoice,
   settleFirstInstall,
   startPostgresWithMigration,
   stopPostgres,
@@ -73,7 +74,7 @@ let relaunchAfterQuit = false;
 let runtimeCtx: RuntimeCtx | null = null;
 // Docker is only for the one-time copy of the database of earlier versions.
 let dockerStatus: DockerStatus = { path: null, running: false, error: null };
-let copyChoice: CopyChoice | null = null;
+const copyChoice = new OneTryChoice();
 let api: ManagedProcess | null = null;
 let frontend: ManagedProcess | null = null;
 let postgresStarted = false;
@@ -218,6 +219,8 @@ function stageRuntime(): { backendDir: string; frontendDir: string; bundleId: st
 }
 
 async function check(): Promise<void> {
+  // The copy_ask answer counts for this try only, also when the try stops before the postgres step.
+  const choice = copyChoice.take();
   if (busy) return;
   busy = true;
   try {
@@ -260,7 +263,7 @@ async function check(): Promise<void> {
       sweptSandboxes = true;
       await removeSandboxes(runtimeCtx);
     }
-    await startStack(next, loginPath);
+    await startStack(next, loginPath, choice);
   } catch (err) {
     if (quitting) return;
     const message = err instanceof Error ? err.message : String(err);
@@ -272,7 +275,7 @@ async function check(): Promise<void> {
   }
 }
 
-async function startStack(base: OnboardingState, loginPath: string): Promise<void> {
+async function startStack(base: OnboardingState, loginPath: string, choice: CopyChoice | null): Promise<void> {
   let timeline: Timeline = newTimeline(loadStepTimes(dataDir));
   const step = (name: string) => {
     // A quit during first-launch setup must not start the next service after shutdown ran.
@@ -318,9 +321,6 @@ async function startStack(base: OnboardingState, loginPath: string): Promise<voi
 
   step("postgres");
   postgresStarted = true;
-  // The answer counts for this try only; a later try asks again.
-  const choice = copyChoice;
-  copyChoice = null;
   await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, ports.postgres, secrets.pgPassword, choice);
 
   step("sandbox");
@@ -771,9 +771,7 @@ ipcMain.handle("onboarding:recheck", () => {
   void check();
 });
 ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
-  if (choice !== "keep" && choice !== "replace") return;
-  copyChoice = choice;
-  void check();
+  if (copyChoice.offer(state.kind, choice)) void check();
 });
 ipcMain.handle("onboarding:continue", () => {
   acceptedRateCap = true;
