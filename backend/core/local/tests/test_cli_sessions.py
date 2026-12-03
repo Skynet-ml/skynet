@@ -111,7 +111,7 @@ CLAUDE_CHAT = [
 
 
 def test_claude_summary_reads_the_session_record_and_the_chat(tmp_path: Path) -> None:
-    """A Claude stop gets its name, folder, last user text and message count; noise lines do not count."""
+    """A Claude stop gets its name and message count; noise lines do not count."""
     roots = fake_roots(tmp_path)
     write_claude_session(roots, 41, CLAUDE_CHAT)
 
@@ -119,9 +119,7 @@ def test_claude_summary_reads_the_session_record_and_the_chat(tmp_path: Path) ->
 
     assert summary is not None
     assert summary["title"] == "Fix the bug"
-    assert summary["folder"] == _CWD
-    assert summary["last_user_message"] == "Thanks, now add a test"
-    assert summary["message_count"] == 4
+    assert summary["message_count"] == 6
     assert summary["updated_at"]
 
 
@@ -185,6 +183,35 @@ def test_claude_session_id_with_a_path_is_refused(tmp_path: Path) -> None:
     assert finder.chat(CLAUDE, [41]) is None
 
 
+def test_claude_chat_file_linked_outside_the_projects_folder_is_refused(tmp_path: Path) -> None:
+    """A chat file that is a symlink to a file outside the projects folder is not read."""
+    roots = fake_roots(tmp_path)
+    path = write_claude_session(roots, 41, CLAUDE_CHAT)
+    outside = _write_lines(tmp_path / "secret.jsonl", [_user("secret")])
+    path.unlink()
+    path.symlink_to(outside)
+
+    finder = CliSessions(roots, open_files=lambda pid: [])
+
+    assert finder.summary(CLAUDE, [41]) is None
+    assert finder.chat(CLAUDE, [41]) is None
+
+
+def test_pasted_markup_is_kept_and_only_cli_tags_are_noise(tmp_path: Path) -> None:
+    """A user message of pasted HTML stays in the chat; a CLI plumbing tag does not."""
+    roots = fake_roots(tmp_path)
+    write_claude_session(roots, 41, [_user("<system-reminder>x</system-reminder>"), _user("<svg><path/></svg>")])
+    finder = CliSessions(roots, open_files=lambda pid: [])
+
+    chat = finder.chat(CLAUDE, [41])
+
+    assert chat is not None
+    assert [m["text"] for m in chat["messages"]] == ["<svg><path/></svg>"]
+    summary = finder.summary(CLAUDE, [41])
+    assert summary is not None
+    assert summary["message_count"] == 1
+
+
 def test_a_stop_without_a_session_file_has_no_summary(tmp_path: Path) -> None:
     """A CLI process with no session record or open rollout gets no summary and no chat."""
     finder = CliSessions(fake_roots(tmp_path), open_files=lambda pid: [])
@@ -208,14 +235,12 @@ def test_summary_reads_only_new_lines_on_the_next_call(tmp_path: Path) -> None:
     second = finder.summary(CLAUDE, [41])
     assert second is not None
     assert second["message_count"] == 2
-    assert second["last_user_message"] == "two"
 
     with path.open("a", encoding="utf-8") as chat:
         chat.write(json.dumps(_user("three"))[10:] + "\n")
     third = finder.summary(CLAUDE, [41])
     assert third is not None
     assert third["message_count"] == 3
-    assert third["last_user_message"] == "three"
 
 
 def test_chat_keeps_the_newest_messages_and_clips_long_outputs(tmp_path: Path, monkeypatch: Any) -> None:
@@ -321,9 +346,7 @@ def test_codex_session_is_the_rollout_file_its_process_has_open(tmp_path: Path) 
 
     assert summary is not None
     assert summary["title"] == "Speed up tests"
-    assert summary["folder"] == "/Users/me/app"
-    assert summary["last_user_message"] == "Make the tests faster"
-    assert summary["message_count"] == 2
+    assert summary["message_count"] == 4
     assert chat is not None
     assert [(m["role"], m.get("text") or m.get("name")) for m in chat["messages"]] == [
         ("user", "Make the tests faster"),

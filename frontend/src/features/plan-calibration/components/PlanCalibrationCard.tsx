@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ClaudeCode } from "@lobehub/icons";
 
 import { cliLabel } from "@/features/local-runtime";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -8,7 +9,8 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { CheckCircle, CircleNotch, Info, Warning } from "@/shared/ui/icons";
+import { ChatText, CheckCircle, CircleNotch, Info, Warning } from "@/shared/ui/icons";
+import { HarnessLogo } from "@/shared/ui/harness-logo";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { Button } from "@/shared/ui/primitives/button";
@@ -56,36 +58,45 @@ function rateText(rate: CalibrationRate, locale: string): string {
     : msg("planCalibration.rate.weekly", params);
 }
 
-/** A CLI process with a chat file: its CLI, title, folder, last message and time, and a button to read the chat. */
+// Select and segment rules resize every bare <svg>; an inline size opts the brand glyph out.
+const LOGO_SIZE = 20;
+const GLYPH = { className: "text-inherit", style: { width: LOGO_SIZE, height: LOGO_SIZE } };
+
+/** The brand mark of a stopped CLI, named for screen readers; an unknown CLI keeps its name as text. */
+function CliMark({ label }: { label: string }) {
+  const name = cliName(label);
+  if (label !== "claude" && label !== "codex") {
+    return <span className="shrink-0 text-xs font-medium text-muted-foreground">{name}</span>;
+  }
+  return (
+    <span role="img" aria-label={name} title={name} dir="ltr" className="inline-flex shrink-0">
+      {label === "claude" ? (
+        <ClaudeCode.Avatar size={LOGO_SIZE} iconClassName={GLYPH.className} iconStyle={GLYPH.style} />
+      ) : (
+        <HarnessLogo harness="codex" size={LOGO_SIZE} />
+      )}
+    </span>
+  );
+}
+
+/** A CLI process with a chat file: its CLI mark, title, size and time, and an icon button that opens the chat. */
 function SessionCard({ stop, session }: { stop: CalibrationStop & { pid: number }; session: CliSessionSummary }) {
   const [open, setOpen] = useState(false);
-  const cli = cliName(stop.label);
-  const title = session.title ?? cli;
+  const title = session.title ?? cliName(stop.label);
   const updated = formatWhen(session.updated_at, getActiveIntlLocale());
   return (
-    <li className="flex flex-col gap-1.5 rounded-md border border-border/60 p-3 text-sm">
-      <div className="flex items-baseline gap-2">
-        <span className="shrink-0 text-xs font-medium text-muted-foreground">{cli}</span>
+    <li className="flex items-center gap-3 rounded-md border border-border/60 p-3 text-sm">
+      <CliMark label={stop.label} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <bdi className="min-w-0 truncate font-medium">{title}</bdi>
-      </div>
-      {session.folder && (
-        <bdi dir="ltr" className="block truncate text-start font-mono text-xs text-muted-foreground">
-          {session.folder}
-        </bdi>
-      )}
-      {session.last_user_message && (
-        <bdi dir="auto" className="line-clamp-2 block text-start text-muted-foreground">
-          {session.last_user_message}
-        </bdi>
-      )}
-      <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">
           {msg("planCalibration.session.meta", { count: session.message_count, time: updated ?? "" })}
         </span>
-        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-          {msg("planCalibration.session.openChat")}
-        </Button>
       </div>
+      {/* An icon button shows its aria-label as a tooltip. */}
+      <Button size="icon-sm" variant="ghost" aria-label={msg("planCalibration.session.openChat")} onClick={() => setOpen(true)}>
+        <ChatText aria-hidden="true" />
+      </Button>
       <CliSessionChatDialog pid={stop.pid} cli={stop.label} title={title} open={open} onOpenChange={setOpen} />
     </li>
   );

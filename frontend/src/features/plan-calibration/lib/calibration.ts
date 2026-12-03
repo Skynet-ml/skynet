@@ -15,8 +15,6 @@ export interface CalibrationRate {
 /** The chat of a CLI process a calibration stops, as its card shows it. */
 export interface CliSessionSummary {
   title: string | null;
-  folder: string | null;
-  last_user_message: string | null;
   message_count: number;
   updated_at: string;
 }

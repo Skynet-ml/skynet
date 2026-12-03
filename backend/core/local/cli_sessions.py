@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 CLAUDE = "claude"
 CODEX = "codex"
@@ -41,7 +41,6 @@ MAX_CHAT_MESSAGES = 400
 MAX_TEXT_CHARS = 20_000
 # Tool inputs and outputs longer than this are clipped.
 MAX_TOOL_CHARS = 4_000
-MAX_PREVIEW_CHARS = 160
 MAX_TITLE_CHARS = 80
 _LSOF_TIMEOUT_SECONDS = 5.0
 _CLAUDE_SKIP_FLAGS = ("isMeta", "isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly")
@@ -97,7 +96,6 @@ class CliSession:
     cli: str
     path: Path
     name: str | None
-    folder: str | None
     session_id: str | None
 
 
@@ -108,9 +106,7 @@ class _Scan:
     offset: int = 0
     count: int = 0
     first_user: str | None = None
-    last_user: str | None = None
     title: str | None = None
-    folder: str | None = None
     session_id: str | None = None
 
 
@@ -158,6 +154,14 @@ def _one_line(text: str, limit: int) -> str:
     return _clip(" ".join(text.split()), limit)[0]
 
 
+# Only the CLIs' own plumbing tags; a user who pastes HTML or SVG keeps it.
+_NOISE_TAG = re.compile(
+    r"<(command-name|command-message|command-args|local-command-stdout|local-command-stderr"
+    r"|local-command-caveat|system-reminder|bash-input|bash-stdout|bash-stderr|task-notification"
+    r"|user-prompt-submit-hook|environment_context|user_instructions|turn_aborted|user_shell_command)\b"
+)
+
+
 def _is_noise(text: str) -> bool:
     """Tell whether a user text is CLI plumbing, not something the user typed.
 
@@ -174,7 +178,7 @@ def _is_noise(text: str) -> bool:
     stripped = text.strip()
     if not stripped:
         return True
-    if stripped.startswith("<") and stripped.endswith(">"):
+    if _NOISE_TAG.match(stripped):
         return True
     return stripped.startswith("# AGENTS.md instructions")
 
@@ -344,7 +348,7 @@ def _claude_meta(record: dict[str, Any], scan: _Scan) -> None:
 
 
 def _codex_meta(record: dict[str, Any], scan: _Scan) -> None:
-    """Keep a Codex rollout's session id and folder in the scan.
+    """Keep a Codex rollout's session id in the scan.
 
     Args:
         record: One JSON line.
@@ -353,7 +357,6 @@ def _codex_meta(record: dict[str, Any], scan: _Scan) -> None:
     payload = record.get("payload")
     if record.get("type") == "session_meta" and isinstance(payload, dict) and scan.session_id is None:
         scan.session_id = str(payload.get("id") or "") or None
-        scan.folder = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
 
 
 # Cheap byte tests that skip the many lines with no chat in them before a
@@ -381,6 +384,27 @@ def _records(lines: Iterable[bytes], hints: Sequence[bytes]) -> Iterator[dict[st
             continue
         if isinstance(record, dict):
             yield record
+
+
+def _complete_lines(chat: BinaryIO, budget: int, scan: _Scan) -> Iterator[bytes]:
+    """Read whole lines and move the scan offset past each one.
+
+    Args:
+        chat: The file, at the scan offset.
+        budget: The bytes to read at most (up to the size seen at the start).
+        scan: The scan whose offset moves.
+
+    Yields:
+        Each line that ends in a newline; a line the CLI is still writing
+        stops the read and waits for the next scan.
+    """
+    while budget > 0:
+        line = chat.readline(budget)
+        if not line.endswith(b"\n"):
+            return
+        budget -= len(line)
+        scan.offset += len(line)
+        yield line
 
 
 class CliSessions:
@@ -425,7 +449,7 @@ class CliSessions:
         candidates += sorted(projects.glob(f"*/{session_id}.jsonl"))
         for path in candidates:
             if path.is_file() and _inside(path, projects):
-                return CliSession(CLAUDE, path, name, cwd, session_id)
+                return CliSession(CLAUDE, path, name, session_id)
         return None
 
     def _codex(self, pid: int) -> CliSession | None:
@@ -442,7 +466,7 @@ class CliSessions:
             path = Path(raw)
             rollout = path.name.startswith("rollout-") and path.suffix == ".jsonl"
             if rollout and path.is_file() and _inside(path, sessions):
-                return CliSession(CODEX, path, None, None, None)
+                return CliSession(CODEX, path, None, None)
         return None
 
     def locate(self, cli: str, pids: Sequence[int]) -> CliSession | None:
@@ -507,18 +531,15 @@ class CliSessions:
                 self._scans[session.path] = scan
             with session.path.open("rb") as chat:
                 chat.seek(scan.offset)
-                data = chat.read(size - scan.offset)
-            # A line the CLI is still writing waits for the next scan.
-            end = data.rfind(b"\n") + 1
-            scan.offset += end
-            for record in _records(data[:end].splitlines(), hints):
-                meta(record, scan)
-                for message in messages(record):
-                    if message["role"] in ("user", "assistant"):
-                        scan.count += 1
-                    if message["role"] == "user":
-                        scan.last_user = message["text"]
-                        scan.first_user = scan.first_user or message["text"]
+                # Line by line, so a large first scan never holds the whole file.
+                for record in _records(_complete_lines(chat, size - scan.offset, scan), hints):
+                    meta(record, scan)
+                    for message in messages(record):
+                        # Count as chat() does: tool results join their calls.
+                        if message["role"] != "tool_result":
+                            scan.count += 1
+                        if message["role"] == "user":
+                            scan.first_user = scan.first_user or message["text"]
             return scan
 
     def summary(self, cli: str, pids: Sequence[int]) -> dict[str, Any] | None:
@@ -529,7 +550,7 @@ class CliSessions:
             pids: The process and its children, as for :meth:`locate`.
 
         Returns:
-            ``{title, folder, last_user_message, message_count, updated_at}``,
+            ``{title, message_count, updated_at}``,
             or ``None`` without a chat file.
         """
         session = self.locate(cli, pids)
@@ -543,8 +564,6 @@ class CliSessions:
         title = session.name or scan.title or self._codex_title(scan.session_id) or scan.first_user
         return {
             "title": _one_line(title, MAX_TITLE_CHARS) if title else None,
-            "folder": session.folder or scan.folder,
-            "last_user_message": _one_line(scan.last_user, MAX_PREVIEW_CHARS) if scan.last_user else None,
             "message_count": scan.count,
             "updated_at": updated,
         }

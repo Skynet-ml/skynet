@@ -994,7 +994,7 @@ def test_would_stop_summarizes_each_cli_session_and_reads_only_their_chats(tmp_p
 
     assert stop["pid"] == 20
     assert stop["session"]["title"] == "Fix the bug"
-    assert stop["session"]["message_count"] == 4
+    assert stop["session"]["message_count"] == 6
     chat = calibrator.session_chat(20)
     assert chat is not None
     assert chat["total"] == 6

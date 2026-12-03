@@ -37,6 +37,21 @@ Object.assign(globalThis, {
   MouseEvent: dom.window.MouseEvent,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true,
+  // The CLI logo styles read matchMedia, customElements and style classes when they load.
+  matchMedia: (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+  }),
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  DocumentFragment: dom.window.DocumentFragment,
+  ShadowRoot: dom.window.ShadowRoot,
   // Radix measures the open tooltip, and jsdom has no ResizeObserver.
   ResizeObserver: class {
     observe() {}
@@ -166,8 +181,6 @@ const withSession: CalibrationState = {
       pid: 5151,
       session: {
         title: "Speed up the tests",
-        folder: "/Users/me/work/repo",
-        last_user_message: "Now run them in parallel",
         message_count: 12,
         updated_at: "2026-11-20T09:00:00Z",
       },
@@ -177,8 +190,6 @@ const withSession: CalibrationState = {
 
 const chat: CliSessionChat = {
   title: "Speed up the tests",
-  folder: "/Users/me/work/repo",
-  last_user_message: "Now run them in parallel",
   message_count: 12,
   updated_at: "2026-11-20T09:00:00Z",
   cli: "codex",
@@ -191,11 +202,11 @@ const chat: CliSessionChat = {
 };
 
 void describe("PlanCalibrationView sessions", () => {
-  void it("shows a CLI stop with a chat as a card with its title, folder, last message and Open chat", () => {
+  void it("shows a CLI stop with a chat as a card with its CLI mark, title and an Open chat icon button", () => {
     const html = render(withSession);
     assert.match(html, /<bdi[^>]*>Speed up the tests<\/bdi>/);
-    assert.match(html, /\/Users\/me\/work\/repo/);
-    assert.match(html, /Now run them in parallel/);
+    assert.match(html, /role="img" aria-label="subscription\.cli\.codex"/);
+    assert.match(html, /aria-label="planCalibration\.session\.openChat"/);
     assert.match(html, /planCalibration\.session\.meta/);
     assert.match(html, /planCalibration\.session\.openChat/);
     // A run and a CLI stop with no chat file stay plain rows.
