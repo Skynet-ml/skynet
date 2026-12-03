@@ -917,7 +917,8 @@ class BlackboxRunRequest(BaseModel):
 
         Raises:
             ValueError: When a repository run sends a task model, or a local
-                folder names a provider other than ``docker``; or when an iteration cap is
+                folder names a provider other than the local box provider
+                (``settings.local_sandbox_provider``); or when an iteration cap is
                 supplied outside a single ShinkaEvolve run; or when extra optimization models are sent
                 to a single run of another engine; or when a library dataset
                 comes with inline cases or a staged dataset.
@@ -927,7 +928,7 @@ class BlackboxRunRequest(BaseModel):
         if self.target.kind == BLACKBOX_TARGET_REPO:
             self._ensure_repo_run()
             local = self.target.repo is not None and self.target.repo.provider == LOCAL_REPO_PROVIDER
-            if local and self.sandbox_provider not in (None, "docker"):
+            if local and self.sandbox_provider not in (None, settings.local_sandbox_provider):
                 raise ValueError(LOCAL_FOLDER_ONLY_HERE)
             if self.task_model_settings is not None:
                 raise ValueError("task_model_config does not apply to a repository run.")

@@ -17,7 +17,6 @@ import { runModels, scanMetricDeclarations, scanMetricModel, storedMetricModel }
 import {
   envReplaceNames,
   isLocalRepo,
-  LOCAL_SANDBOX_PROVIDER,
   parseAllowedHosts,
   undecidedEnvClashes,
   type RepoDraft,
@@ -575,10 +574,9 @@ export function repoRunRequest(
         expected_field: inputs.expectedField,
       }),
     budget,
-    // A local folder never leaves this computer, so it runs only in the local box.
-    ...(local
-      ? { sandbox_provider: LOCAL_SANDBOX_PROVIDER }
-      : optimizer.sandboxProvider && { sandbox_provider: optimizer.sandboxProvider }),
+    // A local folder never leaves this computer. It names no provider, so the
+    // local server runs it in the box it is set to use (SKY-878).
+    ...(!local && optimizer.sandboxProvider && { sandbox_provider: optimizer.sandboxProvider }),
     // Auto composes the repository engines on the server; a named engine runs alone.
     strategy: auto ? { mode: "auto" } : { mode: "single", engine },
     proposer: optimizer.proposer,

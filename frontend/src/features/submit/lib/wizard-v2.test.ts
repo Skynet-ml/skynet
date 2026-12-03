@@ -534,7 +534,7 @@ test("the agent sees a local folder as provider local with its path, and a git s
   assert.equal(git.repo_path, undefined);
 });
 
-test("a local folder runs only in the local Docker box", () => {
+test("a local folder runs only in a local box", () => {
   const catalog = {
     providers: [
       { id: "vercel", label: "Vercel" },
@@ -547,6 +547,17 @@ test("a local folder runs only in the local Docker box", () => {
     default_provider: "docker",
   });
   assert.deepEqual(sandboxCatalogForRepo(catalog, emptyRepoDraft()), catalog);
+});
+
+test("a local folder keeps the Apple container box that the local server offers (SKY-878)", () => {
+  const container = { id: "apple_container", label: "Apple container" };
+  const catalog = { providers: [container], default_provider: "apple_container" };
+  assert.deepEqual(sandboxCatalogForRepo(catalog, localRepo("/Users/me/app")), catalog);
+  const mixed = { providers: [{ id: "vercel", label: "Vercel" }, container], default_provider: "vercel" };
+  assert.deepEqual(sandboxCatalogForRepo(mixed, localRepo("/Users/me/app")), {
+    providers: [container],
+    default_provider: "apple_container",
+  });
 });
 
 test("withTaskPatch drops the draft files when the local folder changes, and keeps them for the same folder", () => {

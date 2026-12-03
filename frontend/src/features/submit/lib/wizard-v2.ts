@@ -100,8 +100,12 @@ export function withLocalFolder(repo: RepoDraft, path: string): RepoDraft {
   return { ...rest, ...env, repository: "", branch: "", commit: "", createdBySkynet: false, localPath: path };
 }
 
-/** The sandbox provider id of the local Docker box, the only box a local folder may run in. */
-export const LOCAL_SANDBOX_PROVIDER = "docker";
+/**
+ * The sandbox providers that run on this computer, the only boxes a local
+ * folder may run in. The local server offers the one it is set to use
+ * (`APP_LOCAL_SANDBOX_PROVIDER`, SKY-878).
+ */
+const LOCAL_SANDBOX_PROVIDERS: readonly string[] = ["docker", "apple_container"];
 
 /**
  * One secret of a repository run (SKY-381 E52). `allowedHosts` is the text the
@@ -463,7 +467,7 @@ export function agentRepoFields(repo: RepoDraft): {
 
 /**
  * The sandbox providers a run of this draft may use. A local folder never
- * leaves this computer, so it keeps only the local Docker box.
+ * leaves this computer, so it keeps only the local boxes.
  *
  * Args:
  *   catalog: The provider list of the run's server.
@@ -477,10 +481,9 @@ export function sandboxCatalogForRepo(
   repo: RepoDraft,
 ): SandboxProviderCatalog {
   if (!isLocalRepo(repo)) return catalog;
-  return {
-    providers: catalog.providers.filter((provider) => provider.id === LOCAL_SANDBOX_PROVIDER),
-    default_provider: LOCAL_SANDBOX_PROVIDER,
-  };
+  const providers = catalog.providers.filter((provider) => LOCAL_SANDBOX_PROVIDERS.includes(provider.id));
+  const local = providers.some((provider) => provider.id === catalog.default_provider);
+  return { providers, default_provider: local ? catalog.default_provider : (providers[0]?.id ?? "") };
 }
 
 /** Whether the models a repository run needs are set. */

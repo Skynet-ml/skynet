@@ -37,6 +37,22 @@ With `APP_LOCAL_MODE=1` (the Mac app), the protected parent opens its boxes as c
 
 Known gaps against Vercel: the setup box's egress has no byte cap (Vercel's `SANDBOX_NETWORK_BYTES_CAP`), and the proxy allows port 443 only. The box and command environment reach each command over stdin, never as `docker` arguments, because the box environment can hold the gateway key. tmpfs pages count toward the container's memory limit.
 
+## Local Apple container network (SKY-878)
+
+With `APP_LOCAL_SANDBOX_PROVIDER=apple_container`, the local boxes are Apple `container` VMs (`core/sandbox/providers/apple_container.py`). The provider has the same two network modes as the Docker box. It has no open mode, so `AsyncBridgeRuntime.open` refuses a box that asks for open egress, on every open path. Local-folder runs use the provider that `APP_LOCAL_SANDBOX_PROVIDER` selects, in the backend and in the wizard.
+
+- **Deny all.** The box runs with `container run --network none --no-dns`. `none` is the CLI's reserved name for no network attachment (container 1.7.1, `NetworkClient.noNetworkName`). The VM has loopback only. `--no-dns` writes no DNS configuration.
+- **Allowlist.** The box gets its own network, `container network create --internal <name>-net`, with the `skynet` and `skynet.job` labels. `--internal` makes a vmnet host-only network (`VMNET_HOST_MODE`), which has no route to the internet. The Mac holds the network's gateway address (`container network inspect`, `status.ipv4Gateway`). After the VM answers, the backend starts `docker_egress_proxy.py` with `--host <gateway> --peer <subnet>` as a child process on the Mac (`core/sandbox/local_egress_proxy.py`). The gateway and `status.ipv4Subnet` come from the same inspect. The proxy closes a client from outside the subnet before it reads anything, so a box on another network cannot use it. The gateway must be private and not `0.0.0.0`. The proxy has the same checks as the Docker sidecar: `CONNECT` to an exact allowlisted host on port 443, and public addresses only. Every command in the box gets `HTTPS_PROXY`, `HTTP_PROXY` and the npm proxy variables. Each request goes into the run record as an `egress` call, within the caps of `egress_record.py`.
+- **Lifetime.** The proxy exits when the backend closes its stdin, and when the box lifetime ends. A stop stops the proxy, records its log, removes the container, then deletes the network. A failed start does the same cleanup before the error goes on.
+- **macOS.** A network other than the default needs macOS 26. On an older Mac the network create fails, so an allowlist box does not start. A deny-all box starts on any supported Mac.
+
+Gaps:
+
+- Code in an allowlist box can reach a Mac service that listens on every interface, through the gateway address. A Docker Desktop box cannot, because its gateway is inside the Docker VM.
+- Nothing sweeps Apple container networks. A killed worker leaves its network until someone deletes it (`container network delete`). The SKY-1128 local sweep must cover networks too. Its VMs stop when their lifetime ends.
+- A killed `network create` client is handled: the box looks for the network for `late_run_seconds` and deletes it when it appears.
+- Unverified risk: when the Mac forwards IP packets (for example with Internet Sharing or a VPN that turns on forwarding), an allowlist VM may reach an IP address directly and go around the proxy. No test shows this on a Mac. `test_real_vms_reach_no_ip_directly_and_listed_hosts_only_through_the_proxy` checks it on a real Mac; it runs only with the `container` CLI on `PATH` and `SKYNET_APPLE_CONTAINER_E2E=1`. Every other test uses a fake CLI.
+
 ## User images (SKY-889)
 
 A box can start from a user image instead of the deployment image. A user image is a `name@sha256:<64 hex>` reference in a neutral OCI registry, plus optional (username, password) pull credentials. A box with no user image starts exactly as before. A user image must match one strict reference grammar, `[host/]path@sha256:<64 hex>` (`digest_image` in `providers/docker.py`). It refuses a leading `-`, so the reference can never be a CLI option, and any `@` or user info before the digest. The image builder and its registry are SKY-888 (build and store user images); this part takes only the reference and the credentials.
