@@ -7,6 +7,8 @@ type Kind =
   | "macos_too_old"
   | "runtime_stopped"
   | "image_missing"
+  | "copy_docker_stopped"
+  | "copy_docker_missing"
   | "no_cli"
   | "cli_too_old"
   | "not_logged_in"
@@ -173,7 +175,7 @@ const CHECK_ORDER: Kind[][] = [
   ["no_cli", "cli_too_old"],
   ["not_logged_in"],
   ["rate_capped"],
-  ["starting", "error", "image_missing"],
+  ["starting", "error", "image_missing", "copy_docker_stopped", "copy_docker_missing"],
   ["sign_in", "ready"],
 ];
 
@@ -289,6 +291,10 @@ function panelBody(state: State): Node[] {
     case "image_missing":
       nodes.push(errorBox(state.error ?? "", bridge));
       nodes.push(actions(recheck));
+      break;
+    case "copy_docker_stopped":
+    case "copy_docker_missing":
+      nodes.push(actions(button(t("action.retry"), "primary", () => void bridge.recheck())));
       break;
     case "no_cli":
       for (const id of ["claude", "codex"] as const) nodes.push(command(INSTALL_COMMANDS[id], CLI_NAMES[id]));

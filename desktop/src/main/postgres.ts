@@ -123,29 +123,72 @@ export interface DockerCtx {
 
 const MIGRATE_CONTAINER = "skynet-migrate-postgres";
 const DUMP_NAME = "skynet.dump";
-/** Written once the user saw the "start Docker to copy" message, so the next try starts empty. */
+/** Written only after the copy finished or was settled, so a copy that stopped half way runs again. */
+export const MIGRATE_DONE_FILE = "docker-migrate-done";
+/** Holds the notice the user saw last, so each notice shows once. */
 export const MIGRATE_WARNED_FILE = "docker-migrate-warned";
 
-export type MigrationPlan = "none" | "copy" | "need_docker";
+export type MigrationNotice = "copy_docker_stopped" | "copy_docker_missing";
+export type MigrationPlan = "none" | "copy" | MigrationNotice;
+
+export interface MigrationInput {
+  /** The done marker exists. */
+  done: boolean;
+  /** SKYNET_DESKTOP_PG_VOLUME is set: a test run, which must never touch the real Docker data. */
+  override: boolean;
+  docker: DockerStatus;
+  /** The notice in the warned marker, or null. */
+  warned: string | null;
+  /** The data folder held secrets before this launch, so an earlier (Docker) build ran here. */
+  earlierInstall: boolean;
+}
 
 /**
- * Decide the one-time copy. Only a missing new volume (the first start with
- * Apple `container`) can need it. A running Docker gets a copy attempt (it is
- * a no-op when Docker has no old volume). An installed but stopped Docker
- * gets one message; after that the app starts with an empty database.
+ * Decide the one-time copy from the Docker volume of earlier builds. A
+ * running Docker gets a copy attempt (a no-op when Docker has no old volume).
+ * An installed but stopped Docker, or a missing Docker after an earlier
+ * install, gets its notice once; the next try starts without a copy.
  */
-export function migrationPlan(input: { newVolumeExists: boolean; docker: DockerStatus; warned: boolean }): MigrationPlan {
-  if (input.newVolumeExists) return "none";
+export function migrationPlan(input: MigrationInput): MigrationPlan {
+  if (input.override || input.done) return "none";
   if (input.docker.running) return "copy";
-  if (input.docker.path && !input.warned) return "need_docker";
+  if (input.docker.path) return input.warned === "copy_docker_stopped" ? "none" : "copy_docker_stopped";
+  if (input.earlierInstall) return input.warned === "copy_docker_missing" ? "none" : "copy_docker_missing";
   return "none";
 }
 
-export class NeedDockerError extends Error {
-  constructor() {
-    super(
-      "Skynet now runs its database without Docker. To copy your earlier data, start Docker Desktop and click Try again. To start with an empty database instead, click Try again and leave Docker stopped.",
-    );
+/**
+ * Whether a start without a copy settles the copy for good. After the
+ * "Docker stopped" notice, Try again with Docker stopped means "start empty".
+ * Without Docker after an earlier install, the copy stays open for a later
+ * launch with Docker, as the notice says.
+ */
+export function settlesWithoutCopy(input: MigrationInput): boolean {
+  return !input.override && !input.done && (input.docker.path !== null || !input.earlierInstall);
+}
+
+const NOTICES: Record<MigrationNotice, string> = {
+  copy_docker_stopped:
+    "Your earlier database is in Docker, and Docker is stopped. Start Docker Desktop and try again to copy it, or try again with Docker stopped to start empty.",
+  copy_docker_missing:
+    "Your earlier database is in Docker, and Docker is not installed. Try again to start empty. Install and start Docker Desktop later to copy it; the copy replaces the database you use until then.",
+};
+
+/** A one-time notice about the copy; onboarding shows the screen of the same kind. */
+export class MigrationNoticeError extends Error {
+  constructor(readonly kind: MigrationNotice) {
+    super(NOTICES[kind]);
+  }
+}
+
+/** Write a marker file and flush it to disk, so a power loss cannot undo it. */
+function writeMarker(file: string, text: string): void {
+  const fd = fs.openSync(file, "w", 0o600);
+  try {
+    fs.writeSync(fd, text);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -229,7 +272,7 @@ export async function restoreDump(ctx: RuntimeCtx, dumpFile: string): Promise<vo
 
 /**
  * Start Postgres, with the one-time copy from Docker when it applies.
- * `stateDir` holds the "warned" marker and the temporary dump.
+ * `stateDir` holds the markers and the temporary dump.
  */
 export async function startPostgresWithMigration(
   ctx: RuntimeCtx,
@@ -237,30 +280,48 @@ export async function startPostgresWithMigration(
   stateDir: string,
   port: number,
   password: string,
+  earlierInstall: boolean,
 ): Promise<void> {
+  const doneFile = path.join(stateDir, MIGRATE_DONE_FILE);
   const warnedFile = path.join(stateDir, MIGRATE_WARNED_FILE);
-  const plan = migrationPlan({
-    newVolumeExists: await volumeExists(ctx, pgVolume()),
+  const volume = pgVolume();
+  let warned: string | null = null;
+  try {
+    warned = fs.readFileSync(warnedFile, "utf8").trim();
+  } catch {
+    // No notice shown yet.
+  }
+  const input: MigrationInput = {
+    done: fs.existsSync(doneFile),
+    override: Boolean(process.env.SKYNET_DESKTOP_PG_VOLUME),
     docker: docker.status,
-    warned: fs.existsSync(warnedFile),
-  });
-  if (plan === "need_docker") {
-    fs.writeFileSync(warnedFile, new Date().toISOString());
-    throw new NeedDockerError();
+    warned,
+    earlierInstall,
+  };
+  const plan = migrationPlan(input);
+  if (plan === "copy_docker_stopped" || plan === "copy_docker_missing") {
+    writeMarker(warnedFile, plan);
+    throw new MigrationNoticeError(plan);
   }
   const dumpDir = path.join(stateDir, "migrate");
   const dump = plan === "copy" && docker.status.path ? await dumpFromDocker({ docker: docker.status.path, env: docker.env }, dumpDir) : null;
   try {
+    if (dump && (await volumeExists(ctx, volume))) {
+      // No done marker, so this volume is from a copy that stopped half way, or from an empty start.
+      await runCommand(ctx.bin, ["delete", "--force", PG_CONTAINER], { env: ctx.env, timeoutMs: 60_000 });
+      await deleteVolume(ctx, volume);
+    }
     await startPostgres(ctx, port, password);
     if (dump) await restoreDump(ctx, dump);
   } catch (err) {
-    // Without this, the half-filled new volume would skip the copy on the next try.
+    // Tidy only: without the done marker, the next try copies again anyway.
     if (dump) {
       await stopPostgres(ctx);
-      await deleteVolume(ctx, pgVolume());
+      await deleteVolume(ctx, volume).catch(() => undefined);
     }
     throw err;
   } finally {
     if (dump) fs.rmSync(dumpDir, { recursive: true, force: true });
   }
+  if (plan === "copy" || settlesWithoutCopy(input)) writeMarker(doneFile, new Date().toISOString());
 }

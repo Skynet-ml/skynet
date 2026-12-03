@@ -10,9 +10,9 @@ import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } 
 import { allocatePorts, type PortPlan } from "./ports";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
-import { databaseUrl, startPostgresWithMigration, stopPostgres } from "./postgres";
+import { databaseUrl, MigrationNoticeError, startPostgresWithMigration, stopPostgres } from "./postgres";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { ensurePrivateDir, loadOrCreateSecrets } from "./secrets";
+import { ensurePrivateDir, LEGACY_SECRETS_FILE, loadOrCreateSecrets, SECRETS_FILE } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
 import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
@@ -31,6 +31,8 @@ const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
 const localStateDir = path.join(dataDir, "local");
 ensurePrivateDir(dataDir);
+// Read before the first start creates secrets: secrets here mean an earlier build, which kept its database in Docker.
+const earlierInstall = [SECRETS_FILE, LEGACY_SECRETS_FILE].some((name) => fs.existsSync(path.join(dataDir, name)));
 fs.mkdirSync(logsDir, { recursive: true });
 fs.mkdirSync(localStateDir, { recursive: true });
 const desktopLog = fs.createWriteStream(path.join(logsDir, "desktop.log"), { flags: "a" });
@@ -253,7 +255,8 @@ async function check(): Promise<void> {
   } catch (err) {
     if (quitting) return;
     const message = err instanceof Error ? err.message : String(err);
-    setState({ ...state, kind: err instanceof ImageMissingError ? "image_missing" : "error", error: message });
+    const kind = err instanceof ImageMissingError ? "image_missing" : err instanceof MigrationNoticeError ? err.kind : "error";
+    setState({ ...state, kind, error: message });
     await stopStack();
   } finally {
     busy = false;
@@ -306,7 +309,7 @@ async function startStack(base: OnboardingState, loginPath: string): Promise<voi
 
   step("postgres");
   postgresStarted = true;
-  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, ports.postgres, secrets.pgPassword);
+  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, ports.postgres, secrets.pgPassword, earlierInstall);
 
   step("sandbox");
   const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));

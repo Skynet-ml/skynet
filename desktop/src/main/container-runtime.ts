@@ -109,8 +109,10 @@ export async function volumeExists(ctx: RuntimeCtx, name: string): Promise<boole
   return res.code === 0;
 }
 
+/** Delete a volume. Throws when the CLI fails, because a volume left behind can hold half-copied data. */
 export async function deleteVolume(ctx: RuntimeCtx, name: string): Promise<void> {
-  await runCommand(ctx.bin, ["volume", "delete", name], { env: ctx.env, timeoutMs: 60_000 });
+  const res = await runCommand(ctx.bin, ["volume", "delete", name], { env: ctx.env, timeoutMs: 60_000 });
+  if (res.code !== 0) throw new Error(`container volume delete ${name} failed: ${lastLine(res.stderr || res.stdout)}`);
 }
 
 export async function stopContainer(ctx: RuntimeCtx, name: string): Promise<void> {
