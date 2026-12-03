@@ -175,6 +175,7 @@ Uygulamadan çıktığınızda web uygulamasını, API'yi, Postgres'i ve tüm i�
 ```bash
 /Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## Sonraki adımlar

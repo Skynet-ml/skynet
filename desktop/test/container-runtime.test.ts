@@ -256,6 +256,7 @@ describe("Postgres VM", () => {
 
   it("falls back when the app data path has a character that the URL query changes", () => {
     expect(pgSocketDir("/Users/a/dev+test", "/Users/a")).toMatch(/^\/Users\/a\/\.skynet-pg-[0-9a-f]{8}$/);
+    expect(pgSocketDir("/Users/a/dev:test", "/Users/a")).toMatch(/^\/Users\/a\/\.skynet-pg-[0-9a-f]{8}$/);
   });
 
   it("refuses when no socket folder is usable", () => {

@@ -39,6 +39,12 @@ describe("redact", () => {
     expect(out).toContain("postgresql://skynet:***@127.0.0.1:48140/skynet");
   });
 
+  it("masks the password in the Postgres socket URL", () => {
+    const out = redact("url=postgresql://skynet:hunter2pass@/skynet?host=/Users/a/Library/Application Support/Skynet/pg");
+    expect(out).not.toContain("hunter2pass");
+    expect(out).toContain("postgresql://skynet:***@/skynet?host=");
+  });
+
   it("masks every cookie in a Cookie header", () => {
     const out = redact("Cookie: a=1; skynet_session=abc123def456; theme=dark");
     expect(out).toBe("Cookie: ***");

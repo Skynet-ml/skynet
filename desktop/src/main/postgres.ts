@@ -34,9 +34,9 @@ const PG_VM_SOCKET = `/run/postgresql/${PG_SOCKET}`;
 /** The longest Unix socket path that macOS accepts, in bytes (sun_path is 104 bytes with the NUL). */
 const MAX_SOCKET_PATH = 103;
 
-/** A folder that fits the socket limit and stays intact in the URL query (SQLAlchemy reads "+" as a space and "%" as an escape). */
+/** A folder that fits the socket limit, stays intact in the URL query (SQLAlchemy reads "+" as a space and "%" as an escape), and has no ":", which splits the --publish-socket value. */
 function usableSocketDir(dir: string): boolean {
-  return Buffer.byteLength(path.join(dir, PG_SOCKET)) <= MAX_SOCKET_PATH && !/[%+&#]/.test(dir);
+  return Buffer.byteLength(path.join(dir, PG_SOCKET)) <= MAX_SOCKET_PATH && !/[%+&#:]/.test(dir);
 }
 
 /**
@@ -51,7 +51,7 @@ export function pgSocketDir(dataDir: string, home: string = os.homedir()): strin
   const hash = crypto.createHash("sha256").update(dataDir).digest("hex").slice(0, 8);
   const fallback = path.join(home, `.skynet-pg-${hash}`);
   if (usableSocketDir(fallback)) return fallback;
-  throw new Error(`No usable Postgres socket folder: ${dir} and ${fallback} are too long for a Unix socket or contain %, +, & or #.`);
+  throw new Error(`No usable Postgres socket folder: ${dir} and ${fallback} are too long for a Unix socket or contain %, +, &, # or :.`);
 }
 
 /**
