@@ -266,6 +266,47 @@ def test_chat_keeps_the_newest_messages_and_clips_long_outputs(tmp_path: Path, m
     assert len(tool["output"]) == MAX_TOOL_CHARS + 1
 
 
+def test_chat_reads_only_new_lines_and_joins_a_late_tool_result(tmp_path: Path) -> None:
+    """A second chat call adds the appended messages, and a later result joins its earlier call."""
+    roots = fake_roots(tmp_path)
+    path = write_claude_session(
+        roots, 41, [_user("one"), _assistant({"type": "tool_use", "id": "t1", "name": "Bash", "input": {}})]
+    )
+    finder = CliSessions(roots, open_files=lambda pid: [])
+    first = finder.chat(CLAUDE, [41])
+    assert first is not None
+    assert first["messages"][1]["output"] is None
+
+    with path.open("a", encoding="utf-8") as chat:
+        chat.write(json.dumps(_user([{"type": "tool_result", "tool_use_id": "t1", "content": "done"}])) + "\n")
+        chat.write(json.dumps(_user("two")) + "\n")
+    second = finder.chat(CLAUDE, [41])
+
+    assert second is not None
+    assert second["total"] == 3
+    assert [m.get("text") or m.get("output") for m in second["messages"]] == ["one", "done", "two"]
+    assert first["messages"][1]["output"] is None
+
+
+def test_tool_calls_without_an_id_do_not_take_each_other_s_results(tmp_path: Path) -> None:
+    """A result with no id does not join a call with no id; it is dropped."""
+    roots = fake_roots(tmp_path)
+    write_claude_session(
+        roots,
+        41,
+        [
+            _assistant({"type": "tool_use", "name": "Read", "input": {}}),
+            _user([{"type": "tool_result", "content": "orphan"}]),
+            _assistant({"type": "tool_use", "name": "Bash", "input": {}}),
+        ],
+    )
+
+    chat = CliSessions(roots, open_files=lambda pid: []).chat(CLAUDE, [41])
+
+    assert chat is not None
+    assert [(m["name"], m["output"]) for m in chat["messages"]] == [("Read", None), ("Bash", None)]
+
+
 def _codex_rollout(roots: SessionRoots) -> Path:
     """Write a Codex rollout file and its thread name.
 

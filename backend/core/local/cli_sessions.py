@@ -14,9 +14,10 @@ from its own process list; no path ever comes from a client. The roots and
 the open-files lookup are injectable, so tests use temporary folders and
 fake processes.
 
-A chat file can hold hundreds of megabytes. The summary scan keeps its place
-per file and reads only new bytes on the next call, and the full chat keeps
-only the last :data:`MAX_CHAT_MESSAGES` messages with long texts clipped.
+A chat file can hold hundreds of megabytes. One scan per file keeps its place
+and reads only new bytes on the next call. It feeds both the summary and the
+full chat, which keeps only the last :data:`MAX_CHAT_MESSAGES` messages with
+long texts clipped.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import subprocess
 import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -101,13 +102,17 @@ class CliSession:
 
 @dataclass
 class _Scan:
-    """The running summary of one chat file, up to ``offset`` bytes."""
+    """The running summary and newest messages of one chat file, up to ``offset`` bytes."""
 
     offset: int = 0
     count: int = 0
     first_user: str | None = None
     title: str | None = None
     session_id: str | None = None
+    # A lambda, so the cap is read when the scan starts (tests lower it).
+    kept: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=MAX_CHAT_MESSAGES))
+    # The kept tool calls by id, so a later result can join its call.
+    calls: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -295,11 +300,11 @@ def _claude_messages(record: dict[str, Any]) -> list[dict[str, Any]]:
             if not (kind == "user" and _is_noise(block["text"])):
                 found.append(_text_message(kind, block["text"]))
         elif block_type == "tool_use":
-            found.append(_tool_call(str(block.get("id")), str(block.get("name") or ""), block.get("input")))
+            found.append(_tool_call(str(block.get("id") or ""), str(block.get("name") or ""), block.get("input")))
         elif block_type == "tool_result":
             found.append(
                 _tool_result(
-                    str(block.get("tool_use_id")), _block_text(block.get("content")), bool(block.get("is_error"))
+                    str(block.get("tool_use_id") or ""), _block_text(block.get("content")), bool(block.get("is_error"))
                 )
             )
     return found
@@ -327,12 +332,14 @@ def _codex_messages(record: dict[str, Any]) -> list[dict[str, Any]]:
             return []
         return [_text_message(str(role), text)] if text.strip() else []
     if kind == "function_call":
-        return [_tool_call(str(payload.get("call_id")), str(payload.get("name") or ""), payload.get("arguments"))]
+        return [_tool_call(str(payload.get("call_id") or ""), str(payload.get("name") or ""), payload.get("arguments"))]
     if kind == "custom_tool_call":
-        return [_tool_call(str(payload.get("call_id")), str(payload.get("name") or ""), payload.get("input"))]
+        return [_tool_call(str(payload.get("call_id") or ""), str(payload.get("name") or ""), payload.get("input"))]
     if kind in ("function_call_output", "custom_tool_call_output"):
         output = payload.get("output")
-        return [_tool_result(str(payload.get("call_id")), _block_text(output) if isinstance(output, list) else output)]
+        return [
+            _tool_result(str(payload.get("call_id") or ""), _block_text(output) if isinstance(output, list) else output)
+        ]
     return []
 
 
@@ -405,6 +412,34 @@ def _complete_lines(chat: BinaryIO, budget: int, scan: _Scan) -> Iterator[bytes]
         budget -= len(line)
         scan.offset += len(line)
         yield line
+
+
+def _keep(message: dict[str, Any], scan: _Scan) -> None:
+    """Add one chat message to the scan's newest messages.
+
+    A tool result joins its kept call and is not a message of its own. A
+    call or result with no id joins nothing.
+
+    Args:
+        message: A message from ``_claude_messages`` or ``_codex_messages``.
+        scan: The scan to update.
+    """
+    if message["role"] == "tool_result":
+        call = scan.calls.pop(message["id"], None) if message["id"] else None
+        if call is not None:
+            call["output"] = message["output"]
+            call["is_error"] = message["is_error"]
+            call["clipped"] = call["clipped"] or message["clipped"]
+        return
+    scan.count += 1
+    if message["role"] == "user":
+        scan.first_user = scan.first_user or message["text"]
+    if message["role"] == "tool" and message["id"]:
+        scan.calls[message["id"]] = message
+    kept = scan.kept
+    if len(kept) == kept.maxlen and kept[0]["role"] == "tool":
+        scan.calls.pop(kept[0]["id"], None)
+    kept.append(message)
 
 
 class CliSessions:
@@ -512,7 +547,7 @@ class CliSessions:
         return title
 
     def _scan(self, session: CliSession) -> _Scan:
-        """Bring the file's summary up to date, reading only the new bytes.
+        """Bring the file's scan up to date, reading only the new bytes.
 
         Args:
             session: The session.
@@ -535,11 +570,7 @@ class CliSessions:
                 for record in _records(_complete_lines(chat, size - scan.offset, scan), hints):
                     meta(record, scan)
                     for message in messages(record):
-                        # Count as chat() does: tool results join their calls.
-                        if message["role"] != "tool_result":
-                            scan.count += 1
-                        if message["role"] == "user":
-                            scan.first_user = scan.first_user or message["text"]
+                        _keep(message, scan)
             return scan
 
     def summary(self, cli: str, pids: Sequence[int]) -> dict[str, Any] | None:
@@ -590,28 +621,12 @@ class CliSessions:
         summary = self.summary(cli, pids)
         if summary is None:
             return None
-        messages = _claude_messages if session.cli == CLAUDE else _codex_messages
-        hints = _CLAUDE_HINTS[:2] if session.cli == CLAUDE else _CODEX_HINTS[:1]
-        kept: deque[dict[str, Any]] = deque(maxlen=MAX_CHAT_MESSAGES)
-        calls: dict[str, dict[str, Any]] = {}
-        total = 0
-        try:
-            with session.path.open("rb") as chat:
-                for record in _records(chat, hints):
-                    for message in messages(record):
-                        if message["role"] == "tool_result":
-                            call = calls.pop(message["id"], None)
-                            if call is not None:
-                                call["output"] = message["output"]
-                                call["is_error"] = message["is_error"]
-                                call["clipped"] = call["clipped"] or message["clipped"]
-                            continue
-                        if message["role"] == "tool":
-                            calls[message["id"]] = message
-                        if len(kept) == kept.maxlen and kept[0]["role"] == "tool":
-                            calls.pop(kept[0]["id"], None)
-                        kept.append(message)
-                        total += 1
-        except OSError:
-            return None
-        return {**summary, "cli": cli, "messages": list(kept), "total": total}
+        with self._lock:
+            # summary() just brought this scan up to date.
+            scan = self._scans.get(session.path)
+            if scan is None:
+                return None
+            # Copies, so a later scan that joins a tool result cannot change the reply.
+            kept = [dict(message) for message in scan.kept]
+            total = scan.count
+        return {**summary, "cli": cli, "messages": kept, "total": total}

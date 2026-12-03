@@ -95,7 +95,7 @@ export function CliChatView({ chat }: { chat: CliSessionChat }) {
         </p>
       )}
       {chat.messages.map((message, index) => (
-        <ChatMessage key={message.role === "tool" ? `tool:${message.id}` : `text:${index}`} message={message} />
+        <ChatMessage key={`${message.role}:${index}`} message={message} />
       ))}
     </div>
   );
