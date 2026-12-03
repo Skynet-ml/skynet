@@ -23,15 +23,19 @@ import {
 } from "../src/main/postgres";
 import { ensureSandboxImage, ImageMissingError } from "../src/main/sandbox-image";
 
+// Each fake call is a real process. On a loaded machine one call can take over a second, so the 5 s default budget is too small (SKY-876 review).
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /**
- * A fake `container` (and `docker`) CLI. It logs each call to calls.log and
+ * A fake `container` (and `docker`) CLI. It uses shell expansion instead of
+ * `basename`, so each call forks as few processes as possible. It logs each call to calls.log and
  * answers from files in the state dir, so a test sets the scene with files.
  */
 const FAKE = `#!/bin/sh
 S="$FAKE_STATE"
-printf '%s\\n' "$(basename "$0") $* pw=\${POSTGRES_PASSWORD:-} spw=\${SKYNET_PG_PASSWORD:-}" | tr -d '\\n' >> "$S/calls.log"; echo >> "$S/calls.log"
+printf '%s\\n' "\${0##*/} $* pw=\${POSTGRES_PASSWORD:-} spw=\${SKYNET_PG_PASSWORD:-}" | tr -d '\\n' >> "$S/calls.log"; echo >> "$S/calls.log"
 key() { echo "$1" | tr ':/' '__'; }
-case "$(basename "$0") $1 $2" in
+case "\${0##*/} $1 $2" in
   "container system status") [ -f "$S/running" ] && exit 0; echo "apiserver is not running" >&2; exit 1 ;;
   "container system start") [ -f "$S/start-fails" ] && { echo "kernel download failed" >&2; exit 1; }; touch "$S/running" ;;
   "container image inspect")
@@ -42,7 +46,7 @@ case "$(basename "$0") $1 $2" in
   "container list --all") cat "$S/list.json" ;;
   "container volume inspect") [ -f "$S/volume-$3" ] || exit 1 ;;
   "container volume delete") [ -f "$S/volume-delete-fails" ] && { echo "volume in use" >&2; exit 1; }; rm -f "$S/volume-$3" ;;
-  "container run"*) prev=""; for a in "$@"; do [ "$prev" = "-v" ] && touch "$S/volume-\${a%%:*}"; prev="$a"; done ;;
+  "container run"*) [ -f "$S/start-pg-fails" ] && { echo "no space" >&2; exit 1; }; prev=""; for a in "$@"; do [ "$prev" = "-v" ] && touch "$S/volume-\${a%%:*}"; prev="$a"; done ;;
   "container exec"*) [ -f "$S/restore-fails" ] && echo "$*" | grep -q pg_restore && { echo "restore broke" >&2; exit 1; }; exit 0 ;;
   "docker volume inspect") [ -f "$S/docker-volume" ] || exit 1 ;;
   "docker cp"*) echo dump > "$4" ;;
@@ -223,6 +227,8 @@ describe("Docker data copy", () => {
     expect(migrationPlan({ ...BASE, docker: NO_DOCKER })).toBe("copy_docker_missing");
     expect(migrationPlan({ ...BASE, docker: NO_DOCKER, warned: "copy_docker_missing" })).toBe("none");
     expect(migrationPlan({ ...BASE, docker: NO_DOCKER, earlierInstall: false })).toBe("none");
+    expect(migrationPlan({ ...BASE, docker: STOPPED, earlierInstall: false })).toBe("none");
+    expect(migrationPlan({ ...BASE, docker: RUNNING, earlierInstall: false })).toBe("copy");
   });
 
   it("dumps from Docker, restores into the VM, deletes the dump and writes the done marker", async () => {
@@ -282,7 +288,7 @@ describe("Docker data copy", () => {
     expect(done()).toBe(true);
   });
 
-  it("shows the stopped-Docker notice once, then starts empty and settles the copy", async () => {
+  it("stopped Docker after an earlier install: notice once, starts empty, and copies later when Docker runs", async () => {
     await expect(startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", true)).rejects.toMatchObject({
       kind: "copy_docker_stopped",
     });
@@ -290,7 +296,26 @@ describe("Docker data copy", () => {
     await startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", true);
     expect(log().some((c) => c.startsWith("container run"))).toBe(true);
     expect(log().some((c) => c.startsWith("docker"))).toBe(false);
+    expect(done()).toBe(false);
+    await startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", true);
+    expect(done()).toBe(false);
+    scene("docker-volume");
+    clearCalls();
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
+    expect(log()).toContain(`container volume delete ${PG_VOLUME}`);
+    expect(log().some((c) => c.includes("pg_restore"))).toBe(true);
     expect(done()).toBe(true);
+  });
+
+  it("gives a first install with stopped Docker no notice, and settles it before the start", async () => {
+    scene("start-pg-fails");
+    await expect(startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", false)).rejects.toThrow();
+    expect(done()).toBe(true);
+    fs.rmSync(path.join(dir, "start-pg-fails"));
+    // The failed first start created secrets, so the next launch looks like an earlier install.
+    await startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", true);
+    expect(fs.existsSync(path.join(dir, MIGRATE_WARNED_FILE))).toBe(false);
+    expect(log().some((c) => c.startsWith("docker"))).toBe(false);
   });
 
   it("without Docker after an earlier install: notice once, starts empty, and copies later when Docker runs", async () => {

@@ -146,30 +146,29 @@ export interface MigrationInput {
 /**
  * Decide the one-time copy from the Docker volume of earlier builds. A
  * running Docker gets a copy attempt (a no-op when Docker has no old volume).
- * An installed but stopped Docker, or a missing Docker after an earlier
- * install, gets its notice once; the next try starts without a copy.
+ * Without a running Docker, only an earlier install can have old data: it
+ * gets the notice for its Docker state once, and the next try starts empty.
  */
 export function migrationPlan(input: MigrationInput): MigrationPlan {
   if (input.override || input.done) return "none";
   if (input.docker.running) return "copy";
-  if (input.docker.path) return input.warned === "copy_docker_stopped" ? "none" : "copy_docker_stopped";
-  if (input.earlierInstall) return input.warned === "copy_docker_missing" ? "none" : "copy_docker_missing";
-  return "none";
+  if (!input.earlierInstall) return "none";
+  const notice: MigrationNotice = input.docker.path ? "copy_docker_stopped" : "copy_docker_missing";
+  return input.warned === notice ? "none" : notice;
 }
 
 /**
- * Whether a start without a copy settles the copy for good. After the
- * "Docker stopped" notice, Try again with Docker stopped means "start empty".
- * Without Docker after an earlier install, the copy stays open for a later
- * launch with Docker, as the notice says.
+ * Whether a start without a copy settles the copy for good. Only a first
+ * install settles: it has no old data. After an earlier install, the copy
+ * stays open for a later launch with Docker running, as the notices say.
  */
 export function settlesWithoutCopy(input: MigrationInput): boolean {
-  return !input.override && !input.done && (input.docker.path !== null || !input.earlierInstall);
+  return !input.override && !input.done && !input.earlierInstall;
 }
 
 const NOTICES: Record<MigrationNotice, string> = {
   copy_docker_stopped:
-    "Your earlier database is in Docker, and Docker is stopped. Start Docker Desktop and try again to copy it, or try again with Docker stopped to start empty.",
+    "Your earlier database is in Docker, and Docker is stopped. Start Docker Desktop and try again to copy it. Or try again with Docker stopped to start empty; a later launch with Docker running copies it and replaces the database you use until then.",
   copy_docker_missing:
     "Your earlier database is in Docker, and Docker is not installed. Try again to start empty. Install and start Docker Desktop later to copy it; the copy replaces the database you use until then.",
 };
@@ -303,6 +302,8 @@ export async function startPostgresWithMigration(
     writeMarker(warnedFile, plan);
     throw new MigrationNoticeError(plan);
   }
+  // Settle a first install before the start: it has no old data, and a failed first start must not turn it into an "earlier install" that gets a notice.
+  if (plan === "none" && settlesWithoutCopy(input)) writeMarker(doneFile, new Date().toISOString());
   const dumpDir = path.join(stateDir, "migrate");
   const dump = plan === "copy" && docker.status.path ? await dumpFromDocker({ docker: docker.status.path, env: docker.env }, dumpDir) : null;
   try {
@@ -323,5 +324,5 @@ export async function startPostgresWithMigration(
   } finally {
     if (dump) fs.rmSync(dumpDir, { recursive: true, force: true });
   }
-  if (plan === "copy" || settlesWithoutCopy(input)) writeMarker(doneFile, new Date().toISOString());
+  if (plan === "copy") writeMarker(doneFile, new Date().toISOString());
 }
