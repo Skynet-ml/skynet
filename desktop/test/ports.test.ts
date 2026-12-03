@@ -52,11 +52,10 @@ describe("findFreePort", () => {
 describe("allocatePorts", () => {
   it("uses the contract ranges", async () => {
     const plan = await allocatePorts(async () => true);
-    expect(plan).toEqual({ api: PORT_RANGES.api.start, frontend: PORT_RANGES.frontend.start, postgres: PORT_RANGES.postgres.start });
+    expect(plan).toEqual({ api: PORT_RANGES.api.start, frontend: PORT_RANGES.frontend.start });
     expect(PORT_RANGES).toEqual({
       api: { start: 48100, end: 48119 },
       frontend: { start: 48120, end: 48139 },
-      postgres: { start: 48140, end: 48159 },
     });
   });
 });

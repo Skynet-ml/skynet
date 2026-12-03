@@ -9,7 +9,6 @@ export interface PortRange {
 export const PORT_RANGES = {
   api: { start: 48100, end: 48119 },
   frontend: { start: 48120, end: 48139 },
-  postgres: { start: 48140, end: 48159 },
 } as const satisfies Record<string, PortRange>;
 
 export type PortProbe = (port: number, host: string) => Promise<boolean>;
@@ -43,12 +42,10 @@ export async function findFreePort(
 export interface PortPlan {
   api: number;
   frontend: number;
-  postgres: number;
 }
 
 export async function allocatePorts(probe?: PortProbe): Promise<PortPlan> {
-  const postgres = await findFreePort(PORT_RANGES.postgres, { probe });
   const api = await findFreePort(PORT_RANGES.api, { probe });
   const frontend = await findFreePort(PORT_RANGES.frontend, { probe });
-  return { api, frontend, postgres };
+  return { api, frontend };
 }

@@ -15,6 +15,7 @@ import {
   databaseUrl,
   MigrationNoticeError,
   OneTryChoice,
+  pgSocketDir,
   setShuttingDown,
   settleFirstInstall,
   startPostgresWithMigration,
@@ -295,7 +296,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   log(created ? "created new local secrets" : "reused local secrets");
   if (replacedLegacy) log("replaced the keychain-encrypted secrets.bin; Postgres gets the new password");
   const ports: PortPlan = await allocatePorts();
-  log(`ports api=${ports.api} frontend=${ports.frontend} postgres=${ports.postgres}`);
+  log(`ports api=${ports.api} frontend=${ports.frontend}`);
 
   step("runtime");
   const staged = stageRuntime();
@@ -321,8 +322,10 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   log(`hosted app ${hostedOrigin}`);
 
   step("postgres");
+  const socketDir = pgSocketDir(dataDir);
+  ensurePrivateDir(socketDir);
   postgresStarted = true;
-  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, ports.postgres, secrets.pgPassword, choice);
+  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, socketDir, secrets.pgPassword, choice);
 
   step("sandbox");
   const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
@@ -345,7 +348,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // never disagree.
     PORT: String(ports.api),
     WORKER_ENABLED: "true",
-    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, ports.postgres),
+    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     ALLOWED_ORIGINS: feOrigin,
     // The MCP OAuth authorize step sends the browser to this origin's

@@ -160,7 +160,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | -------- | --------------- |
 | API      | 48100~48119     |
 | 웹 앱    | 48120~48139     |
-| Postgres | 48140~48159     |
 
 앱은 데이터를 `~/Library/Application Support/Skynet`에 보관합니다. `logs/` 폴더에는 `desktop.log`, `api.log`, `frontend.log`, `migrate.log`, `sandbox-build.log`가 있습니다.
 
@@ -176,6 +175,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 ```bash
 /Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## 다음 단계

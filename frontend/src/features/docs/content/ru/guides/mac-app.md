@@ -160,7 +160,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | --------------- | ----------------- |
 | API             | 48100–48119       |
 | Веб-приложение  | 48120–48139       |
-| Postgres        | 48140–48159       |
 
 Приложение хранит данные в `~/Library/Application Support/Skynet`. В папке `logs/` находятся `desktop.log`, `api.log`, `frontend.log`, `migrate.log` и `sandbox-build.log`.
 
@@ -176,6 +175,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 ```bash
 /Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## Что дальше

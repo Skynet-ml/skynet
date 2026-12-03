@@ -160,7 +160,6 @@ Tüm yerel hizmetler yalnızca `127.0.0.1` üzerinde dinler:
 | ------------- | ----------------- |
 | API           | 48100 ile 48119   |
 | Web uygulaması | 48120 ile 48139  |
-| Postgres      | 48140 ile 48159   |
 
 Uygulama verilerini `~/Library/Application Support/Skynet` içinde tutar. `logs/` klasörü `desktop.log`, `api.log`, `frontend.log`, `migrate.log` ve `sandbox-build.log` dosyalarını içerir.
 
@@ -176,6 +175,7 @@ Uygulamadan çıktığınızda web uygulamasını, API'yi, Postgres'i ve tüm i�
 ```bash
 /Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## Sonraki adımlar
