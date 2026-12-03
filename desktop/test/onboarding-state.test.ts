@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { CliStatus, DockerStatus } from "../src/main/cli-detect";
+import type { CliStatus } from "../src/main/cli-detect";
+import type { RuntimeStatus } from "../src/main/container-runtime";
 import { computeOnboardingState, type Inputs } from "../src/main/supervisor";
 
 const NOW = new Date("2026-10-21T12:00:00Z");
-const DOCKER_OK: DockerStatus = { path: "/usr/local/bin/docker", running: true, error: null };
+const RUNTIME_OK: RuntimeStatus = { macos: "15.1.0", macosOk: true, path: "/Applications/Skynet.app/Contents/Resources/container/bin/container", running: true, error: null };
 
 function cli(id: CliStatus["id"], over: Partial<CliStatus> = {}): CliStatus {
   return {
@@ -23,7 +24,7 @@ const MISSING = { path: null, version: null, versionOk: false, loggedIn: null };
 
 function state(over: Partial<Inputs>) {
   return computeOnboardingState({
-    docker: DOCKER_OK,
+    runtime: RUNTIME_OK,
     clis: [cli("claude"), cli("codex", MISSING)],
     limits: {},
     now: NOW,
@@ -33,9 +34,10 @@ function state(over: Partial<Inputs>) {
 }
 
 describe("computeOnboardingState", () => {
-  it("asks for Docker first", () => {
-    expect(state({ docker: { path: null, running: false, error: null }, clis: [] }).kind).toBe("docker_missing");
-    expect(state({ docker: { path: "/x/docker", running: false, error: "no daemon" } }).kind).toBe("docker_stopped");
+  it("checks the container runtime first", () => {
+    expect(state({ runtime: { ...RUNTIME_OK, macos: "14.6.1", macosOk: false, path: null, running: false }, clis: [] }).kind).toBe("macos_too_old");
+    expect(state({ runtime: { ...RUNTIME_OK, path: null, running: false }, clis: [] }).kind).toBe("runtime_stopped");
+    expect(state({ runtime: { ...RUNTIME_OK, running: false, error: "kernel download failed" } }).kind).toBe("runtime_stopped");
   });
 
   it("asks for a CLI when none is installed", () => {

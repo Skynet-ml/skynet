@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Build steps for the desktop app.
 //   app:   compile main, preload and renderer into out/
-//   stack: stage the backend, the standalone frontend and a pinned uv binary into stage/
+//   stack: stage the backend, the standalone frontend, a pinned uv binary, the pinned
+//          Apple `container` CLI and the sandbox image (SKYNET_SANDBOX_IMAGE_DIR) into stage/
 //   dev:   build app, then rebuild on every save and run Electron (the app reloads itself)
 //   start: build app once, then run Electron
 // electron-builder copies stage/ into Skynet.app/Contents/Resources (see electron-builder.yml).
@@ -20,11 +21,19 @@ const stageDir = path.join(desktopDir, "stage");
 const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
 
 // uv is pinned by version and checksum; a release asset that changes upstream fails the build.
+// The app is arm64 only: Apple `container` needs Apple silicon.
 const UV_VERSION = "0.13.4";
-const UV_ASSETS = {
-  arm64: { triple: "aarch64-apple-darwin", sha256: "e0b1d4743ce64c55d9f0f4a444afa6b81125680070ee04e853fcd0f6c1ebf8f1" },
-  x64: { triple: "x86_64-apple-darwin", sha256: "7be2dcd316122f4b3e5a0a7889f6248266c14425374e105ff7dc9779184603a6" },
-};
+const UV_ASSET = { triple: "aarch64-apple-darwin", sha256: "e0b1d4743ce64c55d9f0f4a444afa6b81125680070ee04e853fcd0f6c1ebf8f1" };
+
+// Apple `container` is pinned the same way. Its installer pkg needs an admin
+// password (it installs to /usr/local as root), so the build expands the pkg
+// and the app ships the payload: the CLI, the API server and the plugins that
+// `run`, images and networking need. The build, builder and cluster plugins
+// stay out (about 290 MB). Apple's signatures stay (electron-builder.yml signIgnore),
+// because the runtime and network plugins carry the virtualization entitlement.
+const CONTAINER_VERSION = "1.7.1";
+const CONTAINER_PKG_SHA256 = "b6739caf3d47ca53a78f1a7edf32521420a75c7941838c3cefa75f30b80f5a97";
+const CONTAINER_PLUGINS = ["container-core-images", "container-network-vmnet", "container-runtime-linux", "machine-apiserver"];
 
 const FONT_FILES = [
   "onest-latin-wght-normal.woff2",
@@ -187,33 +196,82 @@ function stageFrontend() {
   console.log("staged frontend");
 }
 
-function stageUv() {
-  // electron-builder.yml always builds arm64 and x64, so each app needs its own uv.
-  for (const arch of Object.keys(UV_ASSETS)) {
-    const asset = UV_ASSETS[arch];
-    if (!asset) throw new Error(`no uv asset for arch ${arch}`);
-    const dest = path.join(stageDir, "uv", arch);
-    fs.mkdirSync(dest, { recursive: true });
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-uv-"));
-    const archive = path.join(tmp, "uv.tar.gz");
-    const url = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${asset.triple}.tar.gz`;
-    run("curl", ["-fsSL", "--retry", "3", "-o", archive, url]);
-    const digest = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
-    if (digest !== asset.sha256) throw new Error(`uv ${arch} checksum mismatch: ${digest}`);
-    run("tar", ["-xzf", archive, "-C", tmp]);
-    fs.copyFileSync(path.join(tmp, `uv-${asset.triple}`, "uv"), path.join(dest, "uv"));
-    fs.chmodSync(path.join(dest, "uv"), 0o755);
-    fs.rmSync(tmp, { recursive: true, force: true });
-    console.log(`staged uv ${UV_VERSION} (${arch})`);
-  }
+async function sha256File(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
 }
 
-function stageStack() {
+async function stageUv() {
+  const dest = path.join(stageDir, "uv");
+  fs.mkdirSync(dest, { recursive: true });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-uv-"));
+  const archive = path.join(tmp, "uv.tar.gz");
+  const url = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${UV_ASSET.triple}.tar.gz`;
+  run("curl", ["-fsSL", "--retry", "3", "-o", archive, url]);
+  const digest = await sha256File(archive);
+  if (digest !== UV_ASSET.sha256) throw new Error(`uv checksum mismatch: ${digest}`);
+  run("tar", ["-xzf", archive, "-C", tmp]);
+  fs.copyFileSync(path.join(tmp, `uv-${UV_ASSET.triple}`, "uv"), path.join(dest, "uv"));
+  fs.chmodSync(path.join(dest, "uv"), 0o755);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log(`staged uv ${UV_VERSION}`);
+}
+
+/** Stage stage/container/{bin,libexec}: the app runs container/bin/container, which finds its plugins in ../libexec. */
+async function stageContainer() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-container-"));
+  const pkgFile = path.join(tmp, "container.pkg");
+  const url = `https://github.com/apple/container/releases/download/${CONTAINER_VERSION}/container-${CONTAINER_VERSION}-installer-signed.pkg`;
+  run("curl", ["-fsSL", "--retry", "3", "-o", pkgFile, url]);
+  const digest = await sha256File(pkgFile);
+  if (digest !== CONTAINER_PKG_SHA256) throw new Error(`container ${CONTAINER_VERSION} checksum mismatch: ${digest}`);
+  const expanded = path.join(tmp, "x");
+  run("pkgutil", ["--expand-full", pkgFile, expanded]);
+  const payload = path.join(expanded, "Payload");
+  const dest = path.join(stageDir, "container");
+  // ditto keeps modes and Apple's code signatures intact.
+  for (const bin of ["container", "container-apiserver"]) {
+    run("ditto", [path.join(payload, "bin", bin), path.join(dest, "bin", bin)]);
+  }
+  for (const plugin of CONTAINER_PLUGINS) {
+    const rel = path.join("libexec", "container", "plugins", plugin);
+    run("ditto", [path.join(payload, rel), path.join(dest, rel)]);
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log(`staged container ${CONTAINER_VERSION}`);
+}
+
+/**
+ * Stage the sandbox image that scripts/build-sandbox-image.mjs wrote (CI
+ * passes it as an artifact). Without SKYNET_SANDBOX_IMAGE_DIR the app still
+ * builds, and its onboarding reports the missing image.
+ */
+async function stageSandboxImage() {
+  const src = process.env.SKYNET_SANDBOX_IMAGE_DIR;
+  if (!src) {
+    console.warn("SKYNET_SANDBOX_IMAGE_DIR is not set: this build has no sandbox image, and jobs cannot run");
+    return;
+  }
+  const info = JSON.parse(fs.readFileSync(path.join(src, "image.json"), "utf8"));
+  const tar = path.join(src, "image.tar");
+  const digest = await sha256File(tar);
+  if (digest !== info.tarSha256) throw new Error(`sandbox image tar checksum mismatch: ${digest}, expected ${info.tarSha256}`);
+  const dest = path.join(stageDir, "sandbox-image");
+  fs.mkdirSync(dest, { recursive: true });
+  fs.copyFileSync(tar, path.join(dest, "image.tar"));
+  fs.writeFileSync(path.join(dest, "image.json"), `${JSON.stringify(info, null, 2)}\n`);
+  console.log(`staged sandbox image ${info.reference} (${info.digest})`);
+}
+
+async function stageStack() {
   fs.rmSync(stageDir, { recursive: true, force: true });
   fs.mkdirSync(stageDir, { recursive: true });
   stageBackend();
   stageFrontend();
-  stageUv();
+  await stageUv();
+  await stageContainer();
+  await stageSandboxImage();
   // The app copies the bundle into Application Support once per bundle id.
   let commit = "nogit";
   try {
@@ -226,7 +284,7 @@ function stageStack() {
 
 const mode = process.argv[2];
 if (mode === "app") await buildApp();
-else if (mode === "stack") stageStack();
+else if (mode === "stack") await stageStack();
 else if (mode === "dev") await dev();
 else if (mode === "start") await start();
 else {

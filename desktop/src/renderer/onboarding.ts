@@ -4,8 +4,9 @@ import { formatClock, runningView, stepPhase, stepTime as formatStepTime, totalE
 
 type Kind =
   | "checking"
-  | "docker_missing"
-  | "docker_stopped"
+  | "macos_too_old"
+  | "runtime_stopped"
+  | "image_missing"
   | "no_cli"
   | "cli_too_old"
   | "not_logged_in"
@@ -29,7 +30,7 @@ interface Cli {
 interface State {
   kind: Kind;
   clis: Cli[];
-  docker: { path: string | null; running: boolean; error: string | null } | null;
+  runtime: { macos: string; macosOk: boolean; path: string | null; running: boolean; error: string | null } | null;
   resetAt?: string;
   limitMessage?: string;
   step?: string;
@@ -46,7 +47,6 @@ interface Bridge {
   fit(height: number): Promise<void>;
   openLogs(): Promise<void>;
   copyLogs(): Promise<void>;
-  openDockerDownload(): Promise<void>;
   signIn(): Promise<void>;
   onState(listener: (state: State) => void): () => void;
 }
@@ -169,16 +169,16 @@ function errorBox(error: string, bridge: Bridge): HTMLElement {
 type RowStatus = "ok" | "fail" | "active" | "pending";
 
 const CHECK_ORDER: Kind[][] = [
-  ["docker_missing", "docker_stopped"],
+  ["macos_too_old", "runtime_stopped"],
   ["no_cli", "cli_too_old"],
   ["not_logged_in"],
   ["rate_capped"],
-  ["starting", "error"],
+  ["starting", "error", "image_missing"],
   ["sign_in", "ready"],
 ];
 
 function rowStatuses(state: State): { key: string; status: RowStatus }[] {
-  const keys = ["check.docker", "check.cli", "check.login", "check.limits", "check.stack", "check.account"];
+  const keys = ["check.runtime", "check.cli", "check.login", "check.limits", "check.stack", "check.account"];
   const at = CHECK_ORDER.findIndex((kinds) => kinds.includes(state.kind));
   return keys.map((key, i) => {
     if (state.kind === "checking") return { key, status: i === 0 ? "active" : "pending" };
@@ -278,11 +278,16 @@ function panelBody(state: State): Node[] {
   switch (state.kind) {
     case "checking":
       break;
-    case "docker_missing":
-      nodes.push(actions(button(t("docker_missing.action"), "primary", () => void bridge.openDockerDownload()), button(t("action.recheck"), "secondary", () => void bridge.recheck())));
+    case "macos_too_old":
+      if (state.runtime?.macos) nodes.push(el("pre", { className: "detail", text: `macOS ${state.runtime.macos}`, dir: "ltr" }));
+      nodes.push(actions(recheck));
       break;
-    case "docker_stopped":
-      if (state.docker?.error) nodes.push(el("pre", { className: "detail", text: state.docker.error, dir: "ltr" }));
+    case "runtime_stopped":
+      if (state.runtime?.error) nodes.push(el("pre", { className: "detail", text: state.runtime.error, dir: "ltr" }));
+      nodes.push(actions(recheck));
+      break;
+    case "image_missing":
+      nodes.push(errorBox(state.error ?? "", bridge));
       nodes.push(actions(recheck));
       break;
     case "no_cli":

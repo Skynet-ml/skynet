@@ -26,7 +26,7 @@ export const UPGRADE_COMMANDS: Record<CliId, string> = {
   codex: "npm install -g @openai/codex@latest",
 };
 
-/** When set, every binary (docker and the CLIs) is looked up only in this directory. */
+/** When set, every binary (container, docker and the CLIs) is looked up only in this directory. */
 export const FAKE_CLI_DIR_ENV = "SKYNET_DESKTOP_FAKE_CLI_DIR";
 
 const PROBE_TIMEOUT_MS = 15_000;
@@ -43,6 +43,7 @@ export interface CliStatus {
   upgradeCommand: string;
 }
 
+/** Docker is optional now: the app uses it only for the one-time copy of the old database. */
 export interface DockerStatus {
   path: string | null;
   running: boolean;
@@ -111,6 +112,12 @@ export function findExecutable(name: string, dirs: string[]): string | null {
     }
   }
   return null;
+}
+
+/** The `container` CLI: the bundled one, or a fake from the fake directory. */
+export function containerBin(bundled: string, env: NodeJS.ProcessEnv = process.env): string {
+  const fake = env[FAKE_CLI_DIR_ENV];
+  return fake ? path.join(fake, "container") : bundled;
 }
 
 /** The PATH children see: the fake dir first when it is set, so fakes win over real installs. */

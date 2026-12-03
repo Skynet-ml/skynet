@@ -1,0 +1,160 @@
+import fs from "node:fs";
+import path from "node:path";
+import { runCommand } from "./supervisor";
+
+/**
+ * Apple `container` runs each Linux container in its own lightweight VM. It
+ * needs macOS 15 or later on Apple silicon. The app bundles the CLI and its
+ * plugins (scripts/bundle-resources.mjs), so the user installs nothing and
+ * needs no admin password.
+ */
+export const MIN_MACOS_MAJOR = 15;
+
+/** The backend's sandbox labels (backend/core/sandbox/providers/apple_container.py). */
+export const JOB_LABEL = "skynet.job";
+export const SANDBOX_LABEL = "skynet";
+export const SANDBOX_LABEL_VALUE = "sandbox";
+
+export interface RuntimeCtx {
+  bin: string;
+  env: Record<string, string>;
+}
+
+export interface RuntimeStatus {
+  /** macOS version, e.g. "15.1.0". */
+  macos: string;
+  macosOk: boolean;
+  /** The bundled `container` CLI, or null when the bundle has none. */
+  path: string | null;
+  running: boolean;
+  error: string | null;
+}
+
+/** The bundled CLI. The install root is two levels up, so the plugins in ../libexec are found. */
+export function bundledContainerBin(resourcesDir: string): string {
+  return path.join(resourcesDir, "container", "bin", "container");
+}
+
+export function macosMajor(version: string): number {
+  const major = Number.parseInt(version.split(".")[0] ?? "", 10);
+  return Number.isFinite(major) ? major : 0;
+}
+
+function isExecutable(file: string): boolean {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function lastLine(text: string): string {
+  return text.trim().split("\n").filter(Boolean).pop() ?? "unknown error";
+}
+
+async function systemRunning(ctx: RuntimeCtx): Promise<{ running: boolean; error: string | null }> {
+  const res = await runCommand(ctx.bin, ["system", "status"], { env: ctx.env, timeoutMs: 30_000 });
+  return res.code === 0 ? { running: true, error: null } : { running: false, error: lastLine(res.stderr || res.stdout) };
+}
+
+/**
+ * Check macOS, then the bundled CLI, then start the container system when it
+ * does not run. `system start` registers a launchd agent for the current user,
+ * so it needs no admin password. On the first start it downloads the Linux
+ * kernel and the init image, so the first start needs the network.
+ */
+export async function ensureRuntime(bin: string, macos: string, env: Record<string, string>, log?: fs.WriteStream): Promise<RuntimeStatus> {
+  const base = { macos, macosOk: macosMajor(macos) >= MIN_MACOS_MAJOR };
+  if (!base.macosOk) return { ...base, path: null, running: false, error: null };
+  if (!isExecutable(bin)) return { ...base, path: null, running: false, error: null };
+  const ctx = { bin, env };
+  const before = await systemRunning(ctx);
+  if (before.running) return { ...base, path: bin, ...before };
+  const start = await runCommand(bin, ["system", "start", "--enable-kernel-install"], { env, timeoutMs: 20 * 60_000, log });
+  if (start.code !== 0) return { ...base, path: bin, running: false, error: lastLine(start.stderr || start.stdout) };
+  return { ...base, path: bin, ...(await systemRunning(ctx)) };
+}
+
+/** The index digest (`sha256:...`) of a loaded image, or null when it is not loaded. */
+export async function imageDigest(ctx: RuntimeCtx, reference: string): Promise<string | null> {
+  const res = await runCommand(ctx.bin, ["image", "inspect", reference], { env: ctx.env, timeoutMs: 60_000 });
+  if (res.code !== 0) return null;
+  try {
+    const images = JSON.parse(res.stdout) as { configuration?: { descriptor?: { digest?: unknown } } }[];
+    const digest = images[0]?.configuration?.descriptor?.digest;
+    return typeof digest === "string" && /^sha256:[0-9a-f]{64}$/.test(digest) ? digest : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadImage(ctx: RuntimeCtx, tarFile: string, log?: fs.WriteStream): Promise<void> {
+  const res = await runCommand(ctx.bin, ["image", "load", "-i", tarFile], { env: ctx.env, timeoutMs: 60 * 60_000, log });
+  if (res.code !== 0) throw new Error(`container image load failed: ${lastLine(res.stderr || res.stdout)}`);
+}
+
+/** Every image reference, short form (`name:tag`, no `docker.io/library/`). */
+export async function listImages(ctx: RuntimeCtx): Promise<string[]> {
+  const res = await runCommand(ctx.bin, ["image", "list", "--quiet"], { env: ctx.env, timeoutMs: 60_000 });
+  return res.code === 0 ? res.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+}
+
+export async function deleteImages(ctx: RuntimeCtx, references: string[]): Promise<void> {
+  if (references.length) await runCommand(ctx.bin, ["image", "delete", ...references], { env: ctx.env, timeoutMs: 120_000 });
+}
+
+export async function volumeExists(ctx: RuntimeCtx, name: string): Promise<boolean> {
+  const res = await runCommand(ctx.bin, ["volume", "inspect", name], { env: ctx.env, timeoutMs: 30_000 });
+  return res.code === 0;
+}
+
+export async function deleteVolume(ctx: RuntimeCtx, name: string): Promise<void> {
+  await runCommand(ctx.bin, ["volume", "delete", name], { env: ctx.env, timeoutMs: 60_000 });
+}
+
+export async function stopContainer(ctx: RuntimeCtx, name: string): Promise<void> {
+  await runCommand(ctx.bin, ["stop", name], { env: ctx.env, timeoutMs: 60_000 });
+}
+
+export async function deleteContainers(ctx: RuntimeCtx, ids: string[]): Promise<void> {
+  if (ids.length) await runCommand(ctx.bin, ["delete", "--force", ...ids], { env: ctx.env, timeoutMs: 120_000 });
+}
+
+interface ListedContainer {
+  id?: unknown;
+  configuration?: { id?: unknown; labels?: unknown };
+}
+
+/** True for a VM the backend started for a job. */
+export function isSandbox(labels: Record<string, unknown>): boolean {
+  return JOB_LABEL in labels || labels[SANDBOX_LABEL] === SANDBOX_LABEL_VALUE;
+}
+
+/**
+ * The ids of every job VM, running or stopped. The CLI has no label filter,
+ * so the list is filtered here.
+ */
+export async function listSandboxes(ctx: RuntimeCtx): Promise<string[]> {
+  const res = await runCommand(ctx.bin, ["list", "--all", "--format", "json"], { env: ctx.env, timeoutMs: 30_000 });
+  if (res.code !== 0) return [];
+  let items: ListedContainer[];
+  try {
+    items = JSON.parse(res.stdout) as ListedContainer[];
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(items)) return [];
+  const ids: string[] = [];
+  for (const item of items) {
+    const labels = item?.configuration?.labels;
+    const id = item?.configuration?.id ?? item?.id;
+    if (typeof id === "string" && labels && typeof labels === "object" && isSandbox(labels as Record<string, unknown>)) ids.push(id);
+  }
+  return ids;
+}
+
+/** Stop and delete every job VM. */
+export async function removeSandboxes(ctx: RuntimeCtx): Promise<void> {
+  await deleteContainers(ctx, await listSandboxes(ctx));
+}
