@@ -102,3 +102,7 @@ AGENTS.local.md
 
 # Generated at frontend build time by scripts/generate-third-party-licenses.mjs
 frontend/public/THIRD_PARTY_LICENSES.txt
+
+# Impeccable design hook: personal consent and session cache stay local.
+.impeccable/config.local.json
+.impeccable/hook.cache.json
