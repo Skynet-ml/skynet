@@ -29,11 +29,9 @@ CONTAINER_UNAVAILABLE = "The local container runtime is not running. Restart the
 # artifact app that asks for open egress. If the provider ever loses one of
 # the two modes, the runtime reports not ready and ``open`` refuses every box
 # on it, also for callers that never ask for availability (see
-# ``container_jobs_refused_reason``). Known gaps: the runtime catalog label in
-# ``execution_runtimes.py`` (SKY-1129), and the local sweep (``sweep.py``
-# ``stop_job_sandboxes``, ``engine.py``), which removes only Docker boxes
-# (SKY-1128). Until SKY-1128, a box of a killed worker stays until its
-# lifetime ends.
+# ``container_jobs_refused_reason``). The local sweep (``sweep.py``) stops
+# these boxes when a run ends and removes orphans when a worker starts
+# (SKY-1128).
 LOCAL_JOB_NETWORK_MODES = frozenset({NetworkMode.DENY_ALL, NetworkMode.ALLOWLIST})
 CONTAINER_NETWORK_UNSUPPORTED = (
     "The local container sandbox cannot run jobs. It needs the deny-all and allowlist network modes."
