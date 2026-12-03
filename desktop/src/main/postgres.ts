@@ -161,17 +161,19 @@ export class OneTryChoice {
   private value: CopyChoice | null = null;
 
   /**
-   * Store the answer when the copy_ask screen shows.
+   * Store the answer when the copy_ask screen shows and no try runs.
    *
    * Args:
    *   kind: The onboarding screen that shows now.
+   *   busy: True while a try runs. That try took its answer already, so a
+   *     stored answer would wait for a later try.
    *   choice: The answer from the renderer.
    *
    * Returns:
    *   True when the answer is stored.
    */
-  offer(kind: string, choice: unknown): boolean {
-    if (kind !== "copy_ask" || (choice !== "keep" && choice !== "replace")) return false;
+  offer(kind: string, busy: boolean, choice: unknown): boolean {
+    if (busy || kind !== "copy_ask" || (choice !== "keep" && choice !== "replace")) return false;
     this.value = choice;
     return true;
   }
@@ -191,15 +193,32 @@ export class MigrationNoticeError extends Error {
   }
 }
 
-/** Write a marker file and flush it to disk, so a power loss cannot undo it. */
+/** Flush a folder's entries to disk, so a new or renamed file in it survives a power loss. */
+function syncDir(dir: string): void {
+  const fd = fs.openSync(dir, "r");
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Write a marker file and flush it to disk, so a power loss cannot undo it.
+ * The text goes to a temporary file that is renamed into place, so a power
+ * loss never leaves a marker that exists but is empty.
+ */
 function writeMarker(file: string, text: string): void {
-  const fd = fs.openSync(file, "w", 0o600);
+  const temp = `${file}.tmp`;
+  const fd = fs.openSync(temp, "w", 0o600);
   try {
     fs.writeSync(fd, text);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
+  fs.renameSync(temp, file);
+  syncDir(path.dirname(file));
 }
 
 /**
@@ -323,12 +342,7 @@ async function backupDatabase(ctx: RuntimeCtx, file: string): Promise<void> {
   } finally {
     fs.closeSync(fd);
   }
-  const dirFd = fs.openSync(path.dirname(file), "r");
-  try {
-    fs.fsyncSync(dirFd);
-  } finally {
-    fs.closeSync(dirFd);
-  }
+  syncDir(path.dirname(file));
   await runCommand(ctx.bin, ["exec", PG_CONTAINER, "rm", "-f", `/tmp/${BACKUP_NAME}`], { env: ctx.env, timeoutMs: 30_000 });
 }
 
@@ -348,7 +362,11 @@ async function copyIntoNewVolume(ctx: RuntimeCtx, docker: DockerCtx, stateDir: s
   const dumpDir = path.join(stateDir, "migrate");
   try {
     const dump = await dumpFromDocker(docker, dumpDir);
-    if (await volumeExists(ctx, volume)) await dropVolume(ctx, volume);
+    if (await volumeExists(ctx, volume)) {
+      // After an empty start the volume can hold the user's only copy of new data: ask, never drop it.
+      if (fs.existsSync(path.join(stateDir, EMPTY_START_FILE))) throw new MigrationNoticeError("copy_ask");
+      await dropVolume(ctx, volume);
+    }
     try {
       await startPostgres(ctx, port, password);
       await restoreDump(ctx, dump);
@@ -362,8 +380,21 @@ async function copyIntoNewVolume(ctx: RuntimeCtx, docker: DockerCtx, stateDir: s
   }
 }
 
-/** Put a backup into a new, empty volume and leave Postgres running on it. */
+/**
+ * Put a backup into a new, empty volume and leave Postgres running on it.
+ *
+ * Raises:
+ *   Error: Before anything is deleted, when the backup is not a file with data.
+ */
 async function putBackBackup(ctx: RuntimeCtx, port: number, password: string, backup: string): Promise<void> {
+  let size = 0;
+  try {
+    const stat = fs.statSync(backup);
+    if (stat.isFile()) size = stat.size;
+  } catch {
+    // A missing backup has size 0.
+  }
+  if (!backup || size === 0) throw new Error(`no backup file with data at "${backup}", so Skynet kept the current database`);
   await stopPostgres(ctx);
   await deleteVolume(ctx, pgVolume()).catch(() => undefined);
   await startPostgres(ctx, port, password);
@@ -435,7 +466,8 @@ export async function startPostgresWithMigration(
       try {
         await putBackBackup(ctx, port, password, backup);
       } catch (err) {
-        throw new Error(`An earlier replace of the database stopped half way, and putting back the database failed (${(err as Error).message}). The backup is at ${backup}.`);
+        const where = backup ? `The backup is at ${backup}.` : `Your backups are in ${path.join(stateDir, BACKUP_DIR)}.`;
+        throw new Error(`An earlier replace of the database stopped half way, and putting back the database failed (${(err as Error).message}). ${where}`);
       }
       fs.rmSync(pendingFile, { force: true });
       throw new Error(`An earlier replace of the database stopped half way, so Skynet put back your database from the backup at ${backup}. Try again to continue.`);

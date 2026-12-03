@@ -9,6 +9,7 @@ import {
   listSandboxes,
   macosMajor,
   removeSandboxes,
+  volumeExists,
   type RuntimeCtx,
 } from "../src/main/container-runtime";
 import {
@@ -49,7 +50,10 @@ case "\${0##*/} $1 $2" in
   "container image load") cp "$S/load-digest" "$S/image-$(key "$(cat "$S/load-ref")")" ;;
   "container image list") cat "$S/images" 2>/dev/null ;;
   "container list --all") cat "$S/list.json" ;;
-  "container volume inspect") [ -f "$S/volume-$3" ] || exit 1 ;;
+  "container volume inspect")
+    [ -f "$S/volume-inspect-fails" ] && { echo 'Error: internalError: "XPC connection error"' >&2; exit 1; }
+    [ -f "$S/volume-hidden-once" ] && { rm -f "$S/volume-hidden-once"; echo "Error: notFound: \"volume not found: $3\"" >&2; exit 1; }
+    [ -f "$S/volume-$3" ] || { echo "Error: notFound: \"volume not found: $3\"" >&2; exit 1; } ;;
   "container volume delete") [ -f "$S/volume-delete-fails" ] && { echo "volume in use" >&2; exit 1; }; rm -f "$S/volume-$3" ;;
   "container run"*) [ -f "$S/start-pg-fails" ] && { echo "no space" >&2; exit 1; }; prev=""; for a in "$@"; do [ "$prev" = "-v" ] && touch "$S/volume-\${a%%:*}"; prev="$a"; done ;;
   "container exec"*)
@@ -215,6 +219,16 @@ describe("Postgres VM", () => {
   });
 });
 
+describe("volumeExists", () => {
+  it("answers no only on the CLI's not-found answer, and throws on any other failure", async () => {
+    expect(await volumeExists(ctx, "vol")).toBe(false);
+    fs.writeFileSync(path.join(dir, "volume-vol"), "");
+    expect(await volumeExists(ctx, "vol")).toBe(true);
+    fs.writeFileSync(path.join(dir, "volume-inspect-fails"), "");
+    await expect(volumeExists(ctx, "vol")).rejects.toThrow(/volume inspect vol failed: .*XPC connection error/);
+  });
+});
+
 describe("Docker data copy", () => {
   const running = () => ({ status: { path: docker, running: true, error: null }, env: ctx.env });
   const stopped = () => ({ status: { path: docker, running: false, error: "no daemon" }, env: ctx.env });
@@ -238,6 +252,7 @@ describe("Docker data copy", () => {
     await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toMatchObject({ kind: "copy_docker_missing" });
     await startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null);
     expect(fs.existsSync(path.join(dir, EMPTY_START_FILE))).toBe(true);
+    expect(fs.readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
     expect(done()).toBe(false);
     scene("docker-volume");
     clearCalls();
@@ -376,6 +391,25 @@ describe("Docker data copy", () => {
     expect(done()).toBe(false);
   });
 
+  it("after an empty start, deletes nothing when the volume check fails for another reason", async () => {
+    await emptyStart();
+    scene("volume-inspect-fails");
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toThrow(/volume inspect .* failed: .*XPC connection error/);
+    expect(log().some((c) => c.includes("volume delete") || c.includes("pg_restore") || c.startsWith("container run"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, `volume-${PG_VOLUME}`))).toBe(true);
+    expect(done()).toBe(false);
+  });
+
+  it("after an empty start, asks instead of dropping a volume that shows up during the copy", async () => {
+    await emptyStart();
+    scene("volume-hidden-once");
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toMatchObject({ kind: "copy_ask" });
+    expect(log().some((c) => c.includes("volume delete") || c.includes("pg_restore"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, `volume-${PG_VOLUME}`))).toBe(true);
+    expect(fs.existsSync(path.join(dir, "migrate"))).toBe(false);
+    expect(done()).toBe(false);
+  });
+
   it("keeps the current database on Keep, and never asks again", async () => {
     await emptyStart();
     await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "keep");
@@ -466,13 +500,31 @@ describe("Docker data copy", () => {
 
   it("keeps the pending marker and names the backup when the launch cannot put it back", async () => {
     await emptyStart();
-    fs.writeFileSync(path.join(dir, REPLACE_PENDING_FILE), "/data/backups/before-docker-copy-x.dump");
+    const backup = path.join(dir, "before-docker-copy-x.dump");
+    fs.writeFileSync(backup, "backup");
+    fs.writeFileSync(path.join(dir, REPLACE_PENDING_FILE), backup);
     scene("restore-fails");
     await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toThrow(
-      /putting back the database failed .*The backup is at \/data\/backups\/before-docker-copy-x\.dump/,
+      new RegExp(`putting back the database failed .*The backup is at ${backup}\\.`),
     );
     expect(pending()).toBe(true);
     expect(done()).toBe(false);
+  });
+
+  it.each([
+    ["an empty pending marker", () => "", /Your backups are in /],
+    ["a moved backup", () => path.join(dir, "moved.dump"), /no backup file with data .*moved\.dump/],
+    ["an empty backup", () => {
+      fs.writeFileSync(path.join(dir, "empty.dump"), "");
+      return path.join(dir, "empty.dump");
+    }, /no backup file with data .*empty\.dump/],
+  ])("keeps the current volume when the launch finds %s", async (_name, backup, message) => {
+    await emptyStart();
+    fs.writeFileSync(path.join(dir, REPLACE_PENDING_FILE), backup());
+    await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toThrow(message);
+    expect(log().some((c) => c.startsWith("container stop") || c.includes("volume delete") || c.startsWith("container run"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, `volume-${PG_VOLUME}`))).toBe(true);
+    expect(pending()).toBe(true);
   });
 
   it("drops the pending marker of a replace that was settled already", async () => {
@@ -496,16 +548,23 @@ describe("Docker data copy", () => {
 describe("OneTryChoice", () => {
   it("takes an answer only on the copy_ask screen", () => {
     const choice = new OneTryChoice();
-    expect(choice.offer("starting", "replace")).toBe(false);
-    expect(choice.offer("copy_ask", "drop")).toBe(false);
+    expect(choice.offer("starting", false, "replace")).toBe(false);
+    expect(choice.offer("copy_ask", false, "drop")).toBe(false);
     expect(choice.take()).toBeNull();
-    expect(choice.offer("copy_ask", "replace")).toBe(true);
+    expect(choice.offer("copy_ask", false, "replace")).toBe(true);
     expect(choice.take()).toBe("replace");
+  });
+
+  it("refuses an answer while a try runs, so no answer waits for a later try", () => {
+    // The catch shows copy_ask before stopStack ends, while the try is still busy.
+    const choice = new OneTryChoice();
+    expect(choice.offer("copy_ask", true, "replace")).toBe(false);
+    expect(choice.take()).toBeNull();
   });
 
   it("gives the answer to one try only", () => {
     const choice = new OneTryChoice();
-    choice.offer("copy_ask", "replace");
+    choice.offer("copy_ask", false, "replace");
     // A try that stops before the postgres step still used the answer.
     choice.take();
     expect(choice.take()).toBeNull();

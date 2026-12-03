@@ -219,9 +219,9 @@ function stageRuntime(): { backendDir: string; frontendDir: string; bundleId: st
 }
 
 async function check(): Promise<void> {
+  if (busy) return;
   // The copy_ask answer counts for this try only, also when the try stops before the postgres step.
   const choice = copyChoice.take();
-  if (busy) return;
   busy = true;
   try {
     if (!sweptOrphans) {
@@ -771,7 +771,7 @@ ipcMain.handle("onboarding:recheck", () => {
   void check();
 });
 ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
-  if (copyChoice.offer(state.kind, choice)) void check();
+  if (copyChoice.offer(state.kind, busy, choice)) void check();
 });
 ipcMain.handle("onboarding:continue", () => {
   acceptedRateCap = true;

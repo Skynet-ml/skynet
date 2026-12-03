@@ -104,9 +104,26 @@ export async function deleteImages(ctx: RuntimeCtx, references: string[]): Promi
   if (references.length) await runCommand(ctx.bin, ["image", "delete", ...references], { env: ctx.env, timeoutMs: 120_000 });
 }
 
+/**
+ * Check whether a volume exists.
+ *
+ * Args:
+ *   ctx: The container CLI and its environment.
+ *   name: The volume name.
+ *
+ * Returns:
+ *   True when the volume exists. False only on the CLI's explicit
+ *   "volume not found" answer.
+ *
+ * Raises:
+ *   Error: On any other CLI failure, because a caller that read it as "no
+ *   volume" could replace a database that holds the user's data.
+ */
 export async function volumeExists(ctx: RuntimeCtx, name: string): Promise<boolean> {
   const res = await runCommand(ctx.bin, ["volume", "inspect", name], { env: ctx.env, timeoutMs: 30_000 });
-  return res.code === 0;
+  if (res.code === 0) return true;
+  if (/volume not found/i.test(`${res.stderr}\n${res.stdout}`)) return false;
+  throw new Error(`container volume inspect ${name} failed: ${lastLine(res.stderr || res.stdout)}`);
 }
 
 /** Delete a volume. Throws when the CLI fails, because a volume left behind can hold half-copied data. */
