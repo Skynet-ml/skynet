@@ -95,7 +95,7 @@ const render = (state: CalibrationState | null, failed = false) =>
   );
 
 void describe("PlanCalibrationView", () => {
-  void it("before a start, lists what it stops, warns, and offers Start and the schedule", () => {
+  void it("before a start, lists what it stops, offers Start and the schedule, with no inline warning", () => {
     const html = render(idle);
     assert.match(html, /planCalibration\.intro/);
     assert.match(html, /planCalibration\.wouldStop\.title/);
