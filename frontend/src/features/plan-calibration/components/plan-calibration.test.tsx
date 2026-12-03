@@ -40,6 +40,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { act } = React;
 const { PlanCalibrationView } = await import("./PlanCalibrationCard");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { startCalibration, usePlanCalibration } = await import("../hooks/use-plan-calibration");
 
 after(() => dom.window.close());
@@ -81,7 +82,11 @@ const actions = {
 };
 
 const render = (state: CalibrationState | null, failed = false) =>
-  renderToStaticMarkup(<PlanCalibrationView state={state} failed={failed} {...actions} />);
+  renderToStaticMarkup(
+    <TooltipProvider>
+      <PlanCalibrationView state={state} failed={failed} {...actions} />
+    </TooltipProvider>,
+  );
 
 void describe("PlanCalibrationView", () => {
   void it("before a start, lists what it stops, warns, and offers Start and the schedule", () => {
@@ -152,7 +157,11 @@ void describe("PlanCalibrationView start", () => {
       [...document.querySelectorAll("button")].find((item) => item.textContent === text);
     try {
       await act(async () => {
-        root.render(<PlanCalibrationView state={idle} failed={false} {...actions} onStart={onStart} />);
+        root.render(
+          <TooltipProvider>
+            <PlanCalibrationView state={idle} failed={false} {...actions} onStart={onStart} />
+          </TooltipProvider>,
+        );
       });
       await act(async () => {
         button("planCalibration.start")?.click();
@@ -185,7 +194,13 @@ void describe("PlanCalibrationView start", () => {
       };
       return <PlanCalibrationView state={state} failed={false} {...actions} onRefresh={refresh} />;
     }
-    await act(async () => root.render(<Card />));
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <Card />
+        </TooltipProvider>,
+      ),
+    );
     await act(async () => {
       [...document.querySelectorAll("button")].find((item) => item.textContent === "planCalibration.start")?.click();
     });

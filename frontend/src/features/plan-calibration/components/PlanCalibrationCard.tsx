@@ -8,6 +8,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { HelpTip } from "@/shared/ui/help-tip";
 import { CheckCircle, CircleNotch, Info, Warning } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
@@ -210,9 +211,20 @@ export function PlanCalibrationView({
 
       {state && (
         <div className="flex flex-col gap-2 border-t border-border/60 pt-4">
-          <p className="text-sm font-medium">
-            {msg("planCalibration.schedule.label")}
-          </p>
+          <div className="flex items-center gap-1.5">
+            <p className="text-sm font-medium">
+              {msg("planCalibration.schedule.label")}
+            </p>
+            <HelpTip text={msg("planCalibration.schedule.note")}>
+              <button
+                type="button"
+                aria-label={msg("planCalibration.schedule.note")}
+                className="inline-flex rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Info className="size-3.5" aria-hidden="true" />
+              </button>
+            </HelpTip>
+          </div>
           <Segmented
             value={scheduleValue(state.interval_days)}
             onChange={(value) =>
@@ -228,10 +240,6 @@ export function PlanCalibrationView({
           {state.interval_days !== null && nextTime && (
             <p className="text-xs text-muted-foreground">{msg("planCalibration.schedule.next", { time: nextTime })}</p>
           )}
-          <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-            <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-            {msg("planCalibration.schedule.note")}
-          </p>
         </div>
       )}
 
