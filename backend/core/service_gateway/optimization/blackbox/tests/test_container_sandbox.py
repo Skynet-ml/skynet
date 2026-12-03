@@ -198,7 +198,7 @@ def test_availability_and_open_agree_on_local_job_boxes(
         except ServiceError as error:
             errors.append(str(error))
             opened.append(False)
-    assert all("network egress" in error for error in errors)
+    assert errors == [reason] * len(errors)
     assert (reason is None) == all(opened)
     assert reason in (None, CONTAINER_NETWORK_UNSUPPORTED)
 

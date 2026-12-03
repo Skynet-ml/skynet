@@ -237,8 +237,33 @@ def test_async_apple_container_runtime_is_free_and_gets_the_app_image_and_cli() 
     assert not runtime.billable
     assert runtime._options == {"container_bin": "/app/c", "image": image}
     assert runtime._sweep_options == {"container_bin": "/app/c"}
-    with pytest.raises(ServiceError, match="does not support deny_all network egress"):
-        runtime.open(SandboxSpec(lifetime_seconds=60, network_disabled=True))
+
+
+@pytest.mark.parametrize("network_disabled", [False, True], ids=["artifact app with network", "no network"])
+def test_a_protected_apple_container_box_refuses_before_any_cli_call(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, network_disabled: bool
+) -> None:
+    """Refuse a direct ``protected_runtime(...).open``, as the artifact app runtime makes, until SKY-878.
+
+    An artifact app with network asks for open egress with no allowlist, which
+    the provider has. The refusal must still come before any CLI call.
+    """
+    calls = tmp_path / "calls"
+    cli = tmp_path / "container"
+    cli.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    cli.chmod(0o755)
+    started: list[str] = []
+    monkeypatch.setattr(sandbox_runtime, "create_environment", lambda name, *_a, **_k: started.append(name))
+    image = "skynet-local-sandbox:0.4.1"
+    local = _settings(
+        local_mode=True, local_sandbox_provider="apple_container", local_sandbox_image=image, container_bin=str(cli)
+    )
+    runtime = bridge.protected_runtime(local, image=image, budget=_BUDGET, recorder=object())
+    with pytest.raises(ServiceError) as raised:
+        runtime.open(SandboxSpec(lifetime_seconds=60, network_disabled=network_disabled))
+    assert str(raised.value) == CONTAINER_NETWORK_UNSUPPORTED
+    assert started == []
+    assert not calls.exists()
 
 
 def test_async_docker_runtime_passes_the_run_recorder_to_its_boxes() -> None:

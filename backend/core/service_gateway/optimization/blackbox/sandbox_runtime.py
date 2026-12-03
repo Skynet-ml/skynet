@@ -49,6 +49,7 @@ from ....sandbox.snapshots import BuiltSnapshot, SnapshotCache
 from ....sandbox.sync_bridge import SyncSession, open_session
 from ....sandbox.sync_bridge import run as bridge_run
 from ....sandbox.transfer import UnsafeArchiveError
+from .container_sandbox import container_jobs_refused_reason
 from .sandbox_contract import (
     JOB_TAG,
     SANDBOX_TAG,
@@ -738,12 +739,16 @@ class AsyncBridgeRuntime:
         Raises:
             ServiceError: The provider cannot open this spec, or refused it for good.
         """
+        # Callers such as the artifact app runtime open boxes with no
+        # availability check, so the Apple container refusal must live here.
+        if self.provider == "apple_container":
+            refused = container_jobs_refused_reason()
+            if refused is not None:
+                raise ServiceError(refused)
         mode = network_mode(disabled=spec.network_disabled, allowed_hosts=tuple(spec.allowed_hosts))
         if mode not in self._capabilities.network_modes:
             # The async Docker provider allows only deny-all or an allowlist
             # (SKY-419 review); open egress has no runtime to fall back to.
-            # The Apple container provider allows only open egress until
-            # SKY-878, so it refuses every protected box.
             if mode is NetworkMode.OPEN:
                 hint = "Give the sandbox an allowlist of hosts, or disable its network."
             else:

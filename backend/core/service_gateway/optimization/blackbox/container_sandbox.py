@@ -22,9 +22,12 @@ from ....sandbox.providers.apple_container import AppleContainerEnvironment
 # The catalog has no container-specific string yet, so this reason is plain
 # English, like the cloud sandbox reasons in ``sandbox.py``.
 CONTAINER_UNAVAILABLE = "The local container runtime is not running. Restart the app to start it."
-# Every local job box asks for no network or an allowlist (repository
-# workspaces, the sandbox broker, artifact jobs). The bridge refuses a box
-# whose mode the provider lacks, so the runtime is not ready until it has both.
+# Local run boxes ask for no network or an allowlist (repository workspaces,
+# the sandbox broker). An artifact app with network asks for open egress,
+# which this provider has but cannot restrict. So until the provider has both
+# modes, the runtime reports not ready, and ``AsyncBridgeRuntime.open``
+# refuses every box on it in any network mode, also for callers that never
+# ask for availability (see ``container_jobs_refused_reason``).
 # The network modes are not the only gap. Other paths still accept only Docker:
 # the local-folder run paths (``blackbox.py``, ``local_folder.py`` and its
 # ``ensure_runs_here``, ``wizard-v2.ts``, ``repo-run.ts``), which SKY-878 must
@@ -44,6 +47,21 @@ _probe_cache: dict[tuple[str, str], tuple[float, str | None]] = {}
 _probe_cache_lock = threading.Lock()
 
 
+def container_jobs_refused_reason() -> str | None:
+    """Return the SKY-878 refusal while the provider lacks the local job network modes.
+
+    It makes no CLI call, so a box open and an availability check can both
+    use it.
+
+    Returns:
+        ``CONTAINER_NETWORK_UNSUPPORTED``, or ``None`` when the provider has
+        the deny-all and allowlist network modes.
+    """
+    if AppleContainerEnvironment.capabilities.network_modes >= LOCAL_JOB_NETWORK_MODES:
+        return None
+    return CONTAINER_NETWORK_UNSUPPORTED
+
+
 def container_sandbox_unavailable_reason(settings: Settings) -> str | None:
     """Explain why local Apple container boxes cannot start, or return ``None``.
 
@@ -58,8 +76,9 @@ def container_sandbox_unavailable_reason(settings: Settings) -> str | None:
         A user-facing reason, or ``None`` when the provider supports the
         local job network modes, the service runs and the image exists.
     """
-    if not AppleContainerEnvironment.capabilities.network_modes >= LOCAL_JOB_NETWORK_MODES:
-        return CONTAINER_NETWORK_UNSUPPORTED
+    refused = container_jobs_refused_reason()
+    if refused is not None:
+        return refused
     key = (settings.container_bin, settings.local_sandbox_image or "")
     now = time.monotonic()
     with _probe_cache_lock:

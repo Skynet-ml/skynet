@@ -355,7 +355,8 @@ def protected_runtime(
             "docker", budget=budget, image=image, docker_bin=settings.docker_bin, recorder=recorder
         )
     if name == "apple_container":
-        # Only open egress until SKY-878, so ``open`` refuses every protected box.
+        # Until SKY-878, ``open`` refuses every box on this provider, in any
+        # network mode (``container_jobs_refused_reason``).
         return ProtectedBridgeRuntime(
             name, budget=budget, image=image, container_bin=settings.container_bin, recorder=recorder
         )

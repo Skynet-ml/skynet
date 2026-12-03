@@ -31,7 +31,8 @@ from core.sandbox.providers.docker import DockerEnvironment
 from core.sandbox.tests.fake_provider import InMemorySandbox
 
 from .. import sandbox as sandbox_mod
-from .. import sandbox_log
+from .. import sandbox_log, sandbox_runtime
+from ..container_sandbox import CONTAINER_NETWORK_UNSUPPORTED
 from ..sandbox import (
     _CODEX_REQUIREMENTS_CHECK,
     _CODEX_REQUIREMENTS_COMMAND,
@@ -653,8 +654,29 @@ def test_local_unavailable_reason_follows_the_provider(monkeypatch: pytest.Monke
     assert sandbox_unavailable_reason(container) == "container down"
 
 
-def test_apple_container_refuses_a_protected_box_with_a_clear_error() -> None:
-    """Refuse deny-all and allowlist boxes: the provider has only open egress until SKY-878."""
+@pytest.mark.parametrize(
+    "spec",
+    [
+        SandboxSpec(lifetime_seconds=60),
+        SandboxSpec(lifetime_seconds=60, network_disabled=True),
+        SandboxSpec(lifetime_seconds=60, allowed_hosts=("api.example.com",)),
+    ],
+    ids=["open", "deny_all", "allowlist"],
+)
+def test_apple_container_refuses_every_box_until_sky_878(monkeypatch: pytest.MonkeyPatch, spec: SandboxSpec) -> None:
+    """Refuse a box in every network mode, open egress included, before the provider starts."""
+    started: list[str] = []
+    monkeypatch.setattr(sandbox_runtime, "create_environment", lambda name, *_a, **_k: started.append(name))
+    runtime = AsyncBridgeRuntime("apple_container", image="skynet-local-sandbox:0.4.1")
+    with pytest.raises(ServiceError) as raised:
+        runtime.open(spec)
+    assert str(raised.value) == CONTAINER_NETWORK_UNSUPPORTED
+    assert started == []
+
+
+def test_a_provider_without_a_network_mode_names_the_modes_it_supports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name the supported modes when a provider lacks the asked mode and SKY-878 no longer refuses it."""
+    monkeypatch.setattr(sandbox_runtime, "container_jobs_refused_reason", lambda: None)
     runtime = AsyncBridgeRuntime("apple_container", image="skynet-local-sandbox:0.4.1")
     with pytest.raises(ServiceError, match=r"does not support deny_all network egress\. It supports only: open"):
         runtime.open(SandboxSpec(lifetime_seconds=60, network_disabled=True))
