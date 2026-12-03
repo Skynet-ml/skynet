@@ -4,8 +4,9 @@
 
 ## المتطلبات
 
-- جهاز Mac بمعالج Apple silicon. توجد إصدارات Intel، لكن لم يختبرها أحد على أجهزة Intel.
-- Docker Desktop قيد التشغيل، مع تفعيل **Use Rosetta for x86_64/amd64 emulation**.
+- جهاز Mac بشريحة Apple silicon ونظام macOS 26 أو أحدث. لا يوجد إصدار لـ Intel.
+- لا حاجة إلى Docker. يتضمن التطبيق بيئة التشغيل `container` من Apple. تشغّل Postgres وبيئة العزل لكل مهمة، كلًّا في آلة Linux افتراضية خفيفة خاصة به. لا تحتاج إلى كلمة مرور المسؤول.
+- اتصال بالشبكة عند التشغيل الأول. ينزّل التطبيق نواة Linux وصورة Postgres.
 - أداة CLI واحدة للبرمجة، مسجّلة الدخول:
   - Claude Code (`claude`) الإصدار 2.1.226 أو أحدث، أو
   - Codex (`codex`) الإصدار 0.160.0 أو أحدث.
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. افتح Skynet من **Applications**.
 
 > [!NOTE]
-> يستغرق التشغيل الأول عدة دقائق. يبني التطبيق صورة محلية لبيئة التشغيل المعزولة ويجهّز قاعدة بياناته.
+> يستغرق التشغيل الأول عدة دقائق. ينزّل التطبيق نواة Linux وصورة Postgres، ويحمّل صورة بيئة العزل، ويثبّت حزم Python.
 
 ## ما يحدث عند التشغيل
 
 ينفّذ التطبيق هذه الخطوات بالترتيب:
 
-1. يقرأ `PATH` من صدفة تسجيل الدخول، ليجد Docker وأداة CLI الخاصة بك.
-2. يفحص Docker وأداة CLI للبرمجة.
-3. يبدأ قاعدة بيانات Postgres محلية في Docker.
-4. يبني صورة بيئة التشغيل `skynet-local-sandbox` لمعمارية `linux/amd64`. يشغّلها Docker تحت Rosetta.
+1. يقرأ `PATH` من صدفة تسجيل الدخول، ليجد أداة CLI.
+2. يفحص macOS ويشغّل بيئة التشغيل `container` من Apple المضمّنة. ثم يفحص أداة CLI للبرمجة.
+3. يشغّل قاعدة بيانات Postgres محلية في آلة Linux افتراضية خاصة بها.
+4. يحمّل صورة بيئة العزل المضمّنة `skynet-local-sandbox`. تعمل كل مهمة في آلة Linux افتراضية خاصة بها.
 5. يحدّث مخطط قاعدة البيانات.
 6. يبدأ واجهة API المحلية وتطبيق الويب، ويعرض تطبيق الويب في النافذة.
 
 ### فحوص الإعداد الأولي
 
-يعرض التطبيق قائمة بالفحوص: **Docker** و**Coding CLI** و**Signed in** و**Usage limit** و**Local services** و**Account**. إذا فشل فحص، يعرض التطبيق شاشة تخبرك بما يجب فعله:
+يعرض التطبيق قائمة بالفحوص: **Container runtime** و**Coding CLI** و**Signed in** و**Usage limit** و**Local services** و**Account**. إذا فشل فحص، يعرض التطبيق شاشة تخبرك بما يجب فعله:
 
-| الشاشة                              | ما يجب فعله                                                            |
-| ----------------------------------- | ---------------------------------------------------------------------- |
-| **Install Docker Desktop**             | ثبّت Docker Desktop.                                                   |
-| **Start Docker**                     | شغّل Docker Desktop.                                                   |
-| **Install a coding CLI**           | ثبّت Claude Code أو Codex.                                             |
-| **Update your coding CLI**           | حدّث أداة CLI إلى الإصدار الأدنى المذكور أعلاه.                        |
-| **Sign in to your CLI**        | سجّل الدخول إلى أداة CLI في Terminal.                                  |
-| **Usage limit reached**            | انتظر وقت إعادة الضبط. يمكن للمهام الجديدة أن تبدأ مجددًا بعد إعادة الضبط. |
+| الشاشة                           | ما يجب فعله                                                               |
+| -------------------------------- | ------------------------------------------------------------------------- |
+| **Update macOS**                 | حدّث إلى macOS 26 أو أحدث.                                                 |
+| **Start the container runtime**  | افحص اتصال الشبكة. التشغيل الأول ينزّل نواة Linux.                         |
+| **The sandbox image is missing** | ثبّت إصدارًا كاملًا من التطبيق.                                              |
+| **Install a coding CLI**         | ثبّت Claude Code أو Codex.                                                 |
+| **Update your coding CLI**       | حدّث أداة CLI إلى الإصدار الأدنى المذكور أعلاه.                            |
+| **Sign in to your CLI**          | سجّل الدخول إلى أداة CLI في Terminal.                                      |
+| **Usage limit reached**          | انتظر وقت إعادة الضبط. يمكن للمهام الجديدة أن تبدأ مجددًا بعد إعادة الضبط. |
 
 انقر **Check again** بعد أن تصلح المشكلة. انقر **Open logs** لرؤية ملفات السجل. في شاشة **Usage limit reached**، يمكنك النقر على **Open Skynet anyway**.
+
+## نقل بياناتك من Docker
+
+كانت الإصدارات السابقة من التطبيق تحفظ قاعدة البيانات في Docker. عند التشغيل الأول لإصدار جديد، ينسخ التطبيق هذه البيانات مرة واحدة. ولا يغيّر البيانات في Docker.
+
+- إذا كان Docker يعمل وفيه قاعدة بياناتك السابقة، ينسخ التطبيق البيانات إلى قاعدة بياناته الجديدة.
+- إذا كان Docker متوقفًا أو غير مثبّت، يعرض التطبيق إشعارًا. لنسخ البيانات، شغّل Docker Desktop ثم انقر **Try again**. للبدء بقاعدة بيانات فارغة، انقر **Try again** واترك Docker متوقفًا.
+- إذا فشل النسخ، أصلح المشكلة وانقر **Try again**. أو انقر **Start without old data**. تبقى البيانات القديمة في Docker.
+
+إذا بدأت بقاعدة بيانات فارغة، فإن تشغيلًا لاحقًا وDocker يعمل يعرض شاشة **Choose your database**:
+
+- **Keep the current database** يُبقي قاعدة البيانات التي تستخدمها الآن.
+- **Replace with the earlier data** يستبدلها بالبيانات من Docker.
+
+قبل الاستبدال، يحفظ التطبيق نسخة احتياطية من قاعدة البيانات الحالية في المجلد `backups/` داخل `~/Library/Application Support/Skynet`. إذا فشل الاستبدال، يعيد التطبيق النسخة الاحتياطية. إذا توقف التطبيق أثناء الاستبدال، يعيد التشغيل التالي النسخة الاحتياطية.
+
+> [!NOTE]
+> بعد النسخ، يمكنك حذف البيانات القديمة بالأمر `docker volume rm skynet-local-pgdata`. ثم يمكنك إلغاء تثبيت Docker Desktop.
 
 ## التشغيلات المحلية
 
@@ -144,7 +164,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 
 يحفظ التطبيق بياناته في `~/Library/Application Support/Skynet`. يحتوي المجلد `logs/` على `desktop.log` و`api.log` و`frontend.log` و`migrate.log` و`sandbox-build.log`.
 
-عندما تغلق التطبيق، يوقف تطبيق الويب وواجهة API وPostgres وكل حاويات المهام.
+عند إغلاق التطبيق، يوقف تطبيق الويب وواجهة API وPostgres وكل الآلات الافتراضية لبيئات عزل المهام.
 
 ### إعادة ضبط التطبيق
 
@@ -154,7 +174,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 أغلق التطبيق أولًا. ثم شغّل:
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
 ```
 

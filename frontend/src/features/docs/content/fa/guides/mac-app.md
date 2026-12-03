@@ -4,8 +4,9 @@
 
 ## پیش‌نیازها
 
-- یک Mac با Apple silicon. نسخه‌های Intel وجود دارند، اما کسی آن‌ها را روی سخت‌افزار Intel آزمایش نکرده است.
-- Docker Desktop، در حال اجرا، با گزینهٔ **Use Rosetta for x86_64/amd64 emulation** روشن.
+- یک Mac با Apple silicon و macOS 26 یا جدیدتر. نسخه‌ای برای Intel وجود ندارد.
+- به Docker نیازی نیست. برنامه محیط اجرای `container` اپل را در خود دارد. این محیط Postgres و sandbox هر کار را هر کدام در یک VM سبک Linux جداگانه اجرا می‌کند. به رمز عبور مدیر نیازی ندارید.
+- اتصال شبکه در اولین اجرا. برنامه یک کرنل Linux و image پایگاه داده Postgres را دانلود می‌کند.
 - یک CLI کدنویسی که وارد حساب شده باشد:
   - Claude Code (`claude`) نسخهٔ 2.1.226 یا جدیدتر، یا
   - Codex (`codex`) نسخهٔ 0.160.0 یا جدیدتر.
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. Skynet را از **Applications** باز کنید.
 
 > [!NOTE]
-> اولین اجرا چند دقیقه طول می‌کشد. برنامه یک image محلی برای sandbox می‌سازد و پایگاه‌داده‌اش را آماده می‌کند.
+> اولین اجرا چند دقیقه طول می‌کشد. برنامه کرنل Linux و image پایگاه داده Postgres را دانلود می‌کند، image مربوط به sandbox را بارگذاری می‌کند و بسته‌های Python را نصب می‌کند.
 
 ## هنگام اجرا چه اتفاقی می‌افتد
 
 برنامه این مراحل را به ترتیب انجام می‌دهد:
 
-1. `PATH` را از login shell شما می‌خواند تا بتواند Docker و CLI شما را پیدا کند.
-2. Docker و CLI کدنویسی شما را بررسی می‌کند.
-3. یک پایگاه‌دادهٔ محلی Postgres را در Docker راه‌اندازی می‌کند.
-4. image مربوط به sandbox با نام `skynet-local-sandbox` را برای `linux/amd64` می‌سازد. Docker آن را زیر Rosetta اجرا می‌کند.
+1. `PATH` را از login shell شما می‌خواند تا CLI شما را پیدا کند.
+2. macOS را بررسی می‌کند و محیط اجرای `container` اپل را که همراه برنامه است، اجرا می‌کند. سپس CLI کدنویسی شما را بررسی می‌کند.
+3. یک پایگاه داده Postgres محلی را در VM جداگانه Linux خودش اجرا می‌کند.
+4. image مربوط به sandbox همراه برنامه، `skynet-local-sandbox`، را بارگذاری می‌کند. هر کار در VM جداگانه Linux خودش اجرا می‌شود.
 5. طرح‌وارهٔ (schema) پایگاه‌داده را به‌روزرسانی می‌کند.
 6. API محلی و برنامهٔ وب را راه‌اندازی می‌کند و برنامهٔ وب را در پنجره نشان می‌دهد.
 
 ### بررسی‌های راه‌اندازی اولیه
 
-برنامه فهرستی از بررسی‌ها را نشان می‌دهد: **Docker**، **Coding CLI**، **Signed in**، **Usage limit**، **Local services** و **Account**. اگر یک بررسی ناموفق باشد، برنامه صفحه‌ای نشان می‌دهد که می‌گوید چه کاری باید انجام دهید:
+برنامه فهرستی از بررسی‌ها را نشان می‌دهد: **Container runtime**، **Coding CLI**، **Signed in**، **Usage limit**، **Local services** و **Account**. اگر یک بررسی ناموفق باشد، برنامه صفحه‌ای نشان می‌دهد که می‌گوید چه کاری باید انجام دهید:
 
-| صفحه                              | چه کاری انجام دهید                                                     |
-| --------------------------------- | ---------------------------------------------------------------------- |
-| **Install Docker Desktop**            | Docker Desktop را نصب کنید.                                            |
-| **Start Docker**             | Docker Desktop را راه‌اندازی کنید.                                     |
-| **Install a coding CLI**            | Claude Code یا Codex را نصب کنید.                                      |
-| **Update your coding CLI**       | CLI را به حداقل نسخهٔ ذکرشده در بالا به‌روزرسانی کنید.                   |
-| **Sign in to your CLI**                   | در Terminal وارد CLI شوید.                                             |
-| **Usage limit reached**                | تا زمان بازنشانی صبر کنید. پس از بازنشانی، کارهای جدید دوباره شروع می‌شوند. |
+| صفحه                             | چه کاری انجام دهید                                                         |
+| -------------------------------- | -------------------------------------------------------------------------- |
+| **Update macOS**                 | به macOS 26 یا جدیدتر به‌روزرسانی کنید.                                     |
+| **Start the container runtime**  | اتصال شبکه را بررسی کنید. اولین اجرا کرنل Linux را دانلود می‌کند.           |
+| **The sandbox image is missing** | یک نسخه کامل از برنامه را نصب کنید.                                        |
+| **Install a coding CLI**         | Claude Code یا Codex را نصب کنید.                                          |
+| **Update your coding CLI**       | CLI را به حداقل نسخهٔ ذکرشده در بالا به‌روزرسانی کنید.                       |
+| **Sign in to your CLI**          | در Terminal وارد CLI شوید.                                                 |
+| **Usage limit reached**          | تا زمان بازنشانی صبر کنید. پس از بازنشانی، کارهای جدید دوباره شروع می‌شوند. |
 
 پس از رفع مشکل، روی **Check again** کلیک کنید. برای دیدن فایل‌های لاگ، روی **Open logs** کلیک کنید. در صفحهٔ **Usage limit reached**، می‌توانید روی **Open Skynet anyway** کلیک کنید.
+
+## انتقال داده‌های شما از Docker
+
+نسخه‌های قبلی برنامه پایگاه داده را در Docker نگه می‌داشتند. در اولین اجرای یک نسخه جدید، برنامه این داده‌ها را یک بار کپی می‌کند. داده‌های داخل Docker را تغییر نمی‌دهد.
+
+- اگر Docker در حال اجرا باشد و پایگاه داده قبلی شما را داشته باشد، برنامه داده‌ها را به پایگاه داده جدید خود کپی می‌کند.
+- اگر Docker متوقف باشد یا نصب نباشد، برنامه یک پیام نشان می‌دهد. برای کپی داده‌ها، Docker Desktop را اجرا کنید و سپس روی **Try again** کلیک کنید. برای شروع با پایگاه داده خالی، روی **Try again** کلیک کنید و Docker را متوقف بگذارید.
+- اگر کپی شکست بخورد، مشکل را برطرف کنید و روی **Try again** کلیک کنید. یا روی **Start without old data** کلیک کنید. داده‌های قدیمی در Docker می‌مانند.
+
+اگر با پایگاه داده خالی شروع کرده باشید، اجرای بعدی وقتی Docker در حال اجراست صفحه **Choose your database** را نشان می‌دهد:
+
+- **Keep the current database** پایگاه داده‌ای را که اکنون استفاده می‌کنید نگه می‌دارد.
+- **Replace with the earlier data** آن را با داده‌های Docker جایگزین می‌کند.
+
+پیش از جایگزینی، برنامه یک نسخه پشتیبان از پایگاه داده فعلی را در پوشه `backups/` داخل `~/Library/Application Support/Skynet` ذخیره می‌کند. اگر جایگزینی شکست بخورد، برنامه نسخه پشتیبان را برمی‌گرداند. اگر برنامه وسط جایگزینی متوقف شود، اجرای بعدی نسخه پشتیبان را برمی‌گرداند.
+
+> [!NOTE]
+> پس از کپی، می‌توانید داده‌های قدیمی را با `docker volume rm skynet-local-pgdata` حذف کنید. سپس می‌توانید Docker Desktop را حذف نصب کنید.
 
 ## اجراهای محلی
 
@@ -144,7 +164,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 
 برنامه داده‌هایش را در `~/Library/Application Support/Skynet` نگه می‌دارد. پوشهٔ `logs/` فایل‌های `desktop.log`، `api.log`، `frontend.log`، `migrate.log` و `sandbox-build.log` را در خود دارد.
 
-وقتی از برنامه خارج می‌شوید، برنامهٔ وب، API، Postgres و همهٔ کانتینرهای کارها را متوقف می‌کند.
+وقتی برنامه را می‌بندید، برنامه وب، API، Postgres و همه VMهای sandbox کارها را متوقف می‌کند.
 
 ### بازنشانی برنامه
 
@@ -154,7 +174,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 ابتدا از برنامه خارج شوید. سپس این را اجرا کنید:
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
 ```
 

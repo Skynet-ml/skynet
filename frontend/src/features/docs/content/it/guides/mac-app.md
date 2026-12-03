@@ -4,8 +4,9 @@ L'app Skynet per Mac esegue Skynet sul tuo computer. Invia le chiamate ai modell
 
 ## Requisiti
 
-- Un Mac con Apple silicon. Esistono build per Intel, ma nessuno le ha provate su hardware Intel.
-- Docker Desktop, in esecuzione, con **Use Rosetta for x86_64/amd64 emulation** attivato.
+- Un Mac con Apple silicon e macOS 26 o successivo. Non esiste una build per Intel.
+- Niente Docker. L'app include il runtime `container` di Apple. Esegue Postgres e la sandbox di ogni job, ciascuno nella propria VM Linux leggera. Non serve la password di amministratore.
+- Una connessione di rete al primo avvio. L'app scarica un kernel Linux e l'immagine di Postgres.
 - Una CLI di programmazione, con accesso effettuato:
   - Claude Code (`claude`) 2.1.226 o successiva, oppure
   - Codex (`codex`) 0.160.0 o successiva.
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. Apri Skynet da **Applicazioni**.
 
 > [!NOTE]
-> Il primo avvio richiede alcuni minuti. L'app crea un'immagine sandbox locale e prepara il suo database.
+> Il primo avvio richiede alcuni minuti. L'app scarica il kernel Linux e l'immagine di Postgres, carica l'immagine della sandbox e installa i pacchetti Python.
 
 ## Che cosa succede all'avvio
 
 L'app esegue questi passaggi in ordine:
 
-1. Legge il `PATH` dalla tua shell di login, così può trovare Docker e la tua CLI.
-2. Controlla Docker e la tua CLI di programmazione.
-3. Avvia un database Postgres locale in Docker.
-4. Crea l'immagine sandbox `skynet-local-sandbox` per `linux/amd64`. Docker la esegue con Rosetta.
+1. Legge il `PATH` dalla tua shell di login, per trovare la tua CLI.
+2. Controlla macOS e avvia il runtime `container` di Apple incluso. Poi controlla la tua CLI di programmazione.
+3. Avvia un database Postgres locale nella sua VM Linux.
+4. Carica l'immagine della sandbox inclusa `skynet-local-sandbox`. Ogni job viene eseguito nella propria VM Linux.
 5. Aggiorna lo schema del database.
 6. Avvia l'API locale e l'app web, e mostra l'app web nella finestra.
 
 ### Controlli iniziali
 
-L'app mostra un elenco di controlli: **Docker**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** e **Account**. Se un controllo non riesce, l'app mostra una schermata che ti dice cosa fare:
+L'app mostra un elenco di controlli: **Container runtime**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** e **Account**. Se un controllo non riesce, l'app mostra una schermata che ti dice cosa fare:
 
-| Schermata                       | Che cosa fare                                                                         |
-| ------------------------------- | ------------------------------------------------------------------------------------- |
-| **Install Docker Desktop**      | Installa Docker Desktop.                                                              |
-| **Start Docker**                | Avvia Docker Desktop.                                                                 |
-| **Install a coding CLI**        | Installa Claude Code o Codex.                                                         |
-| **Update your coding CLI**      | Aggiorna la CLI alla versione minima indicata sopra.                                  |
-| **Sign in to your CLI**         | Accedi alla CLI nel Terminale.                                                        |
-| **Usage limit reached**         | Attendi l'orario di ripristino. I nuovi job possono ripartire dopo il ripristino.     |
+| Schermata                        | Che cosa fare                                                                     |
+| -------------------------------- | --------------------------------------------------------------------------------- |
+| **Update macOS**                 | Aggiorna a macOS 26 o successivo.                                                 |
+| **Start the container runtime**  | Controlla la connessione di rete. Il primo avvio scarica il kernel Linux.         |
+| **The sandbox image is missing** | Installa una build completa dell'app.                                             |
+| **Install a coding CLI**         | Installa Claude Code o Codex.                                                     |
+| **Update your coding CLI**       | Aggiorna la CLI alla versione minima indicata sopra.                              |
+| **Sign in to your CLI**          | Accedi alla CLI nel Terminale.                                                    |
+| **Usage limit reached**          | Attendi l'orario di ripristino. I nuovi job possono ripartire dopo il ripristino. |
 
 Fai clic su **Check again** dopo aver risolto il problema. Fai clic su **Open logs** per vedere i file di log. Nella schermata **Usage limit reached**, puoi fare clic su **Open Skynet anyway**.
+
+## Spostare i tuoi dati da Docker
+
+Le build precedenti dell'app tenevano il database in Docker. Al primo avvio di una nuova build, l'app copia questi dati una sola volta. Non modifica i dati in Docker.
+
+- Se Docker è in esecuzione e contiene il tuo database precedente, l'app copia i dati nel suo nuovo database.
+- Se Docker è fermo o non è installato, l'app mostra un avviso. Per copiare i dati, avvia Docker Desktop e poi fai clic su **Try again**. Per iniziare con un database vuoto, fai clic su **Try again** e lascia Docker fermo.
+- Se la copia non riesce, risolvi il problema e fai clic su **Try again**. Oppure fai clic su **Start without old data**. I vecchi dati restano in Docker.
+
+Se hai iniziato con un database vuoto, un avvio successivo con Docker in esecuzione mostra la schermata **Choose your database**:
+
+- **Keep the current database** mantiene il database che usi ora.
+- **Replace with the earlier data** lo sostituisce con i dati di Docker.
+
+Prima di una sostituzione, l'app salva un backup del database attuale nella cartella `backups/` in `~/Library/Application Support/Skynet`. Se la sostituzione non riesce, l'app ripristina il backup. Se l'app si ferma durante una sostituzione, l'avvio successivo ripristina il backup.
+
+> [!NOTE]
+> Dopo la copia, puoi rimuovere i vecchi dati con `docker volume rm skynet-local-pgdata`. Poi puoi disinstallare Docker Desktop.
 
 ## Esecuzioni locali
 
@@ -144,7 +164,7 @@ Tutti i servizi locali sono in ascolto solo su `127.0.0.1`:
 
 L'app conserva i suoi dati in `~/Library/Application Support/Skynet`. La cartella `logs/` contiene `desktop.log`, `api.log`, `frontend.log`, `migrate.log` e `sandbox-build.log`.
 
-Quando chiudi l'app, questa arresta l'app web, l'API, Postgres e tutti i container dei job.
+Quando chiudi l'app, si fermano l'app web, l'API, Postgres e tutte le VM delle sandbox dei job.
 
 ### Reimpostare l'app
 
@@ -154,7 +174,7 @@ Quando chiudi l'app, questa arresta l'app web, l'API, Postgres e tutti i contain
 Chiudi prima l'app. Poi esegui:
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
 ```
 
