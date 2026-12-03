@@ -36,8 +36,10 @@ def execution_runtime_catalog(*, has_image_inputs: bool = False) -> dict[str, An
 
     Returns:
         The managed sandbox with its deployment availability and cost profile.
-        Local mode reports the local Docker sandbox instead.
+        Local mode reports the local sandbox instead.
     """
+    # Every local provider (docker, apple_container) reports the runtime id
+    # "docker": billing and protected execution key on that id.
     runtime = "docker" if settings.local_mode else "vercel"
     reason = protected_vercel_unavailable_reason(settings)
     # Local mode calls models through the user's CLI subscriptions, not OpenRouter.

@@ -1,5 +1,9 @@
 """Detect the coding CLIs and Docker that local mode depends on.
 
+Local mode runs sandboxes with one of two providers: ``docker`` or
+``apple_container``. This module checks the Docker daemon for ``docker``;
+``container_sandbox.container_status`` checks the ``apple_container`` CLI.
+
 Every probe runs the real binary with a short timeout and an allow-listed
 environment, so a probe never bills an account and a key in the shell never
 makes a CLI look logged in.

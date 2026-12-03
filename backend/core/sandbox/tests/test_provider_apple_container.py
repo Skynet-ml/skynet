@@ -394,7 +394,7 @@ def test_the_spec_image_wins_over_the_provider_image() -> None:
 
 
 async def test_run_bounds_the_container_and_carries_the_job_label(container_state: Path) -> None:
-    """Start a detached container with the labels, the image and an idle process bounded by the lifetime."""
+    """Start a detached container with the job and owner labels, the image and an idle process bounded by the lifetime."""
     spec = _spec(lifetime_seconds=90.2, tags={JOB_TAG: "job-1"}, name="My Task")
     async with AppleContainerEnvironment(spec) as env:
         name = env.container_name
@@ -404,7 +404,8 @@ async def test_run_bounds_the_container_and_carries_the_job_label(container_stat
     assert args[:4] == ["run", "--detach", "--name", name]
     assert args[4:6] == ["--label", "skynet=sandbox"]
     assert args[6:8] == ["--label", "skynet.job=job-1"]
-    assert args[8:11] == ["--network", "none", "--no-dns"]
+    assert args[8:10] == ["--label", f"skynet.owner={os.getpid()}"]
+    assert args[10:13] == ["--network", "none", "--no-dns"]
     image_at = args.index(IMAGE)
     assert args[image_at + 1 : image_at + 3] == ["sh", "-c"]
     assert args[-1] == "91"
@@ -656,13 +657,15 @@ async def test_a_killed_run_gives_up_when_no_container_appears(
         return await real_cli(container_bin, args, **kwargs)
 
     monkeypatch.setattr(apple_provider, "_cli", short_run)
-    monkeypatch.setattr(AppleContainerEnvironment, "late_run_seconds", 0.3)
+    # A loaded CI runner can spend more than 0.3 s on one fake ``list`` call,
+    # so the window must hold at least two calls (SKY-1134).
+    monkeypatch.setattr(AppleContainerEnvironment, "late_run_seconds", 2.0)
     monkeypatch.setattr(apple_provider, "_LATE_POLL_SECONDS", 0.1)
     started = time.monotonic()
     with pytest.raises(SandboxInfraError, match="did not finish"):
         async with AppleContainerEnvironment(_spec()):
             pass
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 10
     assert _verbs(container_state).count("list") >= 2
 
 
@@ -994,7 +997,18 @@ async def test_an_allowlist_box_goes_out_only_through_the_host_proxy(container_s
         assert name is not None
         network = f"{name}-net"
         assert _network_calls(container_state)[:2] == [
-            ["network", "create", "--internal", "--label", "skynet=sandbox", "--label", "skynet.job=job-1", network],
+            [
+                "network",
+                "create",
+                "--internal",
+                "--label",
+                "skynet=sandbox",
+                "--label",
+                "skynet.job=job-1",
+                "--label",
+                f"skynet.owner={os.getpid()}",
+                network,
+            ],
             ["network", "inspect", network],
         ]
         args = _run_args(container_state)

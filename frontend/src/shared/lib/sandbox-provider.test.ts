@@ -41,6 +41,7 @@ test("the picker lists every provider the server offers, with a name for each", 
 
 test("a run view names a stored provider even without the server label", () => {
   assert.equal(sandboxProviderLabel("docker"), "t:submit.runtime.docker");
+  assert.equal(sandboxProviderLabel("apple_container"), "t:submit.runtime.docker");
   assert.equal(sandboxProviderLabel("modal"), "modal");
 });
 
@@ -109,5 +110,6 @@ test("the picker waits for the list, notes a failed read, and hides an empty lis
 test("each option shows the icon of its place; an unknown one shows a box", () => {
   assert.equal(sandboxProviderIcon("vercel"), "Globe");
   assert.equal(sandboxProviderIcon("docker"), "Desktop");
+  assert.equal(sandboxProviderIcon("apple_container"), "Desktop");
   assert.equal(sandboxProviderIcon("e2b"), "Cube");
 });
