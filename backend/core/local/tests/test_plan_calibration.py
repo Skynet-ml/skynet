@@ -36,6 +36,7 @@ from ..calibration_state import (
     state_path,
     write_state,
 )
+from ..cli_sessions import CliSessions
 from ..plan_calibration import (
     CalibrationBusyError,
     CalibrationDeps,
@@ -47,6 +48,7 @@ from ..plan_calibration import (
     measure_pair,
     recover_stale,
 )
+from .test_cli_sessions import CLAUDE_CHAT, fake_roots, write_claude_session
 
 CLAUDE_MODEL = "anthropic/claude-sonnet-4.6"
 _START = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
@@ -267,6 +269,7 @@ def fake_calibrator(
     runs: FakeRuns | None = None,
     pairs: list[tuple[str, str]] | None = None,
     clock: FakeClock | None = None,
+    sessions: CliSessions | None = None,
 ) -> PlanCalibrator:
     """Build a calibrator whose every seam is a fake.
 
@@ -277,6 +280,7 @@ def fake_calibrator(
         runs: The fake active runs.
         pairs: The ``(cli, model)`` pairs to measure.
         clock: The fake clock.
+        sessions: The CLI session finder, over fake home folders.
 
     Returns:
         The calibrator.
@@ -294,6 +298,7 @@ def fake_calibrator(
             read_quotas=plan.quotas,
             pairs=lambda: list(pairs if pairs is not None else [("claude", CLAUDE_MODEL)]),
             own_pid=10,
+            sessions=sessions,
         ),
     )
 
@@ -969,9 +974,32 @@ def test_would_stop_previews_runs_and_cli_processes(tmp_path: Path) -> None:
 
     assert status["status"] == "idle"
     assert status["would_stop"] == [
-        {"kind": "skynet_run", "label": "My run", "pid": None},
-        {"kind": "cli_process", "label": "claude", "pid": 20},
+        {"kind": "skynet_run", "label": "My run", "pid": None, "session": None},
+        {"kind": "cli_process", "label": "claude", "pid": 20, "session": None},
     ]
+    assert procs.signals == []
+
+
+def test_would_stop_summarizes_each_cli_session_and_reads_only_their_chats(tmp_path: Path) -> None:
+    """A CLI stop carries its chat summary, and only a listed stop's chat can be read."""
+    settings = _settings(tmp_path)
+    roots = fake_roots(tmp_path / "home")
+    write_claude_session(roots, 20, CLAUDE_CHAT)
+    (roots.claude / "sessions" / "30.json").write_text((roots.claude / "sessions" / "20.json").read_text())
+    procs = FakeProcesses([_cli(20, settings.claude_bin), _cli(30, "/Applications/Claude.app/Contents/MacOS/Claude")])
+    sessions = CliSessions(roots, open_files=lambda pid: [])
+    calibrator = fake_calibrator(settings, procs=procs, sessions=sessions)
+
+    (stop,) = calibrator.status()["would_stop"]
+
+    assert stop["pid"] == 20
+    assert stop["session"]["title"] == "Fix the bug"
+    assert stop["session"]["message_count"] == 4
+    chat = calibrator.session_chat(20)
+    assert chat is not None
+    assert chat["total"] == 6
+    assert calibrator.session_chat(30) is None
+    assert calibrator.session_chat(99) is None
     assert procs.signals == []
 
 

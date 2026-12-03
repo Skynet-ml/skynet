@@ -12,11 +12,49 @@ export interface CalibrationRate {
   measured_at: string;
 }
 
+/** The chat of a CLI process a calibration stops, as its card shows it. */
+export interface CliSessionSummary {
+  title: string | null;
+  folder: string | null;
+  last_user_message: string | null;
+  message_count: number;
+  updated_at: string;
+}
+
 /** A Skynet run or a CLI process on this Mac that a calibration stops. */
 export interface CalibrationStop {
   kind: "skynet_run" | "cli_process";
   label: string;
   pid: number | null;
+  /** The process's chat; null for a run, or a process with no chat file. */
+  session?: CliSessionSummary | null;
+}
+
+/** A user or assistant text; `clipped` marks a text the backend shortened. */
+export interface CliChatText {
+  role: "user" | "assistant";
+  text: string;
+  clipped: boolean;
+}
+
+/** A tool call with its output; `output` is null until the tool answers. */
+export interface CliChatTool {
+  role: "tool";
+  id: string;
+  name: string;
+  input: string;
+  output: string | null;
+  is_error: boolean;
+  clipped: boolean;
+}
+
+export type CliChatMessage = CliChatText | CliChatTool;
+
+/** `GET /local/plan-calibration/sessions/{pid}/chat`: the newest messages of `total`. */
+export interface CliSessionChat extends CliSessionSummary {
+  cli: string;
+  messages: CliChatMessage[];
+  total: number;
 }
 
 /** `GET /local/plan-calibration`. */

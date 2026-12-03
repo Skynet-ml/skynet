@@ -34,7 +34,9 @@ import {
   type CalibrationState,
   type CalibrationStatus,
   type CalibrationStop,
+  type CliSessionSummary,
 } from "../lib/calibration";
+import { CliSessionChatDialog, cliName } from "./CliSessionChat";
 
 const RESULT_KEYS: Partial<Record<CalibrationStatus, MessageKey>> = {
   done: "planCalibration.status.done",
@@ -54,21 +56,62 @@ function rateText(rate: CalibrationRate, locale: string): string {
     : msg("planCalibration.rate.weekly", params);
 }
 
-/** What a start stops on this Mac: each Skynet run and CLI process by name. */
+/** A CLI process with a chat file: its CLI, title, folder, last message and time, and a button to read the chat. */
+function SessionCard({ stop, session }: { stop: CalibrationStop & { pid: number }; session: CliSessionSummary }) {
+  const [open, setOpen] = useState(false);
+  const cli = cliName(stop.label);
+  const title = session.title ?? cli;
+  const updated = formatWhen(session.updated_at, getActiveIntlLocale());
+  return (
+    <li className="flex flex-col gap-1.5 rounded-md border border-border/60 p-3 text-sm">
+      <div className="flex items-baseline gap-2">
+        <span className="shrink-0 text-xs font-medium text-muted-foreground">{cli}</span>
+        <bdi className="min-w-0 truncate font-medium">{title}</bdi>
+      </div>
+      {session.folder && (
+        <bdi dir="ltr" className="block truncate text-start font-mono text-xs text-muted-foreground">
+          {session.folder}
+        </bdi>
+      )}
+      {session.last_user_message && (
+        <bdi dir="auto" className="line-clamp-2 block text-start text-muted-foreground">
+          {session.last_user_message}
+        </bdi>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">
+          {msg("planCalibration.session.meta", { count: session.message_count, time: updated ?? "" })}
+        </span>
+        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+          {msg("planCalibration.session.openChat")}
+        </Button>
+      </div>
+      <CliSessionChatDialog pid={stop.pid} cli={stop.label} title={title} open={open} onOpenChange={setOpen} />
+    </li>
+  );
+}
+
+/** What a start stops on this Mac: a card for each CLI chat, a plain row for each run and other process. */
 function StopList({ stops }: { stops: readonly CalibrationStop[] }) {
   if (stops.length === 0) {
     return <p className="text-sm text-muted-foreground">{msg("planCalibration.wouldStop.none")}</p>;
   }
   return (
     <ul className="flex flex-col gap-1.5">
-      {stops.map((stop) => (
-        <li key={`${stop.kind}:${stop.pid ?? stop.label}`} className="flex items-baseline gap-2 text-sm">
-          <span className="shrink-0 text-muted-foreground">
-            {msg(stop.kind === "skynet_run" ? "planCalibration.kind.run" : "planCalibration.kind.process")}
-          </span>
-          <bdi className="min-w-0 truncate font-medium">{stop.label}</bdi>
-        </li>
-      ))}
+      {stops.map((stop) => {
+        const key = `${stop.kind}:${stop.pid ?? stop.label}`;
+        if (stop.kind === "cli_process" && stop.pid !== null && stop.session) {
+          return <SessionCard key={key} stop={{ ...stop, pid: stop.pid }} session={stop.session} />;
+        }
+        return (
+          <li key={key} className="flex items-baseline gap-2 text-sm">
+            <span className="shrink-0 text-muted-foreground">
+              {msg(stop.kind === "skynet_run" ? "planCalibration.kind.run" : "planCalibration.kind.process")}
+            </span>
+            <bdi className="min-w-0 truncate font-medium">{stop.label}</bdi>
+          </li>
+        );
+      })}
     </ul>
   );
 }

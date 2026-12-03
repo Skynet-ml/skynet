@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 
 import { setClientLocale } from "@/shared/lib/runtime-locale";
-import { CALIBRATION_POLL_MS, type CalibrationState } from "../lib/calibration";
+import { CALIBRATION_POLL_MS, type CalibrationState, type CliSessionChat } from "../lib/calibration";
 
 // Radix picks its layout effect when it loads, so the DOM must exist before the card imports.
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -24,6 +24,8 @@ Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
   HTMLElement: dom.window.HTMLElement,
+  // The chat dialog's focus trap checks for inputs.
+  HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
   NodeFilter: dom.window.NodeFilter,
@@ -47,6 +49,7 @@ const { createRoot } = await import("react-dom/client");
 const { act } = React;
 const { PlanCalibrationView } = await import("./PlanCalibrationCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { CliChatView, CliSessionChatDialog } = await import("./CliSessionChat");
 const { startCalibration, usePlanCalibration } = await import("../hooks/use-plan-calibration");
 
 after(() => dom.window.close());
@@ -150,6 +153,91 @@ void describe("PlanCalibrationView", () => {
 
   void it("shows an error row when the first load fails", () => {
     assert.match(render(null, true), /planCalibration\.loadFailed/);
+  });
+});
+
+const withSession: CalibrationState = {
+  ...idle,
+  would_stop: [
+    ...idle.would_stop,
+    {
+      kind: "cli_process",
+      label: "codex",
+      pid: 5151,
+      session: {
+        title: "Speed up the tests",
+        folder: "/Users/me/work/repo",
+        last_user_message: "Now run them in parallel",
+        message_count: 12,
+        updated_at: "2026-11-20T09:00:00Z",
+      },
+    },
+  ],
+};
+
+const chat: CliSessionChat = {
+  title: "Speed up the tests",
+  folder: "/Users/me/work/repo",
+  last_user_message: "Now run them in parallel",
+  message_count: 12,
+  updated_at: "2026-11-20T09:00:00Z",
+  cli: "codex",
+  total: 3,
+  messages: [
+    { role: "user", text: "Now run them in parallel", clipped: false },
+    { role: "tool", id: "c1", name: "shell", input: "pytest -n 4", output: "12 passed", is_error: false, clipped: true },
+    { role: "assistant", text: "Done: **12 passed**.", clipped: false },
+  ],
+};
+
+void describe("PlanCalibrationView sessions", () => {
+  void it("shows a CLI stop with a chat as a card with its title, folder, last message and Open chat", () => {
+    const html = render(withSession);
+    assert.match(html, /<bdi[^>]*>Speed up the tests<\/bdi>/);
+    assert.match(html, /\/Users\/me\/work\/repo/);
+    assert.match(html, /Now run them in parallel/);
+    assert.match(html, /planCalibration\.session\.meta/);
+    assert.match(html, /planCalibration\.session\.openChat/);
+    // A run and a CLI stop with no chat file stay plain rows.
+    assert.match(html, /Tune the support bot/);
+    assert.match(html, /<bdi[^>]*>claude<\/bdi>/);
+    assert.equal(html.match(/planCalibration\.session\.openChat/g)?.length, 1);
+    assert.ok(html.indexOf("Speed up the tests") < html.indexOf("planCalibration.start<"), "Start stays under the list");
+  });
+
+  void it("renders the chat read-only, with a note when the backend capped it", () => {
+    const full = renderToStaticMarkup(<CliChatView chat={chat} />);
+    assert.match(full, /Now run them in parallel/);
+    assert.match(full, /shell/);
+    assert.match(full, /planCalibration\.session\.clipped/);
+    assert.doesNotMatch(full, /planCalibration\.session\.capped/);
+    assert.doesNotMatch(full, /<(textarea|input)/);
+    const capped = renderToStaticMarkup(<CliChatView chat={{ ...chat, total: 900 }} />);
+    assert.match(capped, /planCalibration\.session\.capped/);
+    assert.match(renderToStaticMarkup(<CliChatView chat={{ ...chat, messages: [] }} />), /planCalibration\.session\.empty/);
+  });
+
+  void it("reads the chat by pid when the dialog opens, and says so when the read fails", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const load = mock.fn((_pid: number) => Promise.resolve(chat));
+    try {
+      await act(async () => {
+        root.render(<CliSessionChatDialog pid={5151} cli="codex" title="Speed up the tests" open onOpenChange={() => {}} load={load} />);
+      });
+      assert.deepEqual(load.mock.calls.map((call) => call.arguments[0]), [5151]);
+      assert.match(document.body.innerHTML, /planCalibration\.session\.readOnly/);
+      assert.match(document.body.innerHTML, /12 passed|shell/);
+      const fail = () => Promise.reject(new Error("404"));
+      await act(async () => {
+        root.render(<CliSessionChatDialog pid={6161} cli="codex" title="Gone" open onOpenChange={() => {}} load={fail} />);
+      });
+      assert.match(document.body.innerHTML, /planCalibration\.session\.loadFailed/);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 });
 
