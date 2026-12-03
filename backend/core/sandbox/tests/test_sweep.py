@@ -8,6 +8,9 @@ connection or starts a container or a VM.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import time
 from collections.abc import Sequence
 from typing import Any, ClassVar
@@ -19,7 +22,7 @@ from core.sandbox.errors import SandboxFatalError
 from core.sandbox.factory import PROVIDERS, ProviderEntry
 from core.sandbox.providers import apple_container as apple_provider
 from core.sandbox.providers import docker as docker_provider
-from core.sandbox.providers.apple_container import JOB_LABEL, AppleContainerEnvironment
+from core.sandbox.providers.apple_container import JOB_LABEL, OWNER_LABEL, AppleContainerEnvironment
 from core.sandbox.providers.docker import DOCKER_JOB_LABEL, _CliResult
 from core.sandbox.tests.fake_provider import InMemorySandbox
 from core.worker import engine
@@ -313,6 +316,34 @@ def test_orphan_cleanup_removes_every_skynet_job_vm(monkeypatch: pytest.MonkeyPa
     assert sweep.remove_orphan_container_sandboxes("/opt/container") == 2
 
     assert fake.removed() == ["job1-a", "job2-a"]
+
+
+def _dead_pid() -> int:
+    """Return the id of a process that ran and was reaped.
+
+    Returns:
+        A process id that no process holds, unless the OS reuses it at once.
+    """
+    child = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, check=True)
+    return int(child.stdout)
+
+
+def test_orphan_cleanup_keeps_the_vms_of_a_live_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A VM whose owner process runs stays; a dead, missing or bad owner marks an orphan, which the cleanup removes."""
+    job = {**_SKYNET, JOB_LABEL: "job-1"}
+    listed = [
+        _box("live-a", **job, **{OWNER_LABEL: str(os.getpid())}),
+        _box("other-user-a", **job, **{OWNER_LABEL: "1"}),
+        _box("dead-a", **job, **{OWNER_LABEL: str(_dead_pid())}),
+        _box("old-build-a", **job),
+        _box("bad-owner-a", **job, **{OWNER_LABEL: "not-a-pid"}),
+    ]
+    fake = _install_container(monkeypatch, listed)
+
+    assert sweep.remove_orphan_container_sandboxes("/opt/container") == 3
+
+    assert fake.removed() == ["dead-a", "old-build-a", "bad-owner-a"]
+    assert ["network", "delete", "dead-a-net"] in [args for _, args in fake.calls]
 
 
 def test_orphan_cleanup_skips_a_mac_without_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
