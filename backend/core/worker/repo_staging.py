@@ -83,9 +83,11 @@ from ..sandbox.image_build import (
     ImageBuildCancelledError,
     ImageBuilder,
     ImageBuildError,
+    LocalContainerImageBuilder,
     LocalDockerImageBuilder,
     codebuild_builder,
     compute_input_hash,
+    inspect_container_image,
 )
 from ..sandbox.image_registry import ImageRegistry, ImageRegistryError, RegistryCredentials, image_owner, image_registry
 from ..sandbox.providers.docker import in_repository, registry_host
@@ -2259,10 +2261,14 @@ def image_builder(config: Any = settings) -> ImageBuilder | None:
         config: The app settings.
 
     Returns:
-        Local Docker in local mode; on a cloud deployment the CodeBuild
-        builder when its settings and the user image registry are set, else
-        ``None``, so a Dockerfile there fails clearly (SKY-891).
+        In local mode the Apple container builder when that is the sandbox
+        provider (a Mac with no Docker, SKY-1131), else local Docker; on a
+        cloud deployment the CodeBuild builder when its settings and the user
+        image registry are set, else ``None``, so a Dockerfile there fails
+        clearly (SKY-891).
     """
+    if config.local_mode and config.local_sandbox_provider == "apple_container":
+        return LocalContainerImageBuilder(container=config.container_bin)
     if config.local_mode:
         return LocalDockerImageBuilder()
     return codebuild_builder(image_registry(config), config)
@@ -2702,8 +2708,9 @@ def still_held(registry: ImageRegistry | None, builder: str, owner: str, image: 
 
     Returns:
         True when the registry holds the digest, or with no registry when
-        local Docker still holds the image id. False for any other builder
-        with no registry, because nothing can confirm its image.
+        the local Docker or Apple container store still holds the image.
+        False for any other builder with no registry, because nothing can
+        confirm its image.
     """
     if registry is not None:
         try:
@@ -2713,18 +2720,33 @@ def still_held(registry: ImageRegistry | None, builder: str, owner: str, image: 
         return True
     # ``docker image prune`` removes a local build, and a run that reused
     # its id would then fail at every box start.
-    return builder == LocalDockerImageBuilder.kind and _local_image_exists(image)
+    return builder in (LocalDockerImageBuilder.kind, LocalContainerImageBuilder.kind) and _local_image_exists(image)
+
+
+def _apple_container() -> bool:
+    """Tell whether local boxes run on Apple container, so local images are in its store (SKY-1131).
+
+    Returns:
+        True in local mode with the ``apple_container`` sandbox provider.
+    """
+    return settings.local_mode and settings.local_sandbox_provider == "apple_container"
 
 
 def _local_image_exists(image: str) -> bool:
-    """Ask local Docker whether it still holds an image.
+    """Ask the local Docker or Apple container store whether it still holds an image.
 
     Args:
         image: The image id or reference.
 
     Returns:
-        Whether ``docker image inspect`` finds it.
+        Whether ``docker image inspect`` or ``container image inspect`` finds it.
     """
+    if _apple_container():
+        try:
+            inspect_container_image(settings.container_bin, image, timeout=_INSPECT_TIMEOUT_SECONDS)
+        except ImageBuildError:
+            return False
+        return True
     try:
         result = subprocess.run(
             ["docker", "image", "inspect", image], capture_output=True, timeout=_INSPECT_TIMEOUT_SECONDS, check=False
@@ -2990,10 +3012,11 @@ def _check_image_user(registry: ImageRegistry | None, user_image: UserImage, rol
     """Refuse an image whose own USER is not a numeric non-root uid, read outside the box (SKY-891).
 
     The registry reads the config of an image in the owner's repository, for
-    each platform. Any other image must be in local Docker, which the check
-    box's start pulled it into. A USER that cannot be read refuses the image.
-    A USER name refuses the image too: the image's own ``/etc/passwd`` could
-    map it to uid 0, and only the image's own programs can read that file.
+    each platform. Any other image must be in local Docker or the Apple
+    container store, which the check box's start pulled it into. A USER that
+    cannot be read refuses the image. A USER name refuses the image too: the
+    image's own ``/etc/passwd`` could map it to uid 0, and only the image's
+    own programs can read that file.
 
     Args:
         registry: The user image registry, or ``None`` when local Docker keeps the images.
@@ -3021,14 +3044,22 @@ def _check_image_user(registry: ImageRegistry | None, user_image: UserImage, rol
 
 
 def _local_image_user(image: str) -> tuple[str, ...] | None:
-    """Read an image's USER from local Docker.
+    """Read an image's USER from local Docker, or from the Apple container store on that provider.
 
     Args:
         image: The image id or reference.
 
     Returns:
-        The USER, or ``None`` when Docker cannot read it.
+        The USER of each platform, or ``None`` when the CLI cannot read it.
     """
+    if _apple_container():
+        try:
+            variants = inspect_container_image(settings.container_bin, image, timeout=_INSPECT_TIMEOUT_SECONDS)
+            # An image with no USER has none in its config, which means root, as Docker's "" does.
+            users = tuple((variant["config"].get("config") or {}).get("User", "") for variant in variants)
+        except (ImageBuildError, KeyError, AttributeError):
+            return None
+        return users if all(isinstance(user, str) for user in users) else None
     try:
         result = subprocess.run(
             ["docker", "image", "inspect", "--format", "{{json .Config.User}}", image],
