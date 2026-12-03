@@ -589,15 +589,17 @@ def _exit_in_thread(monkeypatch: pytest.MonkeyPatch, active: int, grace: float) 
 
 def test_exit_at_eof_waits_for_an_active_client_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the process alive at stdin EOF until the active client writes its record and ends."""
-    thread, exits = _exit_in_thread(monkeypatch, 1, 1.0)
+    thread, exits = _exit_in_thread(monkeypatch, 1, 5.0)
     try:
         time.sleep(0.2)
         assert exits == []
         proxy._client_done()
+        # Far less than the grace time: the end of the client must wake the exit.
+        thread.join(1)
+        assert not thread.is_alive()
     finally:
         # The thread must not reach the real os._exit after the monkeypatch ends.
-        thread.join(2)
-    assert not thread.is_alive()
+        thread.join(6)
     assert exits == [0]
 
 
