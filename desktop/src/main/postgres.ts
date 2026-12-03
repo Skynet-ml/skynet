@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,22 +34,30 @@ const PG_VM_SOCKET = `/run/postgresql/${PG_SOCKET}`;
 /** The longest Unix socket path that macOS accepts, in bytes (sun_path is 104 bytes with the NUL). */
 const MAX_SOCKET_PATH = 103;
 
+/** A folder that fits the socket limit and stays intact in the URL query (SQLAlchemy reads "+" as a space and "%" as an escape). */
+function usableSocketDir(dir: string): boolean {
+  return Buffer.byteLength(path.join(dir, PG_SOCKET)) <= MAX_SOCKET_PATH && !/[%+&#]/.test(dir);
+}
+
 /**
- * The folder for the published socket: dataDir/pg. macOS cleans $TMPDIR files
- * older than 3 days, so the socket stays out of it while the path fits. A
- * dataDir path that passes MAX_SOCKET_PATH falls back to a new mkdtemp folder
- * in the temp dir: mkdtemp makes it 0700 and owned by this user, and no other
- * instance shares it. The caller makes dataDir/pg 0700, because the image trusts its local socket.
+ * The folder for the published socket. It is dataDir/pg when that is usable.
+ * Otherwise it is ~/.skynet-pg-<hash of dataDir>: short, stable for one dataDir,
+ * and out of $TMPDIR, which macOS cleans of files older than 3 days.
+ * The caller makes the folder 0700, because the image trusts its local socket.
  */
-export function pgSocketDir(dataDir: string): string {
+export function pgSocketDir(dataDir: string, home: string = os.homedir()): string {
   const dir = path.join(dataDir, "pg");
-  if (Buffer.byteLength(path.join(dir, PG_SOCKET)) <= MAX_SOCKET_PATH) return dir;
-  return fs.mkdtempSync(path.join(os.tmpdir(), "skynet-pg-"));
+  if (usableSocketDir(dir)) return dir;
+  const hash = crypto.createHash("sha256").update(dataDir).digest("hex").slice(0, 8);
+  const fallback = path.join(home, `.skynet-pg-${hash}`);
+  if (usableSocketDir(fallback)) return fallback;
+  throw new Error(`No usable Postgres socket folder: ${dir} and ${fallback} are too long for a Unix socket or contain %, +, & or #.`);
 }
 
 /**
  * The URL of the published socket. The host is not percent-encoded:
- * Alembic's set_main_option rejects "%", and SQLAlchemy and libpq read a raw path with spaces.
+ * Alembic's set_main_option rejects "%", pgSocketDir refuses the characters
+ * that the query parser changes, and SQLAlchemy and libpq read a raw path with spaces.
  */
 export function databaseUrl(password: string, socketDir: string): string {
   return `postgresql://${PG_USER}:${encodeURIComponent(password)}@/${PG_DB}?host=${socketDir}`;

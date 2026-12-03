@@ -160,7 +160,6 @@ App 以前嘅版本將資料庫放喺 Docker 入面。新版本第一次開嗰�
 | -------------- | -------------- |
 | API            | 48100 至 48119 |
 | 網頁應用程式   | 48120 至 48139 |
-| Postgres       | 48140 至 48159 |
 
 應用程式將佢嘅數據保存喺 `~/Library/Application Support/Skynet`。`logs/` 資料夾裝住 `desktop.log`、`api.log`、`frontend.log`、`migrate.log` 同 `sandbox-build.log`。
 

@@ -160,7 +160,6 @@ Tutti i servizi locali sono in ascolto solo su `127.0.0.1`:
 | ---------- | ------------------- |
 | API        | Da 48100 a 48119    |
 | App web    | Da 48120 a 48139    |
-| Postgres   | Da 48140 a 48159    |
 
 L'app conserva i suoi dati in `~/Library/Application Support/Skynet`. La cartella `logs/` contiene `desktop.log`, `api.log`, `frontend.log`, `migrate.log` e `sandbox-build.log`.
 

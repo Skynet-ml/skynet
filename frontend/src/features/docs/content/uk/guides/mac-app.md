@@ -160,7 +160,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | -------------- | --------------- |
 | API            | 48100–48119     |
 | Вебзастосунок  | 48120–48139     |
-| Postgres       | 48140–48159     |
 
 Застосунок зберігає свої дані в `~/Library/Application Support/Skynet`. Папка `logs/` містить `desktop.log`, `api.log`, `frontend.log`, `migrate.log` і `sandbox-build.log`.
 

@@ -160,7 +160,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | -------------- | -------------- |
 | API            | 48100 עד 48119 |
 | אפליקציית הווב | 48120 עד 48139 |
-| Postgres       | 48140 עד 48159 |
 
 האפליקציה שומרת את הנתונים שלה ב-`~/Library/Application Support/Skynet`. התיקייה `logs/` מכילה את `desktop.log`, `api.log`, `frontend.log`, `migrate.log` ו-`sandbox-build.log`.
 

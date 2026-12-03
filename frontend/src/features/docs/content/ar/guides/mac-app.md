@@ -160,7 +160,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | -------------- | --------------- |
 | API            | 48100 to 48119  |
 | تطبيق الويب    | 48120 to 48139  |
-| Postgres       | 48140 to 48159  |
 
 يحفظ التطبيق بياناته في `~/Library/Application Support/Skynet`. يحتوي المجلد `logs/` على `desktop.log` و`api.log` و`frontend.log` و`migrate.log` و`sandbox-build.log`.
 

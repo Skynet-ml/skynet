@@ -160,7 +160,6 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | -------- | -------------- |
 | API      | 48100 到 48119 |
 | Web 应用 | 48120 到 48139 |
-| Postgres | 48140 到 48159 |
 
 应用把数据保存在 `~/Library/Application Support/Skynet` 中。`logs/` 文件夹包含 `desktop.log`、`api.log`、`frontend.log`、`migrate.log` 和 `sandbox-build.log`。
 

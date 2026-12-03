@@ -247,15 +247,19 @@ describe("Postgres VM", () => {
     expect(pgSocketDir(dataDir)).toBe(path.join(dataDir, "pg"));
   });
 
-  it("falls back to a new private temp folder when the socket path reaches the 104-byte limit", () => {
-    const dir = pgSocketDir(`/${"u".repeat(86)}`);
-    try {
-      expect(path.dirname(dir)).toBe(os.tmpdir());
-      expect(path.basename(dir)).toMatch(/^skynet-pg-/);
-      expect(fs.statSync(dir).mode & 0o077).toBe(0);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  it("falls back to a short folder in the home folder when the socket path reaches the 104-byte limit", () => {
+    const dir = pgSocketDir(`/${"u".repeat(86)}`, "/Users/a");
+    expect(dir).toMatch(/^\/Users\/a\/\.skynet-pg-[0-9a-f]{8}$/);
+    expect(pgSocketDir(`/${"u".repeat(86)}`, "/Users/a")).toBe(dir);
+    expect(pgSocketDir(`/${"v".repeat(86)}`, "/Users/a")).not.toBe(dir);
+  });
+
+  it("falls back when the app data path has a character that the URL query changes", () => {
+    expect(pgSocketDir("/Users/a/dev+test", "/Users/a")).toMatch(/^\/Users\/a\/\.skynet-pg-[0-9a-f]{8}$/);
+  });
+
+  it("refuses when no socket folder is usable", () => {
+    expect(() => pgSocketDir("/Users/a+b/data", "/Users/a+b")).toThrow(/No usable Postgres socket folder/);
   });
 });
 
