@@ -10,9 +10,17 @@ import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } 
 import { allocatePorts, type PortPlan } from "./ports";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
-import { databaseUrl, MigrationNoticeError, startPostgresWithMigration, stopPostgres } from "./postgres";
+import {
+  BACKUP_DIR,
+  databaseUrl,
+  MigrationNoticeError,
+  settleFirstInstall,
+  startPostgresWithMigration,
+  stopPostgres,
+  type CopyChoice,
+} from "./postgres";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { ensurePrivateDir, LEGACY_SECRETS_FILE, loadOrCreateSecrets, SECRETS_FILE } from "./secrets";
+import { ensurePrivateDir, loadOrCreateSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
 import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
@@ -31,8 +39,8 @@ const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
 const localStateDir = path.join(dataDir, "local");
 ensurePrivateDir(dataDir);
-// Read before the first start creates secrets: secrets here mean an earlier build, which kept its database in Docker.
-const earlierInstall = [SECRETS_FILE, LEGACY_SECRETS_FILE].some((name) => fs.existsSync(path.join(dataDir, name)));
+// Before the secrets step creates secrets.json, which would make a failed first start look like an earlier (Docker) install.
+settleFirstInstall(dataDir);
 fs.mkdirSync(logsDir, { recursive: true });
 fs.mkdirSync(localStateDir, { recursive: true });
 const desktopLog = fs.createWriteStream(path.join(logsDir, "desktop.log"), { flags: "a" });
@@ -65,6 +73,7 @@ let relaunchAfterQuit = false;
 let runtimeCtx: RuntimeCtx | null = null;
 // Docker is only for the one-time copy of the database of earlier versions.
 let dockerStatus: DockerStatus = { path: null, running: false, error: null };
+let copyChoice: CopyChoice | null = null;
 let api: ManagedProcess | null = null;
 let frontend: ManagedProcess | null = null;
 let postgresStarted = false;
@@ -256,7 +265,7 @@ async function check(): Promise<void> {
     if (quitting) return;
     const message = err instanceof Error ? err.message : String(err);
     const kind = err instanceof ImageMissingError ? "image_missing" : err instanceof MigrationNoticeError ? err.kind : "error";
-    setState({ ...state, kind, error: message });
+    setState({ ...state, kind, error: message, backupDir: path.join(dataDir, BACKUP_DIR) });
     await stopStack();
   } finally {
     busy = false;
@@ -309,7 +318,10 @@ async function startStack(base: OnboardingState, loginPath: string): Promise<voi
 
   step("postgres");
   postgresStarted = true;
-  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, ports.postgres, secrets.pgPassword, earlierInstall);
+  // The answer counts for this try only; a later try asks again.
+  const choice = copyChoice;
+  copyChoice = null;
+  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, ports.postgres, secrets.pgPassword, choice);
 
   step("sandbox");
   const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
@@ -756,6 +768,11 @@ function createWindow(): void {
 
 ipcMain.handle("onboarding:get-state", () => state);
 ipcMain.handle("onboarding:recheck", () => {
+  void check();
+});
+ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
+  if (choice !== "keep" && choice !== "replace") return;
+  copyChoice = choice;
   void check();
 });
 ipcMain.handle("onboarding:continue", () => {

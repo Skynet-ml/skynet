@@ -52,8 +52,11 @@ The first launch takes several minutes: it downloads the VM kernel, pulls Postgr
 Earlier builds kept Postgres in the Docker volume `skynet-local-pgdata`. On the first launch of a `container` build:
 
 - When Docker runs and has that volume, Skynet copies the database (`pg_dump`, then `pg_restore`) into the new volume. The Docker volume stays as it is.
-- When Docker is installed but stopped, Skynet asks once: start Docker Desktop and click Try again to copy, or click Try again without Docker to start empty.
-- When the copy fails, Skynet deletes the half-filled new volume, so the next try copies again.
+- When Docker is stopped or not installed, Skynet shows a notice once. Click Try again without Docker to start with an empty database.
+- After such an empty start, a later launch with Docker running asks before any copy. Keep the current database, or replace it with the earlier data. A replace first saves the current database to `backups/` in the data folder. When the restore fails, Skynet puts that backup back.
+- When a first copy fails, Skynet deletes the half-filled new volume, so the next try copies again.
+- When Skynet cannot get an answer from Docker, it starts nothing and the copy stays open. Click Try again when Docker is ready.
+- The file `docker-migrate-done` in the data folder closes the copy. A first install writes it at once, because it has no earlier data.
 
 After the copy you can remove the old data with `docker volume rm skynet-local-pgdata` and uninstall Docker Desktop.
 

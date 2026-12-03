@@ -12,15 +12,18 @@ import {
   type RuntimeCtx,
 } from "../src/main/container-runtime";
 import {
+  BACKUP_DIR,
+  EMPTY_START_FILE,
   MIGRATE_DONE_FILE,
   MIGRATE_WARNED_FILE,
-  migrationPlan,
   MigrationNoticeError,
   PG_VOLUME,
   PGDATA,
   startPostgres,
+  settleFirstInstall,
   startPostgresWithMigration,
 } from "../src/main/postgres";
+import { SECRETS_FILE } from "../src/main/secrets";
 import { ensureSandboxImage, ImageMissingError } from "../src/main/sandbox-image";
 
 // Each fake call is a real process. On a loaded machine one call can take over a second, so the 5 s default budget is too small (SKY-876 review).
@@ -47,8 +50,18 @@ case "\${0##*/} $1 $2" in
   "container volume inspect") [ -f "$S/volume-$3" ] || exit 1 ;;
   "container volume delete") [ -f "$S/volume-delete-fails" ] && { echo "volume in use" >&2; exit 1; }; rm -f "$S/volume-$3" ;;
   "container run"*) [ -f "$S/start-pg-fails" ] && { echo "no space" >&2; exit 1; }; prev=""; for a in "$@"; do [ "$prev" = "-v" ] && touch "$S/volume-\${a%%:*}"; prev="$a"; done ;;
-  "container exec"*) [ -f "$S/restore-fails" ] && echo "$*" | grep -q pg_restore && { echo "restore broke" >&2; exit 1; }; exit 0 ;;
-  "docker volume inspect") [ -f "$S/docker-volume" ] || exit 1 ;;
+  "container exec"*)
+    case "$*" in
+      *pg_restore*)
+        [ -f "$S/restore-fails" ] && { echo "restore broke" >&2; exit 1; }
+        [ -f "$S/restore-fails-once" ] && { rm -f "$S/restore-fails-once"; echo "restore broke" >&2; exit 1; } ;;
+      *pg_dump*) [ -f "$S/backup-fails" ] && { echo "dump broke" >&2; exit 1; } ;;
+    esac
+    exit 0 ;;
+  "container copy"*) case "$2" in /*) ;; *) echo backup > "$3" ;; esac ;;
+  "docker volume inspect")
+    [ -f "$S/docker-inspect-fails" ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; }
+    [ -f "$S/docker-volume" ] || { echo "Error response from daemon: get $3: no such volume" >&2; exit 1; } ;;
   "docker cp"*) echo dump > "$4" ;;
 esac
 exit 0
@@ -201,149 +214,215 @@ describe("Postgres VM", () => {
 });
 
 describe("Docker data copy", () => {
-  const NO_DOCKER = { path: null, running: false, error: null };
-  const STOPPED = { path: "/usr/local/bin/docker", running: false, error: "no daemon" };
-  const RUNNING = { path: "/usr/local/bin/docker", running: true, error: null };
-  const BASE = { done: false, override: false, warned: null, earlierInstall: true };
-  const running = () => ({ status: { ...RUNNING, path: docker }, env: ctx.env });
-  const stopped = () => ({ status: { ...STOPPED, path: docker }, env: ctx.env });
-  const none = () => ({ status: NO_DOCKER, env: ctx.env });
+  const running = () => ({ status: { path: docker, running: true, error: null }, env: ctx.env });
+  const stopped = () => ({ status: { path: docker, running: false, error: "no daemon" }, env: ctx.env });
+  const none = () => ({ status: { path: null, running: false, error: null }, env: ctx.env });
   const log = () => calls().map((c) => c.split(" pw=")[0]);
+  const has = (prefix: string) => log().some((c) => c.startsWith(prefix));
+  const at = (prefix: string) => log().findIndex((c) => c.startsWith(prefix));
   const done = () => fs.existsSync(path.join(dir, MIGRATE_DONE_FILE));
   const scene = (...files: string[]) => files.forEach((f) => fs.writeFileSync(path.join(dir, f), ""));
   const clearCalls = () => fs.rmSync(path.join(dir, "calls.log"), { force: true });
+  const backups = () => {
+    try {
+      return fs.readdirSync(path.join(dir, BACKUP_DIR)).map((f) => path.join(dir, BACKUP_DIR, f));
+    } catch {
+      return [];
+    }
+  };
+  /** An earlier install that saw the notice and started empty, then used that database. */
+  async function emptyStart(): Promise<void> {
+    await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toMatchObject({ kind: "copy_docker_missing" });
+    await startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null);
+    expect(fs.existsSync(path.join(dir, EMPTY_START_FILE))).toBe(true);
+    expect(done()).toBe(false);
+    scene("docker-volume");
+    clearCalls();
+  }
 
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it("plans from the done marker, not from the volume", () => {
-    expect(migrationPlan({ ...BASE, docker: RUNNING })).toBe("copy");
-    expect(migrationPlan({ ...BASE, docker: RUNNING, done: true })).toBe("none");
-    expect(migrationPlan({ ...BASE, docker: RUNNING, override: true })).toBe("none");
-    expect(migrationPlan({ ...BASE, docker: STOPPED })).toBe("copy_docker_stopped");
-    expect(migrationPlan({ ...BASE, docker: STOPPED, warned: "copy_docker_stopped" })).toBe("none");
-    expect(migrationPlan({ ...BASE, docker: STOPPED, warned: "copy_docker_missing" })).toBe("copy_docker_stopped");
-    expect(migrationPlan({ ...BASE, docker: NO_DOCKER })).toBe("copy_docker_missing");
-    expect(migrationPlan({ ...BASE, docker: NO_DOCKER, warned: "copy_docker_missing" })).toBe("none");
-    expect(migrationPlan({ ...BASE, docker: NO_DOCKER, earlierInstall: false })).toBe("none");
-    expect(migrationPlan({ ...BASE, docker: STOPPED, earlierInstall: false })).toBe("none");
-    expect(migrationPlan({ ...BASE, docker: RUNNING, earlierInstall: false })).toBe("copy");
+  it("settles a first install before the secrets exist, and never later", () => {
+    settleFirstInstall(dir);
+    expect(done()).toBe(true);
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-earlier-"));
+    try {
+      fs.writeFileSync(path.join(other, SECRETS_FILE), "{}");
+      settleFirstInstall(other);
+      expect(fs.existsSync(path.join(other, MIGRATE_DONE_FILE))).toBe(false);
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a first install whose first start failed no notice on the next launch", async () => {
+    settleFirstInstall(dir);
+    // The first start created secrets, then Postgres failed.
+    fs.writeFileSync(path.join(dir, SECRETS_FILE), "{}");
+    scene("start-pg-fails");
+    await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toThrow(/no space/);
+    fs.rmSync(path.join(dir, "start-pg-fails"));
+    settleFirstInstall(dir);
+    await startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null);
+    expect(fs.existsSync(path.join(dir, MIGRATE_WARNED_FILE))).toBe(false);
+    expect(has("docker")).toBe(false);
   });
 
   it("dumps from Docker, restores into the VM, deletes the dump and writes the done marker", async () => {
     scene("docker-volume");
-    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
-    const order = (prefix: string) => log().findIndex((c) => c.startsWith(prefix));
-    expect(order("docker stop skynet-local-postgres")).toBeGreaterThan(-1);
-    expect(order("docker exec skynet-migrate-postgres pg_dump")).toBeGreaterThan(order("docker run"));
-    expect(order("docker cp")).toBeGreaterThan(order("docker exec skynet-migrate-postgres pg_dump"));
-    expect(order("container run")).toBeGreaterThan(order("docker stop skynet-migrate-postgres"));
-    expect(order("container copy")).toBeGreaterThan(order("container run"));
-    expect(order("container exec skynet-local-postgres pg_restore")).toBeGreaterThan(order("container copy"));
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    expect(at("docker stop skynet-local-postgres")).toBeGreaterThan(-1);
+    expect(at("docker exec skynet-migrate-postgres pg_dump")).toBeGreaterThan(at("docker run"));
+    expect(at("docker cp")).toBeGreaterThan(at("docker exec skynet-migrate-postgres pg_dump"));
+    expect(at("container run")).toBeGreaterThan(at("docker stop skynet-migrate-postgres"));
+    expect(at("container copy")).toBeGreaterThan(at("container run"));
+    expect(at("container exec skynet-local-postgres pg_restore")).toBeGreaterThan(at("container copy"));
     expect(fs.existsSync(path.join(dir, "migrate"))).toBe(false);
     expect(done()).toBe(true);
     clearCalls();
-    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
-    expect(log().some((c) => c.startsWith("docker"))).toBe(false);
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    expect(has("docker")).toBe(false);
   });
 
-  it("copies again after a copy that stopped half way, into a new volume", async () => {
-    // `run -v` created the volume, then the app died during pg_restore: no done marker.
+  it("copies again into a new volume after a copy that stopped half way", async () => {
+    // `run -v` created the volume, then the app died during pg_restore: no done marker and no empty start.
     scene("docker-volume", `volume-${PG_VOLUME}`);
-    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
-    const order = (prefix: string) => log().findIndex((c) => c.startsWith(prefix));
-    expect(order(`container volume delete ${PG_VOLUME}`)).toBeGreaterThan(order("docker cp"));
-    expect(order("container run")).toBeGreaterThan(order(`container volume delete ${PG_VOLUME}`));
-    expect(order("container exec skynet-local-postgres pg_restore")).toBeGreaterThan(order("container run"));
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    expect(at(`container volume delete ${PG_VOLUME}`)).toBeGreaterThan(at("docker cp"));
+    expect(at("container run")).toBeGreaterThan(at(`container volume delete ${PG_VOLUME}`));
+    expect(at("container exec skynet-local-postgres pg_restore")).toBeGreaterThan(at("container run"));
     expect(done()).toBe(true);
   });
 
-  it("keeps an existing volume when Docker has no old data, and settles the copy", async () => {
+  it("closes the copy only on Docker's explicit no-such-volume answer", async () => {
     scene(`volume-${PG_VOLUME}`);
-    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
     expect(log()).toContain(`docker volume inspect ${PG_VOLUME}`);
     expect(log().some((c) => c.includes("volume delete") || c.includes("pg_dump") || c.includes("pg_restore"))).toBe(false);
     expect(done()).toBe(true);
   });
 
+  it("keeps the copy open and starts nothing when Docker cannot answer", async () => {
+    scene("docker-inspect-fails");
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toThrow(
+      /could not check Docker.*Cannot connect to the Docker daemon/,
+    );
+    expect(has("container run")).toBe(false);
+    expect(done()).toBe(false);
+    fs.rmSync(path.join(dir, "docker-inspect-fails"));
+    scene("docker-volume");
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    expect(has("container exec skynet-local-postgres pg_restore")).toBe(true);
+    expect(done()).toBe(true);
+  });
+
   it("fails without starting when the half-copied volume cannot be deleted", async () => {
     scene("docker-volume", `volume-${PG_VOLUME}`, "volume-delete-fails");
-    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true)).rejects.toThrow(/volume delete .* failed: volume in use/);
-    expect(log().some((c) => c.startsWith("container run"))).toBe(false);
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toThrow(/volume delete .* failed: volume in use/);
+    expect(has("container run")).toBe(false);
     expect(done()).toBe(false);
   });
 
   it("deletes the new volume when the restore fails, and copies again on the next try", async () => {
     scene("docker-volume", "restore-fails");
-    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true)).rejects.toThrow(/restore broke/);
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toThrow(/restore broke/);
     expect(log()).toContain("container stop skynet-local-postgres");
     expect(log().at(-1)).toBe(`container volume delete ${PG_VOLUME}`);
     expect(fs.existsSync(path.join(dir, "migrate"))).toBe(false);
     expect(done()).toBe(false);
     fs.rmSync(path.join(dir, "restore-fails"));
     clearCalls();
-    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
-    expect(log().some((c) => c.includes("pg_restore"))).toBe(true);
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    expect(has("container exec skynet-local-postgres pg_restore")).toBe(true);
     expect(done()).toBe(true);
   });
 
-  it("stopped Docker after an earlier install: notice once, starts empty, and copies later when Docker runs", async () => {
-    await expect(startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", true)).rejects.toMatchObject({
-      kind: "copy_docker_stopped",
-    });
+  it("shows each Docker notice once, then starts empty without the done marker", async () => {
+    await expect(startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", null)).rejects.toBeInstanceOf(MigrationNoticeError);
     expect(fs.readFileSync(path.join(dir, MIGRATE_WARNED_FILE), "utf8")).toBe("copy_docker_stopped");
-    await startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", true);
-    expect(log().some((c) => c.startsWith("container run"))).toBe(true);
-    expect(log().some((c) => c.startsWith("docker"))).toBe(false);
+    await startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", null);
+    expect(has("container run")).toBe(true);
+    expect(has("docker")).toBe(false);
     expect(done()).toBe(false);
-    await startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", true);
+    await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toMatchObject({ kind: "copy_docker_missing" });
+    await startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null);
+    expect(fs.existsSync(path.join(dir, EMPTY_START_FILE))).toBe(true);
     expect(done()).toBe(false);
-    scene("docker-volume");
+  });
+
+  it("after an empty start, asks before any copy and touches nothing", async () => {
+    await emptyStart();
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toMatchObject({ kind: "copy_ask" });
+    expect(log()).toEqual([`docker volume inspect ${PG_VOLUME}`, `container volume inspect ${PG_VOLUME}`]);
+    expect(fs.existsSync(path.join(dir, `volume-${PG_VOLUME}`))).toBe(true);
+    expect(done()).toBe(false);
+  });
+
+  it("keeps the current database on Keep, and never asks again", async () => {
+    await emptyStart();
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "keep");
+    expect(log().some((c) => c.includes("volume delete") || c.includes("pg_dump") || c.includes("pg_restore"))).toBe(false);
+    expect(has("container run")).toBe(true);
+    expect(done()).toBe(true);
     clearCalls();
-    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
-    expect(log()).toContain(`container volume delete ${PG_VOLUME}`);
-    expect(log().some((c) => c.includes("pg_restore"))).toBe(true);
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    expect(has("docker")).toBe(false);
+  });
+
+  it("on Replace, backs up the current database before it deletes the volume", async () => {
+    await emptyStart();
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "replace");
+    const [backup] = backups();
+    expect(backup).toBeDefined();
+    expect(fs.statSync(backup).mode & 0o777).toBe(0o600);
+    expect(at("container exec skynet-local-postgres pg_dump")).toBeGreaterThan(at("docker cp"));
+    expect(at(`container copy skynet-local-postgres:/tmp/skynet-backup.dump ${backup}`)).toBeGreaterThan(at("container exec skynet-local-postgres pg_dump"));
+    expect(at(`container volume delete ${PG_VOLUME}`)).toBeGreaterThan(at("container copy skynet-local-postgres:"));
+    expect(at("container exec skynet-local-postgres pg_restore")).toBeGreaterThan(at(`container volume delete ${PG_VOLUME}`));
     expect(done()).toBe(true);
   });
 
-  it("gives a first install with stopped Docker no notice, and settles it before the start", async () => {
-    scene("start-pg-fails");
-    await expect(startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", false)).rejects.toThrow();
-    expect(done()).toBe(true);
-    fs.rmSync(path.join(dir, "start-pg-fails"));
-    // The failed first start created secrets, so the next launch looks like an earlier install.
-    await startPostgresWithMigration(ctx, stopped(), dir, 55432, "pw", true);
-    expect(fs.existsSync(path.join(dir, MIGRATE_WARNED_FILE))).toBe(false);
-    expect(log().some((c) => c.startsWith("docker"))).toBe(false);
-  });
-
-  it("without Docker after an earlier install: notice once, starts empty, and copies later when Docker runs", async () => {
-    const notice = startPostgresWithMigration(ctx, none(), dir, 55432, "pw", true);
-    await expect(notice).rejects.toBeInstanceOf(MigrationNoticeError);
-    await expect(notice).rejects.toMatchObject({ kind: "copy_docker_missing" });
-    await startPostgresWithMigration(ctx, none(), dir, 55432, "pw", true);
-    expect(log().some((c) => c.startsWith("container run"))).toBe(true);
+  it("on Replace, deletes nothing when the backup fails", async () => {
+    await emptyStart();
+    scene("backup-fails");
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "replace")).rejects.toThrow(/pg_dump of the current database failed/);
+    expect(log().some((c) => c.includes("volume delete"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, `volume-${PG_VOLUME}`))).toBe(true);
     expect(done()).toBe(false);
-    scene("docker-volume");
-    clearCalls();
-    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
-    expect(log()).toContain(`container volume delete ${PG_VOLUME}`);
-    expect(log().some((c) => c.includes("pg_restore"))).toBe(true);
-    expect(done()).toBe(true);
   });
 
-  it("starts empty and settles on a first install without Docker", async () => {
-    await startPostgresWithMigration(ctx, none(), dir, 55432, "pw", false);
-    expect(log().some((c) => c.startsWith("container run"))).toBe(true);
-    expect(done()).toBe(true);
+  it("on Replace, puts the backup back when the restore fails, and asks again", async () => {
+    await emptyStart();
+    scene("restore-fails-once");
+    const replace = startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "replace");
+    await expect(replace).rejects.toThrow(/put back your current database\. The backup is at .*before-docker-copy-.*\.dump/);
+    const [backup] = backups();
+    const copies = log().filter((c) => c.startsWith("container copy /"));
+    expect(copies.at(-1)).toBe(`container copy ${backup} skynet-local-postgres:/tmp/skynet.dump`);
+    expect(log().filter((c) => c.includes("pg_restore"))).toHaveLength(2);
+    expect(fs.existsSync(path.join(dir, `volume-${PG_VOLUME}`))).toBe(true);
+    expect(fs.existsSync(backup)).toBe(true);
+    expect(done()).toBe(false);
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toMatchObject({ kind: "copy_ask" });
+  });
+
+  it("on Replace, names the backup when putting it back fails too", async () => {
+    await emptyStart();
+    scene("restore-fails");
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "replace")).rejects.toThrow(
+      /putting back the current database failed too .*The backup is at .*before-docker-copy-/,
+    );
+    expect(backups()).toHaveLength(1);
+    expect(done()).toBe(false);
   });
 
   it("never touches Docker when SKYNET_DESKTOP_PG_VOLUME is set", async () => {
     vi.stubEnv("SKYNET_DESKTOP_PG_VOLUME", "skynet-test-pg");
     scene("docker-volume");
-    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", true);
-    expect(log().some((c) => c.startsWith("docker"))).toBe(false);
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    expect(has("docker")).toBe(false);
     expect(log().find((c) => c.startsWith("container run"))).toContain("-v skynet-test-pg:/var/lib/postgresql/data");
     expect(done()).toBe(false);
   });

@@ -9,6 +9,7 @@ type Kind =
   | "image_missing"
   | "copy_docker_stopped"
   | "copy_docker_missing"
+  | "copy_ask"
   | "no_cli"
   | "cli_too_old"
   | "not_logged_in"
@@ -38,6 +39,7 @@ interface State {
   step?: string;
   timeline?: Timeline;
   error?: string;
+  backupDir?: string;
   signIn?: "waiting" | "unavailable" | "unreachable" | "failed" | "declined";
 }
 
@@ -45,6 +47,7 @@ interface Bridge {
   getState(): Promise<State>;
   recheck(): Promise<void>;
   continueAnyway(): Promise<void>;
+  chooseCopy(choice: "keep" | "replace"): Promise<void>;
   copy(text: string): Promise<void>;
   fit(height: number): Promise<void>;
   openLogs(): Promise<void>;
@@ -175,7 +178,7 @@ const CHECK_ORDER: Kind[][] = [
   ["no_cli", "cli_too_old"],
   ["not_logged_in"],
   ["rate_capped"],
-  ["starting", "error", "image_missing", "copy_docker_stopped", "copy_docker_missing"],
+  ["starting", "error", "image_missing", "copy_docker_stopped", "copy_docker_missing", "copy_ask"],
   ["sign_in", "ready"],
 ];
 
@@ -295,6 +298,15 @@ function panelBody(state: State): Node[] {
     case "copy_docker_stopped":
     case "copy_docker_missing":
       nodes.push(actions(button(t("action.retry"), "primary", () => void bridge.recheck())));
+      break;
+    case "copy_ask":
+      if (state.backupDir) nodes.push(el("pre", { className: "detail", text: state.backupDir, dir: "ltr" }));
+      nodes.push(
+        actions(
+          button(t("copy_ask.keep"), "primary", () => void bridge.chooseCopy("keep")),
+          button(t("copy_ask.replace"), "secondary", () => void bridge.chooseCopy("replace")),
+        ),
+      );
       break;
     case "no_cli":
       for (const id of ["claude", "codex"] as const) nodes.push(command(INSTALL_COMMANDS[id], CLI_NAMES[id]));

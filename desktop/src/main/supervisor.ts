@@ -18,6 +18,7 @@ export type OnboardingKind =
   | "image_missing"
   | "copy_docker_stopped"
   | "copy_docker_missing"
+  | "copy_ask"
   | "no_cli"
   | "cli_too_old"
   | "not_logged_in"
@@ -42,6 +43,8 @@ export interface OnboardingState {
   /** Step timings while starting. */
   timeline?: Timeline;
   error?: string;
+  /** Where a replace on the copy_ask screen saves the current database first. */
+  backupDir?: string;
   url?: string;
   signIn?: SignInPhase;
 }
