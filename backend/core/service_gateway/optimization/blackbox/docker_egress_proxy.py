@@ -31,16 +31,18 @@ allowlist. Code that ignores ``HTTPS_PROXY`` goes around it unrecorded. Its
 tunnels have no idle limit, as a direct connection would have none; the box
 lifetime ends them. It also takes a bracketed IPv6 literal (``[::1]:443``).
 
-With ``--host <address>`` first, the proxy runs on the Mac for an Apple
-container box (SKY-878, ``core/sandbox/local_egress_proxy.py``). It listens
-only on that address, the gateway of the box's host-only network, and port 0
-picks a free port, which the ready line gives after the marker. It exits when
-its stdin closes, so it never outlives the backend that started it.
+With ``--host <address> --peer <cidr>`` first, the proxy runs on the Mac for
+an Apple container box (SKY-878, ``core/sandbox/local_egress_proxy.py``). It
+listens only on that address, the gateway of the box's host-only network, and
+port 0 picks a free port, which the ready line gives after the marker. It
+closes a client from outside ``<cidr>``, the box network's subnet, before it
+reads anything, so a box on another network cannot use it. It exits when its
+stdin closes, so it never outlives the backend that started it.
 
 The sidecar runs this file with the image's own Python, so it must use the
 standard library only. It is also importable for unit tests.
 
-Usage: ``python3 -I -c <this file> [--host <address>] <port> <lifetime seconds> <host> [<host> ...]``,
+Usage: ``python3 -I -c <this file> [--host <address> --peer <cidr>] <port> <lifetime seconds> <host> [<host> ...]``,
 or ``*`` for the hosts.
 """
 
@@ -362,7 +364,28 @@ def _handle_slot(client: socket.socket, allowed: frozenset[str] | None, slots: t
         slots.release()
 
 
-def serve(listener: socket.socket, allowed: frozenset[str] | None, max_clients: int = MAX_CLIENTS) -> None:
+def _peer_allowed(address: str, peers: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
+    """Say whether a client address is in the served network.
+
+    Args:
+        address: The client's IP address.
+        peers: The network whose clients the proxy serves.
+
+    Returns:
+        True when the address parses and is in ``peers``.
+    """
+    try:
+        return ipaddress.ip_address(address) in peers
+    except ValueError:
+        return False
+
+
+def serve(
+    listener: socket.socket,
+    allowed: frozenset[str] | None,
+    max_clients: int = MAX_CLIENTS,
+    peers: ipaddress.IPv4Network | ipaddress.IPv6Network | None = None,
+) -> None:
     """Accept connections, one thread each, until the listener closes.
 
     A listener that fails stops the proxy, which leaves the box with no way
@@ -373,13 +396,17 @@ def serve(listener: socket.socket, allowed: frozenset[str] | None, max_clients: 
         listener: A bound, listening socket.
         allowed: Exact allowlisted host names, or ``None`` in record-only mode.
         max_clients: Most clients served at the same time.
+        peers: Serve only clients in this network, or ``None`` for every client.
     """
     slots = threading.BoundedSemaphore(max_clients)
     while True:
         try:
-            client, _ = listener.accept()
+            client, peer = listener.accept()
         except OSError:
             return
+        if peers is not None and not _peer_allowed(peer[0], peers):
+            client.close()
+            continue
         if not slots.acquire(blocking=False):
             client.close()
             continue
@@ -405,14 +432,20 @@ def main(argv: list[str]) -> None:
     """Listen and exit when the box's lifetime ends.
 
     Args:
-        argv: ``[--host <address>] <port> <lifetime seconds> <host> [<host> ...]``,
+        argv: ``[--host <address> --peer <cidr>] <port> <lifetime seconds> <host> [<host> ...]``,
             or ``*`` as the only host for record-only mode. With no
             ``--host``, the proxy listens on every interface of the sidecar.
+
+    Raises:
+        ValueError: ``--host`` came without ``--peer``.
     """
     bind_host = "0.0.0.0"
+    peers = None
     host_mode = argv[:1] == ["--host"]
     if host_mode:
-        bind_host, argv = argv[1], argv[2:]
+        if argv[2:3] != ["--peer"]:
+            raise ValueError("--host needs --peer <cidr>.")
+        bind_host, peers, argv = argv[1], ipaddress.ip_network(argv[3], strict=False), argv[4:]
     port, lifetime, *hosts = argv
     record_only = hosts == [RECORD_ONLY]
     allowed = None if record_only else frozenset(host.rstrip(".").lower() for host in hosts)
@@ -423,9 +456,10 @@ def main(argv: list[str]) -> None:
     if host_mode:
         threading.Thread(target=_exit_at_eof, args=(sys.stdin.buffer,), daemon=True).start()
         print(f"{READY_MARKER} {listener.getsockname()[1]}", flush=True)
+        serve(listener, allowed, RECORD_ONLY_MAX_CLIENTS if record_only else MAX_CLIENTS, peers)
     else:
         print(READY_MARKER, flush=True)
-    serve(listener, allowed, RECORD_ONLY_MAX_CLIENTS if record_only else MAX_CLIENTS)
+        serve(listener, allowed, RECORD_ONLY_MAX_CLIENTS if record_only else MAX_CLIENTS)
 
 
 if __name__ == "__main__":

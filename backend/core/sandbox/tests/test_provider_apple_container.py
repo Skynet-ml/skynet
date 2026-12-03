@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shlex
+import shutil
 import stat
 import sys
 import textwrap
@@ -31,6 +32,7 @@ from core.sandbox.errors import SandboxFatalError, SandboxInfraError, StartTimeo
 from core.sandbox.factory import PROVIDERS, ProductionNotAllowedError, create_environment, load_provider
 from core.sandbox.providers import apple_container as apple_provider
 from core.sandbox.providers.apple_container import (
+    DEFAULT_CONTAINER_BIN,
     AppleContainerEnvironment,
     _cli,
     _container_name,
@@ -135,6 +137,17 @@ FAKE_CONTAINER = textwrap.dedent(
         name = args[-1]
         if args[1] == "create":
             fail("network_create_error")
+            late = state / "network_create_late"
+            if late.exists():
+                # As for run: the client hangs, the server creates the network later.
+                if os.fork():
+                    time.sleep(30)
+                    sys.exit(0)
+                os.setsid()
+                devnull = os.open(os.devnull, os.O_RDWR)
+                for fd in (0, 1, 2):
+                    os.dup2(devnull, fd)
+                time.sleep(float(late.read_text()))
             (networks / f"{name}.json").write_text(json.dumps(args))
             print(name)
         elif args[1] == "inspect":
@@ -143,7 +156,9 @@ FAKE_CONTAINER = textwrap.dedent(
                 sys.exit(1)
             gateway = state / "gateway"
             address = gateway.read_text() if gateway.exists() else "127.0.0.1"
-            print(json.dumps([{"id": name, "status": {"ipv4Gateway": address}}]))
+            subnet = state / "subnet"
+            cidr = subnet.read_text() if subnet.exists() else "127.0.0.0/8"
+            print(json.dumps([{"id": name, "status": {"ipv4Gateway": address, "ipv4Subnet": cidr}}]))
         elif args[1] == "delete":
             if not (networks / f"{name}.json").exists():
                 sys.stderr.write(f"Error: notFound: network {name} not found\\n")
@@ -989,7 +1004,6 @@ async def test_an_allowlist_box_goes_out_only_through_the_host_proxy(container_s
         assert proxy is not None
         assert proxy.address == "127.0.0.1"
         assert (await env.exec("printenv HTTPS_PROXY")).stdout.strip() == proxy.url
-        # The spec env still wins over the proxy variables.
         probe = await env.exec(f"{sys.executable} -c {shlex.quote(PROXY_PROBE)}")
         assert probe.stdout.strip() == "403"
         process = proxy._process
@@ -1021,7 +1035,12 @@ async def test_a_refused_network_create_stops_the_start(container_state: Path) -
 
 @pytest.mark.parametrize(
     ("gateway", "message"),
-    [("8.8.8.8", "public gateway"), ("not-an-address", "no gateway"), ("203.0.113.7", "did not start")],
+    [
+        ("8.8.8.8", "public gateway"),
+        ("0.0.0.0", "public gateway"),
+        ("not-an-address", "no gateway"),
+        ("203.0.113.7", "did not start"),
+    ],
 )
 async def test_a_failed_proxy_start_removes_the_container_and_the_network(
     container_state: Path, gateway: str, message: str
@@ -1048,3 +1067,61 @@ async def test_a_failed_run_removes_the_network(container_state: Path) -> None:
     with pytest.raises(SandboxInfraError):
         await AppleContainerEnvironment(_allowlist_spec()).start()
     assert _networks_left(container_state) == []
+
+
+async def test_a_public_subnet_stops_the_start(container_state: Path) -> None:
+    """Refuse a network whose subnet is public, so the proxy never serves the internet."""
+    (container_state / "subnet").write_text("0.0.0.0/0")
+    with pytest.raises(SandboxInfraError, match="public subnet"):
+        await AppleContainerEnvironment(_allowlist_spec()).start()
+    assert _networks_left(container_state) == []
+
+
+async def test_a_network_that_a_killed_create_makes_late_is_deleted(
+    container_state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Delete the network that the server creates after the create client was killed at its deadline."""
+    (container_state / "network_create_late").write_text("1.5")
+    real_cli = apple_provider._cli
+
+    async def short_create(container_bin: str, args: list[str], **kwargs: Any) -> Any:
+        """Give ``network create`` a 0.5 s deadline and leave every other call alone."""
+        if args[:2] == ["network", "create"]:
+            kwargs["cli_seconds"] = 0.5
+        return await real_cli(container_bin, args, **kwargs)
+
+    monkeypatch.setattr(apple_provider, "_cli", short_create)
+    monkeypatch.setattr(AppleContainerEnvironment, "late_run_seconds", 10.0)
+    monkeypatch.setattr(apple_provider, "_LATE_POLL_SECONDS", 0.1)
+    with pytest.raises(SandboxInfraError, match="did not finish"):
+        await AppleContainerEnvironment(_allowlist_spec()).start()
+    assert "run" not in _verbs(container_state)
+    assert "inspect" in [call[1] for call in _network_calls(container_state)]
+    # The fake server creates the network 1.5 s after the create; wait past it.
+    await asyncio.sleep(1.5)
+    assert _networks_left(container_state) == []
+
+
+DIRECT_PROBE = "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)\""
+PROXIED_PROBE = (
+    "python3 -c \"import urllib.request; print(urllib.request.urlopen('https://pypi.org/simple/', timeout=20).status)\""
+)
+
+
+@pytest.mark.skipif(
+    shutil.which(DEFAULT_CONTAINER_BIN) is None or os.environ.get("SKYNET_APPLE_CONTAINER_E2E") != "1",
+    reason="Needs the real container CLI on macOS 26 and SKYNET_APPLE_CONTAINER_E2E=1.",
+)
+async def test_real_vms_reach_no_ip_directly_and_listed_hosts_only_through_the_proxy() -> None:
+    """Fail a direct-IP connect from a deny-all and an allowlist VM, and reach a listed host through the proxy.
+
+    The isolation of the host-only network depends on the Mac's packet
+    forwarding, which no fake can show (SKY-878).
+    """
+    async with AppleContainerEnvironment(_spec(tags={JOB_TAG: "e2e-878"})) as deny_all:
+        assert not (await deny_all.exec(DIRECT_PROBE, timeout_sec=30)).ok
+    async with AppleContainerEnvironment(_allowlist_spec(tags={JOB_TAG: "e2e-878"})) as allowlist:
+        assert not (await allowlist.exec(DIRECT_PROBE, timeout_sec=30)).ok
+        proxied = await allowlist.exec(PROXIED_PROBE, timeout_sec=60)
+        assert proxied.ok, proxied.stderr
+        assert proxied.stdout.strip() == "200"

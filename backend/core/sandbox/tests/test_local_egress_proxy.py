@@ -23,6 +23,7 @@ from core.storage.run_call_store import PostgresRunCallStore
 from core.worker.scoped_relay import CallRecorder
 
 LOOPBACK = "127.0.0.1"
+LOOPBACK_NET = "127.0.0.0/8"
 ALLOWED = "pypi.org"
 
 
@@ -66,7 +67,7 @@ async def _exited(proxy: HostEgressProxy, seconds: float) -> int | None:
 async def test_the_proxy_listens_on_the_given_address_and_gives_its_port() -> None:
     """Report a free port on the address, and give every box command the proxy variables."""
     proxy = HostEgressProxy([ALLOWED], 60)
-    await proxy.start(LOOPBACK)
+    await proxy.start(LOOPBACK, LOOPBACK_NET)
     try:
         assert proxy.port
         assert proxy.port > 0
@@ -83,7 +84,7 @@ async def test_the_proxy_listens_on_the_given_address_and_gives_its_port() -> No
 async def test_the_proxy_refuses_hosts_off_the_allowlist_and_private_addresses() -> None:
     """Answer 403 for a host off the list, a wrong port and an allowed host that resolves to loopback."""
     proxy = HostEgressProxy(["localhost"], 60)
-    await proxy.start(LOOPBACK)
+    await proxy.start(LOOPBACK, LOOPBACK_NET)
     try:
         assert b" 403 " in await _connect(proxy, "example.com:443")
         assert b" 403 " in await _connect(proxy, "localhost:80")
@@ -97,6 +98,32 @@ async def test_the_proxy_refuses_hosts_off_the_allowlist_and_private_addresses()
         ("localhost", 80, "refused"),
         ("localhost", 443, "refused"),
     ]
+
+
+async def test_the_proxy_closes_a_client_from_outside_the_box_network() -> None:
+    """Close a client whose address is not in the subnet before the proxy reads or records anything."""
+    # A box on another network must not use this box's proxy (SKY-878).
+    proxy = HostEgressProxy([ALLOWED], 60)
+    await proxy.start(LOOPBACK, "10.0.0.0/8")
+    try:
+        try:
+            answer = await _connect(proxy, "example.com:443")
+        except ConnectionError:
+            answer = b""
+        assert answer == b""
+    finally:
+        log = await proxy.stop()
+    assert egress_record.parse_calls(log) == []
+
+
+async def test_the_proxy_serves_a_client_inside_the_box_network() -> None:
+    """Answer a client whose address is in the subnet."""
+    proxy = HostEgressProxy([ALLOWED], 60)
+    await proxy.start(LOOPBACK, "127.0.0.1/32")
+    try:
+        assert b" 403 " in await _connect(proxy, "example.com:443")
+    finally:
+        await proxy.stop()
 
 
 def test_the_proxy_allows_only_exact_allowlisted_hosts_on_port_443() -> None:
@@ -116,7 +143,7 @@ async def test_the_proxy_log_goes_into_the_run_record() -> None:
     store = PostgresRunCallStore(engine)
     recorder = CallRecorder(store, "job-878", "cand-1", "solver")
     proxy = HostEgressProxy([ALLOWED], 60)
-    await proxy.start(LOOPBACK)
+    await proxy.start(LOOPBACK, LOOPBACK_NET)
     try:
         await _connect(proxy, "example.com:443")
     finally:
@@ -130,7 +157,7 @@ async def test_the_proxy_log_goes_into_the_run_record() -> None:
 async def test_the_proxy_exits_when_its_stdin_closes() -> None:
     """End the proxy when the backend's end of the pipe closes, so it never outlives the backend."""
     proxy = HostEgressProxy([ALLOWED], 600)
-    await proxy.start(LOOPBACK)
+    await proxy.start(LOOPBACK, LOOPBACK_NET)
     try:
         process = proxy._process
         assert process is not None
@@ -144,7 +171,7 @@ async def test_the_proxy_exits_when_its_stdin_closes() -> None:
 async def test_the_proxy_exits_when_the_box_lifetime_ends() -> None:
     """End the proxy at the box lifetime, also when the backend never stops it."""
     proxy = HostEgressProxy([ALLOWED], 1)
-    await proxy.start(LOOPBACK)
+    await proxy.start(LOOPBACK, LOOPBACK_NET)
     try:
         assert await _exited(proxy, 10) == 0
     finally:
@@ -154,7 +181,7 @@ async def test_the_proxy_exits_when_the_box_lifetime_ends() -> None:
 async def test_stop_ends_the_proxy_and_is_safe_to_call_again() -> None:
     """Close the listener on stop, clear the address and return an empty log the second time."""
     proxy = HostEgressProxy([ALLOWED], 600)
-    await proxy.start(LOOPBACK)
+    await proxy.start(LOOPBACK, LOOPBACK_NET)
     port = proxy.port
     process = proxy._process
     await proxy.stop()
@@ -174,16 +201,16 @@ async def test_a_proxy_that_cannot_bind_raises_and_leaves_no_process() -> None:
     proxy = HostEgressProxy([ALLOWED], 60)
     with pytest.raises(SandboxInfraError, match="did not start"):
         # TEST-NET-3 (RFC 5737) is on no interface of this computer.
-        await proxy.start("203.0.113.7")
+        await proxy.start("203.0.113.7", "203.0.113.0/24")
     assert proxy._process is None
 
 
 async def test_start_twice_raises() -> None:
     """Refuse a second start of one proxy."""
     proxy = HostEgressProxy([ALLOWED], 60)
-    await proxy.start(LOOPBACK)
+    await proxy.start(LOOPBACK, LOOPBACK_NET)
     try:
         with pytest.raises(RuntimeError, match="already started"):
-            await proxy.start(LOOPBACK)
+            await proxy.start(LOOPBACK, LOOPBACK_NET)
     finally:
         await proxy.stop()

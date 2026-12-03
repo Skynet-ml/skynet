@@ -5,7 +5,8 @@ create --internal``), which has no route to the internet. The Mac holds the
 network's gateway address. This module starts ``docker_egress_proxy.py`` in
 host mode on that address, so the proxy is the box's only way out, with the
 same checks as the Docker sidecar: exact allowlisted hosts on port 443, and
-public addresses only.
+public addresses only. The proxy closes every client from outside the box's
+network, so a box on another network cannot use it.
 
 The proxy is a child process with its stdin on a pipe. It exits when the
 pipe closes, so it never outlives the backend, and when the box lifetime
@@ -77,11 +78,13 @@ class HostEgressProxy:
             "no_proxy": _NO_PROXY,
         }
 
-    async def start(self, address: str) -> None:
+    async def start(self, address: str, peers: str) -> None:
         """Start the proxy on a free port of one address and wait until it listens.
 
         Args:
             address: The gateway address of the box's network on the Mac.
+            peers: The box network's subnet in CIDR form. The proxy serves
+                only clients in it.
 
         Raises:
             RuntimeError: The proxy was already started.
@@ -89,7 +92,7 @@ class HostEgressProxy:
         """
         if self._process is not None:
             raise RuntimeError("The host egress proxy was already started.")
-        argv = ["--host", address, "0", str(self._lifetime), *self._hosts]
+        argv = ["--host", address, "--peer", peers, "0", str(self._lifetime), *self._hosts]
         try:
             self._process = await asyncio.create_subprocess_exec(
                 sys.executable,

@@ -54,7 +54,8 @@ two network modes as the Docker box:
 
 Open egress is not offered: the provider cannot restrict it. Code in an
 allowlist box can still reach a Mac service that listens on every
-interface through the gateway address, as a Docker box can reach its gateway.
+interface, through the gateway address. A Docker Desktop box cannot: its
+gateway is inside the Docker VM, not on the Mac.
 
 The ``container`` CLI runs only on Apple silicon Macs. Not for production;
 the factory refuses it there.
@@ -735,8 +736,9 @@ class AppleContainerEnvironment(SandboxEnvironment):
         if self._network is not None:
             # The Mac gets the gateway address once a VM is on the network, so
             # the proxy binds only now. No command runs before start returns.
+            gateway, subnet = await self._gateway(self._network)
             self._proxy = HostEgressProxy(self.spec.allowed_hosts, self._lifetime())
-            await self._proxy.start(await self._gateway(self._network))
+            await self._proxy.start(gateway, subnet)
 
     async def _create_network(self, network: str) -> None:
         """Create the box's own host-only network.
@@ -752,33 +754,77 @@ class AppleContainerEnvironment(SandboxEnvironment):
         # API server can finish the network after its client is gone.
         self._network = network
         args = ["network", "create", "--internal", *_label_args(self._labels()), network]
-        created = await _cli(self._bin, args)
+        try:
+            created = await _cli(self._bin, args)
+        except _CliDeadlineError:
+            await _run_to_end(self._remove_late_network(network))
+            raise
+        except asyncio.CancelledError as error:
+            if isinstance(error.__cause__, _CliDeadlineError):
+                await _run_to_end(self._remove_late_network(network))
+            raise
         if created.returncode != 0:
             raise _service_error(f"The container CLI could not create the network {network}", created)
 
-    async def _gateway(self, network: str) -> str:
-        """Return the Mac's address on the box's network.
+    async def _gateway(self, network: str) -> tuple[str, str]:
+        """Return the Mac's address on the box's network, and the network's subnet.
+
+        Both come from one ``network inspect``, so the proxy serves only the
+        network that it listens on.
 
         Args:
             network: The network name.
 
         Returns:
-            The network's IPv4 gateway address.
+            The network's IPv4 gateway address and its IPv4 subnet in CIDR form.
 
         Raises:
-            SandboxInfraError: The CLI gave no private IPv4 gateway for the network.
+            SandboxInfraError: The CLI gave no private IPv4 gateway and subnet for the network.
         """
         inspected = await _cli(self._bin, ["network", "inspect", network])
         if inspected.returncode != 0:
             raise _service_error(f"The container CLI could not inspect the network {network}", inspected)
         try:
             items = json.loads(inspected.stdout or b"[]")
-            gateway = ipaddress.IPv4Address(items[0]["status"]["ipv4Gateway"])
+            status = items[0]["status"]
+            gateway = ipaddress.IPv4Address(status["ipv4Gateway"])
+            subnet = ipaddress.IPv4Network(status["ipv4Subnet"], strict=False)
         except (ValueError, TypeError, KeyError, IndexError) as error:
             raise SandboxInfraError(f"The container CLI gave no gateway for the network {network}.") from error
-        if not gateway.is_private:
+        # 0.0.0.0 counts as private; binding it would open the proxy on every interface of the Mac.
+        if not gateway.is_private or gateway.is_unspecified:
             raise SandboxInfraError(f"The network {network} has a public gateway address {gateway}.")
-        return str(gateway)
+        if not subnet.is_private:
+            raise SandboxInfraError(f"The network {network} has a public subnet {subnet}.")
+        return str(gateway), str(subnet)
+
+    async def _remove_late_network(self, network: str) -> None:
+        """Wait a short time for a network that a killed ``network create`` client can still create, and delete it.
+
+        The API server, not the client, creates the network, so it can appear
+        after the delete in ``stop`` already ran. Nothing else deletes it. A
+        failure is logged.
+
+        Args:
+            network: The network name.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.late_run_seconds
+        while True:
+            try:
+                inspected = await _cli(self._bin, ["network", "inspect", network], cli_seconds=_STATUS_TIMEOUT_SECONDS)
+                found = inspected.returncode == 0
+            except SandboxInfraError as error:
+                logger.warning(
+                    "Could not inspect the Apple container network %s after a killed create: %s", network, error
+                )
+                found = False
+            if found:
+                await _remove_network(self._bin, network)
+                return
+            if loop.time() >= deadline:
+                return
+            await asyncio.sleep(_LATE_POLL_SECONDS)
 
     async def _remove_late_container(self, name: str) -> None:
         """Wait a short time for a container that a killed ``run`` client can still create, and remove it.
