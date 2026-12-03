@@ -26,11 +26,13 @@ from core.sandbox.errors import (
     SandboxTransientError,
 )
 from core.sandbox.factory import ProviderEntry, UnknownProviderError
+from core.sandbox.providers.apple_container import AppleContainerEnvironment
 from core.sandbox.providers.docker import DockerEnvironment
 from core.sandbox.tests.fake_provider import InMemorySandbox
 
 from .. import sandbox as sandbox_mod
-from .. import sandbox_log
+from .. import sandbox_log, sandbox_runtime
+from ..container_sandbox import CONTAINER_NETWORK_UNSUPPORTED
 from ..sandbox import (
     _CODEX_REQUIREMENTS_CHECK,
     _CODEX_REQUIREMENTS_COMMAND,
@@ -610,6 +612,78 @@ def test_local_async_backend_passes_the_docker_image_and_cli(monkeypatch: pytest
     assert environment._docker_bin == "/fake/docker"
 
 
+def test_local_async_backend_builds_the_apple_container_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Local mode with the Apple container provider gives it the app's image and CLI path (SKY-877)."""
+    image = "skynet-local-sandbox:0.4.1"
+    seen: list[str] = []
+
+    def probe(settings: Settings) -> None:
+        """Record the probed provider and report it ready."""
+        seen.append(settings.local_sandbox_provider)
+
+    monkeypatch.setattr(sandbox_mod, "container_sandbox_unavailable_reason", probe)
+    runtime = sandbox_runtime_from_settings(
+        _settings(
+            monkeypatch,
+            local_mode=True,
+            api_host="127.0.0.1",
+            local_sandbox_image=image,
+            local_sandbox_provider="apple_container",
+            container_bin="/Applications/Skynet.app/container",
+        )
+    )
+    assert seen == ["apple_container"]
+    assert isinstance(runtime, AsyncBridgeRuntime)
+    assert runtime.provider == "apple_container"
+    assert runtime._sweep_options == {"container_bin": "/Applications/Skynet.app/container"}
+    environment = sandbox_factory.create_environment(
+        "apple_container", sandbox_mod._async_spec(SandboxSpec(lifetime_seconds=60)), **runtime._options
+    )
+    assert isinstance(environment, AppleContainerEnvironment)
+    assert environment._image == image
+    assert environment._bin == "/Applications/Skynet.app/container"
+
+
+def test_local_unavailable_reason_follows_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Probe Docker for the Docker provider and the container runtime for Apple container."""
+    monkeypatch.setattr(sandbox_mod, "docker_sandbox_unavailable_reason", lambda _settings: "docker down")
+    monkeypatch.setattr(sandbox_mod, "container_sandbox_unavailable_reason", lambda _settings: "container down")
+    docker = _settings(monkeypatch, local_mode=True, api_host="127.0.0.1")
+    assert sandbox_unavailable_reason(docker) == "docker down"
+    container = _settings(monkeypatch, local_mode=True, api_host="127.0.0.1", local_sandbox_provider="apple_container")
+    assert sandbox_unavailable_reason(container) == "container down"
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        SandboxSpec(lifetime_seconds=60),
+        SandboxSpec(lifetime_seconds=60, network_disabled=True),
+        SandboxSpec(lifetime_seconds=60, allowed_hosts=("api.example.com",)),
+    ],
+    ids=["open", "deny_all", "allowlist"],
+)
+def test_apple_container_refuses_every_box_until_sky_878(monkeypatch: pytest.MonkeyPatch, spec: SandboxSpec) -> None:
+    """Refuse a box in every network mode, open egress included, before the provider starts."""
+    started: list[str] = []
+    monkeypatch.setattr(sandbox_runtime, "create_environment", lambda name, *_a, **_k: started.append(name))
+    runtime = AsyncBridgeRuntime("apple_container", image="skynet-local-sandbox:0.4.1")
+    with pytest.raises(ServiceError) as raised:
+        runtime.open(spec)
+    assert str(raised.value) == CONTAINER_NETWORK_UNSUPPORTED
+    assert started == []
+
+
+def test_a_provider_without_a_network_mode_names_the_modes_it_supports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name the supported modes when a provider lacks the asked mode and SKY-878 no longer refuses it."""
+    monkeypatch.setattr(sandbox_runtime, "container_jobs_refused_reason", lambda: None)
+    runtime = AsyncBridgeRuntime("apple_container", image="skynet-local-sandbox:0.4.1")
+    with pytest.raises(ServiceError, match=r"does not support deny_all network egress\. It supports only: open"):
+        runtime.open(SandboxSpec(lifetime_seconds=60, network_disabled=True))
+    with pytest.raises(ServiceError, match="does not support allowlist network egress"):
+        runtime.open(SandboxSpec(lifetime_seconds=60, allowed_hosts=("api.example.com",)))
+
+
 def test_async_docker_without_an_image_fails_with_a_service_error() -> None:
     """A Docker box with no image is a setup error, not a dead box."""
     with pytest.raises(ServiceError, match="needs an image"):
@@ -619,7 +693,10 @@ def test_async_docker_without_an_image_fails_with_a_service_error() -> None:
 def test_async_docker_refuses_open_egress_with_a_clear_error() -> None:
     """The async Docker provider has no open egress; the bridge says so before it starts a box."""
     runtime = AsyncBridgeRuntime("docker", image="ubuntu:24.04")
-    with pytest.raises(ServiceError, match="does not support open network egress"):
+    with pytest.raises(
+        ServiceError,
+        match=r"does not support open network egress\. Give the sandbox an allowlist of hosts, or disable its network\.",
+    ):
         runtime.open(SandboxSpec(lifetime_seconds=60))
 
 

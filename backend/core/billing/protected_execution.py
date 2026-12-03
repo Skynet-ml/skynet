@@ -7,7 +7,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, Settings
+from ..config import LOCAL_SANDBOX_IMAGE_PATTERNS, VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, Settings
 from ..sandbox.bridge import protected_runtime, protected_unavailable_reason, provider_offered
 from ..sandbox.factory import load_provider
 from ..sandbox.providers.docker import in_repository
@@ -22,8 +22,12 @@ from .operation_pricing import UnpricedOperationError
 from .vercel_usage import vercel_sandbox_cost_range
 
 _IMMUTABLE_IMAGE = re.compile(r"^\S+@sha256:[0-9a-f]{64}$")
-# A locally built image has no registry digest, only its content-addressed id.
-_LOCAL_IMAGE = re.compile(r"^sha256:[0-9a-f]{64}$")
+# A locally built Docker image has no registry digest, only its content-addressed
+# id. The Mac app's Apple container image keeps its local name with a tag or a
+# digest (SKY-877). A tag can change, but a local box costs nothing and the app
+# owns that image, so no price depends on its content. Each local provider
+# accepts only its own form.
+_LOCAL_IMAGES = {name: re.compile(pattern) for name, pattern in LOCAL_SANDBOX_IMAGE_PATTERNS.items()}
 
 
 def _immutable(settings: Settings, image: str) -> bool:
@@ -34,11 +38,11 @@ def _immutable(settings: Settings, image: str) -> bool:
         image: Image reference to check.
 
     Returns:
-        Whether the image is a bare local image id in local mode, or a
-        registry digest reference on any other deployment.
+        Whether the image is a local image reference of the local provider
+        in local mode, or a registry digest reference on any other deployment.
     """
-    pattern = _LOCAL_IMAGE if settings.local_mode else _IMMUTABLE_IMAGE
-    return bool(pattern.fullmatch(image))
+    pattern = _LOCAL_IMAGES.get(settings.local_sandbox_provider) if settings.local_mode else _IMMUTABLE_IMAGE
+    return bool(pattern and pattern.fullmatch(image))
 
 
 def trusted_user_image(image: str, repository: str) -> bool:
@@ -99,9 +103,9 @@ def runtime_cost_profile(settings: Settings, runtime: str) -> dict[str, Any]:
 
     Returns:
         Machine-readable session bounds, including the usage markup. A local
-        Docker box costs nothing, so its bounds are zero.
+        Docker or Apple container box costs nothing, so its bounds are zero.
     """
-    if runtime == "docker":
+    if runtime in ("docker", "apple_container"):
         return {
             "billing_basis": "at_cost",
             "minimum_session_cents": "0",
