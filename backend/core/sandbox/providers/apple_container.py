@@ -71,6 +71,7 @@ import ipaddress
 import json
 import logging
 import math
+import os
 import platform
 import re
 import shlex
@@ -106,6 +107,7 @@ DEFAULT_CONTAINER_BIN = "container"
 NO_NETWORK = "none"
 NETWORK_SUFFIX = "-net"
 JOB_LABEL = "skynet.job"
+OWNER_LABEL = "skynet.owner"
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "sandbox"}
 WORKSPACE_DIR = "/workspace"
 EXEC_STATE_DIR = "/run/skynet-exec"
@@ -605,10 +607,14 @@ class AppleContainerEnvironment(SandboxEnvironment):
         """Return the labels of the box's container and network.
 
         Returns:
-            The sandbox labels, and the job label when the spec names a job.
+            The sandbox labels, and the job and owner process labels when the spec names a job.
         """
-        owner = self.spec.tags.get(JOB_TAG)
-        return {**SANDBOX_LABELS, **({JOB_LABEL: _job_label(owner)} if owner else {})}
+        job = self.spec.tags.get(JOB_TAG)
+        if not job:
+            return dict(SANDBOX_LABELS)
+        # All backends of one macOS user share one container service; the owner
+        # pid lets the startup cleanup keep the VMs of another live backend.
+        return {**SANDBOX_LABELS, JOB_LABEL: _job_label(job), OWNER_LABEL: str(os.getpid())}
 
     def _lifetime(self) -> int:
         """Return the spec lifetime in whole seconds.
@@ -1097,10 +1103,7 @@ class AppleContainerEnvironment(SandboxEnvironment):
 
     @classmethod
     async def stop_job_sandboxes(cls, job_id: str, *, container_bin: str | None = None) -> int:
-        """Remove every container of a job. A failure on one container is logged and skipped.
-
-        The CLI has no label filter, so the provider lists every container
-        and matches the labels itself.
+        """Remove every container of a job and its network. A failure on one container is logged and skipped.
 
         Args:
             job_id: The value of the ``JOB_TAG`` tag.
@@ -1111,25 +1114,113 @@ class AppleContainerEnvironment(SandboxEnvironment):
         """
         container_bin = container_bin or cls.default_container_bin
         label = _job_label(job_id)
-        try:
-            listed = await _cli(container_bin, ["list", "--all", "--format", "json"])
-        except SandboxInfraError as error:
-            logger.warning("Could not list the Apple container sandboxes of job %s: %s", job_id, error)
-            return 0
-        if listed.returncode != 0:
-            logger.warning("Could not list the Apple container sandboxes of job %s: %s", job_id, listed.error_line)
-            return 0
-        try:
-            containers = _listed_containers(listed.stdout)
-        except (ValueError, TypeError) as error:
-            logger.warning("Could not read the Apple container sandboxes of job %s: %s", job_id, error)
-            return 0
         stopped = 0
-        for name, labels in containers:
-            owned = all(labels.get(key) == value for key, value in SANDBOX_LABELS.items())
-            if owned and labels.get(JOB_LABEL) == label and await _remove_container(container_bin, name):
+        for name, job, _ in await _job_containers(container_bin, f"of job {job_id}"):
+            if job == label and await _remove_job_box(container_bin, name):
                 stopped += 1
         return stopped
+
+    @classmethod
+    async def remove_orphan_job_sandboxes(cls, *, container_bin: str | None = None) -> int:
+        """Remove every job container whose owner process is gone, and its network.
+
+        A failure on one container is logged and skipped. Call it only when no
+        run of this backend owns a box, for example at worker start: a killed
+        backend leaves its job VMs running until their lifetime ends, and each
+        VM holds memory and CPU on the Mac (SKY-1128). Another live backend of
+        the same macOS user shares the container service, so its VMs stay.
+
+        Args:
+            container_bin: The ``container`` CLI path; the default is ``default_container_bin``.
+
+        Returns:
+            The number of containers removed.
+        """
+        container_bin = container_bin or cls.default_container_bin
+        stopped = 0
+        for name, _, owner in await _job_containers(container_bin, "left by an earlier backend"):
+            if not _process_alive(owner) and await _remove_job_box(container_bin, name):
+                stopped += 1
+        return stopped
+
+
+async def _job_containers(container_bin: str, subject: str) -> list[tuple[str, str, str | None]]:
+    """List the Skynet sandbox containers that carry a job label. Never raises an Exception.
+
+    The CLI has no label filter, so the provider lists every container and
+    matches the labels itself.
+
+    Args:
+        container_bin: The ``container`` CLI path.
+        subject: The words after "sandboxes" in a log line, for example ``"of job j"``.
+
+    Returns:
+        ``(name, job label, owner label)`` for each job container, or an
+        empty list when the list fails. The owner is ``None`` when the label is
+        missing or not a string.
+    """
+    try:
+        listed = await _cli(container_bin, ["list", "--all", "--format", "json"])
+    except SandboxInfraError as error:
+        logger.warning("Could not list the Apple container sandboxes %s: %s", subject, error)
+        return []
+    if listed.returncode != 0:
+        logger.warning("Could not list the Apple container sandboxes %s: %s", subject, listed.error_line)
+        return []
+    try:
+        containers = _listed_containers(listed.stdout)
+    except (ValueError, TypeError) as error:
+        logger.warning("Could not read the Apple container sandboxes %s: %s", subject, error)
+        return []
+    jobs: list[tuple[str, str, str | None]] = []
+    for name, labels in containers:
+        owned = all(labels.get(key) == value for key, value in SANDBOX_LABELS.items())
+        job = labels.get(JOB_LABEL)
+        owner = labels.get(OWNER_LABEL)
+        if owned and isinstance(job, str) and job:
+            jobs.append((name, job, owner if isinstance(owner, str) else None))
+    return jobs
+
+
+def _process_alive(owner: str | None) -> bool:
+    """Return whether the process named by an owner label still runs.
+
+    Args:
+        owner: The owner label value, a process id.
+
+    Returns:
+        False when the label is missing or not a valid process id, as on a
+        VM of an older build, or when no process has the id.
+    """
+    if owner is None or not (owner.isascii() and owner.isdigit()) or int(owner) <= 0:
+        return False
+    try:
+        os.kill(int(owner), 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except PermissionError:
+        # The process exists but belongs to another user.
+        return True
+    return True
+
+
+async def _remove_job_box(container_bin: str, name: str) -> bool:
+    """Remove one job container, then its allowlist network. Never raises an Exception.
+
+    A deny-all box has no network; the delete then reports not found, which
+    ``_remove_network`` does not log.
+
+    Args:
+        container_bin: The ``container`` CLI path.
+        name: The container name.
+
+    Returns:
+        True when the container is gone.
+    """
+    if not await _remove_container(container_bin, name):
+        return False
+    await _remove_network(container_bin, f"{name}{NETWORK_SUFFIX}")
+    return True
 
 
 async def _remove_network(container_bin: str, network: str) -> None:
