@@ -13,9 +13,6 @@ files:
 extraResources:
   - from: stage
     to: .
-    filter: ["**/*", "!uv/**"]
-  - from: stage/uv/${arch}
-    to: uv
 asar: true
 # CFBundleURLTypes in Info.plist: the hosted sign-in hands the link back through skynet:// (SKY-228).
 protocols:
@@ -23,11 +20,11 @@ protocols:
     schemes: [skynet]
 mac:
   target:
-    # x64 is built in CI but not run on Intel hardware yet.
+    # arm64 only: Apple `container` runs its VMs only on Apple silicon (SKY-876).
     - target: dmg
-      arch: [arm64, x64]
+      arch: [arm64]
     - target: zip
-      arch: [arm64, x64]
+      arch: [arm64]
   category: public.app-category.developer-tools
   # "-" is an ad-hoc signature: no Apple Developer ID exists yet. Gatekeeper
   # quarantines downloaded copies; README.md explains the xattr step.
@@ -36,6 +33,11 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  # Keep Apple's signatures on the bundled `container` binaries. A re-sign
+  # would drop the virtualization entitlement that its runtime and network
+  # plugins need, and the VMs would not start.
+  signIgnore:
+    - "/Contents/Resources/container/"
   # The release job turns this on when the Apple secrets exist (.github/workflows/desktop.yml).
   notarize: false
   artifactName: ${productName}-${version}-${arch}.${ext}
