@@ -17,7 +17,7 @@ On launch the app:
 5. Installs Python packages with the bundled `uv`, runs `alembic upgrade head`, and starts the API.
 6. Starts the bundled Next.js server and opens it in the window.
 
-All services listen on `127.0.0.1` only (API 48100-48119, web 48120-48139). Postgres listens on no TCP port: the app publishes its Unix socket into the private folder `pg` in the app data folder (SKY-1135). If that path reaches the 104-byte Unix socket limit or contains `%`, `+`, `&`, `#` or `:`, the socket goes into the private folder `~/.skynet-pg-<hash>`.
+All services listen on `127.0.0.1` only (API 48100-48119, web 48120-48139). Postgres publishes no TCP port on the Mac: the app publishes its Unix socket into the private folder `pg` in the app data folder (SKY-1135). If that path reaches the 104-byte Unix socket limit or contains `%`, `+`, `&`, `#` or `:`, the socket goes into the private folder `~/.skynet-pg-<hash>`.
 Children inherit only an allow-list from the app's environment, so the CLIs run on your subscription and no child can bill a provider:
 `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `TZ`, `CLAUDE_CODE_OAUTH_TOKEN` (a subscription login),
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, upper and lower case),
@@ -144,7 +144,7 @@ Some limits:
 | `~/Library/Application Support/Skynet/stack.pids` | Process groups of the running API and web server; removed on a clean quit |
 | `~/Library/Application Support/Skynet/logs/` | `desktop.log`, `api.log`, `frontend.log`, `migrate.log`, `sandbox-build.log` |
 
-Skynet does not use the macOS keychain for these secrets. An ad-hoc app gets a new signature on every rebuild or update, so keychain access asked for the login password each time and blocked Quit while the prompt was open. The secrets protect only the API and the web app on 127.0.0.1. Postgres trusts every connection on its socket, so the 0700 socket folder protects it, not the password. Any process that runs as you can already read the Postgres volume, so a 0600 file is enough here. Skynet keeps the data folder at mode 0700. If `secrets.json` is damaged, Skynet stops with its path; remove the file and open Skynet again.
+Skynet does not use the macOS keychain for these secrets. An ad-hoc app gets a new signature on every rebuild or update, so keychain access asked for the login password each time and blocked Quit while the prompt was open. The secrets protect only local services: the API and the web app on 127.0.0.1, and Postgres on TCP inside the VM network. Postgres trusts every connection on its published socket, so the 0700 socket folder protects the socket, not the password. Any process that runs as you can already read the Postgres volume, so a 0600 file is enough here. Skynet keeps the data folder at mode 0700. If `secrets.json` is damaged, Skynet stops with its path; remove the file and open Skynet again.
 
 Earlier builds kept the secrets in a keychain-encrypted `secrets.bin`. Skynet does not decrypt it. On the first launch of a new build, Skynet creates `secrets.json`, deletes `secrets.bin`, and sets the new Postgres password on the existing volume, so your data stays. You sign in to the local web app once more. The old keychain item "Skynet Safe Storage" is no longer used. You can delete it in Keychain Access.
 
