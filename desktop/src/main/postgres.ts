@@ -36,12 +36,14 @@ const MAX_SOCKET_PATH = 103;
 /**
  * The folder for the published socket: dataDir/pg. macOS cleans $TMPDIR files
  * older than 3 days, so the socket stays out of it while the path fits. A
- * dataDir path that passes MAX_SOCKET_PATH falls back to a fixed folder in the temp dir.
- * The caller makes the folder 0700, because the image trusts its local socket.
+ * dataDir path that passes MAX_SOCKET_PATH falls back to a new mkdtemp folder
+ * in the temp dir: mkdtemp makes it 0700 and owned by this user, and no other
+ * instance shares it. The caller makes dataDir/pg 0700, because the image trusts its local socket.
  */
 export function pgSocketDir(dataDir: string): string {
   const dir = path.join(dataDir, "pg");
-  return Buffer.byteLength(path.join(dir, PG_SOCKET)) <= MAX_SOCKET_PATH ? dir : path.join(os.tmpdir(), "skynet-pg");
+  if (Buffer.byteLength(path.join(dir, PG_SOCKET)) <= MAX_SOCKET_PATH) return dir;
+  return fs.mkdtempSync(path.join(os.tmpdir(), "skynet-pg-"));
 }
 
 /**

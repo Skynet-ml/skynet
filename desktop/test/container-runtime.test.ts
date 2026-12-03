@@ -241,8 +241,21 @@ describe("Postgres VM", () => {
     expect(pgSocketDir("/Users/a/Library/Application Support/Skynet")).toBe("/Users/a/Library/Application Support/Skynet/pg");
   });
 
-  it("falls back to the temp folder when the socket path passes the 104-byte limit", () => {
-    expect(pgSocketDir(`/Users/${"u".repeat(90)}`)).toBe(path.join(os.tmpdir(), "skynet-pg"));
+  it("keeps a 103-byte socket path in the app data folder", () => {
+    const dataDir = `/${"u".repeat(85)}`;
+    expect(Buffer.byteLength(path.join(dataDir, "pg", ".s.PGSQL.5432"))).toBe(103);
+    expect(pgSocketDir(dataDir)).toBe(path.join(dataDir, "pg"));
+  });
+
+  it("falls back to a new private temp folder when the socket path reaches the 104-byte limit", () => {
+    const dir = pgSocketDir(`/${"u".repeat(86)}`);
+    try {
+      expect(path.dirname(dir)).toBe(os.tmpdir());
+      expect(path.basename(dir)).toMatch(/^skynet-pg-/);
+      expect(fs.statSync(dir).mode & 0o077).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
