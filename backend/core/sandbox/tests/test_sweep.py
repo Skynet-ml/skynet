@@ -1,11 +1,13 @@
-"""Tests for the sync job-box sweep and the idle Docker network cleanup.
+"""Tests for the sync job-box sweep, the idle Docker network cleanup and the orphan Apple container cleanup.
 
-A fake provider stands in for Vercel, and a fake Docker CLI call stands in for
-the daemon, so no test opens a network connection or starts a container.
+A fake provider stands in for Vercel, and fake Docker and ``container`` CLI
+calls stand in for the daemon and the Mac service, so no test opens a network
+connection or starts a container or a VM.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Sequence
 from typing import Any, ClassVar
@@ -15,9 +17,12 @@ import pytest
 from core.sandbox import factory, sweep
 from core.sandbox.errors import SandboxFatalError
 from core.sandbox.factory import PROVIDERS, ProviderEntry
+from core.sandbox.providers import apple_container as apple_provider
 from core.sandbox.providers import docker as docker_provider
+from core.sandbox.providers.apple_container import JOB_LABEL, AppleContainerEnvironment
 from core.sandbox.providers.docker import DOCKER_JOB_LABEL, _CliResult
 from core.sandbox.tests.fake_provider import InMemorySandbox
+from core.worker import engine
 
 _INSPECT = "network inspect --format {{len .Containers}} {{.Created.Unix}}"
 
@@ -178,3 +183,193 @@ def test_production_never_loads_the_docker_provider(monkeypatch: pytest.MonkeyPa
     assert sweep.stop_job_sandboxes("job-1", local_mode=True, docker_bin="docker") is None
     assert sweep.remove_idle_sandbox_networks("docker") == 0
     assert fake.calls == []
+
+
+class _FakeContainer:
+    """Record ``container`` CLI calls; list a fixed set of containers and remove any."""
+
+    def __init__(self, listed: list[dict[str, Any]]) -> None:
+        """Keep the containers that ``container list`` reports.
+
+        Args:
+            listed: The container snapshots, as ``container list --format json`` sends them.
+        """
+        self.calls: list[tuple[str, list[str]]] = []
+        self.listed = listed
+
+    async def __call__(self, container_bin: str, args: Sequence[str], **_: Any) -> apple_provider._CliResult:
+        """Record one call and answer it.
+
+        Args:
+            container_bin: The ``container`` CLI path.
+            args: The CLI arguments.
+            **_: The stdin and time-limit options, which the fake ignores.
+
+        Returns:
+            The listed containers for ``list``, a not-found error for a
+            network delete, and a success for every other call.
+        """
+        self.calls.append((container_bin, list(args)))
+        if args[0] == "list":
+            return apple_provider._CliResult(0, json.dumps(self.listed).encode(), b"")
+        if args[:2] == ["network", "delete"]:
+            return apple_provider._CliResult(1, b"", b"Error: network not found")
+        return apple_provider._CliResult(0, b"", b"")
+
+    def removed(self) -> list[str]:
+        """Return the containers that the fake deleted, in order.
+
+        Returns:
+            The container names of each ``delete`` call.
+        """
+        return [args[1] for _, args in self.calls if args[0] == "delete"]
+
+
+def _box(name: str, **labels: str) -> dict[str, Any]:
+    """Return one ``container list`` snapshot.
+
+    Args:
+        name: The container id.
+        **labels: The container labels.
+
+    Returns:
+        The snapshot, with the id and labels under ``configuration``.
+    """
+    return {"configuration": {"id": name, "labels": labels}}
+
+
+_SKYNET = {"skynet": "sandbox"}
+_LISTED = [
+    _box("job1-a", **_SKYNET, **{JOB_LABEL: "job-1"}),
+    _box("job2-a", **_SKYNET, **{JOB_LABEL: "job-2"}),
+    _box("probe-a", **_SKYNET),
+    _box("user-vm", **{JOB_LABEL: "job-1"}),
+]
+
+
+def _install_container(
+    monkeypatch: pytest.MonkeyPatch, listed: list[dict[str, Any]], *, available: bool = True
+) -> _FakeContainer:
+    """Select the Apple container provider for local mode and replace its CLI call with a recorder.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        listed: The containers that ``container list`` reports.
+        available: Whether the provider's preflight passes.
+
+    Returns:
+        The recorder.
+    """
+
+    def preflight(cls: type[AppleContainerEnvironment], container_bin: str | None = None) -> None:
+        """Pass, or fail like a Mac without the container service.
+
+        Args:
+            cls: The provider class.
+            container_bin: The CLI path the sweep checks.
+
+        Raises:
+            SandboxFatalError: The test marked the provider unavailable.
+        """
+        del cls
+        assert container_bin == "/opt/container"
+        if not available:
+            raise SandboxFatalError("The container system service is not running.")
+
+    monkeypatch.setattr(AppleContainerEnvironment, "preflight", classmethod(preflight))
+    monkeypatch.setattr(sweep.settings, "local_sandbox_provider", "apple_container")
+    monkeypatch.setattr(sweep.settings, "container_bin", "/opt/container")
+    fake = _FakeContainer(listed)
+    monkeypatch.setattr(apple_provider, "_cli", fake)
+    return fake
+
+
+def test_apple_container_sweep_removes_only_the_job_vms_and_their_networks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Local mode on Apple container removes the Skynet VMs of the job, then their networks, and no Docker call runs."""
+    fake = _install_container(monkeypatch, _LISTED)
+    docker = _install_docker(monkeypatch, {})
+
+    assert sweep.stop_job_sandboxes("job-1", local_mode=True, docker_bin="/opt/docker") == 1
+
+    assert fake.removed() == ["job1-a"]
+    assert ["network", "delete", "job1-a-net"] in [args for _, args in fake.calls]
+    assert {container_bin for container_bin, _ in fake.calls} == {"/opt/container"}
+    assert docker.calls == []
+    assert SweepSandbox.swept == []
+
+
+def test_apple_container_sweep_skips_a_mac_without_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed preflight skips the sweep and reports ``None``, with no CLI call."""
+    fake = _install_container(monkeypatch, _LISTED, available=False)
+
+    assert sweep.stop_job_sandboxes("job-1", local_mode=True, docker_bin="docker") is None
+    assert fake.calls == []
+
+
+def test_orphan_cleanup_removes_every_skynet_job_vm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cleanup removes each VM with the Skynet and job labels, and keeps a probe and a user VM."""
+    fake = _install_container(monkeypatch, _LISTED)
+
+    assert sweep.remove_orphan_container_sandboxes("/opt/container") == 2
+
+    assert fake.removed() == ["job1-a", "job2-a"]
+
+
+def test_orphan_cleanup_skips_a_mac_without_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed preflight skips the cleanup with no CLI call."""
+    fake = _install_container(monkeypatch, _LISTED, available=False)
+
+    assert sweep.remove_orphan_container_sandboxes("/opt/container") == 0
+    assert fake.calls == []
+
+
+def test_production_never_loads_the_apple_container_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production refuses the dev-only Apple container provider, so neither call reaches the CLI."""
+    fake = _install_container(monkeypatch, _LISTED)
+    monkeypatch.setattr(factory.settings, "app_environment", "production")
+
+    assert sweep.stop_job_sandboxes("job-1", local_mode=True, docker_bin="docker") is None
+    assert sweep.remove_orphan_container_sandboxes("/opt/container") == 0
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("provider", ["docker", "apple_container"])
+def test_first_local_worker_runs_the_cleanup_of_its_provider(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    """The first local worker clears the orphans of its provider; a restarted worker clears only Docker networks."""
+    events: list[str] = []
+
+    class _Worker:
+        """Stand in for the worker and report dead threads, so the next call restarts it."""
+
+        def __init__(self, **kwargs: object) -> None:
+            """Accept the worker's settings."""
+
+        def start(self) -> None:
+            """Record the start."""
+            events.append("start")
+
+        def threads_alive(self) -> bool:
+            """Report the threads as dead.
+
+            Returns:
+                Always ``False``.
+            """
+            return False
+
+    monkeypatch.setattr(engine, "BackgroundWorker", _Worker)
+    monkeypatch.setattr(engine, "_worker", None)
+    monkeypatch.setattr(engine.settings, "local_mode", True)
+    monkeypatch.setattr(engine.settings, "local_sandbox_provider", provider)
+    monkeypatch.setattr(engine.settings, "container_bin", "/opt/container")
+    monkeypatch.setattr(engine, "remove_idle_sandbox_networks", lambda docker_bin: events.append("networks") or 0)
+    monkeypatch.setattr(
+        engine, "remove_orphan_container_sandboxes", lambda container_bin: events.append(container_bin) or 0
+    )
+
+    engine.get_worker(job_store=None)  # ty: ignore[invalid-argument-type]
+    engine.get_worker(job_store=None)  # ty: ignore[invalid-argument-type]
+
+    if provider == "docker":
+        assert events == ["networks", "start", "networks", "start"]
+    else:
+        assert events == ["/opt/container", "start", "start"]

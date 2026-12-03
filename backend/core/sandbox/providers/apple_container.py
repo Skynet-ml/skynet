@@ -1097,10 +1097,7 @@ class AppleContainerEnvironment(SandboxEnvironment):
 
     @classmethod
     async def stop_job_sandboxes(cls, job_id: str, *, container_bin: str | None = None) -> int:
-        """Remove every container of a job. A failure on one container is logged and skipped.
-
-        The CLI has no label filter, so the provider lists every container
-        and matches the labels itself.
+        """Remove every container of a job and its network. A failure on one container is logged and skipped.
 
         Args:
             job_id: The value of the ``JOB_TAG`` tag.
@@ -1111,25 +1108,86 @@ class AppleContainerEnvironment(SandboxEnvironment):
         """
         container_bin = container_bin or cls.default_container_bin
         label = _job_label(job_id)
-        try:
-            listed = await _cli(container_bin, ["list", "--all", "--format", "json"])
-        except SandboxInfraError as error:
-            logger.warning("Could not list the Apple container sandboxes of job %s: %s", job_id, error)
-            return 0
-        if listed.returncode != 0:
-            logger.warning("Could not list the Apple container sandboxes of job %s: %s", job_id, listed.error_line)
-            return 0
-        try:
-            containers = _listed_containers(listed.stdout)
-        except (ValueError, TypeError) as error:
-            logger.warning("Could not read the Apple container sandboxes of job %s: %s", job_id, error)
-            return 0
         stopped = 0
-        for name, labels in containers:
-            owned = all(labels.get(key) == value for key, value in SANDBOX_LABELS.items())
-            if owned and labels.get(JOB_LABEL) == label and await _remove_container(container_bin, name):
+        for name, job in await _job_containers(container_bin, f"of job {job_id}"):
+            if job == label and await _remove_job_box(container_bin, name):
                 stopped += 1
         return stopped
+
+    @classmethod
+    async def remove_orphan_job_sandboxes(cls, *, container_bin: str | None = None) -> int:
+        """Remove every job container and its network. A failure on one container is logged and skipped.
+
+        Call it only when no run of this backend owns a box, for example at
+        worker start: a killed backend leaves its job VMs running until their
+        lifetime ends, and each VM holds memory and CPU on the Mac (SKY-1128).
+
+        Args:
+            container_bin: The ``container`` CLI path; the default is ``default_container_bin``.
+
+        Returns:
+            The number of containers removed.
+        """
+        container_bin = container_bin or cls.default_container_bin
+        stopped = 0
+        for name, _ in await _job_containers(container_bin, "left by an earlier backend"):
+            if await _remove_job_box(container_bin, name):
+                stopped += 1
+        return stopped
+
+
+async def _job_containers(container_bin: str, subject: str) -> list[tuple[str, str]]:
+    """List the Skynet sandbox containers that carry a job label. Never raises an Exception.
+
+    The CLI has no label filter, so the provider lists every container and
+    matches the labels itself.
+
+    Args:
+        container_bin: The ``container`` CLI path.
+        subject: The words after "sandboxes" in a log line, for example ``"of job j"``.
+
+    Returns:
+        ``(name, job label)`` for each job container, or an empty list when the list fails.
+    """
+    try:
+        listed = await _cli(container_bin, ["list", "--all", "--format", "json"])
+    except SandboxInfraError as error:
+        logger.warning("Could not list the Apple container sandboxes %s: %s", subject, error)
+        return []
+    if listed.returncode != 0:
+        logger.warning("Could not list the Apple container sandboxes %s: %s", subject, listed.error_line)
+        return []
+    try:
+        containers = _listed_containers(listed.stdout)
+    except (ValueError, TypeError) as error:
+        logger.warning("Could not read the Apple container sandboxes %s: %s", subject, error)
+        return []
+    jobs: list[tuple[str, str]] = []
+    for name, labels in containers:
+        owned = all(labels.get(key) == value for key, value in SANDBOX_LABELS.items())
+        job = labels.get(JOB_LABEL)
+        if owned and isinstance(job, str) and job:
+            jobs.append((name, job))
+    return jobs
+
+
+async def _remove_job_box(container_bin: str, name: str) -> bool:
+    """Remove one job container, then its allowlist network. Never raises an Exception.
+
+    A deny-all box has no network; the delete then reports not found, which
+    ``_remove_network`` does not log.
+
+    Args:
+        container_bin: The ``container`` CLI path.
+        name: The container name.
+
+    Returns:
+        True when the container is gone.
+    """
+    if not await _remove_container(container_bin, name):
+        return False
+    await _remove_network(container_bin, f"{name}{NETWORK_SUFFIX}")
+    return True
 
 
 async def _remove_network(container_bin: str, network: str) -> None:

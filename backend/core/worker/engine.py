@@ -84,7 +84,7 @@ from ..notifications import notify_job_completed
 from ..notifications.run_watcher import RunNotificationWatcher
 from ..sandbox.image_build import ImageBuildCancelledError
 from ..sandbox.image_registry import image_registry
-from ..sandbox.sweep import remove_idle_sandbox_networks, stop_job_sandboxes
+from ..sandbox.sweep import remove_idle_sandbox_networks, remove_orphan_container_sandboxes, stop_job_sandboxes
 from ..service_gateway.embedding_pipeline import embed_finished_job
 from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
@@ -2320,7 +2320,7 @@ class BackgroundWorker:
         return swept
 
     def _stop_blackbox_sandboxes(self, optimization_id: str) -> None:
-        """Stop the sandboxes a killed black-box job left running on Vercel or local Docker.
+        """Stop the sandboxes a killed black-box job left running on Vercel or the local provider.
 
         The child closes its boxes on a normal exit, but a cancel, a stall or
         a shutdown kills it before its ``finally`` blocks run, and a scorer
@@ -2731,7 +2731,12 @@ def get_worker(
         if _worker is None or not _worker.threads_alive():
             num_workers = settings.worker_threads
             poll_interval = settings.worker_poll_interval
-            if settings.local_mode:
+            if settings.local_mode and settings.local_sandbox_provider == "apple_container":
+                # Only the first worker of the process runs before any box opens; a
+                # killed backend leaves its job VMs holding memory and CPU (SKY-1128).
+                if _worker is None:
+                    remove_orphan_container_sandboxes(settings.container_bin)
+            elif settings.local_mode:
                 # A killed backend leaves setup networks behind; each holds a /16
                 # of Docker's small pool, so clear idle ones before any box opens.
                 remove_idle_sandbox_networks(settings.docker_bin)
