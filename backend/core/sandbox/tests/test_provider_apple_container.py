@@ -657,13 +657,15 @@ async def test_a_killed_run_gives_up_when_no_container_appears(
         return await real_cli(container_bin, args, **kwargs)
 
     monkeypatch.setattr(apple_provider, "_cli", short_run)
-    monkeypatch.setattr(AppleContainerEnvironment, "late_run_seconds", 0.3)
+    # A loaded CI runner can spend more than 0.3 s on one fake ``list`` call,
+    # so the window must hold at least two calls (SKY-1134).
+    monkeypatch.setattr(AppleContainerEnvironment, "late_run_seconds", 2.0)
     monkeypatch.setattr(apple_provider, "_LATE_POLL_SECONDS", 0.1)
     started = time.monotonic()
     with pytest.raises(SandboxInfraError, match="did not finish"):
         async with AppleContainerEnvironment(_spec()):
             pass
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 10
     assert _verbs(container_state).count("list") >= 2
 
 
