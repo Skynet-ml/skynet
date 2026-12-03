@@ -420,7 +420,7 @@ describe("Docker data copy", () => {
     scene("docker-volume", "docker-dump-fails");
     await expect(startPostgresWithMigration(ctx, running(), dir, path.join(dir, "pg"), "pw", null)).rejects.toMatchObject({
       kind: "copy_failed",
-      message: expect.stringMatching(/could not copy .*pg_dump of the old database failed: pg_dump: server closed the connection/),
+      message: expect.stringMatching(/^pg_dump of the old database failed: pg_dump: server closed the connection/),
     });
     expect(has("container run")).toBe(false);
     expect(done()).toBe(false);
