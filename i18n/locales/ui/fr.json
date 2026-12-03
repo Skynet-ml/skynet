@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "Taux mesuré le {date}",
   "planCalibration.none": "Pas encore de calibrage : l'exécution apprend le taux au fil de l'eau.",
   "planCalibration.session.meta": "{count, plural, one {# message} other {# messages}} · {time}",
+  "planCalibration.session.details": "Détails de la session",
   "planCalibration.session.openChat": "Ouvrir le chat",
   "planCalibration.session.readOnly": "Une copie en lecture seule de ce chat {cli}.",
   "planCalibration.session.loading": "Chargement du chat…",

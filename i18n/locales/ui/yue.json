@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "用量喺 {date} 量度",
   "planCalibration.none": "仲未校準：運行會一路做一路學用量。",
   "planCalibration.session.meta": "{count, plural, other {# 條訊息}} · {time}",
+  "planCalibration.session.details": "對話詳情",
   "planCalibration.session.openChat": "打開對話",
   "planCalibration.session.readOnly": "呢個 {cli} 對話嘅唯讀副本。",
   "planCalibration.session.loading": "載入緊對話…",

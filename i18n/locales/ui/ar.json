@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "تم قياس المعدل في {date}",
   "planCalibration.none": "لا توجد معايرة بعد: يتعلم التشغيل المعدل أثناء عمله.",
   "planCalibration.session.meta": "{count, plural, one {رسالة واحدة} other {# رسائل}} · {time}",
+  "planCalibration.session.details": "تفاصيل الجلسة",
   "planCalibration.session.openChat": "فتح المحادثة",
   "planCalibration.session.readOnly": "نسخة للقراءة فقط من محادثة {cli} هذه.",
   "planCalibration.session.loading": "جارٍ تحميل المحادثة…",

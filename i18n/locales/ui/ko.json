@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "{date}에 사용률 측정",
   "planCalibration.none": "아직 보정하지 않았습니다: 실행하면서 사용률을 학습합니다.",
   "planCalibration.session.meta": "{count, plural, other {메시지 #개}} · {time}",
+  "planCalibration.session.details": "세션 세부 정보",
   "planCalibration.session.openChat": "채팅 열기",
   "planCalibration.session.readOnly": "이 {cli} 채팅의 읽기 전용 사본입니다.",
   "planCalibration.session.loading": "채팅을 불러오는 중…",

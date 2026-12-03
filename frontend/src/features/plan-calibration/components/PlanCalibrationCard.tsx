@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ClaudeCode } from "@lobehub/icons";
 
 import { cliLabel } from "@/features/local-runtime";
@@ -79,7 +79,27 @@ function CliMark({ label }: { label: string }) {
   );
 }
 
-/** A CLI process with a chat file: its CLI mark, title, size and time, and an icon button that opens the chat. */
+/** An "i" button that shows its content in a tooltip on hover and keyboard focus. */
+function InfoTip({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          className="inline-flex shrink-0 cursor-default rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Info className="size-3.5" aria-hidden="true" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="max-w-72 leading-relaxed" dir={getActiveDir()}>
+        {children}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** A CLI process with a chat file: its CLI mark and title, an "i" tooltip with its size, time and file, and an icon button that opens the chat. */
 function SessionCard({ stop, session }: { stop: CalibrationStop & { pid: number }; session: CliSessionSummary }) {
   const [open, setOpen] = useState(false);
   const title = session.title ?? cliName(stop.label);
@@ -87,12 +107,13 @@ function SessionCard({ stop, session }: { stop: CalibrationStop & { pid: number 
   return (
     <li className="flex items-center gap-3 rounded-md border border-border/60 p-3 text-sm">
       <CliMark label={stop.label} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <bdi className="min-w-0 truncate font-medium">{title}</bdi>
-        <span className="text-xs text-muted-foreground">
-          {msg("planCalibration.session.meta", { count: session.message_count, time: updated ?? "" })}
+      <bdi className="min-w-0 flex-1 truncate font-medium">{title}</bdi>
+      <InfoTip label={msg("planCalibration.session.details")}>
+        <span className="flex flex-col gap-1">
+          <span>{msg("planCalibration.session.meta", { count: session.message_count, time: updated ?? "" })}</span>
+          <bdi dir="ltr" className="break-all font-mono text-[11px] opacity-80">{session.path}</bdi>
         </span>
-      </div>
+      </InfoTip>
       {/* An icon button shows its aria-label as a tooltip. */}
       <Button size="icon-sm" variant="ghost" aria-label={msg("planCalibration.session.openChat")} onClick={() => setOpen(true)}>
         <ChatText aria-hidden="true" />
@@ -183,9 +204,9 @@ export function PlanCalibrationView({
 
   return (
     <section data-setup="plan-calibration" className="flex flex-col gap-4 rounded-lg border border-border p-4">
-      <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-1.5">
         <p className="text-base font-medium text-foreground">{msg("planCalibration.title")}</p>
-        <p className="text-sm leading-relaxed text-muted-foreground">{msg("planCalibration.intro")}</p>
+        <InfoTip label={msg("planCalibration.intro")}>{msg("planCalibration.intro")}</InfoTip>
       </div>
 
       {failed && !state && <InlineErrorRow message={msg("planCalibration.loadFailed")} />}

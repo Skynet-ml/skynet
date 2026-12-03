@@ -4140,6 +4140,7 @@
   "planCalibration.measuredOn": "Rate measured on {date}",
   "planCalibration.none": "No calibration yet: the run learns the rate as it goes.",
   "planCalibration.session.meta": "{count, plural, one {# message} other {# messages}} · {time}",
+  "planCalibration.session.details": "Session details",
   "planCalibration.session.openChat": "Open chat",
   "planCalibration.session.readOnly": "A read-only copy of this {cli} chat.",
   "planCalibration.session.loading": "Loading the chat…",

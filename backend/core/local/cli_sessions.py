@@ -550,8 +550,8 @@ class CliSessions:
             pids: The process and its children, as for :meth:`locate`.
 
         Returns:
-            ``{title, message_count, updated_at}``,
-            or ``None`` without a chat file.
+            ``{title, message_count, updated_at, path}``, where ``path`` is
+            the chat file; ``None`` without a chat file.
         """
         session = self.locate(cli, pids)
         if session is None:
@@ -566,6 +566,7 @@ class CliSessions:
             "title": _one_line(title, MAX_TITLE_CHARS) if title else None,
             "message_count": scan.count,
             "updated_at": updated,
+            "path": str(session.path),
         }
 
     def chat(self, cli: str, pids: Sequence[int]) -> dict[str, Any] | None:

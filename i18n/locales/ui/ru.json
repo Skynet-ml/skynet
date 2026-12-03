@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "Расход измерен {date}",
   "planCalibration.none": "Калибровки ещё нет: запуск узнаёт расход по ходу работы.",
   "planCalibration.session.meta": "{count, plural, one {# сообщение} few {# сообщения} many {# сообщений} other {# сообщения}} · {time}",
+  "planCalibration.session.details": "Сведения о сеансе",
   "planCalibration.session.openChat": "Открыть чат",
   "planCalibration.session.readOnly": "Копия этого чата {cli} только для чтения.",
   "planCalibration.session.loading": "Загрузка чата…",

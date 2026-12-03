@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "Taxa medida em {date}",
   "planCalibration.none": "Ainda sem calibração: a execução aprende a taxa à medida que avança.",
   "planCalibration.session.meta": "{count, plural, one {# mensagem} other {# mensagens}} · {time}",
+  "planCalibration.session.details": "Detalhes da sessão",
   "planCalibration.session.openChat": "Abrir chat",
   "planCalibration.session.readOnly": "Uma cópia só de leitura deste chat do {cli}.",
   "planCalibration.session.loading": "A carregar o chat…",

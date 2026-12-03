@@ -17,6 +17,8 @@ export interface CliSessionSummary {
   title: string | null;
   message_count: number;
   updated_at: string;
+  /** The chat file on this Mac. */
+  path: string;
 }
 
 /** A Skynet run or a CLI process on this Mac that a calibration stops. */

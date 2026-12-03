@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "Oran {date} tarihinde ölçüldü",
   "planCalibration.none": "Henüz kalibrasyon yok: çalıştırma oranı ilerledikçe öğrenir.",
   "planCalibration.session.meta": "{count, plural, other {# mesaj}} · {time}",
+  "planCalibration.session.details": "Oturum ayrıntıları",
   "planCalibration.session.openChat": "Sohbeti aç",
   "planCalibration.session.readOnly": "Bu {cli} sohbetinin salt okunur bir kopyası.",
   "planCalibration.session.loading": "Sohbet yükleniyor…",

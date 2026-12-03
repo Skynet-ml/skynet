@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "Rate gemessen am {date}",
   "planCalibration.none": "Noch keine Kalibrierung: Der Lauf lernt die Rate unterwegs.",
   "planCalibration.session.meta": "{count, plural, one {# Nachricht} other {# Nachrichten}} · {time}",
+  "planCalibration.session.details": "Sitzungsdetails",
   "planCalibration.session.openChat": "Chat öffnen",
   "planCalibration.session.readOnly": "Eine schreibgeschützte Kopie dieses {cli}-Chats.",
   "planCalibration.session.loading": "Chat wird geladen…",

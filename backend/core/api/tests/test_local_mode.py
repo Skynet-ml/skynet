@@ -1527,7 +1527,7 @@ def test_calibration_status_shows_the_contract_fields(calibration_client: tuple[
             {"kind": "cli_process", "label": "claude", "pid": 20},
         ],
     }
-    assert set(session) == {"title", "message_count", "updated_at"}
+    assert set(session) == {"title", "message_count", "updated_at", "path"}
     assert session["title"] == "Fix the bug"
 
 

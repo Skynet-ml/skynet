@@ -4140,6 +4140,7 @@
   "planCalibration.measuredOn": "הקצב נמדד ב-{date}",
   "planCalibration.none": "אין עדיין כיול: ההרצה לומדת את הקצב תוך כדי.",
   "planCalibration.session.meta": "{count, plural, one {הודעה אחת} other {# הודעות}} · {time}",
+  "planCalibration.session.details": "פרטי הסשן",
   "planCalibration.session.openChat": "פתיחת השיחה",
   "planCalibration.session.readOnly": "עותק לקריאה בלבד של שיחת {cli} הזו.",
   "planCalibration.session.loading": "טוען את השיחה…",

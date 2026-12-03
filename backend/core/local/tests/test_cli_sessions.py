@@ -121,6 +121,8 @@ def test_claude_summary_reads_the_session_record_and_the_chat(tmp_path: Path) ->
     assert summary["title"] == "Fix the bug"
     assert summary["message_count"] == 6
     assert summary["updated_at"]
+    assert Path(summary["path"]).is_file()
+    assert Path(summary["path"]).is_relative_to(tmp_path)
 
 
 def test_claude_title_falls_back_to_the_custom_title(tmp_path: Path) -> None:
@@ -347,6 +349,7 @@ def test_codex_session_is_the_rollout_file_its_process_has_open(tmp_path: Path) 
     assert summary is not None
     assert summary["title"] == "Speed up tests"
     assert summary["message_count"] == 4
+    assert summary["path"] == str(rollout)
     assert chat is not None
     assert [(m["role"], m.get("text") or m.get("name")) for m in chat["messages"]] == [
         ("user", "Make the tests faster"),

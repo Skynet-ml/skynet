@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "{date} にレートを測定",
   "planCalibration.none": "まだ測定していません: 実行しながらレートを学びます。",
   "planCalibration.session.meta": "{count, plural, other {# 件のメッセージ}} · {time}",
+  "planCalibration.session.details": "セッションの詳細",
   "planCalibration.session.openChat": "チャットを開く",
   "planCalibration.session.readOnly": "この {cli} チャットの読み取り専用コピーです。",
   "planCalibration.session.loading": "チャットを読み込んでいます…",

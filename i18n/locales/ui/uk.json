@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "Витрату виміряно {date}",
   "planCalibration.none": "Калібрування ще немає: запуск дізнається витрату під час роботи.",
   "planCalibration.session.meta": "{count, plural, one {# повідомлення} few {# повідомлення} many {# повідомлень} other {# повідомлення}} · {time}",
+  "planCalibration.session.details": "Відомості про сеанс",
   "planCalibration.session.openChat": "Відкрити чат",
   "planCalibration.session.readOnly": "Копія цього чату {cli} лише для читання.",
   "planCalibration.session.loading": "Завантаження чату…",

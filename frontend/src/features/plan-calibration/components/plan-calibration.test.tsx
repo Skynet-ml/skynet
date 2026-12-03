@@ -115,7 +115,9 @@ const render = (state: CalibrationState | null, failed = false) =>
 void describe("PlanCalibrationView", () => {
   void it("before a start, lists what it stops, offers Start and the schedule, with no inline warning", () => {
     const html = render(idle);
-    assert.match(html, /planCalibration\.intro/);
+    // The intro sits in the title's "i" tooltip, not under the title.
+    assert.match(html, /aria-label="planCalibration\.intro"/);
+    assert.doesNotMatch(html, /<p[^>]*>planCalibration\.intro/);
     assert.match(html, /planCalibration\.wouldStop\.title/);
     assert.match(html, /planCalibration\.kind\.run/);
     assert.match(html, /Tune the support bot/);
@@ -183,6 +185,7 @@ const withSession: CalibrationState = {
         title: "Speed up the tests",
         message_count: 12,
         updated_at: "2026-11-20T09:00:00Z",
+        path: "/Users/me/.codex/sessions/2026/11/20/rollout-1.jsonl",
       },
     },
   ],
@@ -192,6 +195,7 @@ const chat: CliSessionChat = {
   title: "Speed up the tests",
   message_count: 12,
   updated_at: "2026-11-20T09:00:00Z",
+  path: "/Users/me/.codex/sessions/2026/11/20/rollout-1.jsonl",
   cli: "codex",
   total: 3,
   messages: [
@@ -207,7 +211,10 @@ void describe("PlanCalibrationView sessions", () => {
     assert.match(html, /<bdi[^>]*>Speed up the tests<\/bdi>/);
     assert.match(html, /role="img" aria-label="subscription\.cli\.codex"/);
     assert.match(html, /aria-label="planCalibration\.session\.openChat"/);
-    assert.match(html, /planCalibration\.session\.meta/);
+    // The size, time and file are in the "i" tooltip left of Open chat, not on the card.
+    assert.match(html, /aria-label="planCalibration\.session\.details"/);
+    assert.doesNotMatch(html, /planCalibration\.session\.meta|rollout-1\.jsonl/);
+    assert.ok(html.indexOf("planCalibration.session.details") < html.indexOf("planCalibration.session.openChat"));
     assert.match(html, /planCalibration\.session\.openChat/);
     // A run and a CLI stop with no chat file stay plain rows.
     assert.match(html, /Tune the support bot/);
@@ -272,6 +279,42 @@ void describe("PlanCalibrationView schedule note", () => {
         info.focus();
       });
       assert.match(document.querySelector('[role="tooltip"]')?.textContent ?? "", /planCalibration\.schedule\.note/);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});
+
+void describe("PlanCalibrationView info tooltips", () => {
+  void it("shows the intro and the session's size, time and file when their info buttons get keyboard focus", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const tipFor = async (label: string) => {
+      const info = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      assert.ok(info, label);
+      await act(async () => {
+        info.focus();
+      });
+      const text = document.querySelector('[role="tooltip"]')?.textContent ?? "";
+      await act(async () => {
+        info.blur();
+      });
+      return text;
+    };
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <PlanCalibrationView state={withSession} failed={false} {...actions} />
+          </TooltipProvider>,
+        );
+      });
+      assert.match(await tipFor("planCalibration.intro"), /planCalibration\.intro/);
+      const details = await tipFor("planCalibration.session.details");
+      assert.match(details, /planCalibration\.session\.meta/);
+      assert.match(details, /\/Users\/me\/\.codex\/sessions\/2026\/11\/20\/rollout-1\.jsonl/);
     } finally {
       await act(async () => root.unmount());
       container.remove();

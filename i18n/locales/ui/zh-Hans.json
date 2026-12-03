@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "用量测量于 {date}",
   "planCalibration.none": "尚未校准：运行会边跑边学习用量。",
   "planCalibration.session.meta": "{count, plural, other {# 条消息}} · {time}",
+  "planCalibration.session.details": "会话详情",
   "planCalibration.session.openChat": "打开对话",
   "planCalibration.session.readOnly": "此 {cli} 对话的只读副本。",
   "planCalibration.session.loading": "正在加载对话…",

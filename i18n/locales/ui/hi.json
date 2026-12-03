@@ -4002,6 +4002,7 @@
   "planCalibration.measuredOn": "दर {date} को मापी गई",
   "planCalibration.none": "अभी कोई कैलिब्रेशन नहीं: रन चलते-चलते दर सीखता है।",
   "planCalibration.session.meta": "{count, plural, one {# संदेश} other {# संदेश}} · {time}",
+  "planCalibration.session.details": "सत्र का विवरण",
   "planCalibration.session.openChat": "चैट खोलें",
   "planCalibration.session.readOnly": "इस {cli} चैट की केवल-पढ़ने वाली प्रति।",
   "planCalibration.session.loading": "चैट लोड हो रही है…",
