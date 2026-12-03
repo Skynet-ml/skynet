@@ -232,8 +232,8 @@ describe("Postgres VM", () => {
   });
 
   it("gives the backend the published socket, with the socket folder as host", () => {
-    expect(databaseUrl("p@ss word", "/var/folders/ab/T/skynet-pg-x1")).toBe(
-      "postgresql://skynet:p%40ss%20word@/skynet?host=/var/folders/ab/T/skynet-pg-x1",
+    expect(databaseUrl("p@ss word", "/Users/a/Library/Application Support/Skynet/pg")).toBe(
+      "postgresql://skynet:p%40ss%20word@/skynet?host=/Users/a/Library/Application Support/Skynet/pg",
     );
   });
 

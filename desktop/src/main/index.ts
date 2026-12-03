@@ -297,8 +297,6 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   if (replacedLegacy) log("replaced the keychain-encrypted secrets.bin; Postgres gets the new password");
   const ports: PortPlan = await allocatePorts();
   log(`ports api=${ports.api} frontend=${ports.frontend}`);
-  const socketDir = pgSocketDir(dataDir);
-  ensurePrivateDir(socketDir);
 
   step("runtime");
   const staged = stageRuntime();
@@ -324,6 +322,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   log(`hosted app ${hostedOrigin}`);
 
   step("postgres");
+  const socketDir = pgSocketDir(dataDir);
+  ensurePrivateDir(socketDir);
   postgresStarted = true;
   await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, socketDir, secrets.pgPassword, choice);
 
