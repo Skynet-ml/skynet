@@ -49,8 +49,9 @@ execFileSync(
   { stdio: "inherit" },
 );
 
-// index.json at the root of the OCI layout names the image; its descriptor
-// digest is what `container image inspect` reports after `image load`.
+// index.json at the root of the OCI layout names the image. Its descriptor
+// digest is the manifest digest, which `container image inspect` reports as
+// the linux/arm64 variant digest after `image load` (SKY-1133).
 const index = JSON.parse(execFileSync("tar", ["-xOf", tar, "index.json"], { encoding: "utf8" }));
 const manifests = index.manifests ?? [];
 if (manifests.length !== 1) throw new Error(`expected one image in ${tar}, found ${manifests.length}`);
