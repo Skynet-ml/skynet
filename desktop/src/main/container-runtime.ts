@@ -78,13 +78,19 @@ export async function ensureRuntime(bin: string, macos: string, env: Record<stri
   return { ...base, path: bin, ...(await systemRunning(ctx)) };
 }
 
-/** The index digest (`sha256:...`) of a loaded image, or null when it is not loaded. */
+/**
+ * The manifest digest (`sha256:...`) of the linux/arm64 variant of a loaded
+ * image, or null when it is not loaded. `image load` wraps the manifest in a
+ * new index, so `configuration.descriptor.digest` never equals the digest that
+ * the build records (SKY-1133). The variant digest does.
+ */
 export async function imageDigest(ctx: RuntimeCtx, reference: string): Promise<string | null> {
   const res = await runCommand(ctx.bin, ["image", "inspect", reference], { env: ctx.env, timeoutMs: 60_000 });
   if (res.code !== 0) return null;
   try {
-    const images = JSON.parse(res.stdout) as { configuration?: { descriptor?: { digest?: unknown } } }[];
-    const digest = images[0]?.configuration?.descriptor?.digest;
+    const images = JSON.parse(res.stdout) as { variants?: { digest?: unknown; platform?: { os?: unknown; architecture?: unknown } }[] }[];
+    const variant = images[0]?.variants?.find((v) => v?.platform?.os === "linux" && v.platform.architecture === "arm64");
+    const digest = variant?.digest;
     return typeof digest === "string" && /^sha256:[0-9a-f]{64}$/.test(digest) ? digest : null;
   } catch {
     return null;

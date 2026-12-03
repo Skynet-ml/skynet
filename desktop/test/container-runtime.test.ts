@@ -47,7 +47,7 @@ case "\${0##*/} $1 $2" in
   "container system start") [ -f "$S/start-fails" ] && { echo "kernel download failed" >&2; exit 1; }; touch "$S/running" ;;
   "container image inspect")
     f="$S/image-$(key "$3")"; [ -f "$f" ] || { echo "not found" >&2; exit 1; }
-    printf '[{"configuration":{"descriptor":{"digest":"%s"}}}]' "$(cat "$f")" ;;
+    printf '[{"configuration":{"descriptor":{"digest":"sha256:%s"}},"variants":[{"digest":"%s","platform":{"os":"linux","architecture":"%s"}}]}]' "$(printf '%064d' 0)" "$(cat "$f")" "$([ -f "$S/inspect-amd64" ] && echo amd64 || echo arm64)" ;;
   "container image load") cp "$S/load-digest" "$S/image-$(key "$(cat "$S/load-ref")")" ;;
   "container image list") cat "$S/images" 2>/dev/null ;;
   "container list --all") cat "$S/list.json" ;;
@@ -197,6 +197,13 @@ describe("ensureSandboxImage", () => {
     expect(log).toContain(`container image load -i ${path.join(imageDir, "image.tar")}`);
     expect(log.at(-1)).toBe("container image delete skynet-local-sandbox:old");
     expect(await imageDigest(ctx, ref)).toBe(DIGEST);
+  });
+
+  it("reads the arm64 variant digest, not the index digest that the load makes", async () => {
+    fs.writeFileSync(path.join(dir, `image-${ref.replace(":", "_")}`), DIGEST);
+    expect(await imageDigest(ctx, ref)).toBe(DIGEST);
+    fs.writeFileSync(path.join(dir, "inspect-amd64"), "");
+    expect(await imageDigest(ctx, ref)).toBeNull();
   });
 
   it("skips the load when the image with the pinned digest is there", async () => {

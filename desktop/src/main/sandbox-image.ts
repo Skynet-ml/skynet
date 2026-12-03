@@ -11,7 +11,7 @@ export const SANDBOX_REPO = "skynet-local-sandbox";
 export interface SandboxImageInfo {
   /** `skynet-local-sandbox:<tag>`; the backend gets this form, because `container` does not resolve the digest form. */
   reference: string;
-  /** The OCI index digest, `sha256:...`. */
+  /** The image manifest digest, `sha256:...`: the linux/arm64 variant digest after `image load`, not the index digest (SKY-1133). */
   digest: string;
 }
 
