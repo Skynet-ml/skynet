@@ -42,6 +42,7 @@ from ...storage.artifacts import (
     ChatRunRecord,
     is_storable,
     job_view,
+    owns_chat,
 )
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -272,6 +273,9 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
         record = ArtifactStore(engine).get(user.username, body.artifact_id)
     except ArtifactNotFoundError:
         raise _artifact_not_found() from None
+    # A bad chat is the first error, before the model and budget checks; the store checks it again under a lock.
+    if body.conversation_id is not None and not owns_chat(engine, user.username, body.conversation_id):
+        raise DomainError("agent.conversation.not_found", status=404)
     request: dict[str, Any] = {
         "kind": body.kind,
         "title": body.title,

@@ -348,6 +348,24 @@ def delete_artifact_rows(session: Session, artifact_ids: list[str]) -> int:
     return deleted + (result.rowcount or 0)
 
 
+def owns_chat(engine: Engine, username: str, conversation_id: str) -> bool:
+    """Tell whether a chat exists and belongs to a user.
+
+    Args:
+        engine: The database.
+        username: The user.
+        conversation_id: The chat.
+
+    Returns:
+        True when the chat is the user's.
+    """
+    if not is_storable(conversation_id):
+        return False
+    with Session(engine) as session:
+        chat = session.get(AgentConversationModel, conversation_id)
+        return chat is not None and chat.username == username
+
+
 def release_conversation_artifacts(session: Session, conversation_ids: list[str]) -> int:
     """Unlink the artifacts and jobs of chats about to be deleted, in the caller's transaction.
 

@@ -177,7 +177,10 @@ def test_stop_ends_the_job(harness: _Harness) -> None:
 
 
 def test_start_without_a_budget_answers_budget_needed(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An artifact with no budget gets the budget question, or the no-credit error with an empty wallet."""
+    """An artifact with no budget gets the budget question, or the no-credit error with an empty wallet.
+
+    A start that names a foreign chat gets the chat error first.
+    """
     artifact_id = harness.artifact(budget=False)
     monkeypatch.setattr(artifact_jobs, "has_funds", lambda _engine, _user: True)
     response = harness.start(artifact_id)
@@ -186,6 +189,8 @@ def test_start_without_a_budget_answers_budget_needed(harness: _Harness, monkeyp
     monkeypatch.setattr(artifact_jobs, "has_funds", lambda _engine, _user: False)
     response = harness.start(artifact_id)
     assert (response.status_code, response.json()["code"]) == (402, "billing.insufficient_funds")
+    foreign = harness.start(artifact_id, conversation_id="chat-b")
+    assert (foreign.status_code, foreign.json()["code"]) == (404, "agent.conversation.not_found")
     assert harness.client.get("/artifact-jobs").json() == []
 
 
