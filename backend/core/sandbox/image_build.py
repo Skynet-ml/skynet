@@ -1432,10 +1432,11 @@ def inspect_container_image(container: str, image: str, *, timeout: float | None
         timeout: The time limit of the inspect, or ``None`` for no limit.
 
     Returns:
-        Each variant, with its ``size`` and its OCI image ``config``.
+        Each platform variant, with its ``size`` and its OCI image ``config``.
+        Attestation variants are left out.
 
     Raises:
-        ImageBuildError: The CLI cannot inspect the image or prints no variant.
+        ImageBuildError: The CLI cannot inspect the image or prints no platform variant.
     """
     try:
         done = subprocess.run(
@@ -1449,9 +1450,30 @@ def inspect_container_image(container: str, image: str, *, timeout: float | None
         variants = [variant for item in json.loads(done.stdout) for variant in item["variants"]]
     except (ValueError, TypeError, KeyError) as error:
         raise ImageBuildError(f"container image inspect printed no variants: {error}") from error
-    if not variants or not all(isinstance(variant, dict) for variant in variants):
+    if not all(isinstance(variant, dict) for variant in variants):
         raise ImageBuildError("container image inspect printed no variants")
+    # A multi-platform image lists an attestation manifest for each platform,
+    # with an "unknown" platform and an empty config. It is no runnable image,
+    # so it has no USER to check and is not part of the image size.
+    variants = [variant for variant in variants if not _attestation_variant(variant)]
+    if not variants:
+        raise ImageBuildError("container image inspect printed no platform variants")
     return variants
+
+
+def _attestation_variant(variant: dict[str, Any]) -> bool:
+    """Tell whether an Apple container image variant is an attestation manifest, not a platform image.
+
+    Args:
+        variant: One variant from ``container image inspect``.
+
+    Returns:
+        True when the variant's platform os or architecture is ``unknown``.
+    """
+    platform = variant.get("platform")
+    if not isinstance(platform, dict):
+        return False
+    return "unknown" in (platform.get("os"), platform.get("architecture"))
 
 
 class LocalContainerImageBuilder:

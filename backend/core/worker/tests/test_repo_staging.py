@@ -10713,19 +10713,41 @@ def _fake_container_cli(tmp_path: Path, *, build_code: int = 0, inspect: str = "
     return cli, calls
 
 
-def _container_inspect(*, user: str | None, size: int = 1234) -> str:
-    """Return a ``container image inspect`` answer with one variant.
+def _container_inspect(*users: str | None, size: int = 1234) -> str:
+    """Return a ``container image inspect`` answer in the shape that container 1.7.1 prints.
+
+    Each platform variant comes with an attestation variant, as in a real
+    multi-platform image: an ``unknown`` platform, an empty config and its own size.
 
     Args:
-        user: The image config USER, or ``None`` for an image with no USER.
-        size: The variant size in bytes.
+        users: The config USER of each linux platform variant, or ``None`` for one with no USER.
+        size: The size in bytes of each platform variant.
 
     Returns:
         The JSON text.
     """
-    config = {} if user is None else {"User": user}
-    variant = {"platform": {"os": "linux", "architecture": "arm64"}, "size": size, "config": {"config": config}}
-    return json.dumps([{"name": "skynet-local-sandbox:user-x", "variants": [variant]}])
+    architectures = ["amd64", "arm64", "riscv64"]
+    variants: list[dict[str, Any]] = []
+    for architecture, user in zip(architectures, users, strict=False):
+        config = {} if user is None else {"User": user}
+        variants.append(
+            {
+                "platform": {"os": "linux", "architecture": architecture},
+                "size": size,
+                "digest": "sha256:" + "1" * 64,
+                "config": {"architecture": architecture, "os": "linux", "config": config},
+            }
+        )
+        variants.append(
+            {
+                "platform": {"os": "unknown", "architecture": "unknown"},
+                "size": 999,
+                "digest": "sha256:" + "2" * 64,
+                "config": {},
+            }
+        )
+    item = {"configuration": {"name": "skynet-local-sandbox:user-x"}, "id": "sha256:" + "3" * 64, "variants": variants}
+    return json.dumps([item])
 
 
 def test_apple_container_local_mode_builds_with_the_container_cli(tmp_path: Path) -> None:
@@ -10734,7 +10756,7 @@ def test_apple_container_local_mode_builds_with_the_container_cli(tmp_path: Path
     Args:
         tmp_path: The pytest temporary directory.
     """
-    cli, calls = _fake_container_cli(tmp_path, inspect=_container_inspect(user="1001", size=4321))
+    cli, calls = _fake_container_cli(tmp_path, inspect=_container_inspect("1001", "1001", size=4321))
     config = SimpleNamespace(local_mode=True, local_sandbox_provider="apple_container", container_bin=os.fspath(cli))
     builder = repo_staging.image_builder(config)
     assert isinstance(builder, LocalContainerImageBuilder)
@@ -10750,7 +10772,8 @@ def test_apple_container_local_mode_builds_with_the_container_cli(tmp_path: Path
     # The Apple container sandbox boots only this name from its store with no pull.
     assert re.fullmatch(LOCAL_CONTAINER_IMAGE_PATTERN, result.image)
     assert result.digest == result.image
-    assert result.size_bytes == 4321
+    # The attestation variants are not part of the image size.
+    assert result.size_bytes == 2 * 4321
     assert result.log_tail == "#1 building"
     build, inspected = calls.read_text().splitlines()
     assert build.startswith("build --progress plain --file ")
@@ -10780,12 +10803,17 @@ def test_a_failed_container_build_reports_its_log(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("answer", "users", "held"),
     [
-        (_container_inspect(user="1001"), ("1001",), True),
-        (_container_inspect(user=None), ("",), True),
+        (_container_inspect("1001", "1001"), ("1001", "1001"), True),
+        (_container_inspect(None), ("",), True),
+        (
+            json.dumps([{"variants": [{"platform": {"os": "unknown", "architecture": "unknown"}, "config": {}}]}]),
+            None,
+            False,
+        ),
         ("", None, False),
         ("not json", None, False),
     ],
-    ids=["user", "no-user", "missing", "garbled"],
+    ids=["user", "no-user", "attestation-only", "missing", "garbled"],
 )
 def test_apple_container_reads_local_images_from_its_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, users: tuple[str, ...] | None, held: bool
@@ -11027,3 +11055,30 @@ def test_staging_removes_the_files_the_setup_deleted_and_keeps_the_list_from_the
     assert "ascent.toml" in names
     assert (folder / "old.py").read_text() == "gone\n"
     staged.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("users", "refusal"),
+    [(("1000", "1000"), None), (("1000", "0"), "sets no USER, or sets root"), ((None,), "sets no USER, or sets root")],
+    ids=["non-root", "one-root-platform", "no-user"],
+)
+def test_apple_container_checks_the_user_of_platform_variants_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, users: tuple[str | None, ...], refusal: str | None
+) -> None:
+    """The USER check skips attestation variants, whose empty config reads as root, but not a root platform (SKY-1131).
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        monkeypatch: Pytest monkeypatch.
+        users: The config USER of each platform variant.
+        refusal: The expected refusal, or ``None`` when the image passes.
+    """
+    cli, _calls = _fake_container_cli(tmp_path, inspect=_container_inspect(*users))
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_sandbox_provider", "apple_container")
+    monkeypatch.setattr(repo_staging.settings, "container_bin", os.fspath(cli))
+    monkeypatch.setattr(repo_staging, "_local_image_user", _LOCAL_IMAGE_USER)
+    user_image = UserImage("skynet-local-sandbox:user-abc", repository=None, credentials=None)
+
+    with pytest.raises(repo_staging.BoxImageError, match=refusal) if refusal else contextlib.nullcontext():
+        repo_staging._check_image_user(None, user_image, "run", "alice")
