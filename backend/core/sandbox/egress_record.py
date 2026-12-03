@@ -13,7 +13,10 @@ kept for a summary, so a full run ends with one; after it, the run gets no
 more egress rows.
 
 Docker and Podman run the proxy in a sidecar, which is the box's only way
-out, so their record is complete up to the caps. A Vercel box runs it inside
+out, so their record is complete up to the caps. An Apple container
+allowlist box runs it as a process on the Mac (``local_egress_proxy.py``),
+and its host-only network has no other way out, so its record is complete
+too. A Vercel box runs it inside
 the box in record-only mode (``VERCEL_SOURCE``): the Vercel edge enforces the
 allowlist, and the in-box proxy only records. That record is cooperative:
 code that ignores ``HTTPS_PROXY`` goes out unrecorded, and code in the box can

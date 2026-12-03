@@ -741,6 +741,7 @@ class AsyncBridgeRuntime:
         """
         # Callers such as the artifact app runtime open boxes with no
         # availability check, so the Apple container refusal must live here.
+        # The mode check below then refuses a mode that the provider cannot enforce.
         if self.provider == "apple_container":
             refused = container_jobs_refused_reason()
             if refused is not None:

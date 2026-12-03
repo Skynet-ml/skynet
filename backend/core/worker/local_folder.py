@@ -62,7 +62,6 @@ from ..service_gateway.optimization.blackbox.repo_tree import (
 )
 
 LOCAL_PROVIDER = LOCAL_REPO_PROVIDER
-LOCAL_SANDBOX_PROVIDER = "docker"
 KEPT_FOLDER = "local-folders"
 APPLIED_FOLDER = "local-applies"
 _LARGEST_SHOWN = 5
@@ -139,16 +138,18 @@ def is_local(repo: Mapping[str, Any] | None) -> bool:
 
 
 def ensure_runs_here(sandbox_provider: str | None) -> None:
-    """Refuse a local source unless this is the local stack and the run uses its Docker box.
+    """Refuse a local source unless this is the local stack and the run uses its local box.
 
     Args:
         sandbox_provider: The provider the run names; ``None`` uses the
-            deployment default, which is ``docker`` only in local mode.
+            deployment default, which is ``settings.local_sandbox_provider``
+            in local mode (``docker`` or ``apple_container``, SKY-878).
 
     Raises:
         LocalFolderError: Outside local mode, or for any other provider.
     """
-    if not settings.local_mode or (sandbox_provider or LOCAL_SANDBOX_PROVIDER) != LOCAL_SANDBOX_PROVIDER:
+    local = settings.local_sandbox_provider
+    if not settings.local_mode or (sandbox_provider or local) != local:
         raise LocalFolderError(LOCAL_FOLDER_ONLY_HERE)
 
 
@@ -1455,7 +1456,6 @@ __all__ = [
     "FRESH_PACK_SECONDS",
     "KEPT_FOLDER",
     "LOCAL_PROVIDER",
-    "LOCAL_SANDBOX_PROVIDER",
     "LocalFolderConflictError",
     "LocalFolderError",
     "applied_record",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -22,12 +23,13 @@ from core.billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from core.config import Settings
 from core.config import settings as global_settings
 from core.exceptions import ServiceError
-from core.sandbox import bridge
+from core.sandbox import NetworkMode, bridge
 from core.sandbox.errors import SandboxFatalError
 from core.sandbox.factory import PROVIDERS, ProviderEntry
 from core.sandbox.image_registry import RegistryCredentials
 from core.sandbox.metering import usage_adapter
 from core.sandbox.providers import vercel as vercel_provider
+from core.sandbox.providers.apple_container import APPLE_CONTAINER_CAPABILITIES, AppleContainerEnvironment
 from core.sandbox.providers.vercel import VercelEnvironment
 from core.sandbox.tests.test_provider_vercel import FakeClient, FakeClock, FakeCopier, FakeUsage, make_env, readback
 from core.sandbox.vcr_copy import VcrCopier
@@ -230,23 +232,24 @@ def test_async_apple_container_runtime_is_free_and_gets_the_app_image_and_cli() 
     local = _settings(
         local_mode=True, local_sandbox_provider="apple_container", local_sandbox_image=image, container_bin="/app/c"
     )
-    runtime = bridge.protected_runtime(local, image=image, budget=_BUDGET, recorder=object())
+    recorder = object()
+    runtime = bridge.protected_runtime(local, image=image, budget=_BUDGET, recorder=recorder)
     assert isinstance(runtime, bridge.ProtectedBridgeRuntime)
     assert runtime.provider == "apple_container"
     assert runtime.protected
     assert not runtime.billable
-    assert runtime._options == {"container_bin": "/app/c", "image": image}
+    # Each box writes its egress requests into the run record (SKY-878).
+    assert runtime._options == {"container_bin": "/app/c", "image": image, "recorder": recorder}
     assert runtime._sweep_options == {"container_bin": "/app/c"}
 
 
-@pytest.mark.parametrize("network_disabled", [False, True], ids=["artifact app with network", "no network"])
-def test_a_protected_apple_container_box_refuses_before_any_cli_call(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, network_disabled: bool
+def test_a_protected_apple_container_box_refuses_open_egress_before_any_cli_call(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Refuse a direct ``protected_runtime(...).open``, as the artifact app runtime makes, until SKY-878.
+    """Refuse open egress on a direct ``protected_runtime(...).open``, as the artifact app runtime makes (SKY-878).
 
-    An artifact app with network asks for open egress with no allowlist, which
-    the provider has. The refusal must still come before any CLI call.
+    An artifact app with network asks for open egress with no allowlist,
+    which the provider cannot restrict. The refusal must come before any CLI call.
     """
     calls = tmp_path / "calls"
     cli = tmp_path / "container"
@@ -259,9 +262,8 @@ def test_a_protected_apple_container_box_refuses_before_any_cli_call(
         local_mode=True, local_sandbox_provider="apple_container", local_sandbox_image=image, container_bin=str(cli)
     )
     runtime = bridge.protected_runtime(local, image=image, budget=_BUDGET, recorder=object())
-    with pytest.raises(ServiceError) as raised:
-        runtime.open(SandboxSpec(lifetime_seconds=60, network_disabled=network_disabled))
-    assert str(raised.value) == CONTAINER_NETWORK_UNSUPPORTED
+    with pytest.raises(ServiceError, match="does not support open network egress"):
+        runtime.open(SandboxSpec(lifetime_seconds=60))
     assert started == []
     assert not calls.exists()
 
@@ -554,7 +556,7 @@ def test_async_unavailable_reason_checks_the_local_container_runtime(monkeypatch
 def test_async_unavailable_reason_refuses_the_container_runtime_before_any_cli_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Return the cached local refusal and skip the slow, uncached provider preflight (SKY-877)."""
+    """Return the local refusal of a provider without the local job modes, and skip the provider preflight (SKY-877)."""
     checked: list[str] = []
 
     def preflight(name: str, **options: Any) -> None:
@@ -562,6 +564,8 @@ def test_async_unavailable_reason_refuses_the_container_runtime_before_any_cli_c
         checked.append(name)
 
     monkeypatch.setattr(bridge, "preflight", preflight)
+    open_only = dataclasses.replace(APPLE_CONTAINER_CAPABILITIES, network_modes=frozenset({NetworkMode.OPEN}))
+    monkeypatch.setattr(AppleContainerEnvironment, "capabilities", open_only)
     local = _settings(local_mode=True, local_sandbox_provider="apple_container", container_bin="/app/container")
     assert bridge.protected_unavailable_reason(local) == CONTAINER_NETWORK_UNSUPPORTED
     assert checked == []

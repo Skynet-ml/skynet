@@ -31,10 +31,17 @@ allowlist. Code that ignores ``HTTPS_PROXY`` goes around it unrecorded. Its
 tunnels have no idle limit, as a direct connection would have none; the box
 lifetime ends them. It also takes a bracketed IPv6 literal (``[::1]:443``).
 
+With ``--host <address>`` first, the proxy runs on the Mac for an Apple
+container box (SKY-878, ``core/sandbox/local_egress_proxy.py``). It listens
+only on that address, the gateway of the box's host-only network, and port 0
+picks a free port, which the ready line gives after the marker. It exits when
+its stdin closes, so it never outlives the backend that started it.
+
 The sidecar runs this file with the image's own Python, so it must use the
 standard library only. It is also importable for unit tests.
 
-Usage: ``python3 -I -c <this file> <port> <lifetime seconds> <host> [<host> ...]``, or ``*`` for the hosts.
+Usage: ``python3 -I -c <this file> [--host <address>] <port> <lifetime seconds> <host> [<host> ...]``,
+or ``*`` for the hosts.
 """
 
 from __future__ import annotations
@@ -48,6 +55,7 @@ import socket
 import sys
 import threading
 import time
+from typing import BinaryIO
 
 READY_MARKER = "skynet-egress-proxy-ready"
 CALL_EVENT = "skynet-egress-call"
@@ -382,21 +390,41 @@ def serve(listener: socket.socket, allowed: frozenset[str] | None, max_clients: 
             client.close()
 
 
-def main(argv: list[str]) -> None:
-    """Listen on every interface of the sidecar and exit when the box's lifetime ends.
+def _exit_at_eof(stream: BinaryIO) -> None:
+    """Read a stream to its end, then end the process.
 
     Args:
-        argv: ``<port> <lifetime seconds> <host> [<host> ...]``, or ``*`` as
-            the only host for record-only mode.
+        stream: The proxy's stdin; the parent holds its write end.
     """
+    while stream.read(4096):
+        pass
+    os._exit(0)
+
+
+def main(argv: list[str]) -> None:
+    """Listen and exit when the box's lifetime ends.
+
+    Args:
+        argv: ``[--host <address>] <port> <lifetime seconds> <host> [<host> ...]``,
+            or ``*`` as the only host for record-only mode. With no
+            ``--host``, the proxy listens on every interface of the sidecar.
+    """
+    bind_host = "0.0.0.0"
+    host_mode = argv[:1] == ["--host"]
+    if host_mode:
+        bind_host, argv = argv[1], argv[2:]
     port, lifetime, *hosts = argv
     record_only = hosts == [RECORD_ONLY]
     allowed = None if record_only else frozenset(host.rstrip(".").lower() for host in hosts)
-    listener = socket.create_server(("0.0.0.0", int(port)), backlog=128)
+    listener = socket.create_server((bind_host, int(port)), backlog=128)
     timer = threading.Timer(float(lifetime), os._exit, args=(0,))
     timer.daemon = True
     timer.start()
-    print(READY_MARKER, flush=True)
+    if host_mode:
+        threading.Thread(target=_exit_at_eof, args=(sys.stdin.buffer,), daemon=True).start()
+        print(f"{READY_MARKER} {listener.getsockname()[1]}", flush=True)
+    else:
+        print(READY_MARKER, flush=True)
     serve(listener, allowed, RECORD_ONLY_MAX_CLIENTS if record_only else MAX_CLIENTS)
 
 

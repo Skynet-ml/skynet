@@ -31,8 +31,33 @@ Adapted from Harbor 0.25.0 (Apache-2.0), apple_container.py. Changes:
 - A timeout or a cancel kills the command's process group in the container.
   Killing the ``container exec`` client alone does not stop the command.
 
-The ``container`` CLI runs only on Apple silicon Macs. Egress is open, as in
-Harbor. Not for production; the factory refuses it there.
+Egress is locked, not open as in Harbor (SKY-878). The provider has the same
+two network modes as the Docker box:
+
+- ``deny_all``: ``container run --network none --no-dns``. The VM gets no
+  network attachment, only loopback. ``none`` is the CLI's reserved name for
+  no attachment (container 1.7.1 ``NetworkClient.noNetworkName``; the run
+  parser sets no network for it, ``Utility.swift``). ``--no-dns`` writes no
+  DNS configuration (``Flags.swift``).
+- ``allowlist``: the box gets its own network from ``container network
+  create --internal``, a vmnet host-only network
+  (``NetworkCreate.swift``: "Restrict to host-only network";
+  ``ReservedVmnetNetwork.swift`` maps it to ``VMNET_HOST_MODE``). It has no
+  route to the internet. The Mac holds its gateway address, which ``container
+  network inspect`` gives as ``status.ipv4Gateway``. The egress proxy of the
+  Docker sidecar runs on the Mac on that address (``local_egress_proxy.py``),
+  and the box gets ``HTTPS_PROXY`` and the like for every command. The proxy
+  allows exact allowlisted hosts on port 443 with public addresses only, and
+  writes each request into the run record. Networks other than the default
+  need macOS 26; on an older Mac the network create fails, so an allowlist
+  box does not start.
+
+Open egress is not offered: the provider cannot restrict it. Code in an
+allowlist box can still reach a Mac service that listens on every
+interface through the gateway address, as a Docker box can reach its gateway.
+
+The ``container`` CLI runs only on Apple silicon Macs. Not for production;
+the factory refuses it there.
 """
 
 from __future__ import annotations
@@ -41,6 +66,7 @@ import asyncio
 import codecs
 import contextlib
 import hashlib
+import ipaddress
 import json
 import logging
 import math
@@ -52,24 +78,32 @@ import subprocess
 import uuid
 from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
 
 from ..capabilities import EnvironmentCapabilities, NetworkMode, SandboxSpecError
+from ..egress_record import box_secrets, record_calls
 from ..environment import JOB_TAG, ExecResult, OutputSink, SandboxEnvironment
 from ..errors import SandboxFatalError, SandboxInfraError, StartTimeoutError
+from ..local_egress_proxy import HostEgressProxy
 from ..resources import ResourceMode, SandboxSpec
 from .docker import registry_host
+
+if TYPE_CHECKING:
+    # The worker relay imports the blackbox runtimes, which import this package.
+    from ...worker.scoped_relay import CallRecorder
 
 logger = logging.getLogger(__name__)
 
 APPLE_CONTAINER_CAPABILITIES = EnvironmentCapabilities(
     name="apple_container",
-    network_modes=frozenset({NetworkMode.OPEN}),
+    network_modes=frozenset({NetworkMode.DENY_ALL, NetworkMode.ALLOWLIST}),
 )
 
 DEFAULT_CONTAINER_BIN = "container"
+NO_NETWORK = "none"
+NETWORK_SUFFIX = "-net"
 JOB_LABEL = "skynet.job"
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "sandbox"}
 WORKSPACE_DIR = "/workspace"
@@ -501,6 +535,7 @@ class AppleContainerEnvironment(SandboxEnvironment):
         image: str | None = None,
         container_bin: str | None = None,
         pull_credentials: tuple[str, str] | None = None,
+        recorder: CallRecorder | None = None,
     ) -> None:
         """Check the spec and choose the image.
 
@@ -512,6 +547,8 @@ class AppleContainerEnvironment(SandboxEnvironment):
                 ``default_container_bin``.
             pull_credentials: The (username, password) that read the image's
                 registry, or ``None`` for a public image or an earlier login.
+            recorder: Writes each egress proxy request into the run record,
+                or ``None`` outside a run.
 
         Raises:
             SandboxSpecError: The spec breaks a provider rule or names no image.
@@ -522,7 +559,11 @@ class AppleContainerEnvironment(SandboxEnvironment):
             raise SandboxSpecError("The Apple container sandbox needs an image in the spec or the provider.")
         self._bin = container_bin or self.default_container_bin
         self._pull_credentials = pull_credentials
+        self._recorder = recorder
         self._name: str | None = None
+        self._network: str | None = None
+        self._proxy: HostEgressProxy | None = None
+        self._egress_rows = 0
         self._stopped = False
 
     @property
@@ -559,6 +600,23 @@ class AppleContainerEnvironment(SandboxEnvironment):
                 f"The container system service is not running. Run container system start. ({detail})"
             )
 
+    def _labels(self) -> dict[str, str]:
+        """Return the labels of the box's container and network.
+
+        Returns:
+            The sandbox labels, and the job label when the spec names a job.
+        """
+        owner = self.spec.tags.get(JOB_TAG)
+        return {**SANDBOX_LABELS, **({JOB_LABEL: _job_label(owner)} if owner else {})}
+
+    def _lifetime(self) -> int:
+        """Return the spec lifetime in whole seconds.
+
+        Returns:
+            At least 1.
+        """
+        return max(1, math.ceil(self.spec.lifetime_seconds))
+
     def _run_args(self, name: str) -> list[str]:
         """Build the ``container run`` arguments. They hold no environment value.
 
@@ -568,15 +626,16 @@ class AppleContainerEnvironment(SandboxEnvironment):
         Returns:
             The CLI arguments.
         """
-        owner = self.spec.tags.get(JOB_TAG)
-        labels = {**SANDBOX_LABELS, **({JOB_LABEL: _job_label(owner)} if owner else {})}
-        lifetime = str(max(1, math.ceil(self.spec.lifetime_seconds)))
+        network = self._network or NO_NETWORK
         return [
             "run",
             "--detach",
             "--name",
             name,
-            *_label_args(labels),
+            *_label_args(self._labels()),
+            "--network",
+            network,
+            "--no-dns",
             *_resource_args(self.spec),
             *[item for path in TMPFS_MOUNTS for item in ("--tmpfs", path)],
             "--workdir",
@@ -585,17 +644,22 @@ class AppleContainerEnvironment(SandboxEnvironment):
             "sh",
             "-c",
             _IDLE_SCRIPT,
-            lifetime,
+            str(self._lifetime()),
         ]
 
     async def start(self) -> None:
         """Create the container and wait until a command can run in it.
 
+        An allowlist box first gets its own host-only network, and its egress
+        proxy starts once the VM is up. When any step fails, the box removes
+        the proxy, the container and the network before the error goes on.
+
         Raises:
             RuntimeError: The sandbox was already started.
             SandboxFatalError: The container system service is not running.
             SandboxInfraError: The CLI could not log in to the registry, could
-                not pull the image, or refused the container.
+                not pull the image, could not create the network, or refused
+                the container; or the egress proxy did not start.
             StartTimeoutError: No command ran within ``ready_seconds``.
             asyncio.CancelledError: The task was cancelled. A cancel during the
                 pull kills it at once. A cancel during ``run`` waits for the CLI
@@ -603,6 +667,24 @@ class AppleContainerEnvironment(SandboxEnvironment):
         """
         if self._name is not None:
             raise RuntimeError("The Apple container sandbox was already started.")
+        try:
+            await self._start(_container_name(self.spec.name))
+        except BaseException:
+            if self._network is not None:
+                await self.stop()
+            raise
+
+    async def _start(self, name: str) -> None:
+        """Pull the image, create the network, boot the container and start its egress proxy.
+
+        Args:
+            name: The container name.
+
+        Raises:
+            SandboxFatalError: The container system service is not running.
+            SandboxInfraError: A CLI step failed, or the egress proxy did not start.
+            StartTimeoutError: No command ran within ``ready_seconds``.
+        """
         if self._pull_credentials is not None:
             username, password = self._pull_credentials
             # The password goes over stdin, so ``ps`` never shows it. A login
@@ -625,8 +707,9 @@ class AppleContainerEnvironment(SandboxEnvironment):
             )
             if pulled.returncode != 0:
                 raise _service_error(f"The container CLI could not pull the image {self._image}", pulled)
-        name = _container_name(self.spec.name)
         self._name = name
+        if self.spec.allowed_hosts:
+            await self._create_network(f"{name}{NETWORK_SUFFIX}")
         try:
             result = await _cli(self._bin, self._run_args(name))
         except _CliDeadlineError:
@@ -643,12 +726,59 @@ class AppleContainerEnvironment(SandboxEnvironment):
         while True:
             probe = await _cli(self._bin, self._exec_args(name, "true"))
             if probe.returncode == 0:
-                return
+                break
             if probe.says(_SERVICE_MARKERS):
                 raise _service_error(f"The container CLI lost the sandbox {name}", probe)
             if loop.time() >= deadline:
                 raise StartTimeoutError(self.ready_seconds)
             await asyncio.sleep(self.poll_seconds)
+        if self._network is not None:
+            # The Mac gets the gateway address once a VM is on the network, so
+            # the proxy binds only now. No command runs before start returns.
+            self._proxy = HostEgressProxy(self.spec.allowed_hosts, self._lifetime())
+            await self._proxy.start(await self._gateway(self._network))
+
+    async def _create_network(self, network: str) -> None:
+        """Create the box's own host-only network.
+
+        Args:
+            network: The network name.
+
+        Raises:
+            SandboxInfraError: The CLI refused the network, for example on a Mac before macOS 26.
+            SandboxFatalError: The container system service is not running.
+        """
+        # Set first, so a failed or killed create still ends in a delete: the
+        # API server can finish the network after its client is gone.
+        self._network = network
+        args = ["network", "create", "--internal", *_label_args(self._labels()), network]
+        created = await _cli(self._bin, args)
+        if created.returncode != 0:
+            raise _service_error(f"The container CLI could not create the network {network}", created)
+
+    async def _gateway(self, network: str) -> str:
+        """Return the Mac's address on the box's network.
+
+        Args:
+            network: The network name.
+
+        Returns:
+            The network's IPv4 gateway address.
+
+        Raises:
+            SandboxInfraError: The CLI gave no private IPv4 gateway for the network.
+        """
+        inspected = await _cli(self._bin, ["network", "inspect", network])
+        if inspected.returncode != 0:
+            raise _service_error(f"The container CLI could not inspect the network {network}", inspected)
+        try:
+            items = json.loads(inspected.stdout or b"[]")
+            gateway = ipaddress.IPv4Address(items[0]["status"]["ipv4Gateway"])
+        except (ValueError, TypeError, KeyError, IndexError) as error:
+            raise SandboxInfraError(f"The container CLI gave no gateway for the network {network}.") from error
+        if not gateway.is_private:
+            raise SandboxInfraError(f"The network {network} has a public gateway address {gateway}.")
+        return str(gateway)
 
     async def _remove_late_container(self, name: str) -> None:
         """Wait a short time for a container that a killed ``run`` client can still create, and remove it.
@@ -694,11 +824,12 @@ class AppleContainerEnvironment(SandboxEnvironment):
         return ["exec", *options, name, *argv]
 
     async def stop(self) -> None:
-        """Stop and remove the container. Do nothing before start or after a stop.
+        """Stop the egress proxy, then remove the container and its network.
 
-        A cancel waits until the removal ends, then reaches the caller, so a
-        cancelled stop never skips it. A failure is logged; the idle process
-        still exits when the lifetime ends.
+        Do nothing before start or after a stop. A cancel waits until the
+        removal ends, then reaches the caller, so a cancelled stop never skips
+        it. A failure is logged; the idle process and the proxy still exit
+        when the lifetime ends.
 
         Raises:
             asyncio.CancelledError: The task was cancelled during the removal.
@@ -706,7 +837,37 @@ class AppleContainerEnvironment(SandboxEnvironment):
         if self._name is None or self._stopped:
             return
         self._stopped = True
-        await _run_to_end(_remove_container(self._bin, self._name))
+        await _run_to_end(self._remove_all(self._name))
+
+    async def _remove_all(self, name: str) -> None:
+        """Stop and record the proxy, remove the container, then delete the network. Never raises an Exception.
+
+        Args:
+            name: The container name.
+        """
+        proxy, self._proxy = self._proxy, None
+        if proxy is not None:
+            await self._record_egress(await proxy.stop())
+        await _remove_container(self._bin, name)
+        network, self._network = self._network, None
+        if network is not None:
+            await _remove_network(self._bin, network)
+
+    async def _record_egress(self, log: bytes) -> None:
+        """Write each request that the proxy logged into the run record. Never raises an Exception.
+
+        Args:
+            log: The end of the proxy's output.
+        """
+        if self._recorder is None or not log:
+            return
+        try:
+            # Each record is a synchronous database write, so it runs off the event loop.
+            self._egress_rows += await asyncio.to_thread(
+                record_calls, self._recorder, log, box_secrets(self.spec.env), box_rows=self._egress_rows
+            )
+        except Exception as error:
+            logger.warning("Could not record the egress requests of %s: %s", self._name, error)
 
     def _require_running(self) -> str:
         """Return the container name of a started, not stopped sandbox.
@@ -759,7 +920,8 @@ class AppleContainerEnvironment(SandboxEnvironment):
             seconds = max(1, math.ceil(timeout_sec))
             limit = str(seconds)
             deadline = seconds + _KILL_GRACE_SECONDS
-        stream = _env_stream({**self.spec.env, **(env or {})})
+        proxy_env = self._proxy.env() if self._proxy is not None else {}
+        stream = _env_stream({**proxy_env, **self.spec.env, **(env or {})})
         script = f"cd -- {shlex.quote(cwd)} && {command}" if cwd else command
         argv = [*_SHELL, _EXEC_WRAPPER, "skynet-exec", state, limit, *_SHELL, _ENV_LOADER, "skynet-env"]
         args = self._exec_args(name, *argv, *_SHELL, script, stdin=True, root=sudo)
@@ -922,6 +1084,22 @@ class AppleContainerEnvironment(SandboxEnvironment):
             if owned and labels.get(JOB_LABEL) == label and await _remove_container(container_bin, name):
                 stopped += 1
         return stopped
+
+
+async def _remove_network(container_bin: str, network: str) -> None:
+    """Delete one network and log a failure. Never raises an Exception.
+
+    Args:
+        container_bin: The ``container`` CLI path.
+        network: The network name.
+    """
+    try:
+        deleted = await _cli(container_bin, ["network", "delete", network])
+    except SandboxInfraError as error:
+        logger.warning("Could not delete the Apple container network %s: %s", network, error)
+        return
+    if deleted.returncode != 0 and not deleted.says(_NOT_FOUND_MARKERS):
+        logger.warning("Could not delete the Apple container network %s: %s", network, deleted.error_line)
 
 
 async def _remove_container(container_bin: str, name: str) -> bool:

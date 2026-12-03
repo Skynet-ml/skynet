@@ -18,9 +18,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from core.config import settings
 from core.local import folder_tree
+from core.models.blackbox import BlackboxRunRequest
 from core.service_gateway.optimization.blackbox.repo_tree import NOT_CLEAN, apply_patch, case_insensitive
 from core.worker import local_folder
 from core.worker.local_folder import LocalFolderError
@@ -156,20 +158,61 @@ def test_a_pinned_run_reuses_its_kept_copy_and_refuses_a_changed_folder(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("local_mode", "provider", "allowed"),
-    [(True, None, True), (True, "docker", True), (True, "vercel", False), (False, None, False)],
+    ("local_mode", "local_provider", "provider", "allowed"),
+    [
+        (True, "docker", None, True),
+        (True, "docker", "docker", True),
+        (True, "docker", "vercel", False),
+        (True, "docker", "apple_container", False),
+        (True, "apple_container", None, True),
+        (True, "apple_container", "apple_container", True),
+        (True, "apple_container", "docker", False),
+        (False, "docker", None, False),
+    ],
 )
-def test_a_local_source_runs_only_on_this_computers_docker_box(
-    monkeypatch: pytest.MonkeyPatch, local_mode: bool, provider: str | None, allowed: bool
+def test_a_local_source_runs_only_on_this_computers_local_box(
+    monkeypatch: pytest.MonkeyPatch, local_mode: bool, local_provider: str, provider: str | None, allowed: bool
 ) -> None:
-    """Any remote provider, or a hosted deployment, refuses the folder."""
+    """Allow only the local box provider of this computer (SKY-878); refuse others and a hosted deployment."""
     monkeypatch.setattr(settings, "local_mode", local_mode)
+    monkeypatch.setattr(settings, "local_sandbox_provider", local_provider)
 
     if allowed:
         local_folder.ensure_runs_here(provider)
     else:
         with pytest.raises(LocalFolderError, match=r"A local folder runs only on this computer\."):
             local_folder.ensure_runs_here(provider)
+
+
+@pytest.mark.parametrize(
+    ("local_provider", "provider", "allowed"),
+    [
+        ("apple_container", None, True),
+        ("apple_container", "apple_container", True),
+        ("apple_container", "docker", False),
+        ("docker", "apple_container", False),
+    ],
+)
+def test_a_local_run_request_names_only_the_local_box_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local_provider: str, provider: str | None, allowed: bool
+) -> None:
+    """Check the submit request against the provider of this computer, as the worker does (SKY-878)."""
+    monkeypatch.setattr(settings, "local_sandbox_provider", local_provider)
+    request = {
+        "recipe": "repo",
+        "scorer": {"kind": "python", "metric_code": "def score(repo_path):\n    return 1.0\n"},
+        "reflection_model_config": {"name": "gpt-4o"},
+        "budget": {"max_evals": 10},
+        "strategy": {"mode": "single", "engine": "autoresearch"},
+        "target": {"kind": "repo", "repo": {"provider": "local", "path": str(tmp_path), "editable_paths": ["."]}},
+        "sandbox_provider": provider,
+    }
+
+    if allowed:
+        assert BlackboxRunRequest.model_validate(request).sandbox_provider == provider
+    else:
+        with pytest.raises(ValidationError, match=r"A local folder runs only on this computer\."):
+            BlackboxRunRequest.model_validate(request)
 
 
 def test_the_kept_copy_serves_the_tree_files_and_a_patched_zip(tmp_path: Path) -> None:

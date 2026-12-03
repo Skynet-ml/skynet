@@ -40,8 +40,9 @@ _LABELS = {"vercel": "Vercel Sandbox", "docker": "Local Docker", "apple_containe
 
 # These providers run an egress proxy whose request log each box writes into
 # the run record. Vercel enforces the allowlist at its edge; its box runs the
-# proxy in record-only mode, so its record is cooperative (SKY-634).
-_EGRESS_RECORDING_PROVIDERS = frozenset({"docker", "podman", "vercel"})
+# proxy in record-only mode, so its record is cooperative (SKY-634). An Apple
+# container allowlist box runs it on the Mac (SKY-878).
+_EGRESS_RECORDING_PROVIDERS = frozenset({"docker", "podman", "vercel", "apple_container"})
 # The longest copy the reservation covers. The Vercel provider ends a longer
 # copy with the same limit.
 COPY_RESERVE_SECONDS = COPY_TIMEOUT_SECONDS
@@ -310,9 +311,9 @@ def protected_unavailable_reason(settings: Settings) -> str | None:
     if current_sandbox_runtime() is not None:
         return None
     name = default_provider(settings)
-    # The local probe is cached and refuses apple_container before any CLI call
-    # (SKY-878). The provider preflight below is an uncached CLI call with a
-    # 10-second timeout, so it must not run when the probe already refuses.
+    # The local probe is cached. The provider preflight below is an uncached
+    # CLI call with a 10-second timeout, so it must not run when the probe
+    # already refuses.
     if settings.local_mode and name == "apple_container":
         reason = local_sandbox_unavailable_reason(settings)
         if reason is not None:
@@ -337,8 +338,8 @@ def protected_runtime(
         settings: Trusted deployment configuration.
         image: The immutable image of every box.
         budget: The run's budget runtime.
-        recorder: The run's call recorder. Docker, Podman and Vercel boxes
-            write each egress proxy request into it (SKY-634).
+        recorder: The run's call recorder. Docker, Podman, Vercel and Apple
+            container boxes write each egress proxy request into it (SKY-634).
         provider: The run's chosen provider; the deployment default when None.
 
     Returns:
@@ -355,8 +356,8 @@ def protected_runtime(
             "docker", budget=budget, image=image, docker_bin=settings.docker_bin, recorder=recorder
         )
     if name == "apple_container":
-        # Until SKY-878, ``open`` refuses every box on this provider, in any
-        # network mode (``container_jobs_refused_reason``).
+        # ``open`` refuses open egress on this provider: it has only the
+        # deny-all and allowlist modes (SKY-878).
         return ProtectedBridgeRuntime(
             name, budget=budget, image=image, container_bin=settings.container_bin, recorder=recorder
         )
