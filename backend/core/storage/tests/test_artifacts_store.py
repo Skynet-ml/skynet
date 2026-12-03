@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import Engine, Update, create_engine, event, func, select, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -53,6 +54,7 @@ from ..artifacts import (
     _lock_user_library,
     artifact_head,
     claim_runtime_build,
+    delete_artifact_rows,
     find_runtime_job,
     release_conversation_artifacts,
     save_runtime_job,
@@ -1249,6 +1251,27 @@ def test_a_chat_delete_locks_the_jobs_that_report_to_the_chat(engine: Engine) ->
     finally:
         event.remove(ArtifactJobModel, "load", on_load)
     assert sorted(loaded) == sorted([frame.id, started.id])
+
+
+def test_an_artifact_delete_locks_its_jobs_in_id_order(engine: Engine) -> None:
+    """An artifact delete locks its job rows in id order before the bulk delete, like a chat delete."""
+    artifact_id = _artifact(engine)
+    ArtifactJobStore(engine).create(_OWNER, artifact_id, _SCRIPT)
+    statements: list[str] = []
+
+    def on_execute(state: Any) -> None:
+        """Record each ORM statement as Postgres would run it.
+
+        Args:
+            state: The execute state.
+        """
+        statements.append(str(state.statement.compile(dialect=postgresql.dialect())))
+
+    with Session(engine) as session:
+        event.listen(session, "do_orm_execute", on_execute)
+        delete_artifact_rows(session, [artifact_id])
+        session.rollback()
+    assert statements[0].endswith("ORDER BY artifact_jobs.id FOR UPDATE")
 
 
 def _chat_run(engine: Engine, run_id: str, username: str, chat: str, *, minutes_ago: int = 0) -> None:

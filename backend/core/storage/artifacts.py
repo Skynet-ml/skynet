@@ -326,6 +326,14 @@ def delete_artifact_rows(session: Session, artifact_ids: list[str]) -> int:
     """
     if not artifact_ids:
         return 0
+    # A bulk DELETE locks rows in physical order; lock the jobs in id order first,
+    # as every query that locks many job rows does, so a chat delete cannot deadlock it.
+    session.execute(
+        select(ArtifactJobModel.id)
+        .where(ArtifactJobModel.artifact_id.in_(artifact_ids))
+        .order_by(ArtifactJobModel.id)
+        .with_for_update()
+    )
     deleted = 0
     for model in _ARTIFACT_CHILDREN:
         result = session.execute(
