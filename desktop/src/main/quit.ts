@@ -2,7 +2,7 @@
  * Build the `before-quit` handler. The first quit request hides the app, then
  * starts `shutdown`. Every request is held with preventDefault, including a
  * second Cmd+Q or a Dock Quit while the stack stops: a request that is not held
- * lets Electron exit at once and leaves Postgres, job containers and
+ * lets Electron exit at once and leaves Postgres, job VMs and
  * `stack.pids` behind. `shutdown` must end with `app.exit`, which does not emit
  * `before-quit`.
  *
@@ -32,7 +32,7 @@ export interface StackStops {
 
 /**
  * Stop the web server and the API together, then Postgres and the sandbox
- * containers together. Postgres waits for the API: the API's graceful stop can
+ * VMs together. Postgres waits for the API: the API's graceful stop can
  * still write job state to the database.
  */
 export async function stopServices(stops: StackStops): Promise<void> {

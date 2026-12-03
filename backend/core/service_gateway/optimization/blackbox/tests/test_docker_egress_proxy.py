@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 import threading
@@ -561,3 +562,50 @@ def test_the_log_keeps_the_host_exactly_as_the_client_sent_it(capsys: pytest.Cap
         proxy.handle(theirs, frozenset({"pypi.org"}))
     [line] = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert line["host"] == "Route-Value-For-Tests.Example.com."
+
+
+def _exit_in_thread(monkeypatch: pytest.MonkeyPatch, active: int, grace: float) -> tuple[threading.Thread, list[int]]:
+    """Start ``_exit_at_eof`` on an empty stdin with ``os._exit`` recorded.
+
+    Each test gets its own client count, so a failed test cannot leave the
+    module count off zero for the tests after it.
+
+    Args:
+        monkeypatch: Pytest fixture.
+        active: The number of clients that count as active.
+        grace: The exit's grace time in seconds.
+
+    Returns:
+        The running thread and the list that gets the exit code.
+    """
+    exits: list[int] = []
+    monkeypatch.setattr(proxy, "_ACTIVE", [active])
+    monkeypatch.setattr(proxy, "_EXIT_GRACE_SECONDS", grace)
+    monkeypatch.setattr(proxy.os, "_exit", exits.append)
+    thread = threading.Thread(target=proxy._exit_at_eof, args=(io.BytesIO(b""),), daemon=True)
+    thread.start()
+    return thread, exits
+
+
+def test_exit_at_eof_waits_for_an_active_client_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the process alive at stdin EOF until the active client writes its record and ends."""
+    thread, exits = _exit_in_thread(monkeypatch, 1, 5.0)
+    try:
+        time.sleep(0.2)
+        assert exits == []
+        proxy._client_done()
+        # Far less than the grace time: the end of the client must wake the exit.
+        thread.join(1)
+        assert not thread.is_alive()
+    finally:
+        # The thread must not reach the real os._exit after the monkeypatch ends.
+        thread.join(6)
+    assert exits == [0]
+
+
+def test_exit_at_eof_ends_after_the_grace_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End the process at stdin EOF when a client is still active after the grace time."""
+    thread, exits = _exit_in_thread(monkeypatch, 1, 0.1)
+    thread.join(2)
+    assert not thread.is_alive()
+    assert exits == [0]

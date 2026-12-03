@@ -7,11 +7,11 @@ if (window.location.protocol === "file:") {
     getState: () => ipcRenderer.invoke("onboarding:get-state"),
     recheck: () => ipcRenderer.invoke("onboarding:recheck"),
     continueAnyway: () => ipcRenderer.invoke("onboarding:continue"),
+    chooseCopy: (choice: "keep" | "replace" | "empty") => ipcRenderer.invoke("onboarding:copy-choice", choice),
     copy: (text: string) => ipcRenderer.invoke("onboarding:copy", text),
     fit: (height: number) => ipcRenderer.invoke("onboarding:fit", height),
     openLogs: () => ipcRenderer.invoke("onboarding:open-logs"),
     copyLogs: () => ipcRenderer.invoke("onboarding:copy-logs"),
-    openDockerDownload: () => ipcRenderer.invoke("onboarding:open-docker"),
     signIn: () => ipcRenderer.invoke("onboarding:sign-in"),
     onState: (listener: (state: unknown) => void) => {
       const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);

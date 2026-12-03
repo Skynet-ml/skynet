@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import type { CliId, CliLimit, CliStatus, DockerStatus } from "./cli-detect";
+import type { CliId, CliLimit, CliStatus } from "./cli-detect";
+import type { RuntimeStatus } from "./container-runtime";
 import type { Timeline } from "./step-timing";
 
 export const STOP_GRACE_MS = 15_000;
@@ -12,8 +13,13 @@ export const STOP_GRACE_MS = 15_000;
 
 export type OnboardingKind =
   | "checking"
-  | "docker_missing"
-  | "docker_stopped"
+  | "macos_too_old"
+  | "runtime_stopped"
+  | "image_missing"
+  | "copy_docker_stopped"
+  | "copy_docker_missing"
+  | "copy_ask"
+  | "copy_failed"
   | "no_cli"
   | "cli_too_old"
   | "not_logged_in"
@@ -29,7 +35,7 @@ export type SignInPhase = "waiting" | "unavailable" | "unreachable" | "failed" |
 export interface OnboardingState {
   kind: OnboardingKind;
   clis: CliStatus[];
-  docker: DockerStatus | null;
+  runtime: RuntimeStatus | null;
   /** Earliest reset time (ISO UTC) when every usable CLI is capped. */
   resetAt?: string;
   limitMessage?: string;
@@ -38,12 +44,14 @@ export interface OnboardingState {
   /** Step timings while starting. */
   timeline?: Timeline;
   error?: string;
+  /** Where a replace on the copy_ask screen saves the current database first. */
+  backupDir?: string;
   url?: string;
   signIn?: SignInPhase;
 }
 
 export interface Inputs {
-  docker: DockerStatus;
+  runtime: RuntimeStatus;
   clis: CliStatus[];
   limits: Partial<Record<CliId, CliLimit>>;
   now: Date;
@@ -59,16 +67,16 @@ function isCapped(limit: CliLimit | undefined, now: Date): boolean {
 
 /**
  * Decide which onboarding screen to show. Checks run in dependency order:
- * Docker first (Postgres and every sandbox need it), then a CLI that is
- * installed, new enough, signed in, and not rate capped. A CLI whose login
- * check gave no readable answer (loggedIn null) counts as signed out, so the
- * app never starts on a CLI that cannot run jobs.
+ * the container runtime first (Postgres and every sandbox run in its VMs),
+ * then a CLI that is installed, new enough, signed in, and not rate capped.
+ * A CLI whose login check gave no readable answer (loggedIn null) counts as
+ * signed out, so the app never starts on a CLI that cannot run jobs.
  */
 export function computeOnboardingState(input: Inputs): OnboardingState {
-  const { docker, clis, limits, now } = input;
-  const base = { clis, docker };
-  if (!docker.path) return { ...base, kind: "docker_missing" };
-  if (!docker.running) return { ...base, kind: "docker_stopped" };
+  const { runtime, clis, limits, now } = input;
+  const base = { clis, runtime };
+  if (!runtime.macosOk) return { ...base, kind: "macos_too_old" };
+  if (!runtime.path || !runtime.running) return { ...base, kind: "runtime_stopped" };
   const installed = clis.filter((c) => c.path);
   if (installed.length === 0) return { ...base, kind: "no_cli" };
   const current = installed.filter((c) => c.versionOk);
