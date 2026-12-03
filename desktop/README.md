@@ -17,7 +17,7 @@ On launch the app:
 5. Installs Python packages with the bundled `uv`, runs `alembic upgrade head`, and starts the API.
 6. Starts the bundled Next.js server and opens it in the window.
 
-All services listen on `127.0.0.1` only (API 48100-48119, web 48120-48139, Postgres 48140-48159).
+All services listen on `127.0.0.1` only (API 48100-48119, web 48120-48139). Postgres listens on no TCP port: the app publishes its Unix socket into the private folder `pg` in the app data folder (SKY-1135).
 Children inherit only an allow-list from the app's environment, so the CLIs run on your subscription and no child can bill a provider:
 `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `TZ`, `CLAUDE_CODE_OAUTH_TOKEN` (a subscription login),
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, upper and lower case),

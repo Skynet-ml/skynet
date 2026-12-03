@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, webDocsUrl } from "./app-url";
@@ -16,6 +15,7 @@ import {
   databaseUrl,
   MigrationNoticeError,
   OneTryChoice,
+  pgSocketDir,
   setShuttingDown,
   settleFirstInstall,
   startPostgresWithMigration,
@@ -297,9 +297,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   if (replacedLegacy) log("replaced the keychain-encrypted secrets.bin; Postgres gets the new password");
   const ports: PortPlan = await allocatePorts();
   log(`ports api=${ports.api} frontend=${ports.frontend}`);
-  // mkdtemp makes a new 0700 folder, and the short temp path keeps the socket
-  // under the 104-byte Unix socket limit that a path in dataDir can pass.
-  const pgSocketDir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-pg-"));
+  const socketDir = pgSocketDir(dataDir);
+  ensurePrivateDir(socketDir);
 
   step("runtime");
   const staged = stageRuntime();
@@ -326,7 +325,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
 
   step("postgres");
   postgresStarted = true;
-  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, pgSocketDir, secrets.pgPassword, choice);
+  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, socketDir, secrets.pgPassword, choice);
 
   step("sandbox");
   const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
@@ -349,7 +348,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // never disagree.
     PORT: String(ports.api),
     WORKER_ENABLED: "true",
-    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, pgSocketDir),
+    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     ALLOWED_ORIGINS: feOrigin,
     // The MCP OAuth authorize step sends the browser to this origin's

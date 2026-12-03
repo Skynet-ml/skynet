@@ -22,6 +22,7 @@ import {
   OneTryChoice,
   PG_VOLUME,
   PGDATA,
+  pgSocketDir,
   REPLACE_PENDING_FILE,
   setShuttingDown,
   startPostgres,
@@ -234,6 +235,14 @@ describe("Postgres VM", () => {
     expect(databaseUrl("p@ss word", "/var/folders/ab/T/skynet-pg-x1")).toBe(
       "postgresql://skynet:p%40ss%20word@/skynet?host=/var/folders/ab/T/skynet-pg-x1",
     );
+  });
+
+  it("keeps the socket in the app data folder, out of the temp folder that macOS cleans", () => {
+    expect(pgSocketDir("/Users/a/Library/Application Support/Skynet")).toBe("/Users/a/Library/Application Support/Skynet/pg");
+  });
+
+  it("falls back to the temp folder when the socket path passes the 104-byte limit", () => {
+    expect(pgSocketDir(`/Users/${"u".repeat(90)}`)).toBe(path.join(os.tmpdir(), "skynet-pg"));
   });
 });
 

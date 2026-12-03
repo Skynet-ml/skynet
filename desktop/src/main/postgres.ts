@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { DockerStatus } from "./cli-detect";
 import { deleteVolume, lastLine, stopContainer, volumeExists, type RuntimeCtx } from "./container-runtime";
@@ -29,9 +30,23 @@ export const PG_SOCKET = ".s.PGSQL.5432";
 /** The image's socket. /var/run is a symlink to /run, and the socket relay does not follow it. */
 const PG_VM_SOCKET = `/run/postgresql/${PG_SOCKET}`;
 
+/** The longest Unix socket path that macOS accepts, in bytes (sun_path is 104 bytes with the NUL). */
+const MAX_SOCKET_PATH = 103;
+
+/**
+ * The folder for the published socket: dataDir/pg. macOS cleans $TMPDIR files
+ * older than 3 days, so the socket stays out of it while the path fits. A
+ * dataDir path that passes MAX_SOCKET_PATH falls back to a fixed folder in the temp dir.
+ * The caller makes the folder 0700, because the image trusts its local socket.
+ */
+export function pgSocketDir(dataDir: string): string {
+  const dir = path.join(dataDir, "pg");
+  return Buffer.byteLength(path.join(dir, PG_SOCKET)) <= MAX_SOCKET_PATH ? dir : path.join(os.tmpdir(), "skynet-pg");
+}
+
 /**
  * The URL of the published socket. The host is not percent-encoded:
- * Alembic's set_main_option rejects "%", and a mkdtemp path needs no escape.
+ * Alembic's set_main_option rejects "%", and SQLAlchemy and libpq read a raw path with spaces.
  */
 export function databaseUrl(password: string, socketDir: string): string {
   return `postgresql://${PG_USER}:${encodeURIComponent(password)}@/${PG_DB}?host=${socketDir}`;
