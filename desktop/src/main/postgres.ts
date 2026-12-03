@@ -44,11 +44,13 @@ function usableSocketDir(dir: string): boolean {
  * Otherwise it is ~/.skynet-pg-<hash of dataDir>: short, stable for one dataDir,
  * and out of $TMPDIR, which macOS cleans of files older than 3 days.
  * The caller makes the folder 0700, because the image trusts its local socket.
+ * The folder is absolute: libpq reads a host that does not start with "/" as a TCP host name.
  */
 export function pgSocketDir(dataDir: string, home: string = os.homedir()): string {
-  const dir = path.join(dataDir, "pg");
+  const absDataDir = path.resolve(dataDir);
+  const dir = path.join(absDataDir, "pg");
   if (usableSocketDir(dir)) return dir;
-  const hash = crypto.createHash("sha256").update(dataDir).digest("hex").slice(0, 8);
+  const hash = crypto.createHash("sha256").update(absDataDir).digest("hex").slice(0, 8);
   const fallback = path.join(home, `.skynet-pg-${hash}`);
   if (usableSocketDir(fallback)) return fallback;
   throw new Error(`No usable Postgres socket folder: ${dir} and ${fallback} are too long for a Unix socket or contain %, +, &, # or :.`);

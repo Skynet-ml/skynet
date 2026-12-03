@@ -259,6 +259,12 @@ describe("Postgres VM", () => {
     expect(pgSocketDir("/Users/a/dev:test", "/Users/a")).toMatch(/^\/Users\/a\/\.skynet-pg-[0-9a-f]{8}$/);
   });
 
+  it("makes a relative app data path absolute, so libpq reads it as a socket folder", () => {
+    const dir = pgSocketDir("tmp/skynet", "/Users/a");
+    expect(path.isAbsolute(dir)).toBe(true);
+    expect(dir).not.toBe("tmp/skynet/pg");
+  });
+
   it("refuses when no socket folder is usable", () => {
     expect(() => pgSocketDir("/Users/a+b/data", "/Users/a+b")).toThrow(/No usable Postgres socket folder/);
   });
