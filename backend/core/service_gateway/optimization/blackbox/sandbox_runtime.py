@@ -33,7 +33,7 @@ from ....billing.budgets import BudgetError
 from ....billing.runtime import UsagePendingError
 from ....config import app_env, with_legacy_env
 from ....exceptions import ServiceError
-from ....sandbox import ExecResult, ResourceRequest, SandboxSpecError, network_mode
+from ....sandbox import ExecResult, NetworkMode, ResourceRequest, SandboxSpecError, network_mode
 from ....sandbox import SandboxSpec as AsyncSandboxSpec
 from ....sandbox.errors import (
     SandboxError,
@@ -744,10 +744,13 @@ class AsyncBridgeRuntime:
             # (SKY-419 review); open egress has no runtime to fall back to.
             # The Apple container provider allows only open egress until
             # SKY-878, so it refuses every protected box.
-            supported = ", ".join(sorted(m.value for m in self._capabilities.network_modes))
+            if mode is NetworkMode.OPEN:
+                hint = "Give the sandbox an allowlist of hosts, or disable its network."
+            else:
+                supported = ", ".join(sorted(m.value for m in self._capabilities.network_modes))
+                hint = f"It supports only: {supported}."
             raise ServiceError(
-                f"The {self._capabilities.name} sandbox does not support {mode.value} network egress. "
-                f"It supports only: {supported}."
+                f"The {self._capabilities.name} sandbox does not support {mode.value} network egress. {hint}"
             )
         extra: dict[str, Any] = {}
         if spec.services:

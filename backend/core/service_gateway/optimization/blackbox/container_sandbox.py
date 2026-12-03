@@ -1,8 +1,9 @@
 """Probe the Apple container runtime that local Mac app runs use (SKY-877).
 
 Local mode can run job boxes in Apple container VMs instead of Docker. This
-module answers whether that runtime can start a box: an Apple silicon Mac,
-the ``container`` CLI, a running system service and the loaded job image.
+module answers whether that runtime can start a box: the network modes
+that local jobs need, an Apple silicon Mac, the ``container`` CLI, a running
+system service and the loaded job image.
 """
 
 from __future__ import annotations
@@ -15,10 +16,22 @@ import time
 
 from ....config import Settings
 from ....i18n import t
+from ....sandbox import NetworkMode
+from ....sandbox.providers.apple_container import AppleContainerEnvironment
 
 # The catalog has no container-specific string yet, so this reason is plain
 # English, like the cloud sandbox reasons in ``sandbox.py``.
 CONTAINER_UNAVAILABLE = "The local container runtime is not running. Restart the app to start it."
+# Every local job box asks for no network or an allowlist (repository
+# workspaces, the sandbox broker, artifact jobs). The bridge refuses a box
+# whose mode the provider lacks, so the runtime is not ready until it has both.
+# SKY-878 adds both modes to the provider. The check then passes by itself, and
+# SKY-878 can delete these two constants, the check in
+# ``container_sandbox_unavailable_reason`` and their tests.
+LOCAL_JOB_NETWORK_MODES = frozenset({NetworkMode.DENY_ALL, NetworkMode.ALLOWLIST})
+CONTAINER_NETWORK_UNSUPPORTED = (
+    "The local container sandbox cannot run jobs yet. It needs the deny-all and allowlist network modes (SKY-878)."
+)
 _PROBE_TIMEOUT_SECONDS = 10.0
 # One catalog request asks for availability several times; a short-lived answer
 # keeps a stalled service from costing one probe timeout per question.
@@ -30,14 +43,19 @@ _probe_cache_lock = threading.Lock()
 def container_sandbox_unavailable_reason(settings: Settings) -> str | None:
     """Explain why local Apple container boxes cannot start, or return ``None``.
 
-    The answer is reused for a few seconds per CLI and image.
+    The answer is reused for a few seconds per CLI and image. A provider
+    that lacks a network mode of local jobs is refused with no CLI call, so a
+    run fails at submit, not at its first box.
 
     Args:
         settings: The backend settings with the ``container`` CLI and the local image.
 
     Returns:
-        A user-facing reason, or ``None`` when the service runs and the image exists.
+        A user-facing reason, or ``None`` when the provider supports the
+        local job network modes, the service runs and the image exists.
     """
+    if not AppleContainerEnvironment.capabilities.network_modes >= LOCAL_JOB_NETWORK_MODES:
+        return CONTAINER_NETWORK_UNSUPPORTED
     key = (settings.container_bin, settings.local_sandbox_image or "")
     now = time.monotonic()
     with _probe_cache_lock:

@@ -6,6 +6,7 @@ have. It logs each call and fails the calls that a marker file names.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import stat
 import sys
@@ -20,13 +21,28 @@ from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import Settings
 from core.config import settings as global_settings
+from core.exceptions import ServiceError
 from core.i18n import t
+from core.sandbox import NetworkMode
+from core.sandbox.providers.apple_container import APPLE_CONTAINER_CAPABILITIES, AppleContainerEnvironment
 
-from .. import container_sandbox
-from ..container_sandbox import CONTAINER_UNAVAILABLE, container_sandbox_unavailable_reason, container_status
+from .. import container_sandbox, sandbox_runtime
+from ..container_sandbox import (
+    CONTAINER_NETWORK_UNSUPPORTED,
+    CONTAINER_UNAVAILABLE,
+    container_sandbox_unavailable_reason,
+    container_status,
+)
+from ..sandbox import AsyncBridgeRuntime, SandboxSpec
 
 IMAGE = "skynet-local-sandbox:0.4.1"
 STATE_ENV = "SKYNET_FAKE_CONTAINER_STATE"
+# The provider once SKY-878 adds the deny-all and allowlist network modes.
+ALL_NETWORK_MODES = dataclasses.replace(APPLE_CONTAINER_CAPABILITIES, network_modes=frozenset(NetworkMode))
+LOCAL_JOB_SPECS = (
+    SandboxSpec(lifetime_seconds=60, network_disabled=True),
+    SandboxSpec(lifetime_seconds=60, allowed_hosts=("api.example.com",)),
+)
 
 FAKE_CONTAINER = textwrap.dedent(
     """
@@ -49,9 +65,13 @@ FAKE_CONTAINER = textwrap.dedent(
 def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Install the fake ``container`` CLI on an Apple silicon host and clear the probe cache.
 
+    The provider gets every network mode, as after SKY-878, so the CLI
+    checks run. Tests of today's provider set its real capabilities back.
+
     Args:
         tmp_path: The test's directory.
-        monkeypatch: Sets the fake's state directory and the host platform.
+        monkeypatch: Sets the fake's state directory, the host platform and
+            the provider's network modes.
 
     Returns:
         The fake CLI path. Its state directory is ``tmp_path``.
@@ -63,6 +83,7 @@ def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(container_sandbox.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(container_sandbox.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(container_sandbox, "_probe_cache", {})
+    monkeypatch.setattr(AppleContainerEnvironment, "capabilities", ALL_NETWORK_MODES)
     return binary
 
 
@@ -136,6 +157,52 @@ def test_other_hosts_are_unavailable(
     assert _calls(fake_cli.parent) == []
 
 
+def test_the_runtime_is_refused_until_it_has_the_local_job_network_modes(
+    fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse the runtime with no CLI call while the provider has only open egress (SKY-878)."""
+    monkeypatch.setattr(AppleContainerEnvironment, "capabilities", APPLE_CONTAINER_CAPABILITIES)
+    assert container_sandbox_unavailable_reason(_settings(container_bin=str(fake_cli))) == CONTAINER_NETWORK_UNSUPPORTED
+    assert _calls(fake_cli.parent) == []
+
+
+class _BoxStartedError(Exception):
+    """Stop ``open`` at the point where it would start a box."""
+
+
+def _raise_box_started(*_args: object, **_kwargs: object) -> None:
+    """Stand in for ``create_environment`` and stop the open there.
+
+    Raises:
+        _BoxStartedError: Always.
+    """
+    raise _BoxStartedError
+
+
+@pytest.mark.parametrize("capabilities", [APPLE_CONTAINER_CAPABILITIES, ALL_NETWORK_MODES], ids=["today", "sky-878"])
+def test_availability_and_open_agree_on_local_job_boxes(
+    fake_cli: Path, monkeypatch: pytest.MonkeyPatch, capabilities: object
+) -> None:
+    """Report the runtime ready only when ``open`` accepts every local job box, and refuse it otherwise."""
+    monkeypatch.setattr(AppleContainerEnvironment, "capabilities", capabilities)
+    monkeypatch.setattr(sandbox_runtime, "create_environment", _raise_box_started)
+    reason = container_sandbox_unavailable_reason(_settings(container_bin=str(fake_cli)))
+    runtime = AsyncBridgeRuntime("apple_container", image=IMAGE, container_bin=str(fake_cli))
+    opened = []
+    errors = []
+    for spec in LOCAL_JOB_SPECS:
+        try:
+            runtime.open(spec)
+        except _BoxStartedError:
+            opened.append(True)
+        except ServiceError as error:
+            errors.append(str(error))
+            opened.append(False)
+    assert all("network egress" in error for error in errors)
+    assert (reason is None) == all(opened)
+    assert reason in (None, CONTAINER_NETWORK_UNSUPPORTED)
+
+
 def test_the_answer_is_reused_for_a_few_seconds(fake_cli: Path) -> None:
     """Probe once for two questions about the same CLI and image."""
     settings = _settings(container_bin=str(fake_cli))
@@ -185,6 +252,18 @@ def test_status_reports_the_container_runtime_for_apple_container(
     assert body["container"] == {"available": True, "error": None}
     assert "docker" not in body
     assert body["sandbox_image"] == IMAGE
+
+
+def test_status_reports_the_container_runtime_not_ready_until_sky_878(
+    status_client: TestClient, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report the container runtime not ready while the provider lacks the local job network modes."""
+    monkeypatch.setattr(AppleContainerEnvironment, "capabilities", APPLE_CONTAINER_CAPABILITIES)
+    monkeypatch.setattr(global_settings, "local_sandbox_provider", "apple_container")
+    monkeypatch.setattr(global_settings, "container_bin", str(fake_cli))
+    monkeypatch.setattr(global_settings, "local_sandbox_image", IMAGE)
+    body = status_client.get("/local/status").json()
+    assert body["container"] == {"available": False, "error": CONTAINER_NETWORK_UNSUPPORTED}
 
 
 def test_status_keeps_docker_for_the_docker_provider(

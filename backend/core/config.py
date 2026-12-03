@@ -49,9 +49,12 @@ DEFAULT_API_HOST = "0.0.0.0"
 
 # The Mac app's job image (SKY-877). Docker names a locally built image by its
 # content id. ``container image load`` keeps the name the app gave the image,
-# with a tag or a digest. No registry holds that name.
+# with a tag or a digest. No registry holds that name. Each provider accepts
+# only its own form: the Apple container CLI would try to pull a bare id.
+LOCAL_DOCKER_IMAGE_PATTERN = r"sha256:[0-9a-f]{64}"
 LOCAL_CONTAINER_IMAGE_PATTERN = r"skynet-local-sandbox(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})"
-LOCAL_SANDBOX_IMAGE_PATTERN = rf"sha256:[0-9a-f]{{64}}|{LOCAL_CONTAINER_IMAGE_PATTERN}"
+LOCAL_SANDBOX_IMAGE_PATTERNS = {"docker": LOCAL_DOCKER_IMAGE_PATTERN, "apple_container": LOCAL_CONTAINER_IMAGE_PATTERN}
+LOCAL_SANDBOX_IMAGE_PATTERN = f"{LOCAL_DOCKER_IMAGE_PATTERN}|{LOCAL_CONTAINER_IMAGE_PATTERN}"
 
 # Hosted Skynet the Mac app links to (SKY-124). Gilad's Q2 decision: release
 # builds link to production, dev builds to staging. A build with no
@@ -281,8 +284,9 @@ class Settings(BaseSettings):
         default="",
         pattern=rf"^({LOCAL_SANDBOX_IMAGE_PATTERN})?$",
         validation_alias=AliasChoices("APP_LOCAL_SANDBOX_IMAGE", "SKYNET_LOCAL_SANDBOX_IMAGE"),
-        description="Image of the local proposer sandbox: a Docker image id (sha256:<64 hex>), or "
-        "skynet-local-sandbox:<tag> or skynet-local-sandbox@sha256:<64 hex>. Empty means not built.",
+        description="Image of the local proposer sandbox: a Docker image id (sha256:<64 hex>) for docker, or "
+        "skynet-local-sandbox:<tag> or skynet-local-sandbox@sha256:<64 hex> for apple_container. "
+        "Empty means not built.",
     )
     # A pattern, not a Literal: ty checks ``Settings(**dict_of_str)`` calls
     # field by field, and a Literal field fails each of them.
@@ -1611,6 +1615,22 @@ class Settings(BaseSettings):
             for name, url in (("APP_HOSTED_APP_URL", self.hosted_app_url), ("APP_HOSTED_API_URL", self.hosted_api_url)):
                 if url and not _is_safe_hosted_origin(url, allow_insecure=self.hosted_allow_insecure_url):
                     raise ValueError(f"{name} must be a plain https origin, got {url!r}")
+        return self
+
+    @model_validator(mode="after")
+    def _local_sandbox_image_fits_provider(self) -> Settings:
+        """Refuse a local image in the form of the other local provider.
+
+        Returns:
+            The settings instance, unchanged.
+
+        Raises:
+            ValueError: ``APP_LOCAL_SANDBOX_IMAGE`` is set and is not in the
+                form of ``APP_LOCAL_SANDBOX_PROVIDER``.
+        """
+        image, provider = self.local_sandbox_image, self.local_sandbox_provider
+        if image and not re.fullmatch(LOCAL_SANDBOX_IMAGE_PATTERNS[provider], image):
+            raise ValueError(f"APP_LOCAL_SANDBOX_IMAGE {image!r} is not an image form of the {provider} provider")
         return self
 
     @model_validator(mode="after")

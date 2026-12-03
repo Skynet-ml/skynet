@@ -125,20 +125,49 @@ def test_sandbox_image_must_be_a_digest(monkeypatch: pytest.MonkeyPatch) -> None
     assert Settings(_env_file=None).local_sandbox_image == "sha256:" + "a" * 64
 
 
+DOCKER_ID = "sha256:" + "a" * 64
+CONTAINER_NAMES = ("skynet-local-sandbox:0.4.2", "skynet-local-sandbox@sha256:" + "b" * 64)
+
+
 @pytest.mark.parametrize(
-    "image",
-    ["sha256:" + "a" * 64, "skynet-local-sandbox:0.4.2", "skynet-local-sandbox@sha256:" + "b" * 64],
+    ("provider", "image"),
+    [("docker", DOCKER_ID), *[("apple_container", name) for name in CONTAINER_NAMES]],
 )
-def test_sandbox_image_takes_the_docker_id_and_the_container_names(monkeypatch: pytest.MonkeyPatch, image: str) -> None:
-    """The image setting takes the Docker image id and both names that the Mac app loads (SKY-877).
+def test_sandbox_image_takes_the_form_of_its_provider(
+    monkeypatch: pytest.MonkeyPatch, provider: str, image: str
+) -> None:
+    """Docker takes its image id, and Apple container takes both names that the Mac app loads (SKY-877).
 
     Args:
         monkeypatch: Pytest fixture used to set the environment.
-        image: A local image reference.
+        provider: The local sandbox provider.
+        image: A local image reference of that provider.
     """
+    monkeypatch.setenv("APP_LOCAL_SANDBOX_PROVIDER", provider)
     monkeypatch.setenv("APP_LOCAL_SANDBOX_IMAGE", image)
 
     assert Settings(_env_file=None).local_sandbox_image == image
+
+
+@pytest.mark.parametrize(
+    ("provider", "image"),
+    [("apple_container", DOCKER_ID), *[("docker", name) for name in CONTAINER_NAMES]],
+)
+def test_sandbox_image_refuses_the_form_of_the_other_provider(
+    monkeypatch: pytest.MonkeyPatch, provider: str, image: str
+) -> None:
+    """Refuse a bare id for Apple container, which would try to pull it, and a container name for Docker.
+
+    Args:
+        monkeypatch: Pytest fixture used to set the environment.
+        provider: The local sandbox provider.
+        image: A local image reference of the other provider.
+    """
+    monkeypatch.setenv("APP_LOCAL_SANDBOX_PROVIDER", provider)
+    monkeypatch.setenv("APP_LOCAL_SANDBOX_IMAGE", image)
+
+    with pytest.raises(ValidationError, match=f"not an image form of the {provider} provider"):
+        Settings(_env_file=None)
 
 
 @pytest.mark.parametrize(

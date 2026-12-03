@@ -41,13 +41,11 @@ from core.sandbox.tests.test_environment import SandboxEnvironmentContract
 IMAGE = "docker.io/library/python:3.12-slim"
 MOUNT_ARGS = [
     "--tmpfs",
-    "/workspace",
+    "/workspace:size=4g,mode=1777",
     "--tmpfs",
-    "/tmp",
+    "/tmp:size=1g,mode=1777",
     "--tmpfs",
-    "/etc/codex",
-    "--tmpfs",
-    "/run/skynet-exec",
+    "/etc/codex:size=1m,mode=0755",
     "--workdir",
     "/workspace",
 ]
@@ -358,11 +356,11 @@ async def test_run_bounds_the_container_and_carries_the_job_label(container_stat
         (ResourceMode.AUTO, ["--cpus", "2", "--memory", "512M"]),
         (ResourceMode.LIMIT, ["--cpus", "2", "--memory", "512M"]),
         (ResourceMode.GUARANTEE, ["--cpus", "2", "--memory", "512M"]),
-        (ResourceMode.IGNORE, []),
+        (ResourceMode.IGNORE, ["--memory", "4096M"]),
     ],
 )
 def test_resources_follow_the_resource_mode(mode: ResourceMode, expected: list[str]) -> None:
-    """Size the VM in every mode but IGNORE, and never pass a disk size."""
+    """Size the VM in every mode, keep the CLI's CPU count for IGNORE, and never pass a disk size."""
     spec = _spec(resources=ResourceRequest(cpus=2, memory_mb=512, disk_mb=1024, mode=mode))
     args = AppleContainerEnvironment(spec)._run_args("box-1")
     image_at = args.index(IMAGE)
@@ -515,8 +513,16 @@ async def test_the_mac_app_image_boots_with_no_pull(container_state: Path, image
     assert image in calls[0]
 
 
+@pytest.mark.parametrize(("cpus", "memory"), [(1, "2048M"), (2, "4096M"), (4, "8192M")])
+def test_memory_defaults_to_two_gib_for_each_cpu(cpus: int, memory: str) -> None:
+    """Give the VM 2 GiB for each CPU when the spec asks for no memory, as Docker does."""
+    spec = _spec(resources=ResourceRequest(cpus=cpus, mode=ResourceMode.REQUEST))
+    args = AppleContainerEnvironment(spec)._run_args("box-1")
+    assert args[args.index("--memory") + 1] == memory
+
+
 async def test_run_mounts_the_harness_paths_and_works_in_the_workspace(container_state: Path) -> None:
-    """Mount the same tmpfs paths as the Docker box and start in /workspace."""
+    """Mount the same sized tmpfs paths as the Docker box and start in /workspace."""
     async with AppleContainerEnvironment(_spec()):
         pass
     args = _run_args(container_state)

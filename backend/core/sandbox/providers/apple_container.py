@@ -14,9 +14,11 @@ Adapted from Harbor 0.25.0 (Apache-2.0), apple_container.py. Changes:
   keeps them in the macOS Keychain, as a manual login does.
 - No host mounts. Harbor mounts log directories into the container; files
   here move only through ``upload_files`` and ``download_file``. The box
-  gets the tmpfs mounts that the harness expects, as the Docker box does:
-  ``/workspace`` (the working directory), ``/tmp``, ``/etc/codex`` and
-  ``/run/skynet-exec`` (SKY-877).
+  gets the sized tmpfs mounts that the harness expects, as the Docker box
+  does: ``/workspace`` (the working directory), ``/tmp`` and ``/etc/codex``
+  (SKY-877).
+- The VM always gets an explicit memory size, as the Docker box does. The
+  CLI default (1 GiB) is too small for the tmpfs mounts and the harness.
 - The Mac app's own job image is loaded with ``container image load`` and is
   in no registry, so the box boots it with no pull (SKY-877).
 - The container carries a job label for ``stop_job_sandboxes``, and its idle
@@ -71,10 +73,18 @@ DEFAULT_CONTAINER_BIN = "container"
 JOB_LABEL = "skynet.job"
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "sandbox"}
 WORKSPACE_DIR = "/workspace"
-# The same writable paths as the Docker box. The CLI takes only a path, and
-# the kernel gives a new tmpfs mode 1777. The Codex step makes /etc/codex
-# root-owned 0755 as root before Codex starts.
-TMPFS_MOUNTS = (WORKSPACE_DIR, "/tmp", "/etc/codex", "/run/skynet-exec")
+# The same writable paths, sizes and modes as the Docker box. The CLI passes
+# the options after the colon to the guest mount. Exec state stays under
+# TMPDIR (see ``_STATE``), so the box needs no /run/skynet-exec mount.
+TMPFS_MOUNTS = (
+    f"{WORKSPACE_DIR}:size=4g,mode=1777",
+    "/tmp:size=1g,mode=1777",
+    "/etc/codex:size=1m,mode=0755",
+)
+# Docker gives a box 2 GiB for each CPU. A tmpfs uses VM memory, so the VM
+# must hold the 5 GiB of tmpfs space as well as the harness processes.
+MEMORY_MB_PER_CPU = 2048
+DEFAULT_MEMORY_MB = 4096
 _LOCAL_IMAGE = re.compile(LOCAL_CONTAINER_IMAGE_PATTERN)
 
 # PID 1 must answer SIGTERM, or every stop waits the full grace period. It
@@ -348,21 +358,22 @@ def _resource_args(spec: SandboxSpec) -> list[str]:
     """Map the spec's resource request onto ``container run`` options.
 
     The VM gets exactly the size it asks for, so every mode but ``IGNORE``
-    sets it. The CLI has no disk size option, so ``disk_mb`` has no effect.
+    sets it. With no memory request, the VM gets 2 GiB for each CPU, as a
+    Docker box does. ``IGNORE`` keeps the CLI's CPU count but still sets
+    ``DEFAULT_MEMORY_MB``, because the CLI default is too small. The CLI has
+    no disk size option, so ``disk_mb`` has no effect.
 
     Args:
         spec: The sandbox spec.
 
     Returns:
-        The ``--cpus`` and ``--memory`` options; empty for ``IGNORE``.
+        The ``--cpus`` and ``--memory`` options; only ``--memory`` for ``IGNORE``.
     """
     request = spec.resources
     if request.mode is ResourceMode.IGNORE:
-        return []
-    args = ["--cpus", str(request.cpus)]
-    if request.memory_mb is not None:
-        args += ["--memory", f"{request.memory_mb}M"]
-    return args
+        return ["--memory", f"{DEFAULT_MEMORY_MB}M"]
+    memory_mb = request.memory_mb or request.cpus * MEMORY_MB_PER_CPU
+    return ["--cpus", str(request.cpus), "--memory", f"{memory_mb}M"]
 
 
 def _label_args(labels: Mapping[str, str]) -> list[str]:
@@ -718,7 +729,7 @@ class AppleContainerEnvironment(SandboxEnvironment):
 
         Args:
             command: The shell command, run by ``bash --noprofile --norc -c``.
-            cwd: The working directory; the default is the image's.
+            cwd: The working directory; the default is ``/workspace``.
             env: Extra environment variables for this command.
             timeout_sec: After this long, kill the command's process group and
                 return ``timed_out=True``; ``None`` sets no limit.

@@ -672,7 +672,8 @@ def test_async_docker_refuses_open_egress_with_a_clear_error() -> None:
     """The async Docker provider has no open egress; the bridge says so before it starts a box."""
     runtime = AsyncBridgeRuntime("docker", image="ubuntu:24.04")
     with pytest.raises(
-        ServiceError, match=r"does not support open network egress\. It supports only: allowlist, deny_all"
+        ServiceError,
+        match=r"does not support open network egress\. Give the sandbox an allowlist of hosts, or disable its network\.",
     ):
         runtime.open(SandboxSpec(lifetime_seconds=60))
 

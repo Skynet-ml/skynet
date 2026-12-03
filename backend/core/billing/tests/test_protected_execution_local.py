@@ -157,6 +157,20 @@ def test_local_mode_pins_the_mac_app_container_image(monkeypatch: pytest.MonkeyP
     assert protected_image(settings) == image
 
 
+@pytest.mark.parametrize(
+    ("provider", "image"),
+    [("apple_container", _IMAGE), ("docker", "skynet-local-sandbox:0.4.1")],
+)
+def test_local_mode_refuses_the_image_form_of_the_other_provider(
+    monkeypatch: pytest.MonkeyPatch, provider: str, image: str
+) -> None:
+    """Pin no image in the other provider's form, even when the settings change after validation."""
+    settings = _settings(monkeypatch, local_mode=True)
+    settings.local_sandbox_provider = provider
+    settings.local_sandbox_image = image
+    assert protected_image(settings) is None
+
+
 def test_hosted_mode_refuses_the_local_container_tag(monkeypatch: pytest.MonkeyPatch) -> None:
     """A hosted deployment refuses the local tag form: its content can change after pricing."""
     settings = _settings(monkeypatch, vercel_sandbox_image="skynet-local-sandbox:0.4.1")
