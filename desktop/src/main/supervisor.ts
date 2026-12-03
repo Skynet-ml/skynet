@@ -19,6 +19,7 @@ export type OnboardingKind =
   | "copy_docker_stopped"
   | "copy_docker_missing"
   | "copy_ask"
+  | "copy_failed"
   | "no_cli"
   | "cli_too_old"
   | "not_logged_in"

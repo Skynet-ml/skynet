@@ -15,6 +15,7 @@ import {
   databaseUrl,
   MigrationNoticeError,
   OneTryChoice,
+  setShuttingDown,
   settleFirstInstall,
   startPostgresWithMigration,
   stopPostgres,
@@ -257,7 +258,7 @@ async function check(): Promise<void> {
     });
     setState(next);
     if (next.kind !== "starting") return;
-    runtimeCtx = { bin: runtime.path as string, env };
+    runtimeCtx = { bin: runtime.path as string, env, log };
     if (!sweptSandboxes) {
       // Job VMs from a crashed session are not removed by its quit path.
       sweptSandboxes = true;
@@ -902,6 +903,7 @@ if (!app.requestSingleInstanceLock()) {
     holdQuitUntilStopped(
       () => {
         quitting = true;
+        setShuttingDown(true);
         const started = Date.now();
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))

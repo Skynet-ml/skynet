@@ -140,9 +140,9 @@ export const BACKUP_DIR = "backups";
 export const REPLACE_PENDING_FILE = "docker-migrate-replace-pending";
 const BACKUP_NAME = "skynet-backup.dump";
 
-export type MigrationNotice = "copy_docker_stopped" | "copy_docker_missing" | "copy_ask";
-/** The answer to the copy_ask screen. */
-export type CopyChoice = "keep" | "replace";
+export type MigrationNotice = "copy_docker_stopped" | "copy_docker_missing" | "copy_ask" | "copy_failed";
+/** The answer to the copy_ask screen ("keep" or "replace") or to the copy_failed screen ("empty"). */
+export type CopyChoice = "keep" | "replace" | "empty";
 
 const NOTICES: Record<MigrationNotice, string> = {
   copy_docker_stopped:
@@ -151,17 +151,37 @@ const NOTICES: Record<MigrationNotice, string> = {
     "Your earlier database is in Docker, and Docker is not installed. Try again to start empty. A later launch with Docker running asks whether to replace that database with the earlier data.",
   copy_ask:
     "Docker holds your earlier database, and Skynet now has a database of its own. Keep the current database, or replace it with the earlier data after a backup.",
+  copy_failed: "Skynet could not copy your earlier database from Docker.",
 };
 
+let shuttingDown = false;
+
+/** Set by the quit path: from then on no recovery step starts a VM or deletes a volume. The next launch recovers. */
+export function setShuttingDown(value: boolean): void {
+  shuttingDown = value;
+}
+
 /**
- * The copy_ask answer, good for one try. It is accepted only while the
- * copy_ask screen shows, and each try takes it, so a later try asks again.
+ * Stop a recovery step while the app quits.
+ *
+ * Raises:
+ *   Error: When the quit path started.
+ */
+function haltOnQuit(): void {
+  if (shuttingDown) throw new Error("Skynet is quitting; the next launch finishes the database recovery");
+}
+
+/**
+ * The answer to the copy_ask or copy_failed screen, good for one try. It is
+ * accepted only while its screen shows, and each try takes it, so a later
+ * try asks again.
  */
 export class OneTryChoice {
   private value: CopyChoice | null = null;
 
   /**
-   * Store the answer when the copy_ask screen shows and no try runs.
+   * Store the answer when its screen shows and no try runs: "keep" or
+   * "replace" on copy_ask, "empty" on copy_failed.
    *
    * Args:
    *   kind: The onboarding screen that shows now.
@@ -173,8 +193,9 @@ export class OneTryChoice {
    *   True when the answer is stored.
    */
   offer(kind: string, busy: boolean, choice: unknown): boolean {
-    if (busy || kind !== "copy_ask" || (choice !== "keep" && choice !== "replace")) return false;
-    this.value = choice;
+    const fits = kind === "copy_ask" ? choice === "keep" || choice === "replace" : kind === "copy_failed" && choice === "empty";
+    if (busy || !fits) return false;
+    this.value = choice as CopyChoice;
     return true;
   }
 
@@ -188,8 +209,18 @@ export class OneTryChoice {
 
 /** A copy notice or question; onboarding shows the screen of the same kind. */
 export class MigrationNoticeError extends Error {
-  constructor(readonly kind: MigrationNotice) {
-    super(NOTICES[kind]);
+  /**
+   * Make the notice.
+   *
+   * Args:
+   *   kind: The onboarding screen to show.
+   *   detail: The cause, added after the notice text.
+   */
+  constructor(
+    readonly kind: MigrationNotice,
+    detail?: string,
+  ) {
+    super(detail ? `${NOTICES[kind]} ${detail}` : NOTICES[kind]);
   }
 }
 
@@ -371,6 +402,8 @@ async function copyIntoNewVolume(ctx: RuntimeCtx, docker: DockerCtx, stateDir: s
       await startPostgres(ctx, port, password);
       await restoreDump(ctx, dump);
     } catch (err) {
+      // On a quit the next launch deletes this volume: it has no done marker and no empty start.
+      if (shuttingDown) throw err;
       await stopPostgres(ctx);
       await deleteVolume(ctx, volume).catch(() => undefined);
       throw err;
@@ -395,9 +428,19 @@ async function putBackBackup(ctx: RuntimeCtx, port: number, password: string, ba
     // A missing backup has size 0.
   }
   if (!backup || size === 0) throw new Error(`no backup file with data at "${backup}", so Skynet kept the current database`);
+  haltOnQuit();
   await stopPostgres(ctx);
-  await deleteVolume(ctx, pgVolume()).catch(() => undefined);
+  const volume = pgVolume();
+  try {
+    await deleteVolume(ctx, volume);
+  } catch (err) {
+    // A restore into a volume that still holds data would mix the two databases.
+    if (await volumeExists(ctx, volume)) throw err;
+    ctx.log?.(`${(err as Error).message}; the volume is gone, so the put-back goes on`);
+  }
+  haltOnQuit();
   await startPostgres(ctx, port, password);
+  haltOnQuit();
   await restoreDump(ctx, backup);
 }
 
@@ -423,6 +466,8 @@ async function replaceWithCopy(ctx: RuntimeCtx, docker: DockerCtx, stateDir: str
       await startPostgres(ctx, port, password);
       await restoreDump(ctx, dump);
     } catch (err) {
+      // The pending marker stays, so the next launch puts the backup back.
+      if (shuttingDown) throw err;
       const reason = (err as Error).message;
       try {
         await putBackBackup(ctx, port, password, backup);
@@ -440,7 +485,9 @@ async function replaceWithCopy(ctx: RuntimeCtx, docker: DockerCtx, stateDir: str
 /**
  * Start Postgres, with the one-time copy from Docker when it applies.
  * `stateDir` holds the markers, the temporary dump and the backups. `choice`
- * is the answer to the copy_ask screen for this try only, or null.
+ * is the answer to the copy_ask or copy_failed screen for this try only, or
+ * null. A copy from a running Docker that fails gives the copy_failed screen,
+ * so the user can start without the old data.
  */
 export async function startPostgresWithMigration(
   ctx: RuntimeCtx,
@@ -474,6 +521,12 @@ export async function startPostgresWithMigration(
     }
   }
   if (fs.existsSync(doneFile)) return startPostgres(ctx, port, password);
+  if (choice === "empty") {
+    // Without an empty start, a volume is from a copy that stopped half way (see copyIntoNewVolume).
+    if (!fs.existsSync(emptyFile) && (await volumeExists(ctx, pgVolume()))) await dropVolume(ctx, pgVolume());
+    writeMarker(emptyFile, new Date().toISOString());
+    return startPostgres(ctx, port, password);
+  }
   if (!docker.status.running || !docker.status.path) {
     // After an empty start the user saw a notice, and the volume can hold new data: start it with no new notice.
     if (fs.existsSync(emptyFile)) return startPostgres(ctx, port, password);
@@ -492,7 +545,15 @@ export async function startPostgresWithMigration(
     return startPostgres(ctx, port, password);
   }
   const dockerCtx = { docker: docker.status.path, env: docker.env };
-  if (!(await dockerHasOldData(dockerCtx))) {
+  const copyFailed = (err: unknown) =>
+    err instanceof MigrationNoticeError || shuttingDown ? err : new MigrationNoticeError("copy_failed", (err as Error).message);
+  let hasOldData: boolean;
+  try {
+    hasOldData = await dockerHasOldData(dockerCtx);
+  } catch (err) {
+    throw copyFailed(err);
+  }
+  if (!hasOldData) {
     await startPostgres(ctx, port, password);
     settle();
     return;
@@ -509,6 +570,10 @@ export async function startPostgresWithMigration(
     fs.rmSync(pendingFile, { force: true });
     return;
   }
-  await copyIntoNewVolume(ctx, dockerCtx, stateDir, port, password);
+  try {
+    await copyIntoNewVolume(ctx, dockerCtx, stateDir, port, password);
+  } catch (err) {
+    throw copyFailed(err);
+  }
   settle();
 }

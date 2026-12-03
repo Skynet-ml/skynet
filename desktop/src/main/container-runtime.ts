@@ -4,11 +4,11 @@ import { runCommand } from "./supervisor";
 
 /**
  * Apple `container` runs each Linux container in its own lightweight VM. It
- * needs macOS 15 or later on Apple silicon. The app bundles the CLI and its
+ * needs macOS 26 or later on Apple silicon; Apple supports no older macOS. The app bundles the CLI and its
  * plugins (scripts/bundle-resources.mjs), so the user installs nothing and
  * needs no admin password.
  */
-export const MIN_MACOS_MAJOR = 15;
+export const MIN_MACOS_MAJOR = 26;
 
 /** The backend's sandbox labels (backend/core/sandbox/providers/apple_container.py). */
 export const JOB_LABEL = "skynet.job";
@@ -18,10 +18,12 @@ export const SANDBOX_LABEL_VALUE = "sandbox";
 export interface RuntimeCtx {
   bin: string;
   env: Record<string, string>;
+  /** Writes a line to the desktop log. */
+  log?: (line: string) => void;
 }
 
 export interface RuntimeStatus {
-  /** macOS version, e.g. "15.1.0". */
+  /** macOS version, e.g. "26.1.0". */
   macos: string;
   macosOk: boolean;
   /** The bundled `container` CLI, or null when the bundle has none. */

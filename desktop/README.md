@@ -7,7 +7,7 @@ API keys.
 On launch the app:
 
 1. Reads your login shell `PATH` so it finds Homebrew, nvm and `~/.local/bin` tools.
-2. Checks macOS 15 or newer, starts the bundled Apple [`container`](https://github.com/apple/container) runtime, then checks a coding CLI: installed, new enough, signed in, and not at its usage limit.
+2. Checks macOS 26 or newer, starts the bundled Apple [`container`](https://github.com/apple/container) runtime, then checks a coding CLI: installed, new enough, signed in, and not at its usage limit.
    Each failed check shows an onboarding screen with the command to fix it.
 3. Stops any API or web server that a crashed earlier session left running (recorded in `stack.pids` by process group and start time),
    removes leftover `skynet.job` VMs, then starts Postgres (`pgvector/pgvector:pg16`, VM `skynet-local-postgres`, volume `skynet-local-pgdata`).
@@ -30,7 +30,7 @@ Quitting stops the web server, the API, Postgres and every `skynet.job` sandbox 
 
 ## Requirements
 
-- macOS 15 or newer on Apple silicon. There is no Intel build.
+- macOS 26 or newer on Apple silicon. There is no Intel build.
 - No Docker, and no admin password: the app bundles the `container` CLI and its plugins and registers its service as a user launch agent.
 - A network connection on the first launch: `container system start` downloads its Linux kernel, and Postgres pulls its image.
 - One coding CLI, signed in: `claude` 2.1.226 or newer, or `codex` 0.160.0 or newer

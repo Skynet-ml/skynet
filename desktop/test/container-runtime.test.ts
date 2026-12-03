@@ -22,6 +22,7 @@ import {
   PG_VOLUME,
   PGDATA,
   REPLACE_PENDING_FILE,
+  setShuttingDown,
   startPostgres,
   settleFirstInstall,
   startPostgresWithMigration,
@@ -54,7 +55,9 @@ case "\${0##*/} $1 $2" in
     [ -f "$S/volume-inspect-fails" ] && { echo 'Error: internalError: "XPC connection error"' >&2; exit 1; }
     [ -f "$S/volume-hidden-once" ] && { rm -f "$S/volume-hidden-once"; echo "Error: notFound: \"volume not found: $3\"" >&2; exit 1; }
     [ -f "$S/volume-$3" ] || { echo "Error: notFound: \"volume not found: $3\"" >&2; exit 1; } ;;
-  "container volume delete") [ -f "$S/volume-delete-fails" ] && { echo "volume in use" >&2; exit 1; }; rm -f "$S/volume-$3" ;;
+  "container volume delete")
+    [ -f "$S/volume-delete-fails-gone" ] && { rm -f "$S/volume-$3"; echo "volume in use" >&2; exit 1; }
+    [ -f "$S/volume-delete-fails" ] && { echo "volume in use" >&2; exit 1; }; rm -f "$S/volume-$3" ;;
   "container run"*) [ -f "$S/start-pg-fails" ] && { echo "no space" >&2; exit 1; }; prev=""; for a in "$@"; do [ "$prev" = "-v" ] && touch "$S/volume-\${a%%:*}"; prev="$a"; done ;;
   "container exec"*)
     case "$*" in
@@ -68,6 +71,7 @@ case "\${0##*/} $1 $2" in
   "docker volume inspect")
     [ -f "$S/docker-inspect-fails" ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; }
     [ -f "$S/docker-volume" ] || { echo "Error response from daemon: get $3: no such volume" >&2; exit 1; } ;;
+  "docker exec"*) case "$*" in *pg_dump*) [ -f "$S/docker-dump-fails" ] && { echo "pg_dump: server closed the connection" >&2; exit 1; } ;; esac ;;
   "docker cp"*) echo dump > "$4" ;;
 esac
 exit 0
@@ -102,15 +106,15 @@ const DIGEST = `sha256:${"a".repeat(64)}`;
 const OTHER = `sha256:${"b".repeat(64)}`;
 
 describe("ensureRuntime", () => {
-  it("stops at a macOS older than 15 without calling the CLI", async () => {
-    expect(macosMajor("14.6.1")).toBe(14);
-    const status = await ensureRuntime(ctx.bin, "14.6.1", ctx.env);
+  it("stops at a macOS older than 26 without calling the CLI", async () => {
+    expect(macosMajor("15.6.1")).toBe(15);
+    const status = await ensureRuntime(ctx.bin, "15.6.1", ctx.env);
     expect(status).toMatchObject({ macosOk: false, path: null, running: false });
     expect(calls()).toEqual([]);
   });
 
   it("reports a missing CLI", async () => {
-    const status = await ensureRuntime(path.join(dir, "nope"), "15.1.0", ctx.env);
+    const status = await ensureRuntime(path.join(dir, "nope"), "26.1.0", ctx.env);
     expect(status).toMatchObject({ macosOk: true, path: null, running: false });
   });
 
@@ -121,7 +125,7 @@ describe("ensureRuntime", () => {
   });
 
   it("starts a stopped system with the kernel install and checks again", async () => {
-    expect(await ensureRuntime(ctx.bin, "15.1.0", ctx.env)).toMatchObject({ running: true, error: null });
+    expect(await ensureRuntime(ctx.bin, "26.1.0", ctx.env)).toMatchObject({ running: true, error: null });
     expect(calls().map((c) => c.split(" pw=")[0])).toEqual([
       "container system status",
       "container system start --enable-kernel-install",
@@ -131,7 +135,7 @@ describe("ensureRuntime", () => {
 
   it("reports the error when the start fails", async () => {
     fs.writeFileSync(path.join(dir, "start-fails"), "");
-    expect(await ensureRuntime(ctx.bin, "15.1.0", ctx.env)).toMatchObject({ running: false, error: "kernel download failed" });
+    expect(await ensureRuntime(ctx.bin, "26.1.0", ctx.env)).toMatchObject({ running: false, error: "kernel download failed" });
   });
 });
 
@@ -260,7 +264,15 @@ describe("Docker data copy", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    setShuttingDown(false);
   });
+  /** A launch that finds the pending marker of a replace that stopped after the volume delete. */
+  function pendingReplace(): string {
+    const backup = path.join(dir, "before-docker-copy-x.dump");
+    fs.writeFileSync(backup, "backup");
+    fs.writeFileSync(path.join(dir, REPLACE_PENDING_FILE), backup);
+    return backup;
+  }
 
   it("settles a first install before the secrets exist, and never later", () => {
     settleFirstInstall(dir);
@@ -354,6 +366,52 @@ describe("Docker data copy", () => {
     clearCalls();
     await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
     expect(has("container exec skynet-local-postgres pg_restore")).toBe(true);
+    expect(done()).toBe(true);
+  });
+
+  it("shows copy_failed when the Docker export fails, and starts without the old data on that answer", async () => {
+    scene("docker-volume", "docker-dump-fails");
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toMatchObject({
+      kind: "copy_failed",
+      message: expect.stringMatching(/could not copy .*pg_dump of the old database failed: pg_dump: server closed the connection/),
+    });
+    expect(has("container run")).toBe(false);
+    expect(done()).toBe(false);
+    clearCalls();
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "empty");
+    expect(has("docker")).toBe(false);
+    expect(log().some((c) => c.includes("volume delete"))).toBe(false);
+    expect(has("container run")).toBe(true);
+    expect(fs.existsSync(path.join(dir, EMPTY_START_FILE))).toBe(true);
+    expect(done()).toBe(false);
+    // The old data stays in Docker, so a later launch with a working export asks.
+    fs.rmSync(path.join(dir, "docker-dump-fails"));
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toMatchObject({ kind: "copy_ask" });
+  });
+
+  it("on the empty answer, deletes a half-copied volume before the start", async () => {
+    scene("docker-volume", `volume-${PG_VOLUME}`);
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "empty");
+    expect(at(`container volume delete ${PG_VOLUME}`)).toBeGreaterThan(-1);
+    expect(at("container run")).toBeGreaterThan(at(`container volume delete ${PG_VOLUME}`));
+    expect(has("docker")).toBe(false);
+    expect(fs.existsSync(path.join(dir, EMPTY_START_FILE))).toBe(true);
+  });
+
+  it("on a quit during the copy, leaves the new volume to the next launch", async () => {
+    scene("docker-volume", "restore-fails");
+    setShuttingDown(true);
+    const copy = startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    await expect(copy).rejects.toThrow(/restore broke/);
+    await expect(copy).rejects.not.toBeInstanceOf(MigrationNoticeError);
+    expect(log().some((c) => c.startsWith("container stop") || c.includes("volume delete"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, `volume-${PG_VOLUME}`))).toBe(true);
+    expect(done()).toBe(false);
+    setShuttingDown(false);
+    fs.rmSync(path.join(dir, "restore-fails"));
+    clearCalls();
+    await startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null);
+    expect(at("container run")).toBeGreaterThan(at(`container volume delete ${PG_VOLUME}`));
     expect(done()).toBe(true);
   });
 
@@ -479,6 +537,53 @@ describe("Docker data copy", () => {
     expect(pending()).toBe(true);
   });
 
+  it("on a quit during Replace, keeps the pending marker and leaves the put-back to the next launch", async () => {
+    await emptyStart();
+    scene("restore-fails-once");
+    setShuttingDown(true);
+    const replace = startPostgresWithMigration(ctx, running(), dir, 55432, "pw", "replace");
+    await expect(replace).rejects.toThrow(/restore broke/);
+    // No put-back starts, so no put-back error joins the restore error.
+    await expect(replace).rejects.not.toThrow(/failed too|quitting/);
+    expect(log().filter((c) => c.includes("pg_restore"))).toHaveLength(1);
+    expect(pending()).toBe(true);
+    expect(done()).toBe(false);
+    setShuttingDown(false);
+    await expect(startPostgresWithMigration(ctx, running(), dir, 55432, "pw", null)).rejects.toThrow(/put back your database from the backup/);
+    expect(pending()).toBe(false);
+  });
+
+  it("starts no put-back at launch while the app quits", async () => {
+    await emptyStart();
+    pendingReplace();
+    setShuttingDown(true);
+    await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toThrow(/quitting/);
+    expect(log().some((c) => c.startsWith("container stop") || c.includes("volume delete") || c.startsWith("container run"))).toBe(false);
+    expect(pending()).toBe(true);
+  });
+
+  it("fails the put-back and keeps the pending marker when the volume delete fails and the volume stays", async () => {
+    await emptyStart();
+    pendingReplace();
+    scene("volume-delete-fails");
+    await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toThrow(/volume in use/);
+    expect(log().some((c) => c.startsWith("container run") || c.includes("pg_restore"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, `volume-${PG_VOLUME}`))).toBe(true);
+    expect(pending()).toBe(true);
+  });
+
+  it("goes on with the put-back and logs the error when the volume delete fails but the volume is gone", async () => {
+    await emptyStart();
+    const backup = pendingReplace();
+    scene("volume-delete-fails-gone");
+    const lines: string[] = [];
+    ctx.log = (line) => lines.push(line);
+    await expect(startPostgresWithMigration(ctx, none(), dir, 55432, "pw", null)).rejects.toThrow(/put back your database from the backup/);
+    expect(lines.some((l) => /volume in use; the volume is gone, so the put-back goes on/.test(l))).toBe(true);
+    expect(log().filter((c) => c.startsWith("container copy /")).at(-1)).toBe(`container copy ${backup} skynet-local-postgres:/tmp/skynet.dump`);
+    expect(pending()).toBe(false);
+  });
+
   it("after a replace that stopped after the volume delete, puts the backup back and never settles on Keep", async () => {
     // A put-back that also failed leaves the same state as a quit during pg_restore: the pending marker and a new, empty volume.
     await emptyStart();
@@ -546,6 +651,17 @@ describe("Docker data copy", () => {
 });
 
 describe("OneTryChoice", () => {
+  it("takes keep or replace only on copy_ask, and empty only on copy_failed", () => {
+    const choice = new OneTryChoice();
+    expect(choice.offer("copy_failed", false, "keep")).toBe(false);
+    expect(choice.offer("copy_ask", false, "empty")).toBe(false);
+    expect(choice.offer("starting", false, "empty")).toBe(false);
+    expect(choice.offer("copy_failed", true, "empty")).toBe(false);
+    expect(choice.take()).toBeNull();
+    expect(choice.offer("copy_failed", false, "empty")).toBe(true);
+    expect(choice.take()).toBe("empty");
+  });
+
   it("takes an answer only on the copy_ask screen", () => {
     const choice = new OneTryChoice();
     expect(choice.offer("starting", false, "replace")).toBe(false);

@@ -9,7 +9,7 @@ import en from "../src/renderer/locales/en.json";
 import he from "../src/renderer/locales/he.json";
 
 const NOW = new Date("2026-10-21T12:00:00Z");
-const RUNTIME_OK: RuntimeStatus = { macos: "15.1.0", macosOk: true, path: "/Applications/Skynet.app/Contents/Resources/container/bin/container", running: true, error: null };
+const RUNTIME_OK: RuntimeStatus = { macos: "26.1.0", macosOk: true, path: "/Applications/Skynet.app/Contents/Resources/container/bin/container", running: true, error: null };
 
 function cli(id: CliStatus["id"], over: Partial<CliStatus> = {}): CliStatus {
   return {
