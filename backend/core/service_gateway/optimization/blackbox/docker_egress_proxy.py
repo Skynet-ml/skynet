@@ -64,6 +64,10 @@ CALL_EVENT = "skynet-egress-call"
 RECORD_ONLY = "*"
 _PRINT_LOCK = threading.Lock()
 _SEQ = itertools.count(1)
+# Counts clients whose handler has not ended, so the exit at stdin EOF can let them write their record lines.
+_ACTIVE = [0]
+_ACTIVE_DONE = threading.Condition()
+_EXIT_GRACE_SECONDS = 2.0
 _ALLOWED_PORT = 443
 _HEAD_LIMIT = 8192
 _HANDSHAKE_SECONDS = 30.0
@@ -362,6 +366,14 @@ def _handle_slot(client: socket.socket, allowed: frozenset[str] | None, slots: t
         handle(client, allowed)
     finally:
         slots.release()
+        _client_done()
+
+
+def _client_done() -> None:
+    """Count one client as ended and wake a waiting exit."""
+    with _ACTIVE_DONE:
+        _ACTIVE[0] -= 1
+        _ACTIVE_DONE.notify_all()
 
 
 def _peer_allowed(address: str, peers: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
@@ -410,22 +422,32 @@ def serve(
         if not slots.acquire(blocking=False):
             client.close()
             continue
+        with _ACTIVE_DONE:
+            _ACTIVE[0] += 1
         try:
             threading.Thread(target=_handle_slot, args=(client, allowed, slots), daemon=True).start()
         except RuntimeError:
             slots.release()
+            _client_done()
             client.close()
 
 
 def _exit_at_eof(stream: BinaryIO) -> None:
     """Read a stream to its end, then end the process.
 
+    A handler writes its record line after it answers its client, so the exit
+    waits up to ``_EXIT_GRACE_SECONDS`` for active clients to end. It holds
+    the print lock, so no record line is cut in the middle.
+
     Args:
         stream: The proxy's stdin; the parent holds its write end.
     """
     while stream.read(4096):
         pass
-    os._exit(0)
+    with _ACTIVE_DONE:
+        _ACTIVE_DONE.wait_for(lambda: _ACTIVE[0] <= 0, _EXIT_GRACE_SECONDS)
+    with _PRINT_LOCK:
+        os._exit(0)
 
 
 def main(argv: list[str]) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 import threading
@@ -561,3 +562,44 @@ def test_the_log_keeps_the_host_exactly_as_the_client_sent_it(capsys: pytest.Cap
         proxy.handle(theirs, frozenset({"pypi.org"}))
     [line] = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert line["host"] == "Route-Value-For-Tests.Example.com."
+
+
+def _exit_in_thread(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Thread, list[int]]:
+    """Start ``_exit_at_eof`` on an empty stdin with ``os._exit`` recorded.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The running thread and the list that gets the exit code.
+    """
+    exits: list[int] = []
+    monkeypatch.setattr(proxy.os, "_exit", exits.append)
+    thread = threading.Thread(target=proxy._exit_at_eof, args=(io.BytesIO(b""),), daemon=True)
+    thread.start()
+    return thread, exits
+
+
+def test_exit_at_eof_waits_for_an_active_client_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the process alive at stdin EOF until the active client writes its record and ends."""
+    with proxy._ACTIVE_DONE:
+        proxy._ACTIVE[0] += 1
+    thread, exits = _exit_in_thread(monkeypatch)
+    time.sleep(0.2)
+    assert exits == []
+    proxy._client_done()
+    thread.join(1)
+    assert exits == [0]
+
+
+def test_exit_at_eof_ends_after_the_grace_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End the process at stdin EOF when a client is still active after the grace time."""
+    monkeypatch.setattr(proxy, "_EXIT_GRACE_SECONDS", 0.1)
+    with proxy._ACTIVE_DONE:
+        proxy._ACTIVE[0] += 1
+    try:
+        thread, exits = _exit_in_thread(monkeypatch)
+        thread.join(1)
+        assert exits == [0]
+    finally:
+        proxy._client_done()
