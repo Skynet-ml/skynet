@@ -38,8 +38,8 @@ export interface CliStatus {
 export interface LocalStatus {
   local_mode: true;
   version: string;
-  /** The local sandbox provider. The backend returns `container` for
-   * `apple_container` and `docker` for every other provider. */
+  /** The backend reports the runtime under the `container` key for
+   * `apple_container`, and under `docker` for every other provider. */
   sandbox_provider: string;
   docker?: { available: boolean; error: string | null };
   container?: { available: boolean; error: string | null };

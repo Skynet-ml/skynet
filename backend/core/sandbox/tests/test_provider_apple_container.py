@@ -41,11 +41,13 @@ from core.sandbox.tests.test_environment import SandboxEnvironmentContract
 IMAGE = "docker.io/library/python:3.12-slim"
 MOUNT_ARGS = [
     "--tmpfs",
-    "/workspace:size=4g,mode=1777",
+    "/workspace:rw,exec,nosuid,mode=1777,size=4g",
     "--tmpfs",
-    "/tmp:size=1g,mode=1777",
+    "/tmp:rw,exec,nosuid,mode=1777,size=1g",
     "--tmpfs",
-    "/etc/codex:size=1m,mode=0755",
+    "/etc/codex:rw,noexec,nosuid,mode=0755,size=1m",
+    "--tmpfs",
+    "/run/skynet-exec:rw,noexec,nosuid,mode=1733,size=1m",
     "--workdir",
     "/workspace",
 ]
@@ -109,6 +111,7 @@ FAKE_CONTAINER = textwrap.dedent(
         record = {"configuration": {"id": name, "labels": labels}, "status": "running", "args": args}
         (boxes / f"{name}.json").write_text(json.dumps(record))
         (state / "root" / name / "tmp").mkdir(parents=True, exist_ok=True)
+        (state / "root" / name / "run" / "skynet-exec").mkdir(parents=True, exist_ok=True)
         print(name)
     elif verb == "list":
         print(json.dumps([json.loads(path.read_text()) for path in sorted(boxes.glob("*.json"))]))
@@ -130,6 +133,9 @@ FAKE_CONTAINER = textwrap.dedent(
         root = state / "root" / name
         os.chdir(root)
         env = {"PATH": os.environ["PATH"], "TMPDIR": str(root / "tmp")}
+        # The host cannot write /run; map the exec state mount into this
+        # container's root, as the VM's tmpfs does.
+        command = [arg.replace("/run/skynet-exec", str(root / "run" / "skynet-exec")) for arg in command]
         os.execvpe(command[0], command, env)
     else:
         sys.stderr.write(f"fake container: unknown call {args}\\n")
@@ -408,6 +414,23 @@ async def test_exec_timeout_kills_the_command_and_reports_timed_out(container_st
         plain = await env.exec("exit 124", timeout_sec=5)
         assert plain.exit_code == 124
         assert not plain.timed_out
+
+
+async def test_exec_state_stays_off_the_workload_tmp(container_state: Path) -> None:
+    """Keep the wrapper state in its own mount, so a full or locked /tmp still times out cleanly."""
+    async with AppleContainerEnvironment(_spec()) as env:
+        root = container_state / "root" / str(env.container_name)
+        (root / "tmp").chmod(0o555)
+        try:
+            result = await env.exec("sleep 30", timeout_sec=1)
+        finally:
+            (root / "tmp").chmod(0o755)
+        assert result.timed_out
+        assert result.exit_code == 124
+        assert list((root / "tmp").iterdir()) == []
+    assert apple_provider.EXEC_STATE_DIR == "/run/skynet-exec"
+    assert "/run/skynet-exec:rw,noexec,nosuid,mode=1733,size=1m" in apple_provider.TMPFS_MOUNTS
+    assert 'state="/run/skynet-exec/$1"' in apple_provider._EXEC_WRAPPER
 
 
 def _alive(pid: int) -> bool:

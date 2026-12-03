@@ -14,9 +14,9 @@ Adapted from Harbor 0.25.0 (Apache-2.0), apple_container.py. Changes:
   keeps them in the macOS Keychain, as a manual login does.
 - No host mounts. Harbor mounts log directories into the container; files
   here move only through ``upload_files`` and ``download_file``. The box
-  gets the sized tmpfs mounts that the harness expects, as the Docker box
-  does: ``/workspace`` (the working directory), ``/tmp`` and ``/etc/codex``
-  (SKY-877).
+  gets the same tmpfs mounts, options and sizes as the Docker box:
+  ``/workspace`` (the working directory), ``/tmp``, ``/etc/codex`` and the
+  exec state directory ``/run/skynet-exec`` (SKY-877).
 - The VM always gets an explicit memory size, as the Docker box does. The
   CLI default (1 GiB) is too small for the tmpfs mounts and the harness.
 - The Mac app's own job image is loaded with ``container image load`` and is
@@ -73,13 +73,19 @@ DEFAULT_CONTAINER_BIN = "container"
 JOB_LABEL = "skynet.job"
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "sandbox"}
 WORKSPACE_DIR = "/workspace"
-# The same writable paths, sizes and modes as the Docker box. The CLI passes
-# the options after the colon to the guest mount. Exec state stays under
-# TMPDIR (see ``_STATE``), so the box needs no /run/skynet-exec mount.
+EXEC_STATE_DIR = "/run/skynet-exec"
+# The same paths, options, sizes and modes as the Docker box. container 1.7.1
+# passes the options after the colon unchanged (``Parser.tmpfsMounts``), and
+# the guest mount in containerization 0.54.0 turns ``rw``, ``exec``,
+# ``noexec`` and ``nosuid`` into mount flags and the rest into tmpfs data
+# (``Mount.parseMountOptions``). Exec state has its own small mount, so a
+# workload that fills /tmp cannot stop the wrapper from recording its process
+# group or its timeout marker.
 TMPFS_MOUNTS = (
-    f"{WORKSPACE_DIR}:size=4g,mode=1777",
-    "/tmp:size=1g,mode=1777",
-    "/etc/codex:size=1m,mode=0755",
+    f"{WORKSPACE_DIR}:rw,exec,nosuid,mode=1777,size=4g",
+    "/tmp:rw,exec,nosuid,mode=1777,size=1g",
+    "/etc/codex:rw,noexec,nosuid,mode=0755,size=1m",
+    f"{EXEC_STATE_DIR}:rw,noexec,nosuid,mode=1733,size=1m",
 )
 # Docker gives a box 2 GiB for each CPU. A tmpfs uses VM memory, so the VM
 # must hold the 5 GiB of tmpfs space as well as the harness processes.
@@ -106,16 +112,16 @@ _SHELL = ("bash", "--noprofile", "--norc", "-c")
 # Reads NUL-terminated NAME=value pairs from stdin, so secrets never appear
 # on a command line that ``ps`` in the container or on the Mac shows.
 _ENV_LOADER = 'pairs=(); while IFS= read -r -d "" pair; do pairs+=("$pair"); done; exec env -- "${pairs[@]}" "$@"'
-# The state files live under the container's own TMPDIR. The wrapper runs
-# outside the env loader, so a command env that sets TMPDIR cannot move them
-# away from the kill and marker scripts. Job control (``set -m``) puts the
+# The state files live in the exec state mount, apart from the workload's
+# /tmp. The path is fixed, so a command env cannot move them away from the
+# kill and marker scripts. Job control (``set -m``) puts the
 # command in its own process group, and keeps its stdin, which carries the
 # env stream. Bash prints a job notice on its own stderr when it reaps a
 # killed job, so the real stderr stays on fd 3 for the command alone. The
 # timer leaves a marker, so a command that exits 124 by itself is not a
 # timeout. A cancel can come before the wrapper writes the group id: the kill
 # leaves a cancel marker, and the wrapper checks it before and after the write.
-_STATE = 'state="${TMPDIR:-/tmp}/skynet-exec-$1"'
+_STATE = f'state="{EXEC_STATE_DIR}/$1"'
 _EXEC_WRAPPER = (
     f"{_STATE}; limit=$2; shift 2; timer=; "
     'if [ -e "$state.cancel" ]; then rm -f -- "$state.cancel"; exit 137; fi; '
