@@ -11,6 +11,8 @@ import { Cube, Desktop, Globe } from "@/shared/ui/icons";
 const SANDBOX_PROVIDERS: Record<string, { label: MessageKey; icon: typeof Cube }> = {
   vercel: { label: "submit.runtime.vercel", icon: Globe },
   docker: { label: "submit.runtime.docker", icon: Desktop },
+  // Both local providers run on the user's Mac, so they share one name.
+  apple_container: { label: "submit.runtime.docker", icon: Desktop },
 };
 
 /** The sandbox provider list of the run's server: loading, failed, or ready. */
