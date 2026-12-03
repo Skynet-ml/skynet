@@ -145,6 +145,32 @@ def test_local_mode_pins_the_bare_local_image(local_settings: tuple[Settings, Pa
     assert protected_vercel_unavailable_reason(settings) is None
 
 
+@pytest.mark.parametrize(
+    "image",
+    ["skynet-local-sandbox:0.4.1", "skynet-local-sandbox@sha256:" + "d" * 64],
+)
+def test_local_mode_pins_the_mac_app_container_image(monkeypatch: pytest.MonkeyPatch, image: str) -> None:
+    """Accept the Mac app's loaded Apple container image in local mode (SKY-877)."""
+    settings = _settings(
+        monkeypatch, local_mode=True, local_sandbox_provider="apple_container", local_sandbox_image=image
+    )
+    assert protected_image(settings) == image
+
+
+def test_hosted_mode_refuses_the_local_container_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hosted deployment refuses the local tag form: its content can change after pricing."""
+    settings = _settings(monkeypatch, vercel_sandbox_image="skynet-local-sandbox:0.4.1")
+    assert protected_image(settings) is None
+
+
+def test_apple_container_cost_profile_is_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local Apple container box adds no sandbox cost to the run."""
+    settings = _settings(monkeypatch, local_mode=True, local_sandbox_provider="apple_container")
+    profile = runtime_cost_profile(settings, "apple_container")
+    assert profile["minimum_session_cents"] == "0"
+    assert profile["maximum_session_cents"] == "0"
+
+
 def test_hosted_mode_refuses_a_bare_image_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """A hosted deployment still requires a registry digest reference."""
     settings = _settings(monkeypatch, vercel_sandbox_image=_IMAGE)

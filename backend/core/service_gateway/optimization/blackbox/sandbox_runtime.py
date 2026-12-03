@@ -616,14 +616,21 @@ class AsyncBridgeRuntime:
     """Open sandboxes of one async ``core.sandbox`` provider through the sync bridge (SKY-419)."""
 
     def __init__(
-        self, provider: str, *, image: str | None = None, docker_bin: str | None = None, copy_image: Any = None
+        self,
+        provider: str,
+        *,
+        image: str | None = None,
+        docker_bin: str | None = None,
+        container_bin: str | None = None,
+        copy_image: Any = None,
     ) -> None:
         """Bind the runtime to a provider and check that this build can load it.
 
         Args:
             provider: A provider name from ``core.sandbox.factory.PROVIDERS``.
-            image: The default image of a provider that takes one (Docker).
+            image: The default image of a provider that takes one (Docker, Apple container).
             docker_bin: The Docker CLI path of the Docker provider.
+            container_bin: The ``container`` CLI path of the Apple container provider.
             copy_image: Copies a user image into the registry of a provider
                 that starts only from its own (Vercel); ``None`` when there is
                 no copier, so that provider refuses user images.
@@ -648,7 +655,11 @@ class AsyncBridgeRuntime:
         self.injects_headers = self._capabilities.injects_headers
         # The warm box lease reads this to refuse a GPU step before it claims a box (SKY-804).
         self.gpu_types = self._capabilities.gpu_types
-        self._sweep_options: dict[str, Any] = {} if docker_bin is None else {"docker_bin": docker_bin}
+        self._sweep_options: dict[str, Any] = {
+            key: value
+            for key, value in (("docker_bin", docker_bin), ("container_bin", container_bin))
+            if value is not None
+        }
         self._options: dict[str, Any] = {**self._sweep_options, **({} if image is None else {"image": image})}
 
     @property
@@ -731,9 +742,12 @@ class AsyncBridgeRuntime:
         if mode not in self._capabilities.network_modes:
             # The async Docker provider allows only deny-all or an allowlist
             # (SKY-419 review); open egress has no runtime to fall back to.
+            # The Apple container provider allows only open egress until
+            # SKY-878, so it refuses every protected box.
+            supported = ", ".join(sorted(m.value for m in self._capabilities.network_modes))
             raise ServiceError(
                 f"The {self._capabilities.name} sandbox does not support {mode.value} network egress. "
-                "Give the sandbox an allowlist of hosts, or disable its network."
+                f"It supports only: {supported}."
             )
         extra: dict[str, Any] = {}
         if spec.services:

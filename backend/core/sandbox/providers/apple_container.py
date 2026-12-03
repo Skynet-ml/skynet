@@ -13,7 +13,12 @@ Adapted from Harbor 0.25.0 (Apache-2.0), apple_container.py. Changes:
   pull credentials, the box first runs ``container registry login``, which
   keeps them in the macOS Keychain, as a manual login does.
 - No host mounts. Harbor mounts log directories into the container; files
-  here move only through ``upload_files`` and ``download_file``.
+  here move only through ``upload_files`` and ``download_file``. The box
+  gets the tmpfs mounts that the harness expects, as the Docker box does:
+  ``/workspace`` (the working directory), ``/tmp``, ``/etc/codex`` and
+  ``/run/skynet-exec`` (SKY-877).
+- The Mac app's own job image is loaded with ``container image load`` and is
+  in no registry, so the box boots it with no pull (SKY-877).
 - The container carries a job label for ``stop_job_sandboxes``, and its idle
   process exits when the spec lifetime ends, so a container that a crashed
   worker leaves behind stops by itself.
@@ -47,6 +52,8 @@ from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypeVar
 
+from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
+
 from ..capabilities import EnvironmentCapabilities, NetworkMode, SandboxSpecError
 from ..environment import JOB_TAG, ExecResult, OutputSink, SandboxEnvironment
 from ..errors import SandboxFatalError, SandboxInfraError, StartTimeoutError
@@ -63,6 +70,12 @@ APPLE_CONTAINER_CAPABILITIES = EnvironmentCapabilities(
 DEFAULT_CONTAINER_BIN = "container"
 JOB_LABEL = "skynet.job"
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "sandbox"}
+WORKSPACE_DIR = "/workspace"
+# The same writable paths as the Docker box. The CLI takes only a path, and
+# the kernel gives a new tmpfs mode 1777. The Codex step makes /etc/codex
+# root-owned 0755 as root before Codex starts.
+TMPFS_MOUNTS = (WORKSPACE_DIR, "/tmp", "/etc/codex", "/run/skynet-exec")
+_LOCAL_IMAGE = re.compile(LOCAL_CONTAINER_IMAGE_PATTERN)
 
 # PID 1 must answer SIGTERM, or every stop waits the full grace period. It
 # exits when the lifetime ($0) ends, so a leaked container stops by itself.
@@ -501,8 +514,11 @@ class AppleContainerEnvironment(SandboxEnvironment):
         return self._name
 
     @classmethod
-    def preflight(cls) -> None:
+    def preflight(cls, container_bin: str | None = None) -> None:
         """Check for an Apple silicon Mac, the CLI on PATH and a running system service.
+
+        Args:
+            container_bin: The CLI name or path. ``None`` uses ``default_container_bin``.
 
         Raises:
             SandboxFatalError: The host is not an Apple silicon Mac, the CLI is
@@ -510,14 +526,13 @@ class AppleContainerEnvironment(SandboxEnvironment):
         """
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise SandboxFatalError("The Apple container sandbox runs only on an Apple silicon Mac (macOS on arm64).")
-        container_bin = shutil.which(cls.default_container_bin)
-        if container_bin is None:
-            raise SandboxFatalError(
-                f"The Apple container sandbox needs the container CLI ({cls.default_container_bin!r}) on PATH."
-            )
+        wanted = container_bin or cls.default_container_bin
+        found = shutil.which(wanted)
+        if found is None:
+            raise SandboxFatalError(f"The Apple container sandbox needs the container CLI ({wanted!r}) on PATH.")
         try:
             result = subprocess.run(
-                [container_bin, "system", "status"], capture_output=True, timeout=_STATUS_TIMEOUT_SECONDS, check=False
+                [found, "system", "status"], capture_output=True, timeout=_STATUS_TIMEOUT_SECONDS, check=False
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise SandboxFatalError(f"container system status did not answer: {error}") from error
@@ -546,6 +561,9 @@ class AppleContainerEnvironment(SandboxEnvironment):
             name,
             *_label_args(labels),
             *_resource_args(self.spec),
+            *[item for path in TMPFS_MOUNTS for item in ("--tmpfs", path)],
+            "--workdir",
+            WORKSPACE_DIR,
             str(self._image),
             "sh",
             "-c",
@@ -580,15 +598,16 @@ class AppleContainerEnvironment(SandboxEnvironment):
             )
             if login.returncode != 0:
                 raise _service_error(f"The container CLI could not log in to pull the image {self._image}", login)
-        # A pull creates no container, so a cancel can kill it at once.
-        pulled = await _cli(
-            self._bin,
-            ["image", "pull", "--progress", "none", str(self._image)],
-            cli_seconds=_PULL_TIMEOUT_SECONDS,
-            kill_on_cancel=True,
-        )
-        if pulled.returncode != 0:
-            raise _service_error(f"The container CLI could not pull the image {self._image}", pulled)
+        if not _LOCAL_IMAGE.fullmatch(str(self._image)):
+            # A pull creates no container, so a cancel can kill it at once.
+            pulled = await _cli(
+                self._bin,
+                ["image", "pull", "--progress", "none", str(self._image)],
+                cli_seconds=_PULL_TIMEOUT_SECONDS,
+                kill_on_cancel=True,
+            )
+            if pulled.returncode != 0:
+                raise _service_error(f"The container CLI could not pull the image {self._image}", pulled)
         name = _container_name(self.spec.name)
         self._name = name
         try:

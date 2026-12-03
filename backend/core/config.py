@@ -47,6 +47,12 @@ LEGACY_ENV_PREFIX = "SKYNET_"
 LOCAL_MODE_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 DEFAULT_API_HOST = "0.0.0.0"
 
+# The Mac app's job image (SKY-877). Docker names a locally built image by its
+# content id. ``container image load`` keeps the name the app gave the image,
+# with a tag or a digest. No registry holds that name.
+LOCAL_CONTAINER_IMAGE_PATTERN = r"skynet-local-sandbox(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})"
+LOCAL_SANDBOX_IMAGE_PATTERN = rf"sha256:[0-9a-f]{{64}}|{LOCAL_CONTAINER_IMAGE_PATTERN}"
+
 # Hosted Skynet the Mac app links to (SKY-124). Gilad's Q2 decision: release
 # builds link to production, dev builds to staging. A build with no
 # ``APP_HOSTED_TARGET`` and no stamp file is treated as a release build, so a
@@ -273,14 +279,28 @@ class Settings(BaseSettings):
     )
     local_sandbox_image: str = Field(
         default="",
-        pattern=r"^(sha256:[0-9a-f]{64})?$",
+        pattern=rf"^({LOCAL_SANDBOX_IMAGE_PATTERN})?$",
         validation_alias=AliasChoices("APP_LOCAL_SANDBOX_IMAGE", "SKYNET_LOCAL_SANDBOX_IMAGE"),
-        description="Docker image id (sha256:<64 hex>) of the local proposer sandbox. Empty means not built.",
+        description="Image of the local proposer sandbox: a Docker image id (sha256:<64 hex>), or "
+        "skynet-local-sandbox:<tag> or skynet-local-sandbox@sha256:<64 hex>. Empty means not built.",
+    )
+    # A pattern, not a Literal: ty checks ``Settings(**dict_of_str)`` calls
+    # field by field, and a Literal field fails each of them.
+    local_sandbox_provider: str = Field(
+        default="docker",
+        pattern=r"^(docker|apple_container)$",
+        validation_alias="APP_LOCAL_SANDBOX_PROVIDER",
+        description="Sandbox provider of local mode: docker, or apple_container (one Linux VM for each box).",
     )
     docker_bin: str = Field(
         default="docker",
         validation_alias=AliasChoices("APP_DOCKER_BIN", "SKYNET_DOCKER_BIN"),
         description="Docker CLI used by local mode.",
+    )
+    container_bin: str = Field(
+        default="container",
+        validation_alias="APP_CONTAINER_BIN",
+        description="Apple container CLI used by local mode when the provider is apple_container.",
     )
     codex_bin: str = Field(
         default="codex",

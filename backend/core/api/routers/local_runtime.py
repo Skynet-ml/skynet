@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends
 
 from ...config import settings
 from ...local.cli_probe import docker_status, probe_clis
+from ...service_gateway.optimization.blackbox.container_sandbox import container_status
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 
@@ -40,20 +41,27 @@ def create_local_runtime_router() -> APIRouter:
 
     @router.get("/local/status", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def local_status(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Report Docker, the sandbox image, and each coding CLI.
+        """Report the sandbox runtime, the sandbox image, and each coding CLI.
 
         Args:
             user: The signed-in local user.
 
         Returns:
-            ``{local_mode, version, docker: {available, error}, sandbox_image,
-            clis: [CliStatus, ...]}``.
+            ``{local_mode, version, sandbox_provider, docker | container:
+            {available, error}, sandbox_image, clis: [CliStatus, ...]}``.
+            The runtime key is ``container`` for the Apple container provider
+            and ``docker`` otherwise.
         """
-        available, error = docker_status(settings)
+        provider = settings.local_sandbox_provider
+        if provider == "apple_container":
+            runtime_key, (available, error) = "container", container_status(settings)
+        else:
+            runtime_key, (available, error) = "docker", docker_status(settings)
         return {
             "local_mode": True,
             "version": settings.code_version,
-            "docker": {"available": available, "error": error},
+            "sandbox_provider": provider,
+            runtime_key: {"available": available, "error": error},
             "sandbox_image": settings.local_sandbox_image or None,
             "clis": [asdict(status) for status in probe_clis(settings)],
         }

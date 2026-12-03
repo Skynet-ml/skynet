@@ -22,6 +22,8 @@ _ENV_VARS = (
     "APP_ENVIRONMENT",
     "API_HOST",
     "APP_LOCAL_SANDBOX_IMAGE",
+    "APP_LOCAL_SANDBOX_PROVIDER",
+    "APP_CONTAINER_BIN",
     "APP_CLI_MAX_CONCURRENCY",
     "PORT",
     "API_PORT",
@@ -109,7 +111,7 @@ def test_local_mode_refuses_an_unset_api_host(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_sandbox_image_must_be_a_digest(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The sandbox image setting takes only a pinned ``sha256:`` digest.
+    """The sandbox image setting refuses a name that is not a local image reference.
 
     Args:
         monkeypatch: Pytest fixture used to set the environment.
@@ -121,6 +123,67 @@ def test_sandbox_image_must_be_a_digest(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setenv("APP_LOCAL_SANDBOX_IMAGE", "sha256:" + "a" * 64)
     assert Settings(_env_file=None).local_sandbox_image == "sha256:" + "a" * 64
+
+
+@pytest.mark.parametrize(
+    "image",
+    ["sha256:" + "a" * 64, "skynet-local-sandbox:0.4.2", "skynet-local-sandbox@sha256:" + "b" * 64],
+)
+def test_sandbox_image_takes_the_docker_id_and_the_container_names(monkeypatch: pytest.MonkeyPatch, image: str) -> None:
+    """The image setting takes the Docker image id and both names that the Mac app loads (SKY-877).
+
+    Args:
+        monkeypatch: Pytest fixture used to set the environment.
+        image: A local image reference.
+    """
+    monkeypatch.setenv("APP_LOCAL_SANDBOX_IMAGE", image)
+
+    assert Settings(_env_file=None).local_sandbox_image == image
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "skynet-local-sandbox",
+        "skynet-local-sandbox:",
+        "skynet-local-sandbox:-x",
+        "skynet-local-sandbox@sha256:abc",
+        "other:1",
+        "docker.io/library/skynet-local-sandbox:1",
+        "skynet-local-sandbox:1 --rm",
+    ],
+)
+def test_sandbox_image_refuses_other_names(monkeypatch: pytest.MonkeyPatch, image: str) -> None:
+    """The image setting refuses a name that the Mac app does not load.
+
+    Args:
+        monkeypatch: Pytest fixture used to set the environment.
+        image: A reference that is not a local image.
+    """
+    monkeypatch.setenv("APP_LOCAL_SANDBOX_IMAGE", image)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_local_sandbox_provider_defaults_to_docker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The provider is Docker by default and reads the Apple container provider and CLI from the env (SKY-877).
+
+    Args:
+        monkeypatch: Pytest fixture used to set the environment.
+    """
+    settings = Settings(_env_file=None)
+    assert (settings.local_sandbox_provider, settings.container_bin) == ("docker", "container")
+
+    monkeypatch.setenv("APP_LOCAL_SANDBOX_PROVIDER", "apple_container")
+    monkeypatch.setenv("APP_CONTAINER_BIN", "/Applications/Skynet.app/Contents/Resources/bin/container")
+    settings = Settings(_env_file=None)
+    assert settings.local_sandbox_provider == "apple_container"
+    assert settings.container_bin == "/Applications/Skynet.app/Contents/Resources/bin/container"
+
+    monkeypatch.setenv("APP_LOCAL_SANDBOX_PROVIDER", "vercel")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_cli_concurrency_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
