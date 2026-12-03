@@ -35,6 +35,12 @@ Object.assign(globalThis, {
   MouseEvent: dom.window.MouseEvent,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true,
+  // Radix measures the open tooltip, and jsdom has no ResizeObserver.
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 const { createRoot } = await import("react-dom/client");
@@ -97,7 +103,7 @@ void describe("PlanCalibrationView", () => {
     assert.match(html, /Tune the support bot/);
     assert.match(html, /planCalibration\.kind\.process/);
     assert.match(html, /<bdi[^>]*>claude<\/bdi>/);
-    assert.match(html, /planCalibration\.warning/);
+    assert.doesNotMatch(html, /planCalibration\.warning/);
     assert.match(html, /planCalibration\.start</);
     assert.match(html, /planCalibration\.schedule\.off/);
     assert.match(html, /planCalibration\.schedule\.note/);
@@ -147,6 +153,33 @@ void describe("PlanCalibrationView", () => {
   });
 });
 
+void describe("PlanCalibrationView schedule note", () => {
+  void it("shows the schedule note in a tooltip when the info button gets keyboard focus", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <PlanCalibrationView state={idle} failed={false} {...actions} />
+          </TooltipProvider>,
+        );
+      });
+      const info = container.querySelector<HTMLButtonElement>('button[aria-label="planCalibration.schedule.note"]');
+      assert.ok(info);
+      assert.equal(document.querySelector('[role="tooltip"]'), null);
+      await act(async () => {
+        info.focus();
+      });
+      assert.match(document.querySelector('[role="tooltip"]')?.textContent ?? "", /planCalibration\.schedule\.note/);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});
+
 void describe("PlanCalibrationView start", () => {
   void it("asks for a confirm before it starts", async () => {
     const onStart = mock.fn(() => Promise.resolve("started" as const));
@@ -168,6 +201,7 @@ void describe("PlanCalibrationView start", () => {
       });
       assert.equal(onStart.mock.callCount(), 0);
       assert.match(document.body.innerHTML, /planCalibration\.confirmTitle/);
+      assert.match(document.body.innerHTML, /planCalibration\.warning/);
       const confirm = button("planCalibration.confirm");
       assert.ok(confirm);
       await act(async () => {
