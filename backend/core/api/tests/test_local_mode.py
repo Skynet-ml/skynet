@@ -22,6 +22,8 @@ from ...i18n_en import t_en
 from ...local import plan_share
 from ...local.calibration_state import IN_PROGRESS_KEY, state_path, write_state
 from ...local.cli_probe import clear_probe_cache
+from ...local.cli_sessions import CliSessions
+from ...local.tests.test_cli_sessions import CLAUDE_CHAT, fake_roots, write_claude_session
 from ...local.tests.test_plan_calibration import FakeProcesses, FakeRuns, ProcessInfo, ScriptedPlan, fake_calibrator
 from ...models.blackbox import HOST_CLI_AUTO_KEY, BlackboxProposer
 from ...registry.core import ServiceRegistry
@@ -1459,7 +1461,8 @@ def calibration_client(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[tu
     """Build a client over the plan calibration routes with a fully fake calibrator.
 
     The calibrator's process list, killer, CLI and quota reader are fakes, so
-    no route call here can stop a real process or spend plan usage.
+    no route call here can stop a real process or spend plan usage. The CLI
+    session files live in a temporary home folder.
 
     Args:
         monkeypatch: Pytest fixture used to turn on local mode.
@@ -1483,8 +1486,14 @@ def calibration_client(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[tu
     plan = ScriptedPlan()
     plan.release.clear()
     procs = FakeProcesses([ProcessInfo(pid=20, ppid=1, exe=str(tmp_path / "claude"))])
+    roots = fake_roots(tmp_path / "home")
+    write_claude_session(roots, 20, CLAUDE_CHAT)
     calibrator = fake_calibrator(
-        calibration_settings, plan=plan, procs=procs, runs=FakeRuns([{"id": "run-1", "label": "My run"}])
+        calibration_settings,
+        plan=plan,
+        procs=procs,
+        runs=FakeRuns([{"id": "run-1", "label": "My run"}]),
+        sessions=CliSessions(roots, open_files=lambda pid: []),
     )
     app = FastAPI()
     app.include_router(create_local_plan_calibration_router(calibrator=calibrator))
@@ -1504,6 +1513,7 @@ def test_calibration_status_shows_the_contract_fields(calibration_client: tuple[
     client, _calibration_settings, _plan = calibration_client
 
     body = client.get("/local/plan-calibration").json()
+    session = body["would_stop"][1].pop("session")
 
     assert body == {
         "status": "idle",
@@ -1513,10 +1523,32 @@ def test_calibration_status_shows_the_contract_fields(calibration_client: tuple[
         "next_run_at": None,
         "rates": [],
         "would_stop": [
-            {"kind": "skynet_run", "label": "My run", "pid": None},
+            {"kind": "skynet_run", "label": "My run", "pid": None, "session": None},
             {"kind": "cli_process", "label": "claude", "pid": 20},
         ],
     }
+    assert set(session) == {"title", "message_count", "updated_at", "path"}
+    assert session["title"] == "Fix the bug"
+
+
+def test_calibration_session_chat_reads_only_a_listed_stop(
+    calibration_client: tuple[TestClient, Any, ScriptedPlan],
+) -> None:
+    """The chat route returns a listed CLI stop's chat and 404 for any other pid.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+    """
+    client, _calibration_settings, _plan = calibration_client
+
+    chat = client.get("/local/plan-calibration/sessions/20/chat")
+    other = client.get("/local/plan-calibration/sessions/21/chat")
+
+    assert chat.status_code == 200
+    assert chat.json()["cli"] == "claude"
+    assert chat.json()["total"] == 6
+    assert [message["role"] for message in chat.json()["messages"]][:2] == ["user", "assistant"]
+    assert other.status_code == 404
 
 
 @pytest.mark.parametrize("body", [{}, {"confirm": False}])
@@ -1609,6 +1641,7 @@ def test_calibration_routes_are_404_outside_local_mode(
     assert client.post("/local/plan-calibration/start", json={"confirm": True}).status_code == 404
     assert client.post("/local/plan-calibration/cancel").status_code == 404
     assert client.put("/local/plan-calibration/schedule", json={"interval_days": 7}).status_code == 404
+    assert client.get("/local/plan-calibration/sessions/20/chat").status_code == 404
     assert not plan.called.is_set()
 
 

@@ -54,6 +54,7 @@ from .calibration_state import RUNNING, calibrator_bypass, locked, read_state, s
 from .cli_catalog import CLI_MODELS
 from .cli_probe import CLI_IDS, cli_binary, probe_clis
 from .cli_quota import clear_quota_cache, read_cli_quotas
+from .cli_sessions import CliSessions
 from .plan_share import MODEL_LIMIT_PREFIX, WEEKLY_LIMIT, call_counts, limit_reading
 
 logger = logging.getLogger(__name__)
@@ -333,6 +334,19 @@ def _descendants(procs: Iterable[ProcessInfo], roots: set[int]) -> set[int]:
                 found.add(child)
                 stack.append(child)
     return found
+
+
+def _family(procs: Iterable[ProcessInfo], pid: int) -> list[int]:
+    """Return a process and then its children, which may hold its session file.
+
+    Args:
+        procs: The process list.
+        pid: The process id.
+
+    Returns:
+        ``pid`` first, then every process below it in id order.
+    """
+    return [pid, *sorted(_descendants(procs, {pid}) - {pid})]
 
 
 class QuietMode:
@@ -686,6 +700,8 @@ class CalibrationDeps:
     read_quotas: QuotaReader | None = None
     pairs: Callable[[], list[tuple[str, str]]] | None = None
     own_pid: int | None = None
+    # Without a finder, the preview shows no session summaries and no chat.
+    sessions: CliSessions | None = None
 
 
 def recover_stale(settings: Settings, clock: Clock = _utc_now) -> bool:
@@ -778,14 +794,44 @@ class PlanCalibrator:
         """Preview what quiet mode stops if a calibration starts now.
 
         Returns:
-            ``{kind, label, pid}`` for each active run, then each CLI process.
+            ``{kind, label, pid, session}`` for each active run, then each CLI
+            process. ``session`` is the CLI chat's summary, or ``None``.
         """
-        items = [{"kind": "skynet_run", "label": run["label"], "pid": None} for run in self._deps.runs.list_active()]
-        quiet = self._quiet_mode()
-        items += [
-            {"kind": "cli_process", "label": cli, "pid": proc.pid} for proc, cli in quiet.victims(self._deps.lister())
+        items: list[dict[str, Any]] = [
+            {"kind": "skynet_run", "label": run["label"], "pid": None, "session": None}
+            for run in self._deps.runs.list_active()
         ]
+        procs = self._deps.lister()
+        sessions = self._deps.sessions
+        for proc, cli in self._quiet_mode().victims(procs):
+            summary = sessions.summary(cli, _family(procs, proc.pid)) if sessions is not None else None
+            items.append({"kind": "cli_process", "label": cli, "pid": proc.pid, "session": summary})
+        if sessions is not None:
+            # Each scan holds up to MAX_CHAT_MESSAGES messages; keep only the live sessions' scans.
+            sessions.retain(item["session"]["path"] for item in items if item["session"] is not None)
         return items
+
+    def session_chat(self, pid: int) -> dict[str, Any] | None:
+        """Read the full chat of one CLI process that quiet mode would stop.
+
+        The pid must be in the current preview, so a client can read only
+        the chat of a session that a start would stop.
+
+        Args:
+            pid: The CLI process id from :meth:`would_stop`.
+
+        Returns:
+            The chat from :meth:`CliSessions.chat`, or ``None`` when the pid
+            is not a stop, has no chat file or no finder is set.
+        """
+        sessions = self._deps.sessions
+        if sessions is None:
+            return None
+        procs = self._deps.lister()
+        for proc, cli in self._quiet_mode().victims(procs):
+            if proc.pid == pid:
+                return sessions.chat(cli, _family(procs, pid))
+        return None
 
     def status(self) -> dict[str, Any]:
         """Build the status view.

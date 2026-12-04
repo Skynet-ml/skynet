@@ -10,6 +10,8 @@ them out of the OpenAPI schema.
 - ``POST /local/plan-calibration/cancel`` stops the calibration and opens the gate.
 - ``PUT /local/plan-calibration/schedule`` stores the repeat interval. Setting
   it is the user's consent to the scheduled calibrations.
+- ``GET /local/plan-calibration/sessions/{pid}/chat`` reads the chat of one
+  CLI process that a start would stop. It takes only the pid, never a path.
 """
 
 from __future__ import annotations
@@ -17,12 +19,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ...config import settings
 from ...constants import PAYLOAD_OVERVIEW_NAME
 from ...local.calibration_state import IN_PROGRESS_KEY
+from ...local.cli_sessions import CliSessions
 from ...local.plan_calibration import (
     MAX_INTERVAL_DAYS,
     MIN_INTERVAL_DAYS,
@@ -99,7 +102,9 @@ def build_plan_calibrator(*, job_store: Any, get_worker_ref: Callable[[], Any]) 
     Returns:
         The calibrator; it does nothing until a start.
     """
-    return PlanCalibrator(settings, CalibrationDeps(runs=JobStoreRuns(job_store, get_worker_ref)))
+    return PlanCalibrator(
+        settings, CalibrationDeps(runs=JobStoreRuns(job_store, get_worker_ref), sessions=CliSessions())
+    )
 
 
 def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRouter:
@@ -109,7 +114,7 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
         calibrator: The app's calibrator.
 
     Returns:
-        A FastAPI ``APIRouter`` with the four ``/local/plan-calibration`` routes.
+        A FastAPI ``APIRouter`` with the five ``/local/plan-calibration`` routes.
     """
     router = APIRouter(dependencies=[Depends(require_local_mode)])
 
@@ -175,5 +180,25 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
         del user
         calibrator.set_schedule(body.interval_days)
         return calibrator.status()
+
+    @router.get("/local/plan-calibration/sessions/{pid}/chat", include_in_schema=False)
+    def cli_session_chat(pid: int, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Read the full chat of one CLI process that a start would stop.
+
+        Args:
+            pid: A CLI process id from the ``would_stop`` preview.
+            user: The signed-in local user.
+
+        Returns:
+            The chat from :meth:`PlanCalibrator.session_chat`.
+
+        Raises:
+            HTTPException: 404 when the pid is not a stop or has no chat file.
+        """
+        del user
+        chat = calibrator.session_chat(pid)
+        if chat is None:
+            raise HTTPException(status_code=404)
+        return chat
 
     return router

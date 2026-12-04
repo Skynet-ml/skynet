@@ -3,7 +3,7 @@
 import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
-import { CALIBRATION_POLL_MS, type CalibrationState } from "../lib/calibration";
+import { CALIBRATION_POLL_MS, type CalibrationState, type CliSessionChat } from "../lib/calibration";
 
 // The last state, kept across mounts, so the Budget step and Settings show it at once.
 let lastState: CalibrationState | null = null;
@@ -25,6 +25,13 @@ export async function startCalibration(): Promise<"started" | "busy" | "error"> 
   });
   if (res.status === 409) return "busy";
   return res.ok ? "started" : "error";
+}
+
+/** Read the full chat of a CLI process that a start stops; the backend reads it by pid only. */
+export async function fetchCliSessionChat(pid: number): Promise<CliSessionChat> {
+  const res = await fetchWithAuthRetry(url(`/sessions/${pid}/chat`), { method: "GET" });
+  if (!res.ok) throw new Error(`cli session chat ${res.status}`);
+  return (await res.json()) as CliSessionChat;
 }
 
 /** Stop the running calibration. */
