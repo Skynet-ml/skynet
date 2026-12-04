@@ -1003,6 +1003,28 @@ def test_would_stop_summarizes_each_cli_session_and_reads_only_their_chats(tmp_p
     assert procs.signals == []
 
 
+def test_would_stop_keeps_only_the_scans_of_current_cli_sessions(tmp_path: Path) -> None:
+    """A status call drops the chat scan of a CLI process that is gone."""
+    settings = _settings(tmp_path)
+    roots = fake_roots(tmp_path / "home")
+    first = write_claude_session(roots, 20, CLAUDE_CHAT)
+    record = json.loads((roots.claude / "sessions" / "20.json").read_text())
+    other = "66666666-7777-8888-9999-000000000000"
+    (roots.claude / "sessions" / "30.json").write_text(json.dumps({**record, "pid": 30, "sessionId": other}))
+    second = first.with_name(f"{other}.jsonl")
+    second.write_bytes(first.read_bytes())
+    procs = FakeProcesses([_cli(20, settings.claude_bin), _cli(30, settings.claude_bin)])
+    sessions = CliSessions(roots, open_files=lambda pid: [])
+    calibrator = fake_calibrator(settings, procs=procs, sessions=sessions)
+
+    assert len(calibrator.status()["would_stop"]) == 2
+    assert set(sessions._scans) == {first, second}
+    procs.procs = [_cli(30, settings.claude_bin)]
+
+    assert len(calibrator.status()["would_stop"]) == 1
+    assert set(sessions._scans) == {second}
+
+
 def _running(settings: Settings) -> None:
     """Write a ``running`` calibration state.
 
