@@ -118,11 +118,12 @@ void describe("PlanCalibrationView", () => {
     // The intro sits in the title's "i" tooltip, not under the title.
     assert.match(html, /aria-label="planCalibration\.about"/);
     assert.doesNotMatch(html, /<p[^>]*>planCalibration\.intro/);
-    assert.match(html, /planCalibration\.wouldStop\.title/);
+    // The list has no heading, and a CLI process has its logo card with no kind label.
+    assert.doesNotMatch(html, /planCalibration\.wouldStop\.title/);
     assert.match(html, /planCalibration\.kind\.run/);
     assert.match(html, /Tune the support bot/);
-    assert.match(html, /planCalibration\.kind\.process/);
-    assert.match(html, /<bdi[^>]*>claude<\/bdi>/);
+    assert.doesNotMatch(html, /planCalibration\.kind\.process/);
+    assert.match(html, /role="img" aria-label="subscription\.cli\.claude"/);
     assert.doesNotMatch(html, /planCalibration\.warning/);
     assert.match(html, /planCalibration\.start</);
     assert.match(html, /planCalibration\.schedule\.off/);
@@ -213,12 +214,12 @@ void describe("PlanCalibrationView sessions", () => {
     assert.match(html, /aria-label="planCalibration\.session\.openChat"/);
     // The size, time and file are in the "i" tooltip left of Open chat, not on the card.
     assert.match(html, /aria-label="planCalibration\.session\.details"/);
-    assert.doesNotMatch(html, /planCalibration\.session\.meta|rollout-1\.jsonl/);
+    assert.doesNotMatch(html, /planCalibration\.session\.(messages|updated|file)|rollout-1\.jsonl/);
     assert.ok(html.indexOf("planCalibration.session.details") < html.indexOf("planCalibration.session.openChat"));
     assert.match(html, /planCalibration\.session\.openChat/);
-    // A run and a CLI stop with no chat file stay plain rows.
+    // A run stays a plain row; a CLI stop with no chat file is a card with no Open chat.
     assert.match(html, /Tune the support bot/);
-    assert.match(html, /<bdi[^>]*>claude<\/bdi>/);
+    assert.match(html, /role="img" aria-label="subscription\.cli\.claude"/);
     assert.equal(html.match(/planCalibration\.session\.openChat/g)?.length, 1);
     assert.ok(html.indexOf("Speed up the tests") < html.indexOf("planCalibration.start<"), "Start stays under the list");
   });
@@ -313,7 +314,10 @@ void describe("PlanCalibrationView info tooltips", () => {
       });
       assert.match(await tipFor("planCalibration.about"), /planCalibration\.intro/);
       const details = await tipFor("planCalibration.session.details");
-      assert.match(details, /planCalibration\.session\.meta/);
+      assert.match(details, /Speed up the tests/);
+      assert.match(details, /planCalibration\.session\.messages.*12/);
+      assert.match(details, /planCalibration\.session\.updated/);
+      assert.match(details, /planCalibration\.session\.file/);
       assert.match(details, /\/Users\/me\/\.codex\/sessions\/2026\/11\/20\/rollout-1\.jsonl/);
     } finally {
       await act(async () => root.unmount());
@@ -395,7 +399,7 @@ void describe("PlanCalibrationView start", () => {
     const { onRefresh, dialog } = await pressStart(idle, fresh);
     assert.equal(onRefresh.mock.callCount(), 1);
     assert.ok(dialog, "the confirm opens");
-    assert.match(dialog, /<bdi[^>]*>codex<\/bdi>/);
+    assert.match(dialog, /role="img" aria-label="subscription\.cli\.codex"/);
     assert.doesNotMatch(dialog, /Tune the support bot/);
   });
 

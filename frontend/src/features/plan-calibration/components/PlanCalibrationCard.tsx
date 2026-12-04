@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import { ClaudeCode } from "@lobehub/icons";
 
 import { cliLabel } from "@/features/local-runtime";
@@ -9,7 +9,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ChatText, CheckCircle, CircleNotch, Info, Warning } from "@/shared/ui/icons";
+import { ChatText, CheckCircle, CircleNotch, Clock, File, Info, Warning } from "@/shared/ui/icons";
 import { HarnessLogo } from "@/shared/ui/harness-logo";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
@@ -79,15 +79,30 @@ function CliMark({ label }: { label: string }) {
   );
 }
 
-/** An "i" button that shows its content in a tooltip on hover and keyboard focus. */
+/**
+ * An "i" button that shows its content in a tooltip, styled like the model
+ * details tooltip. It opens on hover, keyboard focus or tap (Radix tooltips
+ * ignore taps, so a click toggles it too).
+ */
 function InfoTip({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  // A mouse click must not close the tooltip its hover just opened.
+  const pointerType = useRef("");
   return (
-    <Tooltip>
+    <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger asChild>
         <button
           type="button"
           aria-label={label}
-          className="inline-flex shrink-0 cursor-default rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onPointerDown={(e) => {
+            pointerType.current = e.pointerType;
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            if (pointerType.current === "touch") setOpen((v) => !v);
+            else setOpen(true);
+          }}
+          className="flex min-h-[44px] w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:size-6"
         >
           <Info className="size-3.5" aria-hidden="true" />
         </button>
@@ -99,31 +114,62 @@ function InfoTip({ label, className, children }: { label: string; className?: st
   );
 }
 
-/** A CLI process with a chat file: its CLI mark and title, an "i" tooltip with its size, time and file, and an icon button that opens the chat. */
-function SessionCard({ stop, session }: { stop: CalibrationStop & { pid: number }; session: CliSessionSummary }) {
+/** The session details as icon, term and value rows, like the model details tooltip. */
+function SessionDetails({ title, session }: { title: string; session: CliSessionSummary }) {
+  const locale = getActiveIntlLocale();
+  const rows = [
+    [ChatText, msg("planCalibration.session.messages"), session.message_count.toLocaleString(locale)],
+    [Clock, msg("planCalibration.session.updated"), formatWhen(session.updated_at, locale) ?? ""],
+    [File, msg("planCalibration.session.file"), session.path],
+  ] as const;
+  return (
+    <>
+      <bdi className="mb-1 block text-center font-medium">{title}</bdi>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+        {rows.map(([Icon, term, value]) => (
+          <Fragment key={term}>
+            <dt className="flex items-center gap-1.5 opacity-70">
+              <Icon className="size-3 shrink-0" aria-hidden="true" />
+              {term}
+            </dt>
+            <dd className="min-w-0 break-all tabular-nums">
+              <bdi dir={Icon === File ? "ltr" : undefined}>{value}</bdi>
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+    </>
+  );
+}
+
+/**
+ * A CLI process as a card with its CLI mark and title. A process with a chat
+ * file also gets an "i" tooltip with its details and a button that opens the chat.
+ */
+function SessionCard({ stop, session }: { stop: CalibrationStop; session: CliSessionSummary | null }) {
   const [open, setOpen] = useState(false);
-  const title = session.title ?? cliName(stop.label);
-  const updated = formatWhen(session.updated_at, getActiveIntlLocale());
+  const title = session?.title ?? cliName(stop.label);
   return (
     <li className="flex items-center gap-3 rounded-md border border-border/60 p-3 text-sm">
       <CliMark label={stop.label} />
       <bdi className="min-w-0 flex-1 truncate font-medium">{title}</bdi>
-      <InfoTip label={msg("planCalibration.session.details")}>
-        <span className="flex flex-col gap-1">
-          <span>{msg("planCalibration.session.meta", { count: session.message_count, time: updated ?? "" })}</span>
-          <bdi dir="ltr" className="break-all font-mono text-[11px] opacity-80">{session.path}</bdi>
-        </span>
-      </InfoTip>
-      {/* An icon button shows its aria-label as a tooltip. */}
-      <Button size="icon-sm" variant="ghost" aria-label={msg("planCalibration.session.openChat")} onClick={() => setOpen(true)}>
-        <ChatText aria-hidden="true" />
-      </Button>
-      <CliSessionChatDialog pid={stop.pid} cli={stop.label} title={title} open={open} onOpenChange={setOpen} />
+      {session && stop.pid !== null && (
+        <>
+          <InfoTip label={msg("planCalibration.session.details")} className="max-w-80 px-2.5 py-2 leading-snug">
+            <SessionDetails title={title} session={session} />
+          </InfoTip>
+          {/* An icon button shows its aria-label as a tooltip. */}
+          <Button size="icon-sm" variant="ghost" aria-label={msg("planCalibration.session.openChat")} onClick={() => setOpen(true)}>
+            <ChatText aria-hidden="true" />
+          </Button>
+          <CliSessionChatDialog pid={stop.pid} cli={stop.label} title={title} open={open} onOpenChange={setOpen} />
+        </>
+      )}
     </li>
   );
 }
 
-/** What a start stops on this Mac: a card for each CLI chat, a plain row for each run and other process. */
+/** What a start stops on this Mac: a card for each CLI process and a plain row for each Skynet run. */
 function StopList({ stops }: { stops: readonly CalibrationStop[] }) {
   if (stops.length === 0) {
     return <p className="text-sm text-muted-foreground">{msg("planCalibration.wouldStop.none")}</p>;
@@ -132,14 +178,12 @@ function StopList({ stops }: { stops: readonly CalibrationStop[] }) {
     <ul className="flex flex-col gap-1.5">
       {stops.map((stop) => {
         const key = `${stop.kind}:${stop.pid ?? stop.label}`;
-        if (stop.kind === "cli_process" && stop.pid !== null && stop.session) {
-          return <SessionCard key={key} stop={{ ...stop, pid: stop.pid }} session={stop.session} />;
+        if (stop.kind === "cli_process") {
+          return <SessionCard key={key} stop={stop} session={stop.session ?? null} />;
         }
         return (
           <li key={key} className="flex items-baseline gap-2 text-sm">
-            <span className="shrink-0 text-muted-foreground">
-              {msg(stop.kind === "skynet_run" ? "planCalibration.kind.run" : "planCalibration.kind.process")}
-            </span>
+            <span className="shrink-0 text-muted-foreground">{msg("planCalibration.kind.run")}</span>
             <bdi className="min-w-0 truncate font-medium">{stop.label}</bdi>
           </li>
         );
@@ -273,7 +317,6 @@ export function PlanCalibrationView({
 
       {state && !running && (
         <div className="flex flex-col gap-3 border-t border-border/60 pt-4">
-          <p className="text-sm font-medium">{msg("planCalibration.wouldStop.title")}</p>
           <StopList stops={state.would_stop} />
           <Button className="w-full" disabled={pending} onClick={() => void review()}>
             {msg("planCalibration.start")}

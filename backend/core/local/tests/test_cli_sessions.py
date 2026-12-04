@@ -417,6 +417,63 @@ def test_codex_session_is_the_rollout_file_its_process_has_open(tmp_path: Path) 
     assert chat["messages"][2]["output"] == "Done"
 
 
+def test_codex_lookup_runs_the_open_files_lookup_once_per_pid_in_the_cache_window(tmp_path: Path) -> None:
+    """Status polls reuse a pid's Codex lookup for 30 s, then look again."""
+    roots = fake_roots(tmp_path)
+    rollout = _codex_rollout(roots)
+    calls: list[int] = []
+    now = [100.0]
+
+    def open_files(pid: int) -> list[str]:
+        calls.append(pid)
+        return [str(rollout)] if pid == 51 else []
+
+    finder = CliSessions(roots, open_files=open_files, clock=lambda: now[0])
+
+    for _ in range(3):
+        assert finder.summary(CODEX, [50, 51]) is not None
+    assert calls == [50, 51]
+    now[0] += 30.0
+    assert finder.summary(CODEX, [50, 51]) is not None
+    assert calls == [50, 51, 50, 51]
+
+
+def test_codex_lookup_looks_again_when_the_cached_rollout_file_is_gone(tmp_path: Path) -> None:
+    """A cached rollout that no longer exists does not stay the session."""
+    roots = fake_roots(tmp_path)
+    rollout = _codex_rollout(roots)
+    calls: list[int] = []
+
+    def open_files(pid: int) -> list[str]:
+        calls.append(pid)
+        return [str(rollout)] if rollout.is_file() else []
+
+    finder = CliSessions(roots, open_files=open_files, clock=lambda: 0.0)
+
+    assert finder.summary(CODEX, [51]) is not None
+    rollout.unlink()
+    assert finder.summary(CODEX, [51]) is None
+    assert calls == [51, 51]
+
+
+def test_claude_blank_texts_are_not_messages(tmp_path: Path) -> None:
+    """User and assistant texts that hold only whitespace do not show or count."""
+    roots = fake_roots(tmp_path)
+    chat_lines = [
+        _user("Fix it"),
+        _assistant({"type": "text", "text": "\n\n"}, {"type": "text", "text": "Done."}),
+        _user("   "),
+        _user([{"type": "text", "text": " \t"}]),
+    ]
+    write_claude_session(roots, 41, chat_lines)
+
+    chat = CliSessions(roots, open_files=lambda pid: []).chat(CLAUDE, [41])
+
+    assert chat is not None
+    assert chat["total"] == 2
+    assert [(m["role"], m["text"]) for m in chat["messages"]] == [("user", "Fix it"), ("assistant", "Done.")]
+
+
 def test_codex_open_file_outside_the_sessions_folder_is_ignored(tmp_path: Path) -> None:
     """An open rollout-named file outside ``~/.codex/sessions`` is never read."""
     roots = fake_roots(tmp_path)

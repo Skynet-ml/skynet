@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -44,6 +45,8 @@ MAX_TEXT_CHARS = 20_000
 MAX_TOOL_CHARS = 4_000
 MAX_TITLE_CHARS = 80
 _LSOF_TIMEOUT_SECONDS = 5.0
+# The status poll runs every few seconds; this keeps lsof to one call per pid in this window.
+OPEN_FILES_TTL_SECONDS = 30.0
 _CLAUDE_SKIP_FLAGS = ("isMeta", "isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly")
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
@@ -289,7 +292,8 @@ def _claude_messages(record: dict[str, Any]) -> list[dict[str, Any]]:
         return []
     content = message.get("content")
     if isinstance(content, str):
-        return [] if kind == "user" and _is_noise(content) else [_text_message(kind, content)]
+        blank = not content.strip() or (kind == "user" and _is_noise(content))
+        return [] if blank else [_text_message(kind, content)]
     if not isinstance(content, list):
         return []
     found: list[dict[str, Any]] = []
@@ -298,8 +302,9 @@ def _claude_messages(record: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         block_type = block.get("type")
         if block_type == "text" and isinstance(block.get("text"), str):
-            if not (kind == "user" and _is_noise(block["text"])):
-                found.append(_text_message(kind, block["text"]))
+            text = block["text"]
+            if text.strip() and not (kind == "user" and _is_noise(text)):
+                found.append(_text_message(kind, text))
         elif block_type == "tool_use":
             found.append(_tool_call(str(block.get("id") or ""), str(block.get("name") or ""), block.get("input")))
         elif block_type == "tool_result":
@@ -446,16 +451,24 @@ def _keep(message: dict[str, Any], scan: _Scan) -> None:
 class CliSessions:
     """Find each CLI process's session and read its summary and chat."""
 
-    def __init__(self, roots: SessionRoots | None = None, open_files: OpenFiles = lsof_open_files) -> None:
-        """Bind the finder to its roots and its open-files lookup.
+    def __init__(
+        self,
+        roots: SessionRoots | None = None,
+        open_files: OpenFiles = lsof_open_files,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Bind the finder to its roots, its open-files lookup and its clock.
 
         Args:
             roots: The CLI home folders; the real ones by default.
             open_files: Lists the files a process has open.
+            clock: Monotonic seconds, for the Codex lookup cache.
         """
         self._roots = roots or default_roots()
         self._open_files = open_files
+        self._clock = clock
         self._scans: dict[Path, _Scan] = {}
+        self._codex_found: dict[int, tuple[float, CliSession | None]] = {}
         self._lock = threading.Lock()
 
     def _claude(self, pid: int) -> CliSession | None:
@@ -489,6 +502,27 @@ class CliSessions:
         return None
 
     def _codex(self, pid: int) -> CliSession | None:
+        """Find a Codex process's rollout file, with a short per-pid cache.
+
+        Args:
+            pid: The process id.
+
+        Returns:
+            The session, or ``None`` when it has no rollout file open.
+        """
+        now = self._clock()
+        with self._lock:
+            for old in [key for key, (at, _) in self._codex_found.items() if now - at >= OPEN_FILES_TTL_SECONDS]:
+                del self._codex_found[old]
+            cached = self._codex_found.get(pid)
+        if cached is not None and (cached[1] is None or cached[1].path.is_file()):
+            return cached[1]
+        session = self._codex_open_rollout(pid)
+        with self._lock:
+            self._codex_found[pid] = (now, session)
+        return session
+
+    def _codex_open_rollout(self, pid: int) -> CliSession | None:
         """Find the rollout file a Codex process has open.
 
         Args:
