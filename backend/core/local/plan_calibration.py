@@ -806,6 +806,9 @@ class PlanCalibrator:
         for proc, cli in self._quiet_mode().victims(procs):
             summary = sessions.summary(cli, _family(procs, proc.pid)) if sessions is not None else None
             items.append({"kind": "cli_process", "label": cli, "pid": proc.pid, "session": summary})
+        if sessions is not None:
+            # Each scan holds up to MAX_CHAT_MESSAGES messages; keep only the live sessions' scans.
+            sessions.retain(item["session"]["path"] for item in items if item["session"] is not None)
         return items
 
     def session_chat(self, pid: int) -> dict[str, Any] | None:

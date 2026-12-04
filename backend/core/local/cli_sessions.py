@@ -26,7 +26,7 @@ import json
 import re
 import subprocess
 import threading
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -43,8 +43,6 @@ MAX_TEXT_CHARS = 20_000
 # Tool inputs and outputs longer than this are clipped.
 MAX_TOOL_CHARS = 4_000
 MAX_TITLE_CHARS = 80
-# Each scan keeps up to MAX_CHAT_MESSAGES messages, so only the newest files stay cached.
-MAX_SCANS = 16
 _LSOF_TIMEOUT_SECONDS = 5.0
 _CLAUDE_SKIP_FLAGS = ("isMeta", "isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly")
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -457,7 +455,7 @@ class CliSessions:
         """
         self._roots = roots or default_roots()
         self._open_files = open_files
-        self._scans: OrderedDict[Path, _Scan] = OrderedDict()
+        self._scans: dict[Path, _Scan] = {}
         self._lock = threading.Lock()
 
     def _claude(self, pid: int) -> CliSession | None:
@@ -567,9 +565,6 @@ class CliSessions:
             if scan is None or size < scan.offset:
                 scan = _Scan()
                 self._scans[session.path] = scan
-            self._scans.move_to_end(session.path)
-            while len(self._scans) > MAX_SCANS:
-                self._scans.popitem(last=False)
             with session.path.open("rb") as chat:
                 chat.seek(scan.offset)
                 # Line by line, so a large first scan never holds the whole file.
@@ -578,6 +573,17 @@ class CliSessions:
                     for message in messages(record):
                         _keep(message, scan)
             return scan
+
+    def retain(self, paths: Iterable[str]) -> None:
+        """Drop the scans of chat files that no current CLI process uses.
+
+        Args:
+            paths: The chat files to keep, as summary ``path`` values.
+        """
+        keep = {Path(path) for path in paths}
+        with self._lock:
+            for path in [path for path in self._scans if path not in keep]:
+                del self._scans[path]
 
     def _card(self, session: CliSession, scan: _Scan) -> dict[str, Any]:
         """Build a session's card fields from its up-to-date scan.

@@ -288,16 +288,19 @@ def test_chat_reads_only_new_lines_and_joins_a_late_tool_result(tmp_path: Path) 
     assert first["messages"][1]["output"] is None
 
 
-def test_only_the_newest_scans_stay_cached(tmp_path: Path, monkeypatch: Any) -> None:
-    """The finder keeps at most MAX_SCANS scans and drops the one used least recently."""
-    monkeypatch.setattr(cli_sessions, "MAX_SCANS", 2)
+def test_retain_drops_the_scans_of_other_files(tmp_path: Path) -> None:
+    """Only the scans of the kept chat files stay cached, and a dropped file reads again from the start."""
     roots = fake_roots(tmp_path)
     files = {pid: _write_lines(roots.codex / "sessions" / f"rollout-{pid}.jsonl", []) for pid in (1, 2, 3)}
     finder = CliSessions(roots, open_files=lambda pid: [str(files[pid])])
-    for pid in (1, 2, 1, 3):
+    for pid in (1, 2, 3):
         assert finder.summary(CODEX, [pid]) is not None
 
-    assert list(finder._scans) == [files[1], files[3]]
+    finder.retain([str(files[1]), str(files[3])])
+
+    assert set(finder._scans) == {files[1], files[3]}
+    assert finder.summary(CODEX, [2]) is not None
+    assert files[2] in finder._scans
 
 
 def test_tool_calls_without_an_id_do_not_take_each_other_s_results(tmp_path: Path) -> None:
