@@ -326,6 +326,46 @@ void describe("PlanCalibrationView info tooltips", () => {
   });
 });
 
+void describe("PlanCalibrationView info tap", () => {
+  void it("opens the tooltip on a first tap and closes it on a second tap", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    // A browser commits the pointerdown before the click runs, so each event gets its own act.
+    const tap = async (button: HTMLButtonElement) => {
+      await act(async () => {
+        const down = new dom.window.MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+        Object.defineProperty(down, "pointerType", { value: "touch" });
+        button.dispatchEvent(down);
+      });
+      await act(async () => {
+        dom.window.document.dispatchEvent(new dom.window.MouseEvent("pointerup", { bubbles: true }));
+      });
+      await act(async () => {
+        button.click();
+      });
+    };
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <PlanCalibrationView state={idle} failed={false} {...actions} />
+          </TooltipProvider>,
+        );
+      });
+      const info = container.querySelector<HTMLButtonElement>('button[aria-label="planCalibration.about"]');
+      assert.ok(info);
+      await tap(info);
+      assert.match(document.querySelector('[role="tooltip"]')?.textContent ?? "", /planCalibration\.intro/);
+      await tap(info);
+      assert.equal(document.querySelector('[role="tooltip"]'), null);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});
+
 void describe("PlanCalibrationView start", () => {
   void it("asks for a confirm before it starts", async () => {
     const onStart = mock.fn(() => Promise.resolve("started" as const));

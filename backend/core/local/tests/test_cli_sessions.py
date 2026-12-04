@@ -425,6 +425,14 @@ def test_codex_lookup_runs_the_open_files_lookup_once_per_pid_in_the_cache_windo
     now = [100.0]
 
     def open_files(pid: int) -> list[str]:
+        """Record the lookup and list the pid's open files.
+
+        Args:
+            pid: The process id.
+
+        Returns:
+            The rollout file for pid 51, else nothing.
+        """
         calls.append(pid)
         return [str(rollout)] if pid == 51 else []
 
@@ -445,6 +453,14 @@ def test_codex_lookup_looks_again_when_the_cached_rollout_file_is_gone(tmp_path:
     calls: list[int] = []
 
     def open_files(pid: int) -> list[str]:
+        """Record the lookup and list the rollout file while it exists.
+
+        Args:
+            pid: The process id.
+
+        Returns:
+            The rollout file, or nothing after it is deleted.
+        """
         calls.append(pid)
         return [str(rollout)] if rollout.is_file() else []
 

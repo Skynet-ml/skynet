@@ -88,6 +88,8 @@ function InfoTip({ label, className, children }: { label: string; className?: st
   const [open, setOpen] = useState(false);
   // A mouse click must not close the tooltip its hover just opened.
   const pointerType = useRef("");
+  // Radix closes an open tooltip on pointerdown, before the click, so the tap reads the state from before.
+  const wasOpen = useRef(false);
   return (
     <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger asChild>
@@ -96,10 +98,11 @@ function InfoTip({ label, className, children }: { label: string; className?: st
           aria-label={label}
           onPointerDown={(e) => {
             pointerType.current = e.pointerType;
+            wasOpen.current = open;
           }}
           onClick={(e) => {
             e.preventDefault();
-            if (pointerType.current === "touch") setOpen((v) => !v);
+            if (pointerType.current === "touch") setOpen(!wasOpen.current);
             else setOpen(true);
           }}
           className="flex min-h-[44px] w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:size-6"
