@@ -4010,7 +4010,7 @@
   "planCalibration.session.loading": "Загрузка чата…",
   "planCalibration.session.loadFailed": "Не удалось загрузить чат. Возможно, сеанс завершился.",
   "planCalibration.session.empty": "В этом чате пока нет сообщений.",
-  "planCalibration.session.capped": "Показаны последние {shown} из {total} сообщений.",
+  "planCalibration.session.capped": "Показаны последние {shown} из {total, plural, one {# сообщения} other {# сообщений}}.",
   "planCalibration.session.clipped": "Сокращено",
   "planCalibration.session.toolFailed": "Вызов инструмента не удался",
   "planCalibration.session.input": "Ввод",

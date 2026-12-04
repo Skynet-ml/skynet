@@ -26,7 +26,7 @@ import json
 import re
 import subprocess
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -43,6 +43,8 @@ MAX_TEXT_CHARS = 20_000
 # Tool inputs and outputs longer than this are clipped.
 MAX_TOOL_CHARS = 4_000
 MAX_TITLE_CHARS = 80
+# Each scan keeps up to MAX_CHAT_MESSAGES messages, so only the newest files stay cached.
+MAX_SCANS = 16
 _LSOF_TIMEOUT_SECONDS = 5.0
 _CLAUDE_SKIP_FLAGS = ("isMeta", "isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly")
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -454,7 +456,7 @@ class CliSessions:
         """
         self._roots = roots or default_roots()
         self._open_files = open_files
-        self._scans: dict[Path, _Scan] = {}
+        self._scans: OrderedDict[Path, _Scan] = OrderedDict()
         self._lock = threading.Lock()
 
     def _claude(self, pid: int) -> CliSession | None:
@@ -564,6 +566,9 @@ class CliSessions:
             if scan is None or size < scan.offset:
                 scan = _Scan()
                 self._scans[session.path] = scan
+            self._scans.move_to_end(session.path)
+            while len(self._scans) > MAX_SCANS:
+                self._scans.popitem(last=False)
             with session.path.open("rb") as chat:
                 chat.seek(scan.offset)
                 # Line by line, so a large first scan never holds the whole file.
@@ -573,6 +578,29 @@ class CliSessions:
                         _keep(message, scan)
             return scan
 
+    def _card(self, session: CliSession, scan: _Scan) -> dict[str, Any]:
+        """Build a session's card fields from its up-to-date scan.
+
+        Args:
+            session: The session.
+            scan: Its scan from :meth:`_scan`.
+
+        Returns:
+            ``{title, message_count, updated_at, path}``, where ``path`` is
+            the chat file.
+
+        Raises:
+            OSError: The chat file is gone.
+        """
+        updated = datetime.fromtimestamp(session.path.stat().st_mtime, UTC).isoformat()
+        title = session.name or scan.title or self._codex_title(scan.session_id) or scan.first_user
+        return {
+            "title": _one_line(title, MAX_TITLE_CHARS) if title else None,
+            "message_count": scan.count,
+            "updated_at": updated,
+            "path": str(session.path),
+        }
+
     def summary(self, cli: str, pids: Sequence[int]) -> dict[str, Any] | None:
         """Summarize a CLI process's chat for its card.
 
@@ -581,24 +609,15 @@ class CliSessions:
             pids: The process and its children, as for :meth:`locate`.
 
         Returns:
-            ``{title, message_count, updated_at, path}``, where ``path`` is
-            the chat file; ``None`` without a chat file.
+            The fields of :meth:`_card`; ``None`` without a chat file.
         """
         session = self.locate(cli, pids)
         if session is None:
             return None
         try:
-            scan = self._scan(session)
-            updated = datetime.fromtimestamp(session.path.stat().st_mtime, UTC).isoformat()
+            return self._card(session, self._scan(session))
         except OSError:
             return None
-        title = session.name or scan.title or self._codex_title(scan.session_id) or scan.first_user
-        return {
-            "title": _one_line(title, MAX_TITLE_CHARS) if title else None,
-            "message_count": scan.count,
-            "updated_at": updated,
-            "path": str(session.path),
-        }
 
     def chat(self, cli: str, pids: Sequence[int]) -> dict[str, Any] | None:
         """Read a CLI process's full chat as normalized messages.
@@ -618,14 +637,12 @@ class CliSessions:
         session = self.locate(cli, pids)
         if session is None:
             return None
-        summary = self.summary(cli, pids)
-        if summary is None:
+        try:
+            scan = self._scan(session)
+            summary = self._card(session, scan)
+        except OSError:
             return None
         with self._lock:
-            # summary() just brought this scan up to date.
-            scan = self._scans.get(session.path)
-            if scan is None:
-                return None
             # Copies, so a later scan that joins a tool result cannot change the reply.
             kept = [dict(message) for message in scan.kept]
             total = scan.count
