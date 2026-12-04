@@ -5,13 +5,14 @@ import { useState } from "react";
 import { cliLabel } from "@/features/local-runtime";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { CheckCircle, CircleNotch, Info, Warning } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { Button } from "@/shared/ui/primitives/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { Segmented } from "@/shared/ui/segmented";
 import {
   cancelCalibration,
@@ -199,20 +200,33 @@ export function PlanCalibrationView({
         <div className="flex flex-col gap-3 border-t border-border/60 pt-4">
           <p className="text-sm font-medium">{msg("planCalibration.wouldStop.title")}</p>
           <StopList stops={state.would_stop} />
-          <InlineWarningRow message={msg("planCalibration.warning")} />
-          <div>
-            <Button size="sm" disabled={pending} onClick={() => void review()}>
-              {msg("planCalibration.start")}
-            </Button>
-          </div>
+          <Button className="w-full" disabled={pending} onClick={() => void review()}>
+            {msg("planCalibration.start")}
+          </Button>
         </div>
       )}
 
       {state && (
         <div className="flex flex-col gap-2 border-t border-border/60 pt-4">
-          <p className="text-sm font-medium">
-            {msg("planCalibration.schedule.label")}
-          </p>
+          <div className="flex items-center gap-1.5">
+            <p className="text-sm font-medium">
+              {msg("planCalibration.schedule.label")}
+            </p>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={msg("planCalibration.schedule.note")}
+                  className="inline-flex cursor-default rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Info className="size-3.5" aria-hidden="true" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top" className="max-w-64 text-center leading-relaxed" dir={getActiveDir()}>
+                {msg("planCalibration.schedule.note")}
+              </TooltipContent>
+            </Tooltip>
+          </div>
           <Segmented
             value={scheduleValue(state.interval_days)}
             onChange={(value) =>
@@ -228,10 +242,6 @@ export function PlanCalibrationView({
           {state.interval_days !== null && nextTime && (
             <p className="text-xs text-muted-foreground">{msg("planCalibration.schedule.next", { time: nextTime })}</p>
           )}
-          <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-            <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-            {msg("planCalibration.schedule.note")}
-          </p>
         </div>
       )}
 
