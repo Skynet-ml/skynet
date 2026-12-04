@@ -81,7 +81,8 @@ def lsof_open_files(pid: int) -> list[str]:
     """
     try:
         out = subprocess.run(
-            ["lsof", "-p", str(pid), "-Fn"],
+            # -n and -P skip host and port name lookups, which can wait on DNS.
+            ["lsof", "-n", "-P", "-p", str(pid), "-Fn"],
             capture_output=True,
             text=True,
             check=False,
@@ -479,12 +480,12 @@ class CliSessions:
         cwd = record.get("cwd") if isinstance(record.get("cwd"), str) else None
         name = record.get("name") if isinstance(record.get("name"), str) else None
         projects = self._roots.claude / "projects"
-        candidates = []
         if cwd:
-            candidates.append(projects / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{session_id}.jsonl")
+            path = projects / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{session_id}.jsonl"
+            if path.is_file() and _inside(path, projects):
+                return CliSession(CLAUDE, path, name, session_id)
         # The folder name rule is Claude's and may change; the session id is unique.
-        candidates += sorted(projects.glob(f"*/{session_id}.jsonl"))
-        for path in candidates:
+        for path in sorted(projects.glob(f"*/{session_id}.jsonl")):
             if path.is_file() and _inside(path, projects):
                 return CliSession(CLAUDE, path, name, session_id)
         return None

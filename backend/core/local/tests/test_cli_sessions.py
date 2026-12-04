@@ -425,13 +425,15 @@ def test_codex_open_file_outside_the_sessions_folder_is_ignored(tmp_path: Path) 
 
 
 def test_lsof_open_files_reads_the_name_lines(monkeypatch: Any) -> None:
-    """The lsof lookup keeps only the path lines of its field output."""
+    """The lsof lookup skips name lookups and keeps only the path lines of its output."""
 
     class Done:
         """A finished ``lsof`` run."""
 
         stdout = "p51\nfcwd\nn/Users/me\nf12\nn/Users/me/.codex/sessions/rollout-1.jsonl\n"
 
-    monkeypatch.setattr(cli_sessions.subprocess, "run", lambda *args, **kwargs: Done())
+    commands: list[list[str]] = []
+    monkeypatch.setattr(cli_sessions.subprocess, "run", lambda command, **kwargs: commands.append(command) or Done())
 
     assert cli_sessions.lsof_open_files(51) == ["/Users/me", "/Users/me/.codex/sessions/rollout-1.jsonl"]
+    assert commands == [["lsof", "-n", "-P", "-p", "51", "-Fn"]]
