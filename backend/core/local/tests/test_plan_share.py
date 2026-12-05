@@ -597,6 +597,27 @@ def _calibrated_rates(settings: Settings, entries: list[dict[str, Any]], ratios:
     calibration_state.write_state(path, {"status": "done", "rates": rates, "kind_ratios": {"codex": ratios}})
 
 
+@pytest.mark.parametrize("bad", [None, "0.2", True, float("nan"), float("inf")])
+def test_a_saved_ratio_that_is_not_a_finite_number_meters_at_the_heaviest_weight(tmp_path, bad: Any) -> None:
+    """A bad saved ratio counts as 1, so the seed can only meter high, and it never raises.
+
+    Args:
+        tmp_path: Pytest fixture.
+        bad: The saved input ratio.
+    """
+    settings = _settings(tmp_path)
+    _calibrated_rates(
+        settings,
+        [{"model": "openai/gpt-5.5", "percent_per_million_tokens": 100.0, "method": "kinds", "error_bound": 0.0}],
+        {**_RATIOS, "input": bad},
+    )
+
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.5"]) == (
+        pytest.approx(1e-4),
+        {**_RATIOS, "input": 1.0},
+    )
+
+
 @pytest.mark.parametrize(("total_rate", "expected"), [(120.0, 1.25e-4), (300.0, 3e-4)])
 def test_a_fallback_over_mixed_methods_seeds_a_total_rate_that_draws_at_least_as_much(
     tmp_path, total_rate: float, expected: float

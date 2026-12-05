@@ -379,7 +379,9 @@ def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object, prior: Mapping[s
         prior: The CLI's prior kind ratios.
 
     Returns:
-        The ratios of a ``kinds`` rate, or ``None`` for a rate that counts every token the same.
+        The ratios of a ``kinds`` rate, or ``None`` for a rate that counts every
+        token the same. A saved ratio that is not a finite number counts as 1,
+        the heaviest a kind weighs, so a bad file can only meter high.
     """
     if entry.get("method") != KINDS_METHOD:
         return None
@@ -387,4 +389,9 @@ def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object, prior: Mapping[s
     saved = own if isinstance(own, dict) else cli_ratios
     if not isinstance(saved, dict):
         return None
-    return {key: max(float(value), float(prior.get(key, 0.0))) for key, value in saved.items()}
+    return {
+        key: max(float(value), float(prior.get(key, 0.0)))
+        if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+        else 1.0
+        for key, value in saved.items()
+    }

@@ -783,6 +783,30 @@ def test_a_saved_zero_ratio_does_not_stick(tmp_path: Path, monkeypatch: pytest.M
     assert state["kind_ratios"]["claude"]["cache_read"] == pytest.approx(TRUE_RATIOS["cache_read"], rel=0.5)
 
 
+def test_the_size_counts_the_tokens_since_the_last_reading_once() -> None:
+    """With 200 tokens after the last reading, the value lies in [11.2, 11.3], so the tick is 750 tokens away.
+
+    One probe call of 700 weighted tokens fits before it; counting the 200
+    tokens twice would put the estimate at 11.35 and pick a tiny call.
+    """
+    track = plan_calibration._LimitTrack(1.0)
+    output = np.array([0.0, 0.0, 0.0, 1.0])
+    track.segments = [[plan_calibration._Edge(11.0, 50 * output, 50 * output)]]
+    track._prev = (11.0, 0 * output, 100 * output)
+
+    size = plan_calibration._next_size(
+        track,
+        [],
+        weights=output,
+        cum=300 * output,
+        chain=1.0,
+        call_weight=700.0,
+        prior_rate=1e-3,
+    )
+
+    assert size == "single"
+
+
 def test_the_cache_probe_starts_at_the_output_probes_last_edge() -> None:
     """The cache probe pairs from the output probe's last edge, so it needs no new first edge."""
     plan = ScriptedPlan(inline=True)

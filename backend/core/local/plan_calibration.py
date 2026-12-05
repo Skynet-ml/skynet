@@ -1013,7 +1013,7 @@ def _next_size(
     last = edges[-1]
     after_edge = float((cum - last.position) @ weights)
     low = max(last_used + since_reading, last.value + rate * (after_edge - float(last.half @ weights)))
-    high = min(last_used + track.step, last.value + rate * (after_edge + float(last.half @ weights))) + since_reading
+    high = min(last_used + track.step + since_reading, last.value + rate * (after_edge + float(last.half @ weights)))
     if low > high:
         # The tick is late, so the rate is too high to place it; probe calls
         # keep the next edge narrow without a long run of tiny calls.
