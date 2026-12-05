@@ -35,7 +35,7 @@ from .. import config
 from ..config import Settings
 from ..local.cli_catalog import CliProvider, RetiredEffort, cli_efforts, cli_fast, cli_model_arg, current_cli_slug
 from ..local.cli_probe import read_cli_limits, write_cli_limit
-from .budgets import BudgetInsufficientError, BudgetUnreconciledError
+from .budgets import BudgetInsufficientError, BudgetSnapshot, BudgetUnreconciledError
 from .cli_runners import RUNNERS, CliCompletion, CliRunError, SubscriptionRateLimitedError
 from .model_dispatch import ModelHTTPResult
 from .openrouter_prices import TokenPrices
@@ -213,6 +213,9 @@ def model_list_prices(runtime: BudgetRuntime | None, settings: Settings, model: 
 def usage_list_usd(model: str, usage: Mapping[str, Any], prices: TokenPrices | None) -> Decimal:
     """Price one CLI call's usage at list price, with each cache kind at its own rate.
 
+    1-hour cache writes of an Anthropic model cost 2x the snapshot's input rate, Anthropic's 1-hour
+    write price. Other models' 1-hour writes cost the 5-minute write rate.
+
     Args:
         model: OpenRouter catalog slug.
         usage: The call's usage: ``prompt_tokens`` (cache tokens included),
@@ -225,19 +228,27 @@ def usage_list_usd(model: str, usage: Mapping[str, Any], prices: TokenPrices | N
     """
     if prices is None:
         return Decimal(0)
-    writes = sum(
-        int(usage.get(key) or 0) for key in ("cache_write_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens")
-    )
+    prompt = int(usage.get("prompt_tokens") or 0)
+    read = int(usage.get("cache_read_tokens") or 0)
+    writes = sum(int(usage.get(key) or 0) for key in ("cache_write_tokens", "cache_write_5m_tokens"))
+    write_1h = min(int(usage.get("cache_write_1h_tokens") or 0), max(0, prompt - read - writes))
+    anthropic = model.startswith("anthropic/") or model.rsplit("/", 1)[-1].startswith("claude")
+    long_rate = 2 * prices.prompt if write_1h and anthropic else None
     cost = usage_cost_usd(
         ModelUsage(
             model=model,
-            input_tokens=int(usage.get("prompt_tokens") or 0),
+            input_tokens=prompt,
             output_tokens=int(usage.get("completion_tokens") or 0),
-            cache_read_tokens=int(usage.get("cache_read_tokens") or 0),
-            cache_write_tokens=writes,
+            cache_read_tokens=read,
+            cache_write_tokens=writes if long_rate is not None else writes + write_1h,
         ),
         prices,
     )
+    if long_rate is not None:
+        # The listing has only the 5-minute write rate, and a 1-hour write costs more. The rate comes from the
+        # price snapshot, not a table lookup, so the meter stays at the run's frozen prices. usage_cost_usd
+        # priced the 1-hour writes as plain input, so only the rest of their rate is added here.
+        cost += write_1h * (long_rate - prices.prompt)
     return Decimal(str(cost))
 
 
@@ -270,10 +281,13 @@ def metered_call(
 ) -> Any:
     """Run one subscription call under the run budget, at list price.
 
-    The call reserves its estimate, cut to the room left under a capped
-    limit. It settles its list price up to that reservation. A larger price
-    settles the rest as more operations, up to the limit; when the settled
-    spend reaches the limit, the run stops, so a run goes at most one call past its limit.
+    The call reserves its estimate, cut to the settled room left under a
+    capped limit. Another lane's in-flight call holds part of that room only
+    until it settles, so the reservation waits for it, and reads the room
+    again when that settle shrinks it. The call settles its list price up to
+    its reservation. A larger price settles the rest as more operations, up
+    to the limit; when the settled spend reaches the limit, the run stops, so
+    a run goes at most one call past its limit.
 
     Args:
         runtime: The run's spending authority.
@@ -289,45 +303,87 @@ def metered_call(
     Returns:
         The call's value.
     """
-    room = _room_usd(runtime, policy)
-    # An empty room keeps the full estimate, so the reservation refuses and stops the run.
-    bound = estimate_usd if room is None or room <= 0 else min(estimate_usd, room)
-    quote = operation_quote(quote_request, bound, policy, {**quote_evidence, "estimate_usd": str(estimate_usd)})
     spent: dict[str, Decimal] = {}
     model = quote_evidence.get("model")
+    while True:
+        budget = runtime.service.get(runtime.budget_id, runtime.username)
+        room = _room_usd(budget, runtime, policy)
+        # An empty room keeps the full estimate, so the reservation refuses and stops the run.
+        bound = estimate_usd if room is None or room <= 0 else min(estimate_usd, room)
+        quote = operation_quote(quote_request, bound, policy, {**quote_evidence, "estimate_usd": str(estimate_usd)})
 
-    def send() -> PaidResult[Any]:
-        """Run the call and settle its list price up to the reservation."""
-        nonlocal model
-        value, actual, evidence = run()
-        spent["actual"] = actual
-        model = evidence.get("model") or model
-        return PaidResult(value=value, provider_usd=min(actual, bound), evidence=evidence)
+        def send(bound: Decimal = bound) -> PaidResult[Any]:
+            """Run the call and settle its list price up to the reservation.
 
-    value = runtime.execute(
-        quote, policy, send, operation_key=operation_key, cost_kind="model", role=role, attempt=attempt
-    )
+            Args:
+                bound: This attempt's reservation in USD, bound now so a later loop pass cannot change it.
+
+            Returns:
+                The call's value, with its list price cut to ``bound``.
+            """
+            nonlocal model
+            value, actual, evidence = run()
+            spent["actual"] = actual
+            model = evidence.get("model") or model
+            return PaidResult(value=value, provider_usd=min(actual, bound), evidence=evidence)
+
+        try:
+            value = runtime.execute(
+                quote,
+                policy,
+                send,
+                operation_key=operation_key,
+                cost_kind="model",
+                role=role,
+                attempt=attempt,
+                latch=False,
+            )
+        except BudgetInsufficientError as error:
+            # The reservation waited for another lane's call, and that call's settle left less room than the
+            # bound. With new settled spend the room is read again; with none the refusal is final.
+            if room is not None and room > 0 and _settled_moved(runtime, budget):
+                continue
+            raise runtime.latch_refusal(error) from error
+        break
     overage = spent.get("actual", Decimal(0)) - bound
     if overage > 0:
         _settle_overage(runtime, policy, overage, operation_key=operation_key, role=role, attempt=attempt, model=model)
     return value
 
 
-def _room_usd(runtime: BudgetRuntime, policy: ChargePolicy) -> Decimal | None:
-    """Return the list-price room left under the run's limit.
+def _room_usd(budget: BudgetSnapshot, runtime: BudgetRuntime, policy: ChargePolicy) -> Decimal | None:
+    """Return the list-price room that settled spend leaves under the run's limit.
+
+    Other lanes' in-flight reservations do not count: they hold the room only until they settle, and
+    the reservation waits for them (SKY-1144).
 
     Args:
+        budget: The run's budget, read just before the reservation.
         runtime: The run's spending authority.
         policy: The subscription charge policy.
 
     Returns:
         The room in USD, or ``None`` for an uncapped budget.
     """
-    snapshot = runtime.service.get(runtime.budget_id, runtime.username)
-    if snapshot.uncapped:
+    if budget.uncapped:
         return None
     # The ledger keeps the runtime's kept cents out of every reservation, as the overage does.
-    return max(Decimal(0), Decimal(snapshot.available_cents - runtime.keep_cents)) * policy.cent_usd
+    return (
+        max(Decimal(0), Decimal(budget.total_cents) - budget.limit_spent_cents - runtime.keep_cents) * policy.cent_usd
+    )
+
+
+def _settled_moved(runtime: BudgetRuntime, budget: BudgetSnapshot) -> bool:
+    """Tell whether another lane settled spend after ``budget`` was read.
+
+    Args:
+        runtime: The run's spending authority.
+        budget: The earlier read of the run's budget.
+
+    Returns:
+        True when the settled spend against the limit changed since that read.
+    """
+    return runtime.service.get(runtime.budget_id, runtime.username).limit_spent_cents != budget.limit_spent_cents
 
 
 def _settle_overage(

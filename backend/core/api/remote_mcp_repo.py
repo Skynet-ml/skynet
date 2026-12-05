@@ -107,6 +107,7 @@ from .routers.submissions import (
     run_budget_uncapped,
     staged_repo_cases,
     submit_repo_payload,
+    takes_no_lease,
 )
 from .routers.wizard_preflight import checked_preflight, localize_preflight
 from .submission_idempotency import resolve_submission_replay_keys
@@ -1014,10 +1015,11 @@ def review_draft(
         issues.append(str(error))
     # A capped run takes its budget in leases, so the limit needs at least one lease. A setup check
     # that bills the balance takes none of the limit; one that bills the limit spends up to the floor
-    # and must keep one lease for the run, as submit requires (SKY-925). A local run with a limit is
-    # capped too, so submit asks it for one lease (SKY-1144). A judge session charges each scored call
-    # directly and takes no lease (SKY-923).
-    if judge_session:
+    # and must keep one lease for the run, as submit requires (SKY-925). A local BYOK run with a limit
+    # takes leases too, so submit asks it for one lease. A local subscription run settles each call on
+    # the limit with no lease (SKY-1144), and a judge session charges each scored call directly and
+    # takes no lease (SKY-923).
+    if judge_session or takes_no_lease(request.reflection_model_settings.token_source, request.token_source):
         minimum = floor
     elif settings.local_mode or bills_setup_from_wallet(job_store.engine, user.username):
         minimum = max(floor, CHUNK_CENTS)

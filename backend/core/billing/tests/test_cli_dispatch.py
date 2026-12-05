@@ -77,7 +77,8 @@ def test_chat_completion_has_the_openai_shape_and_list_price(tmp_path: Path) -> 
     usage = body["usage"]
     prompt_tokens = 2 + 2275 + 649
     assert (usage["prompt_tokens"], usage["completion_tokens"]) == (prompt_tokens, 4)
-    expected = 2 * 1e-6 + 2275 * 1.25e-6 + 649 * 1e-7 + 4 * 5e-6
+    # The fixture's writes are 1-hour writes, which Anthropic bills at twice the input rate.
+    expected = 2 * 1e-6 + 2275 * 2e-6 + 649 * 1e-7 + 4 * 5e-6
     assert usage["cost"] == pytest.approx(expected)
     assert usage["token_source"] == "subscription"
     assert usage["cli_provider"] == "claude"
@@ -1017,9 +1018,10 @@ def test_run_goes_at_most_one_call_past_its_limit(
     database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The call that crosses the limit runs and stops the run; the next call never starts its CLI."""
-    # Each call costs about 8.8 cents at these prices, so the third call crosses a 20-cent limit.
+    # Each call costs about 15.6 cents at these prices (its writes are 1-hour writes at 2x input), so the
+    # third call crosses a 40-cent limit.
     monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=3e-5, completion=1e-4))
-    runtime = _run_runtime(database, 20)
+    runtime = _run_runtime(database, 40)
     fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
     dispatcher = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path))
 
@@ -1031,7 +1033,7 @@ def test_run_goes_at_most_one_call_past_its_limit(
 
     assert len(calls(tmp_path, "claude")) == 3
     budget = runtime.service.get(runtime.budget_id, "alice")
-    assert budget.run_spent_cents <= 20
+    assert budget.run_spent_cents <= 40
     assert budget.blocked_reason == "budget_reached"
 
 
@@ -1052,7 +1054,8 @@ def test_the_meter_reads_the_run_price_snapshot_and_no_lookup(
 
     result = CliDispatcher(runtime, "claude", MODEL, "judge", settings).dispatch("/chat/completions", REQUEST)
 
-    expected = 2 * 1e-6 + 2275 * 1.25e-6 + 649 * 1e-7 + 4 * 5e-6
+    # The fixture's writes are 1-hour writes, which Anthropic bills at twice the input rate.
+    expected = 2 * 1e-6 + 2275 * 2e-6 + 649 * 1e-7 + 4 * 5e-6
     assert _body(result)["usage"]["cost"] == pytest.approx(expected)
     budget = runtime.service.get(runtime.budget_id, "alice")
     assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(Decimal(str(expected))).total
@@ -1149,6 +1152,83 @@ def test_an_overage_waits_out_another_lanes_call_below_the_limit(database: Engin
 
     assert not runtime.stop.stopped
     assert runtime.service.get(runtime.budget_id, "alice").run_spent_cents == 45
+
+
+def test_another_lanes_reservation_does_not_stop_a_call_below_the_limit(database: Engine) -> None:
+    """A call waits out another lane's in-flight call and then runs in the settled room (SKY-1144).
+
+    90 of 100 cents are settled and another lane holds 10 in flight. Before the fix, the room left out that
+    hold, so the call reserved its whole 20-cent estimate, the ledger refused it, and the run stopped at 90.
+    """
+    runtime = _run_runtime(database, 100)
+    policy = ChargePolicy("subscription_model")
+    runtime.execute(
+        operation_quote({"call": "first"}, Decimal("0.90"), policy, {}),
+        policy,
+        lambda: PaidResult(value=None, provider_usd=Decimal("0.90"), evidence={}),
+        operation_key="first",
+        cost_kind="model",
+    )
+    other = BudgetRuntime(
+        runtime.service, username="alice", budget_id=runtime.budget_id, generation=0, phase="run", wait_timeout=0
+    )
+    reserved = threading.Event()
+    release = threading.Event()
+
+    def other_call() -> PaidResult[None]:
+        """Hold 10 cents in flight until the test releases the call, then settle 5."""
+        reserved.set()
+        release.wait(5)
+        return PaidResult(value=None, provider_usd=Decimal("0.05"), evidence={})
+
+    lane = threading.Thread(
+        target=other.execute,
+        args=(operation_quote({"lane": "b"}, Decimal("0.10"), policy, {}), policy, other_call),
+        kwargs={"operation_key": "lane-b", "cost_kind": "model"},
+    )
+    lane.start()
+    assert reserved.wait(5)
+    threading.Timer(0.3, release.set).start()
+    waiting = BudgetRuntime(
+        runtime.service, username="alice", budget_id=runtime.budget_id, generation=0, phase="run", wait_timeout=5
+    )
+
+    value = cli_dispatch.metered_call(
+        waiting,
+        policy,
+        lambda: ("hi", Decimal("0.03"), {"model": MODEL}),
+        Decimal("0.20"),
+        {"lane": "a"},
+        {"model": MODEL},
+        operation_key="lane-a",
+        role="judge",
+    )
+    lane.join(5)
+
+    assert value == "hi"
+    assert not waiting.stop.stopped
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    assert budget.run_spent_cents == 98
+    assert budget.blocked_reason is None
+
+
+def test_one_hour_cache_writes_cost_the_one_hour_rate() -> None:
+    """1-hour writes cost twice the input rate at Anthropic, and 5-minute writes the listed write rate (SKY-1144).
+
+    Before the fix, both kinds cost the listed 5-minute rate.
+    """
+    usage = {
+        "prompt_tokens": 1000,
+        "completion_tokens": 10,
+        "cache_read_tokens": 100,
+        "cache_write_5m_tokens": 200,
+        "cache_write_1h_tokens": 300,
+    }
+
+    cost = cli_dispatch.usage_list_usd(MODEL, usage, PRICES)
+
+    expected = 400 * 1e-6 + 100 * 1e-7 + 200 * 1.25e-6 + 300 * 2e-6 + 10 * 5e-6
+    assert float(cost) == pytest.approx(expected)
 
 
 def test_capped_budget_refuses_a_call_it_cannot_price(

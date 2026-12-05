@@ -47,6 +47,7 @@ from .submissions import (
     _materialize_repo_cases,
     library_repo_cases,
     staged_repo_cases,
+    takes_no_lease,
 )
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -179,15 +180,19 @@ def localize_preflight(response: WizardPreflightResponse, locale: str) -> Wizard
     return response.model_copy(update=update)
 
 
-def _require_budget_lease(request: WizardPreflightRequest, user: AuthenticatedUser, job_store: Any) -> None:
+def _require_budget_lease(
+    request: WizardPreflightRequest, user: AuthenticatedUser, job_store: Any, payload: dict | None = None
+) -> None:
     """Refuse a budget that cannot buy the run's first lease, as submit would.
 
-    An uncapped budget has no limit floor, but its first lease still draws on the balance.
+    An uncapped budget has no limit floor, but its first lease still draws on the balance. A run
+    that takes no lease (a local subscription run) passes, as at submit.
 
     Args:
         request: The check request, with its budget.
         user: Budget owner.
         job_store: Store whose engine holds the budget and the wallet.
+        payload: The run request with its model sources filled, or ``None``.
 
     Raises:
         DomainError: The budget's lookup error, or the refusal of
@@ -197,6 +202,11 @@ def _require_budget_lease(request: WizardPreflightRequest, user: AuthenticatedUs
         budget = BudgetService(engine=job_store.engine).get(request.execution_budget_id, user.username)
     except BudgetError as error:
         raise budget_http_error(error) from error
+    if payload is not None:
+        reflection = payload.get("reflection_model_config")
+        own = reflection.get("token_source") if isinstance(reflection, dict) else None
+        if takes_no_lease(own, payload.get("token_source")):
+            return
     # As at submit, local mode has no balance gate.
     spendable = (
         None if settings.local_mode else StripeBillingService(engine=job_store.engine).spendable_cents(user.username)
@@ -315,7 +325,7 @@ def checked_preflight(
         _admit_byok_models(job_store, user.username, configs, reflection, novelty)
     # Submit refuses this run, so it must not pay for a setup check first (SKY-923). Like submit, the
     # check comes after the rate limit and the request checks, so both routes give the same refusal.
-    _require_budget_lease(request, user, job_store)
+    _require_budget_lease(request, user, job_store, payload)
     return run_preflight(request.model_copy(update={"payload": payload}), user, job_store)
 
 

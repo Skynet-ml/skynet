@@ -988,8 +988,9 @@ def test_subscription_draft_is_ready_in_the_mac_app(harness: Any, monkeypatch: p
     review = _payload(_call(client, "repo_draft_review", {"draft_id": draft_id}))
     assert review["issues"] == []
     assert review["ready"] is True
-    # A run with a limit is capped in the Mac app too, so the limit must buy one lease (SKY-1144).
-    assert review["min_max_cost_cents"] == 100
+    # A subscription run settles each call on its limit and takes no lease, so the boxes set the minimum
+    # (SKY-1144), as submit asks.
+    assert review["min_max_cost_cents"] == 41
     with Session(_engine) as session:
         spec = session.get(McpRunDraftModel, draft_id).spec
     config = remote_mcp_repo.build_request(spec).reflection_model_settings

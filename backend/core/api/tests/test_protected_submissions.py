@@ -1000,6 +1000,48 @@ def test_a_one_lease_limit_submits_after_a_paid_setup_check(
     assert harness.count(JobModel) == 1
 
 
+def test_a_local_subscription_limit_under_one_lease_passes_the_check_and_submits(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check and submit a 50-cent local subscription limit, as the wizard allows (SKY-1144).
+
+    A subscription run settles each call on its limit and takes no lease, so neither gate asks for one.
+
+    Args:
+        harness: Real submission routes and spending authority.
+        monkeypatch: Restores the real lease size, sets local mode and fixes the list price.
+    """
+    monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
+    monkeypatch.setattr(submissions.settings, "local_mode", True)
+    monkeypatch.setattr(
+        submissions,
+        "list_token_prices",
+        lambda model_ids, *, retry: dict.fromkeys(model_ids, TokenPrices(prompt=3e-6, completion=15e-6)),
+    )
+    budget = harness.budgets.create(harness.username, 50, idempotency_key="under-one-lease")
+    payload = {
+        **_payload(),
+        "execution_budget_id": budget.id,
+        "execution_budget_revision": budget.revision,
+        "reflection_model_config": _SUBSCRIPTION,
+    }
+    checked = _check(harness, payload, budget.id, budget.revision).json()
+    assert checked["status"] == "succeeded", checked
+
+    response = harness.client.post(  # ty: ignore[missing-union-attribute]
+        ROUTE,
+        json={
+            **payload,
+            "execution_budget_revision": checked["budget"]["revision"],
+            "preflight_id": checked["id"],
+            "preflight_fingerprint": checked["fingerprint"],
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert harness.count(JobModel) == 1
+
+
 def test_the_setup_check_keeps_no_lease_of_the_balance(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     """Let the setup check spend into the balance's first lease, and name the balance at submit (SKY-925).
 

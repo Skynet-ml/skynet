@@ -205,6 +205,23 @@ def run_budget_uncapped(max_cost_cents: int | None) -> bool:
     return settings.local_mode and max_cost_cents is None
 
 
+def takes_no_lease(reflection_source: str | None, run_source: str | None) -> bool:
+    """Tell whether a run's loop takes no lease, so the limit needs no room for one.
+
+    The loop resolves the reflection model's source the same way: its own source, else the run's
+    (``loop_host``). A local subscription run settles each call on its budget at list price, with no
+    lease and no wallet money, so a limit under one lease is valid for it (SKY-1144).
+
+    Args:
+        reflection_source: The reflection model config's own ``token_source``, or ``None``.
+        run_source: The run's ``token_source``.
+
+    Returns:
+        True for a local-mode run whose reflection model is a subscription model.
+    """
+    return settings.local_mode and (reflection_source or run_source) == TOKEN_SOURCE_SUBSCRIPTION
+
+
 def _run_is_capped(payload, job_store) -> bool:
     """Tell whether a run has a spending limit.
 
@@ -369,7 +386,9 @@ def _protected_submission(payload, job_store, workflow: str, *, from_balance: bo
             if settings.local_mode
             else StripeBillingService(engine=job_store.engine).spendable_cents(payload.username)
         )
-        if not budget.uncapped:
+        if not budget.uncapped and not takes_no_lease(
+            payload.reflection_model_settings.token_source, payload.token_source
+        ):
             spent = int(budget.limit_spent_cents * CENT_SCALE)
             require_funded_lease(budget.total_cents, spendable, spent_units=spent, from_balance=from_balance)
         elif spendable is not None:
