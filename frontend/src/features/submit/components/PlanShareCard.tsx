@@ -1,9 +1,7 @@
 "use client";
 
 import { cliLabel } from "@/features/local-runtime";
-import { formatDate, lastMeasuredAt, usePlanCalibration } from "@/features/plan-calibration";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { Info, WarningCircle } from "@/shared/ui/icons";
 import { Segmented } from "@/shared/ui/segmented";
@@ -50,7 +48,6 @@ export function planShareOverMessage(over: PlanShareOver): string {
  */
 export function PlanShareCard({ w }: { w: PlanShareContext }) {
   const { planShares, setPlanShares, planRemainders, planShareUncapped, setPlanShareUncapped } = w;
-  const measuredOn = formatDate(lastMeasuredAt(usePlanCalibration().state?.rates ?? []), getActiveIntlLocale());
   const setPercent = (share: PlanShare, percent: number) =>
     setPlanShares(
       planShares.map((item) =>
@@ -148,9 +145,6 @@ export function PlanShareCard({ w }: { w: PlanShareContext }) {
           >
             <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
             {msg("submit.budget.plan_share.estimate_note")}
-          </p>
-          <p className="text-xs leading-relaxed text-muted-foreground" dir="auto">
-            {measuredOn ? msg("planCalibration.measuredOn", { date: measuredOn }) : msg("planCalibration.none")}
           </p>
         </div>
       )}
