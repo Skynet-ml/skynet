@@ -1561,6 +1561,40 @@ def test_status_lists_the_models_and_the_fitted_values(tmp_path: Path, monkeypat
         assert rate["points_spent"] > 0
 
 
+def test_status_does_not_probe_the_clis_while_a_calibration_runs(tmp_path: Path) -> None:
+    """Quiet mode would stop a probe's CLI processes, so a running view reuses the last idle list.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    settings = _settings(tmp_path)
+    probes: list[int] = []
+
+    def pairs() -> list[tuple[str, str]]:
+        """Count each probe.
+
+        Returns:
+            The signed-in Claude CLI with its default model.
+        """
+        probes.append(1)
+        return [("claude", CLAUDE_MODEL)]
+
+    calibrator = PlanCalibrator(
+        settings, CalibrationDeps(runs=FakeRuns(), call=ScriptedPlan().call, pairs=pairs, own_pid=10)
+    )
+    idle = calibrator.status()
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(path, {"status": "running"})
+
+    running = calibrator.status()
+
+    assert len(probes) == 1
+    assert running["status"] == "running"
+    assert running["models"] == idle["models"] != []
+
+
 def test_would_stop_previews_runs_and_cli_processes(tmp_path: Path) -> None:
     """The status lists what quiet mode would stop, without stopping it."""
     settings = _settings(tmp_path)

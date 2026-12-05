@@ -1358,6 +1358,11 @@ class PlanCalibrator:
         self._read_quotas = deps.read_quotas or _fresh_quotas(settings)
         self._pairs = deps.pairs or (lambda: _default_pairs(settings))
         self._lock = threading.Lock()
+        # Quiet mode stops every CLI process outside the calibration, the
+        # status view's probes too; a run probes under this lock before
+        # quiet mode starts, so no status probe overlaps it.
+        self._probe_lock = threading.Lock()
+        self._models: list[dict[str, Any]] = []
         self._cancel = threading.Event()
         self._quiet: QuietMode | None = None
         self._thread: threading.Thread | None = None
@@ -1479,14 +1484,18 @@ class PlanCalibrator:
         Returns:
             The ``GET /local/plan-calibration`` document. ``models`` lists the
             models a start can measure for each signed-in CLI, its default
-            model first; ``kind_ratios`` holds each CLI's fitted ratios.
+            model first, as the last view before the running calibration saw
+            them; ``kind_ratios`` holds each CLI's fitted ratios.
         """
         state = read_state(self._path())
-        models = [
-            {"cli": cli, "model": model, "default": model == default}
-            for cli, default in self._pairs()
-            for model in dict.fromkeys([default, *CLI_MODELS.get(cli, {})])
-        ]
+        with self._probe_lock:
+            if read_state(self._path()).get("status") != RUNNING:
+                self._models = [
+                    {"cli": cli, "model": model, "default": model == default}
+                    for cli, default in self._pairs()
+                    for model in dict.fromkeys([default, *CLI_MODELS.get(cli, {})])
+                ]
+            models = list(self._models)
         return {
             "status": state.get("status") or IDLE,
             "started_at": state.get("started_at"),
@@ -1615,7 +1624,8 @@ class PlanCalibrator:
             with calibrator_bypass():
                 # With nothing to measure, quiet mode would stop the user's
                 # sessions and cancel runs for no rate.
-                pairs = self._pairs()
+                with self._probe_lock:
+                    pairs = self._pairs()
                 if not pairs:
                     raise CalibrationCallError("no signed-in CLI to calibrate")
                 models: dict[str, list[str]] = {}
