@@ -296,7 +296,8 @@ def _codex_plan_reading(params: Mapping[str, Any]) -> dict[str, dict[str, Any]] 
         window = limits.get(slot)
         if not isinstance(window, dict):
             continue
-        name = _CODEX_WINDOWS.get(window.get("windowDurationMins"))
+        minutes = window.get("windowDurationMins")
+        name = _CODEX_WINDOWS.get(minutes) if isinstance(minutes, int) else None
         parsed = _window(window.get("usedPercent"), window.get("resetsAt"))
         if name is not None and parsed is not None:
             reading[name] = parsed

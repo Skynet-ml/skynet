@@ -609,6 +609,7 @@ def test_codex_pro_plan_reads_the_weekly_window(tmp_path: Path) -> None:
         {"primary": {"usedPercent": 9, "windowDurationMins": 60}},
         {"primary": {"usedPercent": "9", "windowDurationMins": 10080}},
         {"primary": {"windowDurationMins": 10080}},
+        {"primary": {"usedPercent": 9, "windowDurationMins": [10080]}},
     ],
 )
 def test_codex_skips_a_malformed_rate_limit_update(tmp_path: Path, limits: Any) -> None:
