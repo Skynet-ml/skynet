@@ -326,7 +326,8 @@ def _room_usd(runtime: BudgetRuntime, policy: ChargePolicy) -> Decimal | None:
     snapshot = runtime.service.get(runtime.budget_id, runtime.username)
     if snapshot.uncapped:
         return None
-    return max(Decimal(0), Decimal(snapshot.available_cents)) * policy.cent_usd
+    # The ledger keeps the runtime's kept cents out of every reservation, as the overage does.
+    return max(Decimal(0), Decimal(snapshot.available_cents - runtime.keep_cents)) * policy.cent_usd
 
 
 def _settle_overage(
@@ -866,7 +867,7 @@ class CliDispatcher:
         Returns:
             The answer in the request's protocol, a 429 for a capped
             subscription, a 502 for a failed CLI, or a 422 for a path a CLI
-            cannot serve.
+            cannot serve or for a capped budget's model with no list price.
 
         Raises:
             UnpricedOperationError: When the request names another model or path.
@@ -881,6 +882,11 @@ class CliDispatcher:
         if self.runtime is None:
             return self._answer(path, request, stream)[0]
         prices = model_list_prices(self.runtime, self.settings, self.model)
+        if prices is None and not self.runtime.service.get(self.runtime.budget_id, self.runtime.username).uncapped:
+            # A capped budget must not meter a call at zero, so the call is refused as submit refuses the run.
+            return _error(
+                422, "budget.model_price_unknown", f"No list price is known for {self.model}.", model=self.model
+            )
         chat = chat_request(request) if path == _MESSAGES_PATH else request
         estimate = estimate_list_usd(self.model, render_prompt(chat), prices)
 

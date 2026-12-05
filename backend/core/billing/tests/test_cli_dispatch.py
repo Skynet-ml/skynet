@@ -1149,3 +1149,78 @@ def test_an_overage_waits_out_another_lanes_call_below_the_limit(database: Engin
 
     assert not runtime.stop.stopped
     assert runtime.service.get(runtime.budget_id, "alice").run_spent_cents == 45
+
+
+def test_capped_budget_refuses_a_call_it_cannot_price(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capped budget never meters a call at zero, so an unpriced model gets 422 and no CLI runs (SKY-1144).
+
+    Repo-judge sessions and setup checks make capped budgets with no price snapshot. Before the fix, their
+    calls settled at zero and the limit never stopped them.
+    """
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+    runtime = _run_runtime(database, 50)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", REQUEST
+    )
+
+    assert result.status == 422
+    assert _body(result)["error"]["code"] == "budget.model_price_unknown"
+    assert _body(result)["error"]["model"] == MODEL
+    assert calls(tmp_path, "claude") == []
+    assert runtime.service.get(runtime.budget_id, "alice").run_spent_cents == 0
+
+
+def test_uncapped_budget_runs_a_call_it_cannot_price(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no limit there is nothing to stop at, so an unpriced model still runs."""
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+    service = BudgetService(engine=database)
+    budget = service.create("alice", 50, idempotency_key="uncapped", uncapped=True)
+    service.attach_to_job(budget.id, "alice", "job-1", expected_revision=budget.revision)
+    runtime = BudgetRuntime(service, username="alice", budget_id=budget.id, generation=0, phase="run", wait_timeout=0)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", REQUEST
+    )
+
+    assert result.status == 200
+    assert len(calls(tmp_path, "claude")) == 1
+
+
+def test_a_call_above_the_room_runs_when_the_runtime_keeps_cents(database: Engine) -> None:
+    """The room leaves out the runtime's kept cents, so a call above it runs and settles an overage (SKY-1144).
+
+    Before the fix, the call reserved the room with the kept cents in it, and the ledger refused the call.
+    """
+    service = BudgetService(engine=database)
+    budget = service.create("alice", 100, idempotency_key="setup", setup_in_total=True)
+    runtime = BudgetRuntime(
+        service, username="alice", budget_id=budget.id, generation=0, phase="setup", wait_timeout=0, keep_cents=30
+    )
+    ran: list[bool] = []
+
+    def run() -> tuple[str, Decimal, dict[str, Any]]:
+        """Run the call at 80 cents of list price."""
+        ran.append(True)
+        return "hi", Decimal("0.80"), {"model": MODEL}
+
+    value = cli_dispatch.metered_call(
+        runtime,
+        ChargePolicy("subscription_model"),
+        run,
+        Decimal("0.90"),
+        {"call": "a"},
+        {"model": MODEL},
+        operation_key="setup-call",
+        role="judge",
+    )
+
+    assert value == "hi"
+    assert ran == [True]
+    assert service.get(budget.id, "alice").limit_spent_cents == 70

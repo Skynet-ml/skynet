@@ -363,13 +363,14 @@ def _catalog_slug(cli: CliProvider, model: str) -> str | None:
     return slug
 
 
-def _priced_slug(cli: CliProvider, model: str) -> str:
+def priced_host_slug(cli: CliProvider, model: str) -> str:
     """Return the catalog slug whose list price meters a host turn.
 
     A removed slug runs on the CLI's default model, and the run's price
     snapshot keys it the same way (SKY-1144). A turn with no model the CLI
     knows runs on the CLI's own default, which Skynet cannot see, so it is
-    priced as the catalog's default (first) model.
+    priced as the catalog's default (first) model. Submit snapshots and checks
+    this same slug, so a capped run that passes submit can price every turn.
 
     Args:
         cli: The CLI that runs the turn.
@@ -1674,7 +1675,7 @@ def bind_host_agent(
         # The bare slug the CLI ran, as a CLI dispatcher records it; None for the CLI's own default.
         slug = _catalog_slug(trusted_cli, requested)
         model = current_cli_slug(trusted_cli, slug) if slug else None
-        priced = _priced_slug(trusted_cli, requested)
+        priced = priced_host_slug(trusted_cli, requested)
         prices = model_list_prices(runtime, settings, priced)
         if prices is None and not runtime.service.get(runtime.budget_id, runtime.username).uncapped:
             # A capped run must not meter a turn at zero, so the run ends as submit refuses an unknown price.

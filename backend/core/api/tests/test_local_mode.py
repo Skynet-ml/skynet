@@ -20,6 +20,7 @@ from ...billing.openrouter_prices import TokenPrices
 from ...billing.pricing import RUN_PRICES_DIRNAME, load_run_prices
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
+from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_probe import clear_probe_cache
 from ...models.blackbox import HOST_CLI_AUTO_KEY, BlackboxProposer
 from ...registry.core import ServiceRegistry
@@ -1301,6 +1302,54 @@ def test_uncapped_local_run_with_an_unpriced_model_is_accepted(monkeypatch: pyte
     assert not (tmp_path / RUN_PRICES_DIRNAME).exists()
     # Nothing refuses an uncapped run, so its submit waits on no listing retry.
     assert [retry for _, retry in looked_up] == [False]
+
+
+def test_capped_local_run_snapshots_and_checks_the_host_proposer_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Host turns bill the slug their CLI runs, so submit prices it and refuses it when unknown (SKY-1144).
+
+    Codex does not run the Claude reflection model, so its host turns bill the Codex default. Before the
+    fix, submit priced only the reflection model and the run failed on its first host turn.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the price lookup.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    looked_up = _priced(monkeypatch, _SONNET_PRICES)
+    host_slug = next(iter(CLI_MODELS["codex"]))
+    body = _run_payload(**_SUBSCRIPTION_RUN, proposer={"host_cli": "codex"}, max_cost_cents=500)
+
+    resp = client.post("/blackbox/run", json=body)
+
+    assert resp.status_code == 201, resp.text
+    with Session(store.engine) as session:  # ty: ignore[missing-attribute]
+        budget = session.scalars(select(ExecutionBudgetModel)).one()
+    assert looked_up == [(("anthropic/claude-sonnet-4.6", host_slug), True)]
+    assert set(load_run_prices(str(tmp_path), str(budget.id))) == {"anthropic/claude-sonnet-4.6", host_slug}
+
+    def _host_unpriced(model_ids: Iterable[str], *, retry: bool) -> dict[str, TokenPrices]:
+        """Price every model except the host turns' slug.
+
+        Args:
+            model_ids: The model ids the submit priced.
+            retry: Unused.
+
+        Returns:
+            Prices for every model but the host turns' slug.
+        """
+        del retry
+        return {model: _SONNET_PRICES for model in model_ids if model != host_slug}
+
+    monkeypatch.setattr(_sub_mod, "list_token_prices", _host_unpriced)
+
+    refused = client.post("/blackbox/run", json={**body, "max_cost_cents": 400})
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "budget.model_price_unknown"
+    assert refused.json()["params"] == {"model": host_slug}
 
 
 def test_capped_local_run_gets_a_capped_budget_and_a_price_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

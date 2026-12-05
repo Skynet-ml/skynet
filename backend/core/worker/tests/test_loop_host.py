@@ -38,6 +38,7 @@ from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.model_gateway import ROUTE_KEY
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from core.billing.pricing import TokenPrices
 from core.billing.runtime import AdmissionPendingError, BudgetRuntime, UsagePendingError
 from core.billing.signals import BudgetReached
 from core.constants import PROGRESS_LANE_STARTED
@@ -1769,7 +1770,8 @@ def test_a_capped_subscription_loop_spends_its_limit_at_list_price_and_moves_no_
     """
     monkeypatch.setattr(loop_host.settings, "local_mode", True)
     monkeypatch.setattr(loop_host.settings, "local_state_dir", str(tmp_path))
-    monkeypatch.setattr(cli_dispatch, "model_list_prices", lambda *_args: None)
+    # A capped budget refuses a model with no list price, so the run has one; the stubs below set the cost.
+    monkeypatch.setattr(cli_dispatch, "model_list_prices", lambda *_args: TokenPrices(prompt=0, completion=0))
     monkeypatch.setattr(cli_dispatch, "estimate_list_usd", lambda *_args: Decimal("0.30"))
     answered: list[str] = []
 

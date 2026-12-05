@@ -32,6 +32,7 @@ from ...billing.budgets import BudgetError, BudgetService
 from ...billing.byok_bridge import byok_upstream_routable
 from ...billing.byok_upstreams import UPSTREAMS, byok_model_prefix, resolve_upstream, validate_byok_novelty
 from ...billing.byok_vault import ProviderKeyView, account_byok_only, safe_connection_params
+from ...billing.host_agent import priced_host_slug
 from ...billing.model_gateway import SHINKA_EMBEDDING_MODEL
 from ...billing.openrouter_prices import TokenPrices
 from ...billing.operation_pricing import UnpricedOperationError
@@ -151,13 +152,14 @@ def _snapshot_run_prices(payload, job_store, model_configs: list[ModelConfig]) -
         model_configs: Executable configs with normalized per-model sources.
 
     Returns:
-        The list prices of each priced subscription model, keyed by the slug
-        its CLI runs. Empty outside local mode.
+        The list prices of each priced subscription model, and of the model
+        that host proposer turns bill, keyed by the slug its CLI runs. Empty
+        outside local mode.
 
     Raises:
         DomainError: 422 ``budget.model_price_unknown`` naming the model, when
-            a capped run uses a subscription model with no known price. An
-            uncapped run is never refused.
+            a capped run uses a subscription model, or a host proposer model,
+            with no known price. An uncapped run is never refused.
     """
     if not settings.local_mode:
         return {}
@@ -169,6 +171,12 @@ def _snapshot_run_prices(payload, job_store, model_configs: list[ModelConfig]) -
         name = config.name.strip("/").removeprefix("openrouter/")
         cli, slug = parse_subscription_model_id(name) or (config.cli_provider, name)
         slug = current_cli_slug(cli, slug) or slug
+        if slug not in slugs:
+            slugs.append(slug)
+    host_cli = getattr(getattr(payload, "proposer", None), "host_cli", None)
+    if host_cli is not None:
+        # Host turns bill this slug, which can be the CLI's default when the CLI does not know the reflection model.
+        slug = priced_host_slug(host_cli, payload.reflection_model_settings.normalized_identifier())
         if slug not in slugs:
             slugs.append(slug)
     if not slugs:
