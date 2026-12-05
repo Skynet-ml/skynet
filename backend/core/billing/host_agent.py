@@ -1689,6 +1689,7 @@ def bind_host_agent(
             cli=trusted_cli,
             model=model,
             tokens=int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0),
+            usage=usage,
         )
         error = document.get("error") or {}
         status = 200

@@ -970,6 +970,21 @@ def test_host_turn_counts_its_tokens_against_the_plan_share_of_its_cli(
     assert not gateway.runtime.stop.stopped
 
 
+def test_host_turn_gives_the_meter_its_usage_body(
+    gateway: ModelGateway, local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn passes its usage body to the meter, so a share with kind ratios can weigh each token kind."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "codex")
+    metered: list[dict[str, Any]] = []
+    monkeypatch.setattr(host_agent, "enforce_call", lambda runtime, settings, **call: metered.append(call))
+
+    assert _codex_turn(gateway, local, guest, "subscription/codex/openai/gpt-5.6-sol").status_code == 200
+
+    [call] = metered
+    assert call["tokens"] == _CODEX_TURN_TOKENS
+    assert call["usage"]["prompt_tokens"] + call["usage"]["completion_tokens"] == _CODEX_TURN_TOKENS
+
+
 def test_host_turn_on_the_cli_default_model_counts_only_toward_the_weekly_share(
     gateway: ModelGateway, local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
