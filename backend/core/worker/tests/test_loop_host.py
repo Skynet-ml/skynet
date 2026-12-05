@@ -25,7 +25,7 @@ from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from core.billing import mcp_broker
+from core.billing import cli_dispatch, mcp_broker
 from core.billing.budgets import (
     AGENT_LEASE_COST_KIND,
     BudgetBoundExceededError,
@@ -34,6 +34,7 @@ from core.billing.budgets import (
     BudgetService,
     BudgetUnreconciledError,
 )
+from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.model_gateway import ROUTE_KEY
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
@@ -1672,7 +1673,7 @@ def _stop_runtime(service: _StopService) -> BudgetRuntime:
 def test_a_subscription_call_that_does_not_fit_its_limit_stops_the_run_on_its_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only the lease hold keeps a one-call loop out, so waiting frees nothing and the run stops (SKY-1144).
+    """Another lane's call outlasts the wait, so a call that does not fit stops the run (SKY-1144).
 
     Args:
         monkeypatch: The test's patcher.
@@ -1702,6 +1703,106 @@ def test_an_unreconciled_budget_keeps_the_call_pending(monkeypatch: pytest.Monke
     with pytest.raises(AdmissionPendingError):
         client("hello", None)
     assert service.stops == []
+
+
+@pytest.mark.parametrize(("cap_cents", "calls"), [(100, 4), (200, 7)])
+def test_a_capped_subscription_loop_spends_its_limit_at_list_price_and_moves_no_wallet_money(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    cap_cents: int,
+    calls: int,
+) -> None:
+    """Each CLI call settles its list price once, and the run goes at most one call past its cap (SKY-1144).
+
+    Before the fix, the loop held a model lease of ``MODEL_MAX_CENTS`` on the same budget, so the dispatcher's own
+    reservation found no room: a $1 run stopped before its first call.
+
+    Args:
+        monkeypatch: The test's patcher.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        cap_cents: The run's API-value limit.
+        calls: The CLI calls the limit allows: 30 cents each, the last one past the cap.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    monkeypatch.setattr(loop_host.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(cli_dispatch, "model_list_prices", lambda *_args: None)
+    monkeypatch.setattr(cli_dispatch, "estimate_list_usd", lambda *_args: Decimal("0.30"))
+    answered: list[str] = []
+
+    def answer(_self: Any, _path: str, request: Any, _stream: Any = None) -> tuple[Any, dict[str, Any]]:
+        """Answer as the CLI does, at 30 cents of list price.
+
+        Args:
+            _self: The dispatcher.
+            _path: The protocol path.
+            request: The chat request.
+            _stream: The live stream; not used.
+
+        Returns:
+            The answer and its evidence.
+        """
+        answered.append(str(request["messages"][-1]["content"]))
+        body = {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}]}
+        return ModelHTTPResult(200, "application/json", json.dumps(body).encode()), {"usage": {"cost": "0.30"}}
+
+    monkeypatch.setattr(cli_dispatch.CliDispatcher, "_answer", answer)
+    budgets = BudgetService(engine=engine)
+    budget = budgets.create("alice", cap_cents, idempotency_key="local-budget")
+    budget = budgets.attach_to_job(budget.id, "alice", RUN_ID, expected_revision=budget.revision)
+    alice = User("alice", engine=engine, budgets=budgets)
+    WorkspaceStore(engine).set_budget(alice.workspace().id, budget.id)
+    client = LeaseModelClient(
+        {"name": "subscription/codex/openai/gpt-6-sol", "token_source": "subscription"},
+        payload_token_source=None,
+        managed_key="",
+        budget=BudgetRuntime(
+            budgets, username="alice", budget_id=budget.id, generation=budget.generation, phase="run", wait_timeout=0
+        ),
+    )
+    run = alice.workspace().start_run(
+        RUN_ID,
+        step_log=step_log,
+        execution_generation=1,
+        budget_generation=budget.generation,
+        grant_list_id="grants-1",
+        chunk_cents=loop_host.CHUNK_CENTS,
+        lease_slices=1,
+    )
+    loop = EngineLoop(
+        run,
+        engine=engine,
+        trees=trees,
+        candidates=RuntimeBoxSource(LocalSubprocessRuntime(), _SPEC),
+        metrics=RuntimeBoxSource(LocalSubprocessRuntime(), _SPEC),
+        model=client,
+        model_max_cents=client.max_cents,
+        run_dir=tmp_path / "loop",
+    )
+
+    with pytest.raises(BudgetReached):
+        for index in range(calls + 1):
+            assert loop.call_model(f"call {index}").cost_cents == 0
+    run.close()
+
+    assert len(answered) == calls
+    snapshot = budgets.get(budget.id, "alice")
+    # The last call reserved only the room left, and the ledger counts no more than the cap.
+    assert snapshot.run_spent_cents == cap_cents
+    assert (snapshot.wallet_run_spent_cents, snapshot.billed_cents) == (0, 0)
+    with Session(engine) as session:
+        customer = session.get(BillingCustomerModel, "alice")
+        assert customer is not None
+        assert customer.balance_cents == 10_000
+        kinds = session.scalars(
+            select(ExecutionOperationModel.cost_kind).where(ExecutionOperationModel.budget_id == budget.id)
+        ).all()
+    assert LEASE_COST_KIND not in kinds
 
 
 def test_a_failed_subscription_call_is_a_service_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2002,6 +2103,8 @@ def test_the_loop_job_closes_its_model_client(monkeypatch: pytest.MonkeyPatch, f
 
     class _Model:
         """A model client that records its close."""
+
+        max_cents = loop_host.MODEL_MAX_CENTS
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             """Take the real client's arguments.

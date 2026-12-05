@@ -144,7 +144,11 @@ _SUBSCRIPTION_WAIT_SECONDS = 5.0
 
 
 class LeaseModelClient:
-    """Call the run's proposer model with no budget hold: the loop's lease pays for each call."""
+    """Call the run's proposer model with no budget hold: the loop's lease pays for each call.
+
+    A subscription call is the exception: its CLI dispatcher bills the call on the run's budget, and the loop takes
+    no lease for it (SKY-1144).
+    """
 
     def __init__(
         self,
@@ -177,10 +181,14 @@ class LeaseModelClient:
         extra = dict(config.get("extra") or {})
         self._source = source
         self._cli: CliDispatcher | None = None
+        # The bound of each call on the loop's lease; see EngineLoop's ``model_max_cents``.
+        self.max_cents = MODEL_MAX_CENTS
         self._owns_client = False
         if source == TOKEN_SOURCE_SUBSCRIPTION:
             # A local-mode run: the user's own CLI answers each call. The dispatcher settles each call at API
-            # list price on the run's budget, which moves no wallet money and stops the run at its limit.
+            # list price on the run's budget, which moves no wallet money and stops the run at its limit. So the
+            # loop takes no lease for the call: a lease would hold part of the limit and bill the call twice.
+            self.max_cents = 0
             name = str(config.get("name") or extra.get("model") or "").strip("/").removeprefix("openrouter/")
             cli, slug = parse_subscription_model_id(name) or (config.get("cli_provider"), name)
             if cli not in ("codex", "claude"):
@@ -325,7 +333,7 @@ class LeaseModelClient:
 
         Returns:
             The reply at 0 cents: the subscription pays, and the dispatcher already counted the call on the
-            run's budget at list price.
+            run's budget at list price, so the loop commits it with no lease.
 
         Raises:
             ServiceError: When the CLI call fails or its answer cannot be read.
@@ -337,8 +345,8 @@ class LeaseModelClient:
         except AdmissionPendingError as error:
             runtime = self._cli.runtime
             cause = error.__cause__
-            # The loop makes one model call at a time, so only the run's lease hold keeps the call out: waiting
-            # frees nothing, and the call does not fit under the limit.
+            # The loop takes no lease for this call, and each agent makes one call at a time. So only another
+            # lane's call can hold the rest of the limit, and it outlasts the wait: the call does not fit.
             if (
                 runtime is None
                 or not isinstance(cause, BudgetInFlightError)
@@ -826,6 +834,7 @@ def host_loop_job(
     runtime: SandboxRuntime,
     model: ModelCall,
     run_dir: Path | None = None,
+    model_max_cents: int = MODEL_MAX_CENTS,
 ) -> None:
     """Run one job on a new engine loop and send its events, as :func:`run_service_in_subprocess` does.
 
@@ -839,6 +848,7 @@ def host_loop_job(
         runtime: Opens the loop's command and metric boxes.
         model: The loop's model client.
         run_dir: The loop's local folder; a new temporary folder when ``None``.
+        model_max_cents: The lease bound of each model call; 0 for a client that bills each call itself.
     """
     run_id = str(host["run_id"])
     try:
@@ -888,7 +898,7 @@ def host_loop_job(
                 ),
                 metrics=RuntimeBoxSource(runtime, spec),
                 model=model,
-                model_max_cents=MODEL_MAX_CENTS,
+                model_max_cents=model_max_cents,
                 run_dir=folder,
                 hidden_hashes=hidden,
             )
@@ -997,6 +1007,7 @@ def run_loop_job(payload: dict[str, Any], artifact_id: str, event_queue: Any, _s
             objects=objects,
             runtime=runtime,
             model=model,
+            model_max_cents=model.max_cents,
         )
     finally:
         _close(model.close if model is not None else None, "model client")

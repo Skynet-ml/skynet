@@ -369,6 +369,23 @@ def _shown(stored: list[TreeEntry]) -> dict[str, TreeEntry]:
     return {entry.name: entry for entry in stored if not is_git_part(entry.name)}
 
 
+def _unpaid(result: StepResult) -> tuple[dict[str, Any], None]:
+    """Give the step body of a model call that no lease pays for.
+
+    Args:
+        result: The model step's result.
+
+    Returns:
+        The body with a cost of 0, and no tree id.
+
+    Raises:
+        ValueError: When the call reports a cost: no lease can settle it.
+    """
+    if ledger_cents(result.cost_cents) != 0:
+        raise ValueError(f"step cost {result.cost_cents} is outside its bound of 0")
+    return {**result.body, "cost_cents": "0"}, None
+
+
 def _reply(record: dict[str, Any]) -> ModelReply:
     """Return the reply that a committed model step holds.
 
@@ -435,7 +452,9 @@ class EngineLoop:
             model: Calls the model with a prompt and the tool definitions (``None`` for no tools), and returns its
                 reply with the provider's cost in cents. The agent's lease is the one ledger path of a model call:
                 the loop settles the reply's cost there. So the client must not reserve or settle the call on the
-                budget itself, for example through :class:`BudgetRuntime`, or the call is billed twice. A failed
+                budget itself, for example through :class:`BudgetRuntime`, or the call is billed twice. The one
+                exception is a ``model_max_cents`` of 0: then the client bills each call itself, the loop takes no
+                lease for it, and the reply must cost 0. A failed
                 call that the provider billed raises :class:`ModelCallBilledError` with the cost, and the engine gets
                 the committed cost on its :class:`ModelCallFailedError`. When the client
                 cannot know the bill of a failed call, it raises any other error: the call fails with no cost, and
@@ -443,7 +462,8 @@ class EngineLoop:
                 2026-11-17). A :class:`UsagePendingError`, or its subclass :class:`ProviderFailedError`, can come
                 only from a client that bills through the budget runtime, so it stops the loop and the lease bills
                 nothing.
-            model_max_cents: The most that one model call can cost; at most one lease.
+            model_max_cents: The most that one model call can cost; at most one lease. 0 commits each call with no
+                lease, for a client that bills itself, such as a subscription run's CLI (SKY-1144).
             run_dir: The loop's local folder.
             registry: The capability registry that the grant lists resolve against.
             hidden_hashes: The run's hidden-path hashes, as in :attr:`RepoSeed.hidden_hashes`. Every candidate
@@ -702,7 +722,12 @@ class EngineLoop:
                     return StepResult(body, reply.cost_cents)
 
                 try:
-                    step_id = log.agent.step("model", self._model_max_cents, work)
+                    if self._model_max_cents == 0:
+                        # The client bills each call itself, so no lease holds part of the run's limit while
+                        # the call reserves its own cost (SKY-1144).
+                        step_id = log.agent.commit_unpaid("model", self._run.grant_list_id, lambda: _unpaid(work()))
+                    else:
+                        step_id = log.agent.step("model", self._model_max_cents, work)
                     # The engine acts on the reply only once its step can never be lost, so a resume never
                     # repeats it.
                     self._durable(step_id)
