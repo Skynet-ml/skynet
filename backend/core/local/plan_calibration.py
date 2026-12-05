@@ -1132,11 +1132,18 @@ def measure_model(
             heard[limit] = clock()
         # An inline limit whose readings stop falls back to the endpoint, so a
         # missing reading counts as a failed read and its rise still caps the model.
+        # It stays on the endpoint after that: the track drops inline readings.
         needed = [
             limit
             for limit in limits
-            if limit not in inline
-            and (tracks[limit].source != "inline" or (clock() - heard[limit]).total_seconds() >= READ_INTERVAL_SECONDS)
+            if tracks[limit].source == "endpoint"
+            or (
+                limit not in inline
+                and (
+                    tracks[limit].source != "inline"
+                    or (clock() - heard[limit]).total_seconds() >= READ_INTERVAL_SECONDS
+                )
+            )
         ]
         if needed and (clock() - last_read).total_seconds() >= READ_INTERVAL_SECONDS:
             quota = read_quotas().get(cli)
