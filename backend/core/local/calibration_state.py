@@ -39,7 +39,16 @@ RUNNING = "running"
 # A rate entry with this method is a model scale over the CLI's kind ratios;
 # an entry without it (saved before SKY-1140) counts every token the same.
 KINDS_METHOD = "kinds"
-TOTAL_METHOD = "total"
+# Starting kind ratios (output = 1), from each provider's list prices:
+# Claude input 1/5 of output, cache reads 1/10 of input; OpenAI input 1/8 of
+# output, cached input 1/10 of input. Skynet marks Claude prompts for the
+# 1-hour cache (``cli_runners``), whose writes cost 2 times input, not the
+# 5-minute 5/4. A seed weighs each kind at least at its prior, so the higher
+# write price keeps a seed from metering cache writes low.
+PRIOR_RATIOS = {
+    "claude": {"input": 0.2, "cache_read": 0.02, "cache_write": 0.4, "output": 1.0},
+    "codex": {"input": 0.125, "cache_read": 0.0125, "cache_write": 0.125, "output": 1.0},
+}
 # A weekly window resets at most seven days ahead; one day of slack covers clock skew.
 MAX_RESET_AHEAD_SECONDS = 8 * 24 * 60 * 60
 
@@ -273,15 +282,22 @@ def seeded_calibration(
     A rate for one of the run's models wins. When none of them has one, the
     highest saved rate for the CLI and limit is used: a high rate stops the
     run early, never late. For the same reason each saved rate counts at the
-    top of its ``error_bound``, ``rate * (1 + error_bound)``.
+    worst true rate its ``error_bound`` allows. The bound is the edge widths
+    over the measured tokens, ``e = (half_i + half_j) / span``, and the true
+    tokens can be as few as ``span * (1 - e)``, so the seed is
+    ``rate / (1 - error_bound)``. A bound of 1 or more allows any true rate,
+    so such a rate in the chosen pool gives no seed: the meter then learns
+    the rate from the plan's readings, as without a calibration.
 
     A rate saved with the ``kinds`` method is a model scale in percent points
     per output-equivalent token, so it comes with the kind ratios it was
     fitted with: its own, or the CLI's for a rate saved before rates kept
-    their own. A rate saved before kind ratios existed (the ``total`` method)
-    counts every token the same, so it comes with ``None``. When the chosen
-    rates mix methods or ratios, the result is a ``total`` rate at least as
-    high as each saved one on any token split.
+    their own. The probes see few input and cache-write tokens, so each
+    ratio counts at least at the CLI's prior (:data:`PRIOR_RATIOS`). A rate
+    saved before kind ratios existed counts every token the same, so it
+    comes with ``None``. When the chosen rates mix methods or ratios, the
+    result is a rate for raw tokens at least as high as each saved one on
+    any token split.
 
     Args:
         settings: Settings with ``local_state_dir``.
@@ -316,12 +332,15 @@ def seeded_calibration(
     ]
     cli_ratios = (state.get("kind_ratios") or {}).get(cli)
     pool = matching or candidates
+    bounds = [_error_bound(entry) for entry in pool]
+    if any(bound >= 1 for bound in bounds):
+        return None
     seeds = [
         (
-            float(entry["percent_per_million_tokens"]) / 1_000_000 * (1 + _error_bound(entry)),
-            _entry_ratios(entry, cli_ratios),
+            float(entry["percent_per_million_tokens"]) / 1_000_000 / (1 - bound),
+            _entry_ratios(entry, cli_ratios, PRIOR_RATIOS.get(cli, {})),
         )
-        for entry in pool
+        for entry, bound in zip(pool, bounds, strict=True)
     ]
     if len({None if ratios is None else tuple(sorted(ratios.items())) for _, ratios in seeds}) > 1:
         # A kinds rate counts output-equivalent tokens and a total rate counts
@@ -333,26 +352,28 @@ def seeded_calibration(
 
 
 def _error_bound(entry: Mapping[str, Any]) -> float:
-    """Return a saved rate's relative error bound, or 0 when it has no valid one.
+    """Return a saved rate's relative error bound.
 
     Args:
         entry: The saved rate.
 
     Returns:
-        The bound, a finite number of at least 0.
+        The bound; 0 for a rate saved without a number there or with a
+        negative one, and infinity for a NaN or infinite one, which bounds nothing.
     """
     bound = entry.get("error_bound")
-    if isinstance(bound, bool) or not isinstance(bound, int | float) or not math.isfinite(bound) or bound < 0:
+    if isinstance(bound, bool) or not isinstance(bound, int | float) or bound < 0:
         return 0.0
-    return float(bound)
+    return float(bound) if math.isfinite(bound) else math.inf
 
 
-def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object) -> dict[str, float] | None:
-    """Return the kind ratios a saved rate was fitted with.
+def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object, prior: Mapping[str, float]) -> dict[str, float] | None:
+    """Return the kind ratios a saved rate meters with: the fitted ones, each at least its prior.
 
     Args:
         entry: The saved rate.
         cli_ratios: The CLI's saved kind ratios, for a rate saved without its own.
+        prior: The CLI's prior kind ratios.
 
     Returns:
         The ratios of a ``kinds`` rate, or ``None`` for a rate that counts every token the same.
@@ -361,4 +382,6 @@ def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object) -> dict[str, flo
         return None
     own = entry.get("kind_ratios")
     saved = own if isinstance(own, dict) else cli_ratios
-    return {key: float(value) for key, value in saved.items()} if isinstance(saved, dict) else None
+    if not isinstance(saved, dict):
+        return None
+    return {key: max(float(value), float(prior.get(key, 0.0))) for key, value in saved.items()}

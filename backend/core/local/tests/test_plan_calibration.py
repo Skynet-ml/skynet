@@ -703,17 +703,94 @@ def test_inline_readings_alone_need_no_endpoint_read_after_the_start() -> None:
     assert reads == 1
 
 
-def test_codex_whole_percent_readings_give_a_rate_with_a_wide_bound() -> None:
-    """Codex shows whole percents; under the 2-point cap the rate stays, with a bound above 1% that holds."""
+def test_codex_whole_percent_readings_spend_the_point_cap_and_give_no_seed(tmp_path: Path) -> None:
+    """Codex shows whole percents, so its 2-point cap fits only the output probe's two edges.
+
+    The rise counts from the start reading, so edges at +1 and +2 use the whole
+    cap and the cache probe never runs. The rate keeps a bound of 1, which
+    allows any true rate, so it seeds no share.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
     plan = ScriptedPlan(cli="codex", inline=True, per_point=300_000.0, start=40.0)
 
     measured = _measure(plan, model="openai/gpt-5.5")
-    rates, ratios, _ = cli_rates("codex", [measured], plan_calibration.PRIOR_RATIOS["codex"])
+    rates, _, _ = cli_rates("codex", [measured], plan_calibration.PRIOR_RATIOS["codex"])
 
     [entry] = rates
-    assert all(edge.value == int(edge.value) for edge in measured.tracks["weekly"].segments[-1])
-    assert entry["error_bound"] > plan_calibration.TARGET_ERROR
-    assert abs(_cost_error(entry, ratios, plan.per_point, "output")) <= entry["error_bound"]
+    assert [edge.value for edge in measured.tracks["weekly"].segments[-1]] == [41.0, 42.0]
+    assert measured.tracks["weekly"].rise() == plan_calibration.MAX_MODEL_RISE_POINTS
+    assert "cache" not in {kind for kind, _ in plan.calls}
+    assert measured.probe_bound == 1.0
+    assert entry["error_bound"] == 1.0
+    settings = _settings(tmp_path)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(path, {"rates": rates})
+    assert seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.5"]) is None
+
+
+def test_the_cache_probe_starts_at_the_output_probes_last_edge() -> None:
+    """The cache probe pairs from the output probe's last edge, so it needs no new first edge."""
+    plan = ScriptedPlan(inline=True)
+
+    measured = _measure(plan)
+
+    first_cache = next(used for kind, used in plan.calls if kind == "cache")
+    chain = plan_calibration.DEFAULT_CHAIN_POINTS
+    assert measured.probe_bound <= plan_calibration.TARGET_ERROR
+    # Readings floor the true percent; the output probe ended at the reading before the first cache call.
+    output_rise = math.floor(first_cache / plan.step + 1e-9) * plan.step - plan.start
+    assert measured.tracks["weekly"].rise() <= output_rise + 2 * chain + 1e-6
+
+
+def test_the_pair_token_bound_counts_prior_weighted_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cheap cache reads count at their prior ratio, so a slow plan's cache probe ends past 8M raw tokens."""
+    plan = ScriptedPlan(inline=True, per_point=3_000_000.0)
+
+    measured = _measure(plan)
+
+    prior = plan_calibration._ratio_vector(plan_calibration.PRIOR_RATIOS["claude"])
+    weighted = sum(float(plan_calibration._kind_vector(_usage_of(kind)) @ prior) for kind, _ in plan.calls)
+    assert plan.tokens > plan_calibration.MAX_PAIR_TOKENS
+    assert weighted < plan_calibration.MAX_PAIR_TOKENS
+    assert measured.probe_bound <= plan_calibration.TARGET_ERROR
+
+
+def _usage_of(kind: str) -> dict[str, int]:
+    """Build the usage body of one scripted call kind.
+
+    Args:
+        kind: A key of :data:`CALL_KINDS`.
+
+    Returns:
+        The usage fields that :func:`plan_share.usage_kinds` reads.
+    """
+    counts = CALL_KINDS[kind]
+    return {
+        "prompt_tokens": counts["input"] + counts["cache_read"] + counts["cache_write"],
+        "completion_tokens": counts["output"],
+        "cache_read_tokens": counts["cache_read"],
+        "cache_write_5m_tokens": counts["cache_write"],
+    }
+
+
+def test_a_model_stops_once_the_five_hour_limit_reads_ninety_percent() -> None:
+    """A nearly full 5-hour window ends the model and keeps its edges, so the user can still use the CLI."""
+    per_point = 1_000.0
+    plan = ScriptedPlan(inline=True, five_hour_per_point=per_point)
+
+    measured = _measure(plan)
+    rates, _, _ = cli_rates("claude", [measured], plan_calibration.PRIOR_RATIOS["claude"])
+
+    five_hour = measured.tracks[plan_calibration.FIVE_HOUR_LIMIT]
+    assert five_hour.last_used is not None
+    assert five_hour.last_used >= plan_calibration.MAX_FIVE_HOUR_PERCENT
+    batch = plan_calibration.CALLS_IN_FLIGHT * sum(TRUE_RATIOS[k] * n for k, n in CALL_KINDS["output"].items())
+    assert plan.weighted < plan_calibration.MAX_FIVE_HOUR_PERCENT * per_point + batch
+    assert [entry["limit"] for entry in rates if entry["limit"] == "weekly"] == ["weekly"]
 
 
 def test_a_reset_starts_a_new_segment_and_the_rise_counts_across_it() -> None:
@@ -905,10 +982,10 @@ def test_done_calibration_saves_the_rates_and_cancels_the_runs(tmp_path: Path, m
     assert not blocks_work(settings)
 
 
-def test_extra_models_are_measured_and_old_total_rates_stay_until_then(
+def test_every_listed_model_is_measured_and_old_total_rates_stay_until_then(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An extra model of a signed-in CLI is measured too; a model left out keeps its old total-token rate."""
+    """Each listed model of a CLI is measured; a model left out keeps its old total-token rate."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
     settings = _settings(tmp_path)
     old = {
@@ -921,9 +998,11 @@ def test_extra_models_are_measured_and_old_total_rates_stay_until_then(
     path.parent.mkdir(parents=True)
     write_state(path, {"rates": [old]})
     plan = ScriptedPlan()
-    calibrator = fake_calibrator(settings, plan=plan)
+    calibrator = fake_calibrator(
+        settings, plan=plan, pairs=[("claude", CLAUDE_MODEL), ("claude", "anthropic/claude-opus-4.6")]
+    )
 
-    calibrator.start([("claude", "anthropic/claude-opus-4.6"), ("codex", "openai/gpt-5.5")])
+    calibrator.start()
     calibrator.join(5)
 
     state = read_state(path)
@@ -960,8 +1039,11 @@ def test_a_model_left_out_of_a_later_calibration_seeds_with_its_own_ratios(
     assert state["kind_ratios"]["claude"]["cache_read"] > saved["kind_ratios"]["cache_read"] * 2
     assert saved in state["rates"]
     assert calibration_state.seeded_calibration(settings, "claude", "weekly", [other]) == (
-        pytest.approx(saved["percent_per_million_tokens"] / 1_000_000 * (1 + saved["error_bound"])),
-        saved["kind_ratios"],
+        pytest.approx(saved["percent_per_million_tokens"] / 1_000_000 / (1 - saved["error_bound"])),
+        {
+            kind: max(value, plan_calibration.PRIOR_RATIOS["claude"][kind])
+            for kind, value in saved["kind_ratios"].items()
+        },
     )
 
 

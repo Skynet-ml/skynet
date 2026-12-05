@@ -8,8 +8,8 @@ calibration measures the rate on a quiet machine instead:
    processes that the calibrator did not start, and keeps a watchdog on
    them. The run submit, the CLI dispatcher and the host agent refuse new
    work with ``calibration.in_progress`` (:mod:`core.local.calibration_state`).
-2. For each signed-in CLI's default model, and any extra model, the
-   calibrator makes real CLI calls through the CLI dispatcher (SKY-1140):
+2. For each signed-in CLI's default model, the calibrator makes real CLI
+   calls through the CLI dispatcher (SKY-1140):
 
        plan percent = model scale * sum(kind ratio * tokens of that kind)
 
@@ -23,7 +23,8 @@ calibration measures the rate on a quiet machine instead:
    the two spans' widths, so the calibrator uses large batches while the
    next tick is far and single tiny calls near it. A probe ends when its
    edges bound the rate's error under :data:`TARGET_ERROR`, or the model's
-   point cap (:data:`MAX_MODEL_RISE_POINTS`) stops it with a wider bound.
+   point cap (:data:`MAX_MODEL_RISE_POINTS`) or a nearly full 5-hour limit
+   (:data:`MAX_FIVE_HOUR_PERCENT`) stops it with a wider bound.
    Readings come inline with each call (SKY-1139); a limit without an
    inline reading reads the quota endpoint at most once every
    :data:`READ_INTERVAL_SECONDS`.
@@ -70,6 +71,7 @@ from ..config import Settings
 from . import calibration_state
 from .calibration_state import (
     KINDS_METHOD,
+    PRIOR_RATIOS,
     RUNNING,
     bounded_resets_at,
     calibrator_bypass,
@@ -91,9 +93,11 @@ DONE = "done"
 INCONCLUSIVE = "inconclusive"
 FAILED = "failed"
 
-# One pair may spend at most this many tokens. Two ticks of an integer
-# percent reading cost up to 2 % of a weekly limit; 8M tokens covers that
-# on the plans seen so far without letting one pair drain a plan.
+# One pair may spend at most this many output-equivalent tokens, weighted by
+# the CLI's prior kind ratios: a cheap cache read counts as the small part of
+# a token it costs, so the cache probe does not run out of tokens first. Two
+# ticks of an integer percent reading cost up to 2 % of a weekly limit; 8M
+# covers that on the plans seen so far without letting one pair drain a plan.
 MAX_PAIR_TOKENS = 8_000_000
 # One pair may run at most this long. On 2026-12-04 two calls in flight spent
 # about 0.4M tokens an hour on Codex and 0.7M on Claude, so the time bound
@@ -115,6 +119,9 @@ MAX_FAILED_READS = 3
 # A model stops once any limit it counts against reads this many points above
 # its start reading, so one model spends at most this much of a plan (SKY-1140).
 MAX_MODEL_RISE_POINTS = 2.0
+# A model also stops once the 5-hour limit reads this many percent, so the
+# calibration never locks the user out of the CLI for the rest of the window.
+MAX_FIVE_HOUR_PERCENT = 90.0
 # A probe ends once its weekly edges bound the rate's error to this fraction.
 TARGET_ERROR = 0.01
 # The smallest step of each CLI's reading: Codex shows whole percents.
@@ -124,20 +131,14 @@ DEFAULT_READING_STEP = 0.01
 # widths a small part of the tokens between them; Codex cannot see less than 1.
 CHAIN_POINTS = {"codex": 1.0}
 DEFAULT_CHAIN_POINTS = 0.25
-# Starting kind ratios (output = 1), from each provider's list prices:
-# Claude input 1/5 of output, cache reads 1/10 of input, cache writes 5/4 of
-# input; OpenAI input 1/8 of output, cached input 1/10 of input.
-PRIOR_RATIOS = {
-    "claude": {"input": 0.2, "cache_read": 0.02, "cache_write": 0.25, "output": 1.0},
-    "codex": {"input": 0.125, "cache_read": 0.0125, "cache_write": 0.125, "output": 1.0},
-}
 # How strongly the fit pulls each ratio toward its prior: a change of 1/5 of
 # the prior costs as much as one edge off by its error. The probes carry few
 # input tokens, so a weaker pull lets the input ratio wander.
 _RATIO_PULL = 5.0
-# The inline plan reading's windows (SKY-1139). The five-hour limit only
-# helps the kind fit; no share meters it.
-_INLINE_LIMITS = {"seven_day": WEEKLY_LIMIT, "five_hour": "5h"}
+# The inline plan reading's windows (SKY-1139). No share meters the
+# five-hour limit; it helps the kind fit and stops a model near its end.
+FIVE_HOUR_LIMIT = "5h"
+_INLINE_LIMITS = {"seven_day": WEEKLY_LIMIT, "five_hour": FIVE_HOUR_LIMIT}
 WATCHDOG_INTERVAL_SECONDS = 0.25
 KILL_GRACE_SECONDS = 5.0
 _CALL_ROLE = "agent"
@@ -979,6 +980,8 @@ def measure_model(
     tracks. A limit without an inline reading, such as a model limit, reads
     the quota endpoint at most once every :data:`READ_INTERVAL_SECONDS`. A
     probe ends when its weekly edges give a rate within :data:`TARGET_ERROR`.
+    The model ends early at the point cap, at the token or time bound, or
+    when the 5-hour limit reads :data:`MAX_FIVE_HOUR_PERCENT`.
 
     Args:
         cli: The CLI.
@@ -1009,6 +1012,7 @@ def measure_model(
         tracks[limit] = _LimitTrack(step, None if reading is None else reading["used_percent"])
     weekly = tracks[WEEKLY_LIMIT]
     weights = _ratio_vector(ratios)
+    prior_weights = _ratio_vector(PRIOR_RATIOS.get(cli, ratios))
     cum = np.zeros(len(KINDS))
     call_weights: dict[str, float] = {}
     failed_reads = 0
@@ -1017,7 +1021,9 @@ def measure_model(
     started = last_read = clock()
     probes = list(_PROBES)
     probe_bounds: list[float] = []
-    # A probe's edges start where the previous probe ended, in the same segment.
+    # A probe's edges start at the previous probe's last edge, in the same
+    # segment: the pair from it spans only the new probe's calls, and sharing
+    # it saves one chain of points per model.
     probe_from = (0, 0)
 
     def probe_edges() -> list[_Edge]:
@@ -1028,10 +1034,14 @@ def measure_model(
     while probes:
         if cancelled.is_set():
             raise CalibrationCancelledError
-        if cum.sum() >= MAX_PAIR_TOKENS or (clock() - started).total_seconds() >= max_seconds:
+        if cum @ prior_weights >= MAX_PAIR_TOKENS or (clock() - started).total_seconds() >= max_seconds:
             break
         if any(tracks[limit].rise() >= MAX_MODEL_RISE_POINTS for limit in limits):
             logger.info("Plan calibration: %s %s reached the %s point cap", cli, model, MAX_MODEL_RISE_POINTS)
+            break
+        five_hour = tracks.get(FIVE_HOUR_LIMIT)
+        if five_hour is not None and (five_hour.last_used or 0.0) >= MAX_FIVE_HOUR_PERCENT:
+            logger.info("Plan calibration: %s %s reached %s%% of the 5-hour limit", cli, model, MAX_FIVE_HOUR_PERCENT)
             break
         size = _next_size(
             weekly,
@@ -1089,7 +1099,7 @@ def measure_model(
         if found is not None and found[1] <= TARGET_ERROR:
             probes.pop(0)
             probe_bounds.append(found[1])
-            probe_from = (len(weekly.segments) - 1, len(weekly.segments[-1]))
+            probe_from = (len(weekly.segments) - 1, len(weekly.segments[-1]) - 1)
     if probes:
         logger.info("Plan calibration: %s %s ended before its probes after %s tokens", cli, model, int(cum.sum()))
         found = _best_pair([probe_edges()], weights)
@@ -1461,12 +1471,8 @@ class PlanCalibrator:
             "would_stop": self.would_stop(),
         }
 
-    def start(self, models: Sequence[tuple[str, str]] = ()) -> None:
+    def start(self) -> None:
         """Close the gate and start a calibration in a background thread.
-
-        Args:
-            models: Extra ``(cli, model)`` pairs to measure after each CLI's
-                default model; a CLI that is not signed in is skipped.
 
         Raises:
             CalibrationBusyError: When a calibration already runs.
@@ -1487,7 +1493,7 @@ class PlanCalibrator:
                 write_state(path, state)
             self._cancel = threading.Event()
             self._thread = threading.Thread(
-                target=self._run, args=(run_id, self._cancel, tuple(models)), name="plan-calibration", daemon=True
+                target=self._run, args=(run_id, self._cancel), name="plan-calibration", daemon=True
             )
             self._thread.start()
 
@@ -1563,13 +1569,12 @@ class PlanCalibrator:
             except Exception:
                 logger.warning("Plan calibration: could not cancel run %s", run["id"], exc_info=True)
 
-    def _run(self, run_id: str, cancelled: threading.Event, extra: Sequence[tuple[str, str]] = ()) -> None:
+    def _run(self, run_id: str, cancelled: threading.Event) -> None:
         """Run quiet mode and the measurements, then release quiet mode in every case.
 
         Args:
             run_id: This calibration's id.
             cancelled: Set when the user cancels.
-            extra: Extra ``(cli, model)`` pairs after each CLI's default model.
         """
         status: str = FAILED
         rates: list[dict[str, Any]] = []
@@ -1582,8 +1587,8 @@ class PlanCalibrator:
                 if not pairs:
                     raise CalibrationCallError("no signed-in CLI to calibrate")
                 models: dict[str, list[str]] = {}
-                for cli, model in [*pairs, *extra]:
-                    if any(cli == known for known, _ in pairs) and model not in models.setdefault(cli, []):
+                for cli, model in pairs:
+                    if model not in models.setdefault(cli, []):
                         models[cli].append(model)
                 # The CLI probe takes seconds; a cancel in that time must
                 # leave every run alone.
