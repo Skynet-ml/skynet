@@ -1652,6 +1652,14 @@ def test_sandbox_check_loads_once_under_concurrent_first_sweeps(monkeypatch: pyt
     both_inside = threading.Barrier(2, timeout=5)
 
     def load(_path: str) -> SimpleNamespace:
+        """Stand in for ``ctypes.CDLL``; wait until both sweeps are inside the load.
+
+        Args:
+            _path: The library path, unused.
+
+        Returns:
+            A fake library with a ``sandbox_check`` function.
+        """
         both_inside.wait()
         return SimpleNamespace(sandbox_check=SimpleNamespace(restype=None))
 
@@ -1662,6 +1670,7 @@ def test_sandbox_check_loads_once_under_concurrent_first_sweeps(monkeypatch: pyt
     errors: list[Exception] = []
 
     def sweep() -> None:
+        """Run one first sweep and keep any error it raises."""
         try:
             host_agent._confined_to(set(), "/turn", "/home")
         except Exception as error:
