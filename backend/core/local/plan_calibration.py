@@ -8,8 +8,8 @@ calibration measures the rate on a quiet machine instead:
    processes that the calibrator did not start, and keeps a watchdog on
    them. The run submit, the CLI dispatcher and the host agent refuse new
    work with ``calibration.in_progress`` (:mod:`core.local.calibration_state`).
-2. For each signed-in CLI's default model, the calibrator makes real CLI
-   calls through the CLI dispatcher (SKY-1140):
+2. For each signed-in CLI's default model, and any extra model, the
+   calibrator makes real CLI calls through the CLI dispatcher (SKY-1140):
 
        plan percent = model scale * sum(kind ratio * tokens of that kind)
 
@@ -60,16 +60,14 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
-from zoneinfo import ZoneInfo
 
 import numpy as np
 
 from ..billing.cli_dispatch import CliDispatcher
 from ..config import Settings
-from ..worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs
 from . import calibration_state
 from .calibration_state import (
     KINDS_METHOD,
@@ -143,7 +141,6 @@ FIVE_HOUR_LIMIT = "5h"
 _INLINE_LIMITS = {"seven_day": WEEKLY_LIMIT, "five_hour": FIVE_HOUR_LIMIT}
 WATCHDOG_INTERVAL_SECONDS = 0.25
 KILL_GRACE_SECONDS = 5.0
-SCHEDULER_POLL_SECONDS = 60.0
 _CALL_ROLE = "agent"
 _PROMPT = (
     "Calibration request {nonce}. Write 300 numbered, distinct sentences about "
@@ -219,58 +216,6 @@ def _utc_now() -> datetime:
         An aware ``datetime``.
     """
     return datetime.now(UTC)
-
-
-def schedule_rule(state: Mapping[str, Any]) -> ScheduleRule | None:
-    """Read the stored repeat rule.
-
-    A state saved before rules existed holds only ``interval_days``; it reads
-    as a daily rule every that many days, at the UTC time of its stored
-    ``next_run_at``, or the default time when there is none.
-
-    Args:
-        state: The calibration state.
-
-    Returns:
-        The rule, or ``None`` when the calibration does not repeat.
-    """
-    stored = state.get("schedule")
-    if isinstance(stored, dict):
-        return ScheduleRule.model_validate(stored)
-    days = state.get("interval_days")
-    if isinstance(days, int) and days > 0:
-        due = state.get("next_run_at")
-        # The old schedule's stored next run keeps its hour, so the rule shows the time it really runs at.
-        at = datetime.fromisoformat(due).astimezone(UTC).strftime("%H:%M") if isinstance(due, str) else None
-        return ScheduleRule(frequency="daily", every=min(days, 30), **({"time": at} if at else {}))
-    return None
-
-
-def next_run_at(state: Mapping[str, Any], after: datetime) -> str | None:
-    """Return the next scheduled calibration strictly after ``after``, never on the last run's local days.
-
-    Args:
-        state: The calibration state with its rule and ``schedule_set_at``.
-        after: Reference time.
-
-    Returns:
-        An ISO time, or ``None`` when the calibration does not repeat.
-    """
-    rule = schedule_rule(state)
-    if rule is None:
-        return None
-    zone = ZoneInfo(rule.timezone)
-    for key in ("started_at", "finished_at"):
-        stamp = state.get(key)
-        if isinstance(stamp, str):
-            # A calibration covers its whole local days, so no run lands on the day the last one started or ended.
-            day_end = datetime.combine(datetime.fromisoformat(stamp).astimezone(zone).date(), time.max, tzinfo=zone)
-            after = max(after, day_end)
-    set_at = state.get("schedule_set_at")
-    # The rule counts "every N" from the day it was saved, as a rerun counts from its plan's start.
-    anchor = datetime.fromisoformat(set_at) if isinstance(set_at, str) else after
-    runs = next_runs(rule, after, anchor=anchor)
-    return runs[0].isoformat() if runs else None
 
 
 def _pid_path(pid: int) -> str | None:
@@ -835,29 +780,6 @@ def fit_kind_ratios(
     return {kind: float(value) for kind, value in zip(KINDS, ratios, strict=True)}
 
 
-def _once_a_day(rule: ScheduleRule, now: datetime) -> ScheduleRule:
-    """Put every single-check change at the rule's own time, so a date holds at most one calibration.
-
-    A calendar click adds or skips a slot at the time the rule had then. A
-    later time change would leave that slot beside the repeat's run, and a
-    second quiet mode on the same day stops the user's CLI sessions again.
-
-    Args:
-        rule: A rule that is not hourly.
-        now: Current time; slots before it are dropped.
-
-    Returns:
-        The rule with past slots dropped and every slot at ``rule.time``.
-    """
-    moved = rule.model_copy(
-        update={
-            "skip": sorted({f"{slot[:10]}T{rule.time}" for slot in rule.skip}),
-            "extra": sorted({f"{slot[:10]}T{rule.time}" for slot in rule.extra}),
-        }
-    )
-    return drop_past_slots(moved, now)
-
-
 def _model_limits(quota: Mapping[str, Any] | None, cli: str, model: str) -> list[str]:
     """Return the limits one model's calls count against.
 
@@ -1345,7 +1267,7 @@ class CalibrationDeps:
 
 
 def _end_run(state: dict[str, Any], status: str, now: datetime) -> None:
-    """Mark a calibration ended and move the next scheduled run past the day it ended.
+    """Mark a calibration ended.
 
     Args:
         state: The calibration state, changed in place.
@@ -1353,8 +1275,6 @@ def _end_run(state: dict[str, Any], status: str, now: datetime) -> None:
         now: The finish time.
     """
     state.update(status=status, finished_at=now.isoformat())
-    if schedule_rule(state) is not None:
-        state["next_run_at"] = next_run_at(state, now)
 
 
 def recover_stale(settings: Settings) -> bool:
@@ -1373,7 +1293,7 @@ def recover_stale(settings: Settings) -> bool:
         state = read_state(path)
         if state.get("status") != RUNNING:
             return False
-        # No one knows when the run stopped, so it gets no finish time and the next run that start() set stays.
+        # No one knows when the run stopped, so it gets no finish time.
         state["status"] = FAILED
         write_state(path, state)
     logger.warning("Plan calibration: a restart interrupted a calibration; it is marked failed")
@@ -1443,6 +1363,11 @@ class PlanCalibrator:
         self._read_quotas = deps.read_quotas or _fresh_quotas(settings)
         self._pairs = deps.pairs or (lambda: _default_pairs(settings))
         self._lock = threading.Lock()
+        # Quiet mode stops every CLI process outside the calibration, the
+        # status view's probes too; a run probes under this lock before
+        # quiet mode starts, so no status probe overlaps it.
+        self._probe_lock = threading.Lock()
+        self._models: list[dict[str, Any]] = []
         self._cancel = threading.Event()
         self._quiet: QuietMode | None = None
         self._thread: threading.Thread | None = None
@@ -1558,22 +1483,41 @@ class PlanCalibrator:
     def status(self) -> dict[str, Any]:
         """Build the status view.
 
+        A state file from before SKY-1141 can still hold ``schedule`` or
+        ``interval_days``; the view leaves them out.
+
         Returns:
-            The ``GET /local/plan-calibration`` document.
+            The ``GET /local/plan-calibration`` document. ``models`` lists the
+            models a start can measure for each signed-in CLI, its default
+            model first, as the last view before the running calibration saw
+            them; ``kind_ratios`` holds each CLI's fitted ratios.
         """
         state = read_state(self._path())
+        with self._probe_lock:
+            if read_state(self._path()).get("status") != RUNNING:
+                self._models = [
+                    {"cli": cli, "model": model, "default": model == default}
+                    for cli, default in self._pairs()
+                    for model in dict.fromkeys([default, *CLI_MODELS.get(cli, {})])
+                ]
+            models = list(self._models)
         return {
             "status": state.get("status") or IDLE,
             "started_at": state.get("started_at"),
             "finished_at": state.get("finished_at"),
-            "schedule": None if (rule := schedule_rule(state)) is None else rule.model_dump(),
-            "next_run_at": state.get("next_run_at"),
             "rates": list(state.get("rates") or []),
+            "kind_ratios": dict(state.get("kind_ratios") or {}),
+            "models": models,
+            "max_points_per_model": MAX_MODEL_RISE_POINTS,
             "would_stop": self.would_stop(),
         }
 
-    def start(self) -> None:
+    def start(self, models: Sequence[tuple[str, str]] = ()) -> None:
         """Close the gate and start a calibration in a background thread.
+
+        Args:
+            models: Extra ``(cli, model)`` pairs to measure after each CLI's
+                default model; a CLI that is not signed in is skipped.
 
         Raises:
             CalibrationBusyError: When a calibration already runs.
@@ -1591,12 +1535,10 @@ class PlanCalibrator:
                 if state.get("status") == RUNNING:
                     raise CalibrationBusyError
                 state.update(status=RUNNING, run_id=run_id, started_at=now.isoformat(), finished_at=None)
-                if schedule_rule(state) is not None:
-                    state["next_run_at"] = next_run_at(state, now)
                 write_state(path, state)
             self._cancel = threading.Event()
             self._thread = threading.Thread(
-                target=self._run, args=(run_id, self._cancel), name="plan-calibration", daemon=True
+                target=self._run, args=(run_id, self._cancel, tuple(models)), name="plan-calibration", daemon=True
             )
             self._thread.start()
 
@@ -1613,22 +1555,6 @@ class PlanCalibrator:
             if state.get("status") == RUNNING:
                 _end_run(state, IDLE, self._deps.clock())
                 write_state(path, state)
-
-    def set_schedule(self, rule: ScheduleRule | None) -> None:
-        """Store the repeat rule; the first scheduled run is the rule's next time after now.
-
-        Args:
-            rule: The same rule a scheduled optimization rerun uses, or ``None`` to stop repeating.
-        """
-        path = self._path()
-        now = self._deps.clock()
-        with locked(path):
-            state = read_state(path)
-            state.pop("interval_days", None)
-            state["schedule"] = None if rule is None else _once_a_day(rule, now).model_dump()
-            state["schedule_set_at"] = now.isoformat()
-            state["next_run_at"] = next_run_at(state, now)
-            write_state(path, state)
 
     def stop(self) -> None:
         """Release quiet mode at shutdown when this process runs a calibration."""
@@ -1688,12 +1614,13 @@ class PlanCalibrator:
             except Exception:
                 logger.warning("Plan calibration: could not cancel run %s", run["id"], exc_info=True)
 
-    def _run(self, run_id: str, cancelled: threading.Event) -> None:
+    def _run(self, run_id: str, cancelled: threading.Event, extra: Sequence[tuple[str, str]] = ()) -> None:
         """Run quiet mode and the measurements, then release quiet mode in every case.
 
         Args:
             run_id: This calibration's id.
             cancelled: Set when the user cancels.
+            extra: Extra ``(cli, model)`` pairs after each CLI's default model.
         """
         status: str = FAILED
         rates: list[dict[str, Any]] = []
@@ -1702,12 +1629,13 @@ class PlanCalibrator:
             with calibrator_bypass():
                 # With nothing to measure, quiet mode would stop the user's
                 # sessions and cancel runs for no rate.
-                pairs = self._pairs()
+                with self._probe_lock:
+                    pairs = self._pairs()
                 if not pairs:
                     raise CalibrationCallError("no signed-in CLI to calibrate")
                 models: dict[str, list[str]] = {}
-                for cli, model in pairs:
-                    if model not in models.setdefault(cli, []):
+                for cli, model in [*pairs, *extra]:
+                    if any(cli == known for known, _ in pairs) and model not in models.setdefault(cli, []):
                         models[cli].append(model)
                 # The CLI probe takes seconds; a cancel in that time must
                 # leave every run alone.
@@ -1791,77 +1719,3 @@ def _saved_rates(state: Mapping[str, Any], cli: str) -> dict[str, float]:
         and isinstance(entry.get("percent_per_million_tokens"), int | float)
         and entry["percent_per_million_tokens"] > 0
     }
-
-
-class CalibrationScheduler:
-    """Start a calibration when the stored schedule falls due."""
-
-    def __init__(
-        self,
-        settings: Settings,
-        calibrator: PlanCalibrator,
-        *,
-        clock: Clock = _utc_now,
-        poll: float = SCHEDULER_POLL_SECONDS,
-    ) -> None:
-        """Bind the scheduler; it does nothing until :meth:`start`.
-
-        Args:
-            settings: Settings with ``local_state_dir``.
-            calibrator: The calibrator to start.
-            clock: The current time.
-            poll: Seconds between checks.
-        """
-        self._settings = settings
-        self._calibrator = calibrator
-        self._clock = clock
-        self._poll = poll
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-
-    def tick(self) -> bool:
-        """Start a calibration when ``next_run_at`` has passed.
-
-        Setting the schedule is the user's consent in advance, so no prompt
-        comes before a scheduled calibration.
-
-        Returns:
-            ``True`` when this check started a calibration.
-        """
-        path = state_path(self._settings)
-        if path is None:
-            return False
-        state = read_state(path)
-        due = state.get("next_run_at")
-        if schedule_rule(state) is None or not isinstance(due, str) or state.get("status") == RUNNING:
-            return False
-        try:
-            if datetime.fromisoformat(due) > self._clock():
-                return False
-        except (TypeError, ValueError):
-            return False
-        try:
-            self._calibrator.start()
-        except CalibrationBusyError:
-            return False
-        logger.info("Plan calibration: the scheduled calibration started")
-        return True
-
-    def _loop(self) -> None:
-        """Check the schedule until :meth:`stop`."""
-        while not self._stop.wait(self._poll):
-            try:
-                self.tick()
-            except Exception:
-                logger.warning("Plan calibration: a schedule check failed", exc_info=True)
-
-    def start(self) -> None:
-        """Start the scheduler thread."""
-        self._thread = threading.Thread(target=self._loop, name="plan-calibration-scheduler", daemon=True)
-        self._thread.start()
-
-    def stop(self) -> None:
-        """Stop the scheduler thread."""
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
