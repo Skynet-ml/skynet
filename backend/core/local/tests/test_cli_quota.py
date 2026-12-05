@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from ...config import Settings
-from .. import calibration_state, cli_quota
+from .. import cli_quota
 
 # Shapes from real reads (codex-cli 0.163.0 and Claude's usage endpoint), with synthetic values.
 CODEX_LIMITS = {
@@ -271,18 +271,6 @@ def test_refresh_runs_the_local_cost_command_once_per_period(tmp_path: Path) -> 
     assert cli_quota.refresh_claude_sign_in(settings) is False
     runs = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert runs == [["-p", "/cost", "--no-session-persistence", "--setting-sources", "project", "--strict-mcp-config"]]
-
-
-def test_refresh_inside_the_calibrator_is_noted_for_quiet_mode(tmp_path: Path) -> None:
-    """A refresh that the calibrator starts records its process, so quiet mode does not stop it."""
-    settings, _log = _fake_claude(tmp_path, 0)
-    calibration_state.forget_started()
-    try:
-        with calibration_state.calibrator_bypass():
-            assert cli_quota.refresh_claude_sign_in(settings) is True
-        assert len(calibration_state.started_pids()) == 1
-    finally:
-        calibration_state.forget_started()
 
 
 def test_refresh_fails_when_claude_fails_or_is_missing(tmp_path: Path) -> None:

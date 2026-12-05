@@ -10827,26 +10827,6 @@
         "lineCount": 1
       }
     ],
-    "core/local/calibration_state.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "core/local/cli_catalog.py": [
       {
         "rule": "invalid-explicit-return",
@@ -10912,14 +10892,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 8,
         "endColumn": 14,
-        "lineCount": 1
-      }
-    ],
-    "core/local/plan_calibration.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 44,
         "lineCount": 1
       }
     ],
@@ -11052,122 +11024,6 @@
         "rule": "missing-attribute",
         "startColumn": 4,
         "endColumn": 39,
-        "lineCount": 1
-      }
-    ],
-    "core/local/tests/test_plan_calibration.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 4,
-        "endColumn": 15,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 23,
-        "endColumn": 27,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 4,
-        "endColumn": 15,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 23,
-        "endColumn": 27,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 4,
-        "endColumn": 15,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 23,
-        "endColumn": 43,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 4,
-        "endColumn": 15,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 4,
-        "endColumn": 15,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 12,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 14,
-        "endColumn": 65,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 14,
-        "endColumn": 65,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 26,
-        "endColumn": 56,
         "lineCount": 1
       }
     ],

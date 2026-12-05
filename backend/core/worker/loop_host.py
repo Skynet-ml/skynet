@@ -356,7 +356,6 @@ class LeaseModelClient:
                 cli=str(usage.get("cli_provider") or self._cli.cli),
                 model=self._cli.model,
                 tokens=int(usage.get("total_tokens") or 0),
-                usage=usage,
             )
             share.stop.check()
         try:
