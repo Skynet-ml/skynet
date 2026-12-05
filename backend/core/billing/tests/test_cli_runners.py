@@ -16,6 +16,7 @@ import pytest
 from core.billing import cli_runners
 from core.billing.cli_runners import CliRunError, SubscriptionRateLimitedError, parse_reset_at
 from core.config import Settings, settings
+from core.local import cli_isolation
 
 # Sanitized from real CLI runs (claude 2.1.306, codex-cli 0.163.0).
 CLAUDE_SUCCESS = {
@@ -54,12 +55,75 @@ CODEX_TURN = [
     },
     {"method": "turn/completed", "params": {"turn": {"id": "t1", "status": "completed", "error": None}}},
 ]
-# The agy stream-json events, in the shapes of the Antigravity CLI headless
-# docs (agy 1.5.7). No real agy ran for these; the usage numbers are the docs'.
+# The agy stream-json events, in the shapes a real agy 1.5.25 printed on a
+# signed-in Mac (gemini-4-neon, effort low, strict settings, JSON schema run).
+# agy always lists its full tool set in ``init``, even when every call is denied.
+AGY_TOOLS = [
+    "ask_custom_permission",
+    "ask_permission",
+    "ask_question",
+    "browser_click_element",
+    "browser_drag_pixel_to_pixel",
+    "browser_get_dom",
+    "browser_get_network_request",
+    "browser_input",
+    "browser_list_network_requests",
+    "browser_mouse_down",
+    "browser_mouse_up",
+    "browser_move_mouse",
+    "browser_press_key",
+    "browser_refresh_page",
+    "browser_resize_window",
+    "browser_scroll",
+    "browser_scroll_dom",
+    "browser_select_option",
+    "browser_subagent",
+    "call_mcp_tool",
+    "capture_browser_console_logs",
+    "capture_browser_screenshot",
+    "click_browser_pixel",
+    "command_status",
+    "define_subagent",
+    "delete_knowledge",
+    "execute_browser_javascript",
+    "find_by_name",
+    "finish",
+    "generate_image",
+    "grep_search",
+    "invoke_subagent",
+    "list_browser_pages",
+    "list_dir",
+    "list_permissions",
+    "list_plugin_accounts",
+    "list_resources",
+    "manage_inbox",
+    "manage_subagents",
+    "manage_task",
+    "multi_replace_file_content",
+    "notebook_edit",
+    "notebook_execution",
+    "open_browser_url",
+    "read_browser_page",
+    "read_resource",
+    "read_url_content",
+    "replace_file_content",
+    "run_command",
+    "run_workflow",
+    "schedule",
+    "search_marketplace",
+    "search_web",
+    "sed_file",
+    "send_command_input",
+    "send_message",
+    "view_file",
+    "wait",
+    "wait_5_seconds",
+    "write_to_file",
+]
 AGY_INIT = {
     "event": "init",
     "conversation_id": "conv",
-    "init": {"cwd": "/tmp/x", "tools": [], "permission_mode": "request-review", "model": "gemini-3.8-flash"},
+    "init": {"model": "gemini-4-neon-low", "cwd": "/tmp/x", "tools": AGY_TOOLS, "permission_mode": "strict"},
 }
 AGY_DELTAS = [
     {
@@ -88,24 +152,22 @@ AGY_DELTAS = [
     },
 ]
 AGY_USAGE = {
-    "input_tokens": 10415,
-    "output_tokens": 657,
-    "thinking_tokens": 616,
-    "cache_read_tokens": 8113,
-    "total_tokens": 11072,
+    "input_tokens": 11864,
+    "output_tokens": 251,
+    "thinking_tokens": 232,
+    "cache_read_tokens": 7438,
+    "total_tokens": 12115,
 }
 
 
 def agy_result(**fields: Any) -> dict[str, Any]:
-    """Return an agy ``result`` event: a success with the docs' usage, changed by ``fields``."""
+    """Return an agy ``result`` event: a success with the captured usage, changed by ``fields``."""
     result = {
         "conversation_id": "conv",
         "status": "SUCCESS",
         "response": "pong",
-        "error": None,
         "duration_seconds": 1.5,
         "num_turns": 1,
-        "structured_output": None,
         "usage": AGY_USAGE,
     }
     return {"event": "result", "result": {**result, **fields}}
@@ -874,11 +936,11 @@ def agy_events(*events: dict[str, Any]) -> str:
 
 
 def test_antigravity_streams_the_answer_and_reads_usage(tmp_path: Path) -> None:
-    """Send the prompt as one stream-json user event, stream answer deltas, and read the docs' usage."""
+    """Send the prompt as one stream-json user event, stream answer deltas, and read the usage."""
     fake_cli(tmp_path, "agy", agy_events(AGY_INIT, *AGY_DELTAS, agy_result()))
     deltas: list[tuple[str, str]] = []
     completion = cli_runners.run_antigravity(
-        "gemini-3.8-flash",
+        "gemini-4-neon",
         "ping",
         None,
         local_settings(tmp_path),
@@ -888,38 +950,38 @@ def test_antigravity_streams_the_answer_and_reads_usage(tmp_path: Path) -> None:
     )
     assert completion.text == "pong"
     assert deltas == [("content", "po"), ("content", "ng")]
-    # input_tokens holds the cached part; output_tokens holds the thinking tokens.
+    # input_tokens leaves out the cached part; output_tokens holds the thinking tokens.
     assert (completion.prompt_tokens, completion.completion_tokens, completion.cache_read_tokens) == (
-        10415,
-        657,
-        8113,
+        11864 + 7438,
+        251,
+        7438,
     )
     assert completion.model_ms == 1500
     [call] = calls(tmp_path, "agy")
     assert call["argv"] == [
-        "-p",
         "--output-format",
         "stream-json",
         "--input-format",
         "stream-json",
-        "--mode",
-        "plan",
-        "--disable-slash-commands",
+        *cli_isolation.ANTIGRAVITY_ARGS,
         "--model",
-        "gemini-3.8-flash",
+        "gemini-4-neon",
         "--effort",
         "high",
     ]
+    strict = json.loads(call["argv"][call["argv"].index("--settings") + 1])
+    assert strict["toolPermission"] == "strict"
+    assert strict["permissions"]["allow"] == []
     message = json.loads(call["stdin"])
     assert message["event"] == "user"
     assert message["message"]["content"] == f"{cli_runners.SYSTEM_PROMPT}\n\nping"
     assert not set(API_KEYS) & set(call["env"])
 
 
-def test_antigravity_runs_in_a_private_home_that_denies_every_tool(
+def test_antigravity_runs_in_a_private_home_with_only_the_keychain_link(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Run agy with a temporary HOME that holds only the deny-all settings and the keychain link."""
+    """Run agy with a temporary HOME that holds only the keychain link, so no user rules load."""
     real_home = tmp_path / "real"
     (real_home / ".gemini").mkdir(parents=True)
     (real_home / ".gemini" / "GEMINI.md").write_text("user rules")
@@ -929,19 +991,14 @@ def test_antigravity_runs_in_a_private_home_that_denies_every_tool(
         "agy",
         "home = os.environ['HOME']\n"
         "found = sorted(os.path.relpath(os.path.join(r, f), home) for r, ds, fs in os.walk(home) for f in fs + ds)\n"
-        "settings = json.load(open(os.path.join(home, '.gemini/antigravity-cli/settings.json')))\n"
-        f"open({str(tmp_path / 'seen.json')!r}, 'w').write(json.dumps({{'found': found, 'settings': settings}}))\n"
+        f"open({str(tmp_path / 'seen.json')!r}, 'w').write(json.dumps({{'found': found}}))\n"
         + agy_events(AGY_INIT, agy_result()),
     )
-    cli_runners.run_antigravity("gemini-3.8-flash", "ping", None, local_settings(tmp_path), tmp_path)
+    cli_runners.run_antigravity("gemini-4-neon", "ping", None, local_settings(tmp_path), tmp_path)
     [call] = calls(tmp_path, "agy")
     assert call["env"]["HOME"] != str(real_home)
     assert not Path(call["env"]["HOME"]).exists()
-    seen = json.loads((tmp_path / "seen.json").read_text())
-    assert "GEMINI.md" not in " ".join(seen["found"])
-    assert ".gemini/antigravity-cli/settings.json" in seen["found"]
-    assert seen["settings"]["agentMode"] == "plan"
-    assert len(seen["settings"]["permissions"]["deny"]) == 7
+    assert json.loads((tmp_path / "seen.json").read_text())["found"] == ["Library", "Library/Keychains"]
     assert (real_home / ".gemini" / "GEMINI.md").read_text() == "user rules"
 
 
@@ -955,7 +1012,7 @@ def test_antigravity_prefers_structured_output_for_a_schema(tmp_path: Path) -> N
     schema = {"type": "object", "properties": {"answer": {"type": "integer"}}}
     deltas: list[tuple[str, str]] = []
     completion = cli_runners.run_antigravity(
-        "gemini-3.8-flash", "q", schema, local_settings(tmp_path), tmp_path, lambda *d: deltas.append(d)
+        "gemini-4-neon", "q", schema, local_settings(tmp_path), tmp_path, lambda *d: deltas.append(d)
     )
     assert json.loads(completion.text) == {"answer": 1}
     assert deltas == []
@@ -973,10 +1030,20 @@ def test_antigravity_schema_call_without_structured_output_is_an_error(tmp_path:
 
 def test_antigravity_error_status_is_a_failure_with_its_error(tmp_path: Path) -> None:
     """Report an ERROR result as a failed call with agy's error text."""
-    fake_cli(tmp_path, "agy", agy_events(AGY_INIT, agy_result(status="ERROR", response="", error="model exploded")))
+    error = (
+        'invalid model selection (--model "gemini-4-neon" --effort "max"): '
+        'gemini-4-neon has no "max" effort (available: low, medium, high, xhigh)'
+    )
+    # A bad model choice gives only a result event, with no init, and exit code 1.
+    fake_cli(
+        tmp_path,
+        "agy",
+        agy_events(agy_result(conversation_id="", status="ERROR", response="", error=error, duration_seconds=0))
+        + f"\nsys.stderr.write({'error: ' + error!r})\nsys.exit(1)",
+    )
     with pytest.raises(CliRunError) as caught:
-        cli_runners.run_antigravity("m", "q", None, local_settings(tmp_path), tmp_path)
-    assert "model exploded" in caught.value.message
+        cli_runners.run_antigravity("gemini-4-neon", "q", None, local_settings(tmp_path), tmp_path, effort="max")
+    assert 'has no "max" effort' in caught.value.message
 
 
 @pytest.mark.parametrize(
@@ -998,15 +1065,15 @@ def test_antigravity_signed_out_is_a_final_auth_failure(tmp_path: Path, behavior
 @pytest.mark.parametrize(
     ("init", "reason"),
     [
-        ({**AGY_INIT["init"], "tools": ["run_command"]}, "host tools allowed"),
-        ({k: v for k, v in AGY_INIT["init"].items() if k != "tools"}, "host tools allowed"),
+        ({**AGY_INIT["init"], "permission_mode": "request-review"}, "unexpected permission mode"),
         ({**AGY_INIT["init"], "permission_mode": "always-proceed"}, "unexpected permission mode"),
+        ({k: v for k, v in AGY_INIT["init"].items() if k != "permission_mode"}, "unexpected permission mode"),
     ],
 )
 def test_antigravity_stops_when_init_shows_a_weaker_isolation(
     tmp_path: Path, init: dict[str, Any], reason: str
 ) -> None:
-    """Stop before any answer when the init event lists a tool or another permission mode."""
+    """Stop before any answer when the init event shows a permission mode other than strict."""
     fake_cli(tmp_path, "agy", agy_events({**AGY_INIT, "init": init}, *AGY_DELTAS, agy_result()))
     deltas: list[tuple[str, str]] = []
     with pytest.raises(CliRunError) as caught:
@@ -1017,8 +1084,18 @@ def test_antigravity_stops_when_init_shows_a_weaker_isolation(
 
 
 def test_antigravity_stops_on_a_tool_step(tmp_path: Path) -> None:
-    """Stop the call when agy starts a tool step, though init listed no tools."""
-    tool_step = {"event": "step_update", "step_update": {"step_index": 1, "step_type": "tool", "state": "ACTIVE"}}
+    """Stop the call at agy's first tool step, before strict mode even denies it."""
+    tool_step = {
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "conv",
+            "step_index": 2,
+            "state": "ACTIVE",
+            "step_type": "tool",
+            "tool_name": "read_file",
+            "tool_info": {"name": "read_file", "parameters": {"Path": "/tmp/x/ok.txt"}},
+        },
+    }
     fake_cli(tmp_path, "agy", agy_events(AGY_INIT, tool_step, agy_result()))
     with pytest.raises(CliRunError) as caught:
         cli_runners.run_antigravity("m", "q", None, local_settings(tmp_path), tmp_path)

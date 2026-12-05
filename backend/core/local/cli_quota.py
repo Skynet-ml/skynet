@@ -1,7 +1,7 @@
 """Read how much of each local CLI subscription window is used.
 
 Claude Code and Codex both report a used percent for their 5-hour and weekly
-windows; Antigravity may. This is the whole account's use, not only Skynet's.
+windows, and Antigravity for each of its model groups. This is the whole account's use, not only Skynet's.
 
 - Claude: the module reads the Claude Code sign-in from
   ``~/.claude/.credentials.json`` or, on macOS, the Keychain item for the
@@ -15,11 +15,11 @@ windows; Antigravity may. This is the whole account's use, not only Skynet's.
 - Codex: a short ``codex app-server`` session answers ``account/rateLimits/read``.
   :func:`use_codex_reset` uses one of the account's limit resets with
   ``account/rateLimitResetCredit/consume``, only when the user asks for it.
-- Antigravity: ``agy -p /usage`` in an isolated home (see
-  :func:`.cli_probe.antigravity_home`). ``/usage`` is a local slash command
-  and its text format is not documented, so the module takes only lines that
-  name a 5-hour or weekly window and a percent; any other answer gives
-  ``unavailable``.
+- Antigravity: ``agy usage`` in an isolated home (see
+  :func:`.cli_probe.antigravity_home`). It prints one tab-separated row for
+  each model group and window: group, window label, percent remaining, reset
+  time. The first group gives the windows; each other group shows as a model
+  limit with its tightest window, like Codex's per-model limits.
 
 No read starts a model turn, so no read uses the subscription. The
 token never leaves this module and never goes into a log or an answer.
@@ -54,12 +54,10 @@ CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
 _CLAUDE_WINDOWS = (("5h", "five_hour"), ("7d", "seven_day"))
 _CODEX_WINDOWS = {300: "5h", 10080: "7d"}
-_ANTIGRAVITY_WINDOWS = (
-    ("5h", re.compile(r"\b(?:5[- ]?h(?:our|r)?s?|five[- ]hours?)\b", re.IGNORECASE)),
-    ("7d", re.compile(r"\b(?:7[- ]?d(?:ays?)?|seven[- ]days?|week(?:ly)?)\b", re.IGNORECASE)),
-)
-_PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
-_REMAINING = re.compile(r"\b(?:left|remaining|available)\b", re.IGNORECASE)
+_ANTIGRAVITY_WINDOWS = {"Five Hour Limit Remaining": "5h", "Weekly Limit Remaining": "7d"}
+_ANTIGRAVITY_PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
+# agy prints the Unix epoch when a window has no reset time, for example an unused window.
+_ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
 _TIMEOUT_SECONDS = 10.0
 _CACHE_SECONDS = 30.0
 # An ``unavailable`` read shows the last good quota only this long after
@@ -644,46 +642,58 @@ def _codex_window(entry: Any) -> dict[str, Any] | None:
     return _window(window, entry.get("usedPercent"), _iso(entry.get("resetsAt"))) if window else None
 
 
-def parse_antigravity_usage(text: str) -> list[dict[str, Any]]:
-    """Read the used percent of each window from ``agy -p /usage`` text.
+def parse_antigravity_usage(text: str) -> dict[str, list[dict[str, Any]]]:
+    """Read the used percent of each window from ``agy usage`` output.
 
     Args:
-        text: agy's output.
+        text: agy's stdout, such as
+            ``Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-06T01:37:58Z``.
 
     Returns:
-        One window entry for each of ``5h`` and ``7d`` that a line names with
-        a percent; the first such line wins. A percent marked ``left`` or
-        ``remaining`` counts as the unused part. Empty when no line matches.
+        ``{"windows": [...], "models": [...]}``. The windows come from the
+        first group; each other group gives one model limit named after the
+        group, at its tightest window. Rows of another shape are skipped, so
+        both lists are empty when no row matches.
     """
-    windows: dict[str, dict[str, Any]] = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
     for line in text.splitlines():
-        percent = _PERCENT.search(line)
-        if percent is None:
+        cells = [cell.strip() for cell in line.split("\t")]
+        if len(cells) != 4:
             continue
-        for window, pattern in _ANTIGRAVITY_WINDOWS:
-            if window not in windows and pattern.search(line):
-                value = float(percent.group(1))
-                entry = _window(window, 100.0 - value if _REMAINING.search(line) else value, None)
-                if entry is not None:
-                    windows[window] = entry
-                break
-    return [windows[window] for window, _ in _ANTIGRAVITY_WINDOWS if window in windows]
+        group, label, remaining, resets_at = cells
+        window = _ANTIGRAVITY_WINDOWS.get(label)
+        percent = _ANTIGRAVITY_PERCENT.fullmatch(remaining)
+        if not group or window is None or percent is None:
+            continue
+        reset = None if resets_at == _ANTIGRAVITY_NO_RESET or not resets_at else resets_at
+        entry = _window(window, 100.0 - float(percent.group(1)), reset)
+        if entry is not None:
+            groups.setdefault(group, []).append(entry)
+    if not groups:
+        return {"windows": [], "models": []}
+    (_, first), *others = groups.items()
+    windows = sorted(first, key=lambda item: item["window"] != "5h")
+    models = []
+    for name, entries in others:
+        tightest = max(entries, key=lambda item: item["used_percent"])
+        models.append({"name": name, "used_percent": tightest["used_percent"], "resets_at": tightest["resets_at"]})
+    return {"windows": windows, "models": models}
 
 
 def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
-    """Read Antigravity's used percent for each window from ``agy -p /usage``.
+    """Read Antigravity's used percent for each window from ``agy usage``.
 
     Args:
         settings: Settings with ``antigravity_bin``.
 
     Returns:
-        The quota document; ``reconnect`` when agy asks for authentication,
-        and ``unavailable`` when agy cannot answer or prints no known window.
+        The quota document; ``reconnect`` when agy asks for a sign-in, and
+        ``unavailable`` when agy cannot answer or prints no known row.
     """
-    with antigravity_home(os.environ, slash_commands=True) as env:
+    with antigravity_home(os.environ) as env:
         try:
             result = subprocess.run(
-                [cli_binary("antigravity", settings), "-p", "/usage"],
+                [cli_binary("antigravity", settings), "usage"],
                 capture_output=True,
                 text=True,
                 timeout=_TIMEOUT_SECONDS,
@@ -694,11 +704,12 @@ def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
             )
         except (OSError, subprocess.SubprocessError):
             return _quota("unavailable")
-    output = result.stdout + result.stderr
-    if antigravity_signed_out(output):
+    if antigravity_signed_out(result.stdout + result.stderr):
         return _quota("reconnect")
-    windows = parse_antigravity_usage(result.stdout) if result.returncode == 0 else []
-    return _quota("ok", windows) if windows else _quota("unavailable")
+    parsed = parse_antigravity_usage(result.stdout) if result.returncode == 0 else {"windows": [], "models": []}
+    if not parsed["windows"]:
+        return _quota("unavailable")
+    return _quota("ok", parsed["windows"], models=parsed["models"])
 
 
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:

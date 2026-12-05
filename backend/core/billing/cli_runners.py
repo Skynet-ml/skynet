@@ -813,22 +813,20 @@ def _codex_turn(
 def _antigravity_init_error(event: Mapping[str, Any]) -> CliRunError | None:
     """Check agy's ``init`` event against the isolation Skynet asked for.
 
-    The settings file denies every tool and the call pins plan mode. A user
-    or admin setting that agy still applies would show here, so the call
-    stops before the model runs.
+    agy always lists its full tool set in ``init``, so the tool list proves
+    nothing. The strict permission mode is the proof: it denies every tool
+    call. A user or admin setting that agy still applies would change the
+    mode, so the call stops before the model runs.
 
     Args:
         event: The ``init`` event.
 
     Returns:
-        A final error when a tool is allowed or the permission mode is not
+        A final error when the permission mode is not
         :data:`cli_probe.ANTIGRAVITY_PERMISSION_MODE`, else ``None``.
     """
     init_event = event.get("init")
     init: Mapping[str, Any] = init_event if isinstance(init_event, dict) else {}
-    tools = init.get("tools")
-    if not isinstance(tools, list) or tools:
-        return CliRunError("antigravity", "antigravity started with host tools allowed", transient=False)
     if init.get("permission_mode") != cli_probe.ANTIGRAVITY_PERMISSION_MODE:
         return CliRunError("antigravity", "antigravity started with an unexpected permission mode", transient=False)
     return None
@@ -844,7 +842,7 @@ def run_antigravity(
     *,
     effort: str | None = None,
 ) -> CliCompletion:
-    """Answer one prompt with ``agy -p``, streaming its events, with every tool denied.
+    """Answer one prompt with ``agy``, streaming its events, with every tool denied.
 
     Args:
         model_arg: The CLI's ``--model`` value.
@@ -864,8 +862,8 @@ def run_antigravity(
 
     Raises:
         SubscriptionRateLimitedError: When the subscription is capped.
-        CliRunError: When the call fails, starts with a tool or permission mode
-            that the isolation does not allow, tries a tool, or gives no
+        CliRunError: When the call fails, starts with a permission mode that
+            the isolation does not allow, tries a tool, or gives no
             structured output for a schema.
     """
     results: list[dict[str, Any]] = []
@@ -901,7 +899,6 @@ def run_antigravity(
     with cli_isolation.isolated_cli("antigravity") as isolation:
         argv = [
             cli_probe.cli_binary("antigravity", settings),
-            "-p",
             "--output-format",
             "stream-json",
             # stdin carries the prompt, so no prompt size limit applies and the
@@ -941,9 +938,10 @@ def run_antigravity(
     text = json.dumps(structured) if structured is not None else str(raw.get("response") or "")
     usage_event = raw.get("usage")
     usage: Mapping[str, Any] = usage_event if isinstance(usage_event, dict) else {}
-    # agy's ``input_tokens`` already holds the cached part, and
-    # ``output_tokens`` already holds the thinking tokens.
-    prompt_tokens = _int(usage.get("input_tokens"))
+    # agy's ``input_tokens`` leaves out the cached part (``total_tokens`` is
+    # input plus output), and ``output_tokens`` already holds the thinking tokens.
+    cache_read = _int(usage.get("cache_read_tokens"))
+    prompt_tokens = _int(usage.get("input_tokens")) + cache_read
     seconds = raw.get("duration_seconds")
     return CliCompletion(
         text=text,
@@ -953,7 +951,7 @@ def run_antigravity(
         if isinstance(seconds, int | float) and not isinstance(seconds, bool) and seconds > 0
         else None,
         raw=raw,
-        cache_read_tokens=min(_int(usage.get("cache_read_tokens")), prompt_tokens),
+        cache_read_tokens=cache_read,
     )
 
 

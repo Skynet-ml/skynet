@@ -24,9 +24,9 @@ from .model_router import _RETIRED_AUTO_ID
 AgentEngine = Literal["openrouter", "codex", "claude", "antigravity"]
 AGENT_ENGINES: tuple[AgentEngine, ...] = get_args(AgentEngine)
 OPENROUTER_ENGINE: AgentEngine = "openrouter"
-# The host proposer runs its CLI with tools on, behind a hidden-path guard
-# that only Codex and Claude Code have (SKY-1145): an Antigravity engine
-# leaves the proposer's CLI empty.
+# The host proposer can run agy, but BlackboxProposer.host_cli does not take
+# "antigravity" yet (SKY-1145): an Antigravity engine leaves the proposer's
+# CLI empty.
 _HOST_PROPOSER_CLIS: tuple[CliProvider, ...] = ("codex", "claude")
 
 

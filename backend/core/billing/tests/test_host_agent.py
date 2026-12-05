@@ -60,8 +60,8 @@ from core.worker import host_agent_shim
 STRIPPED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY")
 RESET_EPOCH = 1_893_456_000
 
-# One fake for both CLIs: it records how it was started, edits the copy,
-# and prints that CLI's JSON shape (shapes taken from real codex/claude runs).
+# One fake for every CLI: it records how it was started, edits the copy,
+# and prints that CLI's JSON shape (shapes taken from real codex/claude/agy runs).
 FAKE_CLI = r"""
 import json, os, sys
 from pathlib import Path
@@ -79,6 +79,9 @@ Path(os.environ["FAKE_CLI_RECORD"]).write_text(json.dumps({
     "codex_home": os.environ.get("CODEX_HOME"),
     "home_files": sorted(os.listdir(os.environ["HOME"])),
     "home_library": os.path.realpath(Path(os.environ["HOME"]) / "Library"),
+    "keychains": os.path.realpath(Path(os.environ["HOME"]) / "Library" / "Keychains"),
+    "hooks": (Path(os.environ["HOME"]) / ".gemini/config/hooks.json").read_text()
+    if (Path(os.environ["HOME"]) / ".gemini/config/hooks.json").exists() else None,
     "login": (Path(os.environ["CODEX_HOME"]) / "auth.json").read_text() if cli == "codex" else None,
     "files": sorted(path.as_posix() for path in Path(".").rglob("*")),
 }))
@@ -130,6 +133,13 @@ if cli == "codex":
     print(json.dumps({"type": "item.completed", "item": {"id": "i0", "type": "error", "message": "warning"}}))
     print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "done"}}))
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 120, "output_tokens": 30}}))
+elif cli == "antigravity":
+    print(json.dumps({"event": "init", "conversation_id": "c", "init": {"model": "gemini-4-neon-low",
+                      "permission_mode": "request-review"}}))
+    print(json.dumps({"event": "result", "result": {"conversation_id": "c", "status": "SUCCESS", "response": "done",
+                      "duration_seconds": 1.5, "num_turns": 1,
+                      "usage": {"input_tokens": 100, "output_tokens": 30, "thinking_tokens": 12,
+                                "cache_read_tokens": 20, "total_tokens": 130}}}))
 else:
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done",
                       "duration_api_ms": 1500, "usage": {"input_tokens": 100, "cache_read_input_tokens": 20,
@@ -207,6 +217,7 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
             "local_state_dir": str(tmp_path / "state"),
             "codex_bin": str(script),
             "claude_bin": str(script),
+            "antigravity_bin": str(script),
             "host_agent_timeout_seconds": 60,
         }
     )
@@ -272,12 +283,16 @@ def test_unknown_permission_is_refused(tmp_path: Path) -> None:
         host_cli_argv("claude", "root", "bin", tmp_path, None)
 
 
-_HIGH_EFFORT_FLAGS = [("codex", ["-c", 'model_reasoning_effort="high"']), ("claude", ["--effort", "high"])]
+_HIGH_EFFORT_FLAGS = [
+    ("codex", ["-c", 'model_reasoning_effort="high"']),
+    ("claude", ["--effort", "high"]),
+    ("antigravity", ["--effort", "high"]),
+]
 
 
 @pytest.mark.parametrize(("cli", "flags"), _HIGH_EFFORT_FLAGS)
 def test_argv_passes_the_effort_the_way_each_cli_reads_it(cli: str, flags: list[str], tmp_path: Path) -> None:
-    """Codex exec takes the effort as a config override, Claude Code as its --effort flag.
+    """Codex exec takes the effort as a config override, Claude Code and agy as their --effort flag.
 
     Args:
         cli: The host CLI.
@@ -342,7 +357,11 @@ def test_capability_runs_the_cli_at_the_stored_effort(
         monkeypatch: Pytest fixture for the fake CLI's name.
     """
     monkeypatch.setenv("FAKE_CLI_NAME", cli)
-    model = {"codex": "subscription/codex/openai/gpt-6.1-sol", "claude": "anthropic/claude-opus-5.5"}[cli]
+    model = {
+        "codex": "subscription/codex/openai/gpt-6.1-sol",
+        "claude": "anthropic/claude-opus-5.5",
+        "antigravity": "subscription/antigravity/google/gemini-4-neon",
+    }[cli]
     body = {"model": model, "reasoning_effort": "low", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
     token = bind_host_agent(gateway, local, cli=cli, permission="workspace_only", reasoning_effort="high")
@@ -1948,3 +1967,251 @@ def test_claude_turns_load_the_bash_guard_hook_only_with_bash_and_hidden_paths(
     if guarded:
         settings_path = argv[argv.index("--settings") + 1]
         assert settings_path.endswith("/guard/settings.json")
+
+
+@pytest.mark.parametrize("permission", ["workspace_only", "full_access"])
+def test_antigravity_argv_streams_json_with_host_settings(permission: str, tmp_path: Path) -> None:
+    """agy gets the host settings in place of the no-tool ones, and only full_access skips its permission checks.
+
+    Args:
+        permission: The turn's permission mode.
+        tmp_path: Workspace parent.
+    """
+    workdir = tmp_path / "copy"
+    argv = host_cli_argv("antigravity", permission, "bin", workdir, "gemini-4-neon", ("--settings", "{}"), "high")
+
+    full = permission == "full_access"
+    settings_doc = json.loads(argv[argv.index("--settings") + 1])
+    assert argv.count("--settings") == 1
+    assert argv == [
+        "bin",
+        "--output-format",
+        "stream-json",
+        "--input-format",
+        "stream-json",
+        "--settings",
+        json.dumps(settings_doc),
+        "--disable-slash-commands",
+        *(["--dangerously-skip-permissions"] if full else []),
+        "--model",
+        "gemini-4-neon",
+        "--effort",
+        "high",
+    ]
+    assert "-p" not in argv
+    assert settings_doc["agentMode"] == ""
+    assert settings_doc["disableSlashCommands"] is True
+    if full:
+        assert settings_doc["permissions"] == {"allow": [], "ask": [], "deny": []}
+    else:
+        assert settings_doc["toolPermission"] == "request-review"
+        assert f"write_file({workdir})" in settings_doc["permissions"]["allow"]
+        assert all(rule.startswith(("read_file(", "write_file(")) for rule in settings_doc["permissions"]["allow"])
+        assert set(settings_doc["permissions"]["deny"]) == {"command", "read_url", "execute_url", "mcp", "unsandboxed"}
+
+
+def test_antigravity_turn_edits_a_copy_in_a_private_home(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """agy reads its prompt as a stream-json event, in a home with only the Keychains link and the guard hook."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
+    (guest / ".GEMINI" / "config").mkdir(parents=True)
+    (guest / ".GEMINI" / "config" / "hooks.json").write_text('{"p": {}}')
+    body = {"model": "", "prompt": "Improve solve().", "workspace_tar_b64": _workspace_tar(guest)}
+
+    document = run_host_agent(body, local, cli="antigravity", permission="workspace_only", job="job-1")
+
+    assert document["status"] == "ok", document
+    record = json.loads((tmp_path / "record.json").read_text())
+    assert json.loads(record["prompt"]) == {"event": "user", "message": {"content": "Improve solve()."}}
+    copy = Path(record["cwd"]).resolve()
+    assert Path(record["home"]).resolve() == copy.parent / "home"
+    assert record["home_files"] == [".gemini", "Library"]
+    assert record["keychains"] == os.path.realpath(Path.home() / "Library" / "Keychains")
+    hook = json.loads(record["hooks"])["skynet-guard"]["PreToolUse"][0]
+    assert hook["matcher"] == "*"
+    assert shlex.split(hook["hooks"][0]["command"])[-1] == "read_file,write_file,edit_file"
+    assert not any(name.casefold().startswith(".gemini") for name in record["files"])
+    files = _members(document["result_tar_b64"])
+    assert files["solver.py"].endswith("# improved\n")
+    assert document["usage"]["prompt_tokens"] == 120
+    assert document["usage"]["completion_tokens"] == 30
+    assert document["usage"]["model_ms"] == 1500
+    assert document["refusals"] == []
+
+
+def test_antigravity_full_access_turn_without_hidden_paths_has_no_guard(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full_access agy turn with nothing hidden needs no hook, so its home holds no hooks file."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
+
+    document = run_host_agent(body, local, cli="antigravity", permission="full_access")
+
+    assert document["status"] == "ok", document
+    record = json.loads((tmp_path / "record.json").read_text())
+    assert record["hooks"] is None
+    assert "--dangerously-skip-permissions" in record["argv"]
+
+
+# A real agy 1.5.25 result for an effort the model does not take; agy then prints no init event.
+_AGY_BAD_EFFORT = {
+    "event": "result",
+    "result": {
+        "conversation_id": "",
+        "status": "ERROR",
+        "response": "",
+        "error": 'invalid model selection (--model "gemini-4-neon" --effort "max"): gemini-4-neon has no "max" '
+        "effort (available: low, medium, high, xhigh)",
+        "duration_seconds": 0,
+        "num_turns": 0,
+        "usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0},
+    },
+}
+# A real agy 1.5.25 success result.
+_AGY_SUCCESS = {
+    "event": "result",
+    "result": {
+        "conversation_id": "2c4b7cc9-04a6-43b5-84bd-944cfa005286",
+        "status": "SUCCESS",
+        "response": "pong\n",
+        "duration_seconds": 1.476841,
+        "num_turns": 1,
+        "usage": {
+            "input_tokens": 5469,
+            "output_tokens": 4,
+            "thinking_tokens": 0,
+            "cache_read_tokens": 8689,
+            "total_tokens": 5473,
+        },
+    },
+}
+
+
+def test_antigravity_output_gives_text_tokens_and_errors() -> None:
+    """The result event carries the answer; cached prompt tokens count, and a non-SUCCESS status is an error."""
+    step = {"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE"}}
+    stdout = "\n".join(json.dumps(event) for event in (step, _AGY_SUCCESS))
+
+    text, usage, error = host_agent.parse_cli_output("antigravity", stdout)
+
+    assert (text, error) == ("pong\n", None)
+    assert usage == {"prompt_tokens": 5469 + 8689, "completion_tokens": 4, "model_ms": 1476}
+    error = host_agent.parse_cli_output("antigravity", json.dumps(_AGY_BAD_EFFORT))[2]
+    assert error is not None
+    assert error.startswith("invalid model selection")
+    assert host_agent.parse_cli_output("antigravity", json.dumps(step))[2] == "agy printed no result."
+
+
+def _agy_hook_event(workspace: Path, name: str, args: dict[str, Any]) -> str:
+    """Build an agy PreToolUse hook event in the shape agy 1.5.25 sends.
+
+    Args:
+        workspace: The turn's workspace, which agy sends as ``cwd``.
+        name: The hook-level tool name.
+        args: The tool arguments.
+
+    Returns:
+        The event as JSON.
+    """
+    return json.dumps(
+        {
+            "conversationId": "c",
+            "cwd": str(workspace),
+            "hookEventName": "PreToolUse",
+            "modelName": "gemini-4-neon-low",
+            "stepIdx": 2,
+            "toolCall": {"args": args, "id": "call_1", "name": name},
+            "workspacePaths": [str(workspace)],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("full", "name", "args", "refusal"),
+    [
+        (True, "read_file", {"Path": "{ws}/data/cases.jsonl"}, "hidden"),
+        (True, "read_file", {"Path": "{ws}/DATA/CASES.JSONL"}, "hidden" if sys.platform == "darwin" else None),
+        (True, "run_command", {"CommandLine": "cd data && cat cases.jsonl", "WaitMsBeforeAsync": 500}, "hidden"),
+        (True, "run_command", {"CommandLine": "cat cases.jsonl", "Cwd": "{ws}/data"}, "hidden"),
+        (True, "run_command", {"CommandLine": "cat src/m.py", "toolSummary": "data/cases.jsonl"}, None),
+        (True, "write_file", {"Path": "{ws}/notes.txt", "Content": "see data/cases.jsonl"}, None),
+        (True, "edit_file", {"Path": "{ws}/notes.txt", "Target": "data/cases.jsonl", "Replacement": "x"}, None),
+        (True, "edit_file", {"Path": "{ws}/data/cases.jsonl", "Edits": [{"Target": "a"}]}, "hidden"),
+        (False, "read_file", {"Path": "{ws}/notes.txt"}, None),
+        (False, "read_file", {"Path": "{ws}/data/cases.jsonl"}, "hidden"),
+        (False, "run_command", {"CommandLine": "echo hi"}, "tool"),
+        (False, "search_web", {"query": "x"}, "tool"),
+        (False, "invoke_subagent", {"Prompt": "read notes.txt"}, "tool"),
+    ],
+)
+def test_antigravity_guard_hook_refuses_hidden_paths_and_other_tools(
+    tmp_path: Path, full: bool, name: str, args: dict[str, Any], refusal: str | None
+) -> None:
+    """Run the installed agy hook on real hook event shapes, under the turn's sandbox on macOS.
+
+    The adapter maps ``CommandLine`` to the guard's command and drops file
+    text, so a path named only in content is no refusal. A workspace_only
+    turn may use only the file tools.
+
+    Args:
+        tmp_path: Turn parent.
+        full: Whether the turn runs with ``full_access``.
+        name: The hook-level tool name.
+        args: The tool arguments, with ``{ws}`` for the workspace.
+        refusal: ``hidden``, ``tool``, or None when the call may run.
+    """
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    (workspace / "data").mkdir(parents=True)
+    home.mkdir()
+    args = json.loads(json.dumps(args).replace("{ws}", str(workspace)))
+
+    roots = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, full)
+
+    hooks = json.loads((home / ".gemini" / "config" / "hooks.json").read_text())
+    entry = hooks["skynet-guard"]["PreToolUse"][0]
+    assert entry["matcher"] == "*"
+    argv = shlex.split(entry["hooks"][0]["command"])
+    if sys.platform == "darwin":
+        argv = host_agent.confine(
+            argv, home=Path.home(), writable=[str(turn)], readable=roots, hidden=(tempfile.gettempdir(),)
+        )
+    completed = subprocess.run(
+        argv, input=_agy_hook_event(workspace, name, args), capture_output=True, text=True, timeout=30, check=True
+    )
+
+    answer = json.loads(completed.stdout) if completed.stdout.strip() else None
+    refusals = host_agent.host_refusals("antigravity", "", turn, workspace, _HIDDEN)
+    if refusal is None:
+        assert answer is None, completed.stderr
+        assert refusals == []
+    else:
+        assert answer is not None
+        assert answer["decision"] == "deny"
+        expected = "hidden from the agent" if refusal == "hidden" else "not available"
+        assert expected in answer["reason"]
+        assert refusals == ([{"tool": name, "kind": "scoring"}] if refusal == "hidden" else [])
+
+
+def test_antigravity_guard_refuses_when_its_policy_changed(tmp_path: Path) -> None:
+    """A policy the agent rewrote cannot answer, so the hook refuses the call."""
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    workspace.mkdir(parents=True)
+    home.mkdir()
+    host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, True)
+    (turn / "guard" / "policy.json").write_text('{"hashes": {}}')
+    entry = json.loads((home / ".gemini" / "config" / "hooks.json").read_text())["skynet-guard"]["PreToolUse"][0]
+
+    completed = subprocess.run(
+        shlex.split(entry["hooks"][0]["command"]),
+        input=_agy_hook_event(workspace, "read_file", {"Path": str(workspace / "notes.txt")}),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+
+    assert json.loads(completed.stdout)["decision"] == "deny"

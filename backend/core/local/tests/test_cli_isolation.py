@@ -237,8 +237,8 @@ def test_every_cli_gets_only_the_allow_listed_environment(tmp_path: Path, cli: s
             assert isolation.env[name] == f"kept-{name}"
 
 
-def test_antigravity_gets_a_private_home_that_denies_every_tool(tmp_path: Path) -> None:
-    """Give agy a temporary HOME with only deny-all settings and a link to the real keychains."""
+def test_antigravity_gets_a_private_home_and_strict_settings(tmp_path: Path) -> None:
+    """Give agy a temporary HOME with only a link to the real keychains, and inline strict settings."""
     home = tmp_path / "home"
     (home / "Library" / "Keychains").mkdir(parents=True)
     (home / "Library" / "Keychains" / "login.keychain-db").write_text("keychain", encoding="utf-8")
@@ -250,15 +250,14 @@ def test_antigravity_gets_a_private_home_that_denies_every_tool(tmp_path: Path) 
         assert private != home
         assert not any(name.startswith("XDG_") for name in isolation.env)
         assert "GEMINI_API_KEY" not in isolation.env
-        assert isolation.args == ("--mode", "plan", "--disable-slash-commands")
-        assert sorted(path.name for path in private.iterdir()) == [".gemini", "Library"]
-        assert sorted(path.name for path in (private / ".gemini").iterdir()) == ["antigravity-cli"]
+        assert sorted(path.name for path in private.iterdir()) == ["Library"]
         keychains = private / "Library" / "Keychains"
         assert keychains.is_symlink()
         assert keychains.resolve() == (home / "Library" / "Keychains").resolve()
-        settings = json.loads((private / ".gemini" / "antigravity-cli" / "settings.json").read_text())
-        assert settings["agentMode"] == "plan"
-        assert settings["toolPermission"] == "request-review"
+        flag, inline, *rest = isolation.args
+        assert (flag, rest) == ("--settings", ["--disable-slash-commands"])
+        settings = json.loads(inline)
+        assert settings["toolPermission"] == "strict"
         assert settings["disableSlashCommands"] is True
         assert settings["permissions"]["allow"] == []
         assert len(settings["permissions"]["deny"]) == 7

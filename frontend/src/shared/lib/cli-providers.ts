@@ -13,7 +13,7 @@ export function isCliProvider(value: unknown): value is CliProvider {
   return typeof value === "string" && (CLI_PROVIDERS as readonly string[]).includes(value);
 }
 
-/** A CLI that can host the agentic proposer; agy runs only plain model calls. */
+/** A CLI that the proposer's `host_cli` field takes; the server model does not take agy yet. */
 export type HostCliProvider = Exclude<CliProvider, "antigravity">;
 
 export const HOST_CLI_PROVIDERS: readonly HostCliProvider[] = ["codex", "claude"];

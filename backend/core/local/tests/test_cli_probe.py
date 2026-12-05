@@ -100,9 +100,9 @@ CLAUDE_API_KEY_HELPER = (
 CLAUDE_OAUTH_TOKEN = '{"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty"}'
 
 
-# agy has no status command and its ``/usage`` format is not documented, so
-# this text is only a plausible shape; the probe reads the exit code.
-AGY_USAGE = "Usage\n5-hour limit: 12% used\nWeekly limit: 40% used"
+# The real ``agy usage`` output (agy 1.5.25). The probe reads only the exit code
+# and the sign-in error, so one row is enough.
+AGY_USAGE = "Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-06T01:37:58Z"
 
 
 @pytest.fixture(autouse=True)
@@ -218,13 +218,13 @@ def test_ready_clis_report_ok(tmp_path: Path) -> None:
     """Current, signed-in CLIs report their version and ``logged_in=True``."""
     codex = _fake_cli(tmp_path, "codex", version="codex-cli 0.163.0", login_out="Logged in using ChatGPT")
     claude = _fake_cli(tmp_path, "claude", version="2.1.306 (Claude Code)", login_out=CLAUDE_SUBSCRIPTION)
-    agy = _fake_cli(tmp_path, "agy", version="1.5.7", login_out=AGY_USAGE)
+    agy = _fake_cli(tmp_path, "agy", version="1.5.25", login_out=AGY_USAGE)
     settings = _settings(tmp_path, codex_bin=str(codex), claude_bin=str(claude), antigravity_bin=str(agy))
 
     statuses = probe_clis(settings)
 
     assert [status.id for status in statuses] == ["codex", "claude", "antigravity"]
-    assert [status.version for status in statuses] == ["0.163.0", "2.1.306", "1.5.7"]
+    assert [status.version for status in statuses] == ["0.163.0", "2.1.306", "1.5.25"]
     assert all(status.version_ok and status.logged_in for status in statuses)
     assert all(status.rate_limited_until is None for status in statuses)
 
@@ -283,7 +283,7 @@ def test_codex_is_signed_in_only_with_a_chatgpt_login(
     ("login_exit", "login_out", "expected"),
     [
         (0, AGY_USAGE, True),
-        (1, "Error: authentication required. Run agy to sign in.", False),
+        (1, "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.", False),
         (2, "something went wrong", None),
     ],
     ids=["usage", "signed_out", "other_failure"],
@@ -291,7 +291,7 @@ def test_codex_is_signed_in_only_with_a_chatgpt_login(
 def test_antigravity_login_comes_from_its_usage_command(
     tmp_path: Path, login_exit: int, login_out: str, expected: bool | None
 ) -> None:
-    """Read agy's sign-in from ``agy -p /usage``: success, "authentication required", or unknown.
+    """Read agy's sign-in from ``agy usage``: success, "Please sign in", or unknown.
 
     Args:
         tmp_path: Directory for the fake binary.
@@ -299,7 +299,7 @@ def test_antigravity_login_comes_from_its_usage_command(
         login_out: The fake's output.
         expected: The ``logged_in`` value the probe must report.
     """
-    agy = _fake_cli(tmp_path, "agy", version="1.5.7", login_exit=login_exit, login_out=login_out)
+    agy = _fake_cli(tmp_path, "agy", version="1.5.25", login_exit=login_exit, login_out=login_out)
 
     status = probe_cli("antigravity", _settings(tmp_path, antigravity_bin=str(agy)))
 
@@ -308,7 +308,7 @@ def test_antigravity_login_comes_from_its_usage_command(
 
 
 def test_antigravity_usage_check_runs_in_a_private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the sign-in check in a temporary HOME with slash commands on, and remove the home after.
+    """Run the sign-in check in a temporary HOME with only the keychain link, and remove the home after.
 
     Args:
         tmp_path: Directory for the fake binary and its log.
@@ -319,9 +319,9 @@ def test_antigravity_usage_check_runs_in_a_private_home(tmp_path: Path, monkeypa
     agy = tmp_path / "agy"
     agy.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = "--version" ]; then echo "1.5.7"; exit 0; fi\n'
+        'if [ "$1" = "--version" ]; then echo "1.5.25"; exit 0; fi\n'
         f'echo "{{\\"home\\": \\"$HOME\\", \\"pwd\\": \\"$(pwd -P)\\", \\"args\\": \\"$*\\"}}" > {seen}\n'
-        f'cp "$HOME/.gemini/antigravity-cli/settings.json" {tmp_path / "settings.json"}\n'
+        f'ls -A "$HOME" > {tmp_path / "home.txt"}\n'
         "echo ok\n",
         encoding="utf-8",
     )
@@ -330,13 +330,11 @@ def test_antigravity_usage_check_runs_in_a_private_home(tmp_path: Path, monkeypa
     assert probe_cli("antigravity", _settings(tmp_path, antigravity_bin=str(agy))).logged_in is True
 
     record = json.loads(seen.read_text())
-    assert record["args"] == "-p /usage"
+    assert record["args"] == "usage"
     assert record["home"] != str(tmp_path / "real-home")
     assert os.path.realpath(record["home"]) == record["pwd"]
     assert not Path(record["home"]).exists()
-    written = json.loads((tmp_path / "settings.json").read_text())
-    assert written["disableSlashCommands"] is False
-    assert written["agentMode"] == "plan"
+    assert (tmp_path / "home.txt").read_text().split() == ["Library"]
 
 
 def test_missing_antigravity_names_the_agy_command(tmp_path: Path) -> None:
@@ -345,7 +343,7 @@ def test_missing_antigravity_names_the_agy_command(tmp_path: Path) -> None:
 
     assert status.path is None
     assert "Install the agy CLI" in status.login_hint
-    assert "google/gemini-3.8-flash" in status.models
+    assert "google/gemini-4-neon" in status.models
     assert status.fast == []
 
 

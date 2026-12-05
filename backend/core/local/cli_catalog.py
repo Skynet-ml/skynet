@@ -19,16 +19,17 @@ SUBSCRIPTION_MODEL_PREFIX = "subscription/"
 MIN_VERSIONS: dict[CliProvider, str] = {
     "claude": "2.1.226",
     "codex": "0.160.0",
-    # The first agy release with the documented stream-json ``init`` event and
-    # a pinned headless ``--mode``.
-    "antigravity": "1.5.7",
+    # Checked against agy 1.5.25: inline ``--settings``, ``--input-format
+    # stream-json``, ``--json-schema``, ``agy usage`` and PreToolUse hooks.
+    "antigravity": "1.5.25",
 }
 
 # Model ids come from Codex's own model list (``codex debug models``) and the
 # Claude API model ids that ``claude --model`` accepts. The Antigravity ids are
-# the Gemini model names ``agy --model`` takes; agy sets thinking with its own
-# ``--effort`` flag, so one id serves every level. Every key is a slug in the
-# public OpenRouter catalog.
+# the families in ``agy models`` (agy 1.5.25) without the effort suffix: agy
+# takes ``--model <family> --effort <level>`` and rejects a level the family
+# lacks. agy's orchestrator models have no OpenRouter slug, so they are left
+# out. Every key is a slug in the public OpenRouter catalog.
 CLI_MODELS: dict[CliProvider, dict[str, str]] = {
     "codex": {
         "openai/gpt-6.1-sol": "gpt-6.1-sol",
@@ -55,10 +56,10 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
     },
     "antigravity": {
         "google/gemini-4-neon": "gemini-4-neon",
-        "google/gemini-4-argon": "gemini-4-argon",
         "google/gemini-4-carbon": "gemini-4-carbon",
         "google/gemini-4-hydrogen": "gemini-4-hydrogen",
-        "google/gemini-3.8-flash": "gemini-3.8-flash",
+        "anthropic/claude-opus-5.5": "claude-opus-5-5",
+        "anthropic/claude-sonnet-5.5": "claude-sonnet-5-5",
     },
 }
 
@@ -93,9 +94,15 @@ CLI_EFFORTS: dict[CliProvider, dict[str, tuple[str, ...]]] = {
         "anthropic/claude-sonnet-4.6": ("low", "medium", "high", "max"),
         "anthropic/claude-opus-4.5": ("low", "medium", "high"),
     },
-    # agy documents the same five ``--effort`` levels for every model; it
-    # applies the ones a model supports.
-    "antigravity": dict.fromkeys(CLI_MODELS["antigravity"], _FULL_EFFORTS),
+    # The suffixes ``agy models`` lists for each family (agy 1.5.25); agy
+    # refuses any other ``--effort`` before the model runs.
+    "antigravity": {
+        "google/gemini-4-neon": ("low", "medium", "high", "xhigh"),
+        "google/gemini-4-carbon": ("low", "medium", "high"),
+        "google/gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+        "anthropic/claude-opus-5.5": ("low", "medium", "high"),
+        "anthropic/claude-sonnet-5.5": ("low", "medium", "high"),
+    },
 }
 # The slugs that take fast mode, from the same check. Every Codex model
 # lists the ``priority`` ("Fast") service tier. Claude Code offers

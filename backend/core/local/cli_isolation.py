@@ -13,11 +13,13 @@ the subscription login:
   from another one), with flags that load no settings, MCP servers or slash
   commands. Never ``--bare``: it ignores the subscription login.
 * ``antigravity``: a temporary ``HOME`` (see :func:`.cli_probe.antigravity_home`)
-  that holds only a settings file that denies every tool and a link to the
-  macOS keychains that hold the Google sign-in, plus a pinned ``--mode`` and
-  ``--disable-slash-commands``. agy has no flag that skips user rules, hooks
-  or MCP servers; they all live under ``~/.gemini``, so the new home leaves
-  them out. The runner also checks agy's ``init`` event (see
+  that holds only a link to the macOS keychains with the Google sign-in, plus
+  inline ``--settings`` that put agy in ``strict`` tool permission with every
+  action denied, and ``--disable-slash-commands``. agy has no flag that skips
+  user rules, hooks or MCP servers; they all live under ``~/.gemini``, so the
+  new home leaves them out. agy always lists its built-in tools in the
+  ``init`` event, so the runner checks the permission mode there and stops
+  the call at the first tool step (see
   :func:`core.billing.cli_runners.run_antigravity`).
 
 Any other CLI is refused. Droid was removed (SKY-144): it has no flag that skips
@@ -38,6 +40,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import shutil
 import tempfile
@@ -46,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .cli_catalog import CliProvider
-from .cli_probe import ANTIGRAVITY_MODE, antigravity_home, cli_child_env
+from .cli_probe import ANTIGRAVITY_SETTINGS, antigravity_home, cli_child_env
 
 CLAUDE_ARGS = (
     "--strict-mcp-config",
@@ -70,8 +73,8 @@ CODEX_ARGS = (
 )
 """``codex exec`` flags: no ``config.toml``, rules, session files, MCP servers, ``AGENTS.md`` or skill list."""
 
-ANTIGRAVITY_ARGS = ("--mode", ANTIGRAVITY_MODE, "--disable-slash-commands")
-"""``agy -p`` flags: plan mode (no edits) and no slash commands, so a prompt never runs a CLI command."""
+ANTIGRAVITY_ARGS = ("--settings", json.dumps(ANTIGRAVITY_SETTINGS), "--disable-slash-commands")
+"""``agy`` print-mode flags: every tool denied, and no slash commands, so a prompt never runs a CLI command."""
 
 CODEX_AUTH_FILE = "auth.json"
 _LOCK_SUFFIX = ".skynet.lock"

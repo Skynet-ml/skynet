@@ -105,8 +105,10 @@ def test_every_cli_model_has_an_effort_row() -> None:
         ("codex", "openai/gpt-6-luna", ("low", "medium", "high", "xhigh", "max")),
         ("claude", "anthropic/claude-opus-4.7", ("low", "medium", "high", "xhigh", "max")),
         ("claude", "anthropic/claude-unknown", ()),
-        ("antigravity", "google/gemini-4-neon", ("low", "medium", "high", "xhigh", "max")),
-        ("antigravity", "google/gemini-3.8-flash", ("low", "medium", "high", "xhigh", "max")),
+        ("antigravity", "google/gemini-4-neon", ("low", "medium", "high", "xhigh")),
+        ("antigravity", "google/gemini-4-carbon", ("low", "medium", "high")),
+        ("antigravity", "anthropic/claude-opus-5.5", ("low", "medium", "high")),
+        ("antigravity", "google/gemini-3.8-flash", ()),
         ("droid", "anthropic/claude-opus-5.5", ()),
     ],
 )
@@ -174,14 +176,14 @@ def test_a_removed_cli_model_runs_the_default(slug: str) -> None:
     ("slug", "model_arg"),
     [
         ("google/gemini-4-neon", "gemini-4-neon"),
-        ("google/gemini-4-argon", "gemini-4-argon"),
         ("google/gemini-4-carbon", "gemini-4-carbon"),
         ("google/gemini-4-hydrogen", "gemini-4-hydrogen"),
-        ("google/gemini-3.8-flash", "gemini-3.8-flash"),
+        ("anthropic/claude-opus-5.5", "claude-opus-5-5"),
+        ("anthropic/claude-sonnet-5.5", "claude-sonnet-5-5"),
     ],
 )
 def test_antigravity_runs_the_gemini_model_without_an_effort_suffix(slug: str, model_arg: str) -> None:
-    """agy takes the bare Gemini model name; the effort goes in its own ``--effort`` flag.
+    """agy takes the ``agy models`` family name; the effort goes in its own ``--effort`` flag.
 
     Args:
         slug: The catalog slug.

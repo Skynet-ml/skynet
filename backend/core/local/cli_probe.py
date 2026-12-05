@@ -37,23 +37,26 @@ CLI_IDS: tuple[CliProvider, ...] = ("codex", "claude", "antigravity")
 # The command name each CLI installs, for the install hint.
 CLI_COMMANDS: dict[CliProvider, str] = {"codex": "codex", "claude": "claude", "antigravity": "agy"}
 
-ANTIGRAVITY_MODE = "plan"
-"""The ``agy --mode`` every Skynet call pins: plan mode makes no edits."""
+ANTIGRAVITY_PERMISSION_MODE = "strict"
+"""The ``permission_mode`` agy must report in its ``init`` event for a no-tool call."""
 
-ANTIGRAVITY_PERMISSION_MODE = "request-review"
-"""The ``permission_mode`` agy must report in its ``init`` event: never ``always-proceed``."""
-
-# Every action namespace agy's permission rules know. ``deny`` wins over
-# ``ask`` and ``allow``, so no tool runs, whatever the model asks for.
-_ANTIGRAVITY_DENY = (
-    "read_file(*)",
-    "write_file(*)",
-    "read_url(*)",
-    "execute_url(*)",
-    "command(*)",
-    "unsandboxed(*)",
-    "mcp(*)",
-)
+ANTIGRAVITY_SETTINGS: dict[str, object] = {
+    # An empty agentMode is agy's default mode. ``--mode plan`` has no effect
+    # once slash commands are off, and agy then warns on stderr.
+    "agentMode": "",
+    # ``strict`` denies every tool call that no allow rule names, and headless
+    # mode never prompts, so a tool call stops the turn.
+    "toolPermission": ANTIGRAVITY_PERMISSION_MODE,
+    "disableSlashCommands": True,
+    # Every action namespace agy's permission rules know. ``deny`` wins over
+    # ``ask`` and ``allow``.
+    "permissions": {
+        "allow": [],
+        "ask": [],
+        "deny": ["read_file", "write_file", "read_url", "execute_url", "command", "unsandboxed", "mcp"],
+    },
+}
+"""The inline ``agy --settings`` for every call that must run no tool. agy never saves inline settings."""
 
 # An allow-list, not a deny-list: each CLI has many variables that move it to
 # an API account, a cloud provider or another endpoint (three review rounds
@@ -162,36 +165,17 @@ def cli_binary(cli: CliProvider, settings: Settings) -> str:
     return {"codex": settings.codex_bin, "claude": settings.claude_bin, "antigravity": settings.antigravity_bin}[cli]
 
 
-def _antigravity_settings(*, slash_commands: bool) -> dict[str, object]:
-    """Build the agy ``settings.json`` that every Skynet call of agy uses.
-
-    Args:
-        slash_commands: ``True`` keeps slash commands on, for ``agy -p /usage``.
-
-    Returns:
-        The settings document: plan mode, every tool denied, no hooks.
-    """
-    return {
-        "agentMode": ANTIGRAVITY_MODE,
-        "toolPermission": ANTIGRAVITY_PERMISSION_MODE,
-        "disableSlashCommands": not slash_commands,
-        "permissions": {"allow": [], "ask": [], "deny": list(_ANTIGRAVITY_DENY)},
-    }
-
-
 @contextlib.contextmanager
-def antigravity_home(source: Mapping[str, str], *, slash_commands: bool = False) -> Generator[dict[str, str]]:
+def antigravity_home(source: Mapping[str, str]) -> Generator[dict[str, str]]:
     """Give one agy call a temporary ``HOME`` without the user's agy setup.
 
-    agy reads every user setting, rule (``GEMINI.md``, ``AGENTS.md``), hook,
-    plugin, skill and MCP server from under ``~/.gemini``, and has no flag
-    that skips them. The temporary home holds only Skynet's own settings file
-    and a link to the real ``~/Library/Keychains``, where agy keeps its
-    Google sign-in, so the subscription login still works.
+    agy reads every user setting, rule (``GEMINI.md``), hook, plugin, skill
+    and MCP server from under ``~/.gemini``, and has no flag that skips them.
+    The temporary home holds only a link to the real ``~/Library/Keychains``,
+    where agy keeps its Google sign-in, so the subscription login still works.
 
     Args:
         source: The environment to start from.
-        slash_commands: ``True`` keeps slash commands on, for ``agy -p /usage``.
 
     Yields:
         The allow-listed environment with ``HOME`` set to the temporary home.
@@ -204,9 +188,6 @@ def antigravity_home(source: Mapping[str, str], *, slash_commands: bool = False)
     try:
         (root / "Library").mkdir()
         (root / "Library" / "Keychains").symlink_to(real_home / "Library" / "Keychains", target_is_directory=True)
-        config_dir = root / ".gemini" / "antigravity-cli"
-        config_dir.mkdir(parents=True)
-        (config_dir / "settings.json").write_text(json.dumps(_antigravity_settings(slash_commands=slash_commands)))
         env["HOME"] = str(root)
         yield env
     finally:
@@ -339,27 +320,29 @@ def antigravity_signed_out(text: str) -> bool:
         text: agy's stdout and stderr.
 
     Returns:
-        ``True`` when agy asks for authentication.
+        ``True`` when agy asks for authentication (a model turn) or a sign-in
+        (``agy usage``).
     """
-    return "authentication required" in text.lower()
+    lowered = text.lower()
+    return "authentication required" in lowered or "please sign in" in lowered
 
 
 def _antigravity_logged_in(path: str) -> bool | None:
     """Ask agy whether it has a signed-in subscription.
 
-    agy has no status command. ``/usage`` is a local slash command that starts
-    no model turn; a headless call without a sign-in fails with
-    "authentication required".
+    agy has no status command. ``agy usage`` reads the account quota and
+    starts no model turn; without a sign-in it exits 1 with "Please sign in
+    to view account usage".
 
     Args:
         path: Resolved path of the ``agy`` binary.
 
     Returns:
-        ``True`` when ``/usage`` succeeds, ``False`` when agy asks for
-        authentication, ``None`` for any other answer.
+        ``True`` when ``agy usage`` succeeds, ``False`` when agy asks for a
+        sign-in, ``None`` for any other answer.
     """
-    with antigravity_home(os.environ, slash_commands=True) as env:
-        result = _run([path, "-p", "/usage"], env=env, cwd=env["HOME"])
+    with antigravity_home(os.environ) as env:
+        result = _run([path, "usage"], env=env, cwd=env["HOME"])
     if result is None:
         return None
     if antigravity_signed_out(result.stdout + result.stderr):

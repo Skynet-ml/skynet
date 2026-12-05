@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 HOST_AGENT_PATH = "/v1/_host_agent"
 # Droid has no flag that skips the user's own config, hooks and MCP servers,
 # so it cannot run isolated and is not a host proposer option.
-HOST_CLIS: tuple[CliProvider, ...] = ("codex", "claude")
+HOST_CLIS: tuple[CliProvider, ...] = ("codex", "claude", "antigravity")
 HostPermission = Literal["workspace_only", "full_access"]
 HOST_PERMISSIONS: tuple[HostPermission, ...] = ("workspace_only", "full_access")
 HOST_AGENT_TOKEN_KEY = "host_agent_token"
@@ -91,6 +91,10 @@ RATE_LIMITED_CODE = "subscription.rate_limited"
 FAILED_KEY = "blackbox.host_agent_failed"
 NOT_STARTED_KEY = "_cli_not_started"
 CLAUDE_WORKSPACE_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep")
+# The names agy's PreToolUse hooks see, which differ from its init tool list.
+ANTIGRAVITY_WORKSPACE_TOOLS = ("read_file", "write_file", "edit_file")
+# agy's own project config: hooks and MCP servers there would run on the Mac.
+_ANTIGRAVITY_PROJECT_CONFIG = ".gemini"
 CODEX_SUBSCRIPTION_HINT = (
     "Codex is not signed in with a ChatGPT subscription in a login file. Sign in with ChatGPT, not an API key: "
     'set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login`.'
@@ -148,13 +152,13 @@ def host_cli_argv(
     """Build the CLI command for one turn; the prompt goes on stdin.
 
     Args:
-        cli: ``codex`` or ``claude``.
+        cli: ``codex``, ``claude`` or ``antigravity``.
         permission: ``workspace_only`` runs under :func:`confine`, which keeps
             writes in the turn; ``full_access`` runs with no sandbox at all.
         binary: Resolved CLI executable.
         workdir: The copied workspace.
         model_arg: The CLI's own model name, or None for its default.
-        isolation_args: Flags that keep the user's own config out.
+        isolation_args: Flags that keep the user's own config out. agy ignores them.
         effort: An effort level from :func:`_effort_arg`, or None for the CLI's default.
         hidden_rules: Claude deny rules from :func:`claude_hidden_rules`.
 
@@ -184,6 +188,13 @@ def host_cli_argv(
             argv += ["--tools", ",".join(CLAUDE_WORKSPACE_TOOLS)]
         for rule in hidden_rules:
             argv += ["--disallowedTools", rule]
+    elif cli == "antigravity":
+        # The host settings replace the no-tool ones in ``isolation_args``; agy
+        # isolates through its private home, which needs no flag.
+        argv = [binary, "--output-format", "stream-json", "--input-format", "stream-json"]
+        argv += ["--settings", json.dumps(antigravity_host_settings(workdir, full)), "--disable-slash-commands"]
+        if full:
+            argv.append("--dangerously-skip-permissions")
     else:
         raise HostAgentRequestError(f"Unknown host CLI {cli!r}.")
     if model_arg:
@@ -299,6 +310,110 @@ def install_claude_guard(turn: Path, workdir: Path, hidden_paths: Sequence[str])
     return ("--settings", str(settings_file))
 
 
+def antigravity_host_settings(workdir: Path, full: bool) -> dict[str, Any]:
+    """Build the inline agy settings for one host turn.
+
+    Args:
+        workdir: The copied workspace.
+        full: Whether the turn runs with ``full_access``.
+
+    Returns:
+        The settings document. A ``workspace_only`` turn may read and write
+        only the copy, and runs no command, URL or MCP tool.
+    """
+    settings: dict[str, Any] = {"agentMode": "", "disableSlashCommands": True}
+    if full:
+        return {**settings, "permissions": {"allow": [], "ask": [], "deny": []}}
+    roots = list(dict.fromkeys([str(workdir), os.path.realpath(workdir)]))
+    allow = [f"{action}({root})" for root in roots for action in ("read_file", "write_file")]
+    return {
+        **settings,
+        "toolPermission": "request-review",
+        "permissions": {
+            "allow": allow,
+            "ask": [],
+            "deny": ["command", "read_url", "execute_url", "mcp", "unsandboxed"],
+        },
+    }
+
+
+# agy's hook event and deny answer differ from the Codex and Claude ones that
+# the bridge reads, so this stdlib-only script translates them. Content keys
+# hold file text, not paths; ``Target`` is the text an edit replaces.
+_ANTIGRAVITY_GUARD = """\
+import json, subprocess, sys
+allowed, bridge_args = sys.argv[1], sys.argv[2:]
+reason = None
+try:
+    event = json.loads(sys.stdin.read())
+    call = event["toolCall"]
+    tool = str(call["name"])
+    if allowed and tool not in allowed.split(","):
+        reason = "Refused: this tool is not available in this run."
+    elif bridge_args:
+        drop = {"content", "replacement", "target", "edits", "toolsummary"}
+        args = {
+            ("command" if key.lower() == "commandline" else key): value
+            for key, value in (call.get("args") or {}).items()
+            if key.lower() not in drop
+        }
+        request = {"tool_name": tool, "tool_input": args, "cwd": event.get("cwd")}
+        python, bridge, policy, digest = bridge_args
+        reply = subprocess.run(
+            [python, "-I", bridge, "guard", "hook", policy, digest],
+            input=json.dumps(request), capture_output=True, text=True, timeout=8, check=True,
+        ).stdout
+        decision = (json.loads(reply) if reply.strip() else {}).get("hookSpecificOutput") or {}
+        if decision.get("permissionDecision") == "deny":
+            reason = str(decision.get("permissionDecisionReason"))
+except Exception:
+    reason = "Refused: the tool guard could not check this call."
+if reason:
+    print(json.dumps({"decision": "deny", "reason": reason}))
+"""
+
+
+def install_antigravity_guard(
+    turn: Path, workdir: Path, home: Path, hidden_paths: Sequence[str], full: bool
+) -> list[str]:
+    """Send every agy tool call of one turn through the tool allow-list and the hidden-path guard.
+
+    agy reads hooks only from ``~/.gemini/config/hooks.json``, so the guard
+    goes into the turn's own home. The hook runs under every permission mode.
+    A ``workspace_only`` turn may use only :data:`ANTIGRAVITY_WORKSPACE_TOOLS`:
+    the profile lets agy read its Keychain login, so a command could read it too.
+
+    Args:
+        turn: The turn's folder.
+        workdir: The copied workspace.
+        home: The turn's ``HOME``.
+        hidden_paths: Repository-relative hidden files and folders.
+        full: Whether the turn runs with ``full_access``.
+
+    Returns:
+        The folders the guard's interpreter must read under ``confine``.
+    """
+    python = os.path.realpath(sys.executable)
+    roots = list(dict.fromkeys([os.path.realpath(sys.base_prefix), str(Path(python).parent)]))
+    bridge_args: list[str] = []
+    if hidden_paths:
+        hook, roots = _guard_hook(turn, workdir, hidden_paths)
+        bridge_python, _, bridge, _, _, policy, digest = shlex.split(hook["command"])
+        bridge_args = [bridge_python, bridge, policy, digest]
+    else:
+        (turn / harness_bridge.GUARD_DIR).mkdir()
+    adapter = turn / harness_bridge.GUARD_DIR / "antigravity_guard.py"
+    adapter.write_text(_ANTIGRAVITY_GUARD, encoding="utf-8")
+    allowed = "" if full else ",".join(ANTIGRAVITY_WORKSPACE_TOOLS)
+    command = [python, "-I", str(adapter), allowed, *bridge_args]
+    hook = {"type": "command", "command": shlex.join(command), "timeout": 10}
+    config = home / ".gemini" / "config"
+    config.mkdir(parents=True, exist_ok=True)
+    hooks = {"skynet-guard": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}
+    (config / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+    return roots
+
+
 def host_refusals(
     cli: CliProvider, stdout: str, turn: Path, workdir: Path, hidden_paths: Sequence[str]
 ) -> list[dict[str, str]]:
@@ -317,7 +432,7 @@ def host_refusals(
     """
     if not hidden_paths:
         return []
-    if cli == "codex":
+    if cli in ("codex", "antigravity"):
         return harness_bridge.read_refusals(turn)
     policy = harness_bridge.guard_policy(workdir, list(hidden_paths), turn / "unused.jsonl", _FOLD_CASE, turn / "home")
     refusals = []
@@ -1090,6 +1205,20 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
                 error = str((event.get("error") or {}).get("message") or "The turn failed.")
             elif kind == "error":
                 error = str(event.get("message") or "The CLI reported an error.")
+    elif cli == "antigravity":
+        event = next((doc for doc in reversed(documents) if doc.get("event") == "result"), None)
+        result = (event or {}).get("result") or {}
+        text = str(result.get("response") or "")
+        usage = result.get("usage") or {}
+        # agy's ``input_tokens`` leaves out the cached part; ``output_tokens`` holds the thinking.
+        prompt_tokens = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_tokens") or 0)
+        completion_tokens = int(usage.get("output_tokens") or 0)
+        duration = result.get("duration_seconds")
+        model_ms = int(duration * 1000) if isinstance(duration, int | float) else None
+        if event is None:
+            error = "agy printed no result."
+        elif result.get("status") != "SUCCESS":
+            error = str(result.get("error") or text or "The CLI reported an error.")
     else:
         result = next((doc for doc in reversed(documents) if doc.get("type") == "result"), None)
         if result is None and documents:
@@ -1201,7 +1330,9 @@ def _login_paths(cli: CliProvider) -> list[str]:
     service writes a refreshed login itself.
     ``~/.claude.json`` (the user's own MCP servers, which the user's later
     sessions start outside any sandbox) and ``~/.claude`` (other sessions'
-    transcripts, the user's own instructions) stay hidden.
+    transcripts, the user's own instructions) stay hidden. agy also keeps its
+    Google login in the Keychain, and a workspace_only agy turn gets only
+    file tools for the same reason; ``~/.gemini`` stays hidden.
 
     Args:
         cli: The CLI of the turn.
@@ -1209,7 +1340,7 @@ def _login_paths(cli: CliProvider) -> list[str]:
     Returns:
         Paths the turn may read under the user's home.
     """
-    if cli != "claude":
+    if cli not in ("claude", "antigravity"):
         return []
     return [str(Path.home() / "Library" / "Keychains")]
 
@@ -1223,7 +1354,8 @@ def _turn_home(cli: CliProvider, env: dict[str, str], turn: Path) -> CodexAuthPr
     id or e-mail. The returned proxy holds the real access token outside the
     turn and puts it on codex's model calls. A changed copy never goes back
     over the user's login. Claude Code gets an empty home whose ``Library``
-    links the real one, so it still finds its Keychain login.
+    links the real one, so it still finds its Keychain login. agy gets an
+    empty home with only a link to the real ``Library/Keychains``.
 
     Args:
         cli: The CLI of the turn.
@@ -1268,6 +1400,10 @@ def _turn_home(cli: CliProvider, env: dict[str, str], turn: Path) -> CodexAuthPr
         library = Path.home() / "Library"
         if library.is_dir():
             (home / "Library").symlink_to(library)
+    if cli == "antigravity":
+        # As in antigravity_home(): only the Keychains, so no other user agy state comes in.
+        (home / "Library").mkdir()
+        (home / "Library" / "Keychains").symlink_to(Path.home() / "Library" / "Keychains", target_is_directory=True)
     return None
 
 
@@ -1375,8 +1511,17 @@ def run_host_agent(
     try:
         _extract(archive, workdir)
         strip_agent_config(workdir)
+        if cli == "antigravity":
+            for path in workdir.iterdir():
+                if path.name.casefold() != _ANTIGRAVITY_PROJECT_CONFIG:
+                    continue
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
         # The isolation flags stop the CLI from loading project files, this one included.
-        instructions = _read_no_follow(workdir / INSTRUCTIONS_FILES[cli])
+        instructions_file = INSTRUCTIONS_FILES.get(cli)
+        instructions = _read_no_follow(workdir / instructions_file) if instructions_file else None
         if instructions:
             prompt = f"{instructions.decode('utf-8', errors='replace')}\n\n{prompt}"
         turn_tmp = turn / "tmp"
@@ -1405,6 +1550,10 @@ def run_host_agent(
             elif hidden_paths and cli == "claude" and permission == "full_access":
                 # Only full_access turns have Bash, and they run without confine().
                 isolation_args = (*isolation_args, *install_claude_guard(turn, workdir, hidden_paths))
+            elif cli == "antigravity" and (hidden_paths or permission == "workspace_only"):
+                guard_roots = install_antigravity_guard(
+                    turn, workdir, Path(env["HOME"]), hidden_paths, permission == "full_access"
+                )
             binary = _command(cli_binary(cli, settings), env)
             model = str(body.get("model") or "")
             argv = host_cli_argv(
@@ -1425,10 +1574,14 @@ def run_host_agent(
                     readable=[*tool_roots(binary), *_login_paths(cli), *guard_roots],
                     hidden=(tempfile.gettempdir(), "/private/tmp"),
                 )
+            stdin = prompt
+            if cli == "antigravity":
+                # agy reads a stream-json user event; a ``-p`` prompt would sit in argv, which ``ps`` shows.
+                stdin = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
             started = time.monotonic()
             try:
                 completed = run_group(
-                    argv, cwd=workdir, env=env, stdin=prompt, timeout=settings.host_agent_timeout_seconds, root=turn
+                    argv, cwd=workdir, env=env, stdin=stdin, timeout=settings.host_agent_timeout_seconds, root=turn
                 )
             except subprocess.TimeoutExpired:
                 return _error(FAILED_KEY, f"The {cli} turn ran longer than {settings.host_agent_timeout_seconds:.0f}s.")

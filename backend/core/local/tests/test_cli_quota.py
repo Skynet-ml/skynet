@@ -687,13 +687,25 @@ def test_codex_reset_drops_the_cached_codex_quota(tmp_path: Path) -> None:
     assert "claude" in cli_quota._cache
 
 
-def _fake_agy(directory: Path, output: str, exit_code: int = 0) -> Settings:
-    """Write a fake ``agy`` that prints ``output`` for ``-p /usage`` and logs its HOME.
+# The real ``agy usage`` output (agy 1.5.25): group, window, percent left, reset.
+# A reset at the Unix epoch means the window has no reset time.
+AGY_USAGE = (
+    "Gemini Models\tWeekly Limit Remaining\t59%\t2026-12-09T04:56:36Z\n"
+    "Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-06T01:37:58Z\n"
+    "Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-06T06:01:00Z\n"
+    "Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
+)
+AGY_SIGNED_OUT = "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n"
+
+
+def _fake_agy(directory: Path, output: str, exit_code: int = 0, *, stderr: str = "") -> Settings:
+    """Write a fake ``agy`` that prints ``output`` and logs its HOME and arguments.
 
     Args:
         directory: Where the script and its log go.
-        output: What the fake prints.
+        output: What the fake prints on stdout.
         exit_code: The fake's exit code.
+        stderr: What the fake prints on stderr.
 
     Returns:
         Settings whose ``antigravity_bin`` is the fake.
@@ -704,57 +716,67 @@ def _fake_agy(directory: Path, output: str, exit_code: int = 0) -> Settings:
         "import os, sys\n"
         f"open({str(directory / 'agy.log')!r}, 'w').write(os.environ['HOME'] + '\\n' + ' '.join(sys.argv[1:]))\n"
         f"sys.stdout.write({output!r})\n"
+        f"sys.stderr.write({stderr!r})\n"
         f"sys.exit({exit_code})\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     return Settings(antigravity_bin=str(script))
 
 
-# agy's ``/usage`` format is not documented; these lines are plausible shapes.
+def test_antigravity_usage_gives_windows_and_a_model_limit() -> None:
+    """Read the Gemini windows, and the Claude and GPT group as a model limit at its tightest window."""
+    parsed = cli_quota.parse_antigravity_usage(AGY_USAGE)
+    assert [(entry["window"], entry["used_percent"]) for entry in parsed["windows"]] == [("5h", 2.0), ("7d", 41.0)]
+    assert [entry["resets_at"] is not None for entry in parsed["windows"]] == [True, True]
+    [model] = parsed["models"]
+    assert (model["name"], model["used_percent"]) == ("Claude and GPT models", 50.0)
+    assert model["resets_at"] is not None
+
+
+def test_antigravity_epoch_reset_means_no_reset() -> None:
+    """Give no reset time for a window that agy shows with the Unix epoch."""
+    parsed = cli_quota.parse_antigravity_usage("Gemini Models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z")
+    assert parsed["windows"] == [{"window": "5h", "used_percent": 0.0, "resets_at": None}]
+
+
 @pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("5-hour limit: 12% used\nWeekly limit: 40% used", {"5h": 12.0, "7d": 40.0}),
-        ("Five hour window  88% remaining\n7 day window  25.5% left", {"5h": 12.0, "7d": 74.5}),
-        ("Weekly: 3%", {"7d": 3.0}),
-        ("Usage is not available for this plan.", {}),
-        ("5-hour limit: unknown", {}),
-    ],
-    ids=["used", "remaining", "one_window", "not_available", "no_percent"],
+    "text",
+    ["", "Usage is not available for this plan.", "Gemini Models\tDaily Limit Remaining\t50%\tx", "a\tb\tc"],
+    ids=["empty", "prose", "unknown_window", "short_row"],
 )
-def test_antigravity_usage_text_gives_the_used_percent(text: str, expected: dict[str, float]) -> None:
-    """Read each window's used percent, turning a percent left into the used part."""
-    windows = cli_quota.parse_antigravity_usage(text)
-    assert {entry["window"]: entry["used_percent"] for entry in windows} == expected
+def test_antigravity_usage_skips_rows_of_another_shape(text: str) -> None:
+    """Skip every row that is not a known window with a percent."""
+    assert cli_quota.parse_antigravity_usage(text) == {"windows": [], "models": []}
 
 
-def test_antigravity_reads_both_windows_in_a_private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run ``agy -p /usage`` in a temporary HOME and read both windows."""
+def test_antigravity_reads_its_quota_in_a_private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run ``agy usage`` in a temporary HOME, and give the windows and the model limit."""
     monkeypatch.setenv("HOME", str(tmp_path / "real-home"))
-    settings = _fake_agy(tmp_path, "5-hour limit: 12% used\nWeekly limit: 40% used\n")
-    quota = cli_quota.read_antigravity_quota(settings)
+    quota = cli_quota.read_antigravity_quota(_fake_agy(tmp_path, AGY_USAGE))
     assert quota["status"] == "ok"
     assert [entry["window"] for entry in quota["windows"]] == ["5h", "7d"]
+    assert [entry["name"] for entry in quota["models"]] == ["Claude and GPT models"]
     home, args = (tmp_path / "agy.log").read_text().split("\n")
-    assert args == "-p /usage"
+    assert args == "usage"
     assert home != str(tmp_path / "real-home")
     assert not Path(home).exists()
 
 
 @pytest.mark.parametrize(
-    ("output", "exit_code", "status"),
+    ("output", "stderr", "exit_code", "status"),
     [
-        ("Error: authentication required\n", 1, "reconnect"),
-        ("Usage is not available for this plan.\n", 0, "unavailable"),
-        ("5-hour limit: 12% used\n", 3, "unavailable"),
+        ("", AGY_SIGNED_OUT, 1, "reconnect"),
+        ("Usage is not available for this plan.\n", "", 0, "unavailable"),
+        (AGY_USAGE, "", 3, "unavailable"),
     ],
-    ids=["signed_out", "not_available", "failed"],
+    ids=["signed_out", "no_rows", "failed"],
 )
 def test_antigravity_without_windows_is_reconnect_or_unavailable(
-    tmp_path: Path, output: str, exit_code: int, status: str
+    tmp_path: Path, output: str, stderr: str, exit_code: int, status: str
 ) -> None:
     """Ask to reconnect when agy needs a sign-in, and say unavailable when it shows no window."""
-    assert cli_quota.read_antigravity_quota(_fake_agy(tmp_path, output, exit_code))["status"] == status
+    settings = _fake_agy(tmp_path, output, exit_code, stderr=stderr)
+    assert cli_quota.read_antigravity_quota(settings)["status"] == status
 
 
 def test_missing_antigravity_is_unavailable(tmp_path: Path) -> None:
