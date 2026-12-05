@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import signal
@@ -227,8 +228,13 @@ def _int(value: Any) -> int:
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
 
 
+def _finite(value: Any) -> bool:
+    """Return whether ``value`` is a finite int or float (``json.loads`` accepts NaN and Infinity)."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def _window(used_percent: Any, resets_at: Any) -> dict[str, Any] | None:
-    """Return one plan window reading, or ``None`` when the used percent is not a number.
+    """Return one plan window reading, or ``None`` when the used percent is not a finite number.
 
     Args:
         used_percent: The share of the window used, from 0 to 100 (it can pass 100).
@@ -237,9 +243,9 @@ def _window(used_percent: Any, resets_at: Any) -> dict[str, Any] | None:
     Returns:
         ``{"used_percent", "resets_at"}``, or ``None``.
     """
-    if not isinstance(used_percent, int | float) or isinstance(used_percent, bool) or used_percent < 0:
+    if not _finite(used_percent) or used_percent < 0:
         return None
-    reset = int(resets_at) if isinstance(resets_at, int | float) and not isinstance(resets_at, bool) else None
+    reset = int(resets_at) if _finite(resets_at) else None
     return {"used_percent": float(used_percent), "resets_at": reset}
 
 
@@ -291,7 +297,7 @@ def _codex_plan_reading(params: Mapping[str, Any]) -> dict[str, dict[str, Any]] 
         The windows it carries, keyed ``five_hour`` and ``seven_day``, or ``None``.
     """
     limits = params.get("rateLimits")
-    if not isinstance(limits, dict) or limits.get("limitId", _CODEX_ACCOUNT_LIMIT) != _CODEX_ACCOUNT_LIMIT:
+    if not isinstance(limits, dict) or limits.get("limitId") not in (None, _CODEX_ACCOUNT_LIMIT):
         return None
     reading: dict[str, dict[str, Any]] = {}
     for slot in ("primary", "secondary"):
@@ -531,7 +537,7 @@ def run_claude(
         CliRunError: When the call fails, or gives no structured output for a schema.
     """
     results: list[dict[str, Any]] = []
-    readings: list[dict[str, dict[str, Any]]] = []
+    plan_reading: dict[str, dict[str, Any]] = {}
 
     def take(event: dict[str, Any]) -> None:
         """Keep the result event and the plan readings, and pass thinking and answer text on as they arrive."""
@@ -539,9 +545,8 @@ def run_claude(
             results.append(event)
             return
         if event.get("type") == "rate_limit_event":
-            reading = _claude_plan_reading(event)
-            if reading is not None:
-                readings.append(reading)
+            # Events can be sparse, so a window an event leaves out keeps its last value.
+            plan_reading.update(_claude_plan_reading(event) or {})
             return
         delta = _claude_delta(event)
         if delta is None or on_delta is None or (delta[0] == "content" and json_schema is not None):
@@ -629,7 +634,7 @@ def run_claude(
         cache_read_tokens=_int(usage.get("cache_read_input_tokens")),
         cache_write_5m_tokens=write_5m,
         cache_write_1h_tokens=write_1h,
-        plan_reading=readings[-1] if readings else None,
+        plan_reading=plan_reading or None,
     )
 
 
@@ -774,7 +779,8 @@ class _CodexTurn:
             last = usage.get("last") if isinstance(usage, dict) else None
             self.usage = last if isinstance(last, dict) else {}
         elif method == "account/rateLimits/updated":
-            self.plan_reading = _codex_plan_reading(params) or self.plan_reading
+            # Updates can be sparse, so a window an update leaves out keeps its last value.
+            self.plan_reading = {**(self.plan_reading or {}), **(_codex_plan_reading(params) or {})} or None
         elif method == "error" and not params.get("willRetry"):
             error = params.get("error")
             self.errors.append(str(error.get("message") if isinstance(error, dict) else error))

@@ -152,7 +152,7 @@ def fake_app_server(directory: Path, turn: str, *, setup: str = "") -> Path:
 
 def emitting(*messages: dict[str, Any]) -> str:
     """Return app-server turn behavior that sends ``messages`` in order."""
-    return "".join(f"emit({message!r})\n" for message in messages)
+    return "".join(f"emit(json.loads({json.dumps(message)!r}))\n" for message in messages)
 
 
 def requests(directory: Path) -> list[dict[str, Any]]:
@@ -177,7 +177,7 @@ def calls(directory: Path, name: str) -> list[dict[str, Any]]:
 
 def printing(value: Any) -> str:
     """Return fake-CLI behavior that prints ``value`` as one JSON line."""
-    return f"print(json.dumps({value!r}))"
+    return f"print({json.dumps(value)!r})"
 
 
 def local_settings(tmp_path: Path, **overrides: Any) -> Settings:
@@ -544,6 +544,32 @@ def test_claude_keeps_the_last_plan_reading_in_percent(tmp_path: Path) -> None:
     }
 
 
+def test_claude_merges_a_partial_rate_limit_event(tmp_path: Path) -> None:
+    """Keep a window that a later, sparser rate-limit event leaves out."""
+    later = {
+        **CLAUDE_RATE_LIMIT,
+        "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.25, "resetsAt": 1796900000}}},
+    }
+    fake_cli(tmp_path, "claude", "\n".join(printing(event) for event in (CLAUDE_RATE_LIMIT, later, CLAUDE_SUCCESS)))
+    completion = cli_runners.run_claude("claude-haiku-4-5", "ping", None, local_settings(tmp_path), tmp_path)
+    assert completion.plan_reading == {
+        "five_hour": {"used_percent": pytest.approx(25.0), "resets_at": 1796900000},
+        "seven_day": {"used_percent": pytest.approx(92.14), "resets_at": 1796932900},
+    }
+
+
+def test_claude_reads_a_window_whose_reset_time_is_not_finite(tmp_path: Path) -> None:
+    """Keep the used percent and drop the reset time when the reset time is not a finite number."""
+    event = {
+        **CLAUDE_RATE_LIMIT,
+        "rate_limit_info": {"unifiedWindows": {"seven_day": {"utilization": 0.5, "resetsAt": float("inf")}}},
+    }
+    fake_cli(tmp_path, "claude", "\n".join(printing(item) for item in (event, CLAUDE_SUCCESS)))
+    completion = cli_runners.run_claude("claude-haiku-4-5", "ping", None, local_settings(tmp_path), tmp_path)
+    assert completion.text == "pong"
+    assert completion.plan_reading == {"seven_day": {"used_percent": 50.0, "resets_at": None}}
+
+
 def test_claude_without_a_rate_limit_event_has_no_plan_reading(tmp_path: Path) -> None:
     """Give no plan reading when the CLI sends no rate-limit event."""
     fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
@@ -561,6 +587,8 @@ def test_claude_without_a_rate_limit_event_has_no_plan_reading(tmp_path: Path) -
         {"unifiedWindows": {"seven_day": {"utilization": "high", "resetsAt": 1}}},
         {"unifiedWindows": {"seven_day": {"utilization": True}, "five_hour": None}},
         {"unifiedWindows": {"seven_day": {"utilization": -0.1}}},
+        {"unifiedWindows": {"seven_day": {"utilization": float("nan")}}},
+        {"unifiedWindows": {"seven_day": {"utilization": float("inf")}}},
     ],
 )
 def test_claude_skips_a_malformed_rate_limit_event(tmp_path: Path, info: Any) -> None:
@@ -610,6 +638,7 @@ def test_codex_pro_plan_reads_the_weekly_window(tmp_path: Path) -> None:
         {"primary": {"usedPercent": "9", "windowDurationMins": 10080}},
         {"primary": {"windowDurationMins": 10080}},
         {"primary": {"usedPercent": 9, "windowDurationMins": [10080]}},
+        {"primary": {"usedPercent": float("nan"), "windowDurationMins": 10080}},
     ],
 )
 def test_codex_skips_a_malformed_rate_limit_update(tmp_path: Path, limits: Any) -> None:
@@ -618,6 +647,41 @@ def test_codex_skips_a_malformed_rate_limit_update(tmp_path: Path, limits: Any) 
     fake_app_server(tmp_path, emitting(*CODEX_TURN[:-1], CODEX_RATE_LIMITS, bad, CODEX_TURN[-1]))
     completion = cli_runners.run_codex("gpt-5.6-luna", "ping", None, local_settings(tmp_path), tmp_path)
     assert completion.text == "pong"
+    assert completion.plan_reading == {"seven_day": {"used_percent": 6.0, "resets_at": 1796932900}}
+
+
+def test_codex_merges_a_partial_rate_limit_update(tmp_path: Path) -> None:
+    """Keep a window that a later, sparser update leaves out."""
+    both = {
+        "method": "account/rateLimits/updated",
+        "params": {
+            "rateLimits": {
+                "primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 1796900000},
+                "secondary": {"usedPercent": 5, "windowDurationMins": 10080, "resetsAt": 1796932900},
+            }
+        },
+    }
+    fake_app_server(tmp_path, emitting(*CODEX_TURN[:-1], both, CODEX_RATE_LIMITS, CODEX_TURN[-1]))
+    completion = cli_runners.run_codex("gpt-5.6-luna", "ping", None, local_settings(tmp_path), tmp_path)
+    assert completion.plan_reading == {
+        "five_hour": {"used_percent": 40.0, "resets_at": 1796900000},
+        "seven_day": {"used_percent": 6.0, "resets_at": 1796932900},
+    }
+
+
+def test_codex_reads_an_update_with_no_limit_id(tmp_path: Path) -> None:
+    """Treat an update whose limit id is null as the account plan limit."""
+    update = {
+        "method": "account/rateLimits/updated",
+        "params": {
+            "rateLimits": {
+                "limitId": None,
+                "primary": {"usedPercent": 6, "windowDurationMins": 10080, "resetsAt": 1796932900},
+            }
+        },
+    }
+    fake_app_server(tmp_path, emitting(*CODEX_TURN[:-1], update, CODEX_TURN[-1]))
+    completion = cli_runners.run_codex("gpt-5.6-luna", "ping", None, local_settings(tmp_path), tmp_path)
     assert completion.plan_reading == {"seven_day": {"used_percent": 6.0, "resets_at": 1796932900}}
 
 
