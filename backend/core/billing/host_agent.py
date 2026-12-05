@@ -28,6 +28,7 @@ import base64
 import binascii
 import contextlib
 import ctypes
+import hashlib
 import io
 import json
 import logging
@@ -337,28 +338,77 @@ def antigravity_host_settings(workdir: Path, full: bool) -> dict[str, Any]:
     }
 
 
+# Each agy tool that the hook knows, with the role of each argument: a path,
+# a command, the command's folder, or text that names no file. The guard
+# checks every string of an argument it does not know as a path.
+_ANTIGRAVITY_TOOL_ARGS: dict[str, dict[str, str]] = {
+    "read_file": {"path": "path"},
+    "write_file": {"path": "path", "content": "text", "overwrite": "text"},
+    "edit_file": {"path": "path", "target": "text", "replacement": "text", "edits": "text"},
+    "run_command": {"commandline": "command", "cwd": "cwd", "waitmsbeforeasync": "text", "toolsummary": "text"},
+    "invoke_subagent": {"prompt": "text", "role": "text", "typename": "text"},
+    "send_message": {"message": "text", "recipient": "text"},
+    "search_web": {"query": "text"},
+}
+# Names of the agy config folders. A call that names one in a command or a
+# path could change the hooks that guard the turn.
+_ANTIGRAVITY_CONFIG_NAMES = (".gemini", ".agents")
+
 # agy's hook event and deny answer differ from the Codex and Claude ones that
-# the bridge reads, so this stdlib-only script translates them. Content keys
-# hold file text, not paths; ``Target`` is the text an edit replaces.
+# the bridge reads, so this stdlib-only script translates them. It runs inline
+# (``python -c``), so no file of it is in the turn for the agent to change, and
+# it checks the bridge copy's hash before it runs it.
 _ANTIGRAVITY_GUARD = """\
-import json, subprocess, sys
-allowed, bridge_args = sys.argv[1], sys.argv[2:]
+import hashlib, json, os, subprocess, sys, urllib.parse
+spec = json.loads(sys.argv[1])
+def local(text):
+    if text[:5].casefold() == "file:":
+        text = urllib.parse.unquote(urllib.parse.urlsplit(text).path)
+    return os.path.join(spec["workdir"], os.path.expanduser(text))
+def strings(value):
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return [text for item in value for text in strings(item)]
+    return [value] if isinstance(value, str) else []
+def under(path, roots):
+    path = os.path.realpath(path).casefold()
+    return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
 reason = None
 try:
     event = json.loads(sys.stdin.read())
     call = event["toolCall"]
-    tool = str(call["name"])
-    if allowed and tool not in allowed.split(","):
-        reason = "Refused: this tool is not available in this run."
-    elif bridge_args:
-        drop = {"content", "replacement", "target", "edits", "toolsummary"}
-        args = {
-            ("command" if key.lower() == "commandline" else key): value
-            for key, value in (call.get("args") or {}).items()
-            if key.lower() not in drop
-        }
+    tool, raw = str(call["name"]), dict(call.get("args") or {})
+    roles = spec["tools"].get(tool, {})
+    if spec["only"] is not None and tool not in spec["only"]:
+        raise PermissionError("Refused: this tool is not available in this run.")
+    args, paths, named = {}, [], []
+    for key, value in raw.items():
+        role = roles.get(str(key).casefold(), "path")
+        if role in ("command", "cwd"):
+            args[role] = str(value)
+            named.append(str(value))
+        elif role == "path":
+            paths += [local(text) for text in strings(value)]
+            named += strings(value)
+    args["paths"] = paths
+    # The turn's own folder may hold a config name, so only the part below it counts.
+    named = [text.casefold() for text in named]
+    for root in sorted(spec["turn"], key=len, reverse=True):
+        named = [text.replace(root, "/") for text in named]
+    if any(under(path, spec["protected"]) for path in paths) or any(
+        name in text for text in named for name in spec["names"]
+    ):
+        raise PermissionError("Refused: this call names the run's tool guard or agent config.")
+    if spec["only"] is not None and tool in ("write_file", "edit_file"):
+        if not paths or not all(under(path, [spec["workdir"].casefold()]) for path in paths):
+            raise PermissionError("Refused: this run may write only inside the workspace.")
+    if spec["bridge"]:
+        python, bridge, policy, digest = spec["bridge"]
+        with open(bridge, "rb") as handle:
+            if hashlib.sha256(handle.read()).hexdigest() != spec["bridge_sha256"]:
+                raise ValueError("the guard changed")
         request = {"tool_name": tool, "tool_input": args, "cwd": event.get("cwd")}
-        python, bridge, policy, digest = bridge_args
         reply = subprocess.run(
             [python, "-I", bridge, "guard", "hook", policy, digest],
             input=json.dumps(request), capture_output=True, text=True, timeout=8, check=True,
@@ -366,6 +416,8 @@ try:
         decision = (json.loads(reply) if reply.strip() else {}).get("hookSpecificOutput") or {}
         if decision.get("permissionDecision") == "deny":
             reason = str(decision.get("permissionDecisionReason"))
+except PermissionError as refusal:
+    reason = str(refusal)
 except Exception:
     reason = "Refused: the tool guard could not check this call."
 if reason:
@@ -375,13 +427,16 @@ if reason:
 
 def install_antigravity_guard(
     turn: Path, workdir: Path, home: Path, hidden_paths: Sequence[str], full: bool
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """Send every agy tool call of one turn through the tool allow-list and the hidden-path guard.
 
     agy reads hooks only from ``~/.gemini/config/hooks.json``, so the guard
     goes into the turn's own home. The hook runs under every permission mode.
-    A ``workspace_only`` turn may use only :data:`ANTIGRAVITY_WORKSPACE_TOOLS`:
-    the profile lets agy read its Keychain login, so a command could read it too.
+    A ``workspace_only`` turn may use only :data:`ANTIGRAVITY_WORKSPACE_TOOLS`,
+    and may write only inside the copy: the profile lets agy read its Keychain
+    login, so a command could read it too. A tool the hook does not know has
+    each string it gets checked as a path. No call may name the guard or an
+    agy config folder (``.agents/hooks.json`` in the copy would add a hook).
 
     Args:
         turn: The turn's folder.
@@ -391,27 +446,41 @@ def install_antigravity_guard(
         full: Whether the turn runs with ``full_access``.
 
     Returns:
-        The folders the guard's interpreter must read under ``confine``.
+        The folders the guard's interpreter must read under ``confine``, and
+        the guard and config paths that ``confine`` must keep from writes.
     """
     python = os.path.realpath(sys.executable)
     roots = list(dict.fromkeys([os.path.realpath(sys.base_prefix), str(Path(python).parent)]))
-    bridge_args: list[str] = []
+    guard_dir = turn / harness_bridge.GUARD_DIR
+    hooks_file = home / ".gemini" / "config" / "hooks.json"
+    locked = [str(hooks_file), *(str(workdir / name) for name in _ANTIGRAVITY_CONFIG_NAMES)]
+    bridge: list[str] | None = None
+    bridge_sha256 = None
     if hidden_paths:
         hook, roots = _guard_hook(turn, workdir, hidden_paths)
-        bridge_python, _, bridge, _, _, policy, digest = shlex.split(hook["command"])
-        bridge_args = [bridge_python, bridge, policy, digest]
+        bridge_python, _, bridge_file, _, _, policy, digest = shlex.split(hook["command"])
+        bridge = [bridge_python, bridge_file, policy, digest]
+        bridge_sha256 = hashlib.sha256(Path(bridge_file).read_bytes()).hexdigest()
+        locked += [bridge_file, policy]
     else:
-        (turn / harness_bridge.GUARD_DIR).mkdir()
-    adapter = turn / harness_bridge.GUARD_DIR / "antigravity_guard.py"
-    adapter.write_text(_ANTIGRAVITY_GUARD, encoding="utf-8")
-    allowed = "" if full else ",".join(ANTIGRAVITY_WORKSPACE_TOOLS)
-    command = [python, "-I", str(adapter), allowed, *bridge_args]
+        guard_dir.mkdir()
+    protected = [guard_dir, home / ".gemini", *(workdir / name for name in _ANTIGRAVITY_CONFIG_NAMES)]
+    spec = {
+        "tools": _ANTIGRAVITY_TOOL_ARGS,
+        "only": None if full else list(ANTIGRAVITY_WORKSPACE_TOOLS),
+        "workdir": os.path.realpath(workdir),
+        "turn": list(dict.fromkeys([str(turn).casefold(), os.path.realpath(turn).casefold()])),
+        "protected": [os.path.realpath(path).casefold() for path in protected],
+        "names": list(_ANTIGRAVITY_CONFIG_NAMES),
+        "bridge": bridge,
+        "bridge_sha256": bridge_sha256,
+    }
+    command = [python, "-I", "-c", _ANTIGRAVITY_GUARD, json.dumps(spec)]
     hook = {"type": "command", "command": shlex.join(command), "timeout": 10}
-    config = home / ".gemini" / "config"
-    config.mkdir(parents=True, exist_ok=True)
+    hooks_file.parent.mkdir(parents=True, exist_ok=True)
     hooks = {"skynet-guard": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}
-    (config / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
-    return roots
+    hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
+    return roots, locked
 
 
 def host_refusals(
@@ -780,6 +849,7 @@ def confine(
     writable: list[str],
     readable: list[str],
     hidden: tuple[str, ...] = (),
+    protected: Sequence[str] = (),
 ) -> list[str]:
     """Wrap a command in a macOS sandbox that hides the user's home.
 
@@ -801,6 +871,8 @@ def confine(
         writable: Directories the turn owns (the copy, its temp space and home).
         readable: The CLI's install directories.
         hidden: More directories to hide, such as the shared temp folder.
+        protected: Files and folders inside ``writable`` that the command may
+            not write. Nor may it rename or remove a folder above them.
 
     Returns:
         The ``sandbox-exec`` command.
@@ -845,6 +917,18 @@ def confine(
         profile.append(f"(allow file-read-data file-read-xattr {' '.join(read_rules)})")
     if write_rules:
         profile.append(f"(allow file-read-data file-read-xattr file-write* {' '.join(write_rules)})")
+    keep_rules = []
+    roots = [Path(_real(path)) for path in writable]
+    for index, path in enumerate(protected):
+        params[f"P{index}"] = _real(path)
+        keep_rules.append(f'(subpath (param "P{index}"))')
+        # A rename of any folder above a protected path would move it aside.
+        for parent_index, parent in enumerate(Path(_real(path)).parents):
+            if any(parent == root or parent.is_relative_to(root) for root in roots):
+                params[f"P{index}_{parent_index}"] = str(parent)
+                keep_rules.append(f'(literal (param "P{index}_{parent_index}"))')
+    if keep_rules:
+        profile.append(f"(deny file-write* {' '.join(keep_rules)})")
     defines = [item for key, value in params.items() for item in ("-D", f"{key}={value}")]
     return [str(SANDBOX_EXEC), "-p", "\n".join(profile), *defines, *argv]
 
@@ -1543,6 +1627,7 @@ def run_host_agent(
                 env["CODEX_CA_CERTIFICATE"] = str(ca_file)
                 secret_values.update(_login_secrets((turn / "codex" / CODEX_AUTH_FILE).read_bytes())[1])
             guard_roots: list[str] = []
+            guard_files: list[str] = []
             if hidden_paths and cli == "codex":
                 guard_roots = install_codex_guard(turn, workdir, Path(env["CODEX_HOME"]), hidden_paths)
                 # Codex skips a new hooks.json hook until it is trusted.
@@ -1551,7 +1636,7 @@ def run_host_agent(
                 # Only full_access turns have Bash, and they run without confine().
                 isolation_args = (*isolation_args, *install_claude_guard(turn, workdir, hidden_paths))
             elif cli == "antigravity" and (hidden_paths or permission == "workspace_only"):
-                guard_roots = install_antigravity_guard(
+                guard_roots, guard_files = install_antigravity_guard(
                     turn, workdir, Path(env["HOME"]), hidden_paths, permission == "full_access"
                 )
             binary = _command(cli_binary(cli, settings), env)
@@ -1573,6 +1658,7 @@ def run_host_agent(
                     writable=[str(turn)],
                     readable=[*tool_roots(binary), *_login_paths(cli), *guard_roots],
                     hidden=(tempfile.gettempdir(), "/private/tmp"),
+                    protected=guard_files,
                 )
             stdin = prompt
             if cli == "antigravity":

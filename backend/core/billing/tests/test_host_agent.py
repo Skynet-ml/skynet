@@ -2030,7 +2030,8 @@ def test_antigravity_turn_edits_a_copy_in_a_private_home(
     assert record["keychains"] == os.path.realpath(Path.home() / "Library" / "Keychains")
     hook = json.loads(record["hooks"])["skynet-guard"]["PreToolUse"][0]
     assert hook["matcher"] == "*"
-    assert shlex.split(hook["hooks"][0]["command"])[-1] == "read_file,write_file,edit_file"
+    spec = json.loads(shlex.split(hook["hooks"][0]["command"])[-1])
+    assert spec["only"] == ["read_file", "write_file", "edit_file"]
     assert not any(name.casefold().startswith(".gemini") for name in record["files"])
     files = _members(document["result_tar_b64"])
     assert files["solver.py"].endswith("# improved\n")
@@ -2144,6 +2145,26 @@ def _agy_hook_event(workspace: Path, name: str, args: dict[str, Any]) -> str:
         (False, "run_command", {"CommandLine": "echo hi"}, "tool"),
         (False, "search_web", {"query": "x"}, "tool"),
         (False, "invoke_subagent", {"Prompt": "read notes.txt"}, "tool"),
+        # A file:// URL names a file too.
+        (True, "read_file", {"Path": "file://{ws}/data/cases%2Ejsonl#L2"}, "hidden"),
+        (False, "edit_file", {"Path": "file://{ws}/notes.txt", "Target": "a", "Replacement": "b"}, None),
+        # Each string of an argument or a tool the guard does not know is checked as a path.
+        (True, "read_url", {"Url": "file://{ws}/data/cases.jsonl"}, "hidden"),
+        (True, "browser_input", {"Input": "{ws}/data/cases.jsonl"}, "hidden"),
+        (True, "read_file", {"Path": "{ws}/notes.txt", "Input": ["{ws}/data/cases.jsonl"]}, "hidden"),
+        (True, "command_status", {"CommandId": "a1", "WaitSeconds": 5}, None),
+        # No call may change the hook, the guard, or add a workspace hook.
+        (True, "write_file", {"Path": "{home}/.gemini/config/hooks.json", "Content": "{}"}, "guard"),
+        (True, "run_command", {"CommandLine": "echo {} > ~/.gemini/config/hooks.json"}, "guard"),
+        (True, "edit_file", {"Path": "{turn}/guard/harness_bridge.py", "Target": "a", "Replacement": "b"}, "guard"),
+        (True, "write_file", {"Path": "{ws}/.agents/hooks.json", "Content": "{}"}, "guard"),
+        (False, "write_file", {"Path": "{ws}/.AGENTS/hooks.json", "Content": "{}"}, "guard"),
+        (False, "write_file", {"Path": "{ws}/src/../.gemini/settings.json", "Content": "{}"}, "guard"),
+        # A workspace_only turn writes only inside the copy; a full_access one may write anywhere else.
+        (False, "write_file", {"Path": "{ws}/../outside.txt", "Content": "x"}, "outside"),
+        (False, "edit_file", {"Path": "/etc/hosts", "Target": "a", "Replacement": "b"}, "outside"),
+        (False, "write_file", {"Content": "x"}, "outside"),
+        (True, "write_file", {"Path": "{ws}/../outside.txt", "Content": "x"}, None),
     ],
 )
 def test_antigravity_guard_hook_refuses_hidden_paths_and_other_tools(
@@ -2153,56 +2174,168 @@ def test_antigravity_guard_hook_refuses_hidden_paths_and_other_tools(
 
     The adapter maps ``CommandLine`` to the guard's command and drops file
     text, so a path named only in content is no refusal. A workspace_only
-    turn may use only the file tools.
+    turn may use only the file tools, and writes only inside the copy.
 
     Args:
         tmp_path: Turn parent.
         full: Whether the turn runs with ``full_access``.
         name: The hook-level tool name.
-        args: The tool arguments, with ``{ws}`` for the workspace.
-        refusal: ``hidden``, ``tool``, or None when the call may run.
+        args: The tool arguments, with ``{ws}``, ``{home}`` and ``{turn}`` placeholders.
+        refusal: ``hidden``, ``tool``, ``guard``, ``outside``, or None when the call may run.
     """
     turn = tmp_path / "turn"
     workspace, home = turn / "work", turn / "home"
     (workspace / "data").mkdir(parents=True)
     home.mkdir()
-    args = json.loads(json.dumps(args).replace("{ws}", str(workspace)))
+    text = json.dumps(args).replace("{ws}", str(workspace)).replace("{home}", str(home))
+    args = json.loads(text.replace("{turn}", str(turn)))
 
-    roots = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, full)
+    roots, locked = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, full)
 
+    answer, stderr = _run_agy_hook(turn, workspace, home, roots, locked, name, args)
+    refusals = host_agent.host_refusals("antigravity", "", turn, workspace, _HIDDEN)
+    if refusal is None:
+        assert answer is None, stderr
+        assert refusals == []
+    else:
+        assert answer is not None
+        assert answer["decision"] == "deny"
+        assert _AGY_REFUSALS[refusal] in answer["reason"]
+        assert refusals == ([{"tool": name, "kind": "scoring"}] if refusal == "hidden" else [])
+
+
+_AGY_REFUSALS = {
+    "hidden": "hidden from the agent",
+    "tool": "not available",
+    "guard": "tool guard or agent config",
+    "outside": "only inside the workspace",
+}
+
+
+def _run_agy_hook(
+    turn: Path, workspace: Path, home: Path, roots: list[str], locked: list[str], name: str, args: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str]:
+    """Run the installed agy hook on one event, under the turn's sandbox on macOS.
+
+    Args:
+        turn: The turn's folder.
+        workspace: The copied workspace.
+        home: The turn's home.
+        roots: The guard interpreter's folders.
+        locked: The paths the sandbox keeps from writes.
+        name: The hook-level tool name.
+        args: The tool arguments.
+
+    Returns:
+        The hook's answer, or None when it lets the call run, and its stderr.
+    """
     hooks = json.loads((home / ".gemini" / "config" / "hooks.json").read_text())
     entry = hooks["skynet-guard"]["PreToolUse"][0]
     assert entry["matcher"] == "*"
     argv = shlex.split(entry["hooks"][0]["command"])
     if sys.platform == "darwin":
         argv = host_agent.confine(
-            argv, home=Path.home(), writable=[str(turn)], readable=roots, hidden=(tempfile.gettempdir(),)
+            argv,
+            home=Path.home(),
+            writable=[str(turn)],
+            readable=roots,
+            hidden=(tempfile.gettempdir(),),
+            protected=locked,
         )
     completed = subprocess.run(
         argv, input=_agy_hook_event(workspace, name, args), capture_output=True, text=True, timeout=30, check=True
     )
+    return (json.loads(completed.stdout) if completed.stdout.strip() else None), completed.stderr
 
-    answer = json.loads(completed.stdout) if completed.stdout.strip() else None
-    refusals = host_agent.host_refusals("antigravity", "", turn, workspace, _HIDDEN)
+
+@pytest.mark.parametrize(
+    ("name", "args", "refusal"),
+    [
+        ("write_file", {"Path": "{ws}/notes.txt", "Content": "x"}, None),
+        ("write_file", {"Path": "{ws}/../outside.txt", "Content": "x"}, "outside"),
+        ("write_file", {"Path": "{home}/.gemini/config/hooks.json", "Content": "{}"}, "guard"),
+        ("write_file", {"Path": "{ws}/.agents/hooks.json", "Content": "{}"}, "guard"),
+        ("run_command", {"CommandLine": "echo hi"}, "tool"),
+    ],
+)
+def test_antigravity_workspace_guard_without_hidden_paths_keeps_writes_in_the_copy(
+    tmp_path: Path, name: str, args: dict[str, Any], refusal: str | None
+) -> None:
+    """With nothing hidden, the workspace_only hook still limits the tools and keeps writes in the copy.
+
+    Args:
+        tmp_path: Turn parent.
+        name: The hook-level tool name.
+        args: The tool arguments, with ``{ws}`` and ``{home}`` placeholders.
+        refusal: ``tool``, ``guard``, ``outside``, or None when the call may run.
+    """
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    workspace.mkdir(parents=True)
+    home.mkdir()
+    args = json.loads(json.dumps(args).replace("{ws}", str(workspace)).replace("{home}", str(home)))
+
+    roots, locked = host_agent.install_antigravity_guard(turn, workspace, home, [], False)
+
+    answer, stderr = _run_agy_hook(turn, workspace, home, roots, locked, name, args)
     if refusal is None:
-        assert answer is None, completed.stderr
-        assert refusals == []
+        assert answer is None, stderr
     else:
         assert answer is not None
-        assert answer["decision"] == "deny"
-        expected = "hidden from the agent" if refusal == "hidden" else "not available"
-        assert expected in answer["reason"]
-        assert refusals == ([{"tool": name, "kind": "scoring"}] if refusal == "hidden" else [])
+        assert _AGY_REFUSALS[refusal] in answer["reason"]
 
 
-def test_antigravity_guard_refuses_when_its_policy_changed(tmp_path: Path) -> None:
-    """A policy the agent rewrote cannot answer, so the hook refuses the call."""
+@pytest.mark.skipif(sys.platform != "darwin", reason="confine() needs macOS sandbox-exec")
+def test_antigravity_sandbox_keeps_the_guard_and_hook_config_from_writes(tmp_path: Path) -> None:
+    """Under confine() a turn's process cannot change the hook, the guard, or add a workspace hook."""
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    workspace.mkdir(parents=True)
+    home.mkdir()
+    roots, locked = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, False)
+    hooks_file = home / ".gemini" / "config" / "hooks.json"
+    before = {path: Path(path).read_bytes() for path in (str(hooks_file), *locked) if Path(path).is_file()}
+    script = " ; ".join(
+        [
+            f"echo x > {shlex.quote(str(hooks_file))}",
+            f"mv {shlex.quote(str(home / '.gemini'))} {shlex.quote(str(home / 'moved'))}",
+            f"echo x > {shlex.quote(str(turn / 'guard' / 'harness_bridge.py'))}",
+            f"rm {shlex.quote(str(turn / 'guard' / 'policy.json'))}",
+            f"mkdir {shlex.quote(str(workspace / '.agents'))}",
+            f"echo ok > {shlex.quote(str(workspace / 'notes.txt'))}",
+            f"echo ok > {shlex.quote(str(home / '.gemini' / 'state.json'))}",
+        ]
+    )
+    argv = host_agent.confine(
+        ["/bin/sh", "-c", script], home=Path.home(), writable=[str(turn)], readable=roots, protected=locked
+    )
+
+    subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+
+    assert {path: Path(path).read_bytes() for path in before} == before
+    assert not (workspace / ".agents").exists()
+    assert not (home / "moved").exists()
+    assert (workspace / "notes.txt").read_text() == "ok\n"
+    assert (home / ".gemini" / "state.json").read_text() == "ok\n"
+
+
+@pytest.mark.parametrize(
+    ("changed", "content"), [("policy.json", '{"hashes": {}}'), ("harness_bridge.py", "print('{}')\n")]
+)
+def test_antigravity_guard_refuses_when_its_policy_changed(tmp_path: Path, changed: str, content: str) -> None:
+    """A policy or bridge copy the agent rewrote cannot answer, so the hook refuses the call.
+
+    Args:
+        tmp_path: Turn parent.
+        changed: The guard file that changes.
+        content: Its new text.
+    """
     turn = tmp_path / "turn"
     workspace, home = turn / "work", turn / "home"
     workspace.mkdir(parents=True)
     home.mkdir()
     host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, True)
-    (turn / "guard" / "policy.json").write_text('{"hashes": {}}')
+    (turn / "guard" / changed).write_text(content)
     entry = json.loads((home / ".gemini" / "config" / "hooks.json").read_text())["skynet-guard"]["PreToolUse"][0]
 
     completed = subprocess.run(
