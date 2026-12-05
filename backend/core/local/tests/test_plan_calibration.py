@@ -1003,11 +1003,11 @@ def test_stale_running_state_at_startup_becomes_failed(tmp_path: Path) -> None:
     write_state(path, {"status": "running", "started_at": _START.isoformat()})
     assert blocks_work(settings)
 
-    assert recover_stale(settings, FakeClock()) is True
+    assert recover_stale(settings) is True
 
     assert read_state(path)["status"] == "failed"
     assert not blocks_work(settings)
-    assert recover_stale(settings, FakeClock()) is False
+    assert recover_stale(settings) is False
 
 
 def test_schedule_starts_a_calibration_when_due(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1093,9 +1093,8 @@ def test_a_run_that_ends_after_midnight_moves_the_next_run_past_its_finish_day(t
 
 
 def test_a_restart_days_after_a_stopped_run_keeps_the_stored_next_run(tmp_path: Path) -> None:
-    """The boot time is not when the run stopped, so recovery keeps the slot that start() set and it still runs."""
+    """No one knows when the stopped run ended, so recovery sets no finish time and keeps the slot that start() set."""
     settings = _settings(tmp_path)
-    boot = datetime(2026, 12, 4, 8, 0, tzinfo=UTC)
     path = state_path(settings)
     assert path is not None
     path.parent.mkdir(parents=True)
@@ -1110,11 +1109,12 @@ def test_a_restart_days_after_a_stopped_run_keeps_the_stored_next_run(tmp_path: 
         },
     )
 
-    assert recover_stale(settings, FakeClock(boot, step=0.0)) is True
+    assert recover_stale(settings) is True
 
     state = read_state(path)
     assert state["status"] == "failed"
     assert state["next_run_at"] == stored
+    assert state.get("finished_at") is None
 
 
 def test_a_stored_schedule_holds_at_most_one_calibration_a_day(tmp_path: Path) -> None:

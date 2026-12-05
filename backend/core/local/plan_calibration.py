@@ -816,12 +816,11 @@ def _end_run(state: dict[str, Any], status: str, now: datetime) -> None:
         state["next_run_at"] = next_run_at(state, now)
 
 
-def recover_stale(settings: Settings, clock: Clock = _utc_now) -> bool:
+def recover_stale(settings: Settings) -> bool:
     """Mark a calibration that a restart interrupted as failed, which opens the gate.
 
     Args:
         settings: Settings with ``local_state_dir``.
-        clock: The current time.
 
     Returns:
         ``True`` when a stale ``running`` state was found.
@@ -833,8 +832,8 @@ def recover_stale(settings: Settings, clock: Clock = _utc_now) -> bool:
         state = read_state(path)
         if state.get("status") != RUNNING:
             return False
-        # The boot time is not when the run stopped, so the next run that start() set stays as it is.
-        state.update(status=FAILED, finished_at=clock().isoformat())
+        # No one knows when the run stopped, so it gets no finish time and the next run that start() set stays.
+        state["status"] = FAILED
         write_state(path, state)
     logger.warning("Plan calibration: a restart interrupted a calibration; it is marked failed")
     return True

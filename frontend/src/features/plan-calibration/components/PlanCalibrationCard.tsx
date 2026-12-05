@@ -253,7 +253,8 @@ export function PlanCalibrationView({
   const [editing, setEditing] = useState<ScheduleRule | null>(null);
   const running = state?.status === "running";
   const result = state ? RESULT_KEYS[state.status] : undefined;
-  const lastTime = formatWhen(state?.finished_at ?? null, locale);
+  // A run that a restart stopped has no finish time, so the card shows when it started and no length.
+  const lastTime = formatWhen(state?.finished_at ?? (running ? null : (state?.started_at ?? null)), locale);
   const startedTime = formatWhen(state?.started_at ?? null, locale);
   const nextTime = formatWhen(state?.next_run_at ?? null, locale);
   const measuredOn = formatDate(lastMeasuredAt(state?.rates ?? []), locale);

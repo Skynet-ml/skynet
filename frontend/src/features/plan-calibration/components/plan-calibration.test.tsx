@@ -173,6 +173,12 @@ void describe("PlanCalibrationView", () => {
     assert.match(html, /planCalibration\.elapsed/);
   });
 
+  void it("after a restart stopped a run, shows when it started and no run length", () => {
+    const html = render({ ...done, status: "failed", finished_at: null });
+    assert.match(html, /planCalibration\.lastRun/);
+    assert.doesNotMatch(html, /planCalibration\.took/);
+  });
+
   void it("says an inconclusive run got no clear result", () => {
     const html = render({ ...done, status: "inconclusive", rates: [] });
     assert.match(html, /planCalibration\.status\.inconclusive/);
