@@ -35,7 +35,7 @@ from .. import config
 from ..config import Settings
 from ..local.cli_catalog import CliProvider, RetiredEffort, cli_efforts, cli_fast, cli_model_arg, current_cli_slug
 from ..local.cli_probe import read_cli_limits, write_cli_limit
-from .budgets import BudgetInsufficientError
+from .budgets import BudgetInsufficientError, BudgetUnreconciledError
 from .cli_runners import RUNNERS, CliCompletion, CliRunError, SubscriptionRateLimitedError
 from .model_dispatch import ModelHTTPResult
 from .openrouter_prices import TokenPrices
@@ -272,8 +272,8 @@ def metered_call(
 
     The call reserves its estimate, cut to the room left under a capped
     limit. It settles its list price up to that reservation. A larger price
-    settles the rest as a second operation, up to the room left; when that
-    room is too small, the run stops, so a run goes at most one call past its limit.
+    settles the rest as more operations, up to the limit; when the settled
+    spend reaches the limit, the run stops, so a run goes at most one call past its limit.
 
     Args:
         runtime: The run's spending authority.
@@ -339,7 +339,10 @@ def _settle_overage(
     attempt: int,
     model: str | None,
 ) -> None:
-    """Record the part of a call's list price above its reservation.
+    """Record the part of a call's list price above its reservation, and stop the run at its limit.
+
+    Other lanes' in-flight calls hold part of the limit only until they settle, so the overage waits for them
+    and stops the run only when the settled spend reaches the limit (SKY-1144).
 
     Args:
         runtime: The run's spending authority.
@@ -350,11 +353,22 @@ def _settle_overage(
         attempt: Retry number within the logical operation.
         model: The call's model, so the Usage tab adds the overage to that model's row.
     """
-    room = _room_usd(runtime, policy)
-    bound = overage_usd if room is None else min(overage_usd, room)
-    stop = bound < overage_usd
-    if bound > 0:
-        key = f"{operation_key}:overage"
+    remaining = overage_usd
+    part = 0
+    while remaining > 0:
+        budget = runtime.service.get(runtime.budget_id, runtime.username)
+        if budget.uncapped:
+            bound = remaining
+        else:
+            # The ledger also keeps the runtime's kept cents out of every reservation.
+            settled_room = (
+                Decimal(budget.total_cents) - budget.limit_spent_cents - runtime.keep_cents
+            ) * policy.cent_usd
+            if settled_room <= 0:
+                break
+            bound = min(remaining, settled_room)
+        # The first part keeps its old key, so a retry of a call recorded before this change stays idempotent.
+        key = f"{operation_key}:overage" if part == 0 else f"{operation_key}:overage-{part}"
         quote = operation_quote(
             {"overage_of": key}, bound, policy, {"provider": "subscription", "overage": True, "model": model}
         )
@@ -364,17 +378,27 @@ def _settle_overage(
             runtime.execute(
                 quote,
                 policy,
-                lambda: PaidResult(value=None, provider_usd=bound, evidence=evidence),
+                lambda bound=bound, evidence=evidence: PaidResult(value=None, provider_usd=bound, evidence=evidence),
                 operation_key=key,
                 cost_kind="model",
                 role=role,
                 attempt=attempt,
                 latch=False,
-                deadline=time.monotonic(),
             )
-        except (BudgetInsufficientError, AdmissionPendingError):
-            stop = True
-    if stop:
+        except AdmissionPendingError as error:
+            if isinstance(error.__cause__, BudgetUnreconciledError):
+                # Old work blocks every reservation until a recovery reconciles it, so waiting cannot help.
+                break
+            continue
+        except BudgetInsufficientError:
+            # Only a spend that another lane settled after the read can make the ledger refuse a part that fit;
+            # with no new spend the refusal is final.
+            if runtime.service.get(runtime.budget_id, runtime.username).limit_spent_cents == budget.limit_spent_cents:
+                break
+            continue
+        remaining -= bound
+        part += 1
+    if remaining > 0:
         runtime.latch_refusal(BudgetInsufficientError("The run's list-price spend reached its limit."))
 
 

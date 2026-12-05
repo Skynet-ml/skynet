@@ -21,10 +21,10 @@ from core import config
 from core.billing import cli_dispatch, cli_runners
 from core.billing.budgets import BudgetService
 from core.billing.cli_dispatch import CliDispatcher, local_subscription_route
-from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError, operation_quote
 from core.billing.pricing import TokenPrices, save_run_prices
 from core.billing.run_usage import aggregate, load_records
-from core.billing.runtime import BudgetRuntime
+from core.billing.runtime import BudgetRuntime, PaidResult
 from core.billing.signals import BudgetReached
 from core.billing.tests.test_cli_runners import (
     CLAUDE_SUCCESS,
@@ -1105,3 +1105,47 @@ def test_an_overage_joins_its_call_row_and_adds_no_call(
     budget = runtime.service.get(runtime.budget_id, "alice")
     cost = Decimal(str(_body(result)["usage"]["cost"]))
     assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(cost).total
+
+
+def test_an_overage_waits_out_another_lanes_call_below_the_limit(database: Engine) -> None:
+    """Another lane's in-flight call holds the room only until it settles, so the overage waits (SKY-1144).
+
+    Before the fix, the overage recorded only the room that lane left free and stopped the run at 10 of 100 cents.
+    """
+    runtime = _run_runtime(database, 100)
+    policy = ChargePolicy("subscription_model")
+    other = BudgetRuntime(
+        runtime.service, username="alice", budget_id=runtime.budget_id, generation=0, phase="run", wait_timeout=0
+    )
+    reserved = threading.Event()
+    release = threading.Event()
+
+    def other_call() -> PaidResult[None]:
+        """Hold 80 cents in flight until the test releases the call."""
+        reserved.set()
+        release.wait(5)
+        return PaidResult(value=None, provider_usd=Decimal("0.05"), evidence={})
+
+    lane = threading.Thread(
+        target=other.execute,
+        args=(operation_quote({"lane": "b"}, Decimal("0.80"), policy, {}), policy, other_call),
+        kwargs={"operation_key": "lane-b", "cost_kind": "model"},
+    )
+    lane.start()
+    assert reserved.wait(5)
+    threading.Timer(0.3, release.set).start()
+
+    cli_dispatch.metered_call(
+        runtime,
+        policy,
+        lambda: ("hi", Decimal("0.40"), {"model": MODEL}),
+        Decimal("0.10"),
+        {"lane": "a"},
+        {"model": MODEL},
+        operation_key="lane-a",
+        role="judge",
+    )
+    lane.join(5)
+
+    assert not runtime.stop.stopped
+    assert runtime.service.get(runtime.budget_id, "alice").run_spent_cents == 45
