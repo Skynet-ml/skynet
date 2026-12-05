@@ -3995,7 +3995,7 @@
   "planCalibration.models.rate": "مليون رمز يستهلك {percent} من الخطة الأسبوعية.",
   "planCalibration.models.rateBound": "مليون رمز إخراج يستهلك {percent} من الخطة الأسبوعية. دقة هذا المعدل ±{bound}.",
   "planCalibration.models.rateOutput": "مليون رمز إخراج يستهلك {percent} من الخطة الأسبوعية.",
-  "planCalibration.models.cost": "تستهلك المعايرة حتى {percent} من الخطة الأسبوعية على هذا النموذج.",
+  "planCalibration.models.cost": "تستهلك المعايرة نحو {percent} من الخطة الأسبوعية على هذا النموذج.",
   "planCalibration.models.none": "غير معاير",
   "planCalibration.inProgressToast": "تعمل معايرة خطة على جهاز Mac هذا. ابدأ التشغيل بعد انتهائها.",
   "planCalibration.measuredOn": "تم قياس المعدل في {date}",

@@ -3995,7 +3995,7 @@
   "planCalibration.models.rate": "Eine Million Tokens nutzen {percent} des Wochenplans.",
   "planCalibration.models.rateBound": "Eine Million Ausgabetokens nutzen {percent} des Wochenplans. Diese Rate ist auf ±{bound} genau.",
   "planCalibration.models.rateOutput": "Eine Million Ausgabetokens nutzen {percent} des Wochenplans.",
-  "planCalibration.models.cost": "Eine Kalibrierung nutzt bei diesem Modell bis zu {percent} des Wochenplans.",
+  "planCalibration.models.cost": "Eine Kalibrierung nutzt bei diesem Modell etwa {percent} des Wochenplans.",
   "planCalibration.models.none": "Nicht kalibriert",
   "planCalibration.inProgressToast": "Auf diesem Mac läuft eine Plan-Kalibrierung. Starte den Lauf, wenn sie endet.",
   "planCalibration.measuredOn": "Rate gemessen am {date}",

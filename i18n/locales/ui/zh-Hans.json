@@ -3995,7 +3995,7 @@
   "planCalibration.models.rate": "一百万个 token 使用每周方案的 {percent}。",
   "planCalibration.models.rateBound": "一百万个输出 token 使用每周方案的 {percent}。该比率的误差在 ±{bound} 以内。",
   "planCalibration.models.rateOutput": "一百万个输出 token 使用每周方案的 {percent}。",
-  "planCalibration.models.cost": "一次校准在此模型上最多使用每周方案的 {percent}。",
+  "planCalibration.models.cost": "一次校准在此模型上大约使用每周方案的 {percent}。",
   "planCalibration.models.none": "未校准",
   "planCalibration.inProgressToast": "此 Mac 上正在进行方案校准。请在它结束后开始运行。",
   "planCalibration.measuredOn": "用量测量于 {date}",

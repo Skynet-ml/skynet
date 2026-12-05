@@ -3995,7 +3995,7 @@
   "planCalibration.models.rate": "Мільйон токенів використовує {percent} тижневого плану.",
   "planCalibration.models.rateBound": "Мільйон вихідних токенів використовує {percent} тижневого плану. Точність цієї оцінки ±{bound}.",
   "planCalibration.models.rateOutput": "Мільйон вихідних токенів використовує {percent} тижневого плану.",
-  "planCalibration.models.cost": "Калібрування витрачає на цю модель до {percent} тижневого плану.",
+  "planCalibration.models.cost": "Калібрування витрачає на цю модель близько {percent} тижневого плану.",
   "planCalibration.models.none": "Не відкалібровано",
   "planCalibration.inProgressToast": "На цьому Mac триває калібрування плану. Почніть запуск, коли воно закінчиться.",
   "planCalibration.measuredOn": "Витрату виміряно {date}",

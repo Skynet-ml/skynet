@@ -3995,7 +3995,7 @@
   "planCalibration.models.rate": "100 万トークンで週間プランの {percent} を使います。",
   "planCalibration.models.rateBound": "出力 100 万トークンで週間プランの {percent} を使います。この率の誤差は ±{bound} 以内です。",
   "planCalibration.models.rateOutput": "出力 100 万トークンで週間プランの {percent} を使います。",
-  "planCalibration.models.cost": "このモデルのキャリブレーションは週間プランを最大 {percent} 使います。",
+  "planCalibration.models.cost": "このモデルのキャリブレーションは週間プランを約 {percent} 使います。",
   "planCalibration.models.none": "未キャリブレーション",
   "planCalibration.inProgressToast": "この Mac でプランの測定が進行中です。終わってから実行を開始してください。",
   "planCalibration.measuredOn": "{date} にレートを測定",

@@ -3995,7 +3995,7 @@
   "planCalibration.models.rate": "یک میلیون توکن {percent} از طرح هفتگی را مصرف می‌کند.",
   "planCalibration.models.rateBound": "یک میلیون توکن خروجی {percent} از طرح هفتگی را مصرف می‌کند. خطای این نرخ ±{bound} است.",
   "planCalibration.models.rateOutput": "یک میلیون توکن خروجی {percent} از طرح هفتگی را مصرف می‌کند.",
-  "planCalibration.models.cost": "کالیبراسیون تا {percent} از طرح هفتگی را برای این مدل مصرف می‌کند.",
+  "planCalibration.models.cost": "کالیبراسیون حدود {percent} از طرح هفتگی را برای این مدل مصرف می‌کند.",
   "planCalibration.models.none": "کالیبره نشده",
   "planCalibration.inProgressToast": "یک کالیبره کردن طرح روی این Mac در حال اجراست. پس از پایان آن اجرا را شروع کنید.",
   "planCalibration.measuredOn": "نرخ در {date} اندازه‌گیری شد",

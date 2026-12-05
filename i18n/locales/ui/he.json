@@ -4134,7 +4134,7 @@
   "planCalibration.models.rate": "מיליון טוקנים צורכים {percent} מהתוכנית השבועית.",
   "planCalibration.models.rateBound": "מיליון טוקני פלט צורכים {percent} מהתוכנית השבועית. הקצב הזה מדויק עד כדי ±{bound}.",
   "planCalibration.models.rateOutput": "מיליון טוקני פלט צורכים {percent} מהתוכנית השבועית.",
-  "planCalibration.models.cost": "כיול צורך עד {percent} מהתוכנית השבועית על המודל הזה.",
+  "planCalibration.models.cost": "כיול צורך כ-{percent} מהתוכנית השבועית על המודל הזה.",
   "planCalibration.models.none": "לא מכויל",
   "planCalibration.inProgressToast": "כיול תוכנית רץ ב-Mac הזה. התחילו את ההרצה אחרי שהוא יסתיים.",
   "planCalibration.measuredOn": "הקצב נמדד ב-{date}",
