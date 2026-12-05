@@ -43,9 +43,10 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 from ..billing.cli_dispatch import CliDispatcher
 from ..config import Settings
@@ -993,8 +994,12 @@ class PlanCalibrator:
                 if state.get("status") == RUNNING:
                     raise CalibrationBusyError
                 state.update(status=RUNNING, run_id=run_id, started_at=now.isoformat(), finished_at=None)
-                if schedule_rule(state) is not None:
-                    state["next_run_at"] = next_run_at(state, now)
+                rule = schedule_rule(state)
+                if rule is not None:
+                    # A calibration covers its whole local day: a manual start before the day's slot must not run twice.
+                    zone = ZoneInfo(rule.timezone)
+                    day_end = datetime.combine(now.astimezone(zone).date(), time.max, tzinfo=zone)
+                    state["next_run_at"] = next_run_at(state, day_end)
                 write_state(path, state)
             self._cancel = threading.Event()
             self._thread = threading.Thread(

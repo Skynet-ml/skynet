@@ -1034,6 +1034,25 @@ def test_schedule_starts_a_calibration_when_due(tmp_path: Path, monkeypatch: pyt
     assert scheduler.tick() is False
 
 
+def test_a_manual_start_before_the_days_slot_moves_the_next_run_to_the_next_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A calibration started by hand before the day's slot leaves no second run on that day."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    clock = FakeClock(step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    calibrator.set_schedule(ScheduleRule(frequency="daily", time="09:00", timezone="UTC"))
+
+    clock.now = datetime(2026, 12, 4, 8, 30, tzinfo=UTC)
+    calibrator.start()
+    calibrator.join(5)
+
+    path = state_path(settings)
+    assert path is not None
+    assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 9, 0, tzinfo=UTC).isoformat()
+
+
 def test_a_stored_schedule_holds_at_most_one_calibration_a_day(tmp_path: Path) -> None:
     """Single-check changes move to the rule's time, and past ones are dropped, so no date runs twice."""
     settings = _settings(tmp_path)
