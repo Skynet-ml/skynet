@@ -19,6 +19,13 @@ for the share's CLI and limit, the share starts with that rate, so its draw
 counts from the first token. The meter then uses the lower of the seeded and
 the learned rate.
 
+A rate saved with the ``kinds`` method (SKY-1140, fit token-kind ratios) is a
+model scale per output-equivalent token. The share then counts each call's
+tokens weighted by the CLI's kind ratios (input, cache read, cache write and
+output; output is 1). A call without a usage body counts its raw tokens,
+which is never fewer, so the share stops early, never late. A rate saved
+before SKY-1140 counts every token the same.
+
 The state lives in ``<local_state_dir>/plan_shares.json``, keyed by the
 execution budget id, so the worker that meters and the API that shows the
 run read the same numbers. The arithmetic functions take readings and token
@@ -41,7 +48,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ..config import Settings
-from .calibration_state import seeded_rate
+from .calibration_state import seeded_calibration
 from .cli_catalog import CLI_MODELS, CliProvider
 from .cli_quota import read_cli_quotas
 
@@ -57,6 +64,9 @@ _RESET_MOVE = timedelta(hours=1)
 # This Mac runs only a few runs at a time, so the oldest of this many runs
 # has ended long before a new run drops it.
 KEPT_RUNS = 50
+
+# The token kinds a plan prices apart. Thinking tokens are billed as output.
+KINDS = ("input", "cache_read", "cache_write", "output")
 
 _lock = threading.Lock()
 
@@ -137,8 +147,61 @@ def share_limit_missing(
     return None
 
 
+def _count(usage: Mapping[str, Any], key: str) -> int:
+    """Read one token count from a usage body.
+
+    Args:
+        usage: A CLI call's usage body.
+        key: The field name.
+
+    Returns:
+        The count, or 0 when it is missing or not a number.
+    """
+    value = usage.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return 0
+    return max(0, int(value))
+
+
+def usage_kinds(usage: Mapping[str, Any]) -> dict[str, int]:
+    """Split a CLI call's usage body into the token kinds.
+
+    Args:
+        usage: The call's usage body; ``prompt_tokens`` includes the cache
+            reads and writes.
+
+    Returns:
+        ``{input, cache_read, cache_write, output}`` token counts.
+    """
+    cache_read = _count(usage, "cache_read_tokens")
+    cache_write = _count(usage, "cache_write_5m_tokens") + _count(usage, "cache_write_1h_tokens")
+    return {
+        "input": max(0, _count(usage, "prompt_tokens") - cache_read - cache_write),
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "output": _count(usage, "completion_tokens"),
+    }
+
+
+def weighted_tokens(ratios: Mapping[str, float], usage: Mapping[str, Any]) -> float:
+    """Count a call's tokens in output-equivalent tokens.
+
+    Args:
+        ratios: The CLI's kind ratios; a missing kind weighs 1, like output.
+        usage: The call's usage body.
+
+    Returns:
+        The sum of each kind's tokens times its ratio.
+    """
+    kinds = usage_kinds(usage)
+    return sum(float(ratios.get(kind, 1.0)) * kinds[kind] for kind in KINDS)
+
+
 def new_share(
-    share: Mapping[str, Any], reading: Mapping[str, Any] | None, seeded: float | None = None
+    share: Mapping[str, Any],
+    reading: Mapping[str, Any] | None,
+    seeded: float | None = None,
+    ratios: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Build one share's meter state at run start.
 
@@ -147,6 +210,8 @@ def new_share(
         reading: The limit's reading at run start, or ``None`` when it is
             unavailable; the first later reading is the baseline then.
         seeded: The calibrated rate in percent points per token, or ``None``.
+        ratios: The CLI's kind ratios when the rate uses the ``kinds``
+            method; then ``tokens`` counts output-equivalent tokens.
 
     Returns:
         The share's state.
@@ -165,6 +230,7 @@ def new_share(
         "past_rise": 0.0,
         "min_rate": None,
         "seeded_rate": seeded,
+        "kind_ratios": dict(ratios) if ratios else None,
         "stopped": False,
     }
     observe(state, reading)
@@ -450,20 +516,15 @@ def register_run(
         runs = _read(path)
         if budget_id in runs:
             return
+        stored = []
+        for share in shares:
+            found = seeded_calibration(
+                settings, share["cli"], share["limit"], [model for cli, model in models if cli == share["cli"]]
+            )
+            seeded, ratios = found if found is not None else (None, None)
+            stored.append(new_share(share, limit_reading(quotas.get(share["cli"]), share["limit"]), seeded, ratios))
         runs[budget_id] = {
-            "shares": [
-                new_share(
-                    share,
-                    limit_reading(quotas.get(share["cli"]), share["limit"]),
-                    seeded_rate(
-                        settings,
-                        share["cli"],
-                        share["limit"],
-                        [model for cli, model in models if cli == share["cli"]],
-                    ),
-                )
-                for share in shares
-            ],
+            "shares": stored,
             "stopped_share": None,
             "logged": False,
             "started_at": datetime.now(UTC).isoformat(),
@@ -489,7 +550,7 @@ def summary_line(budget_id: str, run: Mapping[str, Any]) -> str:
     """
     parts = [
         f"{state['cli']} {state['limit']} share {state['percent']:g}%: estimated draw "
-        f"{draw_percent(state):.2f}%, plan rise {real_rise(state):.2f}%, tokens {state['tokens']}"
+        f"{draw_percent(state):.2f}%, plan rise {real_rise(state):.2f}%, tokens {state['tokens']:.0f}"
         + (" (stopped the run)" if state["stopped"] else "")
         for state in run["shares"]
     ]
@@ -523,6 +584,7 @@ def meter_call(
     cli: str,
     model: str | None,
     tokens: int,
+    usage: Mapping[str, Any] | None = None,
     read_quotas: QuotaReader = read_cli_quotas,
 ) -> str | None:
     """Count one CLI call against a run's shares and tell whether a share is reached.
@@ -535,6 +597,8 @@ def meter_call(
         cli: The CLI that served the call.
         model: The call's model slug, or ``None`` for the CLI's default.
         tokens: The call's prompt and completion tokens.
+        usage: The call's usage body, which a share with kind ratios weighs
+            by kind; ``None`` counts ``tokens`` as they are.
         read_quotas: Reads ``{cli: quota}``; a seam for tests.
 
     Returns:
@@ -558,7 +622,8 @@ def meter_call(
             return None
         for state in run["shares"]:
             if call_counts(state, cli, model):
-                state["tokens"] += int(tokens)
+                ratios = state.get("kind_ratios")
+                state["tokens"] += weighted_tokens(ratios, usage) if ratios and usage else int(tokens)
         _write(path, runs)
     # The read can take seconds, so it runs outside the lock.
     quotas = read_quotas(settings)
@@ -585,7 +650,15 @@ def meter_call(
     return f"The run used its {share['percent']:g}% share of the {share['cli']} {share['limit']} limit."
 
 
-def enforce_call(runtime: Any, settings: Settings, *, cli: str, model: str | None, tokens: int) -> None:
+def enforce_call(
+    runtime: Any,
+    settings: Settings,
+    *,
+    cli: str,
+    model: str | None,
+    tokens: int,
+    usage: Mapping[str, Any] | None = None,
+) -> None:
     """Meter one CLI call and stop the whole run when a plan share is reached.
 
     The stop goes through the money budget's stop path, so the run ends and
@@ -597,9 +670,10 @@ def enforce_call(runtime: Any, settings: Settings, *, cli: str, model: str | Non
         cli: The CLI that served the call.
         model: The call's model slug, or ``None`` for the CLI's default.
         tokens: The call's prompt and completion tokens.
+        usage: The call's usage body, for a share with kind ratios.
     """
     try:
-        message = meter_call(settings, str(runtime.budget_id), cli=cli, model=model, tokens=tokens)
+        message = meter_call(settings, str(runtime.budget_id), cli=cli, model=model, tokens=tokens, usage=usage)
     except (OSError, ValueError, KeyError, TypeError):
         logger.warning("Plan share: could not meter a %s call", cli, exc_info=True)
         return

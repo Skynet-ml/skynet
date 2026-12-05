@@ -35,6 +35,12 @@ from ..config import Settings
 CALIBRATION_FILENAME = "plan_calibration.json"
 IN_PROGRESS_KEY = "calibration.in_progress"
 RUNNING = "running"
+# A rate entry with this method is a model scale over the CLI's kind ratios;
+# an entry without it (saved before SKY-1140) counts every token the same.
+KINDS_METHOD = "kinds"
+TOTAL_METHOD = "total"
+# A weekly window resets at most seven days ahead; one day of slack covers clock skew.
+MAX_RESET_AHEAD_SECONDS = 8 * 24 * 60 * 60
 
 
 class CalibrationInProgressError(Exception):
@@ -237,12 +243,40 @@ def _normalized(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] = ()) -> float | None:
-    """Find a share's starting rate in the saved calibration.
+def bounded_resets_at(value: Any, now: float) -> int | None:
+    """Keep a reset time only when it is a plausible epoch second.
+
+    A CLI can report garbage here; a stored value far in the future would
+    hide every later weekly reset.
+
+    Args:
+        value: The reported reset time, in Unix seconds.
+        now: The current time, in Unix seconds.
+
+    Returns:
+        The reset time, or ``None`` when it is not a number, is negative, or
+        lies more than eight days after ``now``.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if not 0 <= value <= now + MAX_RESET_AHEAD_SECONDS:
+        return None
+    return int(value)
+
+
+def seeded_calibration(
+    settings: Settings, cli: str, limit: str, models: Sequence[str] = ()
+) -> tuple[float, dict[str, float] | None] | None:
+    """Find a share's starting rate, and the CLI's token-kind ratios, in the saved calibration.
 
     A rate for one of the run's models wins. When none of them has one, the
     highest saved rate for the CLI and limit is used: a high rate stops the
     run early, never late.
+
+    A rate saved with the ``kinds`` method is a model scale in percent points
+    per output-equivalent token, so it comes with the CLI's kind ratios. A
+    rate saved before kind ratios existed (the ``total`` method) counts every
+    token the same, so it comes with ``None``.
 
     Args:
         settings: Settings with ``local_state_dir``.
@@ -251,15 +285,16 @@ def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] 
         models: The run's model ids on this CLI; empty when not known.
 
     Returns:
-        Percent points per token, or ``None`` with no saved rate.
+        ``(percent points per token, kind ratios or None)``, or ``None`` with no saved rate.
     """
     path = state_path(settings)
     if path is None:
         return None
+    state = read_state(path)
     wanted = limit.strip().lower()
     candidates = [
         entry
-        for entry in read_state(path).get("rates") or []
+        for entry in state.get("rates") or []
         if isinstance(entry, dict)
         and entry.get("cli") == cli
         and str(entry.get("limit", "")).strip().lower() == wanted
@@ -274,5 +309,25 @@ def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] 
         for entry in candidates
         if _normalized(str(entry.get("model", ""))) and any(_normalized(str(entry["model"])) in m for m in run_models)
     ]
-    best = max(float(entry["percent_per_million_tokens"]) for entry in matching or candidates)
-    return best / 1_000_000
+    best = max(matching or candidates, key=lambda entry: float(entry["percent_per_million_tokens"]))
+    ratios = (state.get("kind_ratios") or {}).get(cli)
+    if best.get("method") != KINDS_METHOD or not isinstance(ratios, dict):
+        return float(best["percent_per_million_tokens"]) / 1_000_000, None
+    return float(best["percent_per_million_tokens"]) / 1_000_000, {key: float(value) for key, value in ratios.items()}
+
+
+def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] = ()) -> float | None:
+    """Find a share's starting rate in the saved calibration.
+
+    Args:
+        settings: Settings with ``local_state_dir``.
+        cli: The share's CLI.
+        limit: The share's limit, ``weekly`` or ``model:<name>``; case is ignored.
+        models: The run's model ids on this CLI; empty when not known.
+
+    Returns:
+        Percent points per token (per output-equivalent token for the
+        ``kinds`` method), or ``None`` with no saved rate.
+    """
+    found = seeded_calibration(settings, cli, limit, models)
+    return None if found is None else found[0]

@@ -8,19 +8,33 @@ calibration measures the rate on a quiet machine instead:
    processes that the calibrator did not start, and keeps a watchdog on
    them. The run submit, the CLI dispatcher and the host agent refuse new
    work with ``calibration.in_progress`` (:mod:`core.local.calibration_state`).
-2. For each signed-in CLI's default model, the calibrator makes real CLI
-   calls through the CLI dispatcher. It spends until the plan's reading ticks
-   once, then counts tokens until the reading ticks again:
+2. For each signed-in CLI's default model, and any extra model, the
+   calibrator makes real CLI calls through the CLI dispatcher (SKY-1140):
 
-       rate = rise between the two ticks / tokens between the two ticks
+       plan percent = model scale * sum(kind ratio * tokens of that kind)
 
-   Both ends of the count sit on a tick, so the unseen part of a percent
-   point before the first tick does not enter the rate.
+   The kinds are input, cache read, cache write and output (thinking counts
+   as output). The ratios belong to the CLI, with output = 1; the scale
+   belongs to the model. One output-heavy and one cache-heavy probe give two
+   token mixes, and least squares fits the ratios and scales.
+
+   Each tick of a reading is an edge: the true value crossed it inside a
+   known token span. Two edges give the rise exactly and the tokens up to
+   the two spans' widths, so the calibrator uses large batches while the
+   next tick is far and single tiny calls near it. A probe ends when its
+   edges bound the rate's error under :data:`TARGET_ERROR`, or the model's
+   point cap (:data:`MAX_MODEL_RISE_POINTS`) stops it with a wider bound.
+   Readings come inline with each call (SKY-1139); a limit without an
+   inline reading reads the quota endpoint at most once every
+   :data:`READ_INTERVAL_SECONDS`.
 3. Quiet mode ends on finish, cancel and failure. A ``running`` state that a
    restart finds becomes ``failed``, so the gate never stays closed.
 
-Each measured rate is saved with its CLI, limit and model. A new plan share
-starts with the saved rate (:func:`core.local.calibration_state.seeded_rate`).
+Each measured rate is saved with its CLI, limit, model, error bound and
+points spent; the ratios are saved per CLI. A new plan share starts with the
+saved rate and ratios (:func:`core.local.calibration_state.seeded_calibration`).
+A rate saved before SKY-1140 counts every token the same until its model is
+calibrated again.
 
 The process listing, the process killer, the clock, the CLI call and the
 quota read are injectable. Tests must use fakes for all of them: a real quiet
@@ -33,6 +47,7 @@ import contextvars
 import ctypes
 import json
 import logging
+import math
 import os
 import shutil
 import signal
@@ -40,6 +55,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -47,16 +63,27 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
+import numpy as np
+
 from ..billing.cli_dispatch import CliDispatcher
 from ..config import Settings
 from ..worker.continuous_schedule import ScheduleRule, next_runs
 from . import calibration_state
-from .calibration_state import RUNNING, calibrator_bypass, locked, read_state, state_path, write_state
+from .calibration_state import (
+    KINDS_METHOD,
+    RUNNING,
+    bounded_resets_at,
+    calibrator_bypass,
+    locked,
+    read_state,
+    state_path,
+    write_state,
+)
 from .cli_catalog import CLI_MODELS
 from .cli_probe import CLI_IDS, cli_binary, probe_clis
 from .cli_quota import clear_quota_cache, read_cli_quotas
 from .cli_sessions import CLAUDE, CliSessions
-from .plan_share import MODEL_LIMIT_PREFIX, WEEKLY_LIMIT, call_counts, limit_reading
+from .plan_share import KINDS, MODEL_LIMIT_PREFIX, WEEKLY_LIMIT, call_counts, limit_reading, usage_kinds
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +113,32 @@ READ_INTERVAL_SECONDS = 20.0
 # Without readings no rate can come, so a pair stops after this many failed
 # reads in a row instead of spending to the token or time bound.
 MAX_FAILED_READS = 3
-# A pair stops once any limit it counts against reads this many points above
-# its start reading, so one calibration spends at most this much of a plan.
-# Two ticks of an integer reading need 1-2 points, so 4 leaves room for one
-# slower limit without draining the faster one.
-MAX_PAIR_RISE_POINTS = 4.0
+# A model stops once any limit it counts against reads this many points above
+# its start reading, so one model spends at most this much of a plan (SKY-1140).
+MAX_MODEL_RISE_POINTS = 2.0
+# A probe ends once its weekly edges bound the rate's error to this fraction.
+TARGET_ERROR = 0.01
+# The smallest step of each CLI's reading: Codex shows whole percents.
+READING_STEP = {"codex": 1.0}
+DEFAULT_READING_STEP = 0.01
+# The points between a probe's two precise edges. A long chain makes the edge
+# widths a small part of the tokens between them; Codex cannot see less than 1.
+CHAIN_POINTS = {"codex": 1.0}
+DEFAULT_CHAIN_POINTS = 0.25
+# Starting kind ratios (output = 1), from each provider's list prices:
+# Claude input 1/5 of output, cache reads 1/10 of input, cache writes 5/4 of
+# input; OpenAI input 1/8 of output, cached input 1/10 of input.
+PRIOR_RATIOS = {
+    "claude": {"input": 0.2, "cache_read": 0.02, "cache_write": 0.25, "output": 1.0},
+    "codex": {"input": 0.125, "cache_read": 0.0125, "cache_write": 0.125, "output": 1.0},
+}
+# How strongly the fit pulls each ratio toward its prior: a change of 1/5 of
+# the prior costs as much as one edge off by its error. The probes carry few
+# input tokens, so a weaker pull lets the input ratio wander.
+_RATIO_PULL = 5.0
+# The inline plan reading's windows (SKY-1139). The five-hour limit only
+# helps the kind fit; no share meters it.
+_INLINE_LIMITS = {"seven_day": WEEKLY_LIMIT, "five_hour": "5h"}
 WATCHDOG_INTERVAL_SECONDS = 0.25
 KILL_GRACE_SECONDS = 5.0
 SCHEDULER_POLL_SECONDS = 60.0
@@ -99,6 +147,16 @@ _PROMPT = (
     "Calibration request {nonce}. Write 300 numbered, distinct sentences about "
     "everyday objects. Do not use tools. Do not stop early."
 )
+# The same long context in every call, so most of its tokens are cache reads.
+_CACHE_PROMPT = (
+    "Calibration context: "
+    + " ".join(f"note {i} of the fixed context." for i in range(4000))
+    + "\nCalibration request {nonce}. Reply with the single word OK."
+)
+_TINY_PROMPT = "Calibration check {nonce}. Reply with the single word OK."
+_PROMPTS = {"output": _PROMPT, "cache": _CACHE_PROMPT, "tiny": _TINY_PROMPT}
+# One output-heavy and one cache-heavy probe give the fit two token mixes.
+_PROBES = ("output", "cache")
 # PROC_PIDPATHINFO_MAXSIZE in <libproc.h>.
 _PROC_PIDPATHINFO_MAXSIZE = 4096
 _LIBPROC: ctypes.CDLL | None = None
@@ -136,7 +194,7 @@ class ProcessInfo:
 ProcessLister = Callable[[], Sequence[ProcessInfo]]
 ProcessKiller = Callable[[int, int], None]
 Clock = Callable[[], datetime]
-CliCaller = Callable[[str, str, str], int]
+CliCaller = Callable[[str, str, str], Mapping[str, Any]]
 QuotaReader = Callable[[], Mapping[str, Mapping[str, Any]]]
 
 
@@ -523,35 +581,228 @@ class QuietMode:
             thread.join(timeout=2.0)
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Edge:
-    """Track one limit's reading from tick to tick."""
+    """One crossing: the plan's true used percent passed ``value`` inside a known token span.
 
-    limit: str
-    last: float | None = None
-    tick_used: float | None = None
-    tick_tokens: int = 0
-    rate: float | None = None
+    ``position`` is the middle of the span and ``half`` its half width, both
+    as cumulative token counts of each kind (:data:`KINDS` order).
+    """
 
-    def update(self, used: float, tokens: int) -> None:
-        """Fold one reading taken after ``tokens`` calibration tokens.
+    value: float
+    position: np.ndarray
+    half: np.ndarray
+
+
+class _LimitTrack:
+    """Turn one limit's readings into edges, split at weekly resets."""
+
+    def __init__(self, step: float, start: float | None = None) -> None:
+        """Start a track with no reading.
 
         Args:
-            used: The limit's used percent.
-            tokens: The pair's tokens so far.
+            step: The smallest change the limit's reading shows.
+            start: The limit's reading before the first call, which the rise counts from.
         """
-        if self.rate is not None:
+        self.step = step
+        self._start = start
+        # Inline and endpoint readings round differently, so one limit uses
+        # one source: the first that gives it a reading.
+        self.source: str | None = None
+        self.segments: list[list[_Edge]] = [[]]
+        self.resets_at: int | None = None
+        self._prev: tuple[float, np.ndarray, np.ndarray] | None = None
+        self._first = 0.0
+        self._past_rise = 0.0
+
+    @property
+    def last_used(self) -> float | None:
+        """Return the newest reading's used percent, or ``None`` before any reading."""
+        return None if self._prev is None else self._prev[0]
+
+    @property
+    def last_high(self) -> np.ndarray:
+        """Return the cumulative kind tokens by which the newest reading was surely taken."""
+        return np.zeros(len(KINDS)) if self._prev is None else self._prev[2]
+
+    def rise(self) -> float:
+        """Return how far the reading rose since the track's first reading, across resets.
+
+        Returns:
+            The rise in percent points.
+        """
+        return 0.0 if self._prev is None else self._past_rise + self._prev[0] - self._first
+
+    def observe(self, used: float, resets_at: int | None, low: np.ndarray, high: np.ndarray, source: str) -> None:
+        """Fold one reading taken somewhere between two cumulative token counts.
+
+        Args:
+            used: The reading's used percent, a floor of the true value.
+            resets_at: The window's reset time in Unix seconds, or ``None``.
+            low: The cumulative kind tokens before the reading could be taken.
+            high: The cumulative kind tokens after it was surely taken.
+            source: ``inline`` or ``endpoint``.
+        """
+        if self.source is None:
+            self.source = source
+        elif source != self.source:
             return
-        if self.last is None or used < self.last:
-            # A drop is a weekly reset; the count starts again from the next tick.
-            self.last, self.tick_used = used, None
+        if self._prev is None:
+            first = used if self._start is None else min(self._start, used)
+            self._prev, self._first, self.resets_at = (used, low, high), first, resets_at
             return
-        if used > self.last:
-            if self.tick_used is None:
-                self.tick_used, self.tick_tokens = used, tokens
-            elif tokens > self.tick_tokens:
-                self.rate = (used - self.tick_used) / (tokens - self.tick_tokens)
-            self.last = used
+        last, last_low, _ = self._prev
+        moved = resets_at is not None and self.resets_at is not None and abs(resets_at - self.resets_at) >= 3600
+        if last - used > 1.5 * self.step or moved:
+            self._past_rise += last - self._first
+            self.segments.append([])
+            self._prev, self._first, self.resets_at = (used, low, high), used, resets_at
+            return
+        if self.resets_at is None:
+            self.resets_at = resets_at
+        if used > last:
+            # The true value was below ``used`` when the last lower reading
+            # could have been taken, and reached it before this one was.
+            self.segments[-1].append(_Edge(used, (last_low + high) / 2, (high - last_low) / 2))
+            self._prev = (used, low, high)
+        elif used == last:
+            self._prev = (used, low, high)
+        # A small drop is a lagging reading; it moves nothing.
+
+
+def _ratio_vector(ratios: Mapping[str, float]) -> np.ndarray:
+    """Turn kind ratios into a vector in :data:`KINDS` order.
+
+    Args:
+        ratios: ``{kind: ratio}``; a missing kind weighs 1, like output.
+
+    Returns:
+        The ratios as a vector.
+    """
+    return np.array([float(ratios.get(kind, 1.0)) for kind in KINDS])
+
+
+def _kind_vector(usage: Mapping[str, Any]) -> np.ndarray:
+    """Turn a call's usage body into its token counts in :data:`KINDS` order.
+
+    Args:
+        usage: The call's usage body.
+
+    Returns:
+        The counts as a vector.
+    """
+    kinds = usage_kinds(usage)
+    return np.array([float(kinds[kind]) for kind in KINDS])
+
+
+def _best_pair(segments: Sequence[Sequence[_Edge]], weights: np.ndarray) -> tuple[float, float] | None:
+    """Find the pair of edges whose rate has the smallest relative error bound.
+
+    Between two edges of one segment the rise is known exactly, and the
+    tokens are known up to the two edges' half widths, so the bound is
+    ``(half_i + half_j) / tokens between``.
+
+    Args:
+        segments: Edge lists that a weekly reset separates; a pair never crosses one.
+        weights: The kind ratios as a vector.
+
+    Returns:
+        ``(percent points per weighted token, error bound)``, or ``None``
+        without two edges in one segment.
+    """
+    best: tuple[float, float] | None = None
+    for edges in segments:
+        if len(edges) < 2:
+            continue
+        values = np.array([edge.value for edge in edges])
+        positions = np.array([edge.position @ weights for edge in edges])
+        halves = np.array([edge.half @ weights for edge in edges])
+        spans = positions[None, :] - positions[:, None]
+        usable = np.triu(spans > 0, k=1)
+        if not usable.any():
+            continue
+        bounds = np.full(spans.shape, np.inf)
+        bounds[usable] = (halves[:, None] + halves[None, :])[usable] / spans[usable]
+        i, j = np.unravel_index(int(np.argmin(bounds)), bounds.shape)
+        if best is None or bounds[i, j] < best[1]:
+            best = ((values[j] - values[i]) / spans[i, j], float(bounds[i, j]))
+    return best
+
+
+def fit_kind_ratios(
+    edges: Sequence[tuple[Any, Any, _Edge]],
+    prior: Mapping[str, float],
+    iterations: int = 30,
+) -> dict[str, float]:
+    """Fit one CLI's kind ratios and a scale per group by weighted least squares.
+
+    Each edge says ``value = start[segment] + scale[group] * (ratios . position)``,
+    with the position known up to ``ratios . half``. Edges, not the spans
+    between them, are the rows: two spans that share an edge share its error,
+    and a least squares over them would count it twice. Each step solves the
+    scales and starts exactly for the current ratios, then takes one
+    Gauss-Newton step in every parameter and keeps the ratio part. Output
+    stays 1. A pull toward the prior, in relative terms, keeps a ratio that
+    the edges cannot see near its prior value.
+
+    Args:
+        edges: ``(group key, segment key, edge)``; a group is one model and
+            limit, a segment one reset window of it.
+        prior: The ratios to start from and pull toward.
+        iterations: The most Gauss-Newton steps.
+
+    Returns:
+        The fitted ``{kind: ratio}``.
+    """
+    ratios = _ratio_vector(prior)
+    pulled = ratios[:3].copy()
+    counts = Counter(str(segment) for _, segment, _ in edges)
+    rows = [(str(group), str(segment), edge) for group, segment, edge in edges if counts[str(segment)] >= 2]
+    if not rows:
+        return {kind: float(value) for kind, value in zip(KINDS, ratios, strict=True)}
+    groups = sorted({group for group, _, _ in rows})
+    segments = sorted({segment for _, segment, _ in rows})
+    group = np.array([groups.index(row[0]) for row in rows])
+    segment = np.array([segments.index(row[1]) for row in rows])
+    owner = np.zeros(len(segments), dtype=int)
+    owner[segment] = group
+    value = np.array([row[2].value for row in rows])
+    position = np.array([row[2].position for row in rows])
+    half = np.array([row[2].half for row in rows])
+    pull = _RATIO_PULL / np.maximum(pulled, 1e-6)
+    for _ in range(iterations):
+        x = position @ ratios
+        # The floor keeps an edge read at an exact token count from taking all the weight.
+        tokens_error = half @ ratios + 1e-4 * x
+        w = 1.0 / tokens_error**2
+        x_mean = np.bincount(segment, w * x) / np.bincount(segment, w)
+        v_mean = np.bincount(segment, w * value) / np.bincount(segment, w)
+        dx, dv = x - x_mean[segment], value - v_mean[segment]
+        top = np.bincount(group, w * dx * dv, minlength=len(groups))
+        bottom = np.bincount(group, w * dx * dx, minlength=len(groups))
+        if np.any(bottom <= 0) or np.any(top <= 0):
+            break
+        scales = top / bottom
+        starts = v_mean - scales[owner] * x_mean
+        sigma = scales[group] * tokens_error
+        residual = (value - starts[segment] - scales[group] * x) / sigma
+        jacobian = np.hstack(
+            [
+                np.eye(len(segments))[segment] / sigma[:, None],
+                np.eye(len(groups))[group] * (x / sigma)[:, None],
+                position[:, :3] * (scales[group] / sigma)[:, None],
+            ]
+        )
+        prior_rows = np.hstack([np.zeros((3, len(segments) + len(groups))), np.diag(pull)])
+        step = np.linalg.lstsq(
+            np.vstack([jacobian, prior_rows]),
+            np.concatenate([residual, pull * (pulled - ratios[:3])]),
+            rcond=None,
+        )[0][-3:]
+        ratios = np.append(np.clip(ratios[:3] + step, 0.0, None), 1.0)
+        if np.all(np.abs(step) <= 1e-6 * np.maximum(ratios[:3], 1e-3)):
+            break
+    return {kind: float(value) for kind, value in zip(KINDS, ratios, strict=True)}
 
 
 def _model_limits(quota: Mapping[str, Any] | None, cli: str, model: str) -> list[str]:
@@ -573,26 +824,171 @@ def _model_limits(quota: Mapping[str, Any] | None, cli: str, model: str) -> list
     return limits
 
 
-def _batch(call: CliCaller, cli: str, model: str) -> int:
-    """Run one batch of calls in parallel, in the calibrator's context.
+def _calls(call: CliCaller, cli: str, model: str, prompt: str, count: int) -> list[Mapping[str, Any]]:
+    """Run ``count`` calls in parallel, in the calibrator's context.
 
     Args:
-        call: Makes one CLI call and returns its tokens.
+        call: Makes one CLI call and returns its usage body.
         cli: The CLI.
         model: The model slug.
+        prompt: The prompt name, a key of :data:`_PROMPTS`.
+        count: The number of calls.
 
     Returns:
-        The batch's total tokens.
+        Each call's usage body.
     """
-    with ThreadPoolExecutor(max_workers=CALLS_IN_FLIGHT, thread_name_prefix="plan-calibration") as pool:
+    if count == 1:
+        return [call(cli, model, _PROMPTS[prompt].format(nonce=uuid.uuid4().hex))]
+    with ThreadPoolExecutor(max_workers=count, thread_name_prefix="plan-calibration") as pool:
         futures = [
-            pool.submit(contextvars.copy_context().run, call, cli, model, _PROMPT.format(nonce=uuid.uuid4().hex))
-            for _ in range(CALLS_IN_FLIGHT)
+            pool.submit(
+                contextvars.copy_context().run, call, cli, model, _PROMPTS[prompt].format(nonce=uuid.uuid4().hex)
+            )
+            for _ in range(count)
         ]
-        return sum(int(future.result()) for future in futures)
+        return [future.result() for future in futures]
 
 
-def measure_pair(
+def _epoch(value: Any) -> float | None:
+    """Read a reset time as Unix seconds.
+
+    Args:
+        value: Unix seconds, or an ISO time as the quota endpoint gives it.
+
+    Returns:
+        The seconds, or ``None`` for a missing or bad value.
+    """
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _inline_readings(usages: Sequence[Mapping[str, Any]], now: float) -> dict[str, tuple[float, int | None]]:
+    """Take the highest reading of each limit that the calls reported inline (SKY-1139).
+
+    Args:
+        usages: The calls' usage bodies.
+        now: The current time in Unix seconds, for the reset time bound.
+
+    Returns:
+        ``{limit: (used percent, reset time)}``.
+    """
+    found: dict[str, tuple[float, int | None]] = {}
+    for usage in usages:
+        reading = usage.get("plan_reading")
+        if not isinstance(reading, Mapping):
+            continue
+        for key, limit in _INLINE_LIMITS.items():
+            item = reading.get(key)
+            used = item.get("used_percent") if isinstance(item, Mapping) else None
+            if isinstance(used, bool) or not isinstance(used, int | float):
+                continue
+            if limit not in found or used > found[limit][0]:
+                found[limit] = (float(used), bounded_resets_at(_epoch(item.get("resets_at")), now))
+    return found
+
+
+def _estimated_rate(track: _LimitTrack, weights: np.ndarray, cum: np.ndarray, prior_rate: float | None) -> float | None:
+    """Estimate the weekly limit's percent points per weighted token, for the call size.
+
+    Args:
+        track: The weekly track.
+        weights: The kind ratios as a vector.
+        cum: The model's cumulative kind tokens.
+        prior_rate: The saved rate of this model, or ``None``.
+
+    Returns:
+        The rate, or ``None`` with nothing to go on.
+    """
+    found = _best_pair([track.segments[-1]], weights)
+    if found is not None and found[0] > 0:
+        return found[0]
+    if prior_rate:
+        return prior_rate
+    spent = float(cum @ weights)
+    return track.rise() / spent if track.rise() > 0 and spent > 0 else None
+
+
+def _next_size(
+    track: _LimitTrack,
+    probe_edges: Sequence[_Edge],
+    *,
+    weights: np.ndarray,
+    cum: np.ndarray,
+    chain: float,
+    call_weight: float | None,
+    prior_rate: float | None,
+) -> str:
+    """Pick the next call size: a batch while the needed tick is far, smaller calls near it.
+
+    A probe needs two precise edges ``chain`` points apart. An edge is
+    precise when its half width is at most half the target error of the
+    chain's tokens. Before the first precise edge the needed tick is the next
+    one; after it, the next multiple of ``chain`` above it.
+
+    Args:
+        track: The weekly track.
+        probe_edges: The current probe's edges in the current segment.
+        weights: The kind ratios as a vector.
+        cum: The model's cumulative kind tokens.
+        chain: The points between a probe's two precise edges.
+        call_weight: The weighted tokens of one probe call, or ``None`` before one ran.
+        prior_rate: The saved rate of this model, or ``None``.
+
+    Returns:
+        ``batch``, ``single`` (one probe call) or ``tiny`` (one tiny call).
+    """
+    edges = track.segments[-1]
+    rate = _estimated_rate(track, weights, cum, prior_rate)
+    last_used = track.last_used
+    if call_weight is None or not edges or rate is None or rate <= 0 or last_used is None:
+        return "batch"
+    precise = [edge for edge in probe_edges if edge.half @ weights <= TARGET_ERROR / 2 * chain / rate]
+    if precise:
+        start = min(precise, key=lambda edge: float(edge.half @ weights))
+        need = start.value + (math.floor((last_used - start.value) / chain + 1e-9) + 1) * chain
+    else:
+        need = last_used + track.step
+    # The true value now lies both in the newest reading's step and where
+    # the last edge's span puts it; the middle of the overlap is the estimate.
+    since_reading = rate * float((cum - track.last_high) @ weights)
+    last = edges[-1]
+    after_edge = float((cum - last.position) @ weights)
+    low = max(last_used + since_reading, last.value + rate * (after_edge - float(last.half @ weights)))
+    high = min(last_used + track.step, last.value + rate * (after_edge + float(last.half @ weights))) + since_reading
+    if low > high:
+        # The tick is late, so the rate is too high to place it; probe calls
+        # keep the next edge narrow without a long run of tiny calls.
+        return "single"
+    remaining = (need - (low + high) / 2) / rate
+    if remaining < call_weight:
+        return "tiny"
+    return "single" if remaining < CALLS_IN_FLIGHT * call_weight else "batch"
+
+
+@dataclass
+class _Measured:
+    """What one model's measurement saw: its limits' tracks, and how precise its probes got.
+
+    ``probe_bound`` is the largest weekly error bound of the two probes, 1
+    for a probe without two edges. A probe that did not reach the target
+    leaves the kind ratios unsure, so every rate of the model keeps at least
+    this bound.
+    """
+
+    model: str
+    limits: list[str]
+    tracks: dict[str, _LimitTrack]
+    measured_at: str
+    probe_bound: float
+
+
+def measure_model(
     cli: str,
     model: str,
     *,
@@ -600,78 +996,175 @@ def measure_pair(
     read_quotas: QuotaReader,
     clock: Clock,
     cancelled: threading.Event,
-) -> tuple[list[dict[str, Any]], bool]:
-    """Measure one CLI model's rate on each limit it counts against.
+    ratios: Mapping[str, float],
+    prior_rate: float | None = None,
+) -> _Measured | None:
+    """Run one model's output-heavy and cache-heavy probes and track every limit's edges.
+
+    Each call's inline plan reading (SKY-1139) feeds the weekly and 5-hour
+    tracks. A limit without an inline reading, such as a model limit, reads
+    the quota endpoint at most once every :data:`READ_INTERVAL_SECONDS`. A
+    probe ends when its weekly edges give a rate within :data:`TARGET_ERROR`.
 
     Args:
         cli: The CLI.
         model: The model slug.
-        call: Makes one CLI call and returns its prompt plus completion tokens.
+        call: Makes one CLI call and returns its usage body.
         read_quotas: Reads fresh quotas, past the cache.
         clock: The current time.
         cancelled: Set when the user cancels.
+        ratios: The CLI's current kind ratios, which size the calls.
+        prior_rate: The model's saved rate, which sizes the calls before two edges.
 
     Returns:
-        The measured rates, and ``True`` when every limit got a rate. A pair
-        without a start reading, or with :data:`MAX_FAILED_READS` failed
-        reads in a row, ends inconclusive.
+        The tracks, or ``None`` without a start reading; then nothing is spent.
 
     Raises:
         CalibrationCancelledError: When ``cancelled`` is set.
     """
     quota = read_quotas().get(cli)
-    edges = [_Edge(limit) for limit in _model_limits(quota, cli, model)]
-    start_used: dict[str, float] = {}
-    for edge in edges:
-        reading = limit_reading(quota, edge.limit)
-        if reading is None:
-            logger.info("Plan calibration: %s %s has no start reading for %s", cli, model, edge.limit)
-            return [], False
-        start_used[edge.limit] = reading["used_percent"]
-        edge.update(reading["used_percent"], 0)
-    tokens = 0
+    if limit_reading(quota, WEEKLY_LIMIT) is None:
+        logger.info("Plan calibration: %s %s has no start reading", cli, model)
+        return None
+    limits = _model_limits(quota, cli, model)
+    step = READING_STEP.get(cli, DEFAULT_READING_STEP)
+    chain = CHAIN_POINTS.get(cli, DEFAULT_CHAIN_POINTS)
+    tracks = {}
+    for limit in limits:
+        reading = limit_reading(quota, limit)
+        tracks[limit] = _LimitTrack(step, None if reading is None else reading["used_percent"])
+    weekly = tracks[WEEKLY_LIMIT]
+    weights = _ratio_vector(ratios)
+    cum = np.zeros(len(KINDS))
+    call_weights: dict[str, float] = {}
     failed_reads = 0
     max_seconds = MAX_PAIR_SECONDS_BY_CLI.get(cli, MAX_PAIR_SECONDS)
     started = last_read = clock()
-    while not all(edge.rate is not None for edge in edges):
+    probes = list(_PROBES)
+    probe_bounds: list[float] = []
+    # A probe's edges start where the previous probe ended, in the same segment.
+    probe_from = (0, 0)
+
+    def probe_edges() -> list[_Edge]:
+        """Return the current probe's edges in the current segment."""
+        segment, first = probe_from
+        return weekly.segments[-1][first:] if segment == len(weekly.segments) - 1 else weekly.segments[-1]
+
+    while probes:
         if cancelled.is_set():
             raise CalibrationCancelledError
-        if tokens >= MAX_PAIR_TOKENS or (clock() - started).total_seconds() >= max_seconds:
+        if cum.sum() >= MAX_PAIR_TOKENS or (clock() - started).total_seconds() >= max_seconds:
             break
-        tokens += _batch(call, cli, model)
-        if (clock() - last_read).total_seconds() < READ_INTERVAL_SECONDS:
+        if any(tracks[limit].rise() >= MAX_MODEL_RISE_POINTS for limit in limits):
+            logger.info("Plan calibration: %s %s reached the %s point cap", cli, model, MAX_MODEL_RISE_POINTS)
+            break
+        size = _next_size(
+            weekly,
+            probe_edges(),
+            weights=weights,
+            cum=cum,
+            chain=chain,
+            call_weight=call_weights.get(probes[0]),
+            prior_rate=prior_rate,
+        )
+        prompt = "tiny" if size == "tiny" else probes[0]
+        usages = _calls(call, cli, model, prompt, CALLS_IN_FLIGHT if size == "batch" else 1)
+        low = cum.copy()
+        for usage in usages:
+            kinds = _kind_vector(usage)
+            call_weights[prompt] = float(kinds @ weights)
+            cum = cum + kinds
+        inline = _inline_readings(usages, clock().timestamp())
+        for limit, (used, resets_at) in inline.items():
+            tracks.setdefault(limit, _LimitTrack(step)).observe(used, resets_at, low, cum, "inline")
+        needed = [limit for limit in limits if limit not in inline and tracks[limit].source != "inline"]
+        if needed and (clock() - last_read).total_seconds() >= READ_INTERVAL_SECONDS:
+            quota = read_quotas().get(cli)
+            last_read = clock()
+            readings = {limit: limit_reading(quota, limit) for limit in needed}
+            failed_reads = failed_reads + 1 if None in readings.values() else 0
+            if failed_reads >= MAX_FAILED_READS:
+                break
+            now = last_read.timestamp()
+            for limit, reading in readings.items():
+                if reading is not None:
+                    resets_at = bounded_resets_at(_epoch(reading.get("resets_at")), now)
+                    tracks[limit].observe(reading["used_percent"], resets_at, cum, cum, "endpoint")
+        found = _best_pair([probe_edges()], weights)
+        if found is not None and found[1] <= TARGET_ERROR:
+            probes.pop(0)
+            probe_bounds.append(found[1])
+            probe_from = (len(weekly.segments) - 1, len(weekly.segments[-1]))
+    if probes:
+        logger.info("Plan calibration: %s %s ended before its probes after %s tokens", cli, model, int(cum.sum()))
+        found = _best_pair([probe_edges()], weights)
+        probe_bounds += [1.0 if found is None else min(found[1], 1.0)] + [1.0] * (len(probes) - 1)
+    return _Measured(model, limits, tracks, clock().isoformat(), max(probe_bounds))
+
+
+def _rate_entries(cli: str, measured: _Measured, ratios: Mapping[str, float]) -> list[dict[str, Any]]:
+    """Build the saved rates of one measured model, with the CLI's fitted ratios.
+
+    Args:
+        cli: The CLI.
+        measured: The model's tracks.
+        ratios: The CLI's fitted kind ratios.
+
+    Returns:
+        One entry for each weekly or model limit with two edges in one segment.
+    """
+    weights = _ratio_vector(ratios)
+    points = max(measured.tracks[limit].rise() for limit in measured.limits)
+    entries = []
+    for limit in measured.limits:
+        found = _best_pair(measured.tracks[limit].segments, weights)
+        if found is None or found[0] <= 0:
             continue
-        quota = read_quotas().get(cli)
-        last_read = clock()
-        readings = {edge.limit: limit_reading(quota, edge.limit) for edge in edges}
-        failed_reads = failed_reads + 1 if None in readings.values() else 0
-        if failed_reads >= MAX_FAILED_READS:
-            break
-        for edge in edges:
-            reading = readings.get(edge.limit)
-            if reading is not None:
-                edge.update(reading["used_percent"], tokens)
-        if any(
-            reading is not None and reading["used_percent"] - start_used[limit] >= MAX_PAIR_RISE_POINTS
-            for limit, reading in readings.items()
-        ):
-            logger.info("Plan calibration: %s %s reached the %s point budget", cli, model, MAX_PAIR_RISE_POINTS)
-            break
-    measured_at = clock().isoformat()
-    rates = [
-        {
-            "cli": cli,
-            "limit": edge.limit,
-            "model": model,
-            "percent_per_million_tokens": round(edge.rate * 1_000_000, 6),
-            "measured_at": measured_at,
-        }
-        for edge in edges
-        if edge.rate is not None
+        entries.append(
+            {
+                "cli": cli,
+                "limit": limit,
+                "model": measured.model,
+                "percent_per_million_tokens": round(found[0] * 1_000_000, 6),
+                "measured_at": measured.measured_at,
+                "method": KINDS_METHOD,
+                "error_bound": round(max(found[1], measured.probe_bound), 6),
+                "points_spent": round(points, 4),
+                "resets_at": measured.tracks[limit].resets_at,
+            }
+        )
+    return entries
+
+
+def cli_rates(
+    cli: str, measured: Sequence[_Measured], prior: Mapping[str, float]
+) -> tuple[list[dict[str, Any]], dict[str, float], bool]:
+    """Fit one CLI's kind ratios over its measured models, then each model's scale.
+
+    Args:
+        cli: The CLI.
+        measured: Each measured model's tracks.
+        prior: The CLI's saved or default kind ratios.
+
+    Returns:
+        The rates, the fitted ratios, and ``True`` when every limit of every
+        measured model got a rate.
+    """
+    edges = [
+        ((item.model, limit), (item.model, limit, index), edge)
+        for item in measured
+        for limit, track in item.tracks.items()
+        for index, segment in enumerate(track.segments)
+        for edge in segment
     ]
-    if len(rates) < len(edges):
-        logger.info("Plan calibration: %s %s ended without every rate after %s tokens", cli, model, tokens)
-    return rates, len(rates) == len(edges)
+    ratios = fit_kind_ratios(edges, prior)
+    rates: list[dict[str, Any]] = []
+    complete = True
+    for item in measured:
+        entries = _rate_entries(cli, item, ratios)
+        complete = complete and len(entries) == len(item.limits)
+        rates += entries
+    return rates, ratios, complete
 
 
 def _dispatch_caller(settings: Settings) -> CliCaller:
@@ -684,11 +1177,11 @@ def _dispatch_caller(settings: Settings) -> CliCaller:
         settings: Local-mode settings.
 
     Returns:
-        A caller that returns the call's ``total_tokens``.
+        A caller that returns the call's usage body.
     """
 
-    def call(cli: str, model: str, prompt: str) -> int:
-        """Make one chat call on ``cli`` and return its tokens.
+    def call(cli: str, model: str, prompt: str) -> Mapping[str, Any]:
+        """Make one chat call on ``cli`` and return its usage body.
 
         Args:
             cli: The CLI.
@@ -696,7 +1189,7 @@ def _dispatch_caller(settings: Settings) -> CliCaller:
             prompt: The prompt.
 
         Returns:
-            Prompt plus completion tokens, as the plan-share meter counts them.
+            The usage body: token counts by kind, and the inline plan reading when the CLI gives one.
 
         Raises:
             CalibrationCallError: When the CLI does not answer 200.
@@ -710,8 +1203,7 @@ def _dispatch_caller(settings: Settings) -> CliCaller:
         )
         if result.status != 200:
             raise CalibrationCallError(f"{cli} answered {result.status}")
-        usage = json.loads(result.body).get("usage") or {}
-        return int(usage.get("total_tokens") or 0)
+        return json.loads(result.body).get("usage") or {}
 
     return call
 
@@ -938,8 +1430,12 @@ class PlanCalibrator:
             "would_stop": self.would_stop(),
         }
 
-    def start(self) -> None:
+    def start(self, models: Sequence[tuple[str, str]] = ()) -> None:
         """Close the gate and start a calibration in a background thread.
+
+        Args:
+            models: Extra ``(cli, model)`` pairs to measure after each CLI's
+                default model; a CLI that is not signed in is skipped.
 
         Raises:
             CalibrationBusyError: When a calibration already runs.
@@ -962,7 +1458,7 @@ class PlanCalibrator:
                 write_state(path, state)
             self._cancel = threading.Event()
             self._thread = threading.Thread(
-                target=self._run, args=(run_id, self._cancel), name="plan-calibration", daemon=True
+                target=self._run, args=(run_id, self._cancel, tuple(models)), name="plan-calibration", daemon=True
             )
             self._thread.start()
 
@@ -1012,13 +1508,20 @@ class PlanCalibrator:
         if thread is not None:
             thread.join(timeout)
 
-    def _finish(self, run_id: str, status: str, rates: Sequence[Mapping[str, Any]]) -> None:
+    def _finish(
+        self,
+        run_id: str,
+        status: str,
+        rates: Sequence[Mapping[str, Any]],
+        ratios: Mapping[str, Mapping[str, float]],
+    ) -> None:
         """Write the final status, unless a cancel or a newer calibration owns the state.
 
         Args:
             run_id: This calibration's id.
             status: ``done``, ``inconclusive`` or ``failed``.
             rates: The rates this calibration measured.
+            ratios: ``{cli: kind ratios}`` this calibration fitted.
         """
         path = self._path()
         with locked(path):
@@ -1029,6 +1532,7 @@ class PlanCalibrator:
                 status=status,
                 finished_at=self._deps.clock().isoformat(),
                 rates=_merge_rates(state.get("rates") or [], rates),
+                kind_ratios={**(state.get("kind_ratios") or {}), **{cli: dict(r) for cli, r in ratios.items()}},
             )
             write_state(path, state)
 
@@ -1049,14 +1553,17 @@ class PlanCalibrator:
             except Exception:
                 logger.warning("Plan calibration: could not cancel run %s", run["id"], exc_info=True)
 
-    def _run(self, run_id: str, cancelled: threading.Event) -> None:
+    def _run(self, run_id: str, cancelled: threading.Event, extra: Sequence[tuple[str, str]] = ()) -> None:
         """Run quiet mode and the measurements, then release quiet mode in every case.
 
         Args:
             run_id: This calibration's id.
             cancelled: Set when the user cancels.
+            extra: Extra ``(cli, model)`` pairs after each CLI's default model.
         """
-        status, rates = FAILED, []
+        status: str = FAILED
+        rates: list[dict[str, Any]] = []
+        ratios: dict[str, dict[str, float]] = {}
         try:
             with calibrator_bypass():
                 # With nothing to measure, quiet mode would stop the user's
@@ -1064,6 +1571,10 @@ class PlanCalibrator:
                 pairs = self._pairs()
                 if not pairs:
                     raise CalibrationCallError("no signed-in CLI to calibrate")
+                models: dict[str, list[str]] = {}
+                for cli, model in [*pairs, *extra]:
+                    if any(cli == known for known, _ in pairs) and model not in models.setdefault(cli, []):
+                        models[cli].append(model)
                 # The CLI probe takes seconds; a cancel in that time must
                 # leave every run alone.
                 if cancelled.is_set():
@@ -1077,24 +1588,36 @@ class PlanCalibrator:
                 try:
                     quiet.start()
                     conclusive = True
-                    for cli, model in pairs:
-                        # A pair can end normally after a cancel; a run listed
-                        # now is the user's, started after that cancel.
-                        if cancelled.is_set():
-                            raise CalibrationCancelledError
-                        # A submit can pass the gate just before it closes and
-                        # create its run after the first list.
-                        self._cancel_runs(cancelled)
-                        found, complete = measure_pair(
-                            cli,
-                            model,
-                            call=self._call,
-                            read_quotas=self._read_quotas,
-                            clock=self._deps.clock,
-                            cancelled=cancelled,
-                        )
-                        rates += found
-                        conclusive = conclusive and complete
+                    saved = read_state(self._path())
+                    for cli, cli_models in models.items():
+                        prior = (saved.get("kind_ratios") or {}).get(cli) or PRIOR_RATIOS.get(cli) or {}
+                        prior_rates = _saved_rates(saved, cli)
+                        measured: list[_Measured] = []
+                        for model in cli_models:
+                            # A model can end normally after a cancel; a run
+                            # listed now is the user's, started after that cancel.
+                            if cancelled.is_set():
+                                raise CalibrationCancelledError
+                            # A submit can pass the gate just before it closes
+                            # and create its run after the first list.
+                            self._cancel_runs(cancelled)
+                            found = measure_model(
+                                cli,
+                                model,
+                                call=self._call,
+                                read_quotas=self._read_quotas,
+                                clock=self._deps.clock,
+                                cancelled=cancelled,
+                                ratios=prior,
+                                prior_rate=prior_rates.get(model),
+                            )
+                            conclusive = conclusive and found is not None
+                            if found is not None:
+                                measured.append(found)
+                        if measured:
+                            found_rates, ratios[cli], complete = cli_rates(cli, measured, prior)
+                            rates += found_rates
+                            conclusive = conclusive and complete
                     status = DONE if conclusive else INCONCLUSIVE
                 finally:
                     quiet.stop()
@@ -1108,7 +1631,30 @@ class PlanCalibrator:
             status = FAILED
         finally:
             calibration_state.forget_started()
-        self._finish(run_id, status, rates)
+        self._finish(run_id, status, rates, ratios)
+
+
+def _saved_rates(state: Mapping[str, Any], cli: str) -> dict[str, float]:
+    """Read the saved weekly kind-ratio rates of one CLI's models, to size the first calls.
+
+    Args:
+        state: The calibration state.
+        cli: The CLI.
+
+    Returns:
+        ``{model: percent points per token}``.
+    """
+    return {
+        str(entry.get("model")): float(entry["percent_per_million_tokens"]) / 1_000_000
+        for entry in state.get("rates") or []
+        if isinstance(entry, dict)
+        and entry.get("cli") == cli
+        and entry.get("limit") == WEEKLY_LIMIT
+        # A total-token rate counts cheap cache reads in full, so it would size calls wrong.
+        and entry.get("method") == KINDS_METHOD
+        and isinstance(entry.get("percent_per_million_tokens"), int | float)
+        and entry["percent_per_million_tokens"] > 0
+    }
 
 
 class CalibrationScheduler:

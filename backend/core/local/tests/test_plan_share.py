@@ -9,7 +9,7 @@ import pytest
 
 from ...billing.signals import BudgetReached, BudgetStopLatch
 from ...config import Settings
-from .. import plan_share
+from .. import calibration_state, plan_share
 from ..cli_catalog import CLI_MODELS
 from ..plan_share import (
     call_counts,
@@ -502,3 +502,82 @@ def test_enforce_call_without_a_share_does_nothing(tmp_path) -> None:
 
     assert runtime.service.stops == []
     runtime.stop.check()
+
+
+_USAGE = {
+    "prompt_tokens": 10_100,
+    "completion_tokens": 500,
+    "total_tokens": 10_600,
+    "cache_read_tokens": 9_000,
+    "cache_write_5m_tokens": 600,
+    "cache_write_1h_tokens": 400,
+}
+_RATIOS = {"input": 0.2, "cache_read": 0.02, "cache_write": 0.25, "output": 1.0}
+
+
+def _calibrated(settings: Settings, entry: dict[str, Any], ratios: dict[str, float] | None) -> None:
+    """Save one calibrated rate, with the CLI's kind ratios when given.
+
+    Args:
+        settings: Settings with ``local_state_dir``.
+        entry: The rate entry.
+        ratios: The codex kind ratios, or ``None`` for a state saved before SKY-1140.
+    """
+    path = calibration_state.state_path(settings)
+    assert path is not None
+    state: dict[str, Any] = {"status": "done", "rates": [entry]}
+    if ratios is not None:
+        state["kind_ratios"] = {"codex": ratios}
+    calibration_state.write_state(path, state)
+
+
+def test_usage_kinds_split_the_prompt_into_input_and_cache_tokens() -> None:
+    """Prompt tokens hold the cache reads and both cache writes; the rest is input."""
+    assert plan_share.usage_kinds(_USAGE) == {"input": 100, "cache_read": 9_000, "cache_write": 1_000, "output": 500}
+    assert plan_share.weighted_tokens(_RATIOS, _USAGE) == pytest.approx(20 + 180 + 250 + 500)
+    assert plan_share.usage_kinds({"prompt_tokens": True, "completion_tokens": "7"}) == {
+        "input": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "output": 0,
+    }
+
+
+def test_a_kinds_rate_meters_weighted_tokens(tmp_path) -> None:
+    """A share seeded from a kinds rate counts output-equivalent tokens; a call without usage counts raw tokens."""
+    settings = _settings(tmp_path)
+    entry = {"cli": "codex", "limit": "weekly", "model": "openai/gpt-5.5", "percent_per_million_tokens": 1_000.0}
+    _calibrated(settings, {**entry, "method": "kinds"}, _RATIOS)
+    register_run(settings, "b1", [_share(percent=50.0)], {"codex": _quota(40.0)}, [("codex", "openai/gpt-5.5")])
+    reader = _Reader(40.0, 40.0)
+
+    meter_call(settings, "b1", cli="codex", model=None, tokens=10_600, usage=_USAGE, read_quotas=reader)
+    run = read_run(settings, "b1")
+    assert run is not None
+    [state] = run["shares"]
+    assert state["kind_ratios"] == _RATIOS
+    assert state["tokens"] == pytest.approx(950.0)
+    assert draw_percent(state) == pytest.approx(0.95)
+
+    meter_call(settings, "b1", cli="codex", model=None, tokens=10_600, read_quotas=reader)
+    run = read_run(settings, "b1")
+    assert run is not None
+    assert run["shares"][0]["tokens"] == pytest.approx(950.0 + 10_600)
+
+
+def test_an_old_total_rate_still_meters_raw_tokens(tmp_path) -> None:
+    """A rate saved before SKY-1140 has no method; its share counts every token the same, as before."""
+    settings = _settings(tmp_path)
+    entry = {"cli": "codex", "limit": "weekly", "model": "openai/gpt-5.5", "percent_per_million_tokens": 100.0}
+    _calibrated(settings, entry, _RATIOS)
+    register_run(settings, "b1", [_share(percent=50.0)], {"codex": _quota(40.0)}, [("codex", "openai/gpt-5.5")])
+
+    meter_call(settings, "b1", cli="codex", model=None, tokens=10_600, usage=_USAGE, read_quotas=_Reader(40.0))
+
+    run = read_run(settings, "b1")
+    assert run is not None
+    [state] = run["shares"]
+    assert state["seeded_rate"] == pytest.approx(1e-4)
+    assert state["kind_ratios"] is None
+    assert state["tokens"] == 10_600
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly") == (pytest.approx(1e-4), None)

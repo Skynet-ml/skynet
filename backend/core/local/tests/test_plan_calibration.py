@@ -7,7 +7,9 @@ so no test here may use the real lister, killer or CLI.
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import os
 import shutil
 import signal
@@ -19,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from ...billing import cli_dispatch
@@ -45,8 +48,10 @@ from ..plan_calibration import (
     PlanCalibrator,
     ProcessInfo,
     QuietMode,
+    cli_rates,
+    fit_kind_ratios,
     match_cli,
-    measure_pair,
+    measure_model,
     next_run_at,
     recover_stale,
     schedule_rule,
@@ -183,27 +188,94 @@ class FakeRuns:
         self.cancelled.append(run_id)
 
 
-class ScriptedPlan:
-    """A CLI and its plan: each call spends tokens, and the plan shows whole percent points."""
+# Each probe's token counts per call, by kind (the calibrator picks the probe by its prompt).
+CALL_KINDS = {
+    "output": {"input": 100, "cache_read": 20_000, "cache_write": 0, "output": 3_000},
+    "cache": {"input": 100, "cache_read": 40_000, "cache_write": 0, "output": 5},
+    "tiny": {"input": 50, "cache_read": 2_000, "cache_write": 0, "output": 10},
+}
+# The plan's hidden kind ratios; they differ from the calibrator's priors on purpose.
+TRUE_RATIOS = {"input": 0.2, "cache_read": 0.05, "cache_write": 0.25, "output": 1.0}
+_RESETS_AT = int(datetime(2026, 12, 1, tzinfo=UTC).timestamp())
 
-    def __init__(self, *, tokens_per_call: int = 100, weekly: tuple[int, int, int] = (40, 10_000, 7_000)) -> None:
+
+def _prompt_kind(prompt: str) -> str:
+    """Tell which probe a calibration prompt belongs to.
+
+    Args:
+        prompt: The prompt.
+
+    Returns:
+        ``output``, ``cache`` or ``tiny``.
+    """
+    if prompt.startswith("Calibration check"):
+        return "tiny"
+    return "cache" if prompt.startswith("Calibration context") else "output"
+
+
+class ScriptedPlan:
+    """A CLI and its plan: plan percent = sum(kind ratio * tokens) / weighted tokens per point.
+
+    Each reading is the true used percent floored to the reading step. With
+    ``inline`` set, each call's usage carries the plan reading (SKY-1139).
+    """
+
+    def __init__(
+        self,
+        *,
+        cli: str = "claude",
+        per_point: float = 100_000.0,
+        start: float = 40.3,
+        inline: bool = False,
+        five_hour_per_point: float | None = None,
+    ) -> None:
         """Set the plan's hidden arithmetic.
 
         Args:
-            tokens_per_call: Tokens each call reports.
-            weekly: ``(start percent, tokens per point, tokens already spent in the current point)``.
+            cli: The CLI the plan belongs to.
+            per_point: Weighted tokens per weekly percent point.
+            start: The true weekly used percent before the first call.
+            inline: Whether each call's usage carries the plan reading.
+            five_hour_per_point: Weighted tokens per 5-hour point; ``None`` gives no 5-hour reading.
         """
-        self.tokens_per_call = tokens_per_call
-        self.weekly = weekly
-        self.model: tuple[str, int, int, int] | None = None
+        self.cli = cli
+        self.per_point = per_point
+        self.start = start
+        self.step = plan_calibration.READING_STEP.get(cli, plan_calibration.DEFAULT_READING_STEP)
+        self.inline = inline
+        self.five_hour_per_point = five_hour_per_point
+        # ``(name, start percent, weighted tokens per point)`` of a model limit.
+        self.model: tuple[str, float, float] | None = None
+        self.weighted = 0.0
         self.tokens = 0
+        # ``(probe, true weekly percent before the call)`` for each call.
+        self.calls: list[tuple[str, float]] = []
         self.lock = threading.Lock()
         self.release = threading.Event()
         self.release.set()
         self.called = threading.Event()
         self.fail = False
 
-    def call(self, cli: str, model: str, prompt: str) -> int:
+    def _floor(self, value: float) -> float:
+        """Floor a true percent to the reading step.
+
+        Args:
+            value: The true percent.
+
+        Returns:
+            The reading.
+        """
+        return round(math.floor(value / self.step + 1e-9) * self.step, 6)
+
+    def true_used(self) -> float:
+        """Return the true weekly used percent.
+
+        Returns:
+            The percent.
+        """
+        return self.start + self.weighted / self.per_point
+
+    def call(self, cli: str, model: str, prompt: str) -> dict[str, Any]:
         """Make one fake CLI call.
 
         Args:
@@ -212,37 +284,55 @@ class ScriptedPlan:
             prompt: The prompt.
 
         Returns:
-            The call's tokens.
+            The call's usage body.
 
         Raises:
             RuntimeError: When the plan is set to fail.
         """
-        del cli, model, prompt
+        del cli, model
         self.called.set()
         self.release.wait(5)
         if self.fail:
             raise RuntimeError("the CLI failed")
+        kind = _prompt_kind(prompt)
+        counts = CALL_KINDS[kind]
         with self.lock:
-            self.tokens += self.tokens_per_call
-        return self.tokens_per_call
+            self.calls.append((kind, self.true_used()))
+            self.weighted += sum(TRUE_RATIOS[name] * count for name, count in counts.items())
+            self.tokens += sum(counts.values())
+            reading = {"seven_day": {"used_percent": self._floor(self.true_used()), "resets_at": _RESETS_AT}}
+            if self.five_hour_per_point is not None:
+                used = self._floor(self.weighted / self.five_hour_per_point)
+                reading["five_hour"] = {"used_percent": used, "resets_at": _RESETS_AT}
+        usage: dict[str, Any] = {
+            "prompt_tokens": counts["input"] + counts["cache_read"] + counts["cache_write"],
+            "completion_tokens": counts["output"],
+            "total_tokens": sum(counts.values()),
+            "cache_read_tokens": counts["cache_read"],
+            "cache_write_5m_tokens": counts["cache_write"],
+        }
+        if self.inline:
+            usage["plan_reading"] = reading
+        return usage
 
     def quotas(self) -> dict[str, dict[str, Any]]:
-        """Read the plan as whole percent points.
+        """Read the plan as the quota endpoint does.
 
         Returns:
-            ``{"claude": quota}`` in :func:`read_cli_quotas` shape.
+            ``{cli: quota}`` in :func:`read_cli_quotas` shape.
         """
-        start, per_point, spent = self.weekly
         with self.lock:
-            tokens = self.tokens
+            weekly = self._floor(self.true_used())
+            weighted = self.weighted
         models = []
         if self.model is not None:
-            name, m_start, m_per_point, m_spent = self.model
-            models.append({"name": name, "used_percent": float(m_start + (m_spent + tokens) // m_per_point)})
+            name, m_start, m_per_point = self.model
+            models.append({"name": name, "used_percent": self._floor(m_start + weighted / m_per_point)})
+        resets_at = datetime.fromtimestamp(_RESETS_AT, UTC).isoformat()
         return {
-            "claude": {
+            self.cli: {
                 "status": "ok",
-                "windows": [{"window": "7d", "used_percent": float(start + (spent + tokens) // per_point)}],
+                "windows": [{"window": "7d", "used_percent": weekly, "resets_at": resets_at}],
                 "models": models,
             }
         }
@@ -334,150 +424,290 @@ def _wait_for(predicate: Any, timeout: float = 5.0) -> bool:
     return bool(predicate())
 
 
-def test_rate_counts_tokens_from_tick_to_tick(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The rate uses only the tokens between two ticks, so the hidden part of the first point is left out."""
-    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
-    plan = ScriptedPlan()
-    plan.model = ("Sonnet", 10, 4_000, 800)
+def _measure(plan: ScriptedPlan, model: str = CLAUDE_MODEL, **kwargs: Any) -> Any:
+    """Measure one model against a scripted plan with the CLI's prior ratios.
 
-    rates, conclusive = measure_pair(
-        "claude",
-        CLAUDE_MODEL,
-        call=plan.call,
-        read_quotas=plan.quotas,
-        clock=FakeClock(),
-        cancelled=threading.Event(),
-    )
+    Args:
+        plan: The scripted CLI and plan.
+        model: The model slug.
+        **kwargs: Overrides for :func:`measure_model`.
 
-    assert conclusive is True
-    by_limit = {rate["limit"]: rate for rate in rates}
-    # 1 point per 10,000 tokens and per 4,000 tokens; a start-to-tick count
-    # would give 1 point per 3,200 tokens for the weekly limit.
-    assert by_limit["weekly"]["percent_per_million_tokens"] == pytest.approx(100.0)
-    assert by_limit["model:Sonnet"]["percent_per_million_tokens"] == pytest.approx(250.0)
-    assert {rate["cli"] for rate in rates} == {"claude"}
-    assert {rate["model"] for rate in rates} == {CLAUDE_MODEL}
+    Returns:
+        The measurement, or ``None``.
+    """
+    options: dict[str, Any] = {
+        "call": plan.call,
+        "read_quotas": plan.quotas,
+        "clock": FakeClock(),
+        "cancelled": threading.Event(),
+        "ratios": plan_calibration.PRIOR_RATIOS[plan.cli],
+        **kwargs,
+    }
+    return measure_model(plan.cli, model, **options)
 
 
-def test_a_reset_between_ticks_starts_the_count_again() -> None:
-    """A drop in the reading is a weekly reset; the next two ticks give the rate."""
-    edge = plan_calibration._Edge("weekly")
-    edge.update(40.0, 0)
-    edge.update(41.0, 1_000)
-    edge.update(0.0, 2_000)
-    edge.update(1.0, 5_000)
-    edge.update(2.0, 15_000)
+def _cost_error(entry: dict[str, Any], ratios: dict[str, float], per_point: float, kind: str) -> float:
+    """Return the relative error of one probe call's predicted plan cost.
 
-    assert edge.rate == pytest.approx(1 / 10_000)
+    Args:
+        entry: A saved rate.
+        ratios: The fitted kind ratios.
+        per_point: The plan's true weighted tokens per point.
+        kind: A key of :data:`CALL_KINDS`.
+
+    Returns:
+        ``predicted / true - 1``.
+    """
+    counts = CALL_KINDS[kind]
+    predicted = entry["percent_per_million_tokens"] / 1e6 * sum(ratios[k] * n for k, n in counts.items())
+    return predicted / (sum(TRUE_RATIOS[k] * n for k, n in counts.items()) / per_point) - 1
 
 
-def test_a_pair_that_hits_the_token_bound_is_inconclusive(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A reading that does not tick twice within the bound gives no rate."""
+def test_the_fit_recovers_known_kind_ratios_and_scales() -> None:
+    """Exact edges from two models with mixed calls give back the plan's hidden ratios."""
+    rng = np.random.default_rng(7)
+    true = plan_calibration._ratio_vector({"input": 0.3, "cache_read": 0.04, "cache_write": 0.5, "output": 1.0})
+    edges = []
+    for model, scale in (("a", 1e-5), ("b", 3e-5)):
+        position = np.zeros(4)
+        for _ in range(30):
+            position = position + rng.integers(1, 20_000, size=4)
+            edge = plan_calibration._Edge(20.0 + scale * float(true @ position), position, np.array([0, 0, 0, 0.5]))
+            edges.append(((model, "weekly"), (model, "weekly", 0), edge))
+
+    ratios = fit_kind_ratios(edges, plan_calibration.PRIOR_RATIOS["claude"])
+
+    # The pull toward the prior leaves a small bias.
+    assert ratios == pytest.approx({"input": 0.3, "cache_read": 0.04, "cache_write": 0.5, "output": 1.0}, rel=5e-3)
+
+
+def test_the_fit_keeps_the_prior_without_two_edges_in_a_segment() -> None:
+    """One edge says nothing about the ratios, so the prior stays."""
+    edge = plan_calibration._Edge(41.0, np.array([1.0, 2.0, 3.0, 4.0]), np.zeros(4))
+
+    ratios = fit_kind_ratios([(("m", "weekly"), ("m", "weekly", 0), edge)], plan_calibration.PRIOR_RATIOS["claude"])
+
+    assert ratios == plan_calibration.PRIOR_RATIOS["claude"]
+
+
+def test_the_best_pair_bound_is_the_edge_widths_over_the_tokens_between() -> None:
+    """Two edges 10,000 weighted tokens apart with half widths 20 and 30 bound the rate to 0.5%."""
+    weights = np.ones(4)
+    first = plan_calibration._Edge(40.0, np.array([0, 0, 0, 1_000.0]), np.array([0, 0, 0, 20.0]))
+    middle = plan_calibration._Edge(40.5, np.array([0, 0, 0, 6_000.0]), np.array([0, 0, 0, 2_000.0]))
+    last = plan_calibration._Edge(41.0, np.array([0, 0, 0, 11_000.0]), np.array([0, 0, 0, 30.0]))
+
+    pair = plan_calibration._best_pair([[first, middle, last]], weights)
+
+    assert pair is not None
+    rate, bound = pair
+
+    assert rate == pytest.approx(1.0 / 10_000)
+    assert bound == pytest.approx(0.005)
+
+
+def test_a_model_reaches_one_percent_and_both_probes_cost_within_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inline readings give a weekly rate within 1%, and the fitted ratios price both probes within 1%."""
+    plan = ScriptedPlan(inline=True)
+
+    measured = _measure(plan)
+    rates, ratios, complete = cli_rates("claude", [measured], plan_calibration.PRIOR_RATIOS["claude"])
+
+    assert complete is True
+    [entry] = rates
+    assert entry["limit"] == "weekly"
+    assert entry["method"] == "kinds"
+    assert entry["error_bound"] <= plan_calibration.TARGET_ERROR
+    assert entry["resets_at"] == _RESETS_AT
+    assert ratios["cache_read"] == pytest.approx(TRUE_RATIOS["cache_read"], rel=0.05)
+    for kind in ("output", "cache"):
+        assert abs(_cost_error(entry, ratios, plan.per_point, kind)) <= plan_calibration.TARGET_ERROR
+    assert entry["points_spent"] <= plan_calibration.MAX_MODEL_RISE_POINTS
+
+
+def test_calls_switch_to_tiny_ones_only_near_the_needed_tick() -> None:
+    """The first calls run as a batch; tiny calls come later, and only a small part of the tokens is theirs."""
+    plan = ScriptedPlan(inline=True)
+
+    _measure(plan)
+
+    kinds = [kind for kind, _ in plan.calls]
+    assert kinds[: plan_calibration.CALLS_IN_FLIGHT] == ["output"] * plan_calibration.CALLS_IN_FLIGHT
+    assert "tiny" in kinds
+    assert kinds.index("tiny") >= plan_calibration.CALLS_IN_FLIGHT
+    tiny_tokens = kinds.count("tiny") * sum(CALL_KINDS["tiny"].values())
+    assert tiny_tokens < 0.1 * plan.tokens
+
+
+def test_a_fast_plan_stops_at_the_point_cap_and_keeps_a_wider_bound() -> None:
+    """A plan that moves 2 points before the probes end keeps its rate, with a bound above 1%."""
+    plan = ScriptedPlan(inline=True, per_point=30_000.0)
+
+    measured = _measure(plan)
+    rates, _, complete = cli_rates("claude", [measured], plan_calibration.PRIOR_RATIOS["claude"])
+
+    assert complete is True
+    [entry] = rates
+    assert entry["percent_per_million_tokens"] > 0
+    assert entry["error_bound"] > plan_calibration.TARGET_ERROR
+    batch = plan_calibration.CALLS_IN_FLIGHT * sum(TRUE_RATIOS[k] * n for k, n in CALL_KINDS["output"].items())
+    assert plan.true_used() - plan.start < plan_calibration.MAX_MODEL_RISE_POINTS + batch / plan.per_point
+
+
+def test_a_model_limit_without_an_inline_reading_reads_the_endpoint_every_twenty_seconds() -> None:
+    """Inline readings feed the weekly limit; the model limit falls back to the endpoint, 20 s apart at least."""
+    plan = ScriptedPlan(inline=True)
+    plan.model = ("Sonnet", 10.0, 300_000.0)
+    clock = FakeClock()
+    reads: list[datetime] = []
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Record the read time.
+
+        Returns:
+            The plan's quotas.
+        """
+        reads.append(clock.now)
+        return plan.quotas()
+
+    measured = _measure(plan, read_quotas=read, clock=clock)
+    rates, _, complete = cli_rates("claude", [measured], plan_calibration.PRIOR_RATIOS["claude"])
+
+    assert complete is True
+    assert {entry["limit"] for entry in rates} == {"weekly", "model:Sonnet"}
+    assert measured.tracks["weekly"].source == "inline"
+    assert measured.tracks["model:Sonnet"].source == "endpoint"
+    gaps = [(later - earlier).total_seconds() for earlier, later in itertools.pairwise(reads)]
+    assert len(gaps) >= 2
+    assert min(gaps) >= plan_calibration.READ_INTERVAL_SECONDS
+
+
+def test_inline_readings_alone_need_no_endpoint_read_after_the_start() -> None:
+    """With every limit read inline, the endpoint gives only the start reading."""
+    plan = ScriptedPlan(inline=True)
+    reads = 0
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Count the reads.
+
+        Returns:
+            The plan's quotas.
+        """
+        nonlocal reads
+        reads += 1
+        return plan.quotas()
+
+    _measure(plan, read_quotas=read)
+
+    assert reads == 1
+
+
+def test_codex_whole_percent_readings_give_a_rate_with_a_wide_bound() -> None:
+    """Codex shows whole percents; under the 2-point cap the rate stays, with a bound above 1% that holds."""
+    plan = ScriptedPlan(cli="codex", inline=True, per_point=300_000.0, start=40.0)
+
+    measured = _measure(plan, model="openai/gpt-5.5")
+    rates, ratios, _ = cli_rates("codex", [measured], plan_calibration.PRIOR_RATIOS["codex"])
+
+    [entry] = rates
+    assert all(edge.value == int(edge.value) for edge in measured.tracks["weekly"].segments[-1])
+    assert entry["error_bound"] > plan_calibration.TARGET_ERROR
+    assert abs(_cost_error(entry, ratios, plan.per_point, "output")) <= entry["error_bound"]
+
+
+def test_a_reset_starts_a_new_segment_and_the_rise_counts_across_it() -> None:
+    """A drop in the reading, or a reset time that moves, starts a new segment; no pair crosses it."""
+    track = plan_calibration._LimitTrack(0.01, start=40.0)
+    zero = np.zeros(4)
+    for used, tokens in ((40.0, 0), (40.5, 1_000), (0.2, 2_000), (0.5, 5_000), (1.0, 15_000)):
+        position = np.array([0, 0, 0, float(tokens)])
+        track.observe(used, _RESETS_AT, position, position, "endpoint")
+    track.observe(1.2, _RESETS_AT + 7 * 24 * 3600, zero + 16_000, zero + 16_000, "endpoint")
+
+    assert [len(segment) for segment in track.segments] == [1, 2, 0]
+    assert track.rise() == pytest.approx(0.5 + 0.8)
+    pair = plan_calibration._best_pair(track.segments, np.ones(4))
+    assert pair is not None
+    rate, _ = pair
+    # The 0.5 edge lies between 2,000 and 5,000 tokens, the 1.0 edge between 5,000 and 15,000.
+    assert rate == pytest.approx(0.5 / (10_000 - 3_500))
+
+
+def test_reset_times_out_of_bounds_are_dropped() -> None:
+    """A negative reset time, or one more than eight days ahead, reads as unknown."""
+    now = float(_RESETS_AT - 3600)
+    usage = {"plan_reading": {"seven_day": {"used_percent": 41.0, "resets_at": -5}}}
+    far = {"plan_reading": {"seven_day": {"used_percent": 41.0, "resets_at": now + 9 * 24 * 3600}}}
+    good = {"plan_reading": {"seven_day": {"used_percent": 41.0, "resets_at": _RESETS_AT}}}
+
+    assert plan_calibration._inline_readings([usage], now) == {"weekly": (41.0, None)}
+    assert plan_calibration._inline_readings([far], now) == {"weekly": (41.0, None)}
+    assert plan_calibration._inline_readings([good], now) == {"weekly": (41.0, _RESETS_AT)}
+    assert calibration_state.bounded_resets_at(True, now) is None
+    assert calibration_state.bounded_resets_at("soon", now) is None
+
+
+def test_a_measurement_that_hits_the_token_bound_gives_no_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reading that does not tick twice within the token bound gives no rate."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(plan_calibration, "MAX_PAIR_TOKENS", 2_000)
-    plan = ScriptedPlan(weekly=(40, 1_000_000, 0))
+    plan = ScriptedPlan(per_point=1e9)
 
-    rates, conclusive = measure_pair(
-        "claude", CLAUDE_MODEL, call=plan.call, read_quotas=plan.quotas, clock=FakeClock(), cancelled=threading.Event()
-    )
+    measured = _measure(plan)
 
-    assert (rates, conclusive) == ([], False)
-    assert plan.tokens == 2_000
+    assert cli_rates("claude", [measured], plan_calibration.PRIOR_RATIOS["claude"])[0] == []
+    assert len(plan.calls) == plan_calibration.CALLS_IN_FLIGHT
 
 
-def test_a_pair_stops_when_any_limit_rises_by_the_point_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fast limit that reaches the budget ends the pair, even when a slow limit has no rate yet."""
+def test_a_measurement_that_hits_the_time_bound_gives_no_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time bound ends a model whose reading moves too slowly."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
-    plan = ScriptedPlan(weekly=(40, 1_000_000, 0))
-    # One point per 100 tokens: one batch of four 100-token calls reads 4 points up.
-    plan.model = ("Sonnet", 10, 100, 0)
+    plan = ScriptedPlan(per_point=1e9)
 
-    rates, conclusive = measure_pair(
-        "claude", CLAUDE_MODEL, call=plan.call, read_quotas=plan.quotas, clock=FakeClock(), cancelled=threading.Event()
-    )
+    measured = _measure(plan, clock=FakeClock(step=600.0))
 
-    assert (rates, conclusive) == ([], False)
-    assert plan.tokens == 400
+    assert cli_rates("claude", [measured], plan_calibration.PRIOR_RATIOS["claude"])[0] == []
 
 
-def test_a_pair_that_hits_the_time_bound_is_inconclusive(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The time bound ends a pair whose reading moves too slowly."""
-    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
-    plan = ScriptedPlan(weekly=(40, 1_000_000, 0))
-
-    rates, conclusive = measure_pair(
-        "claude",
-        CLAUDE_MODEL,
-        call=plan.call,
-        read_quotas=plan.quotas,
-        clock=FakeClock(step=600.0),
-        cancelled=threading.Event(),
-    )
-
-    assert (rates, conclusive) == ([], False)
-
-
-def test_a_codex_pair_runs_past_the_default_time_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_codex_model_runs_past_the_default_time_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """Codex's slow whole-percent reading gets a longer time bound than other CLIs."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
     spent: dict[str, int] = {}
     for cli in ("claude", "codex"):
-        plan = ScriptedPlan(weekly=(40, 1_000_000_000, 0))
+        plan = ScriptedPlan(cli=cli, per_point=1e12)
 
-        rates, conclusive = measure_pair(
-            cli,
-            "openai/gpt-5.5" if cli == "codex" else CLAUDE_MODEL,
-            call=plan.call,
-            read_quotas=lambda plan=plan, cli=cli: {cli: plan.quotas()["claude"]},
-            clock=FakeClock(step=60.0),
-            cancelled=threading.Event(),
-        )
+        _measure(plan, model="openai/gpt-5.5" if cli == "codex" else CLAUDE_MODEL, clock=FakeClock(step=60.0))
 
-        assert (rates, conclusive) == ([], False)
         spent[cli] = plan.tokens
 
     ratio = plan_calibration.MAX_PAIR_SECONDS_BY_CLI["codex"] / plan_calibration.MAX_PAIR_SECONDS
     assert spent["codex"] == pytest.approx(spent["claude"] * ratio, rel=0.1)
 
 
-def test_a_pair_without_a_start_reading_spends_nothing() -> None:
-    """A pair whose first quota read gives no reading ends inconclusive before any call."""
+def test_a_model_without_a_start_reading_spends_nothing() -> None:
+    """A first quota read without a reading ends the model before any call."""
     plan = ScriptedPlan()
 
-    rates, conclusive = measure_pair(
-        "claude",
-        CLAUDE_MODEL,
-        call=plan.call,
-        read_quotas=lambda: {"claude": {"status": "unavailable"}},
-        clock=FakeClock(),
-        cancelled=threading.Event(),
-    )
+    measured = _measure(plan, read_quotas=lambda: {"claude": {"status": "unavailable"}})
 
-    assert (rates, conclusive) == ([], False)
+    assert measured is None
     assert plan.tokens == 0
 
 
-def test_a_pair_ends_after_three_failed_reads_in_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """After the start reading, three failed quota reads in a row end the pair inconclusive."""
+def test_a_model_ends_after_three_failed_reads_in_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the start reading, three failed endpoint reads in a row end the model."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
     plan = ScriptedPlan()
     reads = iter([plan.quotas()])
 
-    rates, conclusive = measure_pair(
-        "claude",
-        CLAUDE_MODEL,
-        call=plan.call,
-        read_quotas=lambda: next(reads, {"claude": {"status": "unavailable"}}),
-        clock=FakeClock(),
-        cancelled=threading.Event(),
-    )
+    measured = _measure(plan, read_quotas=lambda: next(reads, {"claude": {"status": "unavailable"}}))
 
-    assert (rates, conclusive) == ([], False)
-    assert plan.tokens == 3 * plan_calibration.CALLS_IN_FLIGHT * plan.tokens_per_call
+    assert cli_rates("claude", [measured], plan_calibration.PRIOR_RATIOS["claude"])[0] == []
+    assert len(plan.calls) == 3 * plan_calibration.CALLS_IN_FLIGHT
 
 
 def test_a_good_read_resets_the_failed_read_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Failed reads that are not in a row do not end the pair."""
+    """Failed reads that are not in a row do not end the model."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
     plan = ScriptedPlan()
     count = 0
@@ -492,12 +722,9 @@ def test_a_good_read_resets_the_failed_read_count(monkeypatch: pytest.MonkeyPatc
         count += 1
         return {"claude": {"status": "unavailable"}} if count % 2 == 0 else plan.quotas()
 
-    rates, conclusive = measure_pair(
-        "claude", CLAUDE_MODEL, call=plan.call, read_quotas=read, clock=FakeClock(), cancelled=threading.Event()
-    )
+    measured = _measure(plan, read_quotas=read)
 
-    assert conclusive is True
-    assert [rate["limit"] for rate in rates] == ["weekly"]
+    assert [entry["limit"] for entry in cli_rates("claude", [measured], {})[0]] == ["weekly"]
 
 
 def test_inconclusive_calibration_keeps_the_old_rates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -507,9 +734,10 @@ def test_inconclusive_calibration_keeps_the_old_rates(tmp_path: Path, monkeypatc
     settings = _settings(tmp_path)
     old = {"cli": "claude", "limit": "weekly", "model": CLAUDE_MODEL, "percent_per_million_tokens": 90.0}
     path = state_path(settings)
+    assert path is not None
     path.parent.mkdir(parents=True)
     write_state(path, {"rates": [old]})
-    calibrator = fake_calibrator(settings, plan=ScriptedPlan(weekly=(40, 1_000_000, 0)))
+    calibrator = fake_calibrator(settings, plan=ScriptedPlan(per_point=1e9))
 
     calibrator.start()
     calibrator.join(5)
@@ -533,9 +761,44 @@ def test_done_calibration_saves_the_rates_and_cancels_the_runs(tmp_path: Path, m
     status = calibrator.status()
     assert status["status"] == "done"
     assert status["finished_at"] is not None
-    assert [(rate["limit"], rate["percent_per_million_tokens"]) for rate in status["rates"]] == [("weekly", 100.0)]
+    [rate] = status["rates"]
+    assert (rate["limit"], rate["method"]) == ("weekly", "kinds")
+    assert rate["error_bound"] <= plan_calibration.TARGET_ERROR
+    path = state_path(settings)
+    assert path is not None
+    assert set(read_state(path)["kind_ratios"]["claude"]) == set(plan_share.KINDS)
     assert runs.cancelled == ["run-1"]
     assert not blocks_work(settings)
+
+
+def test_extra_models_are_measured_and_old_total_rates_stay_until_then(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An extra model of a signed-in CLI is measured too; a model left out keeps its old total-token rate."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    old = {
+        "cli": "claude",
+        "limit": "weekly",
+        "model": "anthropic/claude-haiku-4.5",
+        "percent_per_million_tokens": 90.0,
+    }
+    path = state_path(settings)
+    path.parent.mkdir(parents=True)
+    write_state(path, {"rates": [old]})
+    plan = ScriptedPlan()
+    calibrator = fake_calibrator(settings, plan=plan)
+
+    calibrator.start([("claude", "anthropic/claude-opus-4.6"), ("codex", "openai/gpt-5.5")])
+    calibrator.join(5)
+
+    state = read_state(path)
+    assert state["status"] == "done"
+    assert old in state["rates"]
+    assert {rate["model"] for rate in state["rates"] if rate.get("method") == "kinds"} == {
+        CLAUDE_MODEL,
+        "anthropic/claude-opus-4.6",
+    }
 
 
 def test_a_run_created_after_the_first_list_is_cancelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1186,9 +1449,9 @@ def test_calibrator_calls_pass_the_gate_and_are_noted(tmp_path: Path) -> None:
     _running(settings)
 
     with calibrator_bypass():
-        tokens = plan_calibration._dispatch_caller(settings)("claude", CLAUDE_MODEL, "ping")
+        usage = plan_calibration._dispatch_caller(settings)("claude", CLAUDE_MODEL, "ping")
 
-    assert tokens == 2 + 2275 + 649 + 4
+    assert sum(plan_share.usage_kinds(usage).values()) == 2 + 2275 + 649 + 4
     assert len(calibration_state.started_pids()) == 1
     assert (tmp_path / "claude.log").exists()
 
@@ -1324,6 +1587,6 @@ def test_the_calibration_caller_runs_a_whole_batch_at_once(tmp_path: Path, monke
     monkeypatch.setattr(plan_calibration, "CliDispatcher", _Dispatcher)
     settings = local_settings(tmp_path).model_copy(update={"cli_max_concurrency": 2, "cli_fallback_order": "codex"})
 
-    assert plan_calibration._dispatch_caller(settings)("claude", CLAUDE_MODEL, "ping") == 7
+    assert plan_calibration._dispatch_caller(settings)("claude", CLAUDE_MODEL, "ping") == {"total_tokens": 7}
     assert seen[0].cli_max_concurrency == plan_calibration.CALLS_IN_FLIGHT
     assert seen[0].cli_fallback_order == ""
