@@ -679,3 +679,49 @@ def test_a_fallback_over_one_method_keeps_the_highest_rate_and_its_ratios(tmp_pa
     )
 
     assert calibration_state.seeded_calibration(settings, "codex", "weekly") == (pytest.approx(2e-4), _RATIOS)
+
+
+def test_a_seed_adds_its_error_bound_so_it_never_meters_low(tmp_path) -> None:
+    """A saved rate known within 10 % seeds 10 % higher; a missing or bad bound keeps the rate."""
+    settings = _settings(tmp_path)
+    _calibrated_rates(
+        settings,
+        [
+            {"model": "openai/gpt-5.5", "percent_per_million_tokens": 100.0, "method": "kinds", "error_bound": 0.1},
+            {"model": "openai/gpt-5.4", "percent_per_million_tokens": 200.0, "method": "kinds", "error_bound": -1},
+            {"model": "openai/gpt-5.3", "percent_per_million_tokens": 300.0, "method": "kinds", "error_bound": "x"},
+        ],
+        _RATIOS,
+    )
+
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.5"]) == (
+        pytest.approx(1.1e-4),
+        _RATIOS,
+    )
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.4"]) == (
+        pytest.approx(2e-4),
+        _RATIOS,
+    )
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.3"]) == (
+        pytest.approx(3e-4),
+        _RATIOS,
+    )
+
+
+def test_the_mixed_method_bound_uses_the_seeds_with_their_error_bounds(tmp_path) -> None:
+    """The bound applies before the mixed-method max, so a kinds rate's bound lifts the total seed."""
+    settings = _settings(tmp_path)
+    heavy = {**_RATIOS, "cache_write": 1.25}
+    _calibrated_rates(
+        settings,
+        [
+            {"model": "openai/gpt-5.5", "percent_per_million_tokens": 100.0, "method": "kinds", "error_bound": 0.2},
+            {"model": "openai/gpt-5.4", "percent_per_million_tokens": 120.0},
+        ],
+        heavy,
+    )
+
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/o9"]) == (
+        pytest.approx(100.0 * 1.2 * 1.25 / 1_000_000),
+        None,
+    )

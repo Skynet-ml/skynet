@@ -35,7 +35,7 @@ from ..calibration_state import (
     calibrator_bypass,
     note_started,
     read_state,
-    seeded_rate,
+    seeded_calibration,
     state_path,
     write_state,
 )
@@ -475,6 +475,23 @@ def test_the_fit_recovers_known_kind_ratios_and_scales() -> None:
 
     # The pull toward the prior leaves a small bias.
     assert ratios == pytest.approx({"input": 0.3, "cache_read": 0.04, "cache_write": 0.5, "output": 1.0}, rel=5e-3)
+
+
+def test_the_fit_never_weighs_a_kind_above_output() -> None:
+    """Edges that say input costs more than output still fit an input ratio of at most 1."""
+    rng = np.random.default_rng(7)
+    true = plan_calibration._ratio_vector({"input": 3.0, "cache_read": 0.04, "cache_write": 0.5, "output": 1.0})
+    edges = []
+    position = np.zeros(4)
+    for _ in range(30):
+        position = position + rng.integers(1, 20_000, size=4)
+        edge = plan_calibration._Edge(20.0 + 1e-5 * float(true @ position), position, np.array([0, 0, 0, 0.5]))
+        edges.append((("a", "weekly"), ("a", "weekly", 0), edge))
+
+    ratios = fit_kind_ratios(edges, plan_calibration.PRIOR_RATIOS["claude"])
+
+    assert ratios["input"] == pytest.approx(1.0)
+    assert all(0.0 <= value <= 1.0 for value in ratios.values())
 
 
 def test_the_fit_keeps_the_prior_without_two_edges_in_a_segment() -> None:
@@ -943,7 +960,7 @@ def test_a_model_left_out_of_a_later_calibration_seeds_with_its_own_ratios(
     assert state["kind_ratios"]["claude"]["cache_read"] > saved["kind_ratios"]["cache_read"] * 2
     assert saved in state["rates"]
     assert calibration_state.seeded_calibration(settings, "claude", "weekly", [other]) == (
-        pytest.approx(saved["percent_per_million_tokens"] / 1_000_000),
+        pytest.approx(saved["percent_per_million_tokens"] / 1_000_000 * (1 + saved["error_bound"])),
         saved["kind_ratios"],
     )
 
@@ -1669,10 +1686,16 @@ def test_seeded_rate_prefers_the_runs_model_and_falls_back_to_the_highest(tmp_pa
         ("claude", "model:Sonnet", "anthropic/claude-sonnet-4.6", 250.0),
     )
 
-    assert seeded_rate(settings, "claude", "weekly", ["anthropic/claude-sonnet-4.6"]) == pytest.approx(1e-4)
-    assert seeded_rate(settings, "claude", "weekly", ["anthropic/claude-haiku-5.5"]) == pytest.approx(3e-4)
-    assert seeded_rate(settings, "claude", "model:sonnet") == pytest.approx(2.5e-4)
-    assert seeded_rate(settings, "codex", "weekly") is None
+    assert seeded_calibration(settings, "claude", "weekly", ["anthropic/claude-sonnet-4.6"]) == (
+        pytest.approx(1e-4),
+        None,
+    )
+    assert seeded_calibration(settings, "claude", "weekly", ["anthropic/claude-haiku-5.5"]) == (
+        pytest.approx(3e-4),
+        None,
+    )
+    assert seeded_calibration(settings, "claude", "model:sonnet") == (pytest.approx(2.5e-4), None)
+    assert seeded_calibration(settings, "codex", "weekly") is None
 
 
 def test_seeded_share_draws_from_the_first_token_and_keeps_the_lower_rate(tmp_path: Path) -> None:
