@@ -267,17 +267,19 @@ def bounded_resets_at(value: Any, now: float) -> int | None:
 def seeded_calibration(
     settings: Settings, cli: str, limit: str, models: Sequence[str] = ()
 ) -> tuple[float, dict[str, float] | None] | None:
-    """Find a share's starting rate, and the CLI's token-kind ratios, in the saved calibration.
+    """Find a share's starting rate, and its token-kind ratios, in the saved calibration.
 
     A rate for one of the run's models wins. When none of them has one, the
     highest saved rate for the CLI and limit is used: a high rate stops the
     run early, never late.
 
     A rate saved with the ``kinds`` method is a model scale in percent points
-    per output-equivalent token, so it comes with the CLI's kind ratios. A
-    rate saved before kind ratios existed (the ``total`` method) counts every
-    token the same, so it comes with ``None``. When the fallback mixes both
-    methods, the result is a ``total`` rate at least as high as each saved one.
+    per output-equivalent token, so it comes with the kind ratios it was
+    fitted with: its own, or the CLI's for a rate saved before rates kept
+    their own. A rate saved before kind ratios existed (the ``total`` method)
+    counts every token the same, so it comes with ``None``. When the chosen
+    rates mix methods or ratios, the result is a ``total`` rate at least as
+    high as each saved one on any token split.
 
     Args:
         settings: Settings with ``local_state_dir``.
@@ -310,25 +312,35 @@ def seeded_calibration(
         for entry in candidates
         if _normalized(str(entry.get("model", ""))) and any(_normalized(str(entry["model"])) in m for m in run_models)
     ]
-    saved = (state.get("kind_ratios") or {}).get(cli)
-    ratios = {key: float(value) for key, value in saved.items()} if isinstance(saved, dict) else None
-
-    def rate(entry: Mapping[str, Any]) -> float:
-        """Return a saved rate in percent points per token."""
-        return float(entry["percent_per_million_tokens"]) / 1_000_000
-
-    def by_kinds(entry: Mapping[str, Any]) -> bool:
-        """Tell whether a saved rate is a model scale that needs the kind ratios."""
-        return ratios is not None and entry.get("method") == KINDS_METHOD
-
-    if not matching and ratios is not None and len({by_kinds(entry) for entry in candidates}) > 1:
+    cli_ratios = (state.get("kind_ratios") or {}).get(cli)
+    pool = matching or candidates
+    seeds = [
+        (float(entry["percent_per_million_tokens"]) / 1_000_000, _entry_ratios(entry, cli_ratios)) for entry in pool
+    ]
+    if len({None if ratios is None else tuple(sorted(ratios.items())) for _, ratios in seeds}) > 1:
         # A kinds rate counts output-equivalent tokens and a total rate counts
-        # raw tokens, so they do not compare. A kinds rate times the heaviest
-        # ratio (output weighs 1) draws at least as much on any token split.
-        heaviest = max([1.0, *ratios.values()])
-        return max(rate(entry) * heaviest if by_kinds(entry) else rate(entry) for entry in candidates), None
-    best = max(matching or candidates, key=rate)
-    return rate(best), ratios if by_kinds(best) else None
+        # raw tokens, and scales fitted under other ratios count other units,
+        # so they do not compare. A kinds rate times its heaviest ratio
+        # (output weighs 1) draws at least as much on any token split.
+        return max(rate * max([1.0, *ratios.values()]) if ratios else rate for rate, ratios in seeds), None
+    return max(seeds, key=lambda seed: seed[0])
+
+
+def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object) -> dict[str, float] | None:
+    """Return the kind ratios a saved rate was fitted with.
+
+    Args:
+        entry: The saved rate.
+        cli_ratios: The CLI's saved kind ratios, for a rate saved without its own.
+
+    Returns:
+        The ratios of a ``kinds`` rate, or ``None`` for a rate that counts every token the same.
+    """
+    if entry.get("method") != KINDS_METHOD:
+        return None
+    own = entry.get("kind_ratios")
+    saved = own if isinstance(own, dict) else cli_ratios
+    return {key: float(value) for key, value in saved.items()} if isinstance(saved, dict) else None
 
 
 def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] = ()) -> float | None:

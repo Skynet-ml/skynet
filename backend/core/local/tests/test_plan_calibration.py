@@ -550,6 +550,56 @@ def test_a_fast_plan_stops_at_the_point_cap_and_keeps_a_wider_bound() -> None:
     assert plan.true_used() - plan.start < plan_calibration.MAX_MODEL_RISE_POINTS + batch / plan.per_point
 
 
+@pytest.mark.parametrize("endpoint_reads", [True, False])
+def test_an_inline_limit_whose_readings_stop_falls_back_to_the_endpoint(
+    monkeypatch: pytest.MonkeyPatch, endpoint_reads: bool
+) -> None:
+    """When inline readings stop after the first batch, the point cap or the failed reads end the model.
+
+    Args:
+        monkeypatch: Lets each batch read the endpoint, as a real batch takes longer than the read interval.
+        endpoint_reads: Whether the endpoint still reads the plan after the start reading.
+    """
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    plan = ScriptedPlan(inline=True, per_point=30_000.0)
+    calls = 0
+
+    def call(cli: str, model: str, prompt: str) -> dict[str, Any]:
+        """Make the call, and leave out its plan reading after the first batch.
+
+        Args:
+            cli: The CLI.
+            model: The model slug.
+            prompt: The prompt.
+
+        Returns:
+            The call's usage body.
+        """
+        nonlocal calls
+        calls += 1
+        usage = plan.call(cli, model, prompt)
+        if calls > plan_calibration.CALLS_IN_FLIGHT:
+            usage.pop("plan_reading", None)
+        return usage
+
+    start = plan.quotas()
+    reads = iter([start])
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Read the plan, or fail every read after the start one.
+
+        Returns:
+            The plan's quotas, or a failed read.
+        """
+        return plan.quotas() if endpoint_reads else next(reads, {"claude": {"status": "unavailable"}})
+
+    _measure(plan, call=call, read_quotas=read)
+
+    batch = plan_calibration.CALLS_IN_FLIGHT * sum(TRUE_RATIOS[k] * n for k, n in CALL_KINDS["output"].items())
+    assert plan.true_used() - plan.start < plan_calibration.MAX_MODEL_RISE_POINTS + batch / plan.per_point
+    assert plan.tokens < plan_calibration.MAX_PAIR_TOKENS / 2
+
+
 def test_a_model_limit_without_an_inline_reading_reads_the_endpoint_every_twenty_seconds() -> None:
     """Inline readings feed the weekly limit; the model limit falls back to the endpoint, 20 s apart at least."""
     plan = ScriptedPlan(inline=True)
@@ -828,6 +878,36 @@ def test_extra_models_are_measured_and_old_total_rates_stay_until_then(
         CLAUDE_MODEL,
         "anthropic/claude-opus-4.6",
     }
+
+
+def test_a_model_left_out_of_a_later_calibration_seeds_with_its_own_ratios(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later calibration refits the CLI's ratios; a model it did not measure keeps the ratios of its scale."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    path = state_path(settings)
+    assert path is not None
+    other = "anthropic/claude-opus-4.6"
+    first = fake_calibrator(settings, pairs=[("claude", other)])
+    first.start()
+    first.join(5)
+    [saved] = read_state(path)["rates"]
+    assert saved["model"] == other
+
+    monkeypatch.setitem(TRUE_RATIOS, "cache_read", 0.2)
+    second = fake_calibrator(settings)
+    second.start()
+    second.join(5)
+
+    state = read_state(path)
+    assert state["status"] == "done"
+    assert state["kind_ratios"]["claude"]["cache_read"] > saved["kind_ratios"]["cache_read"] * 2
+    assert saved in state["rates"]
+    assert calibration_state.seeded_calibration(settings, "claude", "weekly", [other]) == (
+        pytest.approx(saved["percent_per_million_tokens"] / 1_000_000),
+        saved["kind_ratios"],
+    )
 
 
 def test_a_run_created_after_the_first_list_is_cancelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
