@@ -64,7 +64,6 @@ from ...constants import (
 from ...exceptions import ServiceError
 from ...i18n_keys import I18nKey
 from ...local import plan_share
-from ...local.calibration_state import IN_PROGRESS_KEY, blocks_work
 from ...local.cli_quota import quota_age, read_cli_quotas
 from ...local.picked_folders import is_picked
 from ...models import (
@@ -1044,8 +1043,6 @@ def submit_repo_payload(
                 )
                 return cached
 
-    if blocks_work(settings):
-        raise DomainError(IN_PROGRESS_KEY, status=409)
     _enforce_submission_admission(job_store, payload.username)
 
     _requested_source = payload.token_source
@@ -1108,7 +1105,6 @@ def submit_repo_payload(
             str(payload.execution_budget_id),
             [share.model_dump() for share in payload.plan_shares],
             plan_quotas,
-            [(config.cli_provider, config.normalized_identifier()) for config in _model_configs if config.cli_provider],
         )
     if conversation_id is not None:
         _bind_setup_chat(job_store, optimization_id, payload.username, conversation_id)

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -30,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Settings
-from ..local import calibration_state, cli_isolation, cli_probe
+from ..local import cli_isolation, cli_probe
 
 _LIMIT_TEXT = re.compile(
     r"usage limit|rate limit|rate-limit|hit your limit|limit reached|limit exceeded|quota|too many requests",
@@ -112,7 +111,6 @@ class CliCompletion:
     cache_read_tokens: int = 0
     cache_write_5m_tokens: int = 0
     cache_write_1h_tokens: int = 0
-    plan_reading: dict[str, dict[str, Any]] | None = None
 
 
 class SubscriptionRateLimitedError(Exception):
@@ -228,98 +226,7 @@ def _int(value: Any) -> int:
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _finite(value: Any) -> bool:
-    """Return whether ``value`` is a finite int or float (``json.loads`` accepts NaN and Infinity)."""
-    if not isinstance(value, int | float) or isinstance(value, bool):
-        return False
-    try:
-        return math.isfinite(float(value))
-    except OverflowError:  # An int too large for a float.
-        return False
-
-
-def _window(used_percent: Any, resets_at: Any) -> dict[str, Any] | None:
-    """Return one plan window reading, or ``None`` when the used percent is not a finite number.
-
-    Args:
-        used_percent: The share of the window used, from 0 to 100 (it can pass 100).
-        resets_at: When the window resets, in Unix seconds, or anything else for unknown.
-
-    Returns:
-        ``{"used_percent", "resets_at"}``, or ``None``.
-    """
-    if not _finite(used_percent) or used_percent < 0:
-        return None
-    reset = int(resets_at) if _finite(resets_at) else None
-    return {"used_percent": float(used_percent), "resets_at": reset}
-
-
-def _claude_plan_reading(event: Mapping[str, Any]) -> dict[str, dict[str, Any]] | None:
-    """Read the five-hour and seven-day plan windows from a Claude Code ``rate_limit_event``.
-
-    Claude Code copies these from the ``anthropic-ratelimit-unified-*`` headers
-    of each response. ``utilization`` is a fraction of the window, not a percent.
-
-    Args:
-        event: One stream-json event.
-
-    Returns:
-        The windows it carries, keyed ``five_hour`` and ``seven_day``, or ``None``.
-    """
-    info = event.get("rate_limit_info")
-    windows = info.get("unifiedWindows") if isinstance(info, dict) else None
-    if not isinstance(windows, dict):
-        return None
-    reading: dict[str, dict[str, Any]] = {}
-    for name in ("five_hour", "seven_day"):
-        window = windows.get(name)
-        if not isinstance(window, dict):
-            continue
-        utilization = window.get("utilization")
-        used = utilization * 100 if isinstance(utilization, int | float) and not isinstance(utilization, bool) else None
-        parsed = _window(used, window.get("resetsAt"))
-        if parsed is not None:
-            reading[name] = parsed
-    return reading or None
-
-
-# Window lengths in minutes that ``account/rateLimits/updated`` reports.
-_CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}
-# The account plan's limit id; per-model limits carry their own id and windows.
-_CODEX_ACCOUNT_LIMIT = "codex"
-
-
-def _codex_plan_reading(params: Mapping[str, Any]) -> dict[str, dict[str, Any]] | None:
-    """Read the plan windows from a Codex app-server ``account/rateLimits/updated`` notification.
-
-    On a Pro plan the weekly window came as ``primary`` and ``secondary`` was
-    null (codex-cli 0.163.0), so each window is named by its length, not its slot.
-
-    Args:
-        params: The notification parameters.
-
-    Returns:
-        The windows it carries, keyed ``five_hour`` and ``seven_day``, or ``None``.
-    """
-    limits = params.get("rateLimits")
-    if not isinstance(limits, dict) or limits.get("limitId") not in (None, _CODEX_ACCOUNT_LIMIT):
-        return None
-    reading: dict[str, dict[str, Any]] = {}
-    for slot in ("primary", "secondary"):
-        window = limits.get(slot)
-        if not isinstance(window, dict):
-            continue
-        minutes = window.get("windowDurationMins")
-        name = _CODEX_WINDOWS.get(minutes) if isinstance(minutes, int) else None
-        parsed = _window(window.get("usedPercent"), window.get("resetsAt"))
-        if name is not None and parsed is not None:
-            reading[name] = parsed
-    return reading or None
-
-
-def _start(
-    provider: str, argv: list[str], env: Mapping[str, str], cwd: Path, settings: Settings
-) -> subprocess.Popen[str]:
+def _start(provider: str, argv: list[str], env: Mapping[str, str], cwd: Path) -> subprocess.Popen[str]:
     """Start a CLI in its own process group, with pipes for all three streams.
 
     Args:
@@ -327,32 +234,26 @@ def _start(
         argv: The full command.
         env: The CLI's environment, from :func:`cli_isolation.isolated_cli`.
         cwd: The directory the CLI runs in.
-        settings: Application settings, for the plan calibration gate.
 
     Returns:
         The running process; its process group id is its pid.
 
     Raises:
         CliRunError: When the binary is missing.
-        CalibrationInProgressError: When a plan calibration started after the caller's gate check.
     """
-    with calibration_state.spawn_guard(settings):
-        try:
-            process = subprocess.Popen(
-                argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                cwd=cwd,
-                env=dict(env),
-                start_new_session=True,
-            )
-        except FileNotFoundError as error:
-            raise CliRunError(provider, f"{provider} is not installed", transient=False, started=False) from error
-        # Quiet mode spares the plan calibrator's own CLI processes.
-        calibration_state.note_started(process.pid)
-    return process
+    try:
+        return subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=cwd,
+            env=dict(env),
+            start_new_session=True,
+        )
+    except FileNotFoundError as error:
+        raise CliRunError(provider, f"{provider} is not installed", transient=False, started=False) from error
 
 
 def _kill_group(process: subprocess.Popen[str]) -> None:
@@ -413,7 +314,7 @@ def _stream(
     Raises:
         CliRunError: When the binary is missing.
     """
-    process = _start(provider, argv, env, cwd, settings)
+    process = _start(provider, argv, env, cwd)
     timed_out = threading.Event()
 
     def expire() -> None:
@@ -542,16 +443,11 @@ def run_claude(
         CliRunError: When the call fails, or gives no structured output for a schema.
     """
     results: list[dict[str, Any]] = []
-    plan_reading: dict[str, dict[str, Any]] = {}
 
     def take(event: dict[str, Any]) -> None:
-        """Keep the result event and the plan readings, and pass thinking and answer text on as they arrive."""
+        """Keep the result event, and pass thinking and answer text on as they arrive."""
         if event.get("type") == "result":
             results.append(event)
-            return
-        if event.get("type") == "rate_limit_event":
-            # Events can be sparse, so a window an event leaves out keeps its last value.
-            plan_reading.update(_claude_plan_reading(event) or {})
             return
         delta = _claude_delta(event)
         if delta is None or on_delta is None or (delta[0] == "content" and json_schema is not None):
@@ -639,7 +535,6 @@ def run_claude(
         cache_read_tokens=_int(usage.get("cache_read_input_tokens")),
         cache_write_5m_tokens=write_5m,
         cache_write_1h_tokens=write_1h,
-        plan_reading=plan_reading or None,
     )
 
 
@@ -729,7 +624,6 @@ class _CodexTurn:
         self.stream_answer = stream_answer
         self.answer = ""
         self.usage: dict[str, Any] = {}
-        self.plan_reading: dict[str, dict[str, Any]] | None = None
         self.errors: list[str] = []
         self.finished = False
         self.commentary: set[str] = set()
@@ -783,9 +677,6 @@ class _CodexTurn:
             usage = params.get("tokenUsage")
             last = usage.get("last") if isinstance(usage, dict) else None
             self.usage = last if isinstance(last, dict) else {}
-        elif method == "account/rateLimits/updated":
-            # Updates can be sparse, so a window an update leaves out keeps its last value.
-            self.plan_reading = {**(self.plan_reading or {}), **(_codex_plan_reading(params) or {})} or None
         elif method == "error" and not params.get("willRetry"):
             error = params.get("error")
             self.errors.append(str(error.get("message") if isinstance(error, dict) else error))
@@ -829,7 +720,7 @@ def _codex_turn(
         SubscriptionRateLimitedError: When the subscription is capped.
         CliRunError: When the call fails.
     """
-    process = _start("codex", argv, env, cwd, settings)
+    process = _start("codex", argv, env, cwd)
     timed_out = threading.Event()
 
     def expire() -> None:
@@ -901,7 +792,6 @@ def _codex_turn(
         raw={"usage": usage},
         # inputTokens already counts the cached part; the app server reports no cache writes.
         cache_read_tokens=min(_int(usage.get("cachedInputTokens")), _int(usage.get("inputTokens"))),
-        plan_reading=state.plan_reading,
     )
 
 

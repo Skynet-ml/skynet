@@ -1681,26 +1681,6 @@ def test_a_subscription_run_that_uses_up_its_plan_share_stops_on_its_budget(
     assert len(made[0].requests) == 2
 
 
-def test_a_subscription_call_gives_the_meter_its_usage_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The meter gets the call's whole usage body, so a share with kind ratios can weigh each token kind.
-
-    Args:
-        monkeypatch: The test's patcher.
-    """
-    metered: list[dict[str, Any]] = []
-    monkeypatch.setattr(loop_host, "enforce_call", lambda share, settings, **call: metered.append(call))
-    usage = {"total_tokens": 100, "prompt_tokens": 80, "completion_tokens": 20, "cache_read_tokens": 50}
-    body = {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}], "usage": usage}
-    client, _made = _subscription_client(
-        monkeypatch, 200, body, plan_share=PlanShareMeter("b1", "alice", cast(BudgetService, _StopService()))
-    )
-
-    assert client("hello", None).text == "cli hi"
-    [call] = metered
-    assert call["tokens"] == 100
-    assert call["usage"] == usage
-
-
 def test_a_failed_subscription_call_is_a_service_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """A CLI error answer fails the call, so the loop records it with no cost.
 

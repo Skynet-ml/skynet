@@ -61,7 +61,6 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
-from ..local.plan_calibration import recover_stale
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -134,7 +133,6 @@ from .routers.local_cli_usage import create_local_cli_usage_router
 from .routers.local_hosted_link import create_local_hosted_link_router
 from .routers.local_hosted_proxy import create_local_hosted_proxy_router
 from .routers.local_notifications import create_local_notifications_router
-from .routers.local_plan_calibration import build_plan_calibrator, create_local_plan_calibration_router
 from .routers.local_runtime import create_local_runtime_router
 from .routers.managed_inference import create_managed_inference_router
 from .routers.mcp_connections import create_mcp_connections_router
@@ -744,7 +742,6 @@ def create_app(
     continuous_sweeper = None
     tree_compactor = None
     loop_lag_monitor = None
-    plan_calibrator = build_plan_calibrator(job_store=job_store, get_worker_ref=lambda: worker)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -778,8 +775,6 @@ def create_app(
         if settings.local_mode:
             # The Mac setup agent's folder copies (SKY-997) do not outlive the app process that made them.
             await asyncio.to_thread(sweep_stale_copies)
-            # A calibration that a restart cut off would keep the run gate closed.
-            recover_stale(settings)
         for problem in oauth_config_problems():
             logger.warning("Connector OAuth misconfigured: %s", problem)
         # ``recover_pending_jobs`` is no longer required for correctness because
@@ -919,8 +914,6 @@ def create_app(
                 continuous_sweeper.stop()
             if tree_compactor:
                 tree_compactor.stop()
-            if settings.local_mode:
-                plan_calibrator.stop()
             if loop_lag_monitor:
                 loop_lag_monitor.stop()
             await close_transcription_http_client()
@@ -1387,7 +1380,6 @@ def create_app(
     app.include_router(create_account_security_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_runtime_router(), tags=["Auth"])
     app.include_router(create_local_cli_usage_router(job_store=job_store), tags=["Auth"])
-    app.include_router(create_local_plan_calibration_router(calibrator=plan_calibrator), tags=["Auth"])
     app.include_router(create_local_hosted_link_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_proxy_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_account_data_router(job_store=job_store), tags=["Settings"])

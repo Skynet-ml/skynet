@@ -31,7 +31,6 @@ import {
 } from "@/features/experience";
 import { withSupportedHostCli } from "@/features/local-runtime";
 import { useLocalCliUsage } from "@/features/local-usage";
-import { CALIBRATION_IN_PROGRESS } from "@/features/plan-calibration";
 import { syncPushSubscription } from "@/features/notifications";
 import { readPref, useUserPrefs } from "@/features/settings";
 import {
@@ -978,13 +977,6 @@ export function WizardV2Provider({
       toast.error(shortfallToast(planShareRefusalMessage(err, planShares), null), {
         toastId: PLAN_SHARE_TOAST_ID,
       });
-      submittingRef.current = false;
-      setSubmitPhase("idle");
-      return;
-    }
-    // A plan calibration holds every run on this Mac until it ends (SKY-1035).
-    if (err instanceof ApiError && err.code === CALIBRATION_IN_PROGRESS) {
-      toast.error(msg("planCalibration.inProgressToast"));
       submittingRef.current = false;
       setSubmitPhase("idle");
       return;

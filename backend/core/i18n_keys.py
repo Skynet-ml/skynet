@@ -125,7 +125,6 @@ class I18nKey(StrEnum):
     BUDGET_PENDING = 'budget.pending'
     BUDGET_PLAN_SHARE_ABOVE_REMAINDER = 'budget.plan_share_above_remainder'
     BUDGET_PLAN_SHARE_LIMIT_MISSING = 'budget.plan_share_limit_missing'
-    CALIBRATION_IN_PROGRESS = 'calibration.in_progress'
     CONNECTORS_EXPIRED = 'connectors.expired'
     CONNECTORS_FILE_UNSUPPORTED = 'connectors.file_unsupported'
     CONNECTORS_HF_DATASET_NOT_FOUND = 'connectors.hf_dataset_not_found'
