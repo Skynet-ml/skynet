@@ -558,11 +558,12 @@ def test_claude_merges_a_partial_rate_limit_event(tmp_path: Path) -> None:
     }
 
 
-def test_claude_reads_a_window_whose_reset_time_is_not_finite(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reset", [float("inf"), 10**400], ids=["infinity", "huge-int"])
+def test_claude_reads_a_window_whose_reset_time_is_not_finite(tmp_path: Path, reset: Any) -> None:
     """Keep the used percent and drop the reset time when the reset time is not a finite number."""
     event = {
         **CLAUDE_RATE_LIMIT,
-        "rate_limit_info": {"unifiedWindows": {"seven_day": {"utilization": 0.5, "resetsAt": float("inf")}}},
+        "rate_limit_info": {"unifiedWindows": {"seven_day": {"utilization": 0.5, "resetsAt": reset}}},
     }
     fake_cli(tmp_path, "claude", "\n".join(printing(item) for item in (event, CLAUDE_SUCCESS)))
     completion = cli_runners.run_claude("claude-haiku-4-5", "ping", None, local_settings(tmp_path), tmp_path)
@@ -589,6 +590,7 @@ def test_claude_without_a_rate_limit_event_has_no_plan_reading(tmp_path: Path) -
         {"unifiedWindows": {"seven_day": {"utilization": -0.1}}},
         {"unifiedWindows": {"seven_day": {"utilization": float("nan")}}},
         {"unifiedWindows": {"seven_day": {"utilization": float("inf")}}},
+        {"unifiedWindows": {"seven_day": {"utilization": 10**400}}},
     ],
 )
 def test_claude_skips_a_malformed_rate_limit_event(tmp_path: Path, info: Any) -> None:
@@ -639,6 +641,7 @@ def test_codex_pro_plan_reads_the_weekly_window(tmp_path: Path) -> None:
         {"primary": {"windowDurationMins": 10080}},
         {"primary": {"usedPercent": 9, "windowDurationMins": [10080]}},
         {"primary": {"usedPercent": float("nan"), "windowDurationMins": 10080}},
+        {"primary": {"usedPercent": 10**400, "windowDurationMins": 10080}},
     ],
 )
 def test_codex_skips_a_malformed_rate_limit_update(tmp_path: Path, limits: Any) -> None:

@@ -230,7 +230,12 @@ def _int(value: Any) -> int:
 
 def _finite(value: Any) -> bool:
     """Return whether ``value`` is a finite int or float (``json.loads`` accepts NaN and Infinity)."""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:  # An int too large for a float.
+        return False
 
 
 def _window(used_percent: Any, resets_at: Any) -> dict[str, Any] | None:
