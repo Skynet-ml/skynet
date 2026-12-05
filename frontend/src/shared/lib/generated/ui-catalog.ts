@@ -7495,7 +7495,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "planCalibration.models.label": "מודלים לכיול",
   "planCalibration.models.none": "לא מכויל",
   "planCalibration.models.rate": "מיליון טוקנים צורכים {percent} ממגבלת התוכנית.",
-  "planCalibration.models.rateBound": "מיליון טוקנים צורכים {percent} ממגבלת התוכנית. השיעור הזה מדויק עד כדי ±{bound}.",
+  "planCalibration.models.rateBound": "מיליון טוקנים צורכים {percent} ממגבלת התוכנית. הקצב הזה מדויק עד כדי ±{bound}.",
   "planCalibration.none": "אין עדיין כיול: ההרצה לומדת את הקצב תוך כדי.",
   "planCalibration.provider.none": "עדיין לא נמדד קצב.",
   "planCalibration.rate.model": "המגבלה השבועית של {cli} {limit}: מיליון טוקנים של {model} צורכים {percent} ממנה.",

@@ -107,10 +107,12 @@ export function formatRatePercent(value: number, locale: string): string {
   return new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 2 }).format(value / 100);
 }
 
-/** The rate to show for one model: its weekly rate, else its first; `null` when it has none. */
+/**
+ * The rate to show for one model: its weekly plan rate, or `null` when it has none.
+ * A model-limit rate is a share of another limit, so the row's plan-limit text would misstate it.
+ */
 export function modelRate(rates: readonly CalibrationRate[], cli: string, model: string): CalibrationRate | null {
-  const own = rates.filter((rate) => rate.cli === cli && rate.model === model);
-  return own.find((rate) => rate.limit === "weekly") ?? own[0] ?? null;
+  return rates.find((rate) => rate.cli === cli && rate.model === model && rate.limit === "weekly") ?? null;
 }
 
 /** Format a backend ISO time as a date and time, or `null` when it does not parse. */

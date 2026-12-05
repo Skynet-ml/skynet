@@ -4130,7 +4130,7 @@
   "planCalibration.models.label": "מודלים לכיול",
   "planCalibration.models.default": "ברירת מחדל",
   "planCalibration.models.rate": "מיליון טוקנים צורכים {percent} ממגבלת התוכנית.",
-  "planCalibration.models.rateBound": "מיליון טוקנים צורכים {percent} ממגבלת התוכנית. השיעור הזה מדויק עד כדי ±{bound}.",
+  "planCalibration.models.rateBound": "מיליון טוקנים צורכים {percent} ממגבלת התוכנית. הקצב הזה מדויק עד כדי ±{bound}.",
   "planCalibration.models.cost": "כיול צורך עד {points} נקודות מהתוכנית השבועית על המודל הזה.",
   "planCalibration.models.none": "לא מכויל",
   "planCalibration.inProgressToast": "כיול תוכנית רץ ב-Mac הזה. התחילו את ההרצה אחרי שהוא יסתיים.",
