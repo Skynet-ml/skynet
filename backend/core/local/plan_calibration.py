@@ -645,6 +645,22 @@ class _LimitTrack:
         """
         return 0.0 if self._prev is None else self._past_rise + self._prev[0] - self._first
 
+    def switch(self, source: str) -> None:
+        """Take later readings from another source, in a new segment so the two roundings never pair.
+
+        The rise stays continuous: the first reading of the new source counts
+        from the last reading of the old one, or from itself when lower.
+
+        Args:
+            source: ``inline`` or ``endpoint``.
+        """
+        if self._prev is not None and source != self.source:
+            self._past_rise += self._prev[0] - self._first
+            self._start = self._prev[0]
+            self._prev = None
+            self.segments.append([])
+        self.source = source
+
     def observe(self, used: float, resets_at: int | None, low: np.ndarray, high: np.ndarray, source: str) -> None:
         """Fold one reading taken somewhere between two cumulative token counts.
 
@@ -1073,6 +1089,7 @@ def measure_model(
     cum = np.zeros(len(KINDS))
     call_weights: dict[str, float] = {}
     failed_reads = 0
+    heard: dict[str, datetime] = {}
     max_seconds = MAX_PAIR_SECONDS_BY_CLI.get(cli, MAX_PAIR_SECONDS)
     started = last_read = clock()
     probes = list(_PROBES)
@@ -1112,7 +1129,15 @@ def measure_model(
         inline = _inline_readings(usages, clock().timestamp())
         for limit, (used, resets_at) in inline.items():
             tracks.setdefault(limit, _LimitTrack(step)).observe(used, resets_at, low, cum, "inline")
-        needed = [limit for limit in limits if limit not in inline and tracks[limit].source != "inline"]
+            heard[limit] = clock()
+        # An inline limit whose readings stop falls back to the endpoint, so a
+        # missing reading counts as a failed read and its rise still caps the model.
+        needed = [
+            limit
+            for limit in limits
+            if limit not in inline
+            and (tracks[limit].source != "inline" or (clock() - heard[limit]).total_seconds() >= READ_INTERVAL_SECONDS)
+        ]
         if needed and (clock() - last_read).total_seconds() >= READ_INTERVAL_SECONDS:
             quota = read_quotas().get(cli)
             last_read = clock()
@@ -1128,6 +1153,7 @@ def measure_model(
             for limit, reading in readings.items():
                 if reading is not None:
                     resets_at = bounded_resets_at(_epoch(reading.get("resets_at")), now)
+                    tracks[limit].switch("endpoint")
                     tracks[limit].observe(reading["used_percent"], resets_at, cum, cum, "endpoint")
         found = _best_pair([probe_edges()], weights)
         if found is not None and found[1] <= TARGET_ERROR:
@@ -1142,7 +1168,7 @@ def measure_model(
 
 
 def _rate_entries(cli: str, measured: _Measured, ratios: Mapping[str, float]) -> list[dict[str, Any]]:
-    """Build the saved rates of one measured model, with the CLI's fitted ratios.
+    """Build the saved rates of one measured model, each with the CLI's fitted ratios.
 
     Args:
         cli: The CLI.
@@ -1167,6 +1193,9 @@ def _rate_entries(cli: str, measured: _Measured, ratios: Mapping[str, float]) ->
                 "percent_per_million_tokens": round(found[0] * 1_000_000, 6),
                 "measured_at": measured.measured_at,
                 "method": KINDS_METHOD,
+                # The scale counts output-equivalent tokens under these ratios;
+                # a later calibration may refit the CLI's ratios without this model.
+                "kind_ratios": dict(ratios),
                 "error_bound": round(max(found[1], measured.probe_bound), 6),
                 "points_spent": round(points, 4),
                 "resets_at": measured.tracks[limit].resets_at,

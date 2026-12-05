@@ -630,6 +630,42 @@ def test_a_fallback_over_mixed_methods_seeds_a_total_rate_that_draws_at_least_as
     )
 
 
+def test_matching_rates_of_mixed_methods_or_ratios_seed_a_total_rate_that_draws_at_least_as_much(tmp_path) -> None:
+    """Two run models with a kinds scale and a total rate do not compare; neither do scales of other ratios."""
+    settings = _settings(tmp_path)
+    models = ["openai/gpt-5.5", "openai/gpt-5.4"]
+    heavy = {**_RATIOS, "cache_write": 1.25}
+    _calibrated_rates(
+        settings,
+        [
+            {"model": "openai/gpt-5.5", "percent_per_million_tokens": 500.0, "method": "kinds"},
+            {"model": "openai/gpt-5.4", "percent_per_million_tokens": 200.0},
+        ],
+        _RATIOS,
+    )
+
+    # The kinds scale alone would meter the total model's cache reads 20 times low.
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", models) == (pytest.approx(5e-4), None)
+
+    _calibrated_rates(
+        settings,
+        [
+            {"model": "openai/gpt-5.5", "percent_per_million_tokens": 500.0, "method": "kinds"},
+            {"model": "openai/gpt-5.4", "percent_per_million_tokens": 450.0, "method": "kinds", "kind_ratios": heavy},
+        ],
+        _RATIOS,
+    )
+
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", models) == (
+        pytest.approx(450.0 * 1.25 / 1_000_000),
+        None,
+    )
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.4"]) == (
+        pytest.approx(4.5e-4),
+        heavy,
+    )
+
+
 def test_a_fallback_over_one_method_keeps_the_highest_rate_and_its_ratios(tmp_path) -> None:
     """With no model match and only kinds rates, the highest rate wins with the CLI's ratios."""
     settings = _settings(tmp_path)
