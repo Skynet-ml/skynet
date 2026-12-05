@@ -266,14 +266,7 @@ export function ScheduleCalendar({
       </div>
 
       <p className="mt-3 min-h-5 truncate text-xs text-muted-foreground" aria-live="polite">
-        {readout ??
-          msg(
-            hourly
-              ? "continuous_tab.schedule.calendar.hint.hourly"
-              : value.frequency === "monthly"
-                ? "continuous_tab.schedule.calendar.hint.monthly"
-                : "continuous_tab.schedule.calendar.hint.weekly",
-          )}
+        {readout ?? (hourly ? msg("continuous_tab.schedule.calendar.hint.hourly") : null)}
       </p>
     </div>
   );

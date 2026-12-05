@@ -825,16 +825,22 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
     cursor: pointer;
     transition:
       color 100ms,
-      background-color 100ms,
-      transform 100ms;
+      background-color 100ms;
   }
   .close-button:hover {
     color: var(--foreground);
     background-color: var(--accent);
-    transform: scale(1.08);
     cursor: pointer;
   }
-  .close-button:active {
+  /* Only the glyph scales: a button that shrinks under the pointer can move
+     its edge off the pointer between press and release and drop the click. */
+  .close-button svg {
+    transition: transform 100ms;
+  }
+  .close-button:hover svg {
+    transform: scale(1.08);
+  }
+  .close-button:active svg {
     transform: scale(0.9);
   }
   .close-button:focus-visible {

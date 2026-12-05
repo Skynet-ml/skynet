@@ -21,6 +21,8 @@ import {
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
+import type { Icon } from "@/shared/ui/icons";
+import { InfoRows } from "@/shared/ui/info-rows";
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import {
@@ -165,7 +167,7 @@ function retention(model: CatalogModel): string {
 /** One info icon per row; its tooltip holds price, context, vision, retention, score and speed. */
 function ModelDetailsTip({ model }: { model: CatalogModel }) {
   const unknown = msg("submit.modelpicker.speed.unknown");
-  const rows: Array<[React.ElementType, string, string]> = [
+  const rows: Array<[Icon, string, string]> = [
     [ArrowDown, msg("submit.modelpicker.detail.input"), perMillion(model.input_cost_per_token)],
     [ArrowUp, msg("submit.modelpicker.detail.output"), perMillion(model.output_cost_per_token)],
     [
@@ -215,17 +217,7 @@ function ModelDetailsTip({ model }: { model: CatalogModel }) {
       <span className="mb-1 block text-center font-medium" dir="ltr">
         {model.display_name || model.label}
       </span>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-        {rows.map(([Icon, term, value]) => (
-          <React.Fragment key={term}>
-            <dt className="flex items-center gap-1.5 opacity-70">
-              <Icon className="size-3 shrink-0" aria-hidden="true" />
-              {term}
-            </dt>
-            <dd className="tabular-nums">{value}</dd>
-          </React.Fragment>
-        ))}
-      </dl>
+      <InfoRows rows={rows.map(([icon, label, value]) => ({ icon, label, value }))} />
     </RowIconTip>
   );
 }

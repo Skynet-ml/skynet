@@ -2,14 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  SCHEDULE_DAYS,
-  SCHEDULE_KEYS,
   formatDate,
   formatRatePercent,
   formatWhen,
   lastMeasuredAt,
-  scheduleDays,
-  scheduleValue,
   type CalibrationRate,
 } from "./calibration.ts";
 
@@ -19,23 +15,6 @@ const rate = (measured_at: string): CalibrationRate => ({
   model: "opus",
   percent_per_million_tokens: 0.35,
   measured_at,
-});
-
-void describe("schedule values", () => {
-  void it("maps each schedule choice to a segment and back", () => {
-    for (const days of SCHEDULE_DAYS) {
-      const value = scheduleValue(days);
-      assert.ok(value);
-      assert.ok(SCHEDULE_KEYS[value]);
-      assert.equal(scheduleDays(value), days);
-    }
-  });
-
-  void it("turns off as null and matches no segment for an unknown day count", () => {
-    assert.equal(scheduleValue(null), "off");
-    assert.equal(scheduleDays("off"), null);
-    assert.equal(scheduleValue(3), null);
-  });
 });
 
 void describe("lastMeasuredAt", () => {

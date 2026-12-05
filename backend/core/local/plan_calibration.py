@@ -49,12 +49,13 @@ from typing import Any, Protocol
 
 from ..billing.cli_dispatch import CliDispatcher
 from ..config import Settings
+from ..worker.continuous_schedule import ScheduleRule, next_runs
 from . import calibration_state
 from .calibration_state import RUNNING, calibrator_bypass, locked, read_state, state_path, write_state
 from .cli_catalog import CLI_MODELS
 from .cli_probe import CLI_IDS, cli_binary, probe_clis
 from .cli_quota import clear_quota_cache, read_cli_quotas
-from .cli_sessions import CliSessions
+from .cli_sessions import CLAUDE, CliSessions
 from .plan_share import MODEL_LIMIT_PREFIX, WEEKLY_LIMIT, call_counts, limit_reading
 
 logger = logging.getLogger(__name__)
@@ -68,22 +69,31 @@ FAILED = "failed"
 # percent reading cost up to 2 % of a weekly limit; 8M tokens covers that
 # on the plans seen so far without letting one pair drain a plan.
 MAX_PAIR_TOKENS = 8_000_000
-# One pair may run at most this long. Four CLI calls in flight spend about
-# 5-6M tokens an hour, so the time bound usually ends a slow pair first.
+# One pair may run at most this long. On 2026-12-04 two calls in flight spent
+# about 0.4M tokens an hour on Codex and 0.7M on Claude, so the time bound
+# usually ends a slow pair first.
 MAX_PAIR_SECONDS = 45 * 60
+# Codex Pro moved its whole-percent weekly reading about 1 point per 1.4M
+# tokens on 2026-12-04, so two ticks need about two hours at 1.4M tokens an
+# hour. The point budget still caps what the pair spends.
+MAX_PAIR_SECONDS_BY_CLI = {"codex": 3 * 60 * 60}
 # Calls run in parallel batches; the quota is read only between batches, so
-# no call is in flight when a reading is taken.
-CALLS_IN_FLIGHT = 4
+# no call is in flight when a reading is taken. Two in flight moved Codex
+# only 1 point in 45 minutes, too few for two ticks.
+CALLS_IN_FLIGHT = 8
 # Claude's usage endpoint answers 429 to bursts of reads.
 READ_INTERVAL_SECONDS = 20.0
 # Without readings no rate can come, so a pair stops after this many failed
 # reads in a row instead of spending to the token or time bound.
 MAX_FAILED_READS = 3
+# A pair stops once any limit it counts against reads this many points above
+# its start reading, so one calibration spends at most this much of a plan.
+# Two ticks of an integer reading need 1-2 points, so 4 leaves room for one
+# slower limit without draining the faster one.
+MAX_PAIR_RISE_POINTS = 4.0
 WATCHDOG_INTERVAL_SECONDS = 0.25
 KILL_GRACE_SECONDS = 5.0
 SCHEDULER_POLL_SECONDS = 60.0
-MIN_INTERVAL_DAYS = 1
-MAX_INTERVAL_DAYS = 30
 _CALL_ROLE = "agent"
 _PROMPT = (
     "Calibration request {nonce}. Write 300 numbered, distinct sentences about "
@@ -149,6 +159,47 @@ def _utc_now() -> datetime:
         An aware ``datetime``.
     """
     return datetime.now(UTC)
+
+
+def schedule_rule(state: Mapping[str, Any]) -> ScheduleRule | None:
+    """Read the stored repeat rule.
+
+    A state saved before rules existed holds only ``interval_days``; it reads
+    as a daily rule every that many days, at the rule's default time in UTC.
+
+    Args:
+        state: The calibration state.
+
+    Returns:
+        The rule, or ``None`` when the calibration does not repeat.
+    """
+    stored = state.get("schedule")
+    if isinstance(stored, dict):
+        return ScheduleRule.model_validate(stored)
+    days = state.get("interval_days")
+    if isinstance(days, int) and days > 0:
+        return ScheduleRule(frequency="daily", every=min(days, 30))
+    return None
+
+
+def next_run_at(state: Mapping[str, Any], after: datetime) -> str | None:
+    """Return the next scheduled calibration strictly after ``after``.
+
+    Args:
+        state: The calibration state with its rule and ``schedule_set_at``.
+        after: Reference time.
+
+    Returns:
+        An ISO time, or ``None`` when the calibration does not repeat.
+    """
+    rule = schedule_rule(state)
+    if rule is None:
+        return None
+    set_at = state.get("schedule_set_at")
+    # The rule counts "every N" from the day it was saved, as a rerun counts from its plan's start.
+    anchor = datetime.fromisoformat(set_at) if isinstance(set_at, str) else after
+    runs = next_runs(rule, after, anchor=anchor)
+    return runs[0].isoformat() if runs else None
 
 
 def _pid_path(pid: int) -> str | None:
@@ -570,26 +621,29 @@ def measure_pair(
     """
     quota = read_quotas().get(cli)
     edges = [_Edge(limit) for limit in _model_limits(quota, cli, model)]
+    start_used: dict[str, float] = {}
     for edge in edges:
         reading = limit_reading(quota, edge.limit)
         if reading is None:
             logger.info("Plan calibration: %s %s has no start reading for %s", cli, model, edge.limit)
             return [], False
+        start_used[edge.limit] = reading["used_percent"]
         edge.update(reading["used_percent"], 0)
     tokens = 0
     failed_reads = 0
+    max_seconds = MAX_PAIR_SECONDS_BY_CLI.get(cli, MAX_PAIR_SECONDS)
     started = last_read = clock()
     while not all(edge.rate is not None for edge in edges):
         if cancelled.is_set():
             raise CalibrationCancelledError
-        if tokens >= MAX_PAIR_TOKENS or (clock() - started).total_seconds() >= MAX_PAIR_SECONDS:
+        if tokens >= MAX_PAIR_TOKENS or (clock() - started).total_seconds() >= max_seconds:
             break
         tokens += _batch(call, cli, model)
         if (clock() - last_read).total_seconds() < READ_INTERVAL_SECONDS:
             continue
         quota = read_quotas().get(cli)
         last_read = clock()
-        readings = {edge.limit: limit_reading(quota, edge.limit) for edge in edges if edge.rate is None}
+        readings = {edge.limit: limit_reading(quota, edge.limit) for edge in edges}
         failed_reads = failed_reads + 1 if None in readings.values() else 0
         if failed_reads >= MAX_FAILED_READS:
             break
@@ -597,6 +651,12 @@ def measure_pair(
             reading = readings.get(edge.limit)
             if reading is not None:
                 edge.update(reading["used_percent"], tokens)
+        if any(
+            reading is not None and reading["used_percent"] - start_used[limit] >= MAX_PAIR_RISE_POINTS
+            for limit, reading in readings.items()
+        ):
+            logger.info("Plan calibration: %s %s reached the %s point budget", cli, model, MAX_PAIR_RISE_POINTS)
+            break
     measured_at = clock().isoformat()
     rates = [
         {
@@ -641,7 +701,9 @@ def _dispatch_caller(settings: Settings) -> CliCaller:
         Raises:
             CalibrationCallError: When the CLI does not answer 200.
         """
-        pinned = settings.model_copy(update={"cli_fallback_order": ""})
+        # The user's CLI pool (``cli_max_concurrency``, 2 by default) would run
+        # only part of each batch at once.
+        pinned = settings.model_copy(update={"cli_fallback_order": "", "cli_max_concurrency": CALLS_IN_FLIGHT})
         dispatcher = CliDispatcher(None, cli, model, _CALL_ROLE, pinned)  # type: ignore[arg-type]
         result = dispatcher.dispatch(
             "/chat/completions", {"model": model, "messages": [{"role": "user", "content": prompt}]}
@@ -803,7 +865,13 @@ class PlanCalibrator:
         ]
         procs = self._deps.lister()
         sessions = self._deps.sessions
+        # This backend's own CLI children are quota probes or the active runs' calls, not
+        # user sessions: the preview leaves them out, and the sweep still stops them.
+        own_pid = os.getpid() if self._deps.own_pid is None else self._deps.own_pid
+        own = _descendants(procs, {own_pid})
         for proc, cli in self._quiet_mode().victims(procs):
+            if proc.pid in own:
+                continue
             summary = sessions.summary(cli, _family(procs, proc.pid)) if sessions is not None else None
             items.append({"kind": "cli_process", "label": cli, "pid": proc.pid, "session": summary})
         if sessions is not None:
@@ -833,6 +901,26 @@ class PlanCalibrator:
                 return sessions.chat(cli, _family(procs, pid))
         return None
 
+    def claude_session_id(self, pid: int) -> str | None:
+        """Find the Claude session id of one CLI process that quiet mode would stop.
+
+        Args:
+            pid: The CLI process id from :meth:`would_stop`.
+
+        Returns:
+            The session id, or ``None`` when the pid is not a Claude stop,
+            has no session or no finder is set.
+        """
+        sessions = self._deps.sessions
+        if sessions is None:
+            return None
+        procs = self._deps.lister()
+        for proc, cli in self._quiet_mode().victims(procs):
+            if proc.pid == pid and cli == CLAUDE:
+                session = sessions.locate(cli, _family(procs, pid))
+                return session.session_id if session is not None else None
+        return None
+
     def status(self) -> dict[str, Any]:
         """Build the status view.
 
@@ -844,7 +932,7 @@ class PlanCalibrator:
             "status": state.get("status") or IDLE,
             "started_at": state.get("started_at"),
             "finished_at": state.get("finished_at"),
-            "interval_days": state.get("interval_days"),
+            "schedule": None if (rule := schedule_rule(state)) is None else rule.model_dump(),
             "next_run_at": state.get("next_run_at"),
             "rates": list(state.get("rates") or []),
             "would_stop": self.would_stop(),
@@ -869,8 +957,8 @@ class PlanCalibrator:
                 if state.get("status") == RUNNING:
                     raise CalibrationBusyError
                 state.update(status=RUNNING, run_id=run_id, started_at=now.isoformat(), finished_at=None)
-                if state.get("interval_days"):
-                    state["next_run_at"] = (now + timedelta(days=int(state["interval_days"]))).isoformat()
+                if schedule_rule(state) is not None:
+                    state["next_run_at"] = next_run_at(state, now)
                 write_state(path, state)
             self._cancel = threading.Event()
             self._thread = threading.Thread(
@@ -892,19 +980,20 @@ class PlanCalibrator:
                 state.update(status=IDLE, finished_at=self._deps.clock().isoformat())
                 write_state(path, state)
 
-    def set_schedule(self, interval_days: int | None) -> None:
-        """Store the repeat interval; the first scheduled run is one interval from now.
+    def set_schedule(self, rule: ScheduleRule | None) -> None:
+        """Store the repeat rule; the first scheduled run is the rule's next time after now.
 
         Args:
-            interval_days: Days between calibrations, or ``None`` to stop repeating.
+            rule: The same rule a scheduled optimization rerun uses, or ``None`` to stop repeating.
         """
         path = self._path()
+        now = self._deps.clock()
         with locked(path):
             state = read_state(path)
-            state["interval_days"] = interval_days
-            state["next_run_at"] = (
-                None if interval_days is None else (self._deps.clock() + timedelta(days=interval_days)).isoformat()
-            )
+            state.pop("interval_days", None)
+            state["schedule"] = None if rule is None else rule.model_dump()
+            state["schedule_set_at"] = now.isoformat()
+            state["next_run_at"] = next_run_at(state, now)
             write_state(path, state)
 
     def stop(self) -> None:
@@ -1062,7 +1151,7 @@ class CalibrationScheduler:
             return False
         state = read_state(path)
         due = state.get("next_run_at")
-        if not state.get("interval_days") or not isinstance(due, str) or state.get("status") == RUNNING:
+        if schedule_rule(state) is None or not isinstance(due, str) or state.get("status") == RUNNING:
             return False
         try:
             if datetime.fromisoformat(due) > self._clock():

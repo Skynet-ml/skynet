@@ -3,6 +3,7 @@
 import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
+import type { ScheduleRule } from "@/shared/types/continuous";
 import { CALIBRATION_POLL_MS, type CalibrationState, type CliSessionChat } from "../lib/calibration";
 
 // The last state, kept across mounts, so the Budget step and Settings show it at once.
@@ -34,6 +35,12 @@ export async function fetchCliSessionChat(pid: number): Promise<CliSessionChat> 
   return (await res.json()) as CliSessionChat;
 }
 
+/** Open a Claude CLI session that a start stops in the Claude app; the backend finds it by pid only. */
+export async function openCliSession(pid: number): Promise<boolean> {
+  const res = await fetchWithAuthRetry(url(`/sessions/${pid}/open`), { method: "POST" });
+  return res.ok;
+}
+
 /** Stop the running calibration. */
 export async function cancelCalibration(): Promise<boolean> {
   const res = await fetchWithAuthRetry(url("/cancel"), { method: "POST" });
@@ -41,11 +48,11 @@ export async function cancelCalibration(): Promise<boolean> {
 }
 
 /** Set how often the calibration runs again; `null` turns the schedule off. */
-export async function setCalibrationSchedule(intervalDays: number | null): Promise<boolean> {
+export async function setCalibrationSchedule(rule: ScheduleRule | null): Promise<boolean> {
   const res = await fetchWithAuthRetry(url("/schedule"), {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ interval_days: intervalDays }),
+    body: JSON.stringify({ schedule: rule }),
   });
   return res.ok;
 }
