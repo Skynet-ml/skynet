@@ -1069,8 +1069,7 @@ def test_a_schedule_saved_after_a_manual_start_skips_the_rest_of_that_day(tmp_pa
     assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 10, 0, tzinfo=UTC).isoformat()
 
 
-@pytest.mark.parametrize("end", ["recover", "cancel"])
-def test_a_run_that_ends_after_midnight_moves_the_next_run_past_its_finish_day(tmp_path: Path, end: str) -> None:
+def test_a_run_that_ends_after_midnight_moves_the_next_run_past_its_finish_day(tmp_path: Path) -> None:
     """A run that crosses midnight leaves no scheduled run on the day it ended."""
     settings = _settings(tmp_path)
     clock = FakeClock(datetime(2026, 12, 2, 2, 0, tzinfo=UTC), step=0.0)
@@ -1088,12 +1087,34 @@ def test_a_run_that_ends_after_midnight_moves_the_next_run_past_its_finish_day(t
         },
     )
 
-    if end == "recover":
-        assert recover_stale(settings, clock) is True
-    else:
-        calibrator.cancel()
+    calibrator.cancel()
 
     assert read_state(path)["next_run_at"] == datetime(2026, 12, 3, 9, 0, tzinfo=UTC).isoformat()
+
+
+def test_a_restart_days_after_a_stopped_run_keeps_the_stored_next_run(tmp_path: Path) -> None:
+    """The boot time is not when the run stopped, so recovery keeps the slot that start() set and it still runs."""
+    settings = _settings(tmp_path)
+    boot = datetime(2026, 12, 4, 8, 0, tzinfo=UTC)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    stored = datetime(2026, 12, 2, 9, 0, tzinfo=UTC).isoformat()
+    write_state(
+        path,
+        {
+            "status": "running",
+            "schedule": ScheduleRule(frequency="daily", time="09:00", timezone="UTC").model_dump(),
+            "started_at": datetime(2026, 12, 1, 9, 0, tzinfo=UTC).isoformat(),
+            "next_run_at": stored,
+        },
+    )
+
+    assert recover_stale(settings, FakeClock(boot, step=0.0)) is True
+
+    state = read_state(path)
+    assert state["status"] == "failed"
+    assert state["next_run_at"] == stored
 
 
 def test_a_stored_schedule_holds_at_most_one_calibration_a_day(tmp_path: Path) -> None:

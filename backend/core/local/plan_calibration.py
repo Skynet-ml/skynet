@@ -833,7 +833,8 @@ def recover_stale(settings: Settings, clock: Clock = _utc_now) -> bool:
         state = read_state(path)
         if state.get("status") != RUNNING:
             return False
-        _end_run(state, FAILED, clock())
+        # The boot time is not when the run stopped, so the next run that start() set stays as it is.
+        state.update(status=FAILED, finished_at=clock().isoformat())
         write_state(path, state)
     logger.warning("Plan calibration: a restart interrupted a calibration; it is marked failed")
     return True
