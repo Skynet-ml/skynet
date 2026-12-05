@@ -727,6 +727,39 @@ def test_a_good_read_resets_the_failed_read_count(monkeypatch: pytest.MonkeyPatc
     assert [entry["limit"] for entry in cli_rates("claude", [measured], {})[0]] == ["weekly"]
 
 
+def test_a_measured_limit_that_drops_out_of_the_reads_is_not_a_failed_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Once a limit has two edges, its missing reading does not end the model before the cache probe."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    plan = ScriptedPlan(inline=True)
+    plan.model = ("Sonnet", 10.0, 150_000.0)
+    seen: set[float] = set()
+    dropped = 0
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Leave the model limit out of every read after three rises, which give it two edges.
+
+        Returns:
+            The plan's quotas.
+        """
+        nonlocal dropped
+        quotas = plan.quotas()
+        if len(seen) >= 4:
+            quotas["claude"]["models"] = []
+            dropped += 1
+        else:
+            seen.add(quotas["claude"]["models"][0]["used_percent"])
+        return quotas
+
+    measured = _measure(plan, read_quotas=read)
+    rates, _, complete = cli_rates("claude", [measured], plan_calibration.PRIOR_RATIOS["claude"])
+
+    assert dropped > plan_calibration.MAX_FAILED_READS
+    assert len(measured.tracks["model:Sonnet"].segments[-1]) >= 2
+    assert "cache" in {kind for kind, _ in plan.calls}
+    assert complete is True
+    assert {entry["limit"] for entry in rates} == {"weekly", "model:Sonnet"}
+
+
 def test_inconclusive_calibration_keeps_the_old_rates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The final status is inconclusive and a pair without a new rate keeps its saved one."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
