@@ -70,7 +70,7 @@ from ..local.cli_probe import cli_binary, codex_subscription_login, read_cli_lim
 from ..service_gateway.optimization.blackbox import harness_bridge
 from ..worker.host_agent_shim import INSTRUCTIONS_FILES, excluded_path
 from .cli_dispatch import estimate_list_usd, metered_call, model_list_prices, usage_list_usd
-from .cli_runners import limit_error
+from .cli_runners import claude_cache_writes, limit_error
 from .codex_auth_proxy import CodexAuthProxy, jwt_claims, placeholder_login, real_account
 from .model_dispatch import ModelHTTPResult
 from .model_gateway import ROUTE_KEY, ModelGateway
@@ -1063,11 +1063,11 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
     Returns:
         ``(text, usage, error)``. ``usage`` has ``prompt_tokens`` (cache
         tokens included), ``completion_tokens``, ``cache_read_tokens``,
-        ``cache_write_tokens`` and ``model_ms``; ``error`` is the CLI's own
+        ``cache_write_5m_tokens``, ``cache_write_1h_tokens`` and ``model_ms``; ``error`` is the CLI's own
         failure message, or None.
     """
     text, error = "", None
-    prompt_tokens = completion_tokens = cache_read = cache_write = 0
+    prompt_tokens = completion_tokens = cache_read = write_5m = write_1h = 0
     model_ms: int | None = None
     documents = _json_documents(stdout)
     if cli == "codex":
@@ -1098,8 +1098,8 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         text = str(result.get("result") or "")
         usage = result.get("usage") or {}
         cache_read = int(usage.get("cache_read_input_tokens") or 0)
-        cache_write = int(usage.get("cache_creation_input_tokens") or 0)
-        prompt_tokens = int(usage.get("input_tokens") or 0) + cache_read + cache_write
+        write_5m, write_1h = claude_cache_writes(usage)
+        prompt_tokens = int(usage.get("input_tokens") or 0) + cache_read + write_5m + write_1h
         completion_tokens = int(usage.get("output_tokens") or 0)
         duration = result.get("duration_api_ms", result.get("duration_ms"))
         model_ms = int(duration) if isinstance(duration, int | float) else None
@@ -1109,7 +1109,8 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "cache_read_tokens": cache_read,
-        "cache_write_tokens": cache_write,
+        "cache_write_5m_tokens": write_5m,
+        "cache_write_1h_tokens": write_1h,
         "model_ms": model_ms,
     }
     return text, usage_block, error
@@ -1713,7 +1714,8 @@ def bind_host_agent(
                     "prompt_tokens": usage["prompt_tokens"],
                     "completion_tokens": usage["completion_tokens"],
                     "cache_read_tokens": usage.get("cache_read_tokens", 0),
-                    "cache_write_tokens": usage.get("cache_write_tokens", 0),
+                    "cache_write_5m_tokens": usage.get("cache_write_5m_tokens", 0),
+                    "cache_write_1h_tokens": usage.get("cache_write_1h_tokens", 0),
                 },
                 "latency_ms": usage["model_ms"],
             }

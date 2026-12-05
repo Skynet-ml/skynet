@@ -515,8 +515,32 @@ def test_turn_usage_keeps_the_cache_split() -> None:
     codex_usage = host_agent.parse_cli_output("codex", codex)[1]
     claude_usage = host_agent.parse_cli_output("claude", claude)[1]
 
-    assert [codex_usage[key] for key in ("prompt_tokens", "cache_read_tokens", "cache_write_tokens")] == [100, 60, 0]
-    assert [claude_usage[key] for key in ("prompt_tokens", "cache_read_tokens", "cache_write_tokens")] == [40, 30, 8]
+    keys = ("prompt_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens")
+    assert [codex_usage[key] for key in keys] == [100, 60, 0, 0]
+    # With no lifetime split, the total counts as 1-hour writes, as for a CLI dispatcher call.
+    assert [claude_usage[key] for key in keys] == [40, 30, 0, 8]
+
+
+@pytest.mark.parametrize(
+    ("creation", "expected_usd"),
+    [
+        ({"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1000}, 0.002),
+        ({"ephemeral_5m_input_tokens": 400, "ephemeral_1h_input_tokens": 600}, 0.0017),
+        (None, 0.002),
+    ],
+)
+def test_claude_turn_prices_1h_cache_writes_at_the_1h_rate(creation: dict | None, expected_usd: float) -> None:
+    """A Claude host turn's 1-hour cache writes cost 2x input at the meter, not the 5-minute rate (SKY-1144)."""
+    usage: dict = {"input_tokens": 0, "cache_creation_input_tokens": 1000, "output_tokens": 0}
+    if creation is not None:
+        usage["cache_creation"] = creation
+    stdout = json.dumps({"type": "result", "subtype": "success", "result": "done", "usage": usage})
+    prices = TokenPrices(prompt=1e-6, completion=1e-5, cache_read=1e-7, cache_write=1.25e-6)
+
+    turn_usage = host_agent.parse_cli_output("claude", stdout)[1]
+
+    cost = cli_dispatch.usage_list_usd("anthropic/claude-sonnet-4.5", turn_usage, prices)
+    assert float(cost) == pytest.approx(expected_usd)
 
 
 @pytest.mark.parametrize(
