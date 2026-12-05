@@ -500,6 +500,36 @@ def test_a_good_read_resets_the_failed_read_count(monkeypatch: pytest.MonkeyPatc
     assert [rate["limit"] for rate in rates] == ["weekly"]
 
 
+def test_a_measured_limit_that_drops_out_of_the_reads_is_not_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a limit has its rate, its missing reading does not end the pair while another limit runs."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    plan = ScriptedPlan(weekly=(40, 1_000, 700))
+    plan.model = ("Sonnet", 10, 4_000, 800)
+    weekly_done = False
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Leave the weekly window out of every read after the one that gives its rate.
+
+        Returns:
+            The plan's quotas.
+        """
+        nonlocal weekly_done
+        quotas = plan.quotas()
+        if weekly_done:
+            quotas["claude"]["windows"] = []
+        weekly_done = weekly_done or quotas["claude"]["windows"][0]["used_percent"] >= 42
+        return quotas
+
+    rates, conclusive = measure_pair(
+        "claude", CLAUDE_MODEL, call=plan.call, read_quotas=read, clock=FakeClock(), cancelled=threading.Event()
+    )
+
+    assert conclusive is True
+    assert {rate["limit"] for rate in rates} == {"weekly", "model:Sonnet"}
+
+
 def test_inconclusive_calibration_keeps_the_old_rates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The final status is inconclusive and a pair without a new rate keeps its saved one."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
@@ -1002,6 +1032,28 @@ def test_schedule_starts_a_calibration_when_due(tmp_path: Path, monkeypatch: pyt
     assert state["status"] == "done"
     assert state["next_run_at"] == datetime(2026, 12, 4, 9, 0, tzinfo=UTC).isoformat()
     assert scheduler.tick() is False
+
+
+def test_a_stored_schedule_holds_at_most_one_calibration_a_day(tmp_path: Path) -> None:
+    """Single-check changes move to the rule's time, and past ones are dropped, so no date runs twice."""
+    settings = _settings(tmp_path)
+    calibrator = fake_calibrator(settings, clock=FakeClock(step=0.0))
+
+    calibrator.set_schedule(
+        ScheduleRule(
+            frequency="daily",
+            time="09:00",
+            timezone="UTC",
+            extra=["2026-12-05T10:00", "2026-12-05T11:00", "2026-11-01T10:00"],
+            skip=["2026-12-06T08:00"],
+        )
+    )
+
+    path = state_path(settings)
+    assert path is not None
+    stored = read_state(path)["schedule"]
+    assert stored["extra"] == ["2026-12-05T09:00"]
+    assert stored["skip"] == ["2026-12-06T09:00"]
 
 
 def test_a_saved_interval_reads_as_a_daily_rule() -> None:

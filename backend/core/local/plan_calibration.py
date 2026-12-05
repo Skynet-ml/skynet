@@ -49,7 +49,7 @@ from typing import Any, Protocol
 
 from ..billing.cli_dispatch import CliDispatcher
 from ..config import Settings
-from ..worker.continuous_schedule import ScheduleRule, next_runs
+from ..worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs
 from . import calibration_state
 from .calibration_state import RUNNING, calibrator_bypass, locked, read_state, state_path, write_state
 from .cli_catalog import CLI_MODELS
@@ -554,6 +554,29 @@ class _Edge:
             self.last = used
 
 
+def _once_a_day(rule: ScheduleRule, now: datetime) -> ScheduleRule:
+    """Put every single-check change at the rule's own time, so a date holds at most one calibration.
+
+    A calendar click adds or skips a slot at the time the rule had then. A
+    later time change would leave that slot beside the repeat's run, and a
+    second quiet mode on the same day stops the user's CLI sessions again.
+
+    Args:
+        rule: A rule that is not hourly.
+        now: Current time; slots before it are dropped.
+
+    Returns:
+        The rule with past slots dropped and every slot at ``rule.time``.
+    """
+    moved = rule.model_copy(
+        update={
+            "skip": sorted({f"{slot[:10]}T{rule.time}" for slot in rule.skip}),
+            "extra": sorted({f"{slot[:10]}T{rule.time}" for slot in rule.extra}),
+        }
+    )
+    return drop_past_slots(moved, now)
+
+
 def _model_limits(quota: Mapping[str, Any] | None, cli: str, model: str) -> list[str]:
     """Return the limits one model's calls count against.
 
@@ -644,7 +667,9 @@ def measure_pair(
         quota = read_quotas().get(cli)
         last_read = clock()
         readings = {edge.limit: limit_reading(quota, edge.limit) for edge in edges}
-        failed_reads = failed_reads + 1 if None in readings.values() else 0
+        # A limit that already has its rate may drop out of the output; only an open limit's miss is a failed read.
+        missed = any(readings[edge.limit] is None for edge in edges if edge.rate is None)
+        failed_reads = failed_reads + 1 if missed else 0
         if failed_reads >= MAX_FAILED_READS:
             break
         for edge in edges:
@@ -1002,7 +1027,7 @@ class PlanCalibrator:
         with locked(path):
             state = read_state(path)
             state.pop("interval_days", None)
-            state["schedule"] = None if rule is None else rule.model_dump()
+            state["schedule"] = None if rule is None else _once_a_day(rule, now).model_dump()
             state["schedule_set_at"] = now.isoformat()
             state["next_run_at"] = next_run_at(state, now)
             write_state(path, state)

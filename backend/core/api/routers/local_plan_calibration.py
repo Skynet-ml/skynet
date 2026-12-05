@@ -243,13 +243,17 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
             user: The signed-in local user.
 
         Raises:
-            HTTPException: 404 when the pid is not a Claude stop or has no session.
+            HTTPException: 404 when the pid is not a Claude stop or has no
+                session; 502 when no app opens the link.
         """
         del user
         session_id = calibrator.claude_session_id(pid)
         if session_id is None:
             raise HTTPException(status_code=404)
-        # The Claude app's resume link imports a CLI session by its id.
-        open_url(f"claude://resume?session={session_id}")
+        try:
+            # The Claude app's resume link imports a CLI session by its id.
+            open_url(f"claude://resume?session={session_id}")
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise HTTPException(status_code=502) from exc
 
     return router
