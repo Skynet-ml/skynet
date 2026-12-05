@@ -571,6 +571,25 @@ void describe("PlanCalibrationView models", () => {
     assert.doesNotMatch(html, /planCalibration\.rate\.weekly[^O]/);
   });
 
+  void it("words a kinds rate with no bound as output tokens, with no bound", () => {
+    const html = render({
+      ...done,
+      models: idle.models,
+      rates: [
+        {
+          cli: "claude",
+          limit: "weekly",
+          model: "anthropic/claude-opus-4.6",
+          percent_per_million_tokens: 0.35,
+          measured_at: "2026-11-20T10:12:00Z",
+          method: "kinds",
+        },
+      ],
+    });
+    assert.equal(html.match(/planCalibration\.models\.rateOutput/g)?.length, 1);
+    assert.doesNotMatch(html, /planCalibration\.models\.rate(Bound)?[^BO]/);
+  });
+
   void it("words a legacy total rate as all tokens, not output tokens", () => {
     const html = render(done);
     assert.match(html, /planCalibration\.rate\.weekly[^O]/);

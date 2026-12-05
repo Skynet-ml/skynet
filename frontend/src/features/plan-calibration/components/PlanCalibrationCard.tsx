@@ -65,6 +65,15 @@ function rateText(rate: CalibrationRate, locale: string): string {
     : msg(output ? "planCalibration.rate.weeklyOutput" : "planCalibration.rate.weekly", params);
 }
 
+/** One model row's rate: a kinds rate prices output tokens, and adds its bound when it has one. */
+function modelRateText(rate: CalibrationRate, locale: string): string {
+  const percent = formatRatePercent(rate.percent_per_million_tokens, locale);
+  if (rate.method !== "kinds") return msg("planCalibration.models.rate", { percent });
+  return rate.error_bound === undefined
+    ? msg("planCalibration.models.rateOutput", { percent })
+    : msg("planCalibration.models.rateBound", { percent, bound: formatRatePercent(rate.error_bound * 100, locale) });
+}
+
 // Select and segment rules resize every bare <svg>; an inline size opts the brand glyph out.
 const LOGO_SIZE = 20;
 const GLYPH = { className: "text-inherit", style: { width: LOGO_SIZE, height: LOGO_SIZE } };
@@ -249,17 +258,12 @@ function ModelList({
               </label>
               {rate && (
                 <span className="text-xs text-muted-foreground">
-                  {rate.error_bound === undefined
-                    ? msg("planCalibration.models.rate", { percent: formatRatePercent(rate.percent_per_million_tokens, locale) })
-                    : msg("planCalibration.models.rateBound", {
-                      percent: formatRatePercent(rate.percent_per_million_tokens, locale),
-                      bound: formatRatePercent(rate.error_bound * 100, locale),
-                    })}
+                  {modelRateText(rate, locale)}
                 </span>
               )}
               {checked ? (
                 <span className="text-xs text-muted-foreground">
-                  {msg("planCalibration.models.cost", { points: state.max_points_per_model.toLocaleString(locale) })}
+                  {msg("planCalibration.models.cost", { percent: formatRatePercent(state.max_points_per_model, locale) })}
                 </span>
               ) : (
                 !rate && <span className="text-xs text-muted-foreground">{msg("planCalibration.models.none")}</span>
