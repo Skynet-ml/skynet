@@ -147,14 +147,14 @@ void describe("PlanCalibrationView", () => {
     assert.doesNotMatch(html, /planCalibration\.(start<|wouldStop\.title)/);
   });
 
-  void it("after a run, shows the result, the last run time, the rates and the schedule, with no next-run line", () => {
+  void it("after a run, shows the result, the last run time, the rates, the schedule and its next run", () => {
     const html = render(done);
     assert.match(html, /planCalibration\.status\.done/);
     assert.match(html, /planCalibration\.lastRun/);
     assert.match(html, /planCalibration\.rate\.weekly/);
     assert.match(html, /planCalibration\.rate\.model/);
     assert.match(html, /continuous_tab\.schedule\.in_zone/);
-    assert.doesNotMatch(html, /planCalibration\.schedule\.next/);
+    assert.match(html, /planCalibration\.schedule\.next/);
     assert.match(html, /planCalibration\.start</);
   });
 

@@ -166,7 +166,8 @@ def schedule_rule(state: Mapping[str, Any]) -> ScheduleRule | None:
     """Read the stored repeat rule.
 
     A state saved before rules existed holds only ``interval_days``; it reads
-    as a daily rule every that many days, at the rule's default time in UTC.
+    as a daily rule every that many days, at the UTC time of its stored
+    ``next_run_at``, or the default time when there is none.
 
     Args:
         state: The calibration state.
@@ -187,7 +188,7 @@ def schedule_rule(state: Mapping[str, Any]) -> ScheduleRule | None:
 
 
 def next_run_at(state: Mapping[str, Any], after: datetime) -> str | None:
-    """Return the next scheduled calibration strictly after ``after``, never on the last start's local day.
+    """Return the next scheduled calibration strictly after ``after``, never on the last run's local days.
 
     Args:
         state: The calibration state with its rule and ``schedule_set_at``.
@@ -199,12 +200,13 @@ def next_run_at(state: Mapping[str, Any], after: datetime) -> str | None:
     rule = schedule_rule(state)
     if rule is None:
         return None
-    started = state.get("started_at")
-    if isinstance(started, str):
-        # A calibration covers its whole local day, so no run lands on the day of the last start.
-        zone = ZoneInfo(rule.timezone)
-        day_end = datetime.combine(datetime.fromisoformat(started).astimezone(zone).date(), time.max, tzinfo=zone)
-        after = max(after, day_end)
+    zone = ZoneInfo(rule.timezone)
+    for key in ("started_at", "finished_at"):
+        stamp = state.get(key)
+        if isinstance(stamp, str):
+            # A calibration covers its whole local days, so no run lands on the day the last one started or ended.
+            day_end = datetime.combine(datetime.fromisoformat(stamp).astimezone(zone).date(), time.max, tzinfo=zone)
+            after = max(after, day_end)
     set_at = state.get("schedule_set_at")
     # The rule counts "every N" from the day it was saved, as a rerun counts from its plan's start.
     anchor = datetime.fromisoformat(set_at) if isinstance(set_at, str) else after
@@ -1199,10 +1201,20 @@ class CalibrationScheduler:
         due = state.get("next_run_at")
         if schedule_rule(state) is None or not isinstance(due, str) or state.get("status") == RUNNING:
             return False
+        now = self._clock()
         try:
-            if datetime.fromisoformat(due) > self._clock():
+            if datetime.fromisoformat(due) > now:
                 return False
+            finished = state.get("finished_at")
+            overdue = isinstance(finished, str) and datetime.fromisoformat(due) <= datetime.fromisoformat(finished)
         except (TypeError, ValueError):
+            return False
+        if overdue:
+            # The slot passed while a calibration ran; it counts as that run, so only the next slot moves on.
+            with locked(path):
+                state = read_state(path)
+                state["next_run_at"] = next_run_at(state, now)
+                write_state(path, state)
             return False
         try:
             self._calibrator.start()

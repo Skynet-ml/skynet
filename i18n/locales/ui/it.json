@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "Informazioni sulla nuova esecuzione",
   "planCalibration.schedule.off": "Disattivata",
   "planCalibration.schedule.turnOff": "Disattiva la pianificazione",
+  "planCalibration.schedule.next": "Prossima esecuzione: {time}",
   "planCalibration.schedule.note": "Anche un'esecuzione pianificata ferma tutto ciò che usa i piani su questo Mac.",
   "planCalibration.schedule.failed": "Impossibile salvare la pianificazione. Riprova.",
   "planCalibration.inProgressToast": "Su questo Mac è in corso una calibrazione del piano. Avvia l'esecuzione quando finisce.",

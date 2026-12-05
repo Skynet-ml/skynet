@@ -1069,6 +1069,34 @@ def test_a_schedule_saved_after_a_manual_start_skips_the_rest_of_that_day(tmp_pa
     assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 10, 0, tzinfo=UTC).isoformat()
 
 
+def test_a_slot_passed_during_a_run_moves_on_instead_of_starting_again(tmp_path: Path) -> None:
+    """A run that ends after midnight and after the next slot is not followed at once by another."""
+    settings = _settings(tmp_path)
+    clock = FakeClock(step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    scheduler = CalibrationScheduler(settings, calibrator, clock=clock)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(
+        path,
+        {
+            "status": "done",
+            "schedule": ScheduleRule(frequency="daily", time="01:00", timezone="UTC").model_dump(),
+            "started_at": datetime(2026, 12, 4, 22, 0, tzinfo=UTC).isoformat(),
+            "finished_at": datetime(2026, 12, 5, 2, 0, tzinfo=UTC).isoformat(),
+            "next_run_at": datetime(2026, 12, 5, 1, 0, tzinfo=UTC).isoformat(),
+        },
+    )
+
+    clock.now = datetime(2026, 12, 5, 2, 1, tzinfo=UTC)
+    assert scheduler.tick() is False
+
+    state = read_state(path)
+    assert state["status"] == "done"
+    assert state["next_run_at"] == datetime(2026, 12, 6, 1, 0, tzinfo=UTC).isoformat()
+
+
 def test_a_stored_schedule_holds_at_most_one_calibration_a_day(tmp_path: Path) -> None:
     """Single-check changes move to the rule's time, and past ones are dropped, so no date runs twice."""
     settings = _settings(tmp_path)

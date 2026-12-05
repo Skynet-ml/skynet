@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "Sobre executar novamente",
   "planCalibration.schedule.off": "Desligado",
   "planCalibration.schedule.turnOff": "Desligar o agendamento",
+  "planCalibration.schedule.next": "Próxima execução: {time}",
   "planCalibration.schedule.note": "Uma execução agendada também para tudo o que usa os planos neste Mac.",
   "planCalibration.schedule.failed": "Não foi possível guardar o agendamento. Tente novamente.",
   "planCalibration.inProgressToast": "Há uma calibração do plano em curso neste Mac. Comece a execução quando ela terminar.",

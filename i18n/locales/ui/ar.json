@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "حول التشغيل مجددًا",
   "planCalibration.schedule.off": "متوقف",
   "planCalibration.schedule.turnOff": "إيقاف الجدول",
+  "planCalibration.schedule.next": "التشغيل التالي: {time}",
   "planCalibration.schedule.note": "التشغيل المجدول أيضًا يوقف كل ما يستخدم الخطط على جهاز Mac هذا.",
   "planCalibration.schedule.failed": "تعذّر حفظ الجدول. حاول مرة أخرى.",
   "planCalibration.inProgressToast": "تعمل معايرة خطة على جهاز Mac هذا. ابدأ التشغيل بعد انتهائها.",
