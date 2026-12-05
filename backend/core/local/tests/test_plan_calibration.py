@@ -1053,6 +1053,22 @@ def test_a_manual_start_before_the_days_slot_moves_the_next_run_to_the_next_day(
     assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 9, 0, tzinfo=UTC).isoformat()
 
 
+def test_a_schedule_saved_after_a_manual_start_skips_the_rest_of_that_day(tmp_path: Path) -> None:
+    """Saving a later time on the day of a manual start does not add a second calibration that day."""
+    settings = _settings(tmp_path)
+    clock = FakeClock(step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(path, {"status": "done", "started_at": datetime(2026, 12, 4, 8, 0, tzinfo=UTC).isoformat()})
+
+    clock.now = datetime(2026, 12, 4, 8, 10, tzinfo=UTC)
+    calibrator.set_schedule(ScheduleRule(frequency="daily", time="10:00", timezone="UTC"))
+
+    assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 10, 0, tzinfo=UTC).isoformat()
+
+
 def test_a_stored_schedule_holds_at_most_one_calibration_a_day(tmp_path: Path) -> None:
     """Single-check changes move to the rule's time, and past ones are dropped, so no date runs twice."""
     settings = _settings(tmp_path)
@@ -1080,6 +1096,9 @@ def test_a_saved_interval_reads_as_a_daily_rule() -> None:
     rule = schedule_rule({"interval_days": 7})
 
     assert rule == ScheduleRule(frequency="daily", every=7)
+    assert schedule_rule({"interval_days": 7, "next_run_at": "2026-12-05T14:30:00+00:00"}) == ScheduleRule(
+        frequency="daily", every=7, time="14:30"
+    )
     assert schedule_rule({"interval_days": None}) is None
     assert (
         next_run_at({"interval_days": 7, "schedule_set_at": _START.isoformat()}, _START)

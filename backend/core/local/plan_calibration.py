@@ -179,12 +179,15 @@ def schedule_rule(state: Mapping[str, Any]) -> ScheduleRule | None:
         return ScheduleRule.model_validate(stored)
     days = state.get("interval_days")
     if isinstance(days, int) and days > 0:
-        return ScheduleRule(frequency="daily", every=min(days, 30))
+        due = state.get("next_run_at")
+        # The old schedule's stored next run keeps its hour, so the rule shows the time it really runs at.
+        at = datetime.fromisoformat(due).astimezone(UTC).strftime("%H:%M") if isinstance(due, str) else None
+        return ScheduleRule(frequency="daily", every=min(days, 30), **({"time": at} if at else {}))
     return None
 
 
 def next_run_at(state: Mapping[str, Any], after: datetime) -> str | None:
-    """Return the next scheduled calibration strictly after ``after``.
+    """Return the next scheduled calibration strictly after ``after``, never on the last start's local day.
 
     Args:
         state: The calibration state with its rule and ``schedule_set_at``.
@@ -196,6 +199,12 @@ def next_run_at(state: Mapping[str, Any], after: datetime) -> str | None:
     rule = schedule_rule(state)
     if rule is None:
         return None
+    started = state.get("started_at")
+    if isinstance(started, str):
+        # A calibration covers its whole local day, so no run lands on the day of the last start.
+        zone = ZoneInfo(rule.timezone)
+        day_end = datetime.combine(datetime.fromisoformat(started).astimezone(zone).date(), time.max, tzinfo=zone)
+        after = max(after, day_end)
     set_at = state.get("schedule_set_at")
     # The rule counts "every N" from the day it was saved, as a rerun counts from its plan's start.
     anchor = datetime.fromisoformat(set_at) if isinstance(set_at, str) else after
@@ -994,12 +1003,8 @@ class PlanCalibrator:
                 if state.get("status") == RUNNING:
                     raise CalibrationBusyError
                 state.update(status=RUNNING, run_id=run_id, started_at=now.isoformat(), finished_at=None)
-                rule = schedule_rule(state)
-                if rule is not None:
-                    # A calibration covers its whole local day: a manual start before the day's slot must not run twice.
-                    zone = ZoneInfo(rule.timezone)
-                    day_end = datetime.combine(now.astimezone(zone).date(), time.max, tzinfo=zone)
-                    state["next_run_at"] = next_run_at(state, day_end)
+                if schedule_rule(state) is not None:
+                    state["next_run_at"] = next_run_at(state, now)
                 write_state(path, state)
             self._cancel = threading.Event()
             self._thread = threading.Thread(
