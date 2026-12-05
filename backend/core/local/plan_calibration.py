@@ -1039,7 +1039,11 @@ def measure_model(
             quota = read_quotas().get(cli)
             last_read = clock()
             readings = {limit: limit_reading(quota, limit) for limit in needed}
-            failed_reads = failed_reads + 1 if None in readings.values() else 0
+            # A limit with two edges may drop out of the output; only a failed
+            # read or an open limit's miss counts (SKY-1142).
+            missed = any(readings[limit] is None and len(tracks[limit].segments[-1]) < 2 for limit in needed)
+            unread = not quota or quota.get("status") != "ok"
+            failed_reads = failed_reads + 1 if unread or missed else 0
             if failed_reads >= MAX_FAILED_READS:
                 break
             now = last_read.timestamp()

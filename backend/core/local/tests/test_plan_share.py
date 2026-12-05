@@ -581,3 +581,65 @@ def test_an_old_total_rate_still_meters_raw_tokens(tmp_path) -> None:
     assert state["kind_ratios"] is None
     assert state["tokens"] == 10_600
     assert calibration_state.seeded_calibration(settings, "codex", "weekly") == (pytest.approx(1e-4), None)
+
+
+def _calibrated_rates(settings: Settings, entries: list[dict[str, Any]], ratios: dict[str, float]) -> None:
+    """Save several calibrated codex weekly rates with the CLI's kind ratios.
+
+    Args:
+        settings: Settings with ``local_state_dir``.
+        entries: ``(model, percent per million tokens, method)`` of each rate, as dicts.
+        ratios: The codex kind ratios.
+    """
+    path = calibration_state.state_path(settings)
+    assert path is not None
+    rates = [{"cli": "codex", "limit": "weekly", **entry} for entry in entries]
+    calibration_state.write_state(path, {"status": "done", "rates": rates, "kind_ratios": {"codex": ratios}})
+
+
+@pytest.mark.parametrize(("total_rate", "expected"), [(120.0, 1.25e-4), (300.0, 3e-4)])
+def test_a_fallback_over_mixed_methods_seeds_a_total_rate_that_draws_at_least_as_much(
+    tmp_path, total_rate: float, expected: float
+) -> None:
+    """With no model match, a kinds rate times the heaviest ratio competes with each total rate.
+
+    Args:
+        tmp_path: Pytest fixture.
+        total_rate: The saved total rate, in percent per million tokens.
+        expected: The seeded rate per token.
+    """
+    settings = _settings(tmp_path)
+    ratios = {"input": 0.2, "cache_read": 0.02, "cache_write": 1.25, "output": 1.0}
+    _calibrated_rates(
+        settings,
+        [
+            {"model": "openai/gpt-5.5", "percent_per_million_tokens": 100.0, "method": "kinds"},
+            {"model": "openai/gpt-5.4", "percent_per_million_tokens": total_rate},
+        ],
+        ratios,
+    )
+
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/o9"]) == (
+        pytest.approx(expected),
+        None,
+    )
+    # A model match still takes that model's own rate and method.
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.5"]) == (
+        pytest.approx(1e-4),
+        ratios,
+    )
+
+
+def test_a_fallback_over_one_method_keeps_the_highest_rate_and_its_ratios(tmp_path) -> None:
+    """With no model match and only kinds rates, the highest rate wins with the CLI's ratios."""
+    settings = _settings(tmp_path)
+    _calibrated_rates(
+        settings,
+        [
+            {"model": "openai/gpt-5.5", "percent_per_million_tokens": 100.0, "method": "kinds"},
+            {"model": "openai/gpt-5.4", "percent_per_million_tokens": 200.0, "method": "kinds"},
+        ],
+        _RATIOS,
+    )
+
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly") == (pytest.approx(2e-4), _RATIOS)

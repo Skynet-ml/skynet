@@ -276,7 +276,8 @@ def seeded_calibration(
     A rate saved with the ``kinds`` method is a model scale in percent points
     per output-equivalent token, so it comes with the CLI's kind ratios. A
     rate saved before kind ratios existed (the ``total`` method) counts every
-    token the same, so it comes with ``None``.
+    token the same, so it comes with ``None``. When the fallback mixes both
+    methods, the result is a ``total`` rate at least as high as each saved one.
 
     Args:
         settings: Settings with ``local_state_dir``.
@@ -309,11 +310,25 @@ def seeded_calibration(
         for entry in candidates
         if _normalized(str(entry.get("model", ""))) and any(_normalized(str(entry["model"])) in m for m in run_models)
     ]
-    best = max(matching or candidates, key=lambda entry: float(entry["percent_per_million_tokens"]))
-    ratios = (state.get("kind_ratios") or {}).get(cli)
-    if best.get("method") != KINDS_METHOD or not isinstance(ratios, dict):
-        return float(best["percent_per_million_tokens"]) / 1_000_000, None
-    return float(best["percent_per_million_tokens"]) / 1_000_000, {key: float(value) for key, value in ratios.items()}
+    saved = (state.get("kind_ratios") or {}).get(cli)
+    ratios = {key: float(value) for key, value in saved.items()} if isinstance(saved, dict) else None
+
+    def rate(entry: Mapping[str, Any]) -> float:
+        """Return a saved rate in percent points per token."""
+        return float(entry["percent_per_million_tokens"]) / 1_000_000
+
+    def by_kinds(entry: Mapping[str, Any]) -> bool:
+        """Tell whether a saved rate is a model scale that needs the kind ratios."""
+        return ratios is not None and entry.get("method") == KINDS_METHOD
+
+    if not matching and ratios is not None and len({by_kinds(entry) for entry in candidates}) > 1:
+        # A kinds rate counts output-equivalent tokens and a total rate counts
+        # raw tokens, so they do not compare. A kinds rate times the heaviest
+        # ratio (output weighs 1) draws at least as much on any token split.
+        heaviest = max([1.0, *ratios.values()])
+        return max(rate(entry) * heaviest if by_kinds(entry) else rate(entry) for entry in candidates), None
+    best = max(matching or candidates, key=rate)
+    return rate(best), ratios if by_kinds(best) else None
 
 
 def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] = ()) -> float | None:
