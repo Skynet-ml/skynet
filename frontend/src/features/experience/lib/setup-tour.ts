@@ -34,8 +34,6 @@ export interface SetupStop {
   byokOnly?: boolean;
   /** Left out of the Mac app, which runs only on the signed-in CLIs. */
   webOnly?: boolean;
-  /** Shown only in the Mac app, where runs use the signed-in CLI plans. */
-  localOnly?: boolean;
 }
 
 /*
@@ -77,15 +75,6 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     byokOnly: true,
     webOnly: true,
   },
-  // SKY-1035: the Mac app measures the plan rate during setup, so the first run's budget is exact.
-  {
-    id: "calibration",
-    anchor: "plan-calibration",
-    settings: "usage",
-    title: "experience.setup.calibration.title",
-    body: "experience.setup.calibration.body",
-    localOnly: true,
-  },
   {
     id: "privacy",
     anchor: "model-privacy",
@@ -125,14 +114,10 @@ export const SETUP_STOPS: readonly SetupStop[] = [
 
 /**
  * The stops this user walks: the key stop only follows a "my own key" answer,
- * the Mac app asks no billing question at all, and only the Mac app measures
- * the plan rate.
+ * and the Mac app asks no billing question at all.
  */
 export function setupStops(billing: IntakeAnswers["billing"], local = false): readonly SetupStop[] {
-  return SETUP_STOPS.filter(
-    (s) =>
-      !(local && s.webOnly) && !(!local && s.localOnly) && (!s.byokOnly || billing === "byok"),
-  );
+  return SETUP_STOPS.filter((s) => !(local && s.webOnly) && (!s.byokOnly || billing === "byok"));
 }
 
 const BILLING_OPTIONS: ReadonlyArray<{

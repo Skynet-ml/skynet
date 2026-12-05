@@ -436,7 +436,6 @@
     "hosted_link.page_failed_title": "Este Mac no está vinculado",
     "hosted_link.linked_unknown_account": "tu cuenta",
     "local.not_available": "Esta función solo está disponible en la app de {term.appName} para Mac.",
-    "calibration.in_progress": "Hay una calibración del plan en curso. Vuelve a intentarlo cuando termine.",
     "local.folder_not_picked": "{term.appName} solo lee una carpeta que hayas elegido en la app. Vuelve a elegir la carpeta.",
     "models.subscription_local_only": "Los modelos por suscripción y los proponentes CLI locales solo se ejecutan en la app de {term.appName} para Mac.",
     "models.managed_unavailable_local": "La app para Mac no puede usar modelos gestionados. Elige un modelo por suscripción o tu propia clave de proveedor.",

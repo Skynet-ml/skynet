@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -19,22 +17,8 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
-from ...i18n_en import t_en
 from ...local import plan_share
-from ...local.calibration_state import IN_PROGRESS_KEY, state_path, write_state
-from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_probe import clear_probe_cache
-from ...local.cli_sessions import CliSessions
-from ...local.plan_calibration import MAX_MODEL_RISE_POINTS, PlanCalibrator
-from ...local.tests.test_cli_sessions import CLAUDE_CHAT, fake_roots, write_claude_session
-from ...local.tests.test_plan_calibration import (
-    CLAUDE_MODEL,
-    FakeProcesses,
-    FakeRuns,
-    ProcessInfo,
-    ScriptedPlan,
-    fake_calibrator,
-)
 from ...models.blackbox import HOST_CLI_AUTO_KEY, BlackboxProposer
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
@@ -52,10 +36,9 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..model_billing import enforce_local_mode_sources, enforce_raw_local_mode_sources
 from ..preflight_execution import WizardPreflightCheck, WizardPreflightRequest, _canonical_execution_payload
-from ..routers import local_plan_calibration, wizard_preflight
 from ..routers import submissions as _sub_mod
+from ..routers import wizard_preflight
 from ..routers.accounts import create_accounts_router
-from ..routers.local_plan_calibration import create_local_plan_calibration_router
 from ..routers.local_runtime import create_local_runtime_router
 from ..routers.optimizations._local import execution_budget_view
 from .conftest import bypass_auth
@@ -73,7 +56,7 @@ harness = _harness_fixture
 
 _SECRET = "test-internal-secret"
 _REAL_ENSURE_API_BUDGET = _sub_mod._ensure_api_budget
-_LOCAL_PATHS = ("/local/status", "/auth/local/session", "/local/plan-calibration")
+_LOCAL_PATHS = ("/local/status", "/auth/local/session")
 _SUBSCRIPTION_MODELS = {
     "reflection_model": {
         "name": "anthropic/claude-sonnet-4.6",
@@ -1464,305 +1447,3 @@ def test_run_without_plan_shares_is_unchanged(monkeypatch: pytest.MonkeyPatch, t
         {"status": "success", "terminal_evidence": {"execution_budget": {"id": budget.id}}},
     )
     assert "plan_shares" not in view
-
-
-@pytest.fixture
-def calibration_client(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[tuple[TestClient, Any, ScriptedPlan]]:
-    """Build a client over the plan calibration routes with a fully fake calibrator.
-
-    The calibrator's process list, killer, CLI and quota reader are fakes, so
-    no route call here can stop a real process or spend plan usage. The CLI
-    session files live in a temporary home folder.
-
-    Args:
-        monkeypatch: Pytest fixture used to turn on local mode.
-        tmp_path: The calibrator's state directory and fake CLI folder.
-
-    Yields:
-        The client, the calibrator's settings and the scripted plan. The plan
-        holds every CLI call until a test releases it.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    calibration_settings = settings.model_copy(
-        update={
-            "local_mode": True,
-            "local_state_dir": str(tmp_path / "state"),
-            "claude_bin": str(tmp_path / "claude"),
-            "codex_bin": str(tmp_path / "codex"),
-        }
-    )
-    (tmp_path / "claude").write_text("#!/bin/sh\n")
-    (tmp_path / "claude").chmod(0o755)
-    plan = ScriptedPlan()
-    plan.release.clear()
-    procs = FakeProcesses([ProcessInfo(pid=20, ppid=1, exe=str(tmp_path / "claude"))])
-    roots = fake_roots(tmp_path / "home")
-    write_claude_session(roots, 20, CLAUDE_CHAT)
-    calibrator = fake_calibrator(
-        calibration_settings,
-        plan=plan,
-        procs=procs,
-        runs=FakeRuns([{"id": "run-1", "label": "My run"}]),
-        sessions=CliSessions(roots, open_files=lambda pid: []),
-    )
-    app = FastAPI()
-    app.include_router(create_local_plan_calibration_router(calibrator=calibrator))
-    bypass_auth(app)
-    yield TestClient(app), calibration_settings, plan
-    calibrator.cancel()
-    plan.release.set()
-    calibrator.join(5)
-
-
-def test_calibration_status_shows_the_contract_fields(calibration_client: tuple[TestClient, Any, ScriptedPlan]) -> None:
-    """The status lists the state, the rates, the ratios, the models and what quiet mode would stop.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-    """
-    client, _calibration_settings, _plan = calibration_client
-
-    body = client.get("/local/plan-calibration").json()
-    session = body["would_stop"][1].pop("session")
-    models = body.pop("models")
-
-    assert body == {
-        "status": "idle",
-        "started_at": None,
-        "finished_at": None,
-        "rates": [],
-        "kind_ratios": {},
-        "max_points_per_model": MAX_MODEL_RISE_POINTS,
-        "would_stop": [
-            {"kind": "skynet_run", "label": "My run", "pid": None, "session": None},
-            {"kind": "cli_process", "label": "claude", "pid": 20},
-        ],
-    }
-    assert set(session) == {"title", "message_count", "updated_at", "path"}
-    assert session["title"] == "Fix the bug"
-    assert models[0] == {"cli": "claude", "model": CLAUDE_MODEL, "default": True}
-    assert {entry["model"] for entry in models} == set(CLI_MODELS["claude"])
-
-
-def test_calibration_session_chat_reads_only_a_listed_stop(
-    calibration_client: tuple[TestClient, Any, ScriptedPlan],
-) -> None:
-    """The chat route returns a listed CLI stop's chat and 404 for any other pid.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-    """
-    client, _calibration_settings, _plan = calibration_client
-
-    chat = client.get("/local/plan-calibration/sessions/20/chat")
-    other = client.get("/local/plan-calibration/sessions/21/chat")
-
-    assert chat.status_code == 200
-    assert chat.json()["cli"] == "claude"
-    assert chat.json()["total"] == 6
-    assert [message["role"] for message in chat.json()["messages"]][:2] == ["user", "assistant"]
-    assert other.status_code == 404
-
-
-def test_calibration_session_open_opens_only_a_listed_claude_stop(
-    calibration_client: tuple[TestClient, Any, ScriptedPlan], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The open route hands a listed Claude stop to the Claude app and 404s any other pid.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-        monkeypatch: Replaces the URL opener.
-    """
-    client, _calibration_settings, _plan = calibration_client
-    opened: list[str] = []
-    monkeypatch.setattr(local_plan_calibration, "open_url", opened.append)
-
-    listed = client.post("/local/plan-calibration/sessions/20/open")
-    other = client.post("/local/plan-calibration/sessions/21/open")
-
-    assert listed.status_code == 204
-    assert other.status_code == 404
-    assert opened == ["claude://resume?session=11111111-2222-3333-4444-555555555555"]
-
-
-def test_calibration_session_open_answers_502_when_no_app_opens_the_link(
-    calibration_client: tuple[TestClient, Any, ScriptedPlan], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A Mac with no handler for ``claude://`` gets a clean 502, not a 500.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-        monkeypatch: Replaces the URL opener.
-    """
-    client, _calibration_settings, _plan = calibration_client
-
-    def fail(url: str) -> None:
-        """Fail the way ``open`` fails with no handler.
-
-        Args:
-            url: The link to open.
-
-        Raises:
-            subprocess.CalledProcessError: Always.
-        """
-        raise subprocess.CalledProcessError(1, ["open", url])
-
-    monkeypatch.setattr(local_plan_calibration, "open_url", fail)
-
-    assert client.post("/local/plan-calibration/sessions/20/open").status_code == 502
-
-
-@pytest.mark.parametrize("body", [{}, {"confirm": False}])
-def test_calibration_start_needs_confirm(calibration_client: tuple[TestClient, Any, ScriptedPlan], body: dict) -> None:
-    """A start without ``confirm: true`` is refused and starts nothing.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-        body: A request body without a true confirm.
-    """
-    client, calibration_settings, _plan = calibration_client
-
-    response = client.post("/local/plan-calibration/start", json=body)
-
-    assert response.status_code == 422
-    assert client.get("/local/plan-calibration").json()["status"] == "idle"
-    assert not state_path(calibration_settings).exists()
-
-
-def test_calibration_start_then_busy_then_cancel(calibration_client: tuple[TestClient, Any, ScriptedPlan]) -> None:
-    """A confirmed start answers 202, a second start 409, and cancel returns to idle.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-    """
-    client, _calibration_settings, plan = calibration_client
-
-    started = client.post("/local/plan-calibration/start", json={"confirm": True})
-    busy = client.post("/local/plan-calibration/start", json={"confirm": True})
-    assert plan.called.wait(5)
-    cancelled = client.post("/local/plan-calibration/cancel")
-
-    assert started.status_code == 202, started.text
-    assert started.json()["status"] == "running"
-    assert busy.status_code == 409
-    # The bare test app has no DomainError handler, so only the English detail is sent.
-    assert busy.json()["detail"] == t_en(IN_PROGRESS_KEY)
-    assert cancelled.status_code == 200
-    assert cancelled.json()["status"] == "idle"
-
-
-def test_calibration_start_measures_the_ticked_models(
-    calibration_client: tuple[TestClient, Any, ScriptedPlan], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A start hands each ticked ``(cli, model)`` to the calibrator.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-        monkeypatch: Replaces the calibrator's start.
-    """
-    client, _calibration_settings, _plan = calibration_client
-    seen: list[list[tuple[str, str]]] = []
-
-    def start(_self: PlanCalibrator, models: Sequence[tuple[str, str]] = ()) -> None:
-        """Record the models a start gets, and start nothing.
-
-        Args:
-            _self: The calibrator.
-            models: The ticked ``(cli, model)`` pairs.
-        """
-        seen.append(list(models))
-
-    monkeypatch.setattr(PlanCalibrator, "start", start)
-
-    response = client.post(
-        "/local/plan-calibration/start",
-        json={"confirm": True, "models": [{"cli": "claude", "model": "anthropic/claude-opus-4.6"}]},
-    )
-    bare = client.post("/local/plan-calibration/start", json={"confirm": True})
-
-    assert response.status_code == 202, response.text
-    assert bare.status_code == 202, bare.text
-    assert seen == [[("claude", "anthropic/claude-opus-4.6")], []]
-
-
-@pytest.mark.parametrize(
-    "models",
-    [
-        [{"cli": "claude", "model": "anthropic/no-such-model"}],
-        [{"cli": "claude", "model": "openai/gpt-6-sol"}],
-        [{"cli": "gemini", "model": "anthropic/claude-opus-4.6"}],
-        [{"cli": "claude"}],
-    ],
-)
-def test_calibration_start_refuses_an_unknown_model(
-    calibration_client: tuple[TestClient, Any, ScriptedPlan], models: list[dict[str, str]]
-) -> None:
-    """A model that is not in its CLI's catalog gets 422 and starts nothing.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-        models: A ``models`` list with one unknown entry.
-    """
-    client, calibration_settings, plan = calibration_client
-
-    response = client.post("/local/plan-calibration/start", json={"confirm": True, "models": models})
-
-    path = state_path(calibration_settings)
-    assert response.status_code == 422
-    assert path is not None
-    assert not path.exists()
-    assert not plan.called.is_set()
-
-
-def test_calibration_has_no_schedule_route(calibration_client: tuple[TestClient, Any, ScriptedPlan]) -> None:
-    """Calibration runs only when the user starts it, so the schedule route is gone.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-    """
-    client, _calibration_settings, _plan = calibration_client
-
-    response = client.put("/local/plan-calibration/schedule", json={"schedule": None})
-
-    assert response.status_code in (404, 405)
-
-
-def test_calibration_routes_are_404_outside_local_mode(
-    calibration_client: tuple[TestClient, Any, ScriptedPlan], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Hosted deployments answer 404 on every calibration route.
-
-    Args:
-        calibration_client: Client over the calibration routes.
-        monkeypatch: Pytest fixture used to turn local mode off.
-    """
-    client, _calibration_settings, plan = calibration_client
-    monkeypatch.setattr(settings, "local_mode", False)
-    opened: list[str] = []
-    monkeypatch.setattr(local_plan_calibration, "open_url", opened.append)
-
-    assert client.get("/local/plan-calibration").status_code == 404
-    assert client.post("/local/plan-calibration/start", json={"confirm": True}).status_code == 404
-    assert client.post("/local/plan-calibration/cancel").status_code == 404
-    assert client.get("/local/plan-calibration/sessions/20/chat").status_code == 404
-    assert client.post("/local/plan-calibration/sessions/20/open").status_code == 404
-    assert opened == []
-    assert not plan.called.is_set()
-
-
-def test_submit_is_refused_while_a_plan_calibration_runs(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A run submitted during a calibration gets 409 and creates no job.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    write_state(state_path(settings), {"status": "running"})
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN))
-
-    assert resp.status_code == 409, resp.text
-    assert resp.json()["code"] == IN_PROGRESS_KEY
-    assert store.created_ids() == []

@@ -53,7 +53,6 @@ from core.billing.runtime import BudgetRuntime
 from core.billing.signals import BudgetReached
 from core.config import Settings, settings
 from core.local import cli_probe, plan_share
-from core.local.calibration_state import IN_PROGRESS_KEY, state_path, write_state
 from core.local.cli_isolation import CLAUDE_ARGS, CODEX_ARGS
 from core.local.cli_probe import read_cli_limits
 from core.local.plan_share import PLAN_SHARES_FILENAME, meter_call, read_run, register_run
@@ -132,13 +131,11 @@ if cli == "codex":
     print(json.dumps({"type": "thread.started", "thread_id": "t"}))
     print(json.dumps({"type": "item.completed", "item": {"id": "i0", "type": "error", "message": "warning"}}))
     print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "done"}}))
-    usage = json.loads(os.environ.get("FAKE_CLI_USAGE") or "null") or {"input_tokens": 120, "output_tokens": 30}
-    print(json.dumps({"type": "turn.completed", "usage": usage}))
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 120, "output_tokens": 30}}))
 else:
-    usage = json.loads(os.environ.get("FAKE_CLI_USAGE") or "null") or {
-        "input_tokens": 100, "cache_read_input_tokens": 20, "output_tokens": 30}
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done",
-                      "duration_api_ms": 1500, "usage": usage}))
+                      "duration_api_ms": 1500, "usage": {"input_tokens": 100, "cache_read_input_tokens": 20,
+                                                         "output_tokens": 30}}))
 """.replace("__STRIPPED__", repr(STRIPPED)).replace("__EPOCH__", str(RESET_EPOCH))
 
 
@@ -972,76 +969,6 @@ def test_host_turn_counts_its_tokens_against_the_plan_share_of_its_cli(
     assert not gateway.runtime.stop.stopped
 
 
-def test_host_turn_gives_the_meter_its_usage_body(
-    gateway: ModelGateway, local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A turn passes its usage body to the meter, so a share with kind ratios can weigh each token kind."""
-    monkeypatch.setenv("FAKE_CLI_NAME", "codex")
-    metered: list[dict[str, Any]] = []
-    monkeypatch.setattr(host_agent, "enforce_call", lambda runtime, settings, **call: metered.append(call))
-
-    assert _codex_turn(gateway, local, guest, "subscription/codex/openai/gpt-5.6-sol").status_code == 200
-
-    [call] = metered
-    assert call["tokens"] == _CODEX_TURN_TOKENS
-    assert call["usage"]["prompt_tokens"] + call["usage"]["completion_tokens"] == _CODEX_TURN_TOKENS
-
-
-@pytest.mark.parametrize(
-    ("cli", "cli_usage", "kinds"),
-    [
-        (
-            "claude",
-            {
-                "input_tokens": 10,
-                "cache_read_input_tokens": 9000,
-                "cache_creation_input_tokens": 500,
-                "cache_creation": {"ephemeral_5m_input_tokens": 200, "ephemeral_1h_input_tokens": 300},
-                "output_tokens": 40,
-            },
-            {"input": 10, "cache_read": 9000, "cache_write": 500, "output": 40},
-        ),
-        (
-            "codex",
-            {"input_tokens": 9000, "cached_input_tokens": 8500, "output_tokens": 40},
-            {"input": 500, "cache_read": 8500, "cache_write": 0, "output": 40},
-        ),
-    ],
-)
-def test_cache_heavy_host_turn_gives_the_meter_its_cache_split(
-    gateway: ModelGateway,
-    local: Settings,
-    guest: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    cli: str,
-    cli_usage: dict[str, Any],
-    kinds: dict[str, int],
-) -> None:
-    """A cache-heavy turn's usage body keeps its cache tokens apart, so the meter does not count them as input.
-
-    Args:
-        gateway: The parent gateway.
-        local: Local-mode settings.
-        guest: Guest workspace.
-        monkeypatch: Pytest fixture.
-        cli: The CLI that runs the turn.
-        cli_usage: The usage the CLI prints.
-        kinds: The token kinds the meter must see.
-    """
-    monkeypatch.setenv("FAKE_CLI_NAME", cli)
-    monkeypatch.setenv("FAKE_CLI_USAGE", json.dumps(cli_usage))
-    metered: list[dict[str, Any]] = []
-    monkeypatch.setattr(host_agent, "enforce_call", lambda runtime, settings, **call: metered.append(call))
-    token = bind_host_agent(gateway, local, cli=cli, permission="workspace_only")
-    body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
-
-    assert _post(gateway, token, body).status_code == 200
-
-    [call] = metered
-    assert plan_share.usage_kinds(call["usage"]) == kinds
-    assert call["tokens"] == sum(kinds.values())
-
-
 def test_host_turn_on_the_cli_default_model_counts_only_toward_the_weekly_share(
     gateway: ModelGateway, local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1159,22 +1086,6 @@ def test_oversized_workspace_is_refused(gateway: ModelGateway, local: Settings, 
     response = _post(gateway, token, handler_body)
 
     assert response.status_code == 413
-    assert not (tmp_path / "record.json").exists()
-
-
-def test_turn_is_refused_while_a_plan_calibration_runs(
-    gateway: ModelGateway, local: Settings, guest: Path, tmp_path: Path
-) -> None:
-    """A running calibration answers 409 ``calibration.in_progress`` and starts no CLI."""
-    token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
-    path = state_path(local)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_state(path, {"status": "running"})
-
-    response = _post(gateway, token, {"prompt": "x", "workspace_tar_b64": _workspace_tar(guest)})
-
-    assert response.status_code == 409
-    assert IN_PROGRESS_KEY in response.text
     assert not (tmp_path / "record.json").exists()
 
 

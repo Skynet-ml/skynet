@@ -44,7 +44,6 @@ import { ExpandToggleButton } from "@/shared/ui/expand-toggle-button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection } from "@/features/connectors";
 import { LocalCliUsagePanel, usageTabExpands } from "@/features/local-usage";
-import { PlanCalibrationCard } from "@/features/plan-calibration";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
 import { Input } from "@/shared/ui/primitives/input";
@@ -1266,12 +1265,7 @@ export function SettingsModal() {
                 <WalletTab />
               </TabsContent>
               <TabsContent value="usage">
-                {/* Outside `localPanel`, which shows only in the Local resource mode: the
-                    setup tour frames this card in every Mac app. It renders nothing on the web. */}
-                <div className="flex flex-col gap-6">
-                  <UsageTab localPanel={<LocalCliUsagePanel />} />
-                  <PlanCalibrationCard />
-                </div>
+                <UsageTab localPanel={<LocalCliUsagePanel />} />
               </TabsContent>
               <TabsContent value="providers">
                 <ByokKeysSection />
