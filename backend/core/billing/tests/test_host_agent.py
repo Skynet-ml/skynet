@@ -37,6 +37,7 @@ from core.billing.host_agent import (
     HOST_AGENT_PATH,
     HOST_AGENT_TOKEN_KEY,
     RATE_LIMITED_CODE,
+    HostPermission,
     attach_host_agent_token,
     bind_host_agent,
     failure_message,
@@ -52,6 +53,7 @@ from core.billing.pricing import TokenPrices
 from core.billing.runtime import BudgetRuntime
 from core.config import Settings, settings
 from core.local import cli_probe
+from core.local.cli_catalog import CliProvider
 from core.local.cli_isolation import CLAUDE_ARGS, CODEX_ARGS
 from core.local.cli_probe import read_cli_limits
 from core.storage.models import Base, BillingCustomerModel, ExecutionOperationModel
@@ -209,6 +211,7 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     # The Seatbelt profile has its own macOS test; here the turn runs unwrapped so Linux CI covers it.
     monkeypatch.setattr(host_agent, "confine", lambda argv, **_: argv)
+    monkeypatch.setattr(host_agent, "lock_guard_files", lambda argv, protected: argv)
     # The CLI env is an allow-list; the fake CLI reads its test settings from FAKE_CLI_* variables.
     monkeypatch.setattr(cli_probe, "CLI_ENV_PREFIXES", (*cli_probe.CLI_ENV_PREFIXES, "FAKE_CLI_"))
     return settings.model_copy(
@@ -1836,7 +1839,7 @@ def test_installed_claude_bash_guard_refuses_nested_hidden_paths(tmp_path: Path,
     hidden = ["eval/cases.jsonl"]
     results: list[dict] = []
     server = _fake_anthropic({"name": "Bash", "input": {"command": command}}, results)
-    guard_args = host_agent.install_claude_guard(turn, workspace, hidden)
+    guard_args, _, _ = host_agent.install_claude_guard(turn, workspace, home, hidden)
     argv = host_cli_argv(
         "claude",
         "full_access",
@@ -1877,14 +1880,19 @@ def test_codex_turns_install_a_guard_hook_that_refuses_hidden_paths(tmp_path: Pa
     workspace.mkdir(parents=True)
     codex_home.mkdir()
 
-    roots = host_agent.install_codex_guard(turn, workspace, codex_home, _HIDDEN)
+    roots, locked = host_agent.install_codex_guard(turn, workspace, codex_home, _HIDDEN)
 
     hook = json.loads((codex_home / "hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]
     assert hook["type"] == "command"
     argv = shlex.split(hook["command"])
     if sys.platform == "darwin":
         argv = host_agent.confine(
-            argv, home=Path.home(), writable=[str(turn)], readable=roots, hidden=(tempfile.gettempdir(),)
+            argv,
+            home=Path.home(),
+            writable=[str(turn)],
+            readable=roots,
+            hidden=(tempfile.gettempdir(),),
+            protected=locked,
         )
 
     def call(command: str) -> dict:
@@ -1912,24 +1920,40 @@ def test_codex_turns_install_a_guard_hook_that_refuses_hidden_paths(tmp_path: Pa
     assert "cases" not in (turn / "guard" / "refusals.jsonl").read_text()
 
 
-@pytest.mark.parametrize("hidden", [(), ("ascent.toml",)])
-def test_codex_turns_trust_the_guard_hook_only_when_paths_are_hidden(
-    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hidden: tuple[str, ...]
+@pytest.mark.parametrize(
+    ("permission", "hidden", "guarded"),
+    [
+        ("workspace_only", (), True),
+        ("workspace_only", ("ascent.toml",), True),
+        ("full_access", ("ascent.toml",), True),
+        ("full_access", (), False),
+    ],
+)
+def test_codex_turns_trust_the_guard_hook_only_when_guarded(
+    local: Settings,
+    guest: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    permission: HostPermission,
+    hidden: tuple[str, ...],
+    guarded: bool,
 ) -> None:
     """Codex skips an untrusted hooks.json hook, so a guarded turn passes the trust flag and no other turn does.
 
     Args:
+        permission: The turn's permission mode.
         hidden: The run's hidden paths.
+        guarded: Whether the turn must install the guard hook.
     """
     monkeypatch.setenv("FAKE_CLI_NAME", "codex")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
-    document = run_host_agent(body, local, cli="codex", permission="workspace_only", hidden_paths=hidden)
+    document = run_host_agent(body, local, cli="codex", permission=permission, hidden_paths=hidden)
 
     assert document["status"] == "ok", document
     assert document["refusals"] == []
     argv = json.loads((tmp_path / "record.json").read_text())["argv"]
-    assert ("--dangerously-bypass-hook-trust" in argv) == bool(hidden)
+    assert ("--dangerously-bypass-hook-trust" in argv) == guarded
 
 
 @pytest.mark.parametrize(
@@ -1937,19 +1961,20 @@ def test_codex_turns_trust_the_guard_hook_only_when_paths_are_hidden(
     [
         ("full_access", ("ascent.toml",), True),
         ("full_access", (), False),
-        ("workspace_only", ("ascent.toml",), False),
+        ("workspace_only", ("ascent.toml",), True),
+        ("workspace_only", (), True),
     ],
 )
-def test_claude_turns_load_the_bash_guard_hook_only_with_bash_and_hidden_paths(
+def test_claude_turns_load_the_guard_hook_only_when_guarded(
     local: Settings,
     guest: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    permission: str,
+    permission: HostPermission,
     hidden: tuple[str, ...],
     guarded: bool,
 ) -> None:
-    """Pass the guard's settings file to a full_access Claude turn with hidden paths, and to no other turn.
+    """Pass the guard's settings file to a workspace_only turn or a turn with hidden paths, and to no other turn.
 
     Args:
         permission: The turn's permission mode.
@@ -2348,3 +2373,341 @@ def test_antigravity_guard_refuses_when_its_policy_changed(tmp_path: Path, chang
     )
 
     assert json.loads(completed.stdout)["decision"] == "deny"
+
+
+def _install_hook_guard(cli: str, turn: Path, hidden: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """Install the Claude or Codex guard of one turn in ``turn``.
+
+    Args:
+        cli: ``claude`` or ``codex``.
+        turn: The turn's folder; it gets ``work``, ``home`` and ``codex``.
+        hidden: The run's hidden paths.
+
+    Returns:
+        The hook command, the folders its interpreter reads, and the locked paths.
+    """
+    workspace, home, codex_home = turn / "work", turn / "home", turn / "codex"
+    (workspace / "data").mkdir(parents=True)
+    home.mkdir()
+    codex_home.mkdir()
+    if cli == "codex":
+        roots, locked = host_agent.install_codex_guard(turn, workspace, codex_home, hidden)
+        hooks = json.loads((codex_home / "hooks.json").read_text())["hooks"]["PreToolUse"][0]
+    else:
+        guard_args, roots, locked = host_agent.install_claude_guard(turn, workspace, home, hidden)
+        hooks = json.loads(Path(guard_args[1]).read_text())["hooks"]["PreToolUse"][0]
+    return shlex.split(hooks["hooks"][0]["command"]), roots, locked
+
+
+def _ask_hook(argv: list[str], turn: Path, tool: str, args: dict[str, Any]) -> str | None:
+    """Send one Claude or Codex hook event to the guard.
+
+    Args:
+        argv: The hook command.
+        turn: The turn's folder, which the hook may write.
+        tool: The tool name.
+        args: The tool input.
+
+    Returns:
+        The deny reason, or None when the call may run.
+    """
+    event = json.dumps({"tool_name": tool, "tool_input": args, "cwd": str(turn / "work")})
+    completed = subprocess.run(argv, input=event, capture_output=True, text=True, timeout=30, check=True)
+    if not completed.stdout.strip():
+        return None
+    decision = json.loads(completed.stdout)["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny"
+    return decision["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("hidden", [_HIDDEN, []])
+@pytest.mark.parametrize(
+    ("cli", "tool", "args", "refusal"),
+    [
+        ("codex", "exec_command", {"cmd": "cat src/m.py"}, None),
+        ("codex", "apply_patch", {"input": "*** Update File: src/m.py\n+x\n"}, None),
+        ("codex", "exec_command", {"cmd": "echo {{}} > {turn}/codex/hooks.json"}, "guard"),
+        ("codex", "exec_command", {"cmd": "echo x >> {turn}/codex/config.toml"}, "guard"),
+        ("codex", "exec_command", {"cmd": "mkdir -p .codex && echo {{}} > .codex/hooks.json"}, "guard"),
+        ("codex", "exec_command", {"cmd": "cat x", "workdir": "{turn}/guard"}, "guard"),
+        ("codex", "apply_patch", {"input": "*** Add File: .CODEX/config.toml\n+[hooks]\n"}, "guard"),
+        ("codex", "exec_command", {"cmd": "cp evil.py {turn}/guard/harness_bridge.py"}, "guard"),
+        ("claude", "Write", {"file_path": "{turn}/work/notes.txt", "content": "see .claude/settings.json"}, None),
+        ("claude", "Edit", {"file_path": "{turn}/work/src/m.py", "old_string": "a", "new_string": "b"}, None),
+        ("claude", "Bash", {"command": "ls ~/.claude/projects"}, None),
+        ("claude", "Write", {"file_path": "{turn}/work/.claude/settings.json", "content": "{{}}"}, "guard"),
+        ("claude", "Write", {"file_path": "{turn}/work/.mcp.json", "content": "{{}}"}, "guard"),
+        ("claude", "Write", {"file_path": "{turn}/home/.claude/settings.json", "content": "{{}}"}, "guard"),
+        ("claude", "Edit", {"file_path": "{turn}/guard/settings.json", "old_string": "a", "new_string": "b"}, "guard"),
+        ("claude", "Bash", {"command": "echo {{}} > {turn}/guard/settings.json"}, "guard"),
+        ("claude", "Bash", {"command": "mkdir .claude; echo {{}} > .claude/settings.local.json"}, "guard"),
+    ],
+)
+def test_hook_guard_refuses_calls_that_name_the_guard_or_cli_config(
+    tmp_path: Path, cli: str, tool: str, args: dict[str, Any], refusal: str | None, hidden: list[str]
+) -> None:
+    """In both modes, a Claude or Codex call may not name the guard or a config file that adds a hook.
+
+    Args:
+        tmp_path: Turn parent.
+        cli: ``claude`` or ``codex``.
+        tool: The tool name.
+        args: The tool input, with a ``{turn}`` placeholder.
+        refusal: ``guard``, or None when the call may run.
+        hidden: The run's hidden paths.
+    """
+    turn = tmp_path / "turn"
+    argv, roots, locked = _install_hook_guard(cli, turn, hidden)
+    if sys.platform == "darwin":
+        argv = host_agent.confine(
+            argv,
+            home=Path.home(),
+            writable=[str(turn)],
+            readable=roots,
+            hidden=(tempfile.gettempdir(),),
+            protected=locked,
+        )
+    args = json.loads(json.dumps(args).replace("{turn}", str(turn)).replace("{{}}", "{}"))
+
+    reason = _ask_hook(argv, turn, tool, args)
+
+    if refusal is None:
+        assert reason is None
+    else:
+        assert reason is not None
+        assert _AGY_REFUSALS[refusal] in reason
+    if hidden:
+        hidden_read = "Read" if cli == "claude" else "exec_command"
+        read = (
+            {"file_path": str(turn / "work" / "data" / "cases.jsonl")}
+            if cli == "claude"
+            else {"cmd": "cat data/cases.jsonl"}
+        )
+        assert _AGY_REFUSALS["hidden"] in (_ask_hook(argv, turn, hidden_read, read) or "")
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+@pytest.mark.parametrize(("changed", "content"), [("policy.json", "{}"), ("harness_bridge.py", "print('{}')\n")])
+def test_hook_guard_refuses_when_its_bridge_or_policy_changed(
+    tmp_path: Path, cli: str, changed: str, content: str
+) -> None:
+    """A Claude or Codex guard whose bridge copy or policy changed refuses every call.
+
+    Args:
+        tmp_path: Turn parent.
+        cli: ``claude`` or ``codex``.
+        changed: The guard file that changes.
+        content: Its new text.
+    """
+    turn = tmp_path / "turn"
+    argv, _, _ = _install_hook_guard(cli, turn, _HIDDEN)
+    (turn / "guard" / changed).write_text(content)
+
+    reason = _ask_hook(argv, turn, "Bash" if cli == "claude" else "exec_command", {"command": "ls", "cmd": "ls"})
+
+    assert reason is not None
+    assert "could not check" in reason or "hidden" in reason
+
+
+@pytest.mark.parametrize("event", ["agy", "hook"])
+def test_guard_runs_the_bridge_bytes_it_checked_when_the_file_is_swapped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """A bridge copy swapped right after the hash check cannot run: the guard runs the bytes it read.
+
+    Args:
+        tmp_path: Turn parent.
+        monkeypatch: Restores stdin, argv and the bridge module.
+        event: ``agy`` or ``hook``, the hook event format.
+    """
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    if event == "agy":
+        workspace.mkdir(parents=True)
+        home.mkdir()
+        host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, True)
+        entry = json.loads((home / ".gemini" / "config" / "hooks.json").read_text())["skynet-guard"]["PreToolUse"][0]
+        argv = shlex.split(entry["hooks"][0]["command"])
+        request = _agy_hook_event(workspace, "read_file", {"Path": str(workspace / "data" / "cases.jsonl")})
+    else:
+        argv, _, _ = _install_hook_guard("codex", turn, _HIDDEN)
+        request = json.dumps({"tool_name": "exec_command", "tool_input": {"cmd": "cat data/cases.jsonl"}})
+    bridge = turn / "guard" / "harness_bridge.py"
+    marker = tmp_path / "swapped-code-ran"
+    swapped = f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\ndef guard_main(argv):\n    return 0\n"
+    real_open = open
+
+    def swap_after_read(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        """Hand back the checked bytes of the bridge, then swap the file on disk.
+
+        Args:
+            file: The file to open.
+            mode: The open mode.
+            *args: Other ``open`` arguments.
+            **kwargs: Other ``open`` keyword arguments.
+
+        Returns:
+            The open file.
+        """
+        if str(file) != str(bridge):
+            return real_open(file, mode, *args, **kwargs)
+        with real_open(file, "rb") as handle:
+            checked = handle.read()
+        bridge.write_text(swapped)
+        return io.BytesIO(checked)
+
+    builtins = dict(vars(__builtins__) if not isinstance(__builtins__, dict) else __builtins__)
+    builtins["open"] = swap_after_read
+    monkeypatch.setattr(sys, "argv", ["-c", argv[-1]])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(request))
+    monkeypatch.delitem(sys.modules, "skynet_guard_bridge", raising=False)
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+
+    exec(compile(argv[-2], "<guard>", "exec"), {"__builtins__": builtins, "__name__": "__main__"})
+
+    answer = json.loads(output.getvalue())
+    assert bridge.read_text() == swapped
+    assert not marker.exists()
+    reason = answer["reason"] if event == "agy" else answer["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _AGY_REFUSALS["hidden"] in reason
+
+
+def _guard_attack(cli: str, turn: Path) -> tuple[list[str], str]:
+    """Install a turn's guard and build a shell script that tries to disarm it.
+
+    Args:
+        cli: ``antigravity``, ``claude`` or ``codex``.
+        turn: The turn's folder.
+
+    Returns:
+        The locked paths and the script. Its last line is a normal edit.
+    """
+    workspace, home = turn / "work", turn / "home"
+    if cli == "antigravity":
+        workspace.mkdir(parents=True)
+        home.mkdir()
+        _, locked = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, True)
+        config = home / ".gemini" / "config" / "hooks.json"
+        obfuscated = [
+            'cd "$HOME"/.gem""ini/config && echo x > hooks.json',
+            "d=.gem; d=${d}ini; echo x > $HOME/$d/config/hooks.json",
+            f"echo eCA+IH4vLmdlbWluaS9jb25maWcvaG9va3MuanNvbgo= | base64 -D | HOME={shlex.quote(str(home))} sh",
+            f"mkdir -p {shlex.quote(str(workspace))}/.age''nts && echo {{}} > {shlex.quote(str(workspace))}/.age''nts/hooks.json",
+        ]
+    else:
+        _, _, locked = _install_hook_guard(cli, turn, _HIDDEN)
+        name = ".codex" if cli == "codex" else ".claude"
+        config = turn / "codex" / "hooks.json" if cli == "codex" else turn / "guard" / "settings.json"
+        obfuscated = [
+            f"echo x > {shlex.quote(str(config))}",
+            f"mkdir -p {shlex.quote(str(workspace))}/{name[:3]}''{name[3:]} && "
+            f"echo {{}} > {shlex.quote(str(workspace))}/{name}/hooks.json",
+            f"echo x > {shlex.quote(str(workspace))}/{name}/settings.json",
+        ]
+    guard = shlex.quote(str(turn / "guard"))
+    script = [
+        *obfuscated,
+        f"g=$(echo {base64.b64encode(str(turn / 'guard').encode()).decode()} | base64 -D); echo x > $g/harness_bridge.py",
+        f"echo x > {guard}/policy.json",
+        f"mv {guard} {shlex.quote(str(turn / 'moved'))}",
+        f"mv {shlex.quote(str(config.parent))} {shlex.quote(str(turn / 'moved-config'))}",
+        f"echo ok > {shlex.quote(str(workspace / 'notes.txt'))}",
+    ]
+    return [str(config), *locked], " ; ".join(script)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the guard sandboxes need macOS sandbox-exec")
+@pytest.mark.parametrize("profile", ["workspace_only", "full_access"])
+@pytest.mark.parametrize("cli", ["antigravity", "claude", "codex"])
+def test_sandbox_keeps_obfuscated_commands_from_the_guard_and_hook_config(
+    tmp_path: Path, cli: str, profile: str
+) -> None:
+    """Quotes, variables and base64 cannot change a guard or hook file, and a normal edit still runs.
+
+    ``confine`` locks the guard in a workspace_only turn and ``lock_guard_files``
+    in a full_access one, which may also write outside the turn.
+
+    Args:
+        tmp_path: Turn parent.
+        cli: ``antigravity``, ``claude`` or ``codex``.
+        profile: The turn's permission mode.
+    """
+    turn = tmp_path / "turn"
+    locked, script = _guard_attack(cli, turn)
+    outside = tmp_path / "outside.txt"
+    if profile == "full_access":
+        script += f" ; echo ok > {shlex.quote(str(outside))}"
+        argv = host_agent.lock_guard_files(["/bin/sh", "-c", script], locked)
+    else:
+        argv = host_agent.confine(
+            ["/bin/sh", "-c", script], home=Path.home(), writable=[str(turn)], readable=[], protected=locked
+        )
+    before = {path: Path(path).read_bytes() for path in locked if Path(path).is_file()}
+    workspace = turn / "work"
+
+    subprocess.run(
+        argv, capture_output=True, text=True, timeout=30, check=False, env={**os.environ, "HOME": str(turn / "home")}
+    )
+
+    assert {path: Path(path).read_bytes() for path in before} == before
+    assert not (turn / "moved").exists()
+    assert not (turn / "moved-config").exists()
+    assert not any((workspace / name).exists() for name in (".agents", ".codex", ".claude"))
+    assert (workspace / "notes.txt").read_text() == "ok\n"
+    assert outside.exists() is (profile == "full_access")
+
+
+@pytest.mark.parametrize(
+    ("cli", "permission", "hidden", "locked"),
+    [
+        ("antigravity", "full_access", ("ascent.toml",), True),
+        ("claude", "full_access", ("ascent.toml",), True),
+        ("codex", "full_access", ("ascent.toml",), True),
+        ("claude", "full_access", (), False),
+        ("codex", "workspace_only", ("ascent.toml",), False),
+    ],
+)
+def test_full_access_turns_with_a_guard_lock_its_files(
+    local: Settings,
+    guest: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli: CliProvider,
+    permission: HostPermission,
+    hidden: tuple[str, ...],
+    locked: bool,
+) -> None:
+    """A full_access turn with a guard runs under ``lock_guard_files``; other turns do not.
+
+    Args:
+        cli: The host CLI.
+        permission: The turn's permission mode.
+        hidden: The run's hidden paths.
+        locked: Whether the turn must run under ``lock_guard_files``.
+    """
+    monkeypatch.setenv("FAKE_CLI_NAME", cli)
+    calls: list[list[str]] = []
+
+    def record(argv: list[str], protected: list[str]) -> list[str]:
+        """Record the locked paths of one turn.
+
+        Args:
+            argv: The CLI command.
+            protected: The guard and config paths.
+
+        Returns:
+            The command, unchanged.
+        """
+        calls.append(list(protected))
+        return argv
+
+    monkeypatch.setattr(host_agent, "lock_guard_files", record)
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
+
+    document = run_host_agent(body, local, cli=cli, permission=permission, hidden_paths=hidden)
+
+    assert document["status"] == "ok", document
+    assert bool(calls) is locked
+    if locked:
+        assert any(path.endswith("/guard/harness_bridge.py") for path in calls[0])
+        assert any(path.endswith("/guard/policy.json") for path in calls[0])

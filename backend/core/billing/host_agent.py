@@ -155,7 +155,8 @@ def host_cli_argv(
     Args:
         cli: ``codex``, ``claude`` or ``antigravity``.
         permission: ``workspace_only`` runs under :func:`confine`, which keeps
-            writes in the turn; ``full_access`` runs with no sandbox at all.
+            writes in the turn; ``full_access`` runs with no sandbox, or only
+            :func:`lock_guard_files` when the turn has a guard.
         binary: Resolved CLI executable.
         workdir: The copied workspace.
         model_arg: The CLI's own model name, or None for its default.
@@ -241,37 +242,197 @@ def claude_hidden_rules(workdir: Path, hidden_paths: Sequence[str], full: bool) 
     return rules
 
 
-def _guard_hook(turn: Path, workdir: Path, hidden_paths: Sequence[str]) -> tuple[dict[str, Any], list[str]]:
-    """Write the turn's guard policy and build the hook that checks each tool call against it.
+# Each Claude and Codex tool argument that holds text and names no file. The
+# guard checks every string of any other argument as a path.
+_HOOK_TOOL_ARGS: dict[str, dict[str, str]] = {
+    "Bash": {"command": "command", "description": "text", "timeout": "text", "run_in_background": "text"},
+    "Write": {"file_path": "path", "content": "text"},
+    "Edit": {"file_path": "path", "old_string": "text", "new_string": "text", "replace_all": "text"},
+    "MultiEdit": {"file_path": "path", "edits": "text"},
+    "NotebookEdit": {"notebook_path": "path", "new_source": "text", "cell_id": "text", "cell_type": "text"},
+    "Grep": {"pattern": "text", "type": "text", "output_mode": "text"},
+    "Task": {"description": "text", "prompt": "text", "subagent_type": "text"},
+    "Agent": {"description": "text", "prompt": "text", "subagent_type": "text"},
+    "TodoWrite": {"todos": "text"},
+    "WebSearch": {"query": "text"},
+    "exec_command": {"cmd": "command", "workdir": "cwd", "justification": "text"},
+    "shell": {"command": "command", "workdir": "cwd", "justification": "text"},
+    "apply_patch": {"command": "command", "input": "command"},
+}
+# Names of the Claude and Codex config files and folders that could change or
+# add a hook. Claude keeps its own state in ``~/.claude``, so only its settings count.
+_CLAUDE_CONFIG_NAMES = (".claude/settings", ".mcp.json")
+_CODEX_CONFIG_NAMES = (".codex",)
+_CODEX_HOME_CONFIG = ("hooks.json", "config.toml")
+_CLAUDE_HOME_CONFIG = ("settings.json", "settings.local.json")
+
+# The hook every CLI runs before each tool call. It is a stdlib-only script that
+# runs inline (``python -c``), so no file of it is in the turn for the agent to
+# change. It refuses a call that names a guard or config path, and then runs
+# the hidden-path check of the bridge copy. It reads that copy once, checks the
+# hash of those bytes and runs those same bytes, so a copy swapped after the
+# check cannot run. agy's hook event and deny answer differ from the Claude and
+# Codex ones, so ``spec["event"]`` picks the format.
+_TOOL_GUARD = """\
+import contextlib, hashlib, io, json, os, sys, types, urllib.parse
+spec = json.loads(sys.argv[1])
+def local(text):
+    if text[:5].casefold() == "file:":
+        text = urllib.parse.unquote(urllib.parse.urlsplit(text).path)
+    return os.path.join(spec["workdir"], os.path.expanduser(text))
+def strings(value):
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return [text for item in value for text in strings(item)]
+    return [value] if isinstance(value, str) else []
+def under(path, roots):
+    path = os.path.realpath(path).casefold()
+    return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
+reason = None
+try:
+    event = json.loads(sys.stdin.read())
+    if spec["event"] == "agy":
+        call = event["toolCall"]
+        tool, raw = str(call["name"]), call.get("args") or {}
+    else:
+        tool, raw = str(event["tool_name"]), event.get("tool_input")
+    raw = raw if isinstance(raw, dict) else {"input": raw}
+    roles = spec["tools"].get(tool, {})
+    if spec["only"] is not None and tool not in spec["only"]:
+        raise PermissionError("Refused: this tool is not available in this run.")
+    args, paths, named = {}, [], []
+    for key, value in raw.items():
+        role = roles.get(str(key).casefold(), "path")
+        if role in ("command", "cwd"):
+            args[role] = " ".join(strings(value))
+            named += strings(value)
+        elif role == "path":
+            paths += [local(text) for text in strings(value)]
+            named += strings(value)
+    args["paths"] = paths
+    named = [text.casefold() for text in named]
+    # A command that names a guard path in full could change it.
+    spelled = any(root in text for text in named for root in spec["protected"])
+    # The turn's own folder may hold a config name, so only the part below it counts.
+    for root in sorted(spec["turn"], key=len, reverse=True):
+        named = [text.replace(root, "/") for text in named]
+    if spelled or any(under(path, spec["protected"]) for path in paths) or any(
+        name in text for text in named for name in spec["names"]
+    ):
+        raise PermissionError("Refused: this call names the run's tool guard or agent config.")
+    if spec["only"] is not None and tool in ("write_file", "edit_file"):
+        if not paths or not all(under(path, [spec["workdir"].casefold()]) for path in paths):
+            raise PermissionError("Refused: this run may write only inside the workspace.")
+    if spec["bridge"]:
+        bridge, policy, digest = spec["bridge"]
+        with open(bridge, "rb") as handle:
+            source = handle.read()
+        if hashlib.sha256(source).hexdigest() != spec["bridge_sha256"]:
+            raise ValueError("the guard changed")
+        request = event if spec["event"] == "hook" else {"tool_name": tool, "tool_input": args, "cwd": event.get("cwd")}
+        module = types.ModuleType("skynet_guard_bridge")
+        module.__file__ = bridge
+        sys.modules[module.__name__] = module
+        exec(compile(source, bridge, "exec"), module.__dict__)
+        sys.stdin = io.StringIO(json.dumps(request))
+        with contextlib.redirect_stdout(io.StringIO()) as reply:
+            module.guard_main(["hook", policy, digest])
+        answer = json.loads(reply.getvalue()) if reply.getvalue().strip() else {}
+        decision = answer.get("hookSpecificOutput") or {}
+        if decision.get("permissionDecision") == "deny":
+            reason = str(decision.get("permissionDecisionReason"))
+except PermissionError as refusal:
+    reason = str(refusal)
+except Exception:
+    reason = "Refused: the tool guard could not check this call."
+if reason and spec["event"] == "agy":
+    print(json.dumps({"decision": "deny", "reason": reason}))
+elif reason:
+    decision = {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}
+    print(json.dumps({"hookSpecificOutput": decision}))
+"""
+
+
+def _guard_hook(
+    turn: Path,
+    workdir: Path,
+    hidden_paths: Sequence[str],
+    *,
+    event: str,
+    tools: dict[str, dict[str, str]],
+    only: Sequence[str] | None,
+    protected: Sequence[Path],
+    names: Sequence[str],
+) -> tuple[dict[str, Any], list[str], list[str]]:
+    """Write the turn's guard files and build the hook that checks each tool call.
 
     Args:
         turn: The turn's folder.
         workdir: The copied workspace.
         hidden_paths: Repository-relative hidden files and folders.
+        event: ``agy`` for agy's hook event, ``hook`` for the Claude and Codex one.
+        tools: The role of each known argument of each tool.
+        only: The only tools the turn may use, or None for any tool.
+        protected: Paths no call may name, besides the guard folder.
+        names: Config names no command or path may contain.
 
     Returns:
-        The PreToolUse command hook, and the folders its interpreter must read under ``confine``.
+        The command hook, the folders its interpreter must read under
+        ``confine``, and the guard files the sandbox must keep from writes.
     """
+    python = os.path.realpath(sys.executable)
+    roots = list(dict.fromkeys([os.path.realpath(sys.base_prefix), str(Path(python).parent)]))
     guard_dir = turn / harness_bridge.GUARD_DIR
     guard_dir.mkdir()
-    # confine() hides the user's home, where the backend and its virtualenv live,
-    # so the hook runs a turn copy of the stdlib-only bridge on the base interpreter.
-    bridge = guard_dir / "harness_bridge.py"
-    shutil.copyfile(harness_bridge.__file__, bridge)
-    log = guard_dir / "refusals.jsonl"
-    log.write_text("", encoding="utf-8")
-    policy_file = guard_dir / "policy.json"
-    digest = harness_bridge.write_guard_policy(
-        policy_file, harness_bridge.guard_policy(workdir, list(hidden_paths), log, _FOLD_CASE, turn / "home")
-    )
-    python = os.path.realpath(sys.executable)
-    command = [python, "-I", str(bridge), "guard", "hook", str(policy_file), digest]
-    hook = {"type": "command", "command": shlex.join(command), "timeout": 10}
-    return hook, list(dict.fromkeys([os.path.realpath(sys.base_prefix), str(Path(python).parent)]))
+    bridge: list[str] | None = None
+    bridge_sha256 = None
+    locked: list[str] = []
+    if hidden_paths:
+        # confine() hides the user's home, where the backend lives, so the hook
+        # runs a turn copy of the stdlib-only bridge.
+        source = Path(harness_bridge.__file__).read_bytes()
+        bridge_file = guard_dir / "harness_bridge.py"
+        bridge_file.write_bytes(source)
+        log = guard_dir / "refusals.jsonl"
+        log.write_text("", encoding="utf-8")
+        policy_file = guard_dir / "policy.json"
+        digest = harness_bridge.write_guard_policy(
+            policy_file, harness_bridge.guard_policy(workdir, list(hidden_paths), log, _FOLD_CASE, turn / "home")
+        )
+        bridge = [str(bridge_file), str(policy_file), digest]
+        bridge_sha256 = hashlib.sha256(source).hexdigest()
+        # The bridge appends refusals to the log, so the log stays writable.
+        locked = [str(bridge_file), str(policy_file)]
+    spec = {
+        "event": event,
+        "tools": tools,
+        "only": None if only is None else list(only),
+        "workdir": os.path.realpath(workdir),
+        "turn": list(dict.fromkeys([str(turn).casefold(), os.path.realpath(turn).casefold()])),
+        "protected": list(
+            dict.fromkeys(
+                spelling.casefold()
+                for path in (guard_dir, *protected)
+                for spelling in (str(path), os.path.realpath(path))
+            )
+        ),
+        "names": list(names),
+        "bridge": bridge,
+        "bridge_sha256": bridge_sha256,
+    }
+    command = [python, "-I", "-c", _TOOL_GUARD, json.dumps(spec)]
+    return {"type": "command", "command": shlex.join(command), "timeout": 10}, roots, locked
 
 
-def install_codex_guard(turn: Path, workdir: Path, codex_home: Path, hidden_paths: Sequence[str]) -> list[str]:
-    """Send every codex tool call of one turn through the hidden-path guard.
+def install_codex_guard(
+    turn: Path, workdir: Path, codex_home: Path, hidden_paths: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """Send every codex tool call of one turn through the guard.
+
+    No call may name the guard, the turn's ``hooks.json`` or ``config.toml``,
+    or a ``.codex`` folder: codex reads project config and hooks from
+    ``.codex`` in the copy and the folders above it.
 
     Args:
         turn: The turn's folder.
@@ -280,35 +441,64 @@ def install_codex_guard(turn: Path, workdir: Path, codex_home: Path, hidden_path
         hidden_paths: Repository-relative hidden files and folders.
 
     Returns:
-        The folders the guard's interpreter must read under ``confine``.
+        The folders the guard's interpreter must read under ``confine``, and
+        the guard and config paths that the sandbox must keep from writes.
     """
-    hook, roots = _guard_hook(turn, workdir, hidden_paths)
+    config = [codex_home / name for name in _CODEX_HOME_CONFIG]
+    config += [workdir / ".codex", turn / ".codex"]
+    hook, roots, locked = _guard_hook(
+        turn,
+        workdir,
+        hidden_paths,
+        event="hook",
+        tools=_HOOK_TOOL_ARGS,
+        only=None,
+        protected=config,
+        names=_CODEX_CONFIG_NAMES,
+    )
     (codex_home / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}), encoding="utf-8")
-    return roots
+    return roots, [*(str(path) for path in config), *locked]
 
 
-def install_claude_guard(turn: Path, workdir: Path, hidden_paths: Sequence[str]) -> tuple[str, ...]:
-    """Send every Claude Bash call of one turn through the hidden-path guard.
+def install_claude_guard(
+    turn: Path, workdir: Path, home: Path, hidden_paths: Sequence[str]
+) -> tuple[tuple[str, ...], list[str], list[str]]:
+    """Send every Claude tool call of one turn through the guard.
 
     A deny rule matches a Bash command only by text, so ``cd eval && cat
     cases.jsonl`` or ``cat eval/./cases.jsonl`` pass it; the guard resolves
     the path. ``--setting-sources ""`` loads no settings file, but Claude
-    still reads the hooks of a ``--settings`` file.
+    still reads the hooks of a ``--settings`` file. No call may name the
+    guard, the copy's ``.claude`` folder or ``.mcp.json``, or the settings
+    files in the turn's home.
 
     Args:
         turn: The turn's folder.
         workdir: The copied workspace.
+        home: The turn's ``HOME``.
         hidden_paths: Repository-relative hidden files and folders.
 
     Returns:
-        The CLI arguments that load the hook.
+        The CLI arguments that load the hook, the folders the guard's
+        interpreter must read under ``confine``, and the guard and config
+        paths that the sandbox must keep from writes.
     """
-    hook, _ = _guard_hook(turn, workdir, hidden_paths)
+    config = [workdir / ".claude", workdir / ".mcp.json", *(home / ".claude" / name for name in _CLAUDE_HOME_CONFIG)]
+    hook, roots, locked = _guard_hook(
+        turn,
+        workdir,
+        hidden_paths,
+        event="hook",
+        tools=_HOOK_TOOL_ARGS,
+        only=None,
+        protected=config,
+        names=_CLAUDE_CONFIG_NAMES,
+    )
     settings_file = turn / harness_bridge.GUARD_DIR / "settings.json"
     settings_file.write_text(
-        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}), encoding="utf-8"
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}), encoding="utf-8"
     )
-    return ("--settings", str(settings_file))
+    return ("--settings", str(settings_file)), roots, [str(settings_file), *(str(path) for path in config), *locked]
 
 
 def antigravity_host_settings(workdir: Path, full: bool) -> dict[str, Any]:
@@ -354,76 +544,6 @@ _ANTIGRAVITY_TOOL_ARGS: dict[str, dict[str, str]] = {
 # path could change the hooks that guard the turn.
 _ANTIGRAVITY_CONFIG_NAMES = (".gemini", ".agents")
 
-# agy's hook event and deny answer differ from the Codex and Claude ones that
-# the bridge reads, so this stdlib-only script translates them. It runs inline
-# (``python -c``), so no file of it is in the turn for the agent to change, and
-# it checks the bridge copy's hash before it runs it.
-_ANTIGRAVITY_GUARD = """\
-import hashlib, json, os, subprocess, sys, urllib.parse
-spec = json.loads(sys.argv[1])
-def local(text):
-    if text[:5].casefold() == "file:":
-        text = urllib.parse.unquote(urllib.parse.urlsplit(text).path)
-    return os.path.join(spec["workdir"], os.path.expanduser(text))
-def strings(value):
-    if isinstance(value, dict):
-        value = list(value.values())
-    if isinstance(value, list):
-        return [text for item in value for text in strings(item)]
-    return [value] if isinstance(value, str) else []
-def under(path, roots):
-    path = os.path.realpath(path).casefold()
-    return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
-reason = None
-try:
-    event = json.loads(sys.stdin.read())
-    call = event["toolCall"]
-    tool, raw = str(call["name"]), dict(call.get("args") or {})
-    roles = spec["tools"].get(tool, {})
-    if spec["only"] is not None and tool not in spec["only"]:
-        raise PermissionError("Refused: this tool is not available in this run.")
-    args, paths, named = {}, [], []
-    for key, value in raw.items():
-        role = roles.get(str(key).casefold(), "path")
-        if role in ("command", "cwd"):
-            args[role] = str(value)
-            named.append(str(value))
-        elif role == "path":
-            paths += [local(text) for text in strings(value)]
-            named += strings(value)
-    args["paths"] = paths
-    # The turn's own folder may hold a config name, so only the part below it counts.
-    named = [text.casefold() for text in named]
-    for root in sorted(spec["turn"], key=len, reverse=True):
-        named = [text.replace(root, "/") for text in named]
-    if any(under(path, spec["protected"]) for path in paths) or any(
-        name in text for text in named for name in spec["names"]
-    ):
-        raise PermissionError("Refused: this call names the run's tool guard or agent config.")
-    if spec["only"] is not None and tool in ("write_file", "edit_file"):
-        if not paths or not all(under(path, [spec["workdir"].casefold()]) for path in paths):
-            raise PermissionError("Refused: this run may write only inside the workspace.")
-    if spec["bridge"]:
-        python, bridge, policy, digest = spec["bridge"]
-        with open(bridge, "rb") as handle:
-            if hashlib.sha256(handle.read()).hexdigest() != spec["bridge_sha256"]:
-                raise ValueError("the guard changed")
-        request = {"tool_name": tool, "tool_input": args, "cwd": event.get("cwd")}
-        reply = subprocess.run(
-            [python, "-I", bridge, "guard", "hook", policy, digest],
-            input=json.dumps(request), capture_output=True, text=True, timeout=8, check=True,
-        ).stdout
-        decision = (json.loads(reply) if reply.strip() else {}).get("hookSpecificOutput") or {}
-        if decision.get("permissionDecision") == "deny":
-            reason = str(decision.get("permissionDecisionReason"))
-except PermissionError as refusal:
-    reason = str(refusal)
-except Exception:
-    reason = "Refused: the tool guard could not check this call."
-if reason:
-    print(json.dumps({"decision": "deny", "reason": reason}))
-"""
-
 
 def install_antigravity_guard(
     turn: Path, workdir: Path, home: Path, hidden_paths: Sequence[str], full: bool
@@ -447,40 +567,23 @@ def install_antigravity_guard(
 
     Returns:
         The folders the guard's interpreter must read under ``confine``, and
-        the guard and config paths that ``confine`` must keep from writes.
+        the guard and config paths that the sandbox must keep from writes.
     """
-    python = os.path.realpath(sys.executable)
-    roots = list(dict.fromkeys([os.path.realpath(sys.base_prefix), str(Path(python).parent)]))
-    guard_dir = turn / harness_bridge.GUARD_DIR
     hooks_file = home / ".gemini" / "config" / "hooks.json"
-    locked = [str(hooks_file), *(str(workdir / name) for name in _ANTIGRAVITY_CONFIG_NAMES)]
-    bridge: list[str] | None = None
-    bridge_sha256 = None
-    if hidden_paths:
-        hook, roots = _guard_hook(turn, workdir, hidden_paths)
-        bridge_python, _, bridge_file, _, _, policy, digest = shlex.split(hook["command"])
-        bridge = [bridge_python, bridge_file, policy, digest]
-        bridge_sha256 = hashlib.sha256(Path(bridge_file).read_bytes()).hexdigest()
-        locked += [bridge_file, policy]
-    else:
-        guard_dir.mkdir()
-    protected = [guard_dir, home / ".gemini", *(workdir / name for name in _ANTIGRAVITY_CONFIG_NAMES)]
-    spec = {
-        "tools": _ANTIGRAVITY_TOOL_ARGS,
-        "only": None if full else list(ANTIGRAVITY_WORKSPACE_TOOLS),
-        "workdir": os.path.realpath(workdir),
-        "turn": list(dict.fromkeys([str(turn).casefold(), os.path.realpath(turn).casefold()])),
-        "protected": [os.path.realpath(path).casefold() for path in protected],
-        "names": list(_ANTIGRAVITY_CONFIG_NAMES),
-        "bridge": bridge,
-        "bridge_sha256": bridge_sha256,
-    }
-    command = [python, "-I", "-c", _ANTIGRAVITY_GUARD, json.dumps(spec)]
-    hook = {"type": "command", "command": shlex.join(command), "timeout": 10}
+    hook, roots, locked = _guard_hook(
+        turn,
+        workdir,
+        hidden_paths,
+        event="agy",
+        tools=_ANTIGRAVITY_TOOL_ARGS,
+        only=None if full else ANTIGRAVITY_WORKSPACE_TOOLS,
+        protected=[home / ".gemini", *(workdir / name for name in _ANTIGRAVITY_CONFIG_NAMES)],
+        names=_ANTIGRAVITY_CONFIG_NAMES,
+    )
     hooks_file.parent.mkdir(parents=True, exist_ok=True)
     hooks = {"skynet-guard": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}
     hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
-    return roots, locked
+    return roots, [str(hooks_file), *(str(workdir / name) for name in _ANTIGRAVITY_CONFIG_NAMES), *locked]
 
 
 def host_refusals(
@@ -516,8 +619,8 @@ def host_refusals(
             except ValueError:
                 kind = "unknown"
             # A denial does not carry the shell's folder, so a Bash call the guard
-            # refused after a ``cd`` can look clean here. Only a hidden path
-            # denies Bash in a guarded turn.
+            # refused after a ``cd`` can look clean here. A guarded turn denies
+            # Bash only for a hidden path or a guard or config path.
             if kind is None and tool == "Bash":
                 kind = "unknown"
             if kind is not None:
@@ -842,6 +945,56 @@ def tool_roots(binary: str, home: Path | str | None = None) -> list[str]:
     return sorted(root for root in roots if _install_root(root, real_home))
 
 
+def _keep_rules(protected: Sequence[str], roots: Sequence[Path], params: dict[str, str]) -> list[str]:
+    """Build the Seatbelt rule that keeps the protected paths from writes.
+
+    Args:
+        protected: Files and folders the command may not write.
+        roots: Only the folders above a protected path that are inside one of
+            these get a rename and remove deny.
+        params: The profile parameters; updated in place.
+
+    Returns:
+        The deny rule, or no rule when nothing is protected.
+    """
+    keep_rules = []
+    for index, path in enumerate(protected):
+        params[f"P{index}"] = _real(path)
+        keep_rules.append(f'(subpath (param "P{index}"))')
+        # A rename of any folder above a protected path would move it aside.
+        for parent_index, parent in enumerate(Path(_real(path)).parents):
+            if any(parent == root or parent.is_relative_to(root) for root in roots):
+                params[f"P{index}_{parent_index}"] = str(parent)
+                keep_rules.append(f'(literal (param "P{index}_{parent_index}"))')
+    return [f"(deny file-write* {' '.join(keep_rules)})"] if keep_rules else []
+
+
+def lock_guard_files(argv: list[str], protected: Sequence[str]) -> list[str]:
+    """Wrap a full_access command in a macOS sandbox that only keeps the guard files from writes.
+
+    A full_access turn runs any command, and a text check of the command
+    cannot see through quotes, variables or encodings. So the kernel refuses
+    each write to the guard and config files, and each rename or removal of
+    a folder above them. Everything else stays allowed.
+
+    Args:
+        argv: The CLI command.
+        protected: The guard and config files and folders.
+
+    Returns:
+        The ``sandbox-exec`` command.
+
+    Raises:
+        HostAgentRequestError: When ``sandbox-exec`` is not available.
+    """
+    if sys.platform != "darwin" or not SANDBOX_EXEC.exists():
+        raise HostAgentRequestError("Guarded full_access host agents need macOS sandbox-exec.")
+    params: dict[str, str] = {}
+    profile = ["(version 1)", "(allow default)", *_keep_rules(protected, [Path("/")], params)]
+    defines = [item for key, value in params.items() for item in ("-D", f"{key}={value}")]
+    return [str(SANDBOX_EXEC), "-p", "\n".join(profile), *defines, *argv]
+
+
 def confine(
     argv: list[str],
     *,
@@ -917,18 +1070,7 @@ def confine(
         profile.append(f"(allow file-read-data file-read-xattr {' '.join(read_rules)})")
     if write_rules:
         profile.append(f"(allow file-read-data file-read-xattr file-write* {' '.join(write_rules)})")
-    keep_rules = []
-    roots = [Path(_real(path)) for path in writable]
-    for index, path in enumerate(protected):
-        params[f"P{index}"] = _real(path)
-        keep_rules.append(f'(subpath (param "P{index}"))')
-        # A rename of any folder above a protected path would move it aside.
-        for parent_index, parent in enumerate(Path(_real(path)).parents):
-            if any(parent == root or parent.is_relative_to(root) for root in roots):
-                params[f"P{index}_{parent_index}"] = str(parent)
-                keep_rules.append(f'(literal (param "P{index}_{parent_index}"))')
-    if keep_rules:
-        profile.append(f"(deny file-write* {' '.join(keep_rules)})")
+    profile += _keep_rules(protected, [Path(_real(path)) for path in writable], params)
     defines = [item for key, value in params.items() for item in ("-D", f"{key}={value}")]
     return [str(SANDBOX_EXEC), "-p", "\n".join(profile), *defines, *argv]
 
@@ -1628,14 +1770,17 @@ def run_host_agent(
                 secret_values.update(_login_secrets((turn / "codex" / CODEX_AUTH_FILE).read_bytes())[1])
             guard_roots: list[str] = []
             guard_files: list[str] = []
-            if hidden_paths and cli == "codex":
-                guard_roots = install_codex_guard(turn, workdir, Path(env["CODEX_HOME"]), hidden_paths)
+            guarded = bool(hidden_paths) or permission == "workspace_only"
+            if guarded and cli == "codex":
+                guard_roots, guard_files = install_codex_guard(turn, workdir, Path(env["CODEX_HOME"]), hidden_paths)
                 # Codex skips a new hooks.json hook until it is trusted.
                 isolation_args = (*isolation_args, "--dangerously-bypass-hook-trust")
-            elif hidden_paths and cli == "claude" and permission == "full_access":
-                # Only full_access turns have Bash, and they run without confine().
-                isolation_args = (*isolation_args, *install_claude_guard(turn, workdir, hidden_paths))
-            elif cli == "antigravity" and (hidden_paths or permission == "workspace_only"):
+            elif guarded and cli == "claude":
+                guard_args, guard_roots, guard_files = install_claude_guard(
+                    turn, workdir, Path(env["HOME"]), hidden_paths
+                )
+                isolation_args = (*isolation_args, *guard_args)
+            elif guarded and cli == "antigravity":
                 guard_roots, guard_files = install_antigravity_guard(
                     turn, workdir, Path(env["HOME"]), hidden_paths, permission == "full_access"
                 )
@@ -1660,6 +1805,8 @@ def run_host_agent(
                     hidden=(tempfile.gettempdir(), "/private/tmp"),
                     protected=guard_files,
                 )
+            elif guard_files:
+                argv = lock_guard_files(argv, guard_files)
             stdin = prompt
             if cli == "antigravity":
                 # agy reads a stream-json user event; a ``-p`` prompt would sit in argv, which ``ps`` shows.
