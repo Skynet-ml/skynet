@@ -25,6 +25,7 @@ from ...billing import cli_dispatch
 from ...billing.cli_dispatch import CliDispatcher
 from ...billing.tests.test_cli_runners import CLAUDE_SUCCESS, fake_cli, local_settings, printing
 from ...config import Settings
+from ...worker.continuous_schedule import ScheduleRule
 from .. import calibration_state, cli_quota, plan_calibration, plan_share
 from ..calibration_state import (
     IN_PROGRESS_KEY,
@@ -46,7 +47,9 @@ from ..plan_calibration import (
     QuietMode,
     match_cli,
     measure_pair,
+    next_run_at,
     recover_stale,
+    schedule_rule,
 )
 from .test_cli_sessions import CLAUDE_CHAT, fake_roots, write_claude_session
 
@@ -60,6 +63,16 @@ def _forget_started() -> Iterator[None]:
     calibration_state.forget_started()
     yield
     calibration_state.forget_started()
+
+
+@pytest.fixture(autouse=True)
+def _batch_of_four(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the batch size, since the token counts in these tests assume four calls a batch.
+
+    Args:
+        monkeypatch: Sets the batch size.
+    """
+    monkeypatch.setattr(plan_calibration, "CALLS_IN_FLIGHT", 4)
 
 
 class FakeClock:
@@ -372,6 +385,21 @@ def test_a_pair_that_hits_the_token_bound_is_inconclusive(monkeypatch: pytest.Mo
     assert plan.tokens == 2_000
 
 
+def test_a_pair_stops_when_any_limit_rises_by_the_point_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fast limit that reaches the budget ends the pair, even when a slow limit has no rate yet."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    plan = ScriptedPlan(weekly=(40, 1_000_000, 0))
+    # One point per 100 tokens: one batch of four 100-token calls reads 4 points up.
+    plan.model = ("Sonnet", 10, 100, 0)
+
+    rates, conclusive = measure_pair(
+        "claude", CLAUDE_MODEL, call=plan.call, read_quotas=plan.quotas, clock=FakeClock(), cancelled=threading.Event()
+    )
+
+    assert (rates, conclusive) == ([], False)
+    assert plan.tokens == 400
+
+
 def test_a_pair_that_hits_the_time_bound_is_inconclusive(monkeypatch: pytest.MonkeyPatch) -> None:
     """The time bound ends a pair whose reading moves too slowly."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
@@ -387,6 +415,29 @@ def test_a_pair_that_hits_the_time_bound_is_inconclusive(monkeypatch: pytest.Mon
     )
 
     assert (rates, conclusive) == ([], False)
+
+
+def test_a_codex_pair_runs_past_the_default_time_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex's slow whole-percent reading gets a longer time bound than other CLIs."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    spent: dict[str, int] = {}
+    for cli in ("claude", "codex"):
+        plan = ScriptedPlan(weekly=(40, 1_000_000_000, 0))
+
+        rates, conclusive = measure_pair(
+            cli,
+            "openai/gpt-5.5" if cli == "codex" else CLAUDE_MODEL,
+            call=plan.call,
+            read_quotas=lambda plan=plan, cli=cli: {cli: plan.quotas()["claude"]},
+            clock=FakeClock(step=60.0),
+            cancelled=threading.Event(),
+        )
+
+        assert (rates, conclusive) == ([], False)
+        spent[cli] = plan.tokens
+
+    ratio = plan_calibration.MAX_PAIR_SECONDS_BY_CLI["codex"] / plan_calibration.MAX_PAIR_SECONDS
+    assert spent["codex"] == pytest.approx(spent["claude"] * ratio, rel=0.1)
 
 
 def test_a_pair_without_a_start_reading_spends_nothing() -> None:
@@ -447,6 +498,36 @@ def test_a_good_read_resets_the_failed_read_count(monkeypatch: pytest.MonkeyPatc
 
     assert conclusive is True
     assert [rate["limit"] for rate in rates] == ["weekly"]
+
+
+def test_a_measured_limit_that_drops_out_of_the_reads_is_not_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a limit has its rate, its missing reading does not end the pair while another limit runs."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    plan = ScriptedPlan(weekly=(40, 1_000, 700))
+    plan.model = ("Sonnet", 10, 4_000, 800)
+    weekly_done = False
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Leave the weekly window out of every read after the one that gives its rate.
+
+        Returns:
+            The plan's quotas.
+        """
+        nonlocal weekly_done
+        quotas = plan.quotas()
+        if weekly_done:
+            quotas["claude"]["windows"] = []
+        weekly_done = weekly_done or quotas["claude"]["windows"][0]["used_percent"] >= 42
+        return quotas
+
+    rates, conclusive = measure_pair(
+        "claude", CLAUDE_MODEL, call=plan.call, read_quotas=read, clock=FakeClock(), cancelled=threading.Event()
+    )
+
+    assert conclusive is True
+    assert {rate["limit"] for rate in rates} == {"weekly", "model:Sonnet"}
 
 
 def test_inconclusive_calibration_keeps_the_old_rates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -922,11 +1003,11 @@ def test_stale_running_state_at_startup_becomes_failed(tmp_path: Path) -> None:
     write_state(path, {"status": "running", "started_at": _START.isoformat()})
     assert blocks_work(settings)
 
-    assert recover_stale(settings, FakeClock()) is True
+    assert recover_stale(settings) is True
 
     assert read_state(path)["status"] == "failed"
     assert not blocks_work(settings)
-    assert recover_stale(settings, FakeClock()) is False
+    assert recover_stale(settings) is False
 
 
 def test_schedule_starts_a_calibration_when_due(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -937,18 +1018,140 @@ def test_schedule_starts_a_calibration_when_due(tmp_path: Path, monkeypatch: pyt
     calibrator = fake_calibrator(settings, clock=clock)
     scheduler = CalibrationScheduler(settings, calibrator, clock=clock)
 
-    calibrator.set_schedule(3)
-    assert read_state(state_path(settings))["next_run_at"] == (_START + timedelta(days=3)).isoformat()
+    # The rule that scheduled optimization reruns use: every 3 days at 09:00 UTC, counted from today.
+    calibrator.set_schedule(ScheduleRule(frequency="daily", every=3, time="09:00", timezone="UTC"))
+    first = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    assert read_state(state_path(settings))["next_run_at"] == first.isoformat()
     assert scheduler.tick() is False
 
-    clock.now = _START + timedelta(days=3, seconds=1)
+    clock.now = first + timedelta(seconds=1)
     assert scheduler.tick() is True
     calibrator.join(5)
 
     state = read_state(state_path(settings))
     assert state["status"] == "done"
-    assert state["next_run_at"] == (clock.now + timedelta(days=3)).isoformat()
+    assert state["next_run_at"] == datetime(2026, 12, 4, 9, 0, tzinfo=UTC).isoformat()
     assert scheduler.tick() is False
+
+
+def test_a_manual_start_before_the_days_slot_moves_the_next_run_to_the_next_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A calibration started by hand before the day's slot leaves no second run on that day."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    clock = FakeClock(step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    calibrator.set_schedule(ScheduleRule(frequency="daily", time="09:00", timezone="UTC"))
+
+    clock.now = datetime(2026, 12, 4, 8, 30, tzinfo=UTC)
+    calibrator.start()
+    calibrator.join(5)
+
+    path = state_path(settings)
+    assert path is not None
+    assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 9, 0, tzinfo=UTC).isoformat()
+
+
+def test_a_schedule_saved_after_a_manual_start_skips_the_rest_of_that_day(tmp_path: Path) -> None:
+    """Saving a later time on the day of a manual start does not add a second calibration that day."""
+    settings = _settings(tmp_path)
+    clock = FakeClock(step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(path, {"status": "done", "started_at": datetime(2026, 12, 4, 8, 0, tzinfo=UTC).isoformat()})
+
+    clock.now = datetime(2026, 12, 4, 8, 10, tzinfo=UTC)
+    calibrator.set_schedule(ScheduleRule(frequency="daily", time="10:00", timezone="UTC"))
+
+    assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 10, 0, tzinfo=UTC).isoformat()
+
+
+def test_a_run_that_ends_after_midnight_moves_the_next_run_past_its_finish_day(tmp_path: Path) -> None:
+    """A run that crosses midnight leaves no scheduled run on the day it ended."""
+    settings = _settings(tmp_path)
+    clock = FakeClock(datetime(2026, 12, 2, 2, 0, tzinfo=UTC), step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(
+        path,
+        {
+            "status": "running",
+            "schedule": ScheduleRule(frequency="daily", time="09:00", timezone="UTC").model_dump(),
+            "started_at": datetime(2026, 12, 1, 22, 0, tzinfo=UTC).isoformat(),
+            "next_run_at": datetime(2026, 12, 2, 9, 0, tzinfo=UTC).isoformat(),
+        },
+    )
+
+    calibrator.cancel()
+
+    assert read_state(path)["next_run_at"] == datetime(2026, 12, 3, 9, 0, tzinfo=UTC).isoformat()
+
+
+def test_a_restart_days_after_a_stopped_run_keeps_the_stored_next_run(tmp_path: Path) -> None:
+    """No one knows when the stopped run ended, so recovery sets no finish time and keeps the slot that start() set."""
+    settings = _settings(tmp_path)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    stored = datetime(2026, 12, 2, 9, 0, tzinfo=UTC).isoformat()
+    write_state(
+        path,
+        {
+            "status": "running",
+            "schedule": ScheduleRule(frequency="daily", time="09:00", timezone="UTC").model_dump(),
+            "started_at": datetime(2026, 12, 1, 9, 0, tzinfo=UTC).isoformat(),
+            "next_run_at": stored,
+        },
+    )
+
+    assert recover_stale(settings) is True
+
+    state = read_state(path)
+    assert state["status"] == "failed"
+    assert state["next_run_at"] == stored
+    assert state.get("finished_at") is None
+
+
+def test_a_stored_schedule_holds_at_most_one_calibration_a_day(tmp_path: Path) -> None:
+    """Single-check changes move to the rule's time, and past ones are dropped, so no date runs twice."""
+    settings = _settings(tmp_path)
+    calibrator = fake_calibrator(settings, clock=FakeClock(step=0.0))
+
+    calibrator.set_schedule(
+        ScheduleRule(
+            frequency="daily",
+            time="09:00",
+            timezone="UTC",
+            extra=["2026-12-05T10:00", "2026-12-05T11:00", "2026-11-01T10:00"],
+            skip=["2026-12-06T08:00"],
+        )
+    )
+
+    path = state_path(settings)
+    assert path is not None
+    stored = read_state(path)["schedule"]
+    assert stored["extra"] == ["2026-12-05T09:00"]
+    assert stored["skip"] == ["2026-12-06T09:00"]
+
+
+def test_a_saved_interval_reads_as_a_daily_rule() -> None:
+    """A state saved before rules existed keeps its repeat as a daily rule."""
+    rule = schedule_rule({"interval_days": 7})
+
+    assert rule == ScheduleRule(frequency="daily", every=7)
+    assert schedule_rule({"interval_days": 7, "next_run_at": "2026-12-05T14:30:00+00:00"}) == ScheduleRule(
+        frequency="daily", every=7, time="14:30"
+    )
+    assert schedule_rule({"interval_days": None}) is None
+    assert (
+        next_run_at({"interval_days": 7, "schedule_set_at": _START.isoformat()}, _START)
+        == datetime(2026, 12, 5, 9, 0, tzinfo=UTC).isoformat()
+    )
 
 
 def test_no_schedule_never_starts(tmp_path: Path) -> None:
@@ -956,7 +1159,7 @@ def test_no_schedule_never_starts(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     clock = FakeClock(step=0.0)
     calibrator = fake_calibrator(settings, pairs=[], clock=clock)
-    calibrator.set_schedule(1)
+    calibrator.set_schedule(ScheduleRule(frequency="daily"))
     calibrator.set_schedule(None)
     clock.now = _START + timedelta(days=10)
 
@@ -980,6 +1183,24 @@ def test_would_stop_previews_runs_and_cli_processes(tmp_path: Path) -> None:
     assert procs.signals == []
 
 
+def test_would_stop_leaves_out_this_backends_own_cli_children(tmp_path: Path) -> None:
+    """A quota probe or a run's call that this backend started is not a user session in the preview."""
+    settings = _settings(tmp_path)
+    procs = FakeProcesses(
+        [
+            _cli(10, "/usr/bin/python3"),  # This backend.
+            _cli(11, "/usr/bin/python3", ppid=10),  # Its reload worker.
+            _cli(12, settings.claude_bin, ppid=11),  # A probe the worker started.
+            _cli(20, settings.claude_bin),
+        ]
+    )
+    calibrator = fake_calibrator(settings, procs=procs)
+
+    assert calibrator.status()["would_stop"] == [
+        {"kind": "cli_process", "label": "claude", "pid": 20, "session": None},
+    ]
+
+
 def test_would_stop_summarizes_each_cli_session_and_reads_only_their_chats(tmp_path: Path) -> None:
     """A CLI stop carries its chat summary, and only a listed stop's chat can be read."""
     settings = _settings(tmp_path)
@@ -1000,7 +1221,28 @@ def test_would_stop_summarizes_each_cli_session_and_reads_only_their_chats(tmp_p
     assert chat["total"] == 6
     assert calibrator.session_chat(30) is None
     assert calibrator.session_chat(99) is None
+    assert calibrator.claude_session_id(20) == "11111111-2222-3333-4444-555555555555"
+    assert calibrator.claude_session_id(30) is None
+    assert calibrator.claude_session_id(99) is None
     assert procs.signals == []
+
+
+def test_session_routes_refuse_this_backends_own_cli_children(tmp_path: Path) -> None:
+    """A probe this backend started has no readable chat and no session id to open."""
+    settings = _settings(tmp_path)
+    roots = fake_roots(tmp_path / "home")
+    write_claude_session(roots, 12, CLAUDE_CHAT)
+    procs = FakeProcesses(
+        [
+            _cli(10, "/usr/bin/python3"),  # This backend.
+            _cli(12, settings.claude_bin, ppid=10),  # A probe it started.
+        ]
+    )
+    sessions = CliSessions(roots, open_files=lambda pid: [])
+    calibrator = fake_calibrator(settings, procs=procs, sessions=sessions)
+
+    assert calibrator.session_chat(12) is None
+    assert calibrator.claude_session_id(12) is None
 
 
 def test_would_stop_keeps_only_the_scans_of_current_cli_sessions(tmp_path: Path) -> None:
@@ -1191,8 +1433,53 @@ def test_a_share_without_calibration_is_not_seeded(tmp_path: Path) -> None:
 def test_state_file_is_json(tmp_path: Path) -> None:
     """The state file is plain JSON that the Mac app and a second process can read."""
     settings = _settings(tmp_path)
-    fake_calibrator(settings).set_schedule(7)
+    fake_calibrator(settings).set_schedule(ScheduleRule(frequency="weekly", weekdays=[2]))
 
     document = json.loads(state_path(settings).read_text(encoding="utf-8"))
 
-    assert document["interval_days"] == 7
+    assert document["schedule"]["weekdays"] == [2]
+
+
+def test_the_calibration_caller_runs_a_whole_batch_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real caller lifts the CLI pool to one batch and turns off fallback."""
+    seen: list[Settings] = []
+
+    class _Result:
+        """A 200 answer with usage."""
+
+        status = 200
+        body = json.dumps({"usage": {"total_tokens": 7}}).encode()
+
+    class _Dispatcher:
+        """Records the settings it gets."""
+
+        def __init__(self, _db: object, _cli: str, _model: str, _role: str, settings: Settings) -> None:
+            """Keep the settings.
+
+            Args:
+                _db: Unused.
+                _cli: Unused.
+                _model: Unused.
+                _role: Unused.
+                settings: The settings to record.
+            """
+            seen.append(settings)
+
+        def dispatch(self, _path: str, _body: dict[str, Any]) -> _Result:
+            """Answer 200.
+
+            Args:
+                _path: Unused.
+                _body: Unused.
+
+            Returns:
+                The 200 answer.
+            """
+            return _Result()
+
+    monkeypatch.setattr(plan_calibration, "CliDispatcher", _Dispatcher)
+    settings = local_settings(tmp_path).model_copy(update={"cli_max_concurrency": 2, "cli_fallback_order": "codex"})
+
+    assert plan_calibration._dispatch_caller(settings)("claude", CLAUDE_MODEL, "ping") == 7
+    assert seen[0].cli_max_concurrency == plan_calibration.CALLS_IN_FLIGHT
+    assert seen[0].cli_fallback_order == ""

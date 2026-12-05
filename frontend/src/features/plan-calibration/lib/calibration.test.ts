@@ -2,14 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  SCHEDULE_DAYS,
-  SCHEDULE_KEYS,
   formatDate,
+  formatDuration,
   formatRatePercent,
   formatWhen,
   lastMeasuredAt,
-  scheduleDays,
-  scheduleValue,
   type CalibrationRate,
 } from "./calibration.ts";
 
@@ -19,23 +16,6 @@ const rate = (measured_at: string): CalibrationRate => ({
   model: "opus",
   percent_per_million_tokens: 0.35,
   measured_at,
-});
-
-void describe("schedule values", () => {
-  void it("maps each schedule choice to a segment and back", () => {
-    for (const days of SCHEDULE_DAYS) {
-      const value = scheduleValue(days);
-      assert.ok(value);
-      assert.ok(SCHEDULE_KEYS[value]);
-      assert.equal(scheduleDays(value), days);
-    }
-  });
-
-  void it("turns off as null and matches no segment for an unknown day count", () => {
-    assert.equal(scheduleValue(null), "off");
-    assert.equal(scheduleDays("off"), null);
-    assert.equal(scheduleValue(3), null);
-  });
 });
 
 void describe("lastMeasuredAt", () => {
@@ -61,5 +41,16 @@ void describe("calibration formatting", () => {
     assert.equal(formatDate("not a time", "en"), null);
     assert.ok(formatWhen("2026-11-20T10:00:00Z", "en"));
     assert.match(formatDate("2026-11-20T10:00:00Z", "en") ?? "", /2026/);
+  });
+});
+
+void describe("formatDuration", () => {
+  void it("says seconds, then whole minutes, then hours from one hour", () => {
+    const start = "2026-11-20T10:00:00Z";
+    assert.equal(formatDuration(start, "2026-11-20T10:00:42Z", "en"), "42 seconds");
+    assert.equal(formatDuration(start, "2026-11-20T10:45:00Z", "en"), "45 minutes");
+    assert.equal(formatDuration(start, "2026-11-20T10:59:35Z", "en"), "1 hour");
+    assert.equal(formatDuration(start, "2026-11-20T14:05:00Z", "en"), "4.1 hours");
+    assert.equal(formatDuration(start, "not a time", "en"), null);
   });
 });

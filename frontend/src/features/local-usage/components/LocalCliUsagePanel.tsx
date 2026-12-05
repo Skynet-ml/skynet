@@ -12,7 +12,8 @@ import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { HarnessLogo } from "@/shared/ui/harness-logo";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ArrowCounterClockwise, Check, Coins, Gift, Info, Warning } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, Check, Coins, Crown, Envelope, Gift, Info, Warning } from "@/shared/ui/icons";
+import { InfoRows } from "@/shared/ui/info-rows";
 import { ComposerLoader } from "@/shared/ui/agent/composer-loader";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
@@ -72,18 +73,6 @@ function CliLogo({ cli }: { cli: CliProvider }) {
   );
 }
 
-/** One label and value of the account tooltip, in the layout of a message's info tooltip. */
-function AccountRow({ label, value, dir }: { label: string; value: string; dir: "ltr" | "auto" }) {
-  return (
-    <>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd dir={dir} className="min-w-0 text-end font-medium [overflow-wrap:anywhere]">
-        {value}
-      </dd>
-    </>
-  );
-}
-
 /** An info icon whose tooltip names the account and plan the CLI is signed in as. */
 function AccountInfo({ account }: { account: CliAccount }) {
   return (
@@ -102,12 +91,12 @@ function AccountInfo({ account }: { account: CliAccount }) {
         dir={getActiveDir()}
         className="max-w-(--radix-tooltip-content-available-width) text-start"
       >
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
-          <AccountRow label={msg("localUsage.account")} value={account.email} dir="ltr" />
-          {account.plan && (
-            <AccountRow label={msg("localUsage.plan")} value={account.plan} dir="auto" />
-          )}
-        </dl>
+        <InfoRows
+          rows={[
+            { icon: Envelope, label: msg("localUsage.account"), value: account.email, dir: "ltr" },
+            ...(account.plan ? [{ icon: Crown, label: msg("localUsage.plan"), value: account.plan, dir: "auto" as const }] : []),
+          ]}
+        />
       </TooltipContent>
     </Tooltip>
   );

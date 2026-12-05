@@ -1,4 +1,5 @@
 import type { MessageKey } from "@/shared/lib/messages";
+import type { ScheduleRule } from "@/shared/types/continuous";
 
 export type CalibrationStatus = "idle" | "running" | "done" | "inconclusive" | "failed";
 
@@ -62,7 +63,8 @@ export interface CalibrationState {
   status: CalibrationStatus;
   started_at: string | null;
   finished_at: string | null;
-  interval_days: number | null;
+  /** The repeat rule, the same rule that optimization reruns use; `null` is off. */
+  schedule: ScheduleRule | null;
   next_run_at: string | null;
   rates: CalibrationRate[];
   would_stop: CalibrationStop[];
@@ -75,28 +77,6 @@ export const CALIBRATION_IN_PROGRESS = "calibration.in_progress";
 export const CALIBRATION_POLL_MS = 3_000;
 
 export const MODEL_LIMIT_PREFIX = "model:";
-
-/** The schedule choices, as `interval_days`; `null` is off. */
-export const SCHEDULE_DAYS: ReadonlyArray<number | null> = [null, 1, 7, 14, 30];
-
-export const SCHEDULE_KEYS: Record<string, MessageKey> = {
-  off: "planCalibration.schedule.off",
-  "1": "planCalibration.schedule.daily",
-  "7": "planCalibration.schedule.days7",
-  "14": "planCalibration.schedule.days14",
-  "30": "planCalibration.schedule.days30",
-};
-
-/** The segment value of an `interval_days`: `off`, or the day count; an unknown count matches no segment. */
-export function scheduleValue(days: number | null): string | null {
-  if (days === null) return "off";
-  return SCHEDULE_DAYS.includes(days) ? String(days) : null;
-}
-
-/** The `interval_days` a schedule segment value sends. */
-export function scheduleDays(value: string): number | null {
-  return value === "off" ? null : Number(value);
-}
 
 /** The time of the newest measured rate, or `null` when there is no rate. */
 export function lastMeasuredAt(rates: readonly CalibrationRate[]): string | null {
@@ -126,4 +106,16 @@ export function formatDate(iso: string | null, locale: string): string | null {
   const time = new Date(iso);
   if (Number.isNaN(time.getTime())) return null;
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(time);
+}
+
+/** The time from `start` to `end` (or to now) in seconds, whole minutes, or hours from one hour; `null` when a time does not parse. */
+export function formatDuration(start: string | null, end: string | null, locale: string, now = Date.now()): string | null {
+  if (!start) return null;
+  const from = Date.parse(start);
+  const to = end ? Date.parse(end) : now;
+  if (Number.isNaN(from) || Number.isNaN(to)) return null;
+  const seconds = Math.max(0, Math.round((to - from) / 1000));
+  const minutes = Math.round(seconds / 60);
+  const [value, unit] = seconds < 60 ? [seconds, "second"] : minutes < 60 ? [minutes, "minute"] : [seconds / 3600, "hour"];
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long", maximumFractionDigits: 1 }).format(value);
 }
