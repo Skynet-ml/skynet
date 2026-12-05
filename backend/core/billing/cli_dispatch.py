@@ -992,7 +992,7 @@ class CliDispatcher:
             if prices is not None
             else None
         )
-        return {
+        body: dict[str, Any] = {
             "prompt_tokens": completion.prompt_tokens,
             "completion_tokens": completion.completion_tokens,
             "total_tokens": completion.prompt_tokens + completion.completion_tokens,
@@ -1008,6 +1008,10 @@ class CliDispatcher:
             "cache_write_5m_tokens": completion.cache_write_5m_tokens,
             "cache_write_1h_tokens": completion.cache_write_1h_tokens,
         }
+        # The plan calibrator reads the plan percent the CLI reported with this call (SKY-1139).
+        if completion.plan_reading is not None:
+            body["plan_reading"] = completion.plan_reading
+        return body
 
     def _success(
         self,
