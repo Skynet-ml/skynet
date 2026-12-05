@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -22,10 +22,19 @@ from ...config import settings
 from ...i18n_en import t_en
 from ...local import plan_share
 from ...local.calibration_state import IN_PROGRESS_KEY, state_path, write_state
+from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_probe import clear_probe_cache
 from ...local.cli_sessions import CliSessions
+from ...local.plan_calibration import MAX_MODEL_RISE_POINTS, PlanCalibrator
 from ...local.tests.test_cli_sessions import CLAUDE_CHAT, fake_roots, write_claude_session
-from ...local.tests.test_plan_calibration import FakeProcesses, FakeRuns, ProcessInfo, ScriptedPlan, fake_calibrator
+from ...local.tests.test_plan_calibration import (
+    CLAUDE_MODEL,
+    FakeProcesses,
+    FakeRuns,
+    ProcessInfo,
+    ScriptedPlan,
+    fake_calibrator,
+)
 from ...models.blackbox import HOST_CLI_AUTO_KEY, BlackboxProposer
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
@@ -1506,7 +1515,7 @@ def calibration_client(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[tu
 
 
 def test_calibration_status_shows_the_contract_fields(calibration_client: tuple[TestClient, Any, ScriptedPlan]) -> None:
-    """The status lists the state, the schedule, the rates and what quiet mode would stop.
+    """The status lists the state, the rates, the ratios, the models and what quiet mode would stop.
 
     Args:
         calibration_client: Client over the calibration routes.
@@ -1515,14 +1524,15 @@ def test_calibration_status_shows_the_contract_fields(calibration_client: tuple[
 
     body = client.get("/local/plan-calibration").json()
     session = body["would_stop"][1].pop("session")
+    models = body.pop("models")
 
     assert body == {
         "status": "idle",
         "started_at": None,
         "finished_at": None,
-        "schedule": None,
-        "next_run_at": None,
         "rates": [],
+        "kind_ratios": {},
+        "max_points_per_model": MAX_MODEL_RISE_POINTS,
         "would_stop": [
             {"kind": "skynet_run", "label": "My run", "pid": None, "session": None},
             {"kind": "cli_process", "label": "claude", "pid": 20},
@@ -1530,6 +1540,8 @@ def test_calibration_status_shows_the_contract_fields(calibration_client: tuple[
     }
     assert set(session) == {"title", "message_count", "updated_at", "path"}
     assert session["title"] == "Fix the bug"
+    assert models[0] == {"cli": "claude", "model": CLAUDE_MODEL, "default": True}
+    assert {entry["model"] for entry in models} == set(CLI_MODELS["claude"])
 
 
 def test_calibration_session_chat_reads_only_a_listed_stop(
@@ -1639,50 +1651,80 @@ def test_calibration_start_then_busy_then_cancel(calibration_client: tuple[TestC
     assert cancelled.json()["status"] == "idle"
 
 
+def test_calibration_start_measures_the_ticked_models(
+    calibration_client: tuple[TestClient, Any, ScriptedPlan], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start hands each ticked ``(cli, model)`` to the calibrator.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+        monkeypatch: Replaces the calibrator's start.
+    """
+    client, _calibration_settings, _plan = calibration_client
+    seen: list[list[tuple[str, str]]] = []
+
+    def start(_self: PlanCalibrator, models: Sequence[tuple[str, str]] = ()) -> None:
+        """Record the models a start gets, and start nothing.
+
+        Args:
+            _self: The calibrator.
+            models: The ticked ``(cli, model)`` pairs.
+        """
+        seen.append(list(models))
+
+    monkeypatch.setattr(PlanCalibrator, "start", start)
+
+    response = client.post(
+        "/local/plan-calibration/start",
+        json={"confirm": True, "models": [{"cli": "claude", "model": "anthropic/claude-opus-4.6"}]},
+    )
+    bare = client.post("/local/plan-calibration/start", json={"confirm": True})
+
+    assert response.status_code == 202, response.text
+    assert bare.status_code == 202, bare.text
+    assert seen == [[("claude", "anthropic/claude-opus-4.6")], []]
+
+
 @pytest.mark.parametrize(
-    "schedule",
+    "models",
     [
-        {"frequency": "daily", "every": 31},
-        {"frequency": "weekly", "weekdays": []},
-        {"frequency": "daily", "timezone": "Mars/Base"},
-        {"interval_days": 7},
-        {"frequency": "hourly"},
-        {"frequency": "hourly", "every": 6},
+        [{"cli": "claude", "model": "anthropic/no-such-model"}],
+        [{"cli": "claude", "model": "openai/gpt-6-sol"}],
+        [{"cli": "gemini", "model": "anthropic/claude-opus-4.6"}],
+        [{"cli": "claude"}],
     ],
 )
-def test_calibration_schedule_refuses_a_bad_rule(
-    calibration_client: tuple[TestClient, Any, ScriptedPlan], schedule: Any
+def test_calibration_start_refuses_an_unknown_model(
+    calibration_client: tuple[TestClient, Any, ScriptedPlan], models: list[dict[str, str]]
 ) -> None:
-    """Only a valid optimization rerun rule, or ``null``, is a schedule.
+    """A model that is not in its CLI's catalog gets 422 and starts nothing.
 
     Args:
         calibration_client: Client over the calibration routes.
-        schedule: A bad rule.
+        models: A ``models`` list with one unknown entry.
     """
-    client, _calibration_settings, _plan = calibration_client
+    client, calibration_settings, plan = calibration_client
 
-    assert client.put("/local/plan-calibration/schedule", json={"schedule": schedule}).status_code == 422
+    response = client.post("/local/plan-calibration/start", json={"confirm": True, "models": models})
+
+    path = state_path(calibration_settings)
+    assert response.status_code == 422
+    assert path is not None
+    assert not path.exists()
+    assert not plan.called.is_set()
 
 
-def test_calibration_schedule_sets_and_clears_the_rule(
-    calibration_client: tuple[TestClient, Any, ScriptedPlan],
-) -> None:
-    """A valid rule sets ``next_run_at``; ``null`` clears both.
+def test_calibration_has_no_schedule_route(calibration_client: tuple[TestClient, Any, ScriptedPlan]) -> None:
+    """Calibration runs only when the user starts it, so the schedule route is gone.
 
     Args:
         calibration_client: Client over the calibration routes.
     """
     client, _calibration_settings, _plan = calibration_client
 
-    rule = {"frequency": "weekly", "weekdays": [0, 3], "time": "07:30", "timezone": "Asia/Jerusalem"}
-    weekly = client.put("/local/plan-calibration/schedule", json={"schedule": rule})
-    cleared = client.put("/local/plan-calibration/schedule", json={"schedule": None})
+    response = client.put("/local/plan-calibration/schedule", json={"schedule": None})
 
-    assert weekly.status_code == 200
-    assert weekly.json()["schedule"] | rule == weekly.json()["schedule"]
-    assert weekly.json()["next_run_at"] is not None
-    assert cleared.json()["schedule"] is None
-    assert cleared.json()["next_run_at"] is None
+    assert response.status_code in (404, 405)
 
 
 def test_calibration_routes_are_404_outside_local_mode(
@@ -1702,7 +1744,6 @@ def test_calibration_routes_are_404_outside_local_mode(
     assert client.get("/local/plan-calibration").status_code == 404
     assert client.post("/local/plan-calibration/start", json={"confirm": True}).status_code == 404
     assert client.post("/local/plan-calibration/cancel").status_code == 404
-    assert client.put("/local/plan-calibration/schedule", json={"schedule": None}).status_code == 404
     assert client.get("/local/plan-calibration/sessions/20/chat").status_code == 404
     assert client.post("/local/plan-calibration/sessions/20/open").status_code == 404
     assert opened == []

@@ -61,7 +61,7 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
-from ..local.plan_calibration import CalibrationScheduler, recover_stale
+from ..local.plan_calibration import recover_stale
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -744,7 +744,6 @@ def create_app(
     continuous_sweeper = None
     tree_compactor = None
     loop_lag_monitor = None
-    calibration_scheduler = None
     plan_calibrator = build_plan_calibrator(job_store=job_store, get_worker_ref=lambda: worker)
 
     @asynccontextmanager
@@ -769,7 +768,6 @@ def create_app(
             notification_hold_sweeper, \
             continuous_sweeper, \
             tree_compactor, \
-            calibration_scheduler, \
             worker
         # Reclaim jobs whose worker lease has expired. Under multi-pod scaling
         # this only fails rows whose ``lease_expires_at`` is in the past — a
@@ -782,8 +780,6 @@ def create_app(
             await asyncio.to_thread(sweep_stale_copies)
             # A calibration that a restart cut off would keep the run gate closed.
             recover_stale(settings)
-            calibration_scheduler = CalibrationScheduler(settings, plan_calibrator)
-            calibration_scheduler.start()
         for problem in oauth_config_problems():
             logger.warning("Connector OAuth misconfigured: %s", problem)
         # ``recover_pending_jobs`` is no longer required for correctness because
@@ -923,8 +919,7 @@ def create_app(
                 continuous_sweeper.stop()
             if tree_compactor:
                 tree_compactor.stop()
-            if calibration_scheduler:
-                calibration_scheduler.stop()
+            if settings.local_mode:
                 plan_calibrator.stop()
             if loop_lag_monitor:
                 loop_lag_monitor.stop()

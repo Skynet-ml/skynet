@@ -22,6 +22,7 @@ import contextlib
 import contextvars
 import fcntl
 import json
+import math
 import os
 import re
 import tempfile
@@ -35,6 +36,21 @@ from ..config import Settings
 CALIBRATION_FILENAME = "plan_calibration.json"
 IN_PROGRESS_KEY = "calibration.in_progress"
 RUNNING = "running"
+# A rate entry with this method is a model scale over the CLI's kind ratios;
+# an entry without it (saved before SKY-1140) counts every token the same.
+KINDS_METHOD = "kinds"
+# Starting kind ratios (output = 1), from each provider's list prices:
+# Claude input 1/5 of output, cache reads 1/10 of input; OpenAI input 1/8 of
+# output, cached input 1/10 of input. Skynet marks Claude prompts for the
+# 1-hour cache (``cli_runners``), whose writes cost 2 times input, not the
+# 5-minute 5/4. A seed weighs each kind at least at its prior, so the higher
+# write price keeps a seed from metering cache writes low.
+PRIOR_RATIOS = {
+    "claude": {"input": 0.2, "cache_read": 0.02, "cache_write": 0.4, "output": 1.0},
+    "codex": {"input": 0.125, "cache_read": 0.0125, "cache_write": 0.125, "output": 1.0},
+}
+# A weekly window resets at most seven days ahead; one day of slack covers clock skew.
+MAX_RESET_AHEAD_SECONDS = 8 * 24 * 60 * 60
 
 
 class CalibrationInProgressError(Exception):
@@ -91,13 +107,25 @@ def read_state(path: Path) -> dict[str, Any]:
         path: The state file path.
 
     Returns:
-        The state; a missing or bad file gives ``{}``.
+        The state; a missing or bad file gives ``{}``. Rate entries and
+        per-CLI ratios that are not objects are dropped, so every reader can
+        call ``.get`` on them.
     """
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return payload if isinstance(payload, dict) else {}
+    if not isinstance(payload, dict):
+        return {}
+    if "rates" in payload:
+        rates = payload["rates"]
+        payload["rates"] = [entry for entry in rates if isinstance(entry, dict)] if isinstance(rates, list) else []
+    if "kind_ratios" in payload:
+        ratios = payload["kind_ratios"]
+        payload["kind_ratios"] = (
+            {cli: value for cli, value in ratios.items() if isinstance(value, dict)} if isinstance(ratios, dict) else {}
+        )
+    return payload
 
 
 def write_state(path: Path, state: Mapping[str, Any]) -> None:
@@ -237,12 +265,51 @@ def _normalized(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] = ()) -> float | None:
-    """Find a share's starting rate in the saved calibration.
+def bounded_resets_at(value: Any, now: float) -> int | None:
+    """Keep a reset time only when it is a plausible epoch second.
+
+    A CLI can report garbage here; a stored value far in the future would
+    hide every later weekly reset.
+
+    Args:
+        value: The reported reset time, in Unix seconds.
+        now: The current time, in Unix seconds.
+
+    Returns:
+        The reset time, or ``None`` when it is not a number, is negative, or
+        lies more than eight days after ``now``.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if not 0 <= value <= now + MAX_RESET_AHEAD_SECONDS:
+        return None
+    return int(value)
+
+
+def seeded_calibration(
+    settings: Settings, cli: str, limit: str, models: Sequence[str] = ()
+) -> tuple[float, dict[str, float] | None] | None:
+    """Find a share's starting rate, and its token-kind ratios, in the saved calibration.
 
     A rate for one of the run's models wins. When none of them has one, the
     highest saved rate for the CLI and limit is used: a high rate stops the
-    run early, never late.
+    run early, never late. For the same reason each saved rate counts at the
+    worst true rate its ``error_bound`` allows. The bound is the edge widths
+    over the measured tokens, ``e = (half_i + half_j) / span``, and the true
+    tokens can be as few as ``span * (1 - e)``, so the seed is
+    ``rate / (1 - error_bound)``. A bound of 1 or more allows any true rate,
+    so such a rate in the chosen pool gives no seed: the meter then learns
+    the rate from the plan's readings, as without a calibration.
+
+    A rate saved with the ``kinds`` method is a model scale in percent points
+    per output-equivalent token, so it comes with the kind ratios it was
+    fitted with: its own, or the CLI's for a rate saved before rates kept
+    their own. The probes see few input and cache-write tokens, so each
+    ratio counts at least at the CLI's prior (:data:`PRIOR_RATIOS`). A rate
+    saved before kind ratios existed counts every token the same, so it
+    comes with ``None``. When the chosen rates mix methods or ratios, the
+    result is a rate for raw tokens at least as high as each saved one on
+    any token split.
 
     Args:
         settings: Settings with ``local_state_dir``.
@@ -251,15 +318,16 @@ def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] 
         models: The run's model ids on this CLI; empty when not known.
 
     Returns:
-        Percent points per token, or ``None`` with no saved rate.
+        ``(percent points per token, kind ratios or None)``, or ``None`` with no saved rate.
     """
     path = state_path(settings)
     if path is None:
         return None
+    state = read_state(path)
     wanted = limit.strip().lower()
     candidates = [
         entry
-        for entry in read_state(path).get("rates") or []
+        for entry in state.get("rates") or []
         if isinstance(entry, dict)
         and entry.get("cli") == cli
         and str(entry.get("limit", "")).strip().lower() == wanted
@@ -274,5 +342,68 @@ def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] 
         for entry in candidates
         if _normalized(str(entry.get("model", ""))) and any(_normalized(str(entry["model"])) in m for m in run_models)
     ]
-    best = max(float(entry["percent_per_million_tokens"]) for entry in matching or candidates)
-    return best / 1_000_000
+    cli_ratios = (state.get("kind_ratios") or {}).get(cli)
+    pool = matching or candidates
+    bounds = [_error_bound(entry) for entry in pool]
+    if any(bound >= 1 for bound in bounds):
+        return None
+    seeds = [
+        (
+            float(entry["percent_per_million_tokens"]) / 1_000_000 / (1 - bound),
+            _entry_ratios(entry, cli_ratios, PRIOR_RATIOS.get(cli, {})),
+        )
+        for entry, bound in zip(pool, bounds, strict=True)
+    ]
+    if len({None if ratios is None else tuple(sorted(ratios.items())) for _, ratios in seeds}) > 1:
+        # A kinds rate counts output-equivalent tokens and a total rate counts
+        # raw tokens, and scales fitted under other ratios count other units,
+        # so they do not compare. A kinds rate times its heaviest ratio
+        # (output weighs 1) draws at least as much on any token split.
+        return max(rate * max([1.0, *ratios.values()]) if ratios else rate for rate, ratios in seeds), None
+    return max(seeds, key=lambda seed: seed[0])
+
+
+def _error_bound(entry: Mapping[str, Any]) -> float:
+    """Return a saved rate's relative error bound.
+
+    Args:
+        entry: The saved rate.
+
+    Returns:
+        The bound; 0 for a rate saved with no bound (a total rate) or a
+        negative one, and infinity for a NaN, an infinite one or one that is
+        not a number, which bounds nothing.
+    """
+    bound = entry.get("error_bound")
+    if bound is None:
+        return 0.0
+    if isinstance(bound, bool) or not isinstance(bound, int | float) or not math.isfinite(bound):
+        return math.inf
+    return max(float(bound), 0.0)
+
+
+def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object, prior: Mapping[str, float]) -> dict[str, float] | None:
+    """Return the kind ratios a saved rate meters with: the fitted ones, each at least its prior.
+
+    Args:
+        entry: The saved rate.
+        cli_ratios: The CLI's saved kind ratios, for a rate saved without its own.
+        prior: The CLI's prior kind ratios.
+
+    Returns:
+        The ratios of a ``kinds`` rate, or ``None`` for a rate that counts every
+        token the same. A saved ratio that is not a finite number counts as 1,
+        the heaviest a kind weighs, so a bad file can only meter high.
+    """
+    if entry.get("method") != KINDS_METHOD:
+        return None
+    own = entry.get("kind_ratios")
+    saved = own if isinstance(own, dict) else cli_ratios
+    if not isinstance(saved, dict):
+        return None
+    return {
+        key: max(float(value), float(prior.get(key, 0.0)))
+        if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+        else 1.0
+        for key, value in saved.items()
+    }

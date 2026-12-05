@@ -11,7 +11,6 @@ import { JSDOM } from "jsdom";
 
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { CALIBRATION_POLL_MS, type CalibrationState, type CliSessionChat } from "../lib/calibration";
-import type { ScheduleRule } from "@/shared/types/continuous";
 
 // Radix picks its layout effect when it loads, so the DOM must exist before the card imports.
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -64,8 +63,6 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { act } = React;
 const { PlanCalibrationView } = await import("./PlanCalibrationCard");
-// The schedule module loads Radix too, so it also waits for the DOM.
-const { browserTimeZone, defaultRule } = await import("@/features/optimizations/schedule");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { CliChatView, CliSessionChatDialog } = await import("./CliSessionChat");
 const { startCalibration, usePlanCalibration } = await import("../hooks/use-plan-calibration");
@@ -78,9 +75,14 @@ const idle: CalibrationState = {
   status: "idle",
   started_at: null,
   finished_at: null,
-  schedule: null,
-  next_run_at: null,
   rates: [],
+  kind_ratios: {},
+  models: [
+    { cli: "claude", model: "anthropic/claude-sonnet-4.6", default: true },
+    { cli: "claude", model: "anthropic/claude-opus-4.6", default: false },
+    { cli: "codex", model: "openai/gpt-5.5", default: true },
+  ],
+  max_points_per_model: 2,
   would_stop: [
     { kind: "skynet_run", label: "Tune the support bot", pid: null },
     { kind: "cli_process", label: "claude", pid: 4242 },
@@ -92,8 +94,6 @@ const done: CalibrationState = {
   status: "done",
   started_at: "2026-11-20T10:00:00Z",
   finished_at: "2026-11-20T10:12:00Z",
-  schedule: { frequency: "weekly", every: 1, time: "09:00", weekdays: [3], month_day: 1, timezone: "UTC" },
-  next_run_at: "2026-11-27T10:00:00Z",
   rates: [
     { cli: "claude", limit: "weekly", model: "opus", percent_per_million_tokens: 0.35, measured_at: "2026-11-20T10:12:00Z" },
     { cli: "claude", limit: "model:sonnet", model: "sonnet", percent_per_million_tokens: 1.2, measured_at: "2026-11-20T10:12:00Z" },
@@ -105,7 +105,6 @@ const actions = {
   onRefresh: () => Promise.resolve(idle),
   onStart: () => Promise.resolve("started" as const),
   onCancel: () => Promise.resolve(true),
-  onSchedule: () => Promise.resolve(true),
 };
 
 const render = (state: CalibrationState | null, failed = false) =>
@@ -116,7 +115,7 @@ const render = (state: CalibrationState | null, failed = false) =>
   );
 
 void describe("PlanCalibrationView", () => {
-  void it("before a start, lists what it stops, offers Start and the schedule, with no inline warning", () => {
+  void it("before a start, lists what it stops and offers Start, with no inline warning and no schedule", () => {
     const html = render(idle);
     // The intro sits in the title's "i" tooltip, not under the title.
     assert.match(html, /aria-label="planCalibration\.about"/);
@@ -129,9 +128,8 @@ void describe("PlanCalibrationView", () => {
     assert.match(html, /role="img" aria-label="subscription\.cli\.claude"/);
     assert.doesNotMatch(html, /planCalibration\.warning/);
     assert.match(html, /planCalibration\.start</);
-    assert.match(html, /planCalibration\.schedule\.off/);
-    assert.match(html, /aria-label="planCalibration\.schedule\.about"/);
-    assert.doesNotMatch(html, /planCalibration\.(running|cancel|status\.|schedule\.next)/);
+    assert.doesNotMatch(html, /planCalibration\.schedule\.|continuous_tab\.schedule\./);
+    assert.doesNotMatch(html, /planCalibration\.(running|cancel|status\.)/);
   });
 
   void it("says so when nothing on this Mac uses the plans", () => {
@@ -147,14 +145,12 @@ void describe("PlanCalibrationView", () => {
     assert.doesNotMatch(html, /planCalibration\.(start<|wouldStop\.title)/);
   });
 
-  void it("after a run, shows the result, the last run time, the rates, the schedule and its next run", () => {
+  void it("after a run, shows the result, the last run time and the rates", () => {
     const html = render(done);
     assert.match(html, /planCalibration\.status\.done/);
     assert.match(html, /planCalibration\.lastRun/);
     assert.match(html, /planCalibration\.rate\.weekly/);
     assert.match(html, /planCalibration\.rate\.model/);
-    assert.match(html, /continuous_tab\.schedule\.in_zone/);
-    assert.match(html, /planCalibration\.schedule\.next/);
     assert.match(html, /planCalibration\.start</);
   });
 
@@ -278,33 +274,6 @@ void describe("PlanCalibrationView sessions", () => {
         root.render(<CliSessionChatDialog pid={6161} cli="codex" title="Gone" open onOpenChange={() => {}} load={fail} />);
       });
       assert.match(document.body.innerHTML, /planCalibration\.session\.loadFailed/);
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  });
-});
-
-void describe("PlanCalibrationView schedule note", () => {
-  void it("shows the schedule note in a tooltip when the info button gets keyboard focus", async () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    try {
-      await act(async () => {
-        root.render(
-          <TooltipProvider>
-            <PlanCalibrationView state={idle} failed={false} {...actions} />
-          </TooltipProvider>,
-        );
-      });
-      const info = container.querySelector<HTMLButtonElement>('button[aria-label="planCalibration.schedule.about"]');
-      assert.ok(info);
-      assert.equal(document.querySelector('[role="tooltip"]'), null);
-      await act(async () => {
-        info.focus();
-      });
-      assert.match(document.querySelector('[role="tooltip"]')?.textContent ?? "", /planCalibration\.schedule\.note/);
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -476,7 +445,7 @@ void describe("PlanCalibrationView start", () => {
   });
 
   void it("does not open the confirm when the fresh state is running", async () => {
-    // A scheduled calibration can start between the last read and the press.
+    // Another start can begin between the last read and the press.
     const { dialog, body } = await pressStart(idle, {
       ...idle,
       status: "running",
@@ -545,7 +514,10 @@ void describe("usePlanCalibration", () => {
       const start = calls.at(-1);
       assert.ok(start?.url.endsWith("/local/plan-calibration/start"));
       assert.equal(start?.init?.method, "POST");
-      assert.deepEqual(JSON.parse(String(start?.init?.body)), { confirm: true });
+      assert.deepEqual(JSON.parse(String(start?.init?.body)), { confirm: true, models: [] });
+      const ticked = { cli: "claude", model: "anthropic/claude-opus-4.6" } as const;
+      assert.equal(await startCalibration([ticked]), "started");
+      assert.deepEqual(JSON.parse(String(calls.at(-1)?.init?.body)), { confirm: true, models: [ticked] });
     } finally {
       act(() => root.unmount());
       mock.timers.reset();
@@ -554,106 +526,110 @@ void describe("usePlanCalibration", () => {
   });
 });
 
-void describe("PlanCalibrationView schedule editor", () => {
-  const mount = async (state: CalibrationState, onSchedule: (rule: ScheduleRule | null) => Promise<boolean>) => {
+void describe("PlanCalibrationView models", () => {
+  const checkbox = (container: ParentNode, model: string) =>
+    container.querySelector<HTMLInputElement>(`input[id$=":${model}"]`);
+
+  void it("ticks and locks each default model, and shows the cost of each ticked model before the start", () => {
+    const container = document.createElement("div");
+    container.innerHTML = render(idle);
+    const sonnet = checkbox(container, "anthropic/claude-sonnet-4.6");
+    const opus = checkbox(container, "anthropic/claude-opus-4.6");
+    const codex = checkbox(container, "openai/gpt-5.5");
+    assert.ok(sonnet && opus && codex);
+    assert.ok(sonnet.checked && sonnet.disabled);
+    assert.ok(codex.checked && codex.disabled);
+    assert.ok(!opus.checked && !opus.disabled);
+    // The two defaults are ticked, so two rows show the cost; the unticked model has no rate.
+    assert.equal(container.innerHTML.match(/planCalibration\.models\.cost/g)?.length, 2);
+    assert.equal(container.innerHTML.match(/planCalibration\.models\.none/g)?.length, 1);
+    assert.doesNotMatch(container.innerHTML, /planCalibration\.models\.rate/);
+  });
+
+  void it("after a calibration, shows each measured model's rate and error bound", () => {
+    const html = render({
+      ...done,
+      models: idle.models,
+      rates: [
+        {
+          cli: "claude",
+          limit: "weekly",
+          model: "anthropic/claude-opus-4.6",
+          percent_per_million_tokens: 0.35,
+          measured_at: "2026-11-20T10:12:00Z",
+          method: "kinds",
+          error_bound: 0.08,
+          points_spent: 1.5,
+        },
+      ],
+    });
+    // Opus is measured, so its row shows the rate and bound, and not "not calibrated".
+    assert.equal(html.match(/planCalibration\.models\.rateBound/g)?.length, 1);
+    assert.doesNotMatch(html, /planCalibration\.models\.none/);
+    // A kinds rate prices output tokens, so the summary line says so.
+    assert.match(html, /planCalibration\.rate\.weeklyOutput/);
+    assert.doesNotMatch(html, /planCalibration\.rate\.weekly[^O]/);
+  });
+
+  void it("words a kinds rate with no bound as output tokens, with no bound", () => {
+    const html = render({
+      ...done,
+      models: idle.models,
+      rates: [
+        {
+          cli: "claude",
+          limit: "weekly",
+          model: "anthropic/claude-opus-4.6",
+          percent_per_million_tokens: 0.35,
+          measured_at: "2026-11-20T10:12:00Z",
+          method: "kinds",
+        },
+      ],
+    });
+    assert.equal(html.match(/planCalibration\.models\.rateOutput/g)?.length, 1);
+    assert.doesNotMatch(html, /planCalibration\.models\.rate(Bound)?[^BO]/);
+  });
+
+  void it("words a legacy total rate as all tokens, not output tokens", () => {
+    const html = render(done);
+    assert.match(html, /planCalibration\.rate\.weekly[^O]/);
+    assert.match(html, /planCalibration\.rate\.model[^O]/);
+    assert.doesNotMatch(html, /planCalibration\.rate\.(weekly|model)Output/);
+  });
+
+  void it("starts with the ticked models and never sends a default", async () => {
+    const onStart = mock.fn((_models: Array<{ cli: string; model: string }>) => Promise.resolve("started" as const));
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <TooltipProvider>
-          <PlanCalibrationView state={state} failed={false} {...actions} onSchedule={onSchedule} />
-        </TooltipProvider>,
-      );
-    });
-    const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-    const click = async (el: HTMLElement | null) => {
-      assert.ok(el);
+    const button = (text: string) => [...document.querySelectorAll("button")].find((item) => item.textContent === text);
+    try {
       await act(async () => {
-        el.click();
+        root.render(
+          <TooltipProvider>
+            <PlanCalibrationView state={idle} failed={false} {...actions} onStart={onStart} />
+          </TooltipProvider>,
+        );
       });
-    };
-    const cleanup = async () => {
+      const opus = checkbox(container, "anthropic/claude-opus-4.6");
+      assert.ok(opus);
+      await act(async () => {
+        opus.click();
+      });
+      assert.ok(opus.checked);
+      assert.equal(container.innerHTML.match(/planCalibration\.models\.cost/g)?.length, 3);
+      await act(async () => {
+        button("planCalibration.start")?.click();
+      });
+      await act(async () => {
+        button("planCalibration.confirm")?.click();
+      });
+      assert.deepEqual(onStart.mock.calls.map((call) => call.arguments[0]), [
+        [{ cli: "claude", model: "anthropic/claude-opus-4.6" }],
+      ]);
+    } finally {
       await act(async () => root.unmount());
       container.remove();
-    };
-    return { container, button, click, cleanup };
-  };
-
-  void it("sets up a schedule with the optimization rerun editor and sends its rule", async () => {
-    const sent: Array<ScheduleRule | null> = [];
-    const view = await mount(idle, (rule) => {
-      sent.push(rule);
-      return Promise.resolve(true);
-    });
-    try {
-      await view.click(view.button("continuous_tab.schedule.edit"));
-      assert.ok(view.button("continuous_tab.schedule.save"));
-      // A card with no schedule has nothing to turn off.
-      assert.doesNotMatch(view.container.innerHTML, /planCalibration\.schedule\.turnOff/);
-      // A calibration repeats at most once a day, so the editor offers no hourly choice.
-      assert.match(view.container.innerHTML, /continuous_tab\.schedule\.preset\.daily/);
-      assert.doesNotMatch(view.container.innerHTML, /continuous_tab\.schedule\.(preset|unit)\.hourly/);
-      await view.click(view.button("continuous_tab.schedule.save"));
-      // The editor starts from the same default rule as a new optimization rerun.
-      assert.deepEqual(sent, [defaultRule(browserTimeZone())]);
-      // A saved rule closes the editor.
-      assert.equal(view.button("continuous_tab.schedule.save"), null);
-    } finally {
-      await view.cleanup();
-    }
-  });
-
-  void it("picks the time in the custom time picker", async () => {
-    const sent: Array<ScheduleRule | null> = [];
-    const view = await mount(done, (rule) => {
-      sent.push(rule);
-      return Promise.resolve(true);
-    });
-    try {
-      await view.click(view.button("continuous_tab.schedule.edit"));
-      await view.click(view.container.querySelector<HTMLButtonElement>("#calibration-schedule-time"));
-      const column = (index: number) => document.querySelectorAll<HTMLElement>("[data-slot=popover-content] [role=group]")[index];
-      const option = (index: number, text: string) =>
-        [...(column(index)?.querySelectorAll("button") ?? [])].find((b) => b.textContent === text) ?? null;
-      // en reads a 12-hour clock: hour, minute, then AM or PM.
-      await view.click(option(0, "6"));
-      await view.click(option(1, "45"));
-      await view.click(option(2, "PM"));
-      await view.click(view.button("continuous_tab.schedule.save"));
-      assert.equal(sent[0]?.time, "18:45");
-    } finally {
-      await view.cleanup();
-    }
-  });
-
-  void it("edits the saved rule and turns the schedule off with null", async () => {
-    const sent: Array<ScheduleRule | null> = [];
-    const view = await mount(done, (rule) => {
-      sent.push(rule);
-      return Promise.resolve(true);
-    });
-    try {
-      await view.click(view.button("continuous_tab.schedule.edit"));
-      const turnOff = [...view.container.querySelectorAll("button")].find((b) =>
-        /planCalibration\.schedule\.turnOff/.test(b.textContent ?? ""),
-      );
-      await view.click(turnOff ?? null);
-      assert.deepEqual(sent, [null]);
-    } finally {
-      await view.cleanup();
-    }
-  });
-
-  void it("keeps the editor open and shows the error when the save fails", async () => {
-    const view = await mount(idle, () => Promise.resolve(false));
-    try {
-      await view.click(view.button("continuous_tab.schedule.edit"));
-      await view.click(view.button("continuous_tab.schedule.save"));
-      assert.ok(view.button("continuous_tab.schedule.save"));
-      assert.match(view.container.innerHTML, /planCalibration\.schedule\.failed/);
-    } finally {
-      await view.cleanup();
     }
   });
 });

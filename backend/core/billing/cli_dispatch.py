@@ -693,6 +693,7 @@ class CliDispatcher:
                 cli=str(served.get("cli") or self.cli),
                 model=self.model,
                 tokens=int(usage.get("total_tokens") or 0),
+                usage=usage,
             )
         return result
 

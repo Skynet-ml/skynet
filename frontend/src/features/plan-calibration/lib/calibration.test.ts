@@ -7,6 +7,7 @@ import {
   formatRatePercent,
   formatWhen,
   lastMeasuredAt,
+  modelRate,
   type CalibrationRate,
 } from "./calibration.ts";
 
@@ -16,6 +17,16 @@ const rate = (measured_at: string): CalibrationRate => ({
   model: "opus",
   percent_per_million_tokens: 0.35,
   measured_at,
+});
+
+void describe("modelRate", () => {
+  void it("returns only the model's weekly plan rate, never a model-limit rate", () => {
+    const modelLimit: CalibrationRate = { ...rate("2026-11-20T10:00:00Z"), limit: "model:opus", percent_per_million_tokens: 4 };
+    const weekly = rate("2026-11-20T10:00:00Z");
+    assert.equal(modelRate([modelLimit], "claude", "opus"), null);
+    assert.equal(modelRate([modelLimit, weekly], "claude", "opus"), weekly);
+    assert.equal(modelRate([weekly], "codex", "opus"), null);
+  });
 });
 
 void describe("lastMeasuredAt", () => {
