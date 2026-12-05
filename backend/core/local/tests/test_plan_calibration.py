@@ -1236,11 +1236,11 @@ def test_stale_running_state_at_startup_becomes_failed(tmp_path: Path) -> None:
     write_state(path, {"status": "running", "started_at": _START.isoformat()})
     assert blocks_work(settings)
 
-    assert recover_stale(settings, FakeClock()) is True
+    assert recover_stale(settings) is True
 
     assert read_state(path)["status"] == "failed"
     assert not blocks_work(settings)
-    assert recover_stale(settings, FakeClock()) is False
+    assert recover_stale(settings) is False
 
 
 def test_schedule_starts_a_calibration_when_due(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1267,11 +1267,119 @@ def test_schedule_starts_a_calibration_when_due(tmp_path: Path, monkeypatch: pyt
     assert scheduler.tick() is False
 
 
+def test_a_manual_start_before_the_days_slot_moves_the_next_run_to_the_next_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A calibration started by hand before the day's slot leaves no second run on that day."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    clock = FakeClock(step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    calibrator.set_schedule(ScheduleRule(frequency="daily", time="09:00", timezone="UTC"))
+
+    clock.now = datetime(2026, 12, 4, 8, 30, tzinfo=UTC)
+    calibrator.start()
+    calibrator.join(5)
+
+    path = state_path(settings)
+    assert path is not None
+    assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 9, 0, tzinfo=UTC).isoformat()
+
+
+def test_a_schedule_saved_after_a_manual_start_skips_the_rest_of_that_day(tmp_path: Path) -> None:
+    """Saving a later time on the day of a manual start does not add a second calibration that day."""
+    settings = _settings(tmp_path)
+    clock = FakeClock(step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(path, {"status": "done", "started_at": datetime(2026, 12, 4, 8, 0, tzinfo=UTC).isoformat()})
+
+    clock.now = datetime(2026, 12, 4, 8, 10, tzinfo=UTC)
+    calibrator.set_schedule(ScheduleRule(frequency="daily", time="10:00", timezone="UTC"))
+
+    assert read_state(path)["next_run_at"] == datetime(2026, 12, 5, 10, 0, tzinfo=UTC).isoformat()
+
+
+def test_a_run_that_ends_after_midnight_moves_the_next_run_past_its_finish_day(tmp_path: Path) -> None:
+    """A run that crosses midnight leaves no scheduled run on the day it ended."""
+    settings = _settings(tmp_path)
+    clock = FakeClock(datetime(2026, 12, 2, 2, 0, tzinfo=UTC), step=0.0)
+    calibrator = fake_calibrator(settings, clock=clock)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(
+        path,
+        {
+            "status": "running",
+            "schedule": ScheduleRule(frequency="daily", time="09:00", timezone="UTC").model_dump(),
+            "started_at": datetime(2026, 12, 1, 22, 0, tzinfo=UTC).isoformat(),
+            "next_run_at": datetime(2026, 12, 2, 9, 0, tzinfo=UTC).isoformat(),
+        },
+    )
+
+    calibrator.cancel()
+
+    assert read_state(path)["next_run_at"] == datetime(2026, 12, 3, 9, 0, tzinfo=UTC).isoformat()
+
+
+def test_a_restart_days_after_a_stopped_run_keeps_the_stored_next_run(tmp_path: Path) -> None:
+    """No one knows when the stopped run ended, so recovery sets no finish time and keeps the slot that start() set."""
+    settings = _settings(tmp_path)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    stored = datetime(2026, 12, 2, 9, 0, tzinfo=UTC).isoformat()
+    write_state(
+        path,
+        {
+            "status": "running",
+            "schedule": ScheduleRule(frequency="daily", time="09:00", timezone="UTC").model_dump(),
+            "started_at": datetime(2026, 12, 1, 9, 0, tzinfo=UTC).isoformat(),
+            "next_run_at": stored,
+        },
+    )
+
+    assert recover_stale(settings) is True
+
+    state = read_state(path)
+    assert state["status"] == "failed"
+    assert state["next_run_at"] == stored
+    assert state.get("finished_at") is None
+
+
+def test_a_stored_schedule_holds_at_most_one_calibration_a_day(tmp_path: Path) -> None:
+    """Single-check changes move to the rule's time, and past ones are dropped, so no date runs twice."""
+    settings = _settings(tmp_path)
+    calibrator = fake_calibrator(settings, clock=FakeClock(step=0.0))
+
+    calibrator.set_schedule(
+        ScheduleRule(
+            frequency="daily",
+            time="09:00",
+            timezone="UTC",
+            extra=["2026-12-05T10:00", "2026-12-05T11:00", "2026-11-01T10:00"],
+            skip=["2026-12-06T08:00"],
+        )
+    )
+
+    path = state_path(settings)
+    assert path is not None
+    stored = read_state(path)["schedule"]
+    assert stored["extra"] == ["2026-12-05T09:00"]
+    assert stored["skip"] == ["2026-12-06T09:00"]
+
+
 def test_a_saved_interval_reads_as_a_daily_rule() -> None:
     """A state saved before rules existed keeps its repeat as a daily rule."""
     rule = schedule_rule({"interval_days": 7})
 
     assert rule == ScheduleRule(frequency="daily", every=7)
+    assert schedule_rule({"interval_days": 7, "next_run_at": "2026-12-05T14:30:00+00:00"}) == ScheduleRule(
+        frequency="daily", every=7, time="14:30"
+    )
     assert schedule_rule({"interval_days": None}) is None
     assert (
         next_run_at({"interval_days": 7, "schedule_set_at": _START.isoformat()}, _START)
@@ -1350,6 +1458,24 @@ def test_would_stop_summarizes_each_cli_session_and_reads_only_their_chats(tmp_p
     assert calibrator.claude_session_id(30) is None
     assert calibrator.claude_session_id(99) is None
     assert procs.signals == []
+
+
+def test_session_routes_refuse_this_backends_own_cli_children(tmp_path: Path) -> None:
+    """A probe this backend started has no readable chat and no session id to open."""
+    settings = _settings(tmp_path)
+    roots = fake_roots(tmp_path / "home")
+    write_claude_session(roots, 12, CLAUDE_CHAT)
+    procs = FakeProcesses(
+        [
+            _cli(10, "/usr/bin/python3"),  # This backend.
+            _cli(12, settings.claude_bin, ppid=10),  # A probe it started.
+        ]
+    )
+    sessions = CliSessions(roots, open_files=lambda pid: [])
+    calibrator = fake_calibrator(settings, procs=procs, sessions=sessions)
+
+    assert calibrator.session_chat(12) is None
+    assert calibrator.claude_session_id(12) is None
 
 
 def test_would_stop_keeps_only_the_scans_of_current_cli_sessions(tmp_path: Path) -> None:

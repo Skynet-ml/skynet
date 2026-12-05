@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "關於再次執行",
   "planCalibration.schedule.off": "關閉",
   "planCalibration.schedule.turnOff": "關閉排程",
+  "planCalibration.schedule.next": "下次運行：{time}",
   "planCalibration.schedule.note": "排定嘅運行都會停止呢部 Mac 上面所有用緊方案嘅嘢。",
   "planCalibration.schedule.failed": "儲存唔到排程。請再試一次。",
   "planCalibration.inProgressToast": "呢部 Mac 上面有方案校準進行緊。等佢完成之後先開始運行。",

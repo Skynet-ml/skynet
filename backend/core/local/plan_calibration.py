@@ -59,15 +59,16 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
 from ..billing.cli_dispatch import CliDispatcher
 from ..config import Settings
-from ..worker.continuous_schedule import ScheduleRule, next_runs
+from ..worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs
 from . import calibration_state
 from .calibration_state import (
     KINDS_METHOD,
@@ -102,7 +103,7 @@ MAX_PAIR_TOKENS = 8_000_000
 MAX_PAIR_SECONDS = 45 * 60
 # Codex Pro moved its whole-percent weekly reading about 1 point per 1.4M
 # tokens on 2026-12-04, so two ticks need about two hours at 1.4M tokens an
-# hour. The point budget still caps what the pair spends.
+# hour. The point cap (:data:`MAX_MODEL_RISE_POINTS`) still caps what the pair spends.
 MAX_PAIR_SECONDS_BY_CLI = {"codex": 3 * 60 * 60}
 # Calls run in parallel batches; the quota is read only between batches, so
 # no call is in flight when a reading is taken. Two in flight moved Codex
@@ -223,7 +224,8 @@ def schedule_rule(state: Mapping[str, Any]) -> ScheduleRule | None:
     """Read the stored repeat rule.
 
     A state saved before rules existed holds only ``interval_days``; it reads
-    as a daily rule every that many days, at the rule's default time in UTC.
+    as a daily rule every that many days, at the UTC time of its stored
+    ``next_run_at``, or the default time when there is none.
 
     Args:
         state: The calibration state.
@@ -236,12 +238,15 @@ def schedule_rule(state: Mapping[str, Any]) -> ScheduleRule | None:
         return ScheduleRule.model_validate(stored)
     days = state.get("interval_days")
     if isinstance(days, int) and days > 0:
-        return ScheduleRule(frequency="daily", every=min(days, 30))
+        due = state.get("next_run_at")
+        # The old schedule's stored next run keeps its hour, so the rule shows the time it really runs at.
+        at = datetime.fromisoformat(due).astimezone(UTC).strftime("%H:%M") if isinstance(due, str) else None
+        return ScheduleRule(frequency="daily", every=min(days, 30), **({"time": at} if at else {}))
     return None
 
 
 def next_run_at(state: Mapping[str, Any], after: datetime) -> str | None:
-    """Return the next scheduled calibration strictly after ``after``.
+    """Return the next scheduled calibration strictly after ``after``, never on the last run's local days.
 
     Args:
         state: The calibration state with its rule and ``schedule_set_at``.
@@ -253,6 +258,13 @@ def next_run_at(state: Mapping[str, Any], after: datetime) -> str | None:
     rule = schedule_rule(state)
     if rule is None:
         return None
+    zone = ZoneInfo(rule.timezone)
+    for key in ("started_at", "finished_at"):
+        stamp = state.get(key)
+        if isinstance(stamp, str):
+            # A calibration covers its whole local days, so no run lands on the day the last one started or ended.
+            day_end = datetime.combine(datetime.fromisoformat(stamp).astimezone(zone).date(), time.max, tzinfo=zone)
+            after = max(after, day_end)
     set_at = state.get("schedule_set_at")
     # The rule counts "every N" from the day it was saved, as a rerun counts from its plan's start.
     anchor = datetime.fromisoformat(set_at) if isinstance(set_at, str) else after
@@ -805,6 +817,29 @@ def fit_kind_ratios(
     return {kind: float(value) for kind, value in zip(KINDS, ratios, strict=True)}
 
 
+def _once_a_day(rule: ScheduleRule, now: datetime) -> ScheduleRule:
+    """Put every single-check change at the rule's own time, so a date holds at most one calibration.
+
+    A calendar click adds or skips a slot at the time the rule had then. A
+    later time change would leave that slot beside the repeat's run, and a
+    second quiet mode on the same day stops the user's CLI sessions again.
+
+    Args:
+        rule: A rule that is not hourly.
+        now: Current time; slots before it are dropped.
+
+    Returns:
+        The rule with past slots dropped and every slot at ``rule.time``.
+    """
+    moved = rule.model_copy(
+        update={
+            "skip": sorted({f"{slot[:10]}T{rule.time}" for slot in rule.skip}),
+            "extra": sorted({f"{slot[:10]}T{rule.time}" for slot in rule.extra}),
+        }
+    )
+    return drop_past_slots(moved, now)
+
+
 def _model_limits(quota: Mapping[str, Any] | None, cli: str, model: str) -> list[str]:
     """Return the limits one model's calls count against.
 
@@ -1258,12 +1293,24 @@ class CalibrationDeps:
     sessions: CliSessions | None = None
 
 
-def recover_stale(settings: Settings, clock: Clock = _utc_now) -> bool:
+def _end_run(state: dict[str, Any], status: str, now: datetime) -> None:
+    """Mark a calibration ended and move the next scheduled run past the day it ended.
+
+    Args:
+        state: The calibration state, changed in place.
+        status: The final status.
+        now: The finish time.
+    """
+    state.update(status=status, finished_at=now.isoformat())
+    if schedule_rule(state) is not None:
+        state["next_run_at"] = next_run_at(state, now)
+
+
+def recover_stale(settings: Settings) -> bool:
     """Mark a calibration that a restart interrupted as failed, which opens the gate.
 
     Args:
         settings: Settings with ``local_state_dir``.
-        clock: The current time.
 
     Returns:
         ``True`` when a stale ``running`` state was found.
@@ -1275,7 +1322,8 @@ def recover_stale(settings: Settings, clock: Clock = _utc_now) -> bool:
         state = read_state(path)
         if state.get("status") != RUNNING:
             return False
-        state.update(status=FAILED, finished_at=clock().isoformat())
+        # No one knows when the run stopped, so it gets no finish time and the next run that start() set stays.
+        state["status"] = FAILED
         write_state(path, state)
     logger.warning("Plan calibration: a restart interrupted a calibration; it is marked failed")
     return True
@@ -1357,19 +1405,30 @@ class PlanCalibrator:
         ]
         procs = self._deps.lister()
         sessions = self._deps.sessions
-        # This backend's own CLI children are quota probes or the active runs' calls, not
-        # user sessions: the preview leaves them out, and the sweep still stops them.
-        own_pid = os.getpid() if self._deps.own_pid is None else self._deps.own_pid
-        own = _descendants(procs, {own_pid})
-        for proc, cli in self._quiet_mode().victims(procs):
-            if proc.pid in own:
-                continue
+        for proc, cli in self._user_stops(procs):
             summary = sessions.summary(cli, _family(procs, proc.pid)) if sessions is not None else None
             items.append({"kind": "cli_process", "label": cli, "pid": proc.pid, "session": summary})
         if sessions is not None:
             # Each scan holds up to MAX_CHAT_MESSAGES messages; keep only the live sessions' scans.
             sessions.retain(item["session"]["path"] for item in items if item["session"] is not None)
         return items
+
+    def _user_stops(self, procs: Sequence[ProcessInfo]) -> list[tuple[ProcessInfo, str]]:
+        """List the user's CLI processes that quiet mode would stop.
+
+        This backend's own CLI children are quota probes or the active runs'
+        calls, not user sessions: the preview and the chat routes leave them
+        out, and the sweep still stops them.
+
+        Args:
+            procs: The current process list.
+
+        Returns:
+            ``(process, cli)`` for each stop that is not this backend's own child.
+        """
+        own_pid = os.getpid() if self._deps.own_pid is None else self._deps.own_pid
+        own = _descendants(procs, {own_pid})
+        return [(proc, cli) for proc, cli in self._quiet_mode().victims(procs) if proc.pid not in own]
 
     def session_chat(self, pid: int) -> dict[str, Any] | None:
         """Read the full chat of one CLI process that quiet mode would stop.
@@ -1388,7 +1447,7 @@ class PlanCalibrator:
         if sessions is None:
             return None
         procs = self._deps.lister()
-        for proc, cli in self._quiet_mode().victims(procs):
+        for proc, cli in self._user_stops(procs):
             if proc.pid == pid:
                 return sessions.chat(cli, _family(procs, pid))
         return None
@@ -1407,7 +1466,7 @@ class PlanCalibrator:
         if sessions is None:
             return None
         procs = self._deps.lister()
-        for proc, cli in self._quiet_mode().victims(procs):
+        for proc, cli in self._user_stops(procs):
             if proc.pid == pid and cli == CLAUDE:
                 session = sessions.locate(cli, _family(procs, pid))
                 return session.session_id if session is not None else None
@@ -1473,7 +1532,7 @@ class PlanCalibrator:
         with locked(path):
             state = read_state(path)
             if state.get("status") == RUNNING:
-                state.update(status=IDLE, finished_at=self._deps.clock().isoformat())
+                _end_run(state, IDLE, self._deps.clock())
                 write_state(path, state)
 
     def set_schedule(self, rule: ScheduleRule | None) -> None:
@@ -1487,7 +1546,7 @@ class PlanCalibrator:
         with locked(path):
             state = read_state(path)
             state.pop("interval_days", None)
-            state["schedule"] = None if rule is None else rule.model_dump()
+            state["schedule"] = None if rule is None else _once_a_day(rule, now).model_dump()
             state["schedule_set_at"] = now.isoformat()
             state["next_run_at"] = next_run_at(state, now)
             write_state(path, state)
@@ -1528,12 +1587,9 @@ class PlanCalibrator:
             state = read_state(path)
             if state.get("status") != RUNNING or state.get("run_id") != run_id:
                 return
-            state.update(
-                status=status,
-                finished_at=self._deps.clock().isoformat(),
-                rates=_merge_rates(state.get("rates") or [], rates),
-                kind_ratios={**(state.get("kind_ratios") or {}), **{cli: dict(r) for cli, r in ratios.items()}},
-            )
+            state["rates"] = _merge_rates(state.get("rates") or [], rates)
+            state["kind_ratios"] = {**(state.get("kind_ratios") or {}), **{cli: dict(r) for cli, r in ratios.items()}}
+            _end_run(state, status, self._deps.clock())
             write_state(path, state)
 
     def _cancel_runs(self, cancelled: threading.Event) -> None:

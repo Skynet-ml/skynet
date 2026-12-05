@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "À propos de la nouvelle exécution",
   "planCalibration.schedule.off": "Désactivé",
   "planCalibration.schedule.turnOff": "Désactiver la planification",
+  "planCalibration.schedule.next": "Prochaine exécution : {time}",
   "planCalibration.schedule.note": "Une exécution planifiée arrête aussi tout ce qui utilise les forfaits sur ce Mac.",
   "planCalibration.schedule.failed": "Impossible d'enregistrer la planification. Réessayez.",
   "planCalibration.inProgressToast": "Un calibrage du forfait est en cours sur ce Mac. Lancez l'exécution quand il sera terminé.",

@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "再実行について",
   "planCalibration.schedule.off": "オフ",
   "planCalibration.schedule.turnOff": "スケジュールをオフにする",
+  "planCalibration.schedule.next": "次回の実行: {time}",
   "planCalibration.schedule.note": "予定された実行も、この Mac でプランを使うものをすべて止めます。",
   "planCalibration.schedule.failed": "スケジュールを保存できませんでした。もう一度お試しください。",
   "planCalibration.inProgressToast": "この Mac でプランの測定が進行中です。終わってから実行を開始してください。",

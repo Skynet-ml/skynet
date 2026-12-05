@@ -4131,6 +4131,7 @@
   "planCalibration.schedule.about": "About running again",
   "planCalibration.schedule.off": "Off",
   "planCalibration.schedule.turnOff": "Turn off schedule",
+  "planCalibration.schedule.next": "Next run: {time}",
   "planCalibration.schedule.note": "A scheduled run also stops everything on this Mac that uses the plans.",
   "planCalibration.schedule.failed": "Could not save the schedule. Try again.",
   "planCalibration.inProgressToast": "A plan calibration runs on this Mac. Start the run after it ends.",

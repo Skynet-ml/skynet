@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "다시 실행 정보",
   "planCalibration.schedule.off": "끔",
   "planCalibration.schedule.turnOff": "일정 끄기",
+  "planCalibration.schedule.next": "다음 실행: {time}",
   "planCalibration.schedule.note": "예약된 실행도 이 Mac에서 플랜을 쓰는 모든 것을 멈춥니다.",
   "planCalibration.schedule.failed": "일정을 저장하지 못했습니다. 다시 시도하세요.",
   "planCalibration.inProgressToast": "이 Mac에서 플랜 보정이 진행 중입니다. 끝난 뒤 실행을 시작하세요.",

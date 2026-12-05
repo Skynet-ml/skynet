@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "О повторном запуске",
   "planCalibration.schedule.off": "Выкл.",
   "planCalibration.schedule.turnOff": "Отключить расписание",
+  "planCalibration.schedule.next": "Следующий запуск: {time}",
   "planCalibration.schedule.note": "Запуск по расписанию тоже останавливает на этом Mac всё, что использует планы.",
   "planCalibration.schedule.failed": "Не удалось сохранить расписание. Попробуйте ещё раз.",
   "planCalibration.inProgressToast": "На этом Mac идёт калибровка плана. Начните запуск, когда она закончится.",

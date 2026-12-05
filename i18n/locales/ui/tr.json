@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "Yeniden çalıştırma hakkında",
   "planCalibration.schedule.off": "Kapalı",
   "planCalibration.schedule.turnOff": "Zamanlamayı kapat",
+  "planCalibration.schedule.next": "Sonraki çalıştırma: {time}",
   "planCalibration.schedule.note": "Zamanlanmış bir çalıştırma da bu Mac'te planları kullanan her şeyi durdurur.",
   "planCalibration.schedule.failed": "Zamanlama kaydedilemedi. Tekrar deneyin.",
   "planCalibration.inProgressToast": "Bu Mac'te bir plan kalibrasyonu çalışıyor. Bittikten sonra çalıştırmayı başlatın.",

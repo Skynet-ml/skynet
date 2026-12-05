@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "Acerca de volver a ejecutar",
   "planCalibration.schedule.off": "Desactivado",
   "planCalibration.schedule.turnOff": "Desactivar la programación",
+  "planCalibration.schedule.next": "Próxima ejecución: {time}",
   "planCalibration.schedule.note": "Una ejecución programada también detiene todo lo que usa los planes en este Mac.",
   "planCalibration.schedule.failed": "No se pudo guardar la programación. Inténtalo de nuevo.",
   "planCalibration.inProgressToast": "Hay una calibración del plan en curso en este Mac. Empieza la ejecución cuando termine.",

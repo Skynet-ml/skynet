@@ -147,14 +147,14 @@ void describe("PlanCalibrationView", () => {
     assert.doesNotMatch(html, /planCalibration\.(start<|wouldStop\.title)/);
   });
 
-  void it("after a run, shows the result, the last run time, the rates and the schedule, with no next-run line", () => {
+  void it("after a run, shows the result, the last run time, the rates, the schedule and its next run", () => {
     const html = render(done);
     assert.match(html, /planCalibration\.status\.done/);
     assert.match(html, /planCalibration\.lastRun/);
     assert.match(html, /planCalibration\.rate\.weekly/);
     assert.match(html, /planCalibration\.rate\.model/);
     assert.match(html, /continuous_tab\.schedule\.in_zone/);
-    assert.doesNotMatch(html, /planCalibration\.schedule\.next/);
+    assert.match(html, /planCalibration\.schedule\.next/);
     assert.match(html, /planCalibration\.start</);
   });
 
@@ -171,6 +171,12 @@ void describe("PlanCalibrationView", () => {
   void it("says how long a running calibration has run", () => {
     const html = render({ ...idle, status: "running", started_at: "2026-11-20T10:00:00Z" });
     assert.match(html, /planCalibration\.elapsed/);
+  });
+
+  void it("after a restart stopped a run, shows when it started and no run length", () => {
+    const html = render({ ...done, status: "failed", finished_at: null });
+    assert.match(html, /planCalibration\.lastRun/);
+    assert.doesNotMatch(html, /planCalibration\.took/);
   });
 
   void it("says an inconclusive run got no clear result", () => {
@@ -585,6 +591,9 @@ void describe("PlanCalibrationView schedule editor", () => {
       assert.ok(view.button("continuous_tab.schedule.save"));
       // A card with no schedule has nothing to turn off.
       assert.doesNotMatch(view.container.innerHTML, /planCalibration\.schedule\.turnOff/);
+      // A calibration repeats at most once a day, so the editor offers no hourly choice.
+      assert.match(view.container.innerHTML, /continuous_tab\.schedule\.preset\.daily/);
+      assert.doesNotMatch(view.container.innerHTML, /continuous_tab\.schedule\.(preset|unit)\.hourly/);
       await view.click(view.button("continuous_tab.schedule.save"));
       // The editor starts from the same default rule as a new optimization rerun.
       assert.deepEqual(sent, [defaultRule(browserTimeZone())]);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -1572,6 +1573,33 @@ def test_calibration_session_open_opens_only_a_listed_claude_stop(
     assert opened == ["claude://resume?session=11111111-2222-3333-4444-555555555555"]
 
 
+def test_calibration_session_open_answers_502_when_no_app_opens_the_link(
+    calibration_client: tuple[TestClient, Any, ScriptedPlan], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Mac with no handler for ``claude://`` gets a clean 502, not a 500.
+
+    Args:
+        calibration_client: Client over the calibration routes.
+        monkeypatch: Replaces the URL opener.
+    """
+    client, _calibration_settings, _plan = calibration_client
+
+    def fail(url: str) -> None:
+        """Fail the way ``open`` fails with no handler.
+
+        Args:
+            url: The link to open.
+
+        Raises:
+            subprocess.CalledProcessError: Always.
+        """
+        raise subprocess.CalledProcessError(1, ["open", url])
+
+    monkeypatch.setattr(local_plan_calibration, "open_url", fail)
+
+    assert client.post("/local/plan-calibration/sessions/20/open").status_code == 502
+
+
 @pytest.mark.parametrize("body", [{}, {"confirm": False}])
 def test_calibration_start_needs_confirm(calibration_client: tuple[TestClient, Any, ScriptedPlan], body: dict) -> None:
     """A start without ``confirm: true`` is refused and starts nothing.
@@ -1618,6 +1646,8 @@ def test_calibration_start_then_busy_then_cancel(calibration_client: tuple[TestC
         {"frequency": "weekly", "weekdays": []},
         {"frequency": "daily", "timezone": "Mars/Base"},
         {"interval_days": 7},
+        {"frequency": "hourly"},
+        {"frequency": "hourly", "every": 6},
     ],
 )
 def test_calibration_schedule_refuses_a_bad_rule(
@@ -1666,12 +1696,16 @@ def test_calibration_routes_are_404_outside_local_mode(
     """
     client, _calibration_settings, plan = calibration_client
     monkeypatch.setattr(settings, "local_mode", False)
+    opened: list[str] = []
+    monkeypatch.setattr(local_plan_calibration, "open_url", opened.append)
 
     assert client.get("/local/plan-calibration").status_code == 404
     assert client.post("/local/plan-calibration/start", json={"confirm": True}).status_code == 404
     assert client.post("/local/plan-calibration/cancel").status_code == 404
     assert client.put("/local/plan-calibration/schedule", json={"schedule": None}).status_code == 404
     assert client.get("/local/plan-calibration/sessions/20/chat").status_code == 404
+    assert client.post("/local/plan-calibration/sessions/20/open").status_code == 404
+    assert opened == []
     assert not plan.called.is_set()
 
 

@@ -3992,6 +3992,7 @@
   "planCalibration.schedule.about": "درباره اجرای دوباره",
   "planCalibration.schedule.off": "خاموش",
   "planCalibration.schedule.turnOff": "خاموش کردن زمان‌بندی",
+  "planCalibration.schedule.next": "اجرای بعدی: {time}",
   "planCalibration.schedule.note": "اجرای زمان‌بندی‌شده هم هر چیزی را که روی این Mac از طرح‌ها استفاده می‌کند متوقف می‌کند.",
   "planCalibration.schedule.failed": "ذخیره زمان‌بندی ممکن نشد. دوباره امتحان کنید.",
   "planCalibration.inProgressToast": "یک کالیبره کردن طرح روی این Mac در حال اجراست. پس از پایان آن اجرا را شروع کنید.",
