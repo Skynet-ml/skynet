@@ -1388,9 +1388,14 @@ def _bounded(rate: Mapping[str, Any]) -> bool:
 
     Returns:
         ``True`` for a finite bound below 1, or no bound (a total rate).
+        A bound that is not a number bounds nothing.
     """
     bound = rate.get("error_bound")
-    return bound is None or (math.isfinite(bound) and bound < 1)
+    if bound is None:
+        return True
+    if isinstance(bound, bool) or not isinstance(bound, int | float):
+        return False
+    return math.isfinite(bound) and bound < 1
 
 
 def _rate_key(rate: Mapping[str, Any]) -> tuple[Any, Any, Any]:
@@ -1719,7 +1724,9 @@ class PlanCalibrator:
                     conclusive = True
                     saved = read_state(self._path())
                     for cli, cli_models in models.items():
-                        prior = (saved.get("kind_ratios") or {}).get(cli) or PRIOR_RATIOS.get(cli) or {}
+                        # Pull toward the fixed prior, not the last fit: a ratio that
+                        # one noisy fit set to 0 would get an endless pull and stay 0.
+                        prior = PRIOR_RATIOS.get(cli) or (saved.get("kind_ratios") or {}).get(cli) or {}
                         prior_rates = _saved_rates(saved, cli)
                         measured: list[_Measured] = []
                         for model in cli_models:

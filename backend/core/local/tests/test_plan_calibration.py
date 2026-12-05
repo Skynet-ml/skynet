@@ -750,6 +750,39 @@ def test_a_rate_with_no_bound_does_not_replace_a_bounded_one() -> None:
     assert plan_calibration._merge_rates([loose], [precise]) == [precise]
 
 
+def test_a_rate_with_a_bound_that_is_not_a_number_is_replaced() -> None:
+    """A corrupt saved bound bounds nothing, so the merge replaces that rate and does not raise."""
+    corrupt = {
+        "cli": "claude",
+        "limit": "weekly",
+        "model": "m",
+        "percent_per_million_tokens": 0.5,
+        "error_bound": "0.1",
+    }
+    fresh = {**corrupt, "percent_per_million_tokens": 0.6, "error_bound": 0.02}
+
+    assert plan_calibration._merge_rates([corrupt], [fresh]) == [fresh]
+
+
+def test_a_saved_zero_ratio_does_not_stick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A saved fit with a 0 ratio does not pin the next fit at 0: the pull is toward the fixed prior."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    stuck = {**plan_calibration.PRIOR_RATIOS["claude"], "cache_read": 0.0}
+    write_state(path, {"kind_ratios": {"claude": stuck}})
+    calibrator = fake_calibrator(settings)
+
+    calibrator.start()
+    calibrator.join(5)
+
+    state = read_state(path)
+    assert state["status"] == "done"
+    assert state["kind_ratios"]["claude"]["cache_read"] == pytest.approx(TRUE_RATIOS["cache_read"], rel=0.5)
+
+
 def test_the_cache_probe_starts_at_the_output_probes_last_edge() -> None:
     """The cache probe pairs from the output probe's last edge, so it needs no new first edge."""
     plan = ScriptedPlan(inline=True)
@@ -1054,7 +1087,8 @@ def test_a_model_left_out_of_a_later_calibration_seeds_with_its_own_ratios(
 
     state = read_state(path)
     assert state["status"] == "done"
-    assert state["kind_ratios"]["claude"]["cache_read"] > saved["kind_ratios"]["cache_read"] * 2
+    # The refit pulls toward the fixed prior, not the last fit, so it moves only part of the way.
+    assert state["kind_ratios"]["claude"]["cache_read"] > saved["kind_ratios"]["cache_read"] * 1.2
     assert saved in state["rates"]
     assert calibration_state.seeded_calibration(settings, "claude", "weekly", [other]) == (
         pytest.approx(saved["percent_per_million_tokens"] / 1_000_000 / (1 - saved["error_bound"])),
