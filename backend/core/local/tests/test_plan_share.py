@@ -681,8 +681,8 @@ def test_a_fallback_over_one_method_keeps_the_highest_rate_and_its_ratios(tmp_pa
     assert calibration_state.seeded_calibration(settings, "codex", "weekly") == (pytest.approx(2e-4), _RATIOS)
 
 
-def test_a_seed_adds_its_error_bound_so_it_never_meters_low(tmp_path) -> None:
-    """A saved rate known within 10 % seeds 10 % higher; a missing or bad bound keeps the rate."""
+def test_a_seed_takes_the_worst_rate_its_error_bound_allows_so_it_never_meters_low(tmp_path) -> None:
+    """A rate known within 10 % seeds at ``rate / 0.9``, the worst true rate; a negative or bad bound keeps the rate."""
     settings = _settings(tmp_path)
     _calibrated_rates(
         settings,
@@ -695,7 +695,7 @@ def test_a_seed_adds_its_error_bound_so_it_never_meters_low(tmp_path) -> None:
     )
 
     assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.5"]) == (
-        pytest.approx(1.1e-4),
+        pytest.approx(1e-4 / 0.9),
         _RATIOS,
     )
     assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.4"]) == (
@@ -722,6 +722,75 @@ def test_the_mixed_method_bound_uses_the_seeds_with_their_error_bounds(tmp_path)
     )
 
     assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/o9"]) == (
-        pytest.approx(100.0 * 1.2 * 1.25 / 1_000_000),
+        pytest.approx(100.0 / 0.8 * 1.25 / 1_000_000),
         None,
     )
+
+
+@pytest.mark.parametrize("bound", [1.0, 3.0, float("inf"), float("nan")])
+def test_a_rate_whose_bound_allows_any_true_rate_gives_no_seed_and_the_meter_learns_instead(
+    tmp_path, bound: float
+) -> None:
+    """A bound of 1 or more puts no upper limit on the true rate; the share starts unseeded and learns its rate.
+
+    Args:
+        tmp_path: Pytest fixture.
+        bound: The saved error bound.
+    """
+    settings = _settings(tmp_path)
+    _calibrated_rates(
+        settings,
+        [
+            {"model": "openai/gpt-5.5", "percent_per_million_tokens": 100.0, "method": "kinds", "error_bound": bound},
+            {"model": "openai/gpt-5.4", "percent_per_million_tokens": 200.0, "method": "kinds", "error_bound": 0.1},
+        ],
+        _RATIOS,
+    )
+
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.5"]) is None
+    # With no model match the highest rate is the seed; an unbounded one makes it unbounded too.
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/o9"]) is None
+    register_run(settings, "b1", [_share(percent=1.5)], {"codex": _quota(40.0)}, [("codex", "openai/gpt-5.5")])
+    reader = _Reader(40.0, 41.0, 42.0)
+    messages = [meter_call(settings, "b1", cli="codex", model=None, tokens=1_000, read_quotas=reader) for _ in range(3)]
+
+    assert messages[:2] == [None, None]
+    assert messages[2] is not None
+
+
+def test_a_seed_weighs_each_kind_at_least_at_its_prior(tmp_path) -> None:
+    """A fitted ratio below the CLI's prior meters that kind at the prior; the fitted scale stays."""
+    settings = _settings(tmp_path)
+    fitted = {"input": 0.0, "cache_read": 0.0125, "cache_write": 0.125, "output": 1.0}
+    _calibrated_rates(
+        settings,
+        [{"model": "openai/gpt-5.5", "percent_per_million_tokens": 1_000.0, "method": "kinds", "kind_ratios": fitted}],
+        fitted,
+    )
+    register_run(settings, "b1", [_share(percent=50.0)], {"codex": _quota(40.0)}, [("codex", "openai/gpt-5.5")])
+    usage = {"prompt_tokens": 1_000, "completion_tokens": 0, "total_tokens": 1_000}
+
+    meter_call(settings, "b1", cli="codex", model=None, tokens=1_000, usage=usage, read_quotas=_Reader(40.0))
+
+    run = read_run(settings, "b1")
+    assert run is not None
+    [state] = run["shares"]
+    assert state["seeded_rate"] == pytest.approx(1e-3)
+    assert state["kind_ratios"]["input"] == pytest.approx(0.125)
+    assert state["tokens"] == pytest.approx(125.0)
+
+
+def test_a_claude_seed_meters_cache_writes_at_the_one_hour_write_price(tmp_path) -> None:
+    """Skynet marks Claude prompts for the 1-hour cache, whose writes cost twice the input: 0.4 of output."""
+    settings = _settings(tmp_path)
+    path = calibration_state.state_path(settings)
+    assert path is not None
+    fitted = {"input": 0.2, "cache_read": 0.02, "cache_write": 0.25, "output": 1.0}
+    entry = {"cli": "claude", "limit": "weekly", "model": "m", "percent_per_million_tokens": 100.0}
+    calibration_state.write_state(path, {"rates": [{**entry, "method": "kinds", "kind_ratios": fitted}]})
+
+    found = calibration_state.seeded_calibration(settings, "claude", "weekly", ["m"])
+
+    assert found is not None
+    assert found[1] is not None
+    assert found[1]["cache_write"] == pytest.approx(0.4)
