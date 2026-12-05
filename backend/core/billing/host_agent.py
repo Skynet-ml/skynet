@@ -57,7 +57,14 @@ from typing import Any, Literal, cast
 
 from ..config import Settings
 from ..i18n import t_locale
-from ..local.cli_catalog import CliProvider, cli_efforts, cli_model_arg, parse_subscription_model_id
+from ..local.cli_catalog import (
+    CLI_MODELS,
+    CliProvider,
+    cli_efforts,
+    cli_model_arg,
+    current_cli_slug,
+    parse_subscription_model_id,
+)
 from ..local.cli_isolation import CODEX_AUTH_FILE, isolated_cli
 from ..local.cli_probe import cli_binary, codex_subscription_login, read_cli_limits, write_cli_limit
 from ..service_gateway.optimization.blackbox import harness_bridge
@@ -354,6 +361,25 @@ def _catalog_slug(cli: CliProvider, model: str) -> str | None:
     except ValueError:
         return None
     return slug
+
+
+def _priced_slug(cli: CliProvider, model: str) -> str:
+    """Return the catalog slug whose list price meters a host turn.
+
+    A removed slug runs on the CLI's default model, and the run's price
+    snapshot keys it the same way (SKY-1144). A turn with no model the CLI
+    knows runs on the CLI's own default, which Skynet cannot see, so it is
+    priced as the catalog's default (first) model.
+
+    Args:
+        cli: The CLI that runs the turn.
+        model: ``subscription/<cli>/<slug>``, a plain catalog slug, or empty.
+
+    Returns:
+        A slug from :data:`~core.local.cli_catalog.CLI_MODELS`.
+    """
+    slug = _catalog_slug(cli, model)
+    return (current_cli_slug(cli, slug) if slug else None) or next(iter(CLI_MODELS[cli]))
 
 
 def _model_arg(cli: CliProvider, model: str) -> str | None:
@@ -1630,7 +1656,8 @@ def bind_host_agent(
 
         Returns:
             The JSON response; 403 for any other token, 429 for a usage cap,
-            413 for an oversized workspace.
+            413 for an oversized workspace, 502 for a turn of a capped run
+            with no list price.
         """
         if not secrets.compare_digest(_bearer(headers), token):
             return _reply(403, _error("forbidden", "This capability needs the host proposer's token."))
@@ -1643,10 +1670,21 @@ def bind_host_agent(
         if not isinstance(body, dict):
             return _reply(400, _error(FAILED_KEY, "The host agent request is not a JSON object."))
         request = {"cli": trusted_cli, "model": body.get("model"), "permission": trusted_permission}
-        # The bare slug the CLI ran, as a CLI dispatcher records it; None for the CLI's default.
-        model = _catalog_slug(trusted_cli, str(body.get("model") or ""))
-        prices = model_list_prices(runtime, settings, model) if model else None
-        estimate = estimate_list_usd(model or "", str(body.get("prompt") or ""), prices)
+        requested = str(body.get("model") or "")
+        # The bare slug the CLI ran, as a CLI dispatcher records it; None for the CLI's own default.
+        slug = _catalog_slug(trusted_cli, requested)
+        model = current_cli_slug(trusted_cli, slug) if slug else None
+        priced = _priced_slug(trusted_cli, requested)
+        prices = model_list_prices(runtime, settings, priced)
+        if prices is None and not runtime.service.get(runtime.budget_id, runtime.username).uncapped:
+            # A capped run must not meter a turn at zero, so the run ends as submit refuses an unknown price.
+            failure = HostAgentFailure(
+                code=FAILED_KEY, message=f"No list price is known for {priced}.", cli=trusted_cli
+            )
+            with _failures_lock:
+                _failures.setdefault(gateway, failure)
+            return _reply(502, _error(FAILED_KEY, failure.message))
+        estimate = estimate_list_usd(priced, str(body.get("prompt") or ""), prices)
 
         def dispatch() -> tuple[dict[str, Any], Decimal, dict[str, Any]]:
             """Run the CLI and return its document, its list price and its evidence."""
@@ -1681,7 +1719,7 @@ def bind_host_agent(
             if not started:
                 # The local usage panel must not count a turn that no CLI ran (SKY-341).
                 evidence["dispatched"] = False
-            return document, usage_list_usd(model or "", usage, prices), evidence
+            return document, usage_list_usd(priced, usage, prices), evidence
 
         document = metered_call(
             runtime,

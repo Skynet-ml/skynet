@@ -1292,6 +1292,34 @@ def test_a_funding_lost_block_stops_the_other_agents(engine: Engine, step_log: S
     assert budgets.get(budget_id, "alice").state == "blocked"
 
 
+def test_a_subscription_step_does_no_work_after_a_fence_or_a_close(engine: Engine, step_log: StepLogStore) -> None:
+    """A subscription call bills the budget itself, so a fenced or closed run refuses it before the work (SKY-1144)."""
+    run, _budgets, _budget_id = _start_run(engine, step_log, total_cents=20, chunk_cents=4)
+    agent = run.spawn("agent-a")
+    calls: list[int] = []
+
+    def work() -> tuple[dict[str, Any], str | None]:
+        """Record the call.
+
+        Returns:
+            A step body and no tree.
+        """
+        calls.append(1)
+        return {"call": "model"}, None
+
+    agent.commit_unpaid("model", run.grant_list_id, work, bills_budget=True)
+    with Session(engine) as session:
+        session.execute(update(JobModel).where(JobModel.optimization_id == RUN_ID).values(execution_generation=2))
+        session.commit()
+    with pytest.raises(LeaseExhaustedError, match="fenced"):
+        agent.commit_unpaid("model", run.grant_list_id, work, bills_budget=True)
+    run.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        agent.commit_unpaid("model", run.grant_list_id, work, bills_budget=True)
+
+    assert calls == [1]
+
+
 def test_a_closed_budget_stops_an_agent_that_holds_a_lease(engine: Engine, step_log: StepLogStore) -> None:
     """A cancel closes the budget (stop_admission): the agent's next step stops before paid work."""
     run, budgets, budget_id = _start_run(engine, step_log, total_cents=20, chunk_cents=4)

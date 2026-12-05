@@ -22,6 +22,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -95,7 +96,9 @@ _latest_suggestion: dict[str, threading.Event] = {}
 # Seams for tests: the back-off sleep and the price lookup.
 _sleep: Callable[[float], None] = time.sleep
 _prices_lock = threading.Lock()
-_run_prices: dict[str, dict[str, TokenPrices]] = {}
+# Recently read run price snapshots, oldest first; a long-lived app runs many budgets.
+_run_prices: OrderedDict[str, dict[str, TokenPrices]] = OrderedDict()
+_RUN_PRICES_LIMIT = 64
 _semaphores_lock = threading.Lock()
 _semaphores: dict[tuple[str, int], threading.BoundedSemaphore] = {}
 _TOOL_KEY = '"tool_calls"'
@@ -192,10 +195,16 @@ def model_list_prices(runtime: BudgetRuntime | None, settings: Settings, model: 
         budget_id = str(runtime.budget_id)
         with _prices_lock:
             snapshot = _run_prices.get(budget_id)
+            if snapshot is not None:
+                _run_prices.move_to_end(budget_id)
         if snapshot is None:
             snapshot = load_run_prices(settings.local_state_dir, budget_id)
-            with _prices_lock:
-                _run_prices[budget_id] = snapshot
+            # A missing snapshot is read again on the next call, so a snapshot saved later is still used.
+            if snapshot:
+                with _prices_lock:
+                    _run_prices[budget_id] = snapshot
+                    while len(_run_prices) > _RUN_PRICES_LIMIT:
+                        _run_prices.popitem(last=False)
         if model in snapshot:
             return snapshot[model]
     return _list_prices(model)
@@ -285,11 +294,14 @@ def metered_call(
     bound = estimate_usd if room is None or room <= 0 else min(estimate_usd, room)
     quote = operation_quote(quote_request, bound, policy, {**quote_evidence, "estimate_usd": str(estimate_usd)})
     spent: dict[str, Decimal] = {}
+    model = quote_evidence.get("model")
 
     def send() -> PaidResult[Any]:
         """Run the call and settle its list price up to the reservation."""
+        nonlocal model
         value, actual, evidence = run()
         spent["actual"] = actual
+        model = evidence.get("model") or model
         return PaidResult(value=value, provider_usd=min(actual, bound), evidence=evidence)
 
     value = runtime.execute(
@@ -297,7 +309,7 @@ def metered_call(
     )
     overage = spent.get("actual", Decimal(0)) - bound
     if overage > 0:
-        _settle_overage(runtime, policy, overage, operation_key=operation_key, role=role, attempt=attempt)
+        _settle_overage(runtime, policy, overage, operation_key=operation_key, role=role, attempt=attempt, model=model)
     return value
 
 
@@ -325,6 +337,7 @@ def _settle_overage(
     operation_key: str,
     role: str | None,
     attempt: int,
+    model: str | None,
 ) -> None:
     """Record the part of a call's list price above its reservation.
 
@@ -335,18 +348,23 @@ def _settle_overage(
         operation_key: The call's operation key.
         role: Model role attribution.
         attempt: Retry number within the logical operation.
+        model: The call's model, so the Usage tab adds the overage to that model's row.
     """
     room = _room_usd(runtime, policy)
     bound = overage_usd if room is None else min(overage_usd, room)
     stop = bound < overage_usd
     if bound > 0:
         key = f"{operation_key}:overage"
-        quote = operation_quote({"overage_of": key}, bound, policy, {"provider": "subscription", "overage": True})
+        quote = operation_quote(
+            {"overage_of": key}, bound, policy, {"provider": "subscription", "overage": True, "model": model}
+        )
+        # The Usage tab reads "overage" and counts no call for this operation; the call itself counted.
+        evidence = {"overage": True, "overage_usd": str(bound), "model": model}
         try:
             runtime.execute(
                 quote,
                 policy,
-                lambda: PaidResult(value=None, provider_usd=bound, evidence={"overage_usd": str(bound)}),
+                lambda: PaidResult(value=None, provider_usd=bound, evidence=evidence),
                 operation_key=key,
                 cost_kind="model",
                 role=role,

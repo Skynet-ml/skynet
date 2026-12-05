@@ -161,7 +161,7 @@ def _snapshot_run_prices(payload, job_store, model_configs: list[ModelConfig]) -
     """
     if not settings.local_mode:
         return {}
-    prices: dict[str, TokenPrices] = {}
+    slugs: list[str] = []
     for config in model_configs:
         if config.token_source != TOKEN_SOURCE_SUBSCRIPTION or config.cli_provider is None:
             continue
@@ -169,14 +169,32 @@ def _snapshot_run_prices(payload, job_store, model_configs: list[ModelConfig]) -
         name = config.name.strip("/").removeprefix("openrouter/")
         cli, slug = parse_subscription_model_id(name) or (config.cli_provider, name)
         slug = current_cli_slug(cli, slug) or slug
-        if slug in prices:
-            continue
-        found = list_token_prices(slug)
-        if found is not None:
-            prices[slug] = found
-        elif _run_is_capped(payload, job_store):
-            raise DomainError(I18nKey.BUDGET_MODEL_PRICE_UNKNOWN, status=422, model=slug)
+        if slug not in slugs:
+            slugs.append(slug)
+    if not slugs:
+        return {}
+    capped = _run_is_capped(payload, job_store)
+    prices = list_token_prices(slugs, retry=capped)
+    missing = next((slug for slug in slugs if slug not in prices), None)
+    if capped and missing is not None:
+        raise DomainError(I18nKey.BUDGET_MODEL_PRICE_UNKNOWN, status=422, model=missing)
     return prices
+
+
+def run_budget_uncapped(max_cost_cents: int | None) -> bool:
+    """Tell whether a new run budget has no limit.
+
+    Only a local run may go without a limit, and only when it asks for none
+    (SKY-1144). Every path that creates a run budget uses this rule, so a
+    budget that a preflight made and a submit reuses has the same flag.
+
+    Args:
+        max_cost_cents: The request's limit, or ``None`` for no limit.
+
+    Returns:
+        True for a local run with no ``max_cost_cents``.
+    """
+    return settings.local_mode and max_cost_cents is None
 
 
 def _run_is_capped(payload, job_store) -> bool:
@@ -246,7 +264,7 @@ def _ensure_api_budget(
                 user.username,
                 total,
                 idempotency_key=budget_creation_key,
-                uncapped=payload.max_cost_cents is None,
+                uncapped=run_budget_uncapped(payload.max_cost_cents),
                 setup_in_total=counts_setup,
             )
         elif budget is None:
@@ -1118,9 +1136,10 @@ def submit_repo_payload(
     enforce_job_quota(job_store, payload.username)
     enforce_storage_quota(job_store, payload.username, incoming_bytes=json_byte_size(payload_dump))
 
-    _create_submission_job(job_store, optimization_id, payload, normalized_key, verified)
+    # The run's meter reads the snapshot from its first call, so it is saved before the job can start.
     if run_prices:
         save_run_prices(settings.local_state_dir, str(payload.execution_budget_id), run_prices)
+    _create_submission_job(job_store, optimization_id, payload, normalized_key, verified)
     if conversation_id is not None:
         _bind_setup_chat(job_store, optimization_id, payload.username, conversation_id)
         # The run has its own copy of the files now, so the setup chat's folder copy (SKY-997) goes.

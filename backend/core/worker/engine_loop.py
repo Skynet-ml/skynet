@@ -725,7 +725,9 @@ class EngineLoop:
                     if self._model_max_cents == 0:
                         # The client bills each call itself, so no lease holds part of the run's limit while
                         # the call reserves its own cost (SKY-1144).
-                        step_id = log.agent.commit_unpaid("model", self._run.grant_list_id, lambda: _unpaid(work()))
+                        step_id = log.agent.commit_unpaid(
+                            "model", self._run.grant_list_id, lambda: _unpaid(work()), bills_budget=True
+                        )
                     else:
                         step_id = log.agent.step("model", self._model_max_cents, work)
                     # The engine acts on the reply only once its step can never be lost, so a resume never

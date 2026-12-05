@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -63,7 +64,9 @@ def _listed_prices(monkeypatch: pytest.MonkeyPatch) -> None:
     Args:
         monkeypatch: Pytest fixture.
     """
-    monkeypatch.setattr(_sub_mod, "list_token_prices", lambda _model_id: _SONNET_PRICES)
+    monkeypatch.setattr(
+        _sub_mod, "list_token_prices", lambda model_ids, *, retry: dict.fromkeys(model_ids, _SONNET_PRICES)
+    )
 
 
 _SECRET = "test-internal-secret"
@@ -1227,7 +1230,7 @@ def test_local_wizard_check_without_a_cli_survives_a_new_engine_cli(
     assert job["payload"]["proposer"].get("host_cli") is None
 
 
-def _priced(monkeypatch: pytest.MonkeyPatch, prices: TokenPrices | None) -> list[str]:
+def _priced(monkeypatch: pytest.MonkeyPatch, prices: TokenPrices | None) -> list[tuple[tuple[str, ...], bool]]:
     """Make the submit's list-price lookup return fixed prices.
 
     Args:
@@ -1235,21 +1238,23 @@ def _priced(monkeypatch: pytest.MonkeyPatch, prices: TokenPrices | None) -> list
         prices: The prices of every model, or ``None`` for an unpriced model.
 
     Returns:
-        The model ids the submit looked up, in order.
+        Each lookup the submit made: its model ids and whether it retried.
     """
-    looked_up: list[str] = []
+    looked_up: list[tuple[tuple[str, ...], bool]] = []
 
-    def _lookup(model_id: str) -> TokenPrices | None:
+    def _lookup(model_ids: Iterable[str], *, retry: bool) -> dict[str, TokenPrices]:
         """Record the lookup and return the fixed prices.
 
         Args:
-            model_id: The model id the submit priced.
+            model_ids: The model ids the submit priced.
+            retry: Whether the submit asked for a retried download.
 
         Returns:
-            ``prices``.
+            ``prices`` for every model, or no prices.
         """
-        looked_up.append(model_id)
-        return prices
+        model_ids = tuple(model_ids)
+        looked_up.append((model_ids, retry))
+        return {} if prices is None else dict.fromkeys(model_ids, prices)
 
     monkeypatch.setattr(_sub_mod, "list_token_prices", _lookup)
     return looked_up
@@ -1285,7 +1290,7 @@ def test_uncapped_local_run_with_an_unpriced_model_is_accepted(monkeypatch: pyte
     """
     client, store = _local_submit_client(monkeypatch, local_mode=True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _priced(monkeypatch, None)
+    looked_up = _priced(monkeypatch, None)
 
     resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, max_cost_cents=None))
 
@@ -1294,6 +1299,8 @@ def test_uncapped_local_run_with_an_unpriced_model_is_accepted(monkeypatch: pyte
         budget = session.scalars(select(ExecutionBudgetModel)).one()
     assert budget.uncapped is True
     assert not (tmp_path / RUN_PRICES_DIRNAME).exists()
+    # Nothing refuses an uncapped run, so its submit waits on no listing retry.
+    assert [retry for _, retry in looked_up] == [False]
 
 
 def test_capped_local_run_gets_a_capped_budget_and_a_price_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -1317,8 +1324,42 @@ def test_capped_local_run_gets_a_capped_budget_and_a_price_snapshot(monkeypatch:
     assert budget.total_cents == 500
     assert wallet is not None
     assert wallet.balance_cents == 0
-    assert looked_up == ["anthropic/claude-sonnet-4.6"]
+    assert looked_up == [(("anthropic/claude-sonnet-4.6",), True)]
     assert load_run_prices(str(tmp_path), str(budget.id)) == {"anthropic/claude-sonnet-4.6": _SONNET_PRICES}
+
+
+def test_price_snapshot_is_saved_before_the_job_exists(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A job can start as soon as it is created, so its meter must find the snapshot already saved.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode, the price lookup and the job creation spy.
+        tmp_path: The local state directory.
+    """
+    client, _store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _priced(monkeypatch, _SONNET_PRICES)
+    create_job = _sub_mod._create_submission_job
+    saved_at_create: list[dict[str, TokenPrices]] = []
+
+    def _spy(job_store, optimization_id: str, payload, key: str | None, verified: dict | None) -> None:
+        """Record the stored snapshot, then create the job.
+
+        Args:
+            job_store: The submit's job store.
+            optimization_id: The new run id.
+            payload: The run request.
+            key: The idempotency key.
+            verified: The setup evidence.
+        """
+        saved_at_create.append(load_run_prices(str(tmp_path), str(payload.execution_budget_id)))
+        create_job(job_store, optimization_id, payload, key, verified)
+
+    monkeypatch.setattr(_sub_mod, "_create_submission_job", _spy)
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, max_cost_cents=500))
+
+    assert resp.status_code == 201, resp.text
+    assert saved_at_create == [{"anthropic/claude-sonnet-4.6": _SONNET_PRICES}]
 
 
 def test_old_client_plan_shares_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:

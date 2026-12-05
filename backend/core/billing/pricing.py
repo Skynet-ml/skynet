@@ -335,19 +335,15 @@ def combine_usages(usages: Iterable[ModelUsage]) -> list[ModelUsage]:
     return list(merged.values())
 
 
-def _listing_prices(model_id: str) -> TokenPrices | None:
-    """Download the OpenRouter listing, with retries, and read one model's prices.
-
-    Args:
-        model_id: The model id as billed (bare or ``openrouter/`` slug).
+def _listing_prices() -> dict[str, TokenPrices] | None:
+    """Download the OpenRouter listing, with retries, and read every model's prices.
 
     Returns:
-        The model's listed prices, or ``None`` when fetching is off, every
-        attempt fails, or the listing has no price for the model.
+        The listed prices by OpenRouter slug, or ``None`` when fetching is
+        off or every attempt fails.
     """
     if not openrouter_prices.fetch_enabled:
         return None
-    candidates = {model_id, model_id.removeprefix("openrouter/")}
     for delay in (0.0, *LISTING_RETRY_DELAYS_SECONDS):
         time.sleep(delay)
         try:
@@ -358,24 +354,41 @@ def _listing_prices(model_id: str) -> TokenPrices | None:
             logger.warning("OpenRouter price listing unavailable: %s", exc)
             continue
         remember(rows)
+        listed: dict[str, TokenPrices] = {}
         for row in rows:
-            if isinstance(row, Mapping) and row.get("id") in candidates:
-                return prices_from_pricing(row.get("pricing"))
-        return None
+            if isinstance(row, Mapping) and isinstance(row.get("id"), str):
+                prices = prices_from_pricing(row.get("pricing"))
+                if prices is not None:
+                    listed[row["id"]] = prices
+        return listed
     return None
 
 
-def list_token_prices(model_id: str) -> TokenPrices | None:
-    """Look up a model's list prices for a run's price snapshot.
+def list_token_prices(model_ids: Iterable[str], *, retry: bool) -> dict[str, TokenPrices]:
+    """Look up the list prices of a run's models for its price snapshot.
 
     Args:
-        model_id: The model id as billed.
+        model_ids: The model ids as billed.
+        retry: Download the listing once for all models, retried with backoff.
+            Only a capped run needs that; an uncapped run is never refused, so
+            it reads the in-process listing cache and waits on no retry.
 
     Returns:
-        The live OpenRouter listing's prices (retried with backoff), else
-        LiteLLM's static prices, else the stored listed prices, else ``None``.
+        Each priced model's prices: the live OpenRouter listing's, else
+        LiteLLM's static prices, else the stored listed prices. A model with
+        no price is left out.
     """
-    return _listing_prices(model_id) or _static_prices(model_id) or cached_prices(model_id)
+    listing = (_listing_prices() if retry else None) or {}
+    found: dict[str, TokenPrices] = {}
+    for model_id in model_ids:
+        if retry:
+            listed = listing.get(model_id) or listing.get(model_id.removeprefix("openrouter/"))
+            prices = listed or _static_prices(model_id) or cached_prices(model_id)
+        else:
+            prices = live_prices(model_id) or _static_prices(model_id)
+        if prices is not None:
+            found[model_id] = prices
+    return found
 
 
 def _run_prices_path(state_dir: str | None, budget_id: str) -> Path | None:

@@ -289,12 +289,41 @@ def test_list_token_prices_retries_the_listing_after_a_failed_download(monkeypat
     monkeypatch.setattr(pricing.httpx, "get", listing)
     monkeypatch.setattr(pricing.time, "sleep", waits.append)
 
-    prices = list_token_prices("openrouter/test/listed")
+    prices = list_token_prices(["openrouter/test/listed"], retry=True)["openrouter/test/listed"]
 
-    assert prices is not None
     assert (prices.prompt, prices.completion) == (2e-6, 1e-5)
     assert listing.calls == 2
     assert waits == [0.0, pricing.LISTING_RETRY_DELAYS_SECONDS[0]]
+
+
+def test_list_token_prices_downloads_the_listing_once_for_every_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capped submit prices all its models from one download, and a down listing costs one round of retries."""
+    listing = _Listing(failures=99)
+    monkeypatch.setattr(openrouter_prices, "fetch_enabled", True)
+    # The download stores the listing; a private table keeps it out of other tests.
+    monkeypatch.setattr(openrouter_prices, "_prices", {})
+    monkeypatch.setattr(openrouter_prices, "_fetched_at", 0.0)
+    monkeypatch.setattr(pricing.httpx, "get", listing)
+    monkeypatch.setattr(pricing.time, "sleep", lambda seconds: None)
+
+    assert list_token_prices(["test/one", "test/two", "test/three"], retry=True) == {}
+    assert listing.calls == 1 + len(pricing.LISTING_RETRY_DELAYS_SECONDS)
+
+
+def test_uncapped_lookup_waits_on_no_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An uncapped submit reads the in-process listing cache: one try at most, and no wait between tries."""
+    listing = _Listing(failures=99)
+    waits: list[float] = []
+    monkeypatch.setattr(openrouter_prices, "fetch_enabled", True)
+    monkeypatch.setattr(openrouter_prices, "_prices", {})
+    monkeypatch.setattr(openrouter_prices, "_fetched_at", 0.0)
+    monkeypatch.setattr(openrouter_prices, "_failed_at", -1e9)
+    monkeypatch.setattr(pricing.httpx, "get", listing)
+    monkeypatch.setattr(pricing.time, "sleep", waits.append)
+
+    assert list_token_prices(["test/one", "test/two"], retry=False) == {}
+    assert listing.calls <= 1
+    assert waits == []
 
 
 def test_list_token_prices_falls_back_to_litellm_when_the_listing_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -308,13 +337,12 @@ def test_list_token_prices_falls_back_to_litellm_when_the_listing_is_down(monkey
     monkeypatch.setattr(pricing.time, "sleep", lambda seconds: None)
 
     with patch.dict(litellm.model_cost, _FAKE_COSTS, clear=False):
-        prices = list_token_prices("test/frontier")
-        unknown = list_token_prices("test/never-listed")
+        found = list_token_prices(["test/frontier", "test/never-listed"], retry=True)
 
-    assert prices is not None
+    prices = found["test/frontier"]
     assert (prices.prompt, prices.completion) == (5e-6, 3e-5)
-    assert unknown is None
-    assert listing.calls == 2 * (1 + len(pricing.LISTING_RETRY_DELAYS_SECONDS))
+    assert "test/never-listed" not in found
+    assert listing.calls == 1 + len(pricing.LISTING_RETRY_DELAYS_SECONDS)
 
 
 def test_run_prices_round_trip_and_tolerate_a_missing_snapshot(tmp_path: Path) -> None:

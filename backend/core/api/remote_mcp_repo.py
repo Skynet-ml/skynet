@@ -104,6 +104,7 @@ from .routers.submissions import (
     _BLACKBOX_WORKFLOW,
     _admit_byok_models,
     _enforce_balance,
+    run_budget_uncapped,
     staged_repo_cases,
     submit_repo_payload,
 )
@@ -186,7 +187,9 @@ def _refuse_lower_limit(job_store: Any, username: str, budget_key: str, max_cost
         existing = service.find_by_creation_key(username, budget_key)
         if existing is None or max_cost_cents >= existing.total_cents:
             return
-        service.create(username, max_cost_cents, idempotency_key=budget_key, uncapped=settings.local_mode)
+        service.create(
+            username, max_cost_cents, idempotency_key=budget_key, uncapped=run_budget_uncapped(max_cost_cents)
+        )
     except BudgetConflictError as error:
         detail = f"This idempotency_key already has a limit of {existing.total_cents} cents. "
         payload: dict[str, Any] = {"code": "budget.conflict", "status": 409}
@@ -1011,11 +1014,12 @@ def review_draft(
         issues.append(str(error))
     # A capped run takes its budget in leases, so the limit needs at least one lease. A setup check
     # that bills the balance takes none of the limit; one that bills the limit spends up to the floor
-    # and must keep one lease for the run, as submit requires (SKY-925). A local run's budget is
-    # uncapped, and a judge session charges each scored call directly and takes no lease (SKY-923).
-    if settings.local_mode or judge_session:
+    # and must keep one lease for the run, as submit requires (SKY-925). A local run with a limit is
+    # capped too, so submit asks it for one lease (SKY-1144). A judge session charges each scored call
+    # directly and takes no lease (SKY-923).
+    if judge_session:
         minimum = floor
-    elif bills_setup_from_wallet(job_store.engine, user.username):
+    elif settings.local_mode or bills_setup_from_wallet(job_store.engine, user.username):
         minimum = max(floor, CHUNK_CENTS)
     else:
         minimum = floor + CHUNK_CENTS
@@ -1170,7 +1174,7 @@ def preflight_draft(
                 user.username,
                 max_cost_cents,
                 idempotency_key=budget_key,
-                uncapped=settings.local_mode,
+                uncapped=run_budget_uncapped(max_cost_cents),
                 setup_in_total=not bills_setup_from_wallet(job_store.engine, user.username),
             )
     except BudgetError as error:

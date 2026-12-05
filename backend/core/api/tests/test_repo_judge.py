@@ -31,6 +31,7 @@ from ...billing.budgets import BudgetFencedError, BudgetInsufficientError, Budge
 from ...billing.byok_vault import ProviderKeyVault
 from ...billing.runtime import UsagePendingError
 from ...billing.signals import BudgetReached
+from ...config import settings
 from ...connectors.github_repo import RepoFetchError, RepoRateLimitError
 from ...exceptions import InfrastructureInterruptionError, ServiceError
 from ...models.blackbox import BlackboxNamedScore
@@ -1997,6 +1998,27 @@ def test_open_session_refuses_byok_only_before_an_empty_wallet(
             draft_id="d1",
         )
     assert (error.value.status_code, error.value.code) == (status, code)
+
+
+def test_open_session_in_the_mac_app_caps_the_budget_at_the_limit(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Mac app session with a limit gets a capped budget, as a wizard run does (SKY-1144)."""
+    _fake_open_gates(monkeypatch)
+    monkeypatch.setattr(settings, "local_mode", True)
+    session_id = repo_judge.open_session(
+        _open_request(),
+        repo_judge.judge_key("d1", "e" * 16),
+        "budget-key",
+        AuthenticatedUser(username=USER, role="user", groups=()),
+        job_store=store,
+        token=None,
+        floor_cents=100,
+        draft_id="d1",
+    )
+    with Session(store.engine) as session:
+        budget = session.scalars(select(ExecutionBudgetModel).where(ExecutionBudgetModel.job_id == session_id)).one()
+    assert (budget.uncapped, budget.total_cents) == (False, 500)
 
 
 def test_open_session_funds_attaches_and_pins_the_base(store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> None:

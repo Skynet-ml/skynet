@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -22,6 +23,7 @@ from core.billing.budgets import BudgetService
 from core.billing.cli_dispatch import CliDispatcher, local_subscription_route
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from core.billing.pricing import TokenPrices, save_run_prices
+from core.billing.run_usage import aggregate, load_records
 from core.billing.runtime import BudgetRuntime
 from core.billing.signals import BudgetReached
 from core.billing.tests.test_cli_runners import (
@@ -1054,3 +1056,52 @@ def test_the_meter_reads_the_run_price_snapshot_and_no_lookup(
     assert _body(result)["usage"]["cost"] == pytest.approx(expected)
     budget = runtime.service.get(runtime.budget_id, "alice")
     assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(Decimal(str(expected))).total
+
+
+def test_a_missing_snapshot_is_not_cached_and_the_cache_is_bounded(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run read before its snapshot exists sees it once saved, and old runs leave the cache."""
+    settings = local_settings(tmp_path)
+    runtime = _run_runtime(database, 50)
+    monkeypatch.setattr(cli_dispatch, "_run_prices", OrderedDict())
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+
+    assert cli_dispatch.model_list_prices(runtime, settings, MODEL) is None
+    save_run_prices(settings.local_state_dir, str(runtime.budget_id), {MODEL: PRICES})
+    assert cli_dispatch.model_list_prices(runtime, settings, MODEL) == PRICES
+
+    for index in range(cli_dispatch._RUN_PRICES_LIMIT + 5):
+        cli_dispatch._run_prices[f"old-{index}"] = {MODEL: PRICES}
+    service = BudgetService(engine=database)
+    budget = service.create("alice", 50, idempotency_key="newest")
+    newest = BudgetRuntime(service, username="alice", budget_id=budget.id, generation=0, phase="setup")
+    save_run_prices(settings.local_state_dir, str(newest.budget_id), {MODEL: PRICES})
+    assert cli_dispatch.model_list_prices(newest, settings, MODEL) == PRICES
+    assert len(cli_dispatch._run_prices) == cli_dispatch._RUN_PRICES_LIMIT
+    assert next(reversed(cli_dispatch._run_prices)) == str(newest.budget_id)
+
+
+def test_an_overage_joins_its_call_row_and_adds_no_call(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call above its estimate settles the rest as an overage, which the Usage tab shows as no extra call."""
+    # The cache write dwarfs the estimate (prompt plus a typical answer), so the call settles an overage.
+    monkeypatch.setattr(
+        cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-9, cache_write=1e-4)
+    )
+    runtime = _run_runtime(database, 500)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", REQUEST
+    )
+
+    assert result.status == 200
+    records = load_records(database, str(runtime.budget_id))
+    assert len(records) == 2
+    rows = aggregate(records, proposer=False)
+    assert [(row.model, row.calls) for row in rows] == [(MODEL, 1)]
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    cost = Decimal(str(_body(result)["usage"]["cost"]))
+    assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(cost).total

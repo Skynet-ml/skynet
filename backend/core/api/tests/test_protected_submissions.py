@@ -977,7 +977,9 @@ def test_a_one_lease_limit_submits_after_a_paid_setup_check(
         payload["reflection_model_config"] = _SUBSCRIPTION
         # A capped local run needs a list price, and the tests run offline (SKY-1144).
         monkeypatch.setattr(
-            submissions, "list_token_prices", lambda _model_id: TokenPrices(prompt=3e-6, completion=15e-6)
+            submissions,
+            "list_token_prices",
+            lambda model_ids, *, retry: dict.fromkeys(model_ids, TokenPrices(prompt=3e-6, completion=15e-6)),
         )
     checked = _check(harness, payload, budget.id, budget.revision).json()
     assert checked["status"] == "succeeded", checked

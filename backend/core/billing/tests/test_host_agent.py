@@ -808,8 +808,12 @@ def _model_token(gateway: ModelGateway) -> str:
 def test_capability_records_a_zero_cost_turn(
     gateway: ModelGateway, local: Settings, guest: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A bound capability answers the contract shape and settles the turn at zero cost."""
+    """A bound capability answers the contract shape and settles a turn with no model at the default's price."""
     monkeypatch.setenv("FAKE_CLI_NAME", "codex")
+    asked: list[str] = []
+    monkeypatch.setattr(
+        cli_dispatch, "_list_prices", lambda model: asked.append(model) or TokenPrices(prompt=0, completion=0)
+    )
     token = bind_host_agent(gateway, local, cli="codex", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
@@ -826,6 +830,26 @@ def test_capability_records_a_zero_cost_turn(
     assert operations[0].actual_units == 0
     assert operations[0].actual_wallet_units == 0
     assert host_agent_failure(gateway) is None
+    # The CLI runs its own default, so a capped run prices the turn at the catalog default (SKY-1144).
+    assert asked == ["openai/gpt-6.1-sol"]
+
+
+def test_capped_run_refuses_a_turn_it_cannot_price(
+    gateway: ModelGateway, local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capped run with no list price for the turn answers 502, records the failure and runs no CLI."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "claude")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+    token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
+
+    response = _post(gateway, token, body)
+
+    assert response.status_code == 502
+    failure = host_agent_failure(gateway)
+    assert failure is not None
+    assert failure.code == host_agent.FAILED_KEY
+    assert not (tmp_path / "record.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -868,6 +892,7 @@ def test_capped_turn_fails_the_run_with_its_reset_time(
 ) -> None:
     """A usage cap answers 429 and leaves the run's failure: blackbox.host_agent_rate_limited with reset_at."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     monkeypatch.setenv("FAKE_CLI_MODE", "limit")
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
@@ -909,6 +934,7 @@ def test_turn_that_no_cli_started_is_marked_for_the_usage_panel(
 ) -> None:
     """A turn that a saved cap stops before the CLI starts records ``dispatched: false``; the guest never sees the marker."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     monkeypatch.setenv("FAKE_CLI_MODE", "limit")
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
@@ -979,6 +1005,7 @@ def test_guest_cannot_choose_the_cli_or_its_permission(
 ) -> None:
     """A guest that asks for another CLI or full_access still gets the stored CLI in workspace_only."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"cli": "codex", "permission": "full_access", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 

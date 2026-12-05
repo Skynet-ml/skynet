@@ -337,23 +337,28 @@ class LeaseModelClient:
 
         Raises:
             ServiceError: When the CLI call fails or its answer cannot be read.
-            BudgetReached: When the run's list-price spend reached its limit before this call.
+            BudgetReached: When the run's settled list-price spend reached its limit before this call.
         """
         assert self._cli is not None
-        try:
-            answer = self._cli.dispatch("/chat/completions", request)
-        except AdmissionPendingError as error:
-            runtime = self._cli.runtime
-            cause = error.__cause__
-            # The loop takes no lease for this call, and each agent makes one call at a time. So only another
-            # lane's call can hold the rest of the limit, and it outlasts the wait: the call does not fit.
-            if (
-                runtime is None
-                or not isinstance(cause, BudgetInFlightError)
-                or isinstance(cause, BudgetUnreconciledError)
-            ):
-                raise
-            raise runtime.latch_refusal(BudgetInsufficientError(str(cause))) from error
+        while True:
+            try:
+                answer = self._cli.dispatch("/chat/completions", request)
+                break
+            except AdmissionPendingError as error:
+                runtime = self._cli.runtime
+                cause = error.__cause__
+                if (
+                    runtime is None
+                    or not isinstance(cause, BudgetInFlightError)
+                    or isinstance(cause, BudgetUnreconciledError)
+                ):
+                    raise
+                # The loop takes no lease for this call, so only another lane's call holds the rest of the limit.
+                # That call settles and frees what it did not use, so only a settled spend at the limit stops
+                # the run; until then this call waits again.
+                budget = runtime.service.get(runtime.budget_id, runtime.username)
+                if not budget.uncapped and budget.limit_spent_cents >= budget.total_cents:
+                    raise runtime.latch_refusal(BudgetInsufficientError(str(cause))) from error
         try:
             body = json.loads(answer.body)
         except ValueError as error:

@@ -1538,7 +1538,7 @@ class _FakeCli:
             status: The HTTP status to answer with.
             body: The JSON body to answer with.
             runtime: The spending authority the client gave the dispatcher.
-            refusal: The admission error to raise in place of an answer, or ``None``.
+            refusal: The admission error to raise in place of the first answer, or ``None``.
         """
         self.route = (cli, model, role)
         self.runtime = runtime
@@ -1561,7 +1561,8 @@ class _FakeCli:
         """
         assert path == "/chat/completions"
         if self.refusal is not None:
-            raise self.refusal
+            refusal, self.refusal = self.refusal, None
+            raise refusal
         self.requests.append(request)
         return SimpleNamespace(status=self.status, body=json.dumps(self.body).encode())
 
@@ -1641,9 +1642,27 @@ def test_a_subscription_call_runs_on_the_users_cli_and_costs_nothing(monkeypatch
 class _StopService:
     """Stand in for the budget service and keep each admission stop."""
 
-    def __init__(self) -> None:
-        """Start with no stops."""
+    def __init__(self, settled_cents: int = 100) -> None:
+        """Start with no stops.
+
+        Args:
+            settled_cents: The settled spend on the budget's 100-cent limit.
+        """
         self.stops: list[tuple[str, str, str]] = []
+        self.settled_cents = settled_cents
+
+    def get(self, budget_id: str, username: str) -> SimpleNamespace:
+        """Return the budget's limit and settled spend.
+
+        Args:
+            budget_id: The budget.
+            username: The budget's owner.
+
+        Returns:
+            The fields that tell whether the settled spend reached the limit.
+        """
+        del budget_id, username
+        return SimpleNamespace(uncapped=False, total_cents=100, limit_spent_cents=Decimal(self.settled_cents))
 
     def stop_admission(self, budget_id: str, username: str, *, reason: str) -> None:
         """Keep one admission stop.
@@ -1673,7 +1692,7 @@ def _stop_runtime(service: _StopService) -> BudgetRuntime:
 def test_a_subscription_call_that_does_not_fit_its_limit_stops_the_run_on_its_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Another lane's call outlasts the wait, so a call that does not fit stops the run (SKY-1144).
+    """The settled spend reached the limit, so a call that does not fit stops the run (SKY-1144).
 
     Args:
         monkeypatch: The test's patcher.
@@ -1687,6 +1706,25 @@ def test_a_subscription_call_that_does_not_fit_its_limit_stops_the_run_on_its_bu
         client("hello", None)
     assert service.stops == [("b1", "alice", "budget_reached")]
     assert made[0].requests == []
+
+
+def test_a_subscription_call_waits_out_another_lanes_call_below_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another lane's call holds the rest of the limit but the settled spend is below it, so the call waits again.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    service = _StopService(settled_cents=40)
+    refusal = AdmissionPendingError("Covered work is still settling.")
+    refusal.__cause__ = BudgetInFlightError("Another lane's call holds the rest of the limit.")
+    answer = {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}]}
+    client, made = _subscription_client(monkeypatch, 200, answer, budget=_stop_runtime(service), refusal=refusal)
+
+    reply = client("hello", None)
+
+    assert reply.text == "cli hi"
+    assert service.stops == []
+    assert len(made[0].requests) == 1
 
 
 def test_an_unreconciled_budget_keeps_the_call_pending(monkeypatch: pytest.MonkeyPatch) -> None:
