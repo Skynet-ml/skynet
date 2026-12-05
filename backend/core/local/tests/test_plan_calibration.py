@@ -600,6 +600,44 @@ def test_an_inline_limit_whose_readings_stop_falls_back_to_the_endpoint(
     assert plan.tokens < plan_calibration.MAX_PAIR_TOKENS / 2
 
 
+def test_an_inline_limit_whose_readings_miss_one_batch_still_ends_at_the_point_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When inline readings miss one batch and come back, the endpoint keeps the rise current.
+
+    Args:
+        monkeypatch: Lets each batch read the endpoint, as a real batch takes longer than the read interval.
+    """
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    plan = ScriptedPlan(inline=True, per_point=30_000.0)
+    calls = 0
+
+    def call(cli: str, model: str, prompt: str) -> dict[str, Any]:
+        """Make the call, and leave out its plan reading in the second batch only.
+
+        Args:
+            cli: The CLI.
+            model: The model slug.
+            prompt: The prompt.
+
+        Returns:
+            The call's usage body.
+        """
+        nonlocal calls
+        calls += 1
+        usage = plan.call(cli, model, prompt)
+        if plan_calibration.CALLS_IN_FLIGHT < calls <= 2 * plan_calibration.CALLS_IN_FLIGHT:
+            usage.pop("plan_reading", None)
+        return usage
+
+    measured = _measure(plan, call=call, read_quotas=plan.quotas)
+
+    batch = plan_calibration.CALLS_IN_FLIGHT * sum(TRUE_RATIOS[k] * n for k, n in CALL_KINDS["output"].items())
+    assert measured.tracks["weekly"].source == "endpoint"
+    assert plan.true_used() - plan.start < plan_calibration.MAX_MODEL_RISE_POINTS + batch / plan.per_point
+    assert plan.tokens < plan_calibration.MAX_PAIR_TOKENS / 2
+
+
 def test_a_model_limit_without_an_inline_reading_reads_the_endpoint_every_twenty_seconds() -> None:
     """Inline readings feed the weekly limit; the model limit falls back to the endpoint, 20 s apart at least."""
     plan = ScriptedPlan(inline=True)
