@@ -358,13 +358,16 @@ def _error_bound(entry: Mapping[str, Any]) -> float:
         entry: The saved rate.
 
     Returns:
-        The bound; 0 for a rate saved without a number there or with a
-        negative one, and infinity for a NaN or infinite one, which bounds nothing.
+        The bound; 0 for a rate saved with no bound (a total rate) or a
+        negative one, and infinity for a NaN, an infinite one or one that is
+        not a number, which bounds nothing.
     """
     bound = entry.get("error_bound")
-    if isinstance(bound, bool) or not isinstance(bound, int | float) or bound < 0:
+    if bound is None:
         return 0.0
-    return float(bound) if math.isfinite(bound) else math.inf
+    if isinstance(bound, bool) or not isinstance(bound, int | float) or not math.isfinite(bound):
+        return math.inf
+    return max(float(bound), 0.0)
 
 
 def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object, prior: Mapping[str, float]) -> dict[str, float] | None:

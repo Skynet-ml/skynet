@@ -1068,7 +1068,7 @@ def measure_model(
         read_quotas: Reads fresh quotas, past the cache.
         clock: The current time.
         cancelled: Set when the user cancels.
-        ratios: The CLI's current kind ratios, which size the calls.
+        ratios: The CLI's fixed prior kind ratios, which size the calls.
         prior_rate: The model's saved rate, which sizes the calls before two edges.
 
     Returns:
@@ -1230,7 +1230,7 @@ def cli_rates(
     Args:
         cli: The CLI.
         measured: Each measured model's tracks.
-        prior: The CLI's saved or default kind ratios.
+        prior: The CLI's fixed prior kind ratios, which the fit pulls toward.
 
     Returns:
         The rates, the fitted ratios, and ``True`` when every limit of every

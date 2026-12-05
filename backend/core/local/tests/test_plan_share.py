@@ -682,7 +682,10 @@ def test_a_fallback_over_one_method_keeps_the_highest_rate_and_its_ratios(tmp_pa
 
 
 def test_a_seed_takes_the_worst_rate_its_error_bound_allows_so_it_never_meters_low(tmp_path) -> None:
-    """A rate known within 10 % seeds at ``rate / 0.9``, the worst true rate; a negative or bad bound keeps the rate."""
+    """A rate known within 10 % seeds at ``rate / 0.9``, the worst true rate; a negative bound keeps the rate.
+
+    A bound that is not a number bounds nothing, so it gives no seed.
+    """
     settings = _settings(tmp_path)
     _calibrated_rates(
         settings,
@@ -702,10 +705,7 @@ def test_a_seed_takes_the_worst_rate_its_error_bound_allows_so_it_never_meters_l
         pytest.approx(2e-4),
         _RATIOS,
     )
-    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.3"]) == (
-        pytest.approx(3e-4),
-        _RATIOS,
-    )
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.3"]) is None
 
 
 def test_the_mixed_method_bound_uses_the_seeds_with_their_error_bounds(tmp_path) -> None:
