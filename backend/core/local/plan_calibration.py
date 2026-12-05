@@ -827,7 +827,8 @@ def fit_kind_ratios(
             np.concatenate([residual, pull * (pulled - ratios[:3])]),
             rcond=None,
         )[0][-3:]
-        ratios = np.append(np.clip(ratios[:3] + step, 0.0, None), 1.0)
+        # No kind costs more than output: a ratio above 1 is edge noise.
+        ratios = np.append(np.clip(ratios[:3] + step, 0.0, 1.0), 1.0)
         if np.all(np.abs(step) <= 1e-6 * np.maximum(ratios[:3], 1e-3)):
             break
     return {kind: float(value) for kind, value in zip(KINDS, ratios, strict=True)}

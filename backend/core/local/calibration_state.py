@@ -22,6 +22,7 @@ import contextlib
 import contextvars
 import fcntl
 import json
+import math
 import os
 import re
 import tempfile
@@ -271,7 +272,8 @@ def seeded_calibration(
 
     A rate for one of the run's models wins. When none of them has one, the
     highest saved rate for the CLI and limit is used: a high rate stops the
-    run early, never late.
+    run early, never late. For the same reason each saved rate counts at the
+    top of its ``error_bound``, ``rate * (1 + error_bound)``.
 
     A rate saved with the ``kinds`` method is a model scale in percent points
     per output-equivalent token, so it comes with the kind ratios it was
@@ -315,7 +317,11 @@ def seeded_calibration(
     cli_ratios = (state.get("kind_ratios") or {}).get(cli)
     pool = matching or candidates
     seeds = [
-        (float(entry["percent_per_million_tokens"]) / 1_000_000, _entry_ratios(entry, cli_ratios)) for entry in pool
+        (
+            float(entry["percent_per_million_tokens"]) / 1_000_000 * (1 + _error_bound(entry)),
+            _entry_ratios(entry, cli_ratios),
+        )
+        for entry in pool
     ]
     if len({None if ratios is None else tuple(sorted(ratios.items())) for _, ratios in seeds}) > 1:
         # A kinds rate counts output-equivalent tokens and a total rate counts
@@ -324,6 +330,21 @@ def seeded_calibration(
         # (output weighs 1) draws at least as much on any token split.
         return max(rate * max([1.0, *ratios.values()]) if ratios else rate for rate, ratios in seeds), None
     return max(seeds, key=lambda seed: seed[0])
+
+
+def _error_bound(entry: Mapping[str, Any]) -> float:
+    """Return a saved rate's relative error bound, or 0 when it has no valid one.
+
+    Args:
+        entry: The saved rate.
+
+    Returns:
+        The bound, a finite number of at least 0.
+    """
+    bound = entry.get("error_bound")
+    if isinstance(bound, bool) or not isinstance(bound, int | float) or not math.isfinite(bound) or bound < 0:
+        return 0.0
+    return float(bound)
 
 
 def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object) -> dict[str, float] | None:
@@ -341,20 +362,3 @@ def _entry_ratios(entry: Mapping[str, Any], cli_ratios: object) -> dict[str, flo
     own = entry.get("kind_ratios")
     saved = own if isinstance(own, dict) else cli_ratios
     return {key: float(value) for key, value in saved.items()} if isinstance(saved, dict) else None
-
-
-def seeded_rate(settings: Settings, cli: str, limit: str, models: Sequence[str] = ()) -> float | None:
-    """Find a share's starting rate in the saved calibration.
-
-    Args:
-        settings: Settings with ``local_state_dir``.
-        cli: The share's CLI.
-        limit: The share's limit, ``weekly`` or ``model:<name>``; case is ignored.
-        models: The run's model ids on this CLI; empty when not known.
-
-    Returns:
-        Percent points per token (per output-equivalent token for the
-        ``kinds`` method), or ``None`` with no saved rate.
-    """
-    found = seeded_calibration(settings, cli, limit, models)
-    return None if found is None else found[0]
