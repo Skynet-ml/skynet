@@ -274,6 +274,8 @@ def _claude_plan_reading(event: Mapping[str, Any]) -> dict[str, dict[str, Any]] 
 
 # Window lengths in minutes that ``account/rateLimits/updated`` reports.
 _CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}
+# The account plan's limit id; per-model limits carry their own id and windows.
+_CODEX_ACCOUNT_LIMIT = "codex"
 
 
 def _codex_plan_reading(params: Mapping[str, Any]) -> dict[str, dict[str, Any]] | None:
@@ -289,7 +291,7 @@ def _codex_plan_reading(params: Mapping[str, Any]) -> dict[str, dict[str, Any]] 
         The windows it carries, keyed ``five_hour`` and ``seven_day``, or ``None``.
     """
     limits = params.get("rateLimits")
-    if not isinstance(limits, dict):
+    if not isinstance(limits, dict) or limits.get("limitId", _CODEX_ACCOUNT_LIMIT) != _CODEX_ACCOUNT_LIMIT:
         return None
     reading: dict[str, dict[str, Any]] = {}
     for slot in ("primary", "secondary"):

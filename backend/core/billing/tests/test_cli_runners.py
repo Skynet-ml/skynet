@@ -621,6 +621,22 @@ def test_codex_skips_a_malformed_rate_limit_update(tmp_path: Path, limits: Any) 
     assert completion.plan_reading == {"seven_day": {"used_percent": 6.0, "resets_at": 1796932900}}
 
 
+def test_codex_ignores_a_model_limit_update(tmp_path: Path) -> None:
+    """Keep the account plan reading when a per-model limit reports its own weekly window."""
+    model_limit = {
+        "method": "account/rateLimits/updated",
+        "params": {
+            "rateLimits": {
+                "limitId": "codex_model",
+                "primary": {"usedPercent": 80, "windowDurationMins": 10080, "resetsAt": 1796999999},
+            }
+        },
+    }
+    fake_app_server(tmp_path, emitting(*CODEX_TURN[:-1], CODEX_RATE_LIMITS, model_limit, CODEX_TURN[-1]))
+    completion = cli_runners.run_codex("gpt-5.6-luna", "ping", None, local_settings(tmp_path), tmp_path)
+    assert completion.plan_reading == {"seven_day": {"used_percent": 6.0, "resets_at": 1796932900}}
+
+
 def test_claude_runs_at_the_turn_effort(tmp_path: Path) -> None:
     """Pass the turn's effort to Claude Code, and send none when the turn has none."""
     fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
