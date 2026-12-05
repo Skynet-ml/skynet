@@ -3977,6 +3977,7 @@ _SUMMARY_PROMPT = (
 _LOCAL_SUMMARY_MODELS: dict[CliProvider, str] = {
     "codex": "openai/gpt-5.6-luna",
     "claude": "anthropic/claude-haiku-4.5",
+    "antigravity": "google/gemini-3.8-flash",
 }
 _SUGGEST_MAX_TOKENS = 60
 _SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+")

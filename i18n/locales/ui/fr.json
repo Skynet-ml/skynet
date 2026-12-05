@@ -3783,6 +3783,7 @@
   "local_auth.failed": "Impossible de se connecter à l'application locale. Vérifiez que le serveur local tourne, puis rechargez.",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "submit.budget.local_note": "Votre forfait CLI paie chaque appel au modèle. {term.appName} ne facture rien.",
   "submit.budget.local_note_limit": "La limite compte les appels à leur prix API.",
   "submit.budget.local_label": "Limite d'utilisation (valeur API)",

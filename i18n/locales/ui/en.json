@@ -3910,6 +3910,7 @@
   "subscription.budget_note": "Models on your subscription bill to your CLI plan, not to this limit. They count as $0 here.",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "subscription.state.failed": "Could not check the CLIs on this computer",
   "subscription.state.none": "No CLI is signed in on this computer. Sign in to Codex or Claude Code, then open this again.",
   "host_agent.cli.label": "Run the proposer on my CLI",

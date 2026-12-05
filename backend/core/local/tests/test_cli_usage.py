@@ -166,7 +166,7 @@ def test_empty_database_reports_zero_for_each_cli(engine, state_dir) -> None:
     document = local_cli_usage(engine, state_dir, _USER, now=_NOW)
     assert document["windows"] == ["5h", "7d"]
     clis = _by_cli(document)
-    assert set(clis) == {"claude", "codex"}
+    assert set(clis) == {"claude", "codex", "antigravity"}
     for entry in clis.values():
         assert entry["last_used_at"] is None
         assert entry["cap"] is None
@@ -344,6 +344,7 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
     quotas = {
         "claude": {"status": "reconnect", "windows": []},
         "codex": {"status": "ok", "windows": [{"window": "5h", "used_percent": 12.0, "resets_at": None}]},
+        "antigravity": {"status": "unavailable", "windows": []},
     }
     monkeypatch.setattr(local_cli_usage_router, "read_cli_quotas", lambda _settings: quotas)
     with Session(engine) as session:

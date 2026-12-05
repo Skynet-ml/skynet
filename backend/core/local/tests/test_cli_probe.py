@@ -100,6 +100,11 @@ CLAUDE_API_KEY_HELPER = (
 CLAUDE_OAUTH_TOKEN = '{"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty"}'
 
 
+# agy has no status command and its ``/usage`` format is not documented, so
+# this text is only a plausible shape; the probe reads the exit code.
+AGY_USAGE = "Usage\n5-hour limit: 12% used\nWeekly limit: 40% used"
+
+
 @pytest.fixture(autouse=True)
 def _fresh_cache() -> None:
     """Start every test without cached probe results."""
@@ -151,7 +156,7 @@ def _settings(tmp_path: Path, **bins: str) -> Settings:
 
     Args:
         tmp_path: Directory used as the local state directory.
-        **bins: ``codex_bin``/``claude_bin``/``docker_bin`` overrides.
+        **bins: ``codex_bin``/``claude_bin``/``antigravity_bin``/``docker_bin`` overrides.
 
     Returns:
         Settings with the overrides applied.
@@ -160,6 +165,7 @@ def _settings(tmp_path: Path, **bins: str) -> Settings:
     update = {
         "codex_bin": missing,
         "claude_bin": missing,
+        "antigravity_bin": missing,
         "docker_bin": missing,
         "local_state_dir": str(tmp_path / "state"),
         **bins,
@@ -203,7 +209,7 @@ def test_logged_out_cli_is_reported(tmp_path: Path) -> None:
     settings = _settings(tmp_path, codex_bin=str(codex), claude_bin=str(claude))
 
     statuses = probe_clis(settings)
-    assert [status.logged_in for status in statuses] == [False, False]
+    assert [status.logged_in for status in statuses] == [False, False, None]
     # A Keychain-only codex login cannot be read, so the hint names the file store.
     assert 'cli_auth_credentials_store = "file"' in statuses[0].login_hint
 
@@ -212,12 +218,13 @@ def test_ready_clis_report_ok(tmp_path: Path) -> None:
     """Current, signed-in CLIs report their version and ``logged_in=True``."""
     codex = _fake_cli(tmp_path, "codex", version="codex-cli 0.163.0", login_out="Logged in using ChatGPT")
     claude = _fake_cli(tmp_path, "claude", version="2.1.306 (Claude Code)", login_out=CLAUDE_SUBSCRIPTION)
-    settings = _settings(tmp_path, codex_bin=str(codex), claude_bin=str(claude))
+    agy = _fake_cli(tmp_path, "agy", version="1.5.7", login_out=AGY_USAGE)
+    settings = _settings(tmp_path, codex_bin=str(codex), claude_bin=str(claude), antigravity_bin=str(agy))
 
     statuses = probe_clis(settings)
 
-    assert [status.id for status in statuses] == ["codex", "claude"]
-    assert [status.version for status in statuses] == ["0.163.0", "2.1.306"]
+    assert [status.id for status in statuses] == ["codex", "claude", "antigravity"]
+    assert [status.version for status in statuses] == ["0.163.0", "2.1.306", "1.5.7"]
     assert all(status.version_ok and status.logged_in for status in statuses)
     assert all(status.rate_limited_until is None for status in statuses)
 
@@ -270,6 +277,76 @@ def test_codex_is_signed_in_only_with_a_chatgpt_login(
     codex = _fake_cli(tmp_path, "codex", version="codex-cli 0.163.0", login_out="Logged in using ChatGPT")
 
     assert probe_cli("codex", _settings(tmp_path, codex_bin=str(codex))).logged_in is expected
+
+
+@pytest.mark.parametrize(
+    ("login_exit", "login_out", "expected"),
+    [
+        (0, AGY_USAGE, True),
+        (1, "Error: authentication required. Run agy to sign in.", False),
+        (2, "something went wrong", None),
+    ],
+    ids=["usage", "signed_out", "other_failure"],
+)
+def test_antigravity_login_comes_from_its_usage_command(
+    tmp_path: Path, login_exit: int, login_out: str, expected: bool | None
+) -> None:
+    """Read agy's sign-in from ``agy -p /usage``: success, "authentication required", or unknown.
+
+    Args:
+        tmp_path: Directory for the fake binary.
+        login_exit: The fake's exit code.
+        login_out: The fake's output.
+        expected: The ``logged_in`` value the probe must report.
+    """
+    agy = _fake_cli(tmp_path, "agy", version="1.5.7", login_exit=login_exit, login_out=login_out)
+
+    status = probe_cli("antigravity", _settings(tmp_path, antigravity_bin=str(agy)))
+
+    assert status.logged_in is expected
+    assert status.version_ok is True
+
+
+def test_antigravity_usage_check_runs_in_a_private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the sign-in check in a temporary HOME with slash commands on, and remove the home after.
+
+    Args:
+        tmp_path: Directory for the fake binary and its log.
+        monkeypatch: Pytest fixture used to set the real HOME.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "real-home"))
+    seen = tmp_path / "seen.json"
+    agy = tmp_path / "agy"
+    agy.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "1.5.7"; exit 0; fi\n'
+        f'echo "{{\\"home\\": \\"$HOME\\", \\"pwd\\": \\"$(pwd -P)\\", \\"args\\": \\"$*\\"}}" > {seen}\n'
+        f'cp "$HOME/.gemini/antigravity-cli/settings.json" {tmp_path / "settings.json"}\n'
+        "echo ok\n",
+        encoding="utf-8",
+    )
+    agy.chmod(agy.stat().st_mode | stat.S_IXUSR)
+
+    assert probe_cli("antigravity", _settings(tmp_path, antigravity_bin=str(agy))).logged_in is True
+
+    record = json.loads(seen.read_text())
+    assert record["args"] == "-p /usage"
+    assert record["home"] != str(tmp_path / "real-home")
+    assert os.path.realpath(record["home"]) == record["pwd"]
+    assert not Path(record["home"]).exists()
+    written = json.loads((tmp_path / "settings.json").read_text())
+    assert written["disableSlashCommands"] is False
+    assert written["agentMode"] == "plan"
+
+
+def test_missing_antigravity_names_the_agy_command(tmp_path: Path) -> None:
+    """Name the ``agy`` command and list the Gemini models when agy is not installed."""
+    status = probe_cli("antigravity", _settings(tmp_path))
+
+    assert status.path is None
+    assert "Install the agy CLI" in status.login_hint
+    assert "google/gemini-3.8-flash" in status.models
+    assert status.fast == []
 
 
 def test_unreadable_login_output_is_unknown(tmp_path: Path) -> None:
@@ -340,7 +417,7 @@ def test_probe_results_are_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     probe_clis(settings)
     probe_clis(settings)
 
-    assert calls == ["codex", "claude"]
+    assert calls == ["codex", "claude", "antigravity"]
 
 
 def test_rate_limit_round_trips_and_expires(tmp_path: Path) -> None:

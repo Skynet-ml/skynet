@@ -3783,6 +3783,7 @@
   "local_auth.failed": "Não foi possível iniciar sessão na aplicação local. Confirme que o servidor local está a funcionar e recarregue.",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "submit.budget.local_note": "O seu plano da CLI paga cada chamada ao modelo. A {term.appName} não cobra nada.",
   "submit.budget.local_note_limit": "O limite conta as chamadas ao preço de API.",
   "submit.budget.local_label": "Limite de utilização (valor de API)",

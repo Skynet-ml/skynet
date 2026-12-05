@@ -3783,6 +3783,7 @@
   "local_auth.failed": "로컬 앱에 로그인할 수 없습니다. 로컬 서버가 실행 중인지 확인한 후 새로고침하세요.",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "submit.budget.local_note": "각 모델 호출 비용은 CLI 요금제가 부담합니다. {term.appName}은(는) 요금을 청구하지 않습니다.",
   "submit.budget.local_note_limit": "한도는 호출을 API 가격으로 계산합니다.",
   "submit.budget.local_label": "사용 한도 (API 가치)",

@@ -7,8 +7,17 @@ import type { ModelConfig } from "@/shared/types/api";
 
 export type CliProvider = NonNullable<ModelConfig["cli_provider"]>;
 
-export const CLI_PROVIDERS: readonly CliProvider[] = ["codex", "claude"];
+export const CLI_PROVIDERS: readonly CliProvider[] = ["codex", "claude", "antigravity"];
 
 export function isCliProvider(value: unknown): value is CliProvider {
   return typeof value === "string" && (CLI_PROVIDERS as readonly string[]).includes(value);
+}
+
+/** A CLI that can host the agentic proposer; agy runs only plain model calls. */
+export type HostCliProvider = Exclude<CliProvider, "antigravity">;
+
+export const HOST_CLI_PROVIDERS: readonly HostCliProvider[] = ["codex", "claude"];
+
+export function isHostCliProvider(value: unknown): value is HostCliProvider {
+  return typeof value === "string" && (HOST_CLI_PROVIDERS as readonly string[]).includes(value);
 }

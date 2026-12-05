@@ -3783,6 +3783,7 @@
   "local_auth.failed": "无法登录本地应用。请确认本地服务器正在运行，然后重新加载。",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "submit.budget.local_note": "每次模型调用由你的 CLI 套餐支付。{term.appName} 不收取任何费用。",
   "submit.budget.local_note_limit": "上限按 API 价格计算调用。",
   "submit.budget.local_label": "用量上限（API 价值）",

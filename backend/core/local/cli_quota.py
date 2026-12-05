@@ -1,7 +1,7 @@
 """Read how much of each local CLI subscription window is used.
 
 Claude Code and Codex both report a used percent for their 5-hour and weekly
-windows. This is the whole account's use, not only Skynet's.
+windows; Antigravity may. This is the whole account's use, not only Skynet's.
 
 - Claude: the module reads the Claude Code sign-in from
   ``~/.claude/.credentials.json`` or, on macOS, the Keychain item for the
@@ -15,8 +15,13 @@ windows. This is the whole account's use, not only Skynet's.
 - Codex: a short ``codex app-server`` session answers ``account/rateLimits/read``.
   :func:`use_codex_reset` uses one of the account's limit resets with
   ``account/rateLimitResetCredit/consume``, only when the user asks for it.
+- Antigravity: ``agy -p /usage`` in an isolated home (see
+  :func:`.cli_probe.antigravity_home`). ``/usage`` is a local slash command
+  and its text format is not documented, so the module takes only lines that
+  name a 5-hour or weekly window and a percent; any other answer gives
+  ``unavailable``.
 
-Neither read starts a model turn, so neither uses the subscription. The
+No read starts a model turn, so no read uses the subscription. The
 token never leaves this module and never goes into a log or an answer.
 Each answer also names the signed-in account (email and plan), so the user
 sees which subscription the bars belong to.
@@ -43,12 +48,18 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .cli_probe import CLI_IDS, cli_binary, cli_env
+from .cli_probe import CLI_IDS, antigravity_home, antigravity_signed_out, cli_binary, cli_env
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
 _CLAUDE_WINDOWS = (("5h", "five_hour"), ("7d", "seven_day"))
 _CODEX_WINDOWS = {300: "5h", 10080: "7d"}
+_ANTIGRAVITY_WINDOWS = (
+    ("5h", re.compile(r"\b(?:5[- ]?h(?:our|r)?s?|five[- ]hours?)\b", re.IGNORECASE)),
+    ("7d", re.compile(r"\b(?:7[- ]?d(?:ays?)?|seven[- ]days?|week(?:ly)?)\b", re.IGNORECASE)),
+)
+_PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_REMAINING = re.compile(r"\b(?:left|remaining|available)\b", re.IGNORECASE)
 _TIMEOUT_SECONDS = 10.0
 _CACHE_SECONDS = 30.0
 # An ``unavailable`` read shows the last good quota only this long after
@@ -633,6 +644,63 @@ def _codex_window(entry: Any) -> dict[str, Any] | None:
     return _window(window, entry.get("usedPercent"), _iso(entry.get("resetsAt"))) if window else None
 
 
+def parse_antigravity_usage(text: str) -> list[dict[str, Any]]:
+    """Read the used percent of each window from ``agy -p /usage`` text.
+
+    Args:
+        text: agy's output.
+
+    Returns:
+        One window entry for each of ``5h`` and ``7d`` that a line names with
+        a percent; the first such line wins. A percent marked ``left`` or
+        ``remaining`` counts as the unused part. Empty when no line matches.
+    """
+    windows: dict[str, dict[str, Any]] = {}
+    for line in text.splitlines():
+        percent = _PERCENT.search(line)
+        if percent is None:
+            continue
+        for window, pattern in _ANTIGRAVITY_WINDOWS:
+            if window not in windows and pattern.search(line):
+                value = float(percent.group(1))
+                entry = _window(window, 100.0 - value if _REMAINING.search(line) else value, None)
+                if entry is not None:
+                    windows[window] = entry
+                break
+    return [windows[window] for window, _ in _ANTIGRAVITY_WINDOWS if window in windows]
+
+
+def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
+    """Read Antigravity's used percent for each window from ``agy -p /usage``.
+
+    Args:
+        settings: Settings with ``antigravity_bin``.
+
+    Returns:
+        The quota document; ``reconnect`` when agy asks for authentication,
+        and ``unavailable`` when agy cannot answer or prints no known window.
+    """
+    with antigravity_home(os.environ, slash_commands=True) as env:
+        try:
+            result = subprocess.run(
+                [cli_binary("antigravity", settings), "-p", "/usage"],
+                capture_output=True,
+                text=True,
+                timeout=_TIMEOUT_SECONDS,
+                env=env,
+                cwd=env["HOME"],
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return _quota("unavailable")
+    output = result.stdout + result.stderr
+    if antigravity_signed_out(output):
+        return _quota("reconnect")
+    windows = parse_antigravity_usage(result.stdout) if result.returncode == 0 else []
+    return _quota("ok", windows) if windows else _quota("unavailable")
+
+
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Return one CLI's cached quota, or read it once and cache it.
 
@@ -709,6 +777,7 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
     readers: dict[str, Callable[[], dict[str, Any]]] = {
         "claude": lambda: read_claude_quota(refresh=lambda: refresh_claude_sign_in(settings)),
         "codex": lambda: read_codex_quota(settings),
+        "antigravity": lambda: read_antigravity_quota(settings),
     }
     with ThreadPoolExecutor(max_workers=len(CLI_IDS), thread_name_prefix="cli-quota") as pool:
         futures = {cli: pool.submit(_cached_quota, cli, readers[cli]) for cli in CLI_IDS}

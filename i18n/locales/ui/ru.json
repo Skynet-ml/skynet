@@ -3783,6 +3783,7 @@
   "local_auth.failed": "Не удалось войти в локальное приложение. Убедитесь, что локальный сервер запущен, и перезагрузите страницу.",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "submit.budget.local_note": "Каждый вызов модели оплачивает ваш тариф CLI. {term.appName} ничего не взимает.",
   "submit.budget.local_note_limit": "Лимит считает вызовы по их цене API.",
   "submit.budget.local_label": "Лимит использования (стоимость API)",

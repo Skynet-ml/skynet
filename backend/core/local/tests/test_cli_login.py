@@ -136,8 +136,11 @@ def test_login_that_exits_cleanly_without_a_url_is_an_error(tmp_path: Path) -> N
 
 
 def test_login_commands_are_a_fixed_allowlist() -> None:
-    """Only the two known CLIs have a sign-in command, and each command has fixed arguments."""
-    assert cli_login.LOGIN_ARGS == {"claude": ["auth", "login"], "codex": ["login"]}
+    """Only the three known CLIs have a sign-in command, and each command has fixed arguments.
+
+    agy has no login subcommand: plain ``agy`` starts its Google sign-in.
+    """
+    assert cli_login.LOGIN_ARGS == {"claude": ["auth", "login"], "codex": ["login"], "antigravity": []}
 
 
 def test_codex_login_runs_codex_login_only(tmp_path: Path) -> None:
@@ -158,6 +161,26 @@ def test_codex_login_runs_codex_login_only(tmp_path: Path) -> None:
     while not log.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
     assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [["login"]]
+
+
+def test_antigravity_login_runs_plain_agy(tmp_path: Path) -> None:
+    """The Antigravity sign-in runs the configured ``agy`` binary with no arguments."""
+    log = tmp_path / "agy.log"
+    script = tmp_path / "agy"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "print('https://example.test/google', flush=True)\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    result = cli_login.start_cli_login("antigravity", Settings(antigravity_bin=str(script)), url_wait=10)
+    assert (result["status"], result["url"]) == ("started", "https://example.test/google")
+    deadline = time.monotonic() + 10
+    while not log.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [[]]
 
 
 def test_an_unknown_cli_starts_nothing(tmp_path: Path) -> None:

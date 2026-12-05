@@ -3783,6 +3783,7 @@
   "local_auth.failed": "ローカルアプリにサインインできませんでした。ローカルサーバーが動作していることを確認してから再読み込みしてください。",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "submit.budget.local_note": "各モデル呼び出しの料金は、ご自身の CLI プランが支払います。{term.appName} は料金を請求しません。",
   "submit.budget.local_note_limit": "上限は呼び出しを API 価格で計算します。",
   "submit.budget.local_label": "使用上限（API 換算）",

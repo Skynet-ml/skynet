@@ -25,7 +25,7 @@ export interface ModelConfig {
   byok_provider?: string | null;
   // The CLI whose subscription runs the model; required when token_source is
   // "subscription" (local desktop build only).
-  cli_provider?: "codex" | "claude" | null;
+  cli_provider?: "codex" | "claude" | "antigravity" | null;
   base_url?: string | null;
   temperature?: number | null;
   max_tokens?: number | null;

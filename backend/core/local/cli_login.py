@@ -5,6 +5,9 @@ sign-in URL. The CLI stores its own sign-in when the user finishes it, so
 Skynet never sees a token. The module returns the printed URL, so the app
 can show it when the browser does not open, and it drops the cached quotas
 when the CLI exits, so the next read shows the new sign-in.
+
+``agy`` has no sign-in subcommand: plain ``agy`` starts its Google sign-in
+when no account is signed in.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from .cli_catalog import CliProvider
 from .cli_probe import cli_binary, cli_env
 from .cli_quota import clear_quota_cache
 
-LOGIN_ARGS: dict[CliProvider, list[str]] = {"claude": ["auth", "login"], "codex": ["login"]}
+LOGIN_ARGS: dict[CliProvider, list[str]] = {"claude": ["auth", "login"], "codex": ["login"], "antigravity": []}
 
 # A sign-in that nobody finishes stops after this time, so no CLI waits forever.
 _LOGIN_SECONDS = 600.0

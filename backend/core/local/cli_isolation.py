@@ -12,6 +12,13 @@ the subscription login:
 * ``claude``: the real config directory (its macOS Keychain login does not work
   from another one), with flags that load no settings, MCP servers or slash
   commands. Never ``--bare``: it ignores the subscription login.
+* ``antigravity``: a temporary ``HOME`` (see :func:`.cli_probe.antigravity_home`)
+  that holds only a settings file that denies every tool and a link to the
+  macOS keychains that hold the Google sign-in, plus a pinned ``--mode`` and
+  ``--disable-slash-commands``. agy has no flag that skips user rules, hooks
+  or MCP servers; they all live under ``~/.gemini``, so the new home leaves
+  them out. The runner also checks agy's ``init`` event (see
+  :func:`core.billing.cli_runners.run_antigravity`).
 
 Any other CLI is refused. Droid was removed (SKY-144): it has no flag that skips
 the user's hooks, MCP servers, config or rules, and it always keeps one tool on.
@@ -39,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .cli_catalog import CliProvider
-from .cli_probe import cli_child_env
+from .cli_probe import ANTIGRAVITY_MODE, antigravity_home, cli_child_env
 
 CLAUDE_ARGS = (
     "--strict-mcp-config",
@@ -62,6 +69,9 @@ CODEX_ARGS = (
     "skills.include_instructions=false",
 )
 """``codex exec`` flags: no ``config.toml``, rules, session files, MCP servers, ``AGENTS.md`` or skill list."""
+
+ANTIGRAVITY_ARGS = ("--mode", ANTIGRAVITY_MODE, "--disable-slash-commands")
+"""``agy -p`` flags: plan mode (no edits) and no slash commands, so a prompt never runs a CLI command."""
 
 CODEX_AUTH_FILE = "auth.json"
 _LOCK_SUFFIX = ".skynet.lock"
@@ -201,11 +211,15 @@ def isolated_cli(cli: CliProvider, *, base_env: Mapping[str, str] | None = None)
         CLI's command. Temporary homes exist until the block ends.
 
     Raises:
-        ValueError: If ``cli`` is not ``claude`` or ``codex``.
+        ValueError: If ``cli`` is not ``claude``, ``codex`` or ``antigravity``.
     """
-    if cli not in ("claude", "codex"):
-        raise ValueError(f"No isolated setup for CLI {cli!r}; only claude and codex are supported")
+    if cli not in ("claude", "codex", "antigravity"):
+        raise ValueError(f"No isolated setup for CLI {cli!r}; only claude, codex and antigravity are supported")
     source = os.environ if base_env is None else base_env
+    if cli == "antigravity":
+        with antigravity_home(source) as env:
+            yield CliIsolation(env=env, args=ANTIGRAVITY_ARGS)
+        return
     env = cli_child_env(source)
     if cli == "claude":
         yield CliIsolation(env=env, args=CLAUDE_ARGS)

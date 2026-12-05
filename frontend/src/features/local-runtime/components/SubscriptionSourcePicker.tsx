@@ -3,11 +3,12 @@
 import { MagicWand, TerminalWindow } from "@/shared/ui/icons";
 import type { CliProvider } from "@/features/billing";
 import { msg, type MessageKey } from "@/shared/lib/messages";
-import { CLI_PROVIDERS, isCliProvider } from "../lib/subscription-model";
+import { HOST_CLI_PROVIDERS, isHostCliProvider } from "../lib/subscription-model";
 
 const CLI_LABEL_KEYS: Record<CliProvider, MessageKey> = {
   codex: "subscription.cli.codex",
   claude: "subscription.cli.claude",
+  antigravity: "subscription.cli.antigravity",
 };
 
 export function cliLabel(cli: CliProvider): string {
@@ -23,7 +24,7 @@ export function hostCliChoices(): Array<{ value: string; label: string }> {
   return [
     { value: HOST_CLI_DEFAULT, label: msg("host_agent.cli.default") },
     { value: HOST_CLI_OFF, label: msg("host_agent.cli.off") },
-    ...CLI_PROVIDERS.map((cli) => ({ value: cli, label: cliLabel(cli) })),
+    ...HOST_CLI_PROVIDERS.map((cli) => ({ value: cli, label: cliLabel(cli) })),
   ];
 }
 
@@ -47,6 +48,6 @@ export function HostCliChoice({ value, label }: { value: string; label: string }
  * the app no longer offers, follows the agent engine.
  */
 export function hostCliValue(saved: string | null | undefined): string {
-  if (isCliProvider(saved)) return saved;
+  if (isHostCliProvider(saved)) return saved;
   return saved === null ? HOST_CLI_OFF : HOST_CLI_DEFAULT;
 }

@@ -1,4 +1,4 @@
-"""Tests for the claude and codex subscription runners, run against fake CLI scripts."""
+"""Tests for the claude, codex and antigravity subscription runners, run against fake CLI scripts."""
 
 from __future__ import annotations
 
@@ -54,7 +54,64 @@ CODEX_TURN = [
     },
     {"method": "turn/completed", "params": {"turn": {"id": "t1", "status": "completed", "error": None}}},
 ]
-API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY")
+# The agy stream-json events, in the shapes of the Antigravity CLI headless
+# docs (agy 1.5.7). No real agy ran for these; the usage numbers are the docs'.
+AGY_INIT = {
+    "event": "init",
+    "conversation_id": "conv",
+    "init": {"cwd": "/tmp/x", "tools": [], "permission_mode": "request-review", "model": "gemini-3.8-flash"},
+}
+AGY_DELTAS = [
+    {
+        "event": "step_update",
+        "step_update": {"conversation_id": "conv", "step_index": 0, "state": "DONE", "step_type": "user_input"},
+    },
+    {
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "conv",
+            "step_index": 1,
+            "state": "ACTIVE",
+            "step_type": "agent_response",
+            "text_delta": "po",
+        },
+    },
+    {
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "conv",
+            "step_index": 1,
+            "state": "ACTIVE",
+            "step_type": "agent_response",
+            "text_delta": "ng",
+        },
+    },
+]
+AGY_USAGE = {
+    "input_tokens": 10415,
+    "output_tokens": 657,
+    "thinking_tokens": 616,
+    "cache_read_tokens": 8113,
+    "total_tokens": 11072,
+}
+
+
+def agy_result(**fields: Any) -> dict[str, Any]:
+    """Return an agy ``result`` event: a success with the docs' usage, changed by ``fields``."""
+    result = {
+        "conversation_id": "conv",
+        "status": "SUCCESS",
+        "response": "pong",
+        "error": None,
+        "duration_seconds": 1.5,
+        "num_turns": 1,
+        "structured_output": None,
+        "usage": AGY_USAGE,
+    }
+    return {"event": "result", "result": {**result, **fields}}
+
+
+API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY")
 
 
 def fake_cli(directory: Path, name: str, behavior: str, *, read_stdin: bool = True) -> Path:
@@ -169,6 +226,7 @@ def local_settings(tmp_path: Path, **overrides: Any) -> Settings:
             "local_state_dir": str(tmp_path / "state"),
             "claude_bin": str(tmp_path / "claude"),
             "codex_bin": str(tmp_path / "codex"),
+            "antigravity_bin": str(tmp_path / "agy"),
             "cli_fallback_order": "",
             "cli_max_concurrency": 2,
             "cli_call_timeout_seconds": 30.0,
@@ -810,9 +868,175 @@ def test_codex_failed_turn_with_a_limit_is_a_rate_limit(tmp_path: Path) -> None:
     assert caught.value.reset_at == datetime(2030, 1, 1, tzinfo=UTC)
 
 
-def test_only_claude_and_codex_have_runners() -> None:
+def agy_events(*events: dict[str, Any]) -> str:
+    """Return fake-agy behavior that prints ``events`` as stream-json lines, in order."""
+    return "\n".join(printing(event) for event in events)
+
+
+def test_antigravity_streams_the_answer_and_reads_usage(tmp_path: Path) -> None:
+    """Send the prompt as one stream-json user event, stream answer deltas, and read the docs' usage."""
+    fake_cli(tmp_path, "agy", agy_events(AGY_INIT, *AGY_DELTAS, agy_result()))
+    deltas: list[tuple[str, str]] = []
+    completion = cli_runners.run_antigravity(
+        "gemini-3.8-flash",
+        "ping",
+        None,
+        local_settings(tmp_path),
+        tmp_path,
+        lambda kind, text: deltas.append((kind, text)),
+        effort="high",
+    )
+    assert completion.text == "pong"
+    assert deltas == [("content", "po"), ("content", "ng")]
+    # input_tokens holds the cached part; output_tokens holds the thinking tokens.
+    assert (completion.prompt_tokens, completion.completion_tokens, completion.cache_read_tokens) == (
+        10415,
+        657,
+        8113,
+    )
+    assert completion.model_ms == 1500
+    [call] = calls(tmp_path, "agy")
+    assert call["argv"] == [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--input-format",
+        "stream-json",
+        "--mode",
+        "plan",
+        "--disable-slash-commands",
+        "--model",
+        "gemini-3.8-flash",
+        "--effort",
+        "high",
+    ]
+    message = json.loads(call["stdin"])
+    assert message["event"] == "user"
+    assert message["message"]["content"] == f"{cli_runners.SYSTEM_PROMPT}\n\nping"
+    assert not set(API_KEYS) & set(call["env"])
+
+
+def test_antigravity_runs_in_a_private_home_that_denies_every_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run agy with a temporary HOME that holds only the deny-all settings and the keychain link."""
+    real_home = tmp_path / "real"
+    (real_home / ".gemini").mkdir(parents=True)
+    (real_home / ".gemini" / "GEMINI.md").write_text("user rules")
+    monkeypatch.setenv("HOME", str(real_home))
+    fake_cli(
+        tmp_path,
+        "agy",
+        "home = os.environ['HOME']\n"
+        "found = sorted(os.path.relpath(os.path.join(r, f), home) for r, ds, fs in os.walk(home) for f in fs + ds)\n"
+        "settings = json.load(open(os.path.join(home, '.gemini/antigravity-cli/settings.json')))\n"
+        f"open({str(tmp_path / 'seen.json')!r}, 'w').write(json.dumps({{'found': found, 'settings': settings}}))\n"
+        + agy_events(AGY_INIT, agy_result()),
+    )
+    cli_runners.run_antigravity("gemini-3.8-flash", "ping", None, local_settings(tmp_path), tmp_path)
+    [call] = calls(tmp_path, "agy")
+    assert call["env"]["HOME"] != str(real_home)
+    assert not Path(call["env"]["HOME"]).exists()
+    seen = json.loads((tmp_path / "seen.json").read_text())
+    assert "GEMINI.md" not in " ".join(seen["found"])
+    assert ".gemini/antigravity-cli/settings.json" in seen["found"]
+    assert seen["settings"]["agentMode"] == "plan"
+    assert len(seen["settings"]["permissions"]["deny"]) == 7
+    assert (real_home / ".gemini" / "GEMINI.md").read_text() == "user rules"
+
+
+def test_antigravity_prefers_structured_output_for_a_schema(tmp_path: Path) -> None:
+    """Pass the schema flag, stream no answer text, and answer with the structured value."""
+    fake_cli(
+        tmp_path,
+        "agy",
+        agy_events(AGY_INIT, *AGY_DELTAS, agy_result(response="", structured_output={"answer": 1})),
+    )
+    schema = {"type": "object", "properties": {"answer": {"type": "integer"}}}
+    deltas: list[tuple[str, str]] = []
+    completion = cli_runners.run_antigravity(
+        "gemini-3.8-flash", "q", schema, local_settings(tmp_path), tmp_path, lambda *d: deltas.append(d)
+    )
+    assert json.loads(completion.text) == {"answer": 1}
+    assert deltas == []
+    [call] = calls(tmp_path, "agy")
+    assert json.loads(call["argv"][call["argv"].index("--json-schema") + 1]) == schema
+
+
+def test_antigravity_schema_call_without_structured_output_is_an_error(tmp_path: Path) -> None:
+    """Fail a schema call, as a transient error, when agy gives no structured value."""
+    fake_cli(tmp_path, "agy", agy_events(AGY_INIT, agy_result()))
+    with pytest.raises(CliRunError) as caught:
+        cli_runners.run_antigravity("m", "q", {"type": "object"}, local_settings(tmp_path), tmp_path)
+    assert caught.value.transient
+
+
+def test_antigravity_error_status_is_a_failure_with_its_error(tmp_path: Path) -> None:
+    """Report an ERROR result as a failed call with agy's error text."""
+    fake_cli(tmp_path, "agy", agy_events(AGY_INIT, agy_result(status="ERROR", response="", error="model exploded")))
+    with pytest.raises(CliRunError) as caught:
+        cli_runners.run_antigravity("m", "q", None, local_settings(tmp_path), tmp_path)
+    assert "model exploded" in caught.value.message
+
+
+@pytest.mark.parametrize(
+    "behavior",
+    [
+        "sys.stderr.write('Error: authentication required. Run agy to sign in.')\nsys.exit(1)",
+        agy_events(AGY_INIT, agy_result(status="ERROR", response="", error="authentication required")),
+    ],
+)
+def test_antigravity_signed_out_is_a_final_auth_failure(tmp_path: Path, behavior: str) -> None:
+    """Report a signed-out agy as a final authentication failure, with or without a result event."""
+    fake_cli(tmp_path, "agy", behavior)
+    with pytest.raises(CliRunError) as caught:
+        cli_runners.run_antigravity("m", "q", None, local_settings(tmp_path), tmp_path)
+    assert caught.value.message == "antigravity authentication required"
+    assert not caught.value.transient
+
+
+@pytest.mark.parametrize(
+    ("init", "reason"),
+    [
+        ({**AGY_INIT["init"], "tools": ["run_command"]}, "host tools allowed"),
+        ({k: v for k, v in AGY_INIT["init"].items() if k != "tools"}, "host tools allowed"),
+        ({**AGY_INIT["init"], "permission_mode": "always-proceed"}, "unexpected permission mode"),
+    ],
+)
+def test_antigravity_stops_when_init_shows_a_weaker_isolation(
+    tmp_path: Path, init: dict[str, Any], reason: str
+) -> None:
+    """Stop before any answer when the init event lists a tool or another permission mode."""
+    fake_cli(tmp_path, "agy", agy_events({**AGY_INIT, "init": init}, *AGY_DELTAS, agy_result()))
+    deltas: list[tuple[str, str]] = []
+    with pytest.raises(CliRunError) as caught:
+        cli_runners.run_antigravity("m", "q", None, local_settings(tmp_path), tmp_path, lambda *d: deltas.append(d))
+    assert reason in caught.value.message
+    assert not caught.value.transient
+    assert deltas == []
+
+
+def test_antigravity_stops_on_a_tool_step(tmp_path: Path) -> None:
+    """Stop the call when agy starts a tool step, though init listed no tools."""
+    tool_step = {"event": "step_update", "step_update": {"step_index": 1, "step_type": "tool", "state": "ACTIVE"}}
+    fake_cli(tmp_path, "agy", agy_events(AGY_INIT, tool_step, agy_result()))
+    with pytest.raises(CliRunError) as caught:
+        cli_runners.run_antigravity("m", "q", None, local_settings(tmp_path), tmp_path)
+    assert caught.value.message == "antigravity tried to run a host tool"
+    assert not caught.value.transient
+
+
+def test_antigravity_stops_on_a_step_before_init(tmp_path: Path) -> None:
+    """Stop the call when a step arrives before the init check could run."""
+    fake_cli(tmp_path, "agy", agy_events(*AGY_DELTAS, agy_result()))
+    with pytest.raises(CliRunError) as caught:
+        cli_runners.run_antigravity("m", "q", None, local_settings(tmp_path), tmp_path)
+    assert caught.value.message == "antigravity sent no init event"
+
+
+def test_only_isolated_clis_have_runners() -> None:
     """Keep droid out: it cannot run without the user's hooks, MCP servers, config or rules."""
-    assert set(cli_runners.RUNNERS) == {"claude", "codex"}
+    assert set(cli_runners.RUNNERS) == {"claude", "codex", "antigravity"}
 
 
 def test_missing_binary_is_a_final_failure(tmp_path: Path) -> None:
@@ -852,7 +1076,10 @@ def _gone(pid: int) -> bool:
     return False
 
 
-@pytest.mark.parametrize(("name", "runner"), [("claude", cli_runners.run_claude), ("codex", cli_runners.run_codex)])
+@pytest.mark.parametrize(
+    ("name", "runner"),
+    [("claude", cli_runners.run_claude), ("codex", cli_runners.run_codex), ("agy", cli_runners.run_antigravity)],
+)
 def test_timeout_stops_the_child_of_a_wrapper(tmp_path: Path, name: str, runner: Any) -> None:
     """Stop a wrapper's child at the timeout too, though it keeps the output pipe open."""
     pid_file = tmp_path / "child.pid"
@@ -870,11 +1097,14 @@ def test_timeout_stops_the_child_of_a_wrapper(tmp_path: Path, name: str, runner:
         runner("m", "ping", None, local_settings(tmp_path, cli_call_timeout_seconds=3.0), tmp_path)
     # The timeout, the kill grace, and slack for a loaded test machine; the child sleeps 30 s.
     assert time.monotonic() - started < 10
-    assert caught.value.message == f"{name} timed out"
+    assert caught.value.message == f"{'antigravity' if name == 'agy' else name} timed out"
     assert _gone(int(pid_file.read_text()))
 
 
-@pytest.mark.parametrize(("name", "runner"), [("claude", cli_runners.run_claude), ("codex", cli_runners.run_codex)])
+@pytest.mark.parametrize(
+    ("name", "runner"),
+    [("claude", cli_runners.run_claude), ("codex", cli_runners.run_codex), ("agy", cli_runners.run_antigravity)],
+)
 def test_early_exit_with_a_long_prompt_keeps_the_cli_reason(tmp_path: Path, name: str, runner: Any) -> None:
     """Report a CLI that exits before it reads a long prompt as a failed call with its stderr."""
     script = tmp_path / name

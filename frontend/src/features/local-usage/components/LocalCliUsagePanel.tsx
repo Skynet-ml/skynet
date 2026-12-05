@@ -44,7 +44,7 @@ import {
   type CodexResetOutcome,
 } from "../lib/cli-usage";
 
-const CLI_ORDER: readonly CliProvider[] = ["claude", "codex"];
+const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
 const WINDOW_KEYS: Record<CliUsageWindow, MessageKey> = {
   "5h": "localUsage.window.5h",
@@ -52,7 +52,11 @@ const WINDOW_KEYS: Record<CliUsageWindow, MessageKey> = {
 };
 
 // The backend refreshes an expired sign-in itself; this command is only for a CLI that is signed out.
-const LOGIN_COMMAND: Record<CliProvider, string> = { claude: "claude auth login", codex: "codex login" };
+const LOGIN_COMMAND: Record<CliProvider, string> = {
+  claude: "claude auth login",
+  codex: "codex login",
+  antigravity: "agy",
+};
 
 const PANEL_ID = "local-cli-usage-panel";
 
@@ -67,7 +71,7 @@ function CliLogo({ cli }: { cli: CliProvider }) {
       {cli === "claude" ? (
         <ClaudeCode.Avatar size={LOGO_SIZE} iconClassName={GLYPH.className} iconStyle={GLYPH.style} />
       ) : (
-        <HarnessLogo harness="codex" size={LOGO_SIZE} />
+        <HarnessLogo harness={cli === "antigravity" ? "antigravity_sdk" : "codex"} size={LOGO_SIZE} />
       )}
     </span>
   );

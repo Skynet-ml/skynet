@@ -330,11 +330,16 @@ def test_quotas_are_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         cli_quota, "read_codex_quota", lambda _s: calls.append("codex") or {"status": "ok", "windows": []}
     )
+    monkeypatch.setattr(
+        cli_quota,
+        "read_antigravity_quota",
+        lambda _s: calls.append("antigravity") or {"status": "ok", "windows": []},
+    )
     first = cli_quota.read_cli_quotas(Settings())
     second = cli_quota.read_cli_quotas(Settings())
     assert first == second
-    assert set(first) == {"claude", "codex"}
-    assert sorted(calls) == ["claude", "codex"]
+    assert set(first) == {"claude", "codex", "antigravity"}
+    assert sorted(calls) == ["antigravity", "claude", "codex"]
 
 
 def test_an_unavailable_read_keeps_the_last_good_quota(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -473,6 +478,7 @@ def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(cli_quota, "read_claude_quota", lambda **_k: slow("claude"))
     monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: slow("codex"))
+    monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: slow("antigravity"))
     results: list[dict[str, Any]] = []
     first = threading.Thread(target=lambda: results.append(cli_quota.read_cli_quotas(Settings())))
     first.start()
@@ -481,21 +487,22 @@ def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> Non
     first.join(timeout=5)
     assert len(results) == 2
     assert results[0] == results[1]
-    assert sorted(calls) == ["claude", "codex"]
+    assert sorted(calls) == ["antigravity", "claude", "codex"]
 
 
 def test_clis_are_read_in_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each reader waits for the other, which only passes when both run at once."""
-    barrier = threading.Barrier(2, timeout=5)
+    barrier = threading.Barrier(3, timeout=5)
 
     def meet() -> dict[str, Any]:
-        """Wait at the barrier for the other CLI's read."""
+        """Wait at the barrier for the other CLIs' reads."""
         barrier.wait()
         return {"status": "ok", "windows": []}
 
     monkeypatch.setattr(cli_quota, "read_claude_quota", lambda **_k: meet())
     monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: meet())
-    assert set(cli_quota.read_cli_quotas(Settings())) == {"claude", "codex"}
+    monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: meet())
+    assert set(cli_quota.read_cli_quotas(Settings())) == {"claude", "codex", "antigravity"}
 
 
 def test_codex_names_the_signed_in_account(tmp_path: Path) -> None:
@@ -678,3 +685,79 @@ def test_codex_reset_drops_the_cached_codex_quota(tmp_path: Path) -> None:
     cli_quota.use_codex_reset(settings)
     assert "codex" not in cli_quota._cache
     assert "claude" in cli_quota._cache
+
+
+def _fake_agy(directory: Path, output: str, exit_code: int = 0) -> Settings:
+    """Write a fake ``agy`` that prints ``output`` for ``-p /usage`` and logs its HOME.
+
+    Args:
+        directory: Where the script and its log go.
+        output: What the fake prints.
+        exit_code: The fake's exit code.
+
+    Returns:
+        Settings whose ``antigravity_bin`` is the fake.
+    """
+    script = directory / "agy"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        f"open({str(directory / 'agy.log')!r}, 'w').write(os.environ['HOME'] + '\\n' + ' '.join(sys.argv[1:]))\n"
+        f"sys.stdout.write({output!r})\n"
+        f"sys.exit({exit_code})\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return Settings(antigravity_bin=str(script))
+
+
+# agy's ``/usage`` format is not documented; these lines are plausible shapes.
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("5-hour limit: 12% used\nWeekly limit: 40% used", {"5h": 12.0, "7d": 40.0}),
+        ("Five hour window  88% remaining\n7 day window  25.5% left", {"5h": 12.0, "7d": 74.5}),
+        ("Weekly: 3%", {"7d": 3.0}),
+        ("Usage is not available for this plan.", {}),
+        ("5-hour limit: unknown", {}),
+    ],
+    ids=["used", "remaining", "one_window", "not_available", "no_percent"],
+)
+def test_antigravity_usage_text_gives_the_used_percent(text: str, expected: dict[str, float]) -> None:
+    """Read each window's used percent, turning a percent left into the used part."""
+    windows = cli_quota.parse_antigravity_usage(text)
+    assert {entry["window"]: entry["used_percent"] for entry in windows} == expected
+
+
+def test_antigravity_reads_both_windows_in_a_private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run ``agy -p /usage`` in a temporary HOME and read both windows."""
+    monkeypatch.setenv("HOME", str(tmp_path / "real-home"))
+    settings = _fake_agy(tmp_path, "5-hour limit: 12% used\nWeekly limit: 40% used\n")
+    quota = cli_quota.read_antigravity_quota(settings)
+    assert quota["status"] == "ok"
+    assert [entry["window"] for entry in quota["windows"]] == ["5h", "7d"]
+    home, args = (tmp_path / "agy.log").read_text().split("\n")
+    assert args == "-p /usage"
+    assert home != str(tmp_path / "real-home")
+    assert not Path(home).exists()
+
+
+@pytest.mark.parametrize(
+    ("output", "exit_code", "status"),
+    [
+        ("Error: authentication required\n", 1, "reconnect"),
+        ("Usage is not available for this plan.\n", 0, "unavailable"),
+        ("5-hour limit: 12% used\n", 3, "unavailable"),
+    ],
+    ids=["signed_out", "not_available", "failed"],
+)
+def test_antigravity_without_windows_is_reconnect_or_unavailable(
+    tmp_path: Path, output: str, exit_code: int, status: str
+) -> None:
+    """Ask to reconnect when agy needs a sign-in, and say unavailable when it shows no window."""
+    assert cli_quota.read_antigravity_quota(_fake_agy(tmp_path, output, exit_code))["status"] == status
+
+
+def test_missing_antigravity_is_unavailable(tmp_path: Path) -> None:
+    """Say unavailable when agy is not installed."""
+    settings = Settings(antigravity_bin=str(tmp_path / "no-such-agy"))
+    assert cli_quota.read_antigravity_quota(settings)["status"] == "unavailable"

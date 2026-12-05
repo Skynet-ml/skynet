@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import stat
 import threading
@@ -234,3 +235,43 @@ def test_every_cli_gets_only_the_allow_listed_environment(tmp_path: Path, cli: s
         assert set(isolation.env) == set(KEPT_LITERALS)
         for name in ("CLAUDE_CODE_OAUTH_TOKEN", "PATH", "USER", "HTTPS_PROXY", "no_proxy", "SSL_CERT_FILE"):
             assert isolation.env[name] == f"kept-{name}"
+
+
+def test_antigravity_gets_a_private_home_that_denies_every_tool(tmp_path: Path) -> None:
+    """Give agy a temporary HOME with only deny-all settings and a link to the real keychains."""
+    home = tmp_path / "home"
+    (home / "Library" / "Keychains").mkdir(parents=True)
+    (home / "Library" / "Keychains" / "login.keychain-db").write_text("keychain", encoding="utf-8")
+    (home / ".gemini").mkdir()
+    (home / ".gemini" / "GEMINI.md").write_text("personal instructions", encoding="utf-8")
+    base = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "GEMINI_API_KEY": "secret"}
+    with isolated_cli("antigravity", base_env=base) as isolation:
+        private = Path(isolation.env["HOME"])
+        assert private != home
+        assert not any(name.startswith("XDG_") for name in isolation.env)
+        assert "GEMINI_API_KEY" not in isolation.env
+        assert isolation.args == ("--mode", "plan", "--disable-slash-commands")
+        assert sorted(path.name for path in private.iterdir()) == [".gemini", "Library"]
+        assert sorted(path.name for path in (private / ".gemini").iterdir()) == ["antigravity-cli"]
+        keychains = private / "Library" / "Keychains"
+        assert keychains.is_symlink()
+        assert keychains.resolve() == (home / "Library" / "Keychains").resolve()
+        settings = json.loads((private / ".gemini" / "antigravity-cli" / "settings.json").read_text())
+        assert settings["agentMode"] == "plan"
+        assert settings["toolPermission"] == "request-review"
+        assert settings["disableSlashCommands"] is True
+        assert settings["permissions"]["allow"] == []
+        assert len(settings["permissions"]["deny"]) == 7
+    assert not private.exists()
+    # The cleanup removes only the link, never the real keychains or the user's rules.
+    assert (home / "Library" / "Keychains" / "login.keychain-db").read_text(encoding="utf-8") == "keychain"
+    assert (home / ".gemini" / "GEMINI.md").exists()
+
+
+def test_an_unknown_cli_names_every_supported_one() -> None:
+    """Name claude, codex and antigravity when a CLI has no isolated setup."""
+    with (
+        pytest.raises(ValueError, match="only claude, codex and antigravity are supported"),
+        isolated_cli("gemini"),  # ty: ignore[invalid-argument-type]
+    ):
+        pass

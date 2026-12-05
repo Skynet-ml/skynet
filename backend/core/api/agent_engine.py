@@ -4,7 +4,8 @@ Hosted mode always runs on OpenRouter. Local mode runs agent turns on the
 first ready subscription CLI. With no ready CLI, the turn keeps its empty
 pick, and the model router runs it on an available OpenRouter route or
 refuses it. A CLI engine never falls back to OpenRouter. In local mode an
-optimization proposer with no CLI pick follows the same engine CLI.
+optimization proposer with no CLI pick follows the same engine CLI when that
+CLI can run a host proposer.
 """
 
 from __future__ import annotations
@@ -20,9 +21,13 @@ from .model_router import _RETIRED_AUTO_ID
 
 # Droid has no flag that skips the user's own config, hooks and MCP servers,
 # so it cannot run like the hosted setup and is never an engine.
-AgentEngine = Literal["openrouter", "codex", "claude"]
+AgentEngine = Literal["openrouter", "codex", "claude", "antigravity"]
 AGENT_ENGINES: tuple[AgentEngine, ...] = get_args(AgentEngine)
 OPENROUTER_ENGINE: AgentEngine = "openrouter"
+# The host proposer runs its CLI with tools on, behind a hidden-path guard
+# that only Codex and Claude Code have (SKY-1145): an Antigravity engine
+# leaves the proposer's CLI empty.
+_HOST_PROPOSER_CLIS: tuple[CliProvider, ...] = ("codex", "claude")
 
 
 def _ready(status: CliStatus) -> bool:
@@ -135,7 +140,7 @@ def fill_proposer_host_cli(job_store: object | None, username: str, payload: Any
     ):
         return
     engine = _turn_engine(job_store, username)
-    if engine is not None and engine != OPENROUTER_ENGINE:
+    if engine in _HOST_PROPOSER_CLIS:
         proposer.host_cli = engine
         # Filled in, not picked: the stored request marks it, so a repository's
         # [proposer] entry still applies (SKY-753).

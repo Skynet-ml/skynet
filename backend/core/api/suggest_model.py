@@ -56,6 +56,7 @@ BYOK_ROUTE = "byok"
 _FIXED_FALLBACKS = {
     "claude": _OPENROUTER_PREFIX + "anthropic/claude-haiku-5.5",
     "codex": _OPENROUTER_PREFIX + "openai/gpt-6-luna",
+    "antigravity": _OPENROUTER_PREFIX + "google/gemini-3.8-flash",
     BYOK_ROUTE: _OPENROUTER_PREFIX + "anthropic/claude-haiku-5.5",
 }
 
@@ -260,7 +261,7 @@ def suggest_model_for(route: str) -> str | None:
 
     Args:
         route: :data:`HOSTED_ROUTE`, :data:`BYOK_ROUTE` or a CLI name
-            (``claude`` or ``codex``).
+            (``claude``, ``codex`` or ``antigravity``).
 
     Returns:
         The best-scored catalog id (``openrouter/...``). With no

@@ -3783,6 +3783,7 @@
   "local_auth.failed": "Anmeldung bei der lokalen App fehlgeschlagen. Prüfe, ob der lokale Server läuft, und lade dann neu.",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "submit.budget.local_note": "Dein CLI-Tarif bezahlt jeden Modellaufruf. {term.appName} berechnet nichts.",
   "submit.budget.local_note_limit": "Das Limit zählt die Aufrufe zu ihrem API-Preis.",
   "submit.budget.local_label": "Nutzungslimit (API-Wert)",

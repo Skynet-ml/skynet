@@ -33,6 +33,8 @@ void describe("proposer host CLI picker", () => {
     assert.equal(hostCliValue(undefined), "default");
     assert.equal(hostCliValue(null), "off");
     assert.equal(hostCliValue("claude"), "claude");
+    // agy runs only plain model calls, so it is never a host CLI.
+    assert.equal(hostCliValue("antigravity"), "default");
   });
 
   void it("shows the default-choice wand on the default, the terminal on each CLI, and none on off", () => {

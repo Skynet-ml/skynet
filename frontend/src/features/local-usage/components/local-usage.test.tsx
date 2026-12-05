@@ -119,6 +119,39 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(html, /localUsage\.unavailable/);
   });
 
+  void it("lists Antigravity third and shows its sign-in line and quota", () => {
+    const html = render({ report });
+    assert.ok(html.indexOf("subscription.cli.codex") < html.indexOf("subscription.cli.antigravity"));
+    assert.match(html, /aria-label="subscription\.cli\.antigravity"/);
+    const agy: CliUsageReport = {
+      ...report,
+      clis: [
+        ...report.clis,
+        {
+          cli: "antigravity",
+          last_used_at: null,
+          cap: null,
+          windows: { "5h": zero, "7d": zero },
+          quota: { status: "reconnect", windows: [] },
+        },
+      ],
+    };
+    const signedOut = render({ report: agy, defaultCli: "antigravity" });
+    assert.match(signedOut, /localUsage\.reconnect/);
+    const ok = render({
+      report: {
+        ...agy,
+        clis: agy.clis.map((entry) =>
+          entry.cli === "antigravity"
+            ? { ...entry, quota: { status: "ok", windows: [{ window: "5h", used_percent: 40, resets_at: null }] } }
+            : entry,
+        ),
+      },
+      defaultCli: "antigravity",
+    });
+    assert.equal(ok.match(/role="progressbar"/g)?.length, 1);
+  });
+
   void it("says so when the CLI reports no window", () => {
     assert.match(render({ report: withQuota("claude", { status: "ok", windows: [] }) }), /localUsage\.noWindows/);
   });

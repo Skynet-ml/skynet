@@ -7,10 +7,15 @@ Local mode runs sandboxes with one of two providers: ``docker`` or
 Every probe runs the real binary with a short timeout and an allow-listed
 environment, so a probe never bills an account and a key in the shell never
 makes a CLI look logged in.
+
+:func:`antigravity_home` lives here, not in :mod:`.cli_isolation`, because the
+``agy`` sign-in check needs the same isolated home and ``cli_isolation``
+imports this module.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -19,7 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,7 +32,28 @@ from pathlib import Path
 from core.config import Settings
 from core.local.cli_catalog import CLI_EFFORTS, CLI_FAST, CLI_MODELS, MIN_VERSIONS, CliProvider
 
-CLI_IDS: tuple[CliProvider, ...] = ("codex", "claude")
+CLI_IDS: tuple[CliProvider, ...] = ("codex", "claude", "antigravity")
+
+# The command name each CLI installs, for the install hint.
+CLI_COMMANDS: dict[CliProvider, str] = {"codex": "codex", "claude": "claude", "antigravity": "agy"}
+
+ANTIGRAVITY_MODE = "plan"
+"""The ``agy --mode`` every Skynet call pins: plan mode makes no edits."""
+
+ANTIGRAVITY_PERMISSION_MODE = "request-review"
+"""The ``permission_mode`` agy must report in its ``init`` event: never ``always-proceed``."""
+
+# Every action namespace agy's permission rules know. ``deny`` wins over
+# ``ask`` and ``allow``, so no tool runs, whatever the model asks for.
+_ANTIGRAVITY_DENY = (
+    "read_file(*)",
+    "write_file(*)",
+    "read_url(*)",
+    "execute_url(*)",
+    "command(*)",
+    "unsandboxed(*)",
+    "mcp(*)",
+)
 
 # An allow-list, not a deny-list: each CLI has many variables that move it to
 # an API account, a cloud provider or another endpoint (three review rounds
@@ -75,6 +101,7 @@ _LOGIN_HINTS: dict[CliProvider, str] = {
         'Sign in to codex with ChatGPT: set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login` in a terminal.'
     ),
     "claude": "Run `claude auth login` in a terminal.",
+    "antigravity": "Run `agy` in a terminal and sign in with your Google account.",
 }
 
 _cache_lock = threading.Lock()
@@ -132,14 +159,70 @@ def cli_binary(cli: CliProvider, settings: Settings) -> str:
     Returns:
         The command name or path from settings.
     """
-    return {"codex": settings.codex_bin, "claude": settings.claude_bin}[cli]
+    return {"codex": settings.codex_bin, "claude": settings.claude_bin, "antigravity": settings.antigravity_bin}[cli]
 
 
-def _run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
+def _antigravity_settings(*, slash_commands: bool) -> dict[str, object]:
+    """Build the agy ``settings.json`` that every Skynet call of agy uses.
+
+    Args:
+        slash_commands: ``True`` keeps slash commands on, for ``agy -p /usage``.
+
+    Returns:
+        The settings document: plan mode, every tool denied, no hooks.
+    """
+    return {
+        "agentMode": ANTIGRAVITY_MODE,
+        "toolPermission": ANTIGRAVITY_PERMISSION_MODE,
+        "disableSlashCommands": not slash_commands,
+        "permissions": {"allow": [], "ask": [], "deny": list(_ANTIGRAVITY_DENY)},
+    }
+
+
+@contextlib.contextmanager
+def antigravity_home(source: Mapping[str, str], *, slash_commands: bool = False) -> Generator[dict[str, str]]:
+    """Give one agy call a temporary ``HOME`` without the user's agy setup.
+
+    agy reads every user setting, rule (``GEMINI.md``, ``AGENTS.md``), hook,
+    plugin, skill and MCP server from under ``~/.gemini``, and has no flag
+    that skips them. The temporary home holds only Skynet's own settings file
+    and a link to the real ``~/Library/Keychains``, where agy keeps its
+    Google sign-in, so the subscription login still works.
+
+    Args:
+        source: The environment to start from.
+        slash_commands: ``True`` keeps slash commands on, for ``agy -p /usage``.
+
+    Yields:
+        The allow-listed environment with ``HOME`` set to the temporary home.
+        The home exists until the block ends.
+    """
+    # XDG_* can move a tool's config out of HOME, so agy gets none of them.
+    env = {key: value for key, value in cli_child_env(source).items() if not key.startswith("XDG_")}
+    real_home = Path(env["HOME"]) if env.get("HOME") else Path.home()
+    root = Path(tempfile.mkdtemp(prefix="skynet-antigravity-home-"))
+    try:
+        (root / "Library").mkdir()
+        (root / "Library" / "Keychains").symlink_to(real_home / "Library" / "Keychains", target_is_directory=True)
+        config_dir = root / ".gemini" / "antigravity-cli"
+        config_dir.mkdir(parents=True)
+        (config_dir / "settings.json").write_text(json.dumps(_antigravity_settings(slash_commands=slash_commands)))
+        env["HOME"] = str(root)
+        yield env
+    finally:
+        # rmtree removes the Keychains link itself, never the real keychains.
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _run(
+    args: list[str], *, env: Mapping[str, str] | None = None, cwd: str | None = None
+) -> subprocess.CompletedProcess[str] | None:
     """Run one probe command without a shell, input, or provider keys.
 
     Args:
         args: The command and its arguments.
+        env: The environment; :func:`cli_env` by default.
+        cwd: The directory to run in; this process's directory by default.
 
     Returns:
         The finished process, or ``None`` when it could not start or timed out.
@@ -150,7 +233,8 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
             capture_output=True,
             text=True,
             timeout=_PROBE_TIMEOUT_SECONDS,
-            env=cli_env(),
+            env=dict(env) if env is not None else cli_env(),
+            cwd=cwd,
             stdin=subprocess.DEVNULL,
             check=False,
         )
@@ -220,6 +304,8 @@ def _logged_in(cli: CliProvider, path: str) -> bool | None:
         ``True`` or ``False`` from the CLI's own status command, or ``None``
         when the answer is unknown (timeout, crash, or unreadable output).
     """
+    if cli == "antigravity":
+        return _antigravity_logged_in(path)
     if cli == "codex":
         result = _run([path, "login", "status"])
         if result is None:
@@ -244,6 +330,41 @@ def _logged_in(cli: CliProvider, path: str) -> bool | None:
     if flag:
         return payload.get("authMethod") == "claude.ai"
     return flag
+
+
+def antigravity_signed_out(text: str) -> bool:
+    """Tell whether agy output says no Google account is signed in.
+
+    Args:
+        text: agy's stdout and stderr.
+
+    Returns:
+        ``True`` when agy asks for authentication.
+    """
+    return "authentication required" in text.lower()
+
+
+def _antigravity_logged_in(path: str) -> bool | None:
+    """Ask agy whether it has a signed-in subscription.
+
+    agy has no status command. ``/usage`` is a local slash command that starts
+    no model turn; a headless call without a sign-in fails with
+    "authentication required".
+
+    Args:
+        path: Resolved path of the ``agy`` binary.
+
+    Returns:
+        ``True`` when ``/usage`` succeeds, ``False`` when agy asks for
+        authentication, ``None`` for any other answer.
+    """
+    with antigravity_home(os.environ, slash_commands=True) as env:
+        result = _run([path, "-p", "/usage"], env=env, cwd=env["HOME"])
+    if result is None:
+        return None
+    if antigravity_signed_out(result.stdout + result.stderr):
+        return False
+    return True if result.returncode == 0 else None
 
 
 def _active_limit(limits: dict[str, dict[str, str]], cli: CliProvider, now: datetime) -> str | None:
@@ -294,7 +415,7 @@ def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
             min_version=min_version,
             version_ok=False,
             logged_in=None,
-            login_hint=f"Install the {cli} CLI. Then: {_LOGIN_HINTS[cli]}",
+            login_hint=f"Install the {CLI_COMMANDS[cli]} CLI. Then: {_LOGIN_HINTS[cli]}",
             rate_limited_until=rate_limited_until,
             models=models,
             efforts=efforts,
@@ -328,7 +449,7 @@ def _cache_key(settings: Settings) -> tuple[str, ...]:
     Returns:
         The binary commands and state directory.
     """
-    return (settings.codex_bin, settings.claude_bin, settings.local_state_dir)
+    return (settings.codex_bin, settings.claude_bin, settings.antigravity_bin, settings.local_state_dir)
 
 
 def probe_clis(settings: Settings) -> list[CliStatus]:

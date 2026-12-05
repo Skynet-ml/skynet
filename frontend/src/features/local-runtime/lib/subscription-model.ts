@@ -7,12 +7,17 @@
  * through the test's `@/` hook.
  */
 import type { CliProvider } from "@/features/billing";
-import { CLI_PROVIDERS, isCliProvider } from "@/shared/lib/cli-providers";
+import {
+  CLI_PROVIDERS,
+  isCliProvider,
+  isHostCliProvider,
+  type HostCliProvider,
+} from "@/shared/lib/cli-providers";
 import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import type { CatalogModel, ModelConfig } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
 
-export { CLI_PROVIDERS, isCliProvider } from "@/shared/lib/cli-providers";
+export { CLI_PROVIDERS, HOST_CLI_PROVIDERS, isCliProvider, isHostCliProvider } from "@/shared/lib/cli-providers";
 
 const SUBSCRIPTION_MODEL_PREFIX = "subscription/";
 
@@ -514,13 +519,13 @@ export function hostCliPatch(
   value: string,
   permission: "workspace_only" | "full_access" | undefined,
 ): {
-  host_cli: CliProvider | null | undefined;
+  host_cli: HostCliProvider | null | undefined;
   host_permission: "workspace_only" | "full_access" | undefined;
   host_cli_auto: undefined;
 } {
   // Any choice here is the user's, so the patch clears a mark that says the
   // server filled in host_cli; with the mark, the server ignores the pick (SKY-753).
-  if (isCliProvider(value)) {
+  if (isHostCliProvider(value)) {
     return {
       host_cli: value,
       host_permission: permission ?? "workspace_only",
@@ -543,7 +548,7 @@ export function hostCliPatch(
 export function withSupportedHostCli<
   T extends { host_cli?: string | null; host_permission?: string | null },
 >(proposer: T): T {
-  if (isCliProvider(proposer.host_cli)) return proposer;
+  if (isHostCliProvider(proposer.host_cli)) return proposer;
   if (!("host_cli" in proposer) && !("host_permission" in proposer)) return proposer;
   const { host_cli: hostCli, host_permission: _hostPermission, ...rest } = proposer;
   return (hostCli === null ? { ...rest, host_cli: null } : rest) as T;

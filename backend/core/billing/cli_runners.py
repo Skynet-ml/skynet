@@ -7,7 +7,9 @@ user's own instructions, memory and MCP servers out of each call. Each CLI runs 
 reads, web) are turned off, so a prompt cannot make it read the user's files.
 Each CLI also gets :data:`SYSTEM_PROMPT` in place of its own agent prompt, and
 no working directory, OS or sandbox details, so the model sees what a hosted
-model call sends: the fixed prompt and the caller's messages.
+model call sends: the fixed prompt and the caller's messages. ``agy`` has no
+system-prompt flag, so it gets :data:`SYSTEM_PROMPT` at the start of the
+prompt, and its own agent prompt stays.
 Each CLI runs in its own process group, and a timeout stops the whole group,
 including any child a wrapper script started.
 """
@@ -808,4 +810,151 @@ def _codex_turn(
     )
 
 
-RUNNERS = {"claude": run_claude, "codex": run_codex}
+def _antigravity_init_error(event: Mapping[str, Any]) -> CliRunError | None:
+    """Check agy's ``init`` event against the isolation Skynet asked for.
+
+    The settings file denies every tool and the call pins plan mode. A user
+    or admin setting that agy still applies would show here, so the call
+    stops before the model runs.
+
+    Args:
+        event: The ``init`` event.
+
+    Returns:
+        A final error when a tool is allowed or the permission mode is not
+        :data:`cli_probe.ANTIGRAVITY_PERMISSION_MODE`, else ``None``.
+    """
+    init_event = event.get("init")
+    init: Mapping[str, Any] = init_event if isinstance(init_event, dict) else {}
+    tools = init.get("tools")
+    if not isinstance(tools, list) or tools:
+        return CliRunError("antigravity", "antigravity started with host tools allowed", transient=False)
+    if init.get("permission_mode") != cli_probe.ANTIGRAVITY_PERMISSION_MODE:
+        return CliRunError("antigravity", "antigravity started with an unexpected permission mode", transient=False)
+    return None
+
+
+def run_antigravity(
+    model_arg: str,
+    prompt: str,
+    json_schema: Mapping[str, Any] | None,
+    settings: Settings,
+    cwd: Path,
+    on_delta: Callable[[str, str], None] | None = None,
+    *,
+    effort: str | None = None,
+) -> CliCompletion:
+    """Answer one prompt with ``agy -p``, streaming its events, with every tool denied.
+
+    Args:
+        model_arg: The CLI's ``--model`` value.
+        prompt: The full prompt, sent on stdin.
+        json_schema: A JSON schema the answer must match, or ``None``.
+        settings: Application settings.
+        cwd: The directory the CLI runs in.
+        on_delta: Called with ``("content", text)`` for each piece of the
+            answer as it arrives, or ``None``. A schema call streams no answer
+            text: its answer is the structured value.
+        effort: The turn's effort level, already checked against the model's
+            levels in :data:`cli_catalog.CLI_EFFORTS`, or ``None`` for the
+            model's default.
+
+    Returns:
+        The completion.
+
+    Raises:
+        SubscriptionRateLimitedError: When the subscription is capped.
+        CliRunError: When the call fails, starts with a tool or permission mode
+            that the isolation does not allow, tries a tool, or gives no
+            structured output for a schema.
+    """
+    results: list[dict[str, Any]] = []
+    initialized: list[bool] = []
+
+    def take(event: dict[str, Any]) -> None:
+        """Check the init event, stop on a tool step, keep the result, and pass answer text on."""
+        kind = event.get("event")
+        if kind == "init":
+            error = _antigravity_init_error(event)
+            if error is not None:
+                raise error
+            initialized.append(True)
+            return
+        if kind == "result":
+            if isinstance(event.get("result"), dict):
+                results.append(event["result"])
+            return
+        step = event.get("step_update") if kind == "step_update" else None
+        if not isinstance(step, dict):
+            return
+        if not initialized:
+            # No init check ran, so the call's isolation is unknown.
+            raise CliRunError("antigravity", "antigravity sent no init event", transient=False)
+        if step.get("step_type") == "tool":
+            raise CliRunError("antigravity", "antigravity tried to run a host tool", transient=False)
+        delta = step.get("text_delta")
+        if step.get("step_type") != "agent_response" or not isinstance(delta, str) or not delta:
+            return
+        if on_delta is not None and json_schema is None:
+            on_delta("content", delta)
+
+    with cli_isolation.isolated_cli("antigravity") as isolation:
+        argv = [
+            cli_probe.cli_binary("antigravity", settings),
+            "-p",
+            "--output-format",
+            "stream-json",
+            # stdin carries the prompt, so no prompt size limit applies and the
+            # prompt never shows in the process list.
+            "--input-format",
+            "stream-json",
+            *isolation.args,
+            "--model",
+            model_arg,
+        ]
+        if effort:
+            argv += ["--effort", effort]
+        if json_schema is not None:
+            argv += ["--json-schema", json.dumps(json_schema)]
+        message = {"event": "user", "message": {"content": f"{SYSTEM_PROMPT}\n\n{prompt}"}}
+        other, stderr, timed_out = _stream(
+            "antigravity", argv, json.dumps(message) + "\n", isolation.env, settings, cwd, take
+        )
+    if not results:
+        if timed_out:
+            raise CliRunError("antigravity", "antigravity timed out", transient=False)
+        text = "\n".join(part for part in ("".join(other), stderr) if part.strip())
+        if cli_probe.antigravity_signed_out(text):
+            raise CliRunError("antigravity", "antigravity authentication required", transient=False)
+        raise _failure("antigravity", text)
+    raw = results[-1]
+    if raw.get("status") != "SUCCESS":
+        error = str(raw.get("error") or stderr or raw.get("status") or "")
+        if cli_probe.antigravity_signed_out(error):
+            raise CliRunError("antigravity", "antigravity authentication required", transient=False)
+        raise _failure("antigravity", error)
+    structured = raw.get("structured_output")
+    if json_schema is not None and structured is None:
+        raise CliRunError(
+            "antigravity", "antigravity returned no structured output for the JSON schema", transient=True
+        )
+    text = json.dumps(structured) if structured is not None else str(raw.get("response") or "")
+    usage_event = raw.get("usage")
+    usage: Mapping[str, Any] = usage_event if isinstance(usage_event, dict) else {}
+    # agy's ``input_tokens`` already holds the cached part, and
+    # ``output_tokens`` already holds the thinking tokens.
+    prompt_tokens = _int(usage.get("input_tokens"))
+    seconds = raw.get("duration_seconds")
+    return CliCompletion(
+        text=text,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=_int(usage.get("output_tokens")),
+        model_ms=int(seconds * 1000)
+        if isinstance(seconds, int | float) and not isinstance(seconds, bool) and seconds > 0
+        else None,
+        raw=raw,
+        cache_read_tokens=min(_int(usage.get("cache_read_tokens")), prompt_tokens),
+    )
+
+
+RUNNERS = {"claude": run_claude, "codex": run_codex, "antigravity": run_antigravity}

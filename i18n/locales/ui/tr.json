@@ -3783,6 +3783,7 @@
   "local_auth.failed": "Yerel uygulamada oturum açılamadı. Yerel sunucunun çalıştığını denetleyin, sonra sayfayı yeniden yükleyin.",
   "subscription.cli.codex": "Codex",
   "subscription.cli.claude": "Claude Code",
+  "subscription.cli.antigravity": "Antigravity",
   "submit.budget.local_note": "Her model çağrısını CLI planınız öder. {term.appName} hiçbir ücret almaz.",
   "submit.budget.local_note_limit": "Limit, çağrıları API fiyatlarıyla sayar.",
   "submit.budget.local_label": "Kullanım limiti (API değeri)",

@@ -217,7 +217,7 @@ def test_local_status_reports_docker_and_clis(local_client: TestClient, monkeypa
     assert body["docker"]["available"] is False
     assert "Docker CLI not found" in body["docker"]["error"]
     assert body["sandbox_image"] is None
-    assert [cli["id"] for cli in body["clis"]] == ["codex", "claude"]
+    assert [cli["id"] for cli in body["clis"]] == ["codex", "claude", "antigravity"]
     assert all(cli["path"] is None for cli in body["clis"])
 
 
