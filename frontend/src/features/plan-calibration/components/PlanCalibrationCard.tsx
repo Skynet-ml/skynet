@@ -397,7 +397,7 @@ export function PlanCalibrationView({
             </p>
           ) : (
             <div className="space-y-4 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
-              <ScheduleEditor value={editing} onChange={setEditing} idPrefix="calibration-schedule" />
+              <ScheduleEditor value={editing} onChange={setEditing} idPrefix="calibration-schedule" noHourly />
               <div className="flex w-full max-w-xl flex-col gap-2">
                 <div className="grid grid-cols-2 gap-2">
                   <Button

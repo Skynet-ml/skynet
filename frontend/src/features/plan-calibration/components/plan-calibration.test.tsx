@@ -585,6 +585,9 @@ void describe("PlanCalibrationView schedule editor", () => {
       assert.ok(view.button("continuous_tab.schedule.save"));
       // A card with no schedule has nothing to turn off.
       assert.doesNotMatch(view.container.innerHTML, /planCalibration\.schedule\.turnOff/);
+      // A calibration repeats at most once a day, so the editor offers no hourly choice.
+      assert.match(view.container.innerHTML, /continuous_tab\.schedule\.preset\.daily/);
+      assert.doesNotMatch(view.container.innerHTML, /continuous_tab\.schedule\.(preset|unit)\.hourly/);
       await view.click(view.button("continuous_tab.schedule.save"));
       // The editor starts from the same default rule as a new optimization rerun.
       assert.deepEqual(sent, [defaultRule(browserTimeZone())]);

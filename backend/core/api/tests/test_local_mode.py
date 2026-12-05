@@ -1618,6 +1618,8 @@ def test_calibration_start_then_busy_then_cancel(calibration_client: tuple[TestC
         {"frequency": "weekly", "weekdays": []},
         {"frequency": "daily", "timezone": "Mars/Base"},
         {"interval_days": 7},
+        {"frequency": "hourly"},
+        {"frequency": "hourly", "every": 6},
     ],
 )
 def test_calibration_schedule_refuses_a_bad_rule(

@@ -1089,6 +1089,24 @@ def test_would_stop_summarizes_each_cli_session_and_reads_only_their_chats(tmp_p
     assert procs.signals == []
 
 
+def test_session_routes_refuse_this_backends_own_cli_children(tmp_path: Path) -> None:
+    """A probe this backend started has no readable chat and no session id to open."""
+    settings = _settings(tmp_path)
+    roots = fake_roots(tmp_path / "home")
+    write_claude_session(roots, 12, CLAUDE_CHAT)
+    procs = FakeProcesses(
+        [
+            _cli(10, "/usr/bin/python3"),  # This backend.
+            _cli(12, settings.claude_bin, ppid=10),  # A probe it started.
+        ]
+    )
+    sessions = CliSessions(roots, open_files=lambda pid: [])
+    calibrator = fake_calibrator(settings, procs=procs, sessions=sessions)
+
+    assert calibrator.session_chat(12) is None
+    assert calibrator.claude_session_id(12) is None
+
+
 def test_would_stop_keeps_only_the_scans_of_current_cli_sessions(tmp_path: Path) -> None:
     """A status call drops the chat scan of a CLI process that is gone."""
     settings = _settings(tmp_path)

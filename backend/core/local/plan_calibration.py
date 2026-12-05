@@ -865,19 +865,30 @@ class PlanCalibrator:
         ]
         procs = self._deps.lister()
         sessions = self._deps.sessions
-        # This backend's own CLI children are quota probes or the active runs' calls, not
-        # user sessions: the preview leaves them out, and the sweep still stops them.
-        own_pid = os.getpid() if self._deps.own_pid is None else self._deps.own_pid
-        own = _descendants(procs, {own_pid})
-        for proc, cli in self._quiet_mode().victims(procs):
-            if proc.pid in own:
-                continue
+        for proc, cli in self._user_stops(procs):
             summary = sessions.summary(cli, _family(procs, proc.pid)) if sessions is not None else None
             items.append({"kind": "cli_process", "label": cli, "pid": proc.pid, "session": summary})
         if sessions is not None:
             # Each scan holds up to MAX_CHAT_MESSAGES messages; keep only the live sessions' scans.
             sessions.retain(item["session"]["path"] for item in items if item["session"] is not None)
         return items
+
+    def _user_stops(self, procs: Sequence[ProcessInfo]) -> list[tuple[ProcessInfo, str]]:
+        """List the user's CLI processes that quiet mode would stop.
+
+        This backend's own CLI children are quota probes or the active runs'
+        calls, not user sessions: the preview and the chat routes leave them
+        out, and the sweep still stops them.
+
+        Args:
+            procs: The current process list.
+
+        Returns:
+            ``(process, cli)`` for each stop that is not this backend's own child.
+        """
+        own_pid = os.getpid() if self._deps.own_pid is None else self._deps.own_pid
+        own = _descendants(procs, {own_pid})
+        return [(proc, cli) for proc, cli in self._quiet_mode().victims(procs) if proc.pid not in own]
 
     def session_chat(self, pid: int) -> dict[str, Any] | None:
         """Read the full chat of one CLI process that quiet mode would stop.
@@ -896,7 +907,7 @@ class PlanCalibrator:
         if sessions is None:
             return None
         procs = self._deps.lister()
-        for proc, cli in self._quiet_mode().victims(procs):
+        for proc, cli in self._user_stops(procs):
             if proc.pid == pid:
                 return sessions.chat(cli, _family(procs, pid))
         return None
@@ -915,7 +926,7 @@ class PlanCalibrator:
         if sessions is None:
             return None
         procs = self._deps.lister()
-        for proc, cli in self._quiet_mode().victims(procs):
+        for proc, cli in self._user_stops(procs):
             if proc.pid == pid and cli == CLAUDE:
                 session = sessions.locate(cli, _family(procs, pid))
                 return session.session_id if session is not None else None

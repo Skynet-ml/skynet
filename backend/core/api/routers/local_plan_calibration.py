@@ -24,7 +24,7 @@ from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from ...config import settings
 from ...constants import PAYLOAD_OVERVIEW_NAME
@@ -55,6 +55,27 @@ class StartCalibrationRequest(BaseModel):
 # The body of ``PUT /local/plan-calibration/schedule``; ``null`` stops the schedule.
 class CalibrationScheduleRequest(BaseModel):
     schedule: ScheduleRule | None
+
+    @field_validator("schedule")
+    @classmethod
+    def _at_most_daily(cls, rule: ScheduleRule | None) -> ScheduleRule | None:
+        """Refuse an hourly rule.
+
+        A Codex pair can take three hours, so an hourly rule would start quiet
+        mode again and again and spend the plan on calibration.
+
+        Args:
+            rule: The requested rule, or ``None``.
+
+        Returns:
+            The rule unchanged.
+
+        Raises:
+            ValueError: The rule repeats every hour.
+        """
+        if rule is not None and rule.frequency == "hourly":
+            raise ValueError("A calibration repeats at most once a day.")
+        return rule
 
 
 class JobStoreRuns:
