@@ -803,6 +803,19 @@ class CalibrationDeps:
     sessions: CliSessions | None = None
 
 
+def _end_run(state: dict[str, Any], status: str, now: datetime) -> None:
+    """Mark a calibration ended and move the next scheduled run past the day it ended.
+
+    Args:
+        state: The calibration state, changed in place.
+        status: The final status.
+        now: The finish time.
+    """
+    state.update(status=status, finished_at=now.isoformat())
+    if schedule_rule(state) is not None:
+        state["next_run_at"] = next_run_at(state, now)
+
+
 def recover_stale(settings: Settings, clock: Clock = _utc_now) -> bool:
     """Mark a calibration that a restart interrupted as failed, which opens the gate.
 
@@ -820,7 +833,7 @@ def recover_stale(settings: Settings, clock: Clock = _utc_now) -> bool:
         state = read_state(path)
         if state.get("status") != RUNNING:
             return False
-        state.update(status=FAILED, finished_at=clock().isoformat())
+        _end_run(state, FAILED, clock())
         write_state(path, state)
     logger.warning("Plan calibration: a restart interrupted a calibration; it is marked failed")
     return True
@@ -1025,7 +1038,7 @@ class PlanCalibrator:
         with locked(path):
             state = read_state(path)
             if state.get("status") == RUNNING:
-                state.update(status=IDLE, finished_at=self._deps.clock().isoformat())
+                _end_run(state, IDLE, self._deps.clock())
                 write_state(path, state)
 
     def set_schedule(self, rule: ScheduleRule | None) -> None:
@@ -1073,11 +1086,8 @@ class PlanCalibrator:
             state = read_state(path)
             if state.get("status") != RUNNING or state.get("run_id") != run_id:
                 return
-            state.update(
-                status=status,
-                finished_at=self._deps.clock().isoformat(),
-                rates=_merge_rates(state.get("rates") or [], rates),
-            )
+            state["rates"] = _merge_rates(state.get("rates") or [], rates)
+            _end_run(state, status, self._deps.clock())
             write_state(path, state)
 
     def _cancel_runs(self, cancelled: threading.Event) -> None:
@@ -1201,20 +1211,10 @@ class CalibrationScheduler:
         due = state.get("next_run_at")
         if schedule_rule(state) is None or not isinstance(due, str) or state.get("status") == RUNNING:
             return False
-        now = self._clock()
         try:
-            if datetime.fromisoformat(due) > now:
+            if datetime.fromisoformat(due) > self._clock():
                 return False
-            finished = state.get("finished_at")
-            overdue = isinstance(finished, str) and datetime.fromisoformat(due) <= datetime.fromisoformat(finished)
         except (TypeError, ValueError):
-            return False
-        if overdue:
-            # The slot passed while a calibration ran; it counts as that run, so only the next slot moves on.
-            with locked(path):
-                state = read_state(path)
-                state["next_run_at"] = next_run_at(state, now)
-                write_state(path, state)
             return False
         try:
             self._calibrator.start()
