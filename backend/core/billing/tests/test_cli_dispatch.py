@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -12,11 +13,17 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import Session
 
 from core import config
 from core.billing import cli_dispatch, cli_runners
+from core.billing.budgets import BudgetService
 from core.billing.cli_dispatch import CliDispatcher, local_subscription_route
-from core.billing.operation_pricing import UnpricedOperationError
+from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from core.billing.pricing import TokenPrices, save_run_prices
+from core.billing.runtime import BudgetRuntime
+from core.billing.signals import BudgetReached
 from core.billing.tests.test_cli_runners import (
     CLAUDE_SUCCESS,
     CODEX_TURN,
@@ -32,10 +39,10 @@ from core.billing.tests.test_cli_runners import (
 )
 from core.local.cli_catalog import CLI_MODELS
 from core.local.cli_probe import read_cli_limits
+from core.storage.models import Base, BillingCustomerModel
 
 MODEL = "anthropic/claude-haiku-5.5"
-PROMPT_PRICE = Decimal("0.000001")
-COMPLETION_PRICE = Decimal("0.000005")
+PRICES = TokenPrices(prompt=1e-6, completion=5e-6, cache_read=1e-7, cache_write=1.25e-6)
 REQUEST = {"model": MODEL, "messages": [{"role": "user", "content": "ping"}]}
 CAPPED = "print('Claude AI usage limit reached|1893456000')\nsys.exit(1)"
 
@@ -43,7 +50,7 @@ CAPPED = "print('Claude AI usage limit reached|1893456000')\nsys.exit(1)"
 @pytest.fixture(autouse=True)
 def _fixture_prices(monkeypatch: pytest.MonkeyPatch) -> None:
     """Price every model at fixed list prices and skip the back-off waits."""
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: (PROMPT_PRICE, COMPLETION_PRICE))
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: PRICES)
     monkeypatch.setattr(cli_dispatch, "_sleep", lambda seconds: None)
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"):
         monkeypatch.setenv(key, "parent-secret")
@@ -55,7 +62,7 @@ def _body(result) -> dict:
 
 
 def test_chat_completion_has_the_openai_shape_and_list_price(tmp_path: Path) -> None:
-    """Answer in the chat completion shape with usage priced at tokens times the list price."""
+    """Answer in the chat completion shape with each token kind priced at its own list price."""
     fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
     result = CliDispatcher(None, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
         "/chat/completions", REQUEST
@@ -68,7 +75,8 @@ def test_chat_completion_has_the_openai_shape_and_list_price(tmp_path: Path) -> 
     usage = body["usage"]
     prompt_tokens = 2 + 2275 + 649
     assert (usage["prompt_tokens"], usage["completion_tokens"]) == (prompt_tokens, 4)
-    assert usage["cost"] == pytest.approx(float(PROMPT_PRICE * prompt_tokens + COMPLETION_PRICE * 4))
+    expected = 2 * 1e-6 + 2275 * 1.25e-6 + 649 * 1e-7 + 4 * 5e-6
+    assert usage["cost"] == pytest.approx(expected)
     assert usage["token_source"] == "subscription"
     assert usage["cli_provider"] == "claude"
     assert usage["model_ms"] == 1326
@@ -952,32 +960,39 @@ def test_local_route_sends_held_text_that_is_no_tool_call_once(
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
 
 
-class _PassRuntime:
-    """A budget runtime that runs each call without a ledger."""
-
-    def execute(self, quote: Any, policy: Any, send: Any, **kwargs: Any) -> Any:
-        """Run the call and return its value.
-
-        Args:
-            quote: Unused.
-            policy: Unused.
-            send: The paid call.
-            **kwargs: Unused.
-
-        Returns:
-            The call's value.
-        """
-        del quote, policy, kwargs
-        return send().value
+@pytest.fixture
+def database(tmp_path: Path) -> Iterator[Engine]:
+    """A private wallet with 100 cents for the run's budget."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'dispatch.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            BillingCustomerModel(username="alice", stripe_customer_id="fixture", balance_cents=100, grant_remaining=0)
+        )
+        session.commit()
+    yield engine
+    engine.dispose()
 
 
-def test_served_call_reaches_the_plan_share_meter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each served CLI call reports its CLI, model and total tokens to the plan-share meter."""
-    metered: list[dict[str, Any]] = []
-    runtime = _PassRuntime()
-    monkeypatch.setattr(
-        cli_dispatch, "enforce_call", lambda runtime, settings, **call: metered.append({"runtime": runtime, **call})
-    )
+def _run_runtime(database: Engine, total: int) -> BudgetRuntime:
+    """Create a run-phase authority over a real capped budget.
+
+    Args:
+        database: The test database.
+        total: The budget limit in cents.
+
+    Returns:
+        The runtime.
+    """
+    service = BudgetService(engine=database)
+    budget = service.create("alice", total, idempotency_key="run")
+    service.attach_to_job(budget.id, "alice", "job-1", expected_revision=budget.revision)
+    return BudgetRuntime(service, username="alice", budget_id=budget.id, generation=0, phase="run", wait_timeout=0)
+
+
+def test_subscription_call_moves_the_budget_and_leaves_the_wallet_alone(database: Engine, tmp_path: Path) -> None:
+    """A served call settles its list price against the limit; the subscription pays, so the wallet keeps its funds."""
+    runtime = _run_runtime(database, 50)
     fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
 
     result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
@@ -985,9 +1000,57 @@ def test_served_call_reaches_the_plan_share_meter(tmp_path: Path, monkeypatch: p
     )
 
     assert result.status == 200
-    usage = _body(result)["usage"]
-    [call] = metered
-    assert call["runtime"] is runtime
-    assert call["cli"] == "claude"
-    assert call["model"] == MODEL
-    assert call["tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]
+    cost = Decimal(str(_body(result)["usage"]["cost"]))
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    assert budget.run_spent_cents > 0
+    assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(cost).total
+    assert (budget.wallet_run_spent_cents, budget.wallet_reserved_cents, budget.billed_cents) == (0, 0, 0)
+    with Session(database) as session:
+        wallet = session.get(BillingCustomerModel, "alice")
+    assert wallet is not None
+    assert wallet.balance_cents == 100
+
+
+def test_run_goes_at_most_one_call_past_its_limit(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call that crosses the limit runs and stops the run; the next call never starts its CLI."""
+    # Each call costs about 8.8 cents at these prices, so the third call crosses a 20-cent limit.
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=3e-5, completion=1e-4))
+    runtime = _run_runtime(database, 20)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+    dispatcher = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path))
+
+    for _ in range(3):
+        assert dispatcher.dispatch("/chat/completions", REQUEST).status == 200
+    assert runtime.stop.stopped
+    with pytest.raises(BudgetReached):
+        dispatcher.dispatch("/chat/completions", REQUEST)
+
+    assert len(calls(tmp_path, "claude")) == 3
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    assert budget.run_spent_cents <= 20
+    assert budget.blocked_reason == "budget_reached"
+
+
+def test_the_meter_reads_the_run_price_snapshot_and_no_lookup(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's calls price at the list prices that submit stored, so the meter needs no lookup during the run."""
+    settings = local_settings(tmp_path)
+    runtime = _run_runtime(database, 50)
+    save_run_prices(settings.local_state_dir, str(runtime.budget_id), {MODEL: PRICES})
+
+    def no_lookup(model: str) -> TokenPrices:
+        """Fail: a run with a snapshot must not look a price up."""
+        raise AssertionError(f"looked up {model}")
+
+    monkeypatch.setattr(cli_dispatch, "_list_prices", no_lookup)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", settings).dispatch("/chat/completions", REQUEST)
+
+    expected = 2 * 1e-6 + 2275 * 1.25e-6 + 649 * 1e-7 + 4 * 5e-6
+    assert _body(result)["usage"]["cost"] == pytest.approx(expected)
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(Decimal(str(expected))).total

@@ -763,16 +763,6 @@ class BlackboxStrategy(BaseModel):
         return self
 
 
-# One local-mode share of a CLI plan's weekly limit. ``limit`` is ``weekly``
-# (the plan's 7-day window) or ``model:<display name>`` (one of the CLI's
-# model limits). ``percent`` is an absolute share of that limit: the run stops
-# when its own draw reaches it.
-class BlackboxPlanShare(BaseModel):
-    cli: Literal["codex", "claude"]
-    limit: str = Field(pattern=r"^(weekly|model:.*\S.*)$", max_length=200)
-    percent: float = Field(gt=0, le=100)
-
-
 # Submission payload for ``POST /blackbox/run``.
 class BlackboxRunRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -855,9 +845,6 @@ class BlackboxRunRequest(BaseModel):
     max_cost_cents: int | None = Field(
         validation_alias=AliasChoices("max_cost_cents", "max_cost_credits"), default=None, ge=1
     )
-    # Local mode only: shares of the CLI plans' weekly limits. None or an
-    # empty list means no plan limit.
-    plan_shares: list[BlackboxPlanShare] | None = Field(default=None, max_length=8)
     estimated_cents_low: int | None = Field(
         validation_alias=AliasChoices("estimated_cents_low", "estimated_credits_low"), default=None, ge=0
     )

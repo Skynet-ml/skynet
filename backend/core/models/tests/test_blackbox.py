@@ -631,43 +631,10 @@ def test_a_deleted_draft_path_that_cannot_be_deleted_is_refused(
         BlackboxRepoSource.model_validate(_local_source(str(tmp_path), draft_deleted=deleted, draft_files=drafts))
 
 
-def test_plan_shares_default_to_no_limit() -> None:
-    """A run without ``plan_shares`` has no plan limit."""
-    assert BlackboxRunRequest.model_validate(_repo_request()).plan_shares is None
-
-
-def test_plan_shares_accept_weekly_and_model_limits() -> None:
-    """A share names its CLI, a weekly or model limit, and a percent."""
+def test_stored_plan_shares_are_ignored() -> None:
+    """A stored run or an old client that still sends ``plan_shares`` loads, and the field is dropped (SKY-1144)."""
     request = BlackboxRunRequest.model_validate(
-        _repo_request(
-            plan_shares=[
-                {"cli": "codex", "limit": "weekly", "percent": 10},
-                {"cli": "claude", "limit": "model:Sonnet", "percent": 2.5},
-            ]
-        )
+        _repo_request(plan_shares=[{"cli": "codex", "limit": "weekly", "percent": 10}])
     )
 
-    assert [(share.cli, share.limit, share.percent) for share in request.plan_shares] == [
-        ("codex", "weekly", 10.0),
-        ("claude", "model:Sonnet", 2.5),
-    ]
-
-
-@pytest.mark.parametrize(
-    "share",
-    [
-        {"cli": "droid", "limit": "weekly", "percent": 10},
-        {"cli": "codex", "limit": "daily", "percent": 10},
-        {"cli": "codex", "limit": "model:", "percent": 10},
-        {"cli": "codex", "limit": "weekly", "percent": 0},
-        {"cli": "codex", "limit": "weekly", "percent": 101},
-    ],
-)
-def test_plan_shares_refuse_bad_entries(share: dict[str, Any]) -> None:
-    """An unknown CLI or limit, or a percent outside (0, 100], is refused.
-
-    Args:
-        share: The bad share.
-    """
-    with pytest.raises(ValidationError):
-        BlackboxRunRequest.model_validate(_repo_request(plan_shares=[share]))
+    assert "plan_shares" not in request.model_dump(by_alias=True)

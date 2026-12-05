@@ -38,6 +38,7 @@ from core.billing.budgets import (
     BudgetService,
 )
 from core.billing.operation_pricing import ChargePolicy, operation_quote
+from core.billing.pricing import TokenPrices
 from core.billing.protected_credentials import scrub_execution_credentials
 from core.billing.runtime import BudgetRuntime, PaidResult
 from core.billing.service import StripeBillingService
@@ -974,6 +975,10 @@ def test_a_one_lease_limit_submits_after_a_paid_setup_check(
     payload = {**_payload(), "execution_budget_id": budget.id, "execution_budget_revision": budget.revision}
     if local_mode:
         payload["reflection_model_config"] = _SUBSCRIPTION
+        # A capped local run needs a list price, and the tests run offline (SKY-1144).
+        monkeypatch.setattr(
+            submissions, "list_token_prices", lambda _model_id: TokenPrices(prompt=3e-6, completion=15e-6)
+        )
     checked = _check(harness, payload, budget.id, budget.revision).json()
     assert checked["status"] == "succeeded", checked
     assert checked["budget"]["setup_spent_cents"] == "1"

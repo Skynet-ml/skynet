@@ -67,6 +67,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     31: {"blackbox": "8a1aac30d87b949c"},
     # The ShinkaEvolve editor setting left the settings (SKY-1121).
     32: {"blackbox": "9dcbc207e40156b3"},
+    # plan_shares left the request: local runs cap at API list price instead (SKY-1144).
+    33: {"blackbox": "3891d5ff08b013de"},
 }
 
 

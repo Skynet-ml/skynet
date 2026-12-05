@@ -10895,14 +10895,6 @@
         "lineCount": 1
       }
     ],
-    "core/local/plan_share.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "core/local/tests/test_cli_catalog.py": [
       {
         "rule": "invalid-argument-type",
@@ -11024,62 +11016,6 @@
         "rule": "missing-attribute",
         "startColumn": 4,
         "endColumn": 39,
-        "lineCount": 1
-      }
-    ],
-    "core/local/tests/test_plan_share.py": [
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 63,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 31,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 24,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 22,
-        "endColumn": 35,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 44,
-        "endColumn": 78,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 52,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 45,
         "lineCount": 1
       }
     ],
@@ -29424,26 +29360,6 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 11,
-        "lineCount": 1
-      }
-    ],
-    "tests/real/test_plan_share_real_run.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 37,
-        "endColumn": 40,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 14,
-        "endColumn": 70,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 45,
-        "endColumn": 91,
         "lineCount": 1
       }
     ],
