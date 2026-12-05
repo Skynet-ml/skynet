@@ -107,13 +107,25 @@ def read_state(path: Path) -> dict[str, Any]:
         path: The state file path.
 
     Returns:
-        The state; a missing or bad file gives ``{}``.
+        The state; a missing or bad file gives ``{}``. Rate entries and
+        per-CLI ratios that are not objects are dropped, so every reader can
+        call ``.get`` on them.
     """
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return payload if isinstance(payload, dict) else {}
+    if not isinstance(payload, dict):
+        return {}
+    if "rates" in payload:
+        rates = payload["rates"]
+        payload["rates"] = [entry for entry in rates if isinstance(entry, dict)] if isinstance(rates, list) else []
+    if "kind_ratios" in payload:
+        ratios = payload["kind_ratios"]
+        payload["kind_ratios"] = (
+            {cli: value for cli, value in ratios.items() if isinstance(value, dict)} if isinstance(ratios, dict) else {}
+        )
+    return payload
 
 
 def write_state(path: Path, state: Mapping[str, Any]) -> None:

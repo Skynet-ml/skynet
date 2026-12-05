@@ -597,6 +597,33 @@ def _calibrated_rates(settings: Settings, entries: list[dict[str, Any]], ratios:
     calibration_state.write_state(path, {"status": "done", "rates": rates, "kind_ratios": {"codex": ratios}})
 
 
+@pytest.mark.parametrize("bad", [["x"], "x", {"codex": "x"}])
+def test_saved_ratios_that_are_not_objects_are_ignored(tmp_path, bad: Any) -> None:
+    """A bad ``kind_ratios`` map and a rate entry that is not an object do not break the seed.
+
+    Args:
+        tmp_path: Pytest fixture.
+        bad: The saved ``kind_ratios`` value.
+    """
+    settings = _settings(tmp_path)
+    path = calibration_state.state_path(settings)
+    assert path is not None
+    rate = {
+        "cli": "codex",
+        "limit": "weekly",
+        "model": "openai/gpt-5.5",
+        "percent_per_million_tokens": 100.0,
+        "method": "kinds",
+        "kind_ratios": _RATIOS,
+    }
+    calibration_state.write_state(path, {"status": "done", "rates": ["x", rate], "kind_ratios": bad})
+
+    assert calibration_state.seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.5"]) == (
+        pytest.approx(1e-4),
+        _RATIOS,
+    )
+
+
 @pytest.mark.parametrize("bad", [None, "0.2", True, float("nan"), float("inf")])
 def test_a_saved_ratio_that_is_not_a_finite_number_meters_at_the_heaviest_weight(tmp_path, bad: Any) -> None:
     """A bad saved ratio counts as 1, so the seed can only meter high, and it never raises.

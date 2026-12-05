@@ -764,6 +764,24 @@ def test_a_rate_with_a_bound_that_is_not_a_number_is_replaced() -> None:
     assert plan_calibration._merge_rates([corrupt], [fresh]) == [fresh]
 
 
+def test_a_calibration_ends_over_a_badly_shaped_state_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Saved rates and ratios that are not objects do not stop the calibration from writing its end."""
+    monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
+    settings = _settings(tmp_path)
+    path = state_path(settings)
+    assert path is not None
+    path.parent.mkdir(parents=True)
+    write_state(path, {"rates": ["x", 3], "kind_ratios": ["x"]})
+    calibrator = fake_calibrator(settings)
+
+    calibrator.start()
+    calibrator.join(5)
+
+    state = read_state(path)
+    assert state["status"] == "done"
+    assert set(state["kind_ratios"]) == {"claude"}
+
+
 def test_a_saved_zero_ratio_does_not_stick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A saved fit with a 0 ratio does not pin the next fit at 0: the pull is toward the fixed prior."""
     monkeypatch.setattr(plan_calibration, "READ_INTERVAL_SECONDS", 0.0)
