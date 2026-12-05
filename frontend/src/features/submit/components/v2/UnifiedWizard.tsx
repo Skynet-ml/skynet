@@ -13,7 +13,7 @@ import { motion } from "motion/react";
 import { toast } from "react-toastify";
 
 import { useWizardStateOptional } from "@/features/agent-panel";
-import { useAddFundsAction, useBalance } from "@/features/billing";
+import { useAddFundsAction } from "@/features/billing";
 import { useSettingsModal } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -26,7 +26,6 @@ import {
   budgetContinueBlock,
   limitHoldsContinue,
   metricStepHeld,
-  runBalance,
   type BudgetShortfall,
 } from "../../lib/budget-limit";
 import { contractMissing } from "../../lib/repo-run";
@@ -42,7 +41,6 @@ import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
-import { planShareOverMessage } from "../PlanShareCard";
 import { belowFloorMessage, limitAboveBalanceMessage, shortBalanceMessage } from "../TotalBudgetCard";
 import { shortfallToast } from "./shortfall-toast";
 import { InputsStep } from "./InputsStep";
@@ -148,15 +146,10 @@ function UnifiedWizardFrame() {
         ? (stepPages(nextStep, w.state)[0] ?? null)
         : null;
   useEffect(() => keepSessionValue(WIZARD_SCREEN_KEY, visibleScreen), [visibleScreen]);
-  const { totalCents, available: balanceKnown, shown } = useBalance();
-  const { runFloor, budgetUncapped, maxCostCents } = w;
+  // A Web run spends the linked account's balance, not the Mac's wallet; a
+  // This Mac run spends neither (`balanceCents` is null).
+  const { runFloor, budgetUncapped, maxCostCents, balanceCents: balance } = w;
   const floorCents = runFloor?.floorCents ?? null;
-  // A Web run spends the linked account's balance, not the Mac's wallet.
-  const balance = runBalance(
-    w.runOn,
-    { available: balanceKnown, totalCents },
-    { available: shown.available, totalCents: shown.totalCents },
-  );
   // A run its limit or balance can't open would only fail at its first model
   // call, so Continue holds (the agent's too) on the screen that sets the
   // limit and on the last one before the metric step's editor and checks.
@@ -173,13 +166,7 @@ function UnifiedWizardFrame() {
   );
   // The stepper holds too: no step past a held Continue, and never the
   // metric step while the run can't start, from wherever the user stands.
-  // A This Mac share above what its plan limit has left holds the same way.
-  const planHold =
-    w.planShareOver &&
-    (beforeMetric || (LIMIT_SCREENS as readonly string[]).includes(visibleScreen))
-      ? w.planShareOver
-      : null;
-  const metricBudgetHeld = useMemo(
+  const metricHeld = useMemo(
     () =>
       metricStepHeld(
         floorCents,
@@ -189,7 +176,6 @@ function UnifiedWizardFrame() {
       ),
     [floorCents, budgetUncapped, maxCostCents, balance, w.costSettled, w.limitCleared],
   );
-  const metricHeld = metricBudgetHeld || w.planShareOver !== null;
   const { openTo } = useSettingsModal();
   const addFunds = useAddFundsAction();
   // The hook returns a new object each render; a ref keeps ``forward`` stable.
@@ -313,12 +299,6 @@ function UnifiedWizardFrame() {
         );
         return;
       }
-      if (planHold !== null) {
-        toast.error(shortfallToast(planShareOverMessage(planHold), null), {
-          toastId: SHORTFALL_TOAST_ID,
-        });
-        return;
-      }
       const advance = () => {
         if (page < pageCount - 1) {
           setPages((p) => ({ ...p, [current]: page + 1 }));
@@ -342,7 +322,6 @@ function UnifiedWizardFrame() {
       maxCostCents,
       balance,
       shortfall,
-      planHold,
       openTo,
       page,
       pageCount,
@@ -398,7 +377,7 @@ function UnifiedWizardFrame() {
       const later =
         step !== undefined &&
         (steps.indexOf(step) > position || (step === current && target > page));
-      const open = inputsOpen && !pricing && shortfall === null && planHold === null;
+      const open = inputsOpen && !pricing && shortfall === null;
       // The stepper's own hold on the metric step (``metricStepHeld``).
       const held = step !== undefined && metricHeld && WIZARD_STAGE[step] >= WIZARD_STAGE.metric;
       // A step on the way with a problem (an optimizer that no longer fits
@@ -422,7 +401,6 @@ function UnifiedWizardFrame() {
       inputsOpen,
       pricing,
       shortfall,
-      planHold,
       metricHeld,
       agentForward,
       goTo,
@@ -447,9 +425,7 @@ function UnifiedWizardFrame() {
       ? v2Text(blockedIssue, w.guided)
       : shortfall !== null
         ? shortfallMessage(shortfall)
-        : planHold !== null
-          ? planShareOverMessage(planHold)
-          : null;
+        : null;
   const shareReopenedScreen = wizardCtx?.setReopenedScreen;
   useEffect(() => {
     shareReopenedScreen?.(reopenedScreen);
@@ -521,10 +497,9 @@ function UnifiedWizardFrame() {
   const reachable = (step: WizardStepId) =>
     WIZARD_STAGE[step] <= WIZARD_STAGE[current] ||
     (shortfall === null &&
-      planHold === null &&
       !(metricHeld && WIZARD_STAGE[step] >= WIZARD_STAGE.metric));
   const stepper =
-    shortfall === null && planHold === null && !metricHeld
+    shortfall === null && !metricHeld
       ? w
       : {
           ...w,

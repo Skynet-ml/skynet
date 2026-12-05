@@ -61,7 +61,6 @@ import {
 } from "./ConfigCarousel";
 import { runtimeLabelKey } from "../lib/runtime-label";
 import { budgetPaceLine, runBudgetMode } from "../lib/budget-pace";
-import { PlanShareBars, isLocalRun } from "./PlanShareBars";
 import { limitPaceCents } from "../lib/run-lifecycle";
 
 const BLACKBOX_SLIDES = perLocale(() => [
@@ -326,11 +325,8 @@ export function BlackboxConfigCard({
       icon: <SandboxProviderIcon id={sandboxProvider} />,
     });
   }
-  // A This Mac run draws on the CLI plan, so it shows no money limit.
-  const budgetMode = runBudgetMode(
-    job.execution_budget ?? job.terminal_evidence?.execution_budget,
-    isLocalRun(job, source),
-  );
+  // A This Mac run with no limit shows no money limit.
+  const budgetMode = runBudgetMode(job, isLocalMode(), source);
   const moneyBudget = budgetMode.kind === "money";
   const spend = moneyBudget ? job.execution_budget : null;
   const spendCapped = spend != null && !spend.uncapped;
@@ -643,7 +639,6 @@ export function BlackboxConfigCard({
 
             {activeSlide === 2 && (
               <div className="flex flex-col">
-                {budgetMode.kind === "plan" && <PlanShareBars shares={budgetMode.shares} />}
                 {budgetMode.kind === "no_limit" && (
                   <SlideHeroCard
                     index={0}

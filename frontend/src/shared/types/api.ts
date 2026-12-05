@@ -531,9 +531,6 @@ export interface BlackboxRunRequest {
   // and BYOK calls run normally.
   economy_mode?: boolean;
   max_cost_cents?: number | null;
-  // A This Mac run's budget: the share of each CLI plan limit it may use, as
-  // an absolute percent of that limit. Null for no limit and for a Remote run.
-  plan_shares?: Array<{ cli: "codex" | "claude"; limit: string; percent: number }> | null;
   estimated_cents_low?: number | null;
   estimated_cents_high?: number | null;
 }

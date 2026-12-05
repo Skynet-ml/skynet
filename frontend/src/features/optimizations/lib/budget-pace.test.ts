@@ -46,36 +46,36 @@ test("a pace without counts shows nothing rather than a guess", () => {
   );
 });
 
-const { runBudgetMode, planShareModel } = await import("./budget-pace.ts");
+const { runBudgetMode } = await import("./budget-pace.ts");
 
-const share = (patch: Record<string, unknown> = {}) => ({
-  cli: "codex" as const,
-  limit: "weekly",
-  percent: 20,
-  used_percent: 5,
-  stopped: false,
+const job = (patch: Record<string, unknown> = {}) => ({
+  source: undefined,
+  execution_budget: null,
+  terminal_evidence: null,
   ...patch,
 });
 
-test("a run with plan shares shows its shares, local or not", () => {
-  const shares = [share()];
-  assert.deepEqual(runBudgetMode({ plan_shares: shares }, true), { kind: "plan", shares });
-  assert.deepEqual(runBudgetMode({ plan_shares: shares }, false), { kind: "plan", shares });
+test("a This Mac run with no limit shows no limit", () => {
+  assert.deepEqual(runBudgetMode(job(), true), { kind: "no_limit" });
+  assert.deepEqual(runBudgetMode(job({ execution_budget: { uncapped: true } }), true), {
+    kind: "no_limit",
+  });
 });
 
-test("a This Mac run without plan shares has no limit", () => {
-  assert.deepEqual(runBudgetMode({ plan_shares: [] }, true), { kind: "no_limit" });
-  assert.deepEqual(runBudgetMode({}, true), { kind: "no_limit" });
-  assert.deepEqual(runBudgetMode(null, true), { kind: "no_limit" });
+test("a capped This Mac run shows its money limit", () => {
+  assert.deepEqual(runBudgetMode(job({ execution_budget: { uncapped: false } }), true), {
+    kind: "money",
+    apiValue: true,
+  });
+  assert.deepEqual(
+    runBudgetMode(job({ terminal_evidence: { execution_budget: { uncapped: false } } }), true),
+    { kind: "money", apiValue: true },
+  );
 });
 
 test("a hosted run keeps its money limit", () => {
-  assert.deepEqual(runBudgetMode({}, false), { kind: "money" });
-  assert.deepEqual(runBudgetMode(undefined, false), { kind: "money" });
-});
-
-test("a model share names its model, a weekly share names none", () => {
-  assert.equal(planShareModel(share({ limit: "model:opus" })), "opus");
-  assert.equal(planShareModel(share()), null);
-  assert.equal(planShareModel(share({ limit: "model:" })), null);
+  const hosted = { kind: "money", apiValue: false };
+  assert.deepEqual(runBudgetMode(job(), false), hosted);
+  assert.deepEqual(runBudgetMode(job(), true, "hosted"), hosted);
+  assert.deepEqual(runBudgetMode(job({ source: "hosted" }), true), hosted);
 });

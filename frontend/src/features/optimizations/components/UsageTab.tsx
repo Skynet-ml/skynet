@@ -42,7 +42,6 @@ import {
   type UsageGrouping,
 } from "../lib/run-usage";
 import { runBudgetMode } from "../lib/budget-pace";
-import { PlanShareBars, isLocalRun } from "./PlanShareBars";
 
 // Shared by the summary strip and its skeleton. Seven columns wait for xl:
 // at lg the main column beside the sidebar is only about 780px wide (iPad
@@ -169,8 +168,8 @@ export function Summary({
 }) {
   const locale = getActiveIntlLocale();
   const runBudget = job.execution_budget ?? job.terminal_evidence?.execution_budget;
-  const mode = runBudgetMode(runBudget, isLocalRun(job, source));
-  // A This Mac run draws on the CLI plan, so it shows no money values at all.
+  const mode = runBudgetMode(job, isLocalMode(), source);
+  // A This Mac run with no limit shows no money values at all.
   const money = mode.kind === "money";
   const budget = money ? runBudget : null;
   const total = usageTotal(usage.rows);
@@ -187,7 +186,10 @@ export function Summary({
     ]);
   }
   if (money) {
-    items.push([msg("usage_tab.summary.spent_so_far"), formatCentsUsd(total.chargedCents, locale)]);
+    // The plan pays a capped This Mac run's calls, so the wallet charges 0;
+    // the limit counts them at API value.
+    const spent = mode.apiValue ? (total.apiRateCents ?? 0) : total.chargedCents;
+    items.push([msg("usage_tab.summary.spent_so_far"), formatCentsUsd(spent, locale)]);
   }
   if (money && splitCost && total.providerCents != null) {
     items.push([
@@ -249,8 +251,6 @@ interface UsageShape {
   running?: boolean;
   /** The table showed the Cached input and Cache savings columns. */
   cache?: boolean;
-  /** Bars in the plan share card of a This Mac run, or 0 for none. */
-  planShares?: number;
 }
 
 const usageLayoutKey = (id: string) => `usage-tab:${id}:`;
@@ -271,43 +271,24 @@ const COLD_USAGE_SHAPE: UsageShape = {
 export function UsageTabSkeleton({
   budgeted,
   noLimit = false,
-  planShares = 0,
   shape,
   summary,
 }: {
   budgeted: boolean;
   noLimit?: boolean;
-  planShares?: number;
   shape?: UsageShape;
   summary: boolean;
 }) {
   const s = shape ?? COLD_USAGE_SHAPE;
-  const money = !noLimit && planShares === 0;
+  const money = !noLimit;
   const bone = <Skeleton width={40} height={12} inline />;
   return (
     <div className="space-y-4" aria-hidden="true">
-      {planShares > 0 && (
-        <div className="rounded-xl border border-border/50 bg-card/40 p-4">
-          <ul className="flex flex-col gap-3">
-            {Array.from({ length: planShares }).map((_, i) => (
-              <li key={i} className="space-y-1.5 py-1">
-                <div className="flex h-5 items-center">
-                  <Skeleton width="40%" height={12} containerClassName="block w-full" />
-                </div>
-                <div className="flex h-4 items-center">
-                  <Skeleton width="25%" height={10} containerClassName="block w-full" />
-                </div>
-                <Skeleton height={6} containerClassName="block w-full" />
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
       {summary && (
         <div className={SUMMARY_GRID_CLASS}>
           {Array.from({
             length:
-              (budgeted ? 6 : noLimit ? 3 : planShares > 0 ? 2 : 3) +
+              (budgeted ? 6 : 3) +
               (money && s.splitCost ? 1 : 0),
           }).map((_, i) => (
             <div key={i} className="min-w-0 space-y-1">
@@ -448,7 +429,6 @@ export function UsageTabBone({ optimizationId }: { optimizationId: string }) {
     <UsageTabSkeleton
       budgeted={shape?.budgeted ?? false}
       noLimit={shape?.noLimit ?? false}
-      planShares={shape?.planShares ?? 0}
       shape={shape}
       summary={shape?.running ?? false}
     />
@@ -474,14 +454,13 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
   const showCache = showsCache(total);
   const firstNonModel = groups.findIndex((g) => g.nonModel);
   const runBudget = job.execution_budget ?? job.terminal_evidence?.execution_budget;
-  const budgetMode = runBudgetMode(runBudget, isLocalRun(job, source));
-  // A This Mac run draws on the CLI plan, so its table shows no money columns.
+  const budgetMode = runBudgetMode(job, isLocalMode(), source);
+  // A This Mac run with no limit shows no money columns in its table.
   const money = budgetMode.kind === "money";
   const splitCost = money && hasProviderSpend(rows);
   const showSavings = money && showCache;
   const budgeted = money && !!runBudget;
   const noLimit = budgetMode.kind === "no_limit";
-  const planShares = budgetMode.kind === "plan" ? budgetMode.shares.length : 0;
   const layoutKey = usageLayoutKey(job.optimization_id);
   const shapeHint = useLayoutHint<UsageShape>(layoutKey);
   const offeredKey = offered.join(",");
@@ -508,7 +487,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
       apiRate: showApiRate,
       running,
       cache: showCache,
-      planShares,
     } satisfies UsageShape);
   }, [
     usage,
@@ -523,7 +501,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     showApiRate,
     running,
     showCache,
-    planShares,
   ]);
 
   if (!usage) {
@@ -533,7 +510,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
       <UsageTabSkeleton
         budgeted={budgeted}
         noLimit={noLimit}
-        planShares={planShares}
         shape={shapeHint}
         summary={running}
       />
@@ -560,11 +536,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
   return (
     <FadeIn>
       <div className="space-y-4">
-        {budgetMode.kind === "plan" && (
-          <div className="rounded-xl border border-border/50 bg-card/40 p-4">
-            <PlanShareBars shares={budgetMode.shares} />
-          </div>
-        )}
         {/* The money strip is live feedback; a finished run's table holds the same totals. */}
         {running && (
           <Summary

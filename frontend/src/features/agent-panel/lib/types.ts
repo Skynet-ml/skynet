@@ -70,10 +70,6 @@ export interface WizardState {
   max_cost_cents?: number | null;
   /** The least the spending limit may be: the low end of the run's estimate, in cents. */
   spending_floor_cents?: number;
-  /** A This Mac run's budget: the share of each CLI plan's weekly limit it may use; empty = no limit. */
-  plan_shares?: PlanShare[];
-  /** Every plan limit the run's shares may name and what is left of it now (null with no reading); sent only for a This Mac run, the agent only reads it. */
-  plan_remainders?: PlanRemainder[];
   run_code?: string;
   metric_code?: string;
   /** A repository run's ascent.toml in the setup draft; only the Metric screen's workspace tools write it. */
@@ -98,26 +94,6 @@ export interface WizardState {
   next_screen?: string;
   /** The setup is a copy of an earlier run, so the agent waits for the user. */
   cloned_run?: boolean;
-}
-
-/** The CLI whose plan a This Mac run uses. */
-export type PlanCli = "codex" | "claude";
-
-/** One weekly plan limit: the plan's own, or one model's (`model:<name>`). */
-export type PlanLimit = "weekly" | `model:${string}`;
-
-/** The share of one weekly limit a This Mac run may use, in percent. */
-export interface PlanShare {
-  cli: PlanCli;
-  limit: PlanLimit;
-  percent: number;
-}
-
-/** What is left of one weekly limit now, in percent; null when the CLI gives no reading. */
-export interface PlanRemainder {
-  cli: PlanCli;
-  limit: PlanLimit;
-  remaining_percent: number | null;
 }
 
 /** A note one wizard screen's agent left for the screens after it. */

@@ -100,12 +100,6 @@ test("a repository run submits its repo, commit, paths and setup command", () =>
   assert.equal(request.task_model_config, null);
 });
 
-test("a repository run sends the plan shares it is given, and null without them", () => {
-  const shares = [{ cli: "codex" as const, limit: "weekly", percent: 5 }];
-  assert.deepEqual(repoRunRequest(repoState(), { ...options, planShares: shares })?.plan_shares, shares);
-  assert.equal(repoRunRequest(repoState(), options)?.plan_shares, null);
-});
-
 test("a repository run never sends the retired stop score, also from a clone or a restored setup", () => {
   for (const stop of [0.9, null]) {
     const state = repoState();

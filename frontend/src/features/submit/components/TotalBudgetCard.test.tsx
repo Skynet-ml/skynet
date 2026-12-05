@@ -102,7 +102,6 @@ void test("a limit above the balance that funds the run shows a field error", ()
               setMaxCostCents: () => {},
               budgetUncapped: false,
               setBudgetUncapped: () => {},
-              planBudget: false,
               balanceCents,
             }}
           />
@@ -115,23 +114,40 @@ void test("a limit above the balance that funds the run shows a field error", ()
   assert.doesNotMatch(render(null), /aria-invalid="true"/);
 });
 
-void test("a This Mac run shows no money limit", () => {
-  const html = renderToStaticMarkup(
-    <TooltipProvider>
-      <ExecutionBudgetProvider>
-        <TotalBudgetCard
-          mode="managed"
-          w={{
-            runFloor: null,
-            maxCostCents: 100,
-            setMaxCostCents: () => {},
-            budgetUncapped: false,
-            setBudgetUncapped: () => {},
-            planBudget: true,
-          }}
-        />
-      </ExecutionBudgetProvider>
-    </TooltipProvider>,
-  );
-  assert.doesNotMatch(html, /id="totalBudgetInput"/);
+void test("a This Mac run shows a usage limit at API value with no balance check", () => {
+  const render = (budgetUncapped: boolean) =>
+    renderToStaticMarkup(
+      <TooltipProvider>
+        <ExecutionBudgetProvider>
+          <TotalBudgetCard
+            mode="managed"
+            w={{
+              runFloor: { boxHoldCents: 50, spareCents: 50, floorCents: 100, unpriced: false },
+              maxCostCents: 5000,
+              setMaxCostCents: () => {},
+              budgetUncapped,
+              setBudgetUncapped: () => {},
+              localRun: true,
+              // A balance under the limit holds a Remote run; the user's plan pays here.
+              balanceCents: 1000,
+            }}
+          />
+        </ExecutionBudgetProvider>
+      </TooltipProvider>,
+    );
+  const capped = render(false);
+  assert.ok(capped.includes(msg("submit.budget.local_label")));
+  assert.ok(!capped.includes(msg("submit.budget.label")));
+  assert.match(capped, /id="totalBudgetInput"/);
+  assert.doesNotMatch(capped, /aria-invalid="true"/);
+  assert.ok(capped.includes(msg("submit.budget.mode.uncapped")));
+  assert.ok(capped.includes(msg("submit.budget.local_note").replace(/'/g, "&#x27;")));
+  assert.ok(capped.includes(msg("submit.budget.local_note_limit")));
+
+  const uncapped = render(true);
+  assert.doesNotMatch(uncapped, /id="totalBudgetInput"/);
+  assert.ok(uncapped.includes(msg("submit.budget.local_label")));
+  // With no limit, the note says who pays and nothing about a limit.
+  assert.ok(uncapped.includes(msg("submit.budget.local_note").replace(/'/g, "&#x27;")));
+  assert.ok(!uncapped.includes(msg("submit.budget.local_note_limit")));
 });

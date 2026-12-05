@@ -5,8 +5,10 @@
  */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
+import { JSDOM } from "jsdom";
 import * as React from "react";
+import type { createRoot as CreateRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { setClientLocale } from "@/shared/lib/runtime-locale";
@@ -25,10 +27,9 @@ registerHooks({
 });
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { RunOverview, planShareSummary } = await import("./RunOverview");
-const { hostedRunBlock, inputsFromRows, libraryPickInputs, takeLibraryPick } = await import(
-  "../../hooks/use-unified-wizard"
-);
+const { RunOverview } = await import("./RunOverview");
+const { hostedRunBlock, inputsFromRows, libraryPickInputs, takeLibraryPick, useLocalRunLimit } =
+  await import("../../hooks/use-unified-wizard");
 
 function render(state: WizardV2State, hardening: HardeningJob | null = null): string {
   setClientLocale("en");
@@ -363,46 +364,6 @@ void describe("hardeningDefaultModel", () => {
   });
 });
 
-void describe("planShareSummary", () => {
-  void it("names each plan share, or says the run has no limit", () => {
-    setClientLocale("en");
-    assert.equal(
-      planShareSummary([{ cli: "codex", limit: "weekly", percent: 5 }], true),
-      "submit.budget.plan_share.mode.uncapped",
-    );
-    assert.equal(planShareSummary([], false), "—");
-    const summary = planShareSummary(
-      [
-        { cli: "codex", limit: "weekly", percent: 5 },
-        { cli: "claude", limit: "model:Opus", percent: 12 },
-      ],
-      false,
-    );
-    assert.equal(summary, "submit.budget.plan_share.summary");
-    // With a template in place, the parts read in the order the limits came.
-    const held = globalThis.__APP_REQUEST_MESSAGES__;
-    globalThis.__APP_REQUEST_MESSAGES__ = {
-      "submit.budget.plan_share.summary": "{shares}!",
-      "submit.budget.plan_share.part": "{name} {percent}%",
-    };
-    try {
-      assert.equal(
-        planShareSummary(
-          [
-            { cli: "codex", limit: "weekly", percent: 5 },
-            { cli: "claude", limit: "model:Opus", percent: 12 },
-          ],
-          false,
-        ),
-        // The CLI names come from the catalog too, so they read as keys here.
-        "subscription.cli.codex 5% · subscription.cli.claude Opus 12%!",
-      );
-    } finally {
-      globalThis.__APP_REQUEST_MESSAGES__ = held;
-    }
-  });
-});
-
 void describe("library pick handoff", () => {
   const pick = {
     source_dataset_id: "lib-1",
@@ -494,5 +455,183 @@ void describe("library pick handoff", () => {
     const inputs = inputsFromRows([{ q: "x", a: "y" }], ["q", "a"], "qa.csv", "staged-2", null);
     assert.equal(inputs.sourceDatasetId, null);
     assert.equal(inputs.stagedDatasetId, "staged-2");
+  });
+});
+
+/** The default limit the wizard passes: what the limit card would fill. */
+const STARTING_LIMIT = 500;
+
+/** The wizard's limit state: the server budget and its slice mirror move together. */
+interface LimitSetup {
+  limit: number | null;
+  uncapped: boolean;
+  forced: boolean;
+  limitSet: boolean;
+}
+
+/** The hook's writes, as the provider hands them to the screens, the clone and the agent. */
+type LimitWrites = ReturnType<typeof useLocalRunLimit>;
+
+/** The provider's limit wiring, reduced to what `useLocalRunLimit` reads and writes. */
+function LimitWizard({
+  localRun,
+  initial,
+  onRender,
+}: {
+  localRun: boolean;
+  initial: LimitSetup;
+  onRender: (setup: LimitSetup, writes: LimitWrites) => void;
+}) {
+  const [setup, setSetup] = React.useState(initial);
+  const [limitSeen, setLimitSeen] = React.useState(false);
+  if (!limitSeen && setup.limit != null) setLimitSeen(true);
+  const setMaxCostCents = React.useCallback(
+    (limit: number | null) => setSetup((prev) => ({ ...prev, limit })),
+    [],
+  );
+  const setBudgetUncapped = React.useCallback(
+    (uncapped: boolean) => setSetup((prev) => ({ ...prev, uncapped })),
+    [],
+  );
+  const patchOptimizer = React.useCallback(
+    (patch: { budgetUncappedForced?: boolean; limitSet?: boolean }) =>
+      setSetup((prev) => ({
+        ...prev,
+        forced: patch.budgetUncappedForced ?? prev.forced,
+        limitSet: patch.limitSet ?? prev.limitSet,
+      })),
+    [],
+  );
+  const writes = useLocalRunLimit({
+    localRun,
+    restored: false,
+    slicedUncapped: setup.uncapped,
+    uncappedForced: setup.forced,
+    slicedLimit: setup.limit,
+    startingLimit: STARTING_LIMIT,
+    limitSeen,
+    limitSet: setup.limitSet,
+    setMaxCostCents,
+    setBudgetUncapped,
+    patchOptimizer,
+  });
+  onRender(setup, writes);
+  return null;
+}
+
+void describe("useLocalRunLimit", () => {
+  let dom: JSDOM;
+  let createRoot: typeof CreateRoot;
+  before(async () => {
+    dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    ({ createRoot } = await import("react-dom/client"));
+  });
+  after(() => dom.window.close());
+
+  /** Mount a new setup (no restored draft) and drive it as the wizard does. */
+  async function mount(localRun: boolean, initial: Partial<LimitSetup> = {}) {
+    let setup: LimitSetup | undefined;
+    let writes: LimitWrites | undefined;
+    const onRender = (next: LimitSetup, nextWrites: LimitWrites) => {
+      setup = next;
+      writes = nextWrites;
+    };
+    const start = { limit: null, uncapped: false, forced: false, limitSet: false, ...initial };
+    const root = createRoot(document.createElement("div"));
+    const draw = (place: boolean) =>
+      root.render(<LimitWizard localRun={place} initial={start} onRender={onRender} />);
+    await React.act(async () => draw(localRun));
+    return {
+      get setup() {
+        return setup as LimitSetup;
+      },
+      moveTo: (place: "mac" | "remote") => React.act(async () => draw(place === "mac")),
+      write: (run: (w: LimitWrites) => void) => React.act(async () => run(writes as LimitWrites)),
+      unmount: () => React.act(async () => root.unmount()),
+    };
+  }
+
+  void it("starts a new This Mac run at a forced No limit", async () => {
+    const wizard = await mount(true);
+    assert.deepEqual(wizard.setup, { limit: null, uncapped: true, forced: true, limitSet: false });
+    await wizard.unmount();
+  });
+
+  void it("clears only a forced No limit on a move to Remote, and fills the default limit", async () => {
+    const wizard = await mount(true);
+    await wizard.moveTo("remote");
+    assert.equal(wizard.setup.uncapped, false);
+    assert.equal(wizard.setup.forced, false);
+    assert.equal(wizard.setup.limit, STARTING_LIMIT);
+    await wizard.unmount();
+  });
+
+  void it("keeps the user's own No limit after a move to Remote", async () => {
+    const wizard = await mount(true);
+    await wizard.write((w) => w.chooseBudgetUncapped(true));
+    assert.equal(wizard.setup.forced, false);
+    await wizard.moveTo("remote");
+    assert.equal(wizard.setup.uncapped, true);
+    assert.equal(wizard.setup.forced, false);
+    await wizard.unmount();
+  });
+
+  void it("keeps a clone's cap through moves between This Mac and Remote", async () => {
+    const wizard = await mount(true);
+    await wizard.write((w) => w.writeCloneLimit(800));
+    for (const place of ["remote", "mac", "remote"] as const) {
+      await wizard.moveTo(place);
+      assert.equal(wizard.setup.limit, 800, place);
+      assert.equal(wizard.setup.uncapped, false, place);
+      assert.equal(wizard.setup.forced, false, place);
+    }
+    await wizard.unmount();
+  });
+
+  void it("records a clone's No limit on This Mac as a choice, the same as the agent's", async () => {
+    for (const write of [(w: LimitWrites) => w.writeCloneLimit(null), (w: LimitWrites) => w.writeAgentLimit(null)]) {
+      const wizard = await mount(true);
+      await wizard.write(write);
+      assert.equal(wizard.setup.uncapped, true);
+      assert.equal(wizard.setup.forced, false);
+      await wizard.moveTo("remote");
+      assert.equal(wizard.setup.uncapped, true);
+      assert.equal(wizard.setup.limit, null);
+      await wizard.unmount();
+    }
+  });
+
+  void it("lets a clone with no stored limit keep the default", async () => {
+    const wizard = await mount(true);
+    await wizard.write((w) => w.writeCloneLimit(undefined));
+    assert.equal(wizard.setup.forced, true);
+    await wizard.unmount();
+  });
+
+  void it("caps a This Mac run when the agent writes a limit", async () => {
+    const wizard = await mount(true);
+    await wizard.write((w) => w.writeAgentLimit(300));
+    assert.deepEqual(
+      { limit: wizard.setup.limit, uncapped: wizard.setup.uncapped, forced: wizard.setup.forced },
+      { limit: 300, uncapped: false, forced: false },
+    );
+    await wizard.moveTo("remote");
+    assert.equal(wizard.setup.limit, 300);
+    assert.equal(wizard.setup.uncapped, false);
+    await wizard.unmount();
+  });
+
+  void it("only sets the limit when the agent writes on Remote, as before", async () => {
+    const wizard = await mount(false, { uncapped: true });
+    await wizard.write((w) => w.writeAgentLimit(300));
+    assert.equal(wizard.setup.limit, 300);
+    assert.equal(wizard.setup.uncapped, true);
+    assert.equal(wizard.setup.forced, false);
+    await wizard.unmount();
   });
 });
