@@ -11,6 +11,7 @@ import { JSDOM } from "jsdom";
 
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { CALIBRATION_POLL_MS, type CalibrationState, type CliSessionChat } from "../lib/calibration";
+import type { ScheduleRule } from "@/shared/types/continuous";
 
 // Radix picks its layout effect when it loads, so the DOM must exist before the card imports.
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -63,6 +64,8 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { act } = React;
 const { PlanCalibrationView } = await import("./PlanCalibrationCard");
+// The schedule module loads Radix too, so it also waits for the DOM.
+const { browserTimeZone, defaultRule } = await import("@/features/optimizations/schedule");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { CliChatView, CliSessionChatDialog } = await import("./CliSessionChat");
 const { startCalibration, usePlanCalibration } = await import("../hooks/use-plan-calibration");
@@ -75,7 +78,7 @@ const idle: CalibrationState = {
   status: "idle",
   started_at: null,
   finished_at: null,
-  interval_days: null,
+  schedule: null,
   next_run_at: null,
   rates: [],
   would_stop: [
@@ -89,7 +92,7 @@ const done: CalibrationState = {
   status: "done",
   started_at: "2026-11-20T10:00:00Z",
   finished_at: "2026-11-20T10:12:00Z",
-  interval_days: 7,
+  schedule: { frequency: "weekly", every: 1, time: "09:00", weekdays: [3], month_day: 1, timezone: "UTC" },
   next_run_at: "2026-11-27T10:00:00Z",
   rates: [
     { cli: "claude", limit: "weekly", model: "opus", percent_per_million_tokens: 0.35, measured_at: "2026-11-20T10:12:00Z" },
@@ -144,14 +147,36 @@ void describe("PlanCalibrationView", () => {
     assert.doesNotMatch(html, /planCalibration\.(start<|wouldStop\.title)/);
   });
 
-  void it("after a run, shows the result, the last run time, the rates and the next run", () => {
+  void it("after a run, shows the result, the last run time, the rates, the schedule and its next run", () => {
     const html = render(done);
     assert.match(html, /planCalibration\.status\.done/);
     assert.match(html, /planCalibration\.lastRun/);
     assert.match(html, /planCalibration\.rate\.weekly/);
     assert.match(html, /planCalibration\.rate\.model/);
+    assert.match(html, /continuous_tab\.schedule\.in_zone/);
     assert.match(html, /planCalibration\.schedule\.next/);
     assert.match(html, /planCalibration\.start</);
+  });
+
+  void it("shows a row for each plan, marks a plan with no rate, and says how long the run took", () => {
+    const html = render(done);
+    assert.match(html, /role="img" aria-label="subscription\.cli\.claude"/);
+    assert.match(html, /role="img" aria-label="subscription\.cli\.codex"/);
+    // Claude has two rates; Codex has none, so its row says it is not measured.
+    assert.equal(html.match(/planCalibration\.provider\.none/g)?.length, 1);
+    assert.match(html, /planCalibration\.took/);
+    assert.doesNotMatch(html, /planCalibration\.elapsed/);
+  });
+
+  void it("says how long a running calibration has run", () => {
+    const html = render({ ...idle, status: "running", started_at: "2026-11-20T10:00:00Z" });
+    assert.match(html, /planCalibration\.elapsed/);
+  });
+
+  void it("after a restart stopped a run, shows when it started and no run length", () => {
+    const html = render({ ...done, status: "failed", finished_at: null });
+    assert.match(html, /planCalibration\.lastRun/);
+    assert.doesNotMatch(html, /planCalibration\.took/);
   });
 
   void it("says an inconclusive run got no clear result", () => {
@@ -314,7 +339,8 @@ void describe("PlanCalibrationView info tooltips", () => {
       });
       assert.match(await tipFor("planCalibration.about"), /planCalibration\.intro/);
       const details = await tipFor("planCalibration.session.details");
-      assert.match(details, /Speed up the tests/);
+      // The card already shows the chat name, so the tooltip does not repeat it.
+      assert.doesNotMatch(details, /Speed up the tests/);
       assert.match(details, /planCalibration\.session\.messages.*12/);
       assert.match(details, /planCalibration\.session\.updated/);
       assert.match(details, /planCalibration\.session\.file/);
@@ -524,6 +550,110 @@ void describe("usePlanCalibration", () => {
       act(() => root.unmount());
       mock.timers.reset();
       globalThis.fetch = realFetch;
+    }
+  });
+});
+
+void describe("PlanCalibrationView schedule editor", () => {
+  const mount = async (state: CalibrationState, onSchedule: (rule: ScheduleRule | null) => Promise<boolean>) => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <PlanCalibrationView state={state} failed={false} {...actions} onSchedule={onSchedule} />
+        </TooltipProvider>,
+      );
+    });
+    const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    const click = async (el: HTMLElement | null) => {
+      assert.ok(el);
+      await act(async () => {
+        el.click();
+      });
+    };
+    const cleanup = async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    };
+    return { container, button, click, cleanup };
+  };
+
+  void it("sets up a schedule with the optimization rerun editor and sends its rule", async () => {
+    const sent: Array<ScheduleRule | null> = [];
+    const view = await mount(idle, (rule) => {
+      sent.push(rule);
+      return Promise.resolve(true);
+    });
+    try {
+      await view.click(view.button("continuous_tab.schedule.edit"));
+      assert.ok(view.button("continuous_tab.schedule.save"));
+      // A card with no schedule has nothing to turn off.
+      assert.doesNotMatch(view.container.innerHTML, /planCalibration\.schedule\.turnOff/);
+      // A calibration repeats at most once a day, so the editor offers no hourly choice.
+      assert.match(view.container.innerHTML, /continuous_tab\.schedule\.preset\.daily/);
+      assert.doesNotMatch(view.container.innerHTML, /continuous_tab\.schedule\.(preset|unit)\.hourly/);
+      await view.click(view.button("continuous_tab.schedule.save"));
+      // The editor starts from the same default rule as a new optimization rerun.
+      assert.deepEqual(sent, [defaultRule(browserTimeZone())]);
+      // A saved rule closes the editor.
+      assert.equal(view.button("continuous_tab.schedule.save"), null);
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  void it("picks the time in the custom time picker", async () => {
+    const sent: Array<ScheduleRule | null> = [];
+    const view = await mount(done, (rule) => {
+      sent.push(rule);
+      return Promise.resolve(true);
+    });
+    try {
+      await view.click(view.button("continuous_tab.schedule.edit"));
+      await view.click(view.container.querySelector<HTMLButtonElement>("#calibration-schedule-time"));
+      const column = (index: number) => document.querySelectorAll<HTMLElement>("[data-slot=popover-content] [role=group]")[index];
+      const option = (index: number, text: string) =>
+        [...(column(index)?.querySelectorAll("button") ?? [])].find((b) => b.textContent === text) ?? null;
+      // en reads a 12-hour clock: hour, minute, then AM or PM.
+      await view.click(option(0, "6"));
+      await view.click(option(1, "45"));
+      await view.click(option(2, "PM"));
+      await view.click(view.button("continuous_tab.schedule.save"));
+      assert.equal(sent[0]?.time, "18:45");
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  void it("edits the saved rule and turns the schedule off with null", async () => {
+    const sent: Array<ScheduleRule | null> = [];
+    const view = await mount(done, (rule) => {
+      sent.push(rule);
+      return Promise.resolve(true);
+    });
+    try {
+      await view.click(view.button("continuous_tab.schedule.edit"));
+      const turnOff = [...view.container.querySelectorAll("button")].find((b) =>
+        /planCalibration\.schedule\.turnOff/.test(b.textContent ?? ""),
+      );
+      await view.click(turnOff ?? null);
+      assert.deepEqual(sent, [null]);
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  void it("keeps the editor open and shows the error when the save fails", async () => {
+    const view = await mount(idle, () => Promise.resolve(false));
+    try {
+      await view.click(view.button("continuous_tab.schedule.edit"));
+      await view.click(view.button("continuous_tab.schedule.save"));
+      assert.ok(view.button("continuous_tab.schedule.save"));
+      assert.match(view.container.innerHTML, /planCalibration\.schedule\.failed/);
+    } finally {
+      await view.cleanup();
     }
   });
 });

@@ -129,7 +129,8 @@ export function CliSessionChatDialog({
     setChat(null);
     setFailed(false);
     load(pid).then(
-      (next) => live && setChat(next),
+      // A transition lets a long chat render yield, so the close X stays responsive.
+      (next) => live && React.startTransition(() => setChat(next)),
       () => live && setFailed(true),
     );
     return () => {
@@ -139,7 +140,11 @@ export function CliSessionChatDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent dir={getActiveDir()} className="sm:max-w-[min(48rem,92vw)]">
+      {/* Only the chat scrolls, so the header and the close X stay in place. */}
+      <DialogContent
+        dir={getActiveDir()}
+        className="grid-rows-[auto_minmax(0,1fr)] overflow-hidden sm:max-w-[min(48rem,92vw)]"
+      >
         <DialogHeader>
           <DialogTitle>
             <bdi>{title}</bdi>
@@ -148,14 +153,20 @@ export function CliSessionChatDialog({
             {msg("planCalibration.session.readOnly", { cli: cliName(cli) })}
           </DialogDescription>
         </DialogHeader>
-        {failed && <InlineErrorRow message={msg("planCalibration.session.loadFailed")} />}
-        {!failed && !chat && (
-          <p aria-live="polite" className="flex items-center gap-1.5 text-sm text-muted-foreground">
-            <CircleNotch className="size-4 shrink-0 animate-spin" aria-hidden="true" />
-            {msg("planCalibration.session.loading")}
-          </p>
-        )}
-        {chat && <CliChatView chat={chat} />}
+        <div className="-me-3 min-h-0 overflow-y-auto overscroll-contain pe-3">
+          {failed && <InlineErrorRow message={msg("planCalibration.session.loadFailed")} />}
+          {!failed && !chat && (
+            <p aria-live="polite" className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <CircleNotch className="size-4 shrink-0 animate-spin" aria-hidden="true" />
+              {msg("planCalibration.session.loading")}
+            </p>
+          )}
+          {chat && (
+            <div className="animate-in fade-in-0 duration-200 ease-out">
+              <CliChatView chat={chat} />
+            </div>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );

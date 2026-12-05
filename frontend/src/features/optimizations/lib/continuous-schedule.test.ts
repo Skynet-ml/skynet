@@ -5,6 +5,9 @@ import {
   applyPreset,
   calendarDay,
   checkTimesOn,
+  clockColumns,
+  joinClock,
+  splitClock,
   pickDay,
   pickWeekday,
   toggleSlot,
@@ -145,4 +148,26 @@ test("toggleSlot turns single hours off and on, and drops past slots", () => {
   assert.equal(checkTimesOn(toggleSlot(off, MON, "10:00", MON), MON, MON).length, 24);
   const later = calendarDay(2026, 9, 21);
   assert.deepEqual(toggleSlot(off, later, "10:00", later).skip, ["2026-10-21T10:00"]);
+});
+
+test("the time picker reads the locale's clock and keeps HH:MM on a 24-hour clock", () => {
+  const en = clockColumns("21:07", "en-US");
+  assert.equal(en.twelveHour, true);
+  assert.deepEqual(en.hours.map((h) => h.value), [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(en.periods?.map((p) => p.label), ["AM", "PM"]);
+  // An off-step minute stays pickable, in order.
+  assert.deepEqual(en.minutes.slice(0, 3).map((m) => m.label), ["00", "05", "07"]);
+
+  const he = clockColumns("09:00", "he");
+  assert.equal(he.twelveHour, false);
+  assert.equal(he.hours.length, 24);
+  assert.equal(he.periods, null);
+  assert.equal(he.minutes.length, 12);
+
+  assert.deepEqual(splitClock("00:15", true), { hour: 12, minute: 15, pm: false });
+  assert.deepEqual(splitClock("12:30", true), { hour: 12, minute: 30, pm: true });
+  assert.equal(joinClock({ hour: 12, minute: 0, pm: false }, true), "00:00");
+  assert.equal(joinClock({ hour: 12, minute: 5, pm: true }, true), "12:05");
+  assert.equal(joinClock({ hour: 9, minute: 45, pm: true }, true), "21:45");
+  assert.equal(joinClock({ hour: 7, minute: 5, pm: true }, false), "07:05");
 });

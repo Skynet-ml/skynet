@@ -8,31 +8,34 @@ them out of the OpenAPI schema.
 - ``POST /local/plan-calibration/start`` needs ``{"confirm": true}``, because
   quiet mode cancels the active runs and stops the user's CLI sessions.
 - ``POST /local/plan-calibration/cancel`` stops the calibration and opens the gate.
-- ``PUT /local/plan-calibration/schedule`` stores the repeat interval. Setting
+- ``PUT /local/plan-calibration/schedule`` stores the repeat rule, the same rule
+  that scheduled optimization reruns use. Setting
   it is the user's consent to the scheduled calibrations.
 - ``GET /local/plan-calibration/sessions/{pid}/chat`` reads the chat of one
   CLI process that a start would stop. It takes only the pid, never a path.
+- ``POST /local/plan-calibration/sessions/{pid}/open`` opens the chat of one
+  Claude process that a start would stop in the Claude app.
 """
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, field_validator
 
 from ...config import settings
 from ...constants import PAYLOAD_OVERVIEW_NAME
 from ...local.calibration_state import IN_PROGRESS_KEY
 from ...local.cli_sessions import CliSessions
 from ...local.plan_calibration import (
-    MAX_INTERVAL_DAYS,
-    MIN_INTERVAL_DAYS,
     CalibrationBusyError,
     CalibrationDeps,
     PlanCalibrator,
 )
+from ...worker.continuous_schedule import ScheduleRule
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import parse_overview
 from ..errors import DomainError
@@ -51,7 +54,28 @@ class StartCalibrationRequest(BaseModel):
 
 # The body of ``PUT /local/plan-calibration/schedule``; ``null`` stops the schedule.
 class CalibrationScheduleRequest(BaseModel):
-    interval_days: Annotated[int, Field(ge=MIN_INTERVAL_DAYS, le=MAX_INTERVAL_DAYS)] | None
+    schedule: ScheduleRule | None
+
+    @field_validator("schedule")
+    @classmethod
+    def _at_most_daily(cls, rule: ScheduleRule | None) -> ScheduleRule | None:
+        """Refuse an hourly rule.
+
+        A Codex pair can take three hours, so an hourly rule would start quiet
+        mode again and again and spend the plan on calibration.
+
+        Args:
+            rule: The requested rule, or ``None``.
+
+        Returns:
+            The rule unchanged.
+
+        Raises:
+            ValueError: The rule repeats every hour.
+        """
+        if rule is not None and rule.frequency == "hourly":
+            raise ValueError("A calibration repeats at most once a day.")
+        return rule
 
 
 class JobStoreRuns:
@@ -107,6 +131,15 @@ def build_plan_calibrator(*, job_store: Any, get_worker_ref: Callable[[], Any]) 
     )
 
 
+def open_url(url: str) -> None:
+    """Open a URL with the macOS ``open`` command, which hands app links to their app.
+
+    Args:
+        url: The URL, for example a ``claude://`` link.
+    """
+    subprocess.run(["open", url], check=True, timeout=10)
+
+
 def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRouter:
     """Build the plan calibration router.
 
@@ -114,7 +147,7 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
         calibrator: The app's calibrator.
 
     Returns:
-        A FastAPI ``APIRouter`` with the five ``/local/plan-calibration`` routes.
+        A FastAPI ``APIRouter`` with the six ``/local/plan-calibration`` routes.
     """
     router = APIRouter(dependencies=[Depends(require_local_mode)])
 
@@ -168,17 +201,17 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
 
     @router.put("/local/plan-calibration/schedule", include_in_schema=False)
     def set_calibration_schedule(body: CalibrationScheduleRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Store how often a calibration repeats.
+        """Store when a calibration repeats.
 
         Args:
-            body: ``{"interval_days": 1..30 | null}``.
+            body: ``{"schedule": <the optimization rerun rule> | null}``.
             user: The signed-in local user.
 
         Returns:
             The status document with the new ``next_run_at``.
         """
         del user
-        calibrator.set_schedule(body.interval_days)
+        calibrator.set_schedule(body.schedule)
         return calibrator.status()
 
     @router.get("/local/plan-calibration/sessions/{pid}/chat", include_in_schema=False)
@@ -200,5 +233,27 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
         if chat is None:
             raise HTTPException(status_code=404)
         return chat
+
+    @router.post("/local/plan-calibration/sessions/{pid}/open", include_in_schema=False, status_code=204)
+    def open_cli_session(pid: int, user: AuthenticatedUserDep) -> None:
+        """Open the chat of one Claude process that a start would stop in the Claude app.
+
+        Args:
+            pid: A Claude process id from the ``would_stop`` preview.
+            user: The signed-in local user.
+
+        Raises:
+            HTTPException: 404 when the pid is not a Claude stop or has no
+                session; 502 when no app opens the link.
+        """
+        del user
+        session_id = calibrator.claude_session_id(pid)
+        if session_id is None:
+            raise HTTPException(status_code=404)
+        try:
+            # The Claude app's resume link imports a CLI session by its id.
+            open_url(f"claude://resume?session={session_id}")
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise HTTPException(status_code=502) from exc
 
     return router

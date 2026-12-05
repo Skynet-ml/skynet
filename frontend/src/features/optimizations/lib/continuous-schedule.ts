@@ -151,6 +151,67 @@ export function formatClock(time: string, locale: string): string {
   );
 }
 
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** A "HH:MM" time as the columns of a time picker read it. */
+export interface ClockParts {
+  /** 0–23 on a 24-hour clock, or 1–12 on a 12-hour clock. */
+  hour: number;
+  minute: number;
+  pm: boolean;
+}
+
+/** Split "HH:MM" into picker columns. */
+export function splitClock(time: string, twelveHour: boolean): ClockParts {
+  const hour = Number(time.slice(0, 2));
+  const minute = Number(time.slice(3, 5));
+  if (!twelveHour) return { hour, minute, pm: hour >= 12 };
+  return { hour: hour % 12 || 12, minute, pm: hour >= 12 };
+}
+
+/** Join picker columns back into "HH:MM" on a 24-hour clock. */
+export function joinClock(parts: ClockParts, twelveHour: boolean): string {
+  const hour = twelveHour ? (parts.hour % 12) + (parts.pm ? 12 : 0) : parts.hour;
+  return `${two(hour)}:${two(parts.minute)}`;
+}
+
+/**
+ * The choices for each time picker column in this locale: hours on the
+ * locale's own clock, minutes in five-minute steps (plus the current minute
+ * when it is off that step), and the locale's AM and PM names on a 12-hour clock.
+ */
+export function clockColumns(time: string, locale: string) {
+  const twelveHour = ["h11", "h12"].includes(
+    new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions().hourCycle ?? "",
+  );
+  const current = Number(time.slice(3, 5));
+  const steps = Array.from({ length: 12 }, (_, i) => i * 5);
+  const minutes = steps.includes(current) ? steps : [...steps, current].sort((a, b) => a - b);
+  const period = (hour: number) =>
+    new Intl.DateTimeFormat(locale, { hour: "numeric", hour12: true, timeZone: "UTC" })
+      .formatToParts(new Date(Date.UTC(2024, 0, 1, hour)))
+      .find((part) => part.type === "dayPeriod")?.value ?? (hour < 12 ? "AM" : "PM");
+  const names = new Intl.DisplayNames(locale, { type: "dateTimeField" });
+  return {
+    twelveHour,
+    hours: (twelveHour ? [12, ...Array.from({ length: 11 }, (_, i) => i + 1)] : Array.from({ length: 24 }, (_, i) => i)).map(
+      (hour) => ({ value: hour, label: twelveHour ? String(hour) : two(hour) }),
+    ),
+    minutes: minutes.map((minute) => ({ value: minute, label: two(minute) })),
+    periods: twelveHour
+      ? [
+          { value: 0, label: period(9) },
+          { value: 1, label: period(21) },
+        ]
+      : null,
+    labels: {
+      hour: names.of("hour") ?? "hour",
+      minute: names.of("minute") ?? "minute",
+      period: names.of("dayPeriod") ?? "AM/PM",
+    },
+  };
+}
+
 export interface ScheduleSummary {
   key:
     | "continuous_tab.schedule.summary.hourly"

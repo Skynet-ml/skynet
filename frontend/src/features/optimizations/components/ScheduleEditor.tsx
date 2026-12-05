@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import {
   Select,
@@ -28,6 +27,7 @@ import {
   type SchedulePreset,
 } from "../lib/continuous-schedule";
 import { ScheduleCalendar } from "./ScheduleCalendar";
+import { TimePicker } from "./TimePicker";
 
 const PRESET_KEYS: Record<SchedulePreset, MessageKey> = {
   hourly: "continuous_tab.schedule.preset.hourly",
@@ -63,16 +63,21 @@ export function ScheduleEditor({
   value,
   onChange,
   idPrefix,
+  noHourly = false,
 }: {
   value: ScheduleRule;
   onChange: (rule: ScheduleRule) => void;
   idPrefix: string;
+  /** Hide every hourly choice, for a schedule the server refuses to run hourly. */
+  noHourly?: boolean;
 }) {
   const locale = getActiveIntlLocale();
   const preset = presetOf(value, locale);
   const problem = scheduleProblem(value);
   const zones = useMemo(() => timeZoneOptions(value.timezone), [value.timezone]);
   const [customPicked, setCustomPicked] = useState(false);
+  const presets = noHourly ? PRESETS.filter((p) => p !== "hourly") : PRESETS;
+  const frequencies = noHourly ? FREQUENCIES.filter((f) => f !== "hourly") : FREQUENCIES;
 
   const set = (patch: Partial<ScheduleRule>) => onChange({ ...value, ...patch });
   const pickPreset = (next: SchedulePreset) => {
@@ -101,7 +106,8 @@ export function ScheduleEditor({
           label={msg("continuous_tab.schedule.label")}
           size="sm"
           className="hidden w-full sm:grid"
-          options={PRESETS.map((p) => ({ value: p, label: msg(PRESET_KEYS[p]) }))}
+          segmentClassName="px-1"
+          options={presets.map((p) => ({ value: p, label: msg(PRESET_KEYS[p]) }))}
         />
         <Select
           value={showCustom ? "custom" : preset}
@@ -114,7 +120,7 @@ export function ScheduleEditor({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {PRESETS.map((p) => (
+            {presets.map((p) => (
               <SelectItem key={p} value={p}>
                 {msg(PRESET_KEYS[p])}
               </SelectItem>
@@ -155,7 +161,7 @@ export function ScheduleEditor({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {FREQUENCIES.map((f) => (
+                  {frequencies.map((f) => (
                     <SelectItem key={f} value={f}>
                       {msg(UNIT_KEYS[f])}
                     </SelectItem>
@@ -170,23 +176,20 @@ export function ScheduleEditor({
           <Label htmlFor={`${idPrefix}-time`} className="text-xs text-muted-foreground">
             {msg(hourly ? "continuous_tab.schedule.start_at" : "continuous_tab.schedule.at")}
           </Label>
-          <Input
+          <TimePicker
             id={`${idPrefix}-time`}
-            type="time"
-            dir="ltr"
-            required
             value={value.time}
-            onChange={(e) => set({ time: e.target.value })}
-            className="w-32 bg-background"
+            onChange={(time) => set({ time })}
+            className="w-36 bg-background"
           />
         </div>
 
-        <div className={cn(field, "min-w-0 flex-1")}>
+        <div className={cn(field, "min-w-48 flex-1")}>
           <Label htmlFor={`${idPrefix}-zone`} className="text-xs text-muted-foreground">
             {msg("continuous_tab.schedule.timezone")}
           </Label>
           <Select value={value.timezone} onValueChange={(timezone) => set({ timezone })}>
-            <SelectTrigger id={`${idPrefix}-zone`} className="w-full min-w-48 bg-background">
+            <SelectTrigger id={`${idPrefix}-zone`} className="w-full bg-background">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
