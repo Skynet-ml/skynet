@@ -18,7 +18,9 @@ from core.billing import cli_dispatch, cli_runners
 from core.billing.cli_dispatch import CliDispatcher, local_subscription_route
 from core.billing.operation_pricing import UnpricedOperationError
 from core.billing.tests.test_cli_runners import (
+    CLAUDE_RATE_LIMIT,
     CLAUDE_SUCCESS,
+    CODEX_RATE_LIMITS,
     CODEX_TURN,
     calls,
     claude_delta,
@@ -77,9 +79,40 @@ def test_chat_completion_has_the_openai_shape_and_list_price(tmp_path: Path) -> 
         0,
         2275,
     )
+    assert "plan_reading" not in usage
     [call] = calls(tmp_path, "claude")
     assert "--bare" not in call["argv"]
     assert not {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"} & set(call["env"])
+
+
+def test_claude_usage_carries_the_plan_reading(tmp_path: Path) -> None:
+    """Put the plan percent the CLI reported into the usage body, and change nothing else."""
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+    plain = _body(
+        CliDispatcher(None, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch("/chat/completions", REQUEST)
+    )["usage"]
+    fake_cli(tmp_path, "claude", f"{printing(CLAUDE_RATE_LIMIT)}\n{printing(CLAUDE_SUCCESS)}")
+    result = CliDispatcher(None, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", REQUEST
+    )
+    usage = _body(result)["usage"]
+    reading = usage.pop("plan_reading")
+    assert reading["seven_day"] == {"used_percent": pytest.approx(92.14), "resets_at": 1796932900}
+    assert reading["five_hour"] == {"used_percent": pytest.approx(12.5), "resets_at": 1796900000}
+    assert {key: value for key, value in usage.items() if key != "model_ms"} == {
+        key: value for key, value in plain.items() if key != "model_ms"
+    }
+
+
+def test_codex_usage_carries_the_plan_reading(tmp_path: Path) -> None:
+    """Put the Codex weekly plan percent into the usage body."""
+    fake_app_server(tmp_path, emitting(*CODEX_TURN[:-1], CODEX_RATE_LIMITS, CODEX_TURN[-1]))
+    request = {**REQUEST, "model": "openai/gpt-5.6-luna"}
+    result = CliDispatcher(None, "codex", "openai/gpt-5.6-luna", "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", request
+    )
+    assert result.status == 200
+    assert _body(result)["usage"]["plan_reading"] == {"seven_day": {"used_percent": 6.0, "resets_at": 1796932900}}
 
 
 def test_cap_answers_429_and_records_the_reset(tmp_path: Path) -> None:
