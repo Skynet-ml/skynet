@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   formatDate,
+  formatDuration,
   formatRatePercent,
   formatWhen,
   lastMeasuredAt,
@@ -40,5 +41,15 @@ void describe("calibration formatting", () => {
     assert.equal(formatDate("not a time", "en"), null);
     assert.ok(formatWhen("2026-11-20T10:00:00Z", "en"));
     assert.match(formatDate("2026-11-20T10:00:00Z", "en") ?? "", /2026/);
+  });
+});
+
+void describe("formatDuration", () => {
+  void it("says seconds, then whole minutes, then hours from one hour", () => {
+    const start = "2026-11-20T10:00:00Z";
+    assert.equal(formatDuration(start, "2026-11-20T10:00:42Z", "en"), "42 seconds");
+    assert.equal(formatDuration(start, "2026-11-20T10:45:00Z", "en"), "45 minutes");
+    assert.equal(formatDuration(start, "2026-11-20T14:05:00Z", "en"), "4.1 hours");
+    assert.equal(formatDuration(start, "not a time", "en"), null);
   });
 });

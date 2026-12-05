@@ -108,13 +108,14 @@ export function formatDate(iso: string | null, locale: string): string | null {
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(time);
 }
 
-/** The time from `start` to `end` (or to now) as whole minutes, or seconds under one minute; `null` when a time does not parse. */
+/** The time from `start` to `end` (or to now) in seconds, whole minutes, or hours from one hour; `null` when a time does not parse. */
 export function formatDuration(start: string | null, end: string | null, locale: string, now = Date.now()): string | null {
   if (!start) return null;
   const from = Date.parse(start);
   const to = end ? Date.parse(end) : now;
   if (Number.isNaN(from) || Number.isNaN(to)) return null;
   const seconds = Math.max(0, Math.round((to - from) / 1000));
-  const [value, unit] = seconds < 60 ? [seconds, "second"] : [Math.round(seconds / 60), "minute"];
-  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(value);
+  const [value, unit] =
+    seconds < 60 ? [seconds, "second"] : seconds < 3600 ? [Math.round(seconds / 60), "minute"] : [seconds / 3600, "hour"];
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long", maximumFractionDigits: 1 }).format(value);
 }
