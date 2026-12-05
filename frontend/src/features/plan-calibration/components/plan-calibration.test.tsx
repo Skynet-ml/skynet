@@ -566,6 +566,16 @@ void describe("PlanCalibrationView models", () => {
     // Opus is measured, so its row shows the rate and bound, and not "not calibrated".
     assert.equal(html.match(/planCalibration\.models\.rateBound/g)?.length, 1);
     assert.doesNotMatch(html, /planCalibration\.models\.none/);
+    // A kinds rate prices output tokens, so the summary line says so.
+    assert.match(html, /planCalibration\.rate\.weeklyOutput/);
+    assert.doesNotMatch(html, /planCalibration\.rate\.weekly[^O]/);
+  });
+
+  void it("words a legacy total rate as all tokens, not output tokens", () => {
+    const html = render(done);
+    assert.match(html, /planCalibration\.rate\.weekly[^O]/);
+    assert.match(html, /planCalibration\.rate\.model[^O]/);
+    assert.doesNotMatch(html, /planCalibration\.rate\.(weekly|model)Output/);
   });
 
   void it("starts with the ticked models and never sends a default", async () => {

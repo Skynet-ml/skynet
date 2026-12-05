@@ -55,9 +55,14 @@ function rateText(rate: CalibrationRate, locale: string): string {
     model: rate.model,
     percent: formatRatePercent(rate.percent_per_million_tokens, locale),
   };
+  // A kinds rate prices output tokens; the other kinds cost a fitted share of that.
+  const output = rate.method === "kinds";
   return rate.limit.startsWith(MODEL_LIMIT_PREFIX)
-    ? msg("planCalibration.rate.model", { ...params, limit: rate.limit.slice(MODEL_LIMIT_PREFIX.length) })
-    : msg("planCalibration.rate.weekly", params);
+    ? msg(output ? "planCalibration.rate.modelOutput" : "planCalibration.rate.model", {
+      ...params,
+      limit: rate.limit.slice(MODEL_LIMIT_PREFIX.length),
+    })
+    : msg(output ? "planCalibration.rate.weeklyOutput" : "planCalibration.rate.weekly", params);
 }
 
 // Select and segment rules resize every bare <svg>; an inline size opts the brand glyph out.
