@@ -49,6 +49,7 @@ void describe("formatDuration", () => {
     const start = "2026-11-20T10:00:00Z";
     assert.equal(formatDuration(start, "2026-11-20T10:00:42Z", "en"), "42 seconds");
     assert.equal(formatDuration(start, "2026-11-20T10:45:00Z", "en"), "45 minutes");
+    assert.equal(formatDuration(start, "2026-11-20T10:59:35Z", "en"), "1 hour");
     assert.equal(formatDuration(start, "2026-11-20T14:05:00Z", "en"), "4.1 hours");
     assert.equal(formatDuration(start, "not a time", "en"), null);
   });

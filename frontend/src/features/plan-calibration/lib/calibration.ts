@@ -115,7 +115,7 @@ export function formatDuration(start: string | null, end: string | null, locale:
   const to = end ? Date.parse(end) : now;
   if (Number.isNaN(from) || Number.isNaN(to)) return null;
   const seconds = Math.max(0, Math.round((to - from) / 1000));
-  const [value, unit] =
-    seconds < 60 ? [seconds, "second"] : seconds < 3600 ? [Math.round(seconds / 60), "minute"] : [seconds / 3600, "hour"];
+  const minutes = Math.round(seconds / 60);
+  const [value, unit] = seconds < 60 ? [seconds, "second"] : minutes < 60 ? [minutes, "minute"] : [seconds / 3600, "hour"];
   return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long", maximumFractionDigits: 1 }).format(value);
 }
