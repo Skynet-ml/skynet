@@ -374,18 +374,20 @@ def list_token_prices(model_ids: Iterable[str], *, retry: bool) -> dict[str, Tok
             it reads the in-process listing cache and waits on no retry.
 
     Returns:
-        Each priced model's prices: the live OpenRouter listing's, else
-        LiteLLM's static prices, else the stored listed prices. A model with
-        no price is left out.
+        Each priced model's prices: the downloaded OpenRouter listing's, else
+        LiteLLM's static prices, else the stored listed prices. Both values of
+        ``retry`` use this order, so a capped and an uncapped run price the
+        same model the same way. A model with no price is left out.
     """
     listing = (_listing_prices() if retry else None) or {}
     found: dict[str, TokenPrices] = {}
     for model_id in model_ids:
         if retry:
             listed = listing.get(model_id) or listing.get(model_id.removeprefix("openrouter/"))
-            prices = listed or _static_prices(model_id) or cached_prices(model_id)
+            fetched = listed or cached_prices(model_id, stored=False)
         else:
-            prices = live_prices(model_id) or _static_prices(model_id)
+            fetched = live_prices(model_id, stored=False)
+        prices = fetched or _static_prices(model_id) or cached_prices(model_id)
         if prices is not None:
             found[model_id] = prices
     return found

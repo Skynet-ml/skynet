@@ -345,6 +345,26 @@ def test_list_token_prices_falls_back_to_litellm_when_the_listing_is_down(monkey
     assert listing.calls == 1 + len(pricing.LISTING_RETRY_DELAYS_SECONDS)
 
 
+@pytest.mark.parametrize("retry", [True, False])
+def test_capped_and_uncapped_lookups_use_one_price_order(monkeypatch: pytest.MonkeyPatch, retry: bool) -> None:
+    """Both lookups prefer fetched prices, then LiteLLM, then the stored list, whatever ``retry`` is."""
+    fetched = TokenPrices(prompt=9e-6, completion=9e-5)
+    monkeypatch.setattr(openrouter_prices, "fetch_enabled", True)
+    monkeypatch.setattr(openrouter_prices, "_prices", {"test/fetched": fetched, "test/cheap": fetched})
+    # A fresh cache and a failing download keep both paths on the cached listing.
+    monkeypatch.setattr(openrouter_prices, "_fetched_at", openrouter_prices.time.monotonic())
+    monkeypatch.setattr(openrouter_prices, "_LISTED", {"test/frontier": {"prompt": "1e-6", "completion": "2e-6"}})
+    monkeypatch.setattr(pricing.httpx, "get", _Listing(failures=99))
+    monkeypatch.setattr(pricing.time, "sleep", lambda seconds: None)
+
+    with patch.dict(litellm.model_cost, _FAKE_COSTS, clear=False):
+        found = list_token_prices(["test/fetched", "test/cheap", "test/frontier"], retry=retry)
+
+    assert found["test/fetched"] == fetched
+    assert found["test/cheap"] == fetched
+    assert (found["test/frontier"].prompt, found["test/frontier"].completion) == (5e-6, 3e-5)
+
+
 def test_run_prices_round_trip_and_tolerate_a_missing_snapshot(tmp_path: Path) -> None:
     """A saved snapshot reads back as written; no state directory or no file reads as empty."""
     prices = {"test/a": TokenPrices(prompt=1e-6, completion=5e-6, cache_read=1e-7, cache_write=1.25e-6)}
