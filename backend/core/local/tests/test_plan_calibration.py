@@ -720,8 +720,9 @@ def test_codex_whole_percent_readings_spend_the_point_cap_and_give_no_seed(tmp_p
     plan = ScriptedPlan(cli="codex", inline=True, per_point=300_000.0, start=40.0)
 
     measured = _measure(plan, model="openai/gpt-5.5")
-    rates, _, _ = cli_rates("codex", [measured], plan_calibration.PRIOR_RATIOS["codex"])
+    rates, _, complete = cli_rates("codex", [measured], plan_calibration.PRIOR_RATIOS["codex"])
 
+    assert complete is False
     [entry] = rates
     assert [edge.value for edge in measured.tracks["weekly"].segments[-1]] == [41.0, 42.0]
     assert measured.tracks["weekly"].rise() == plan_calibration.MAX_MODEL_RISE_POINTS
@@ -734,6 +735,19 @@ def test_codex_whole_percent_readings_spend_the_point_cap_and_give_no_seed(tmp_p
     path.parent.mkdir(parents=True)
     write_state(path, {"rates": rates})
     assert seeded_calibration(settings, "codex", "weekly", ["openai/gpt-5.5"]) is None
+
+
+def test_a_rate_with_no_bound_does_not_replace_a_bounded_one() -> None:
+    """A bound of 1 or more allows any true rate, so a saved bounded rate stays; with none saved, it is kept."""
+    precise = {"cli": "claude", "limit": "weekly", "model": "m", "percent_per_million_tokens": 0.5, "error_bound": 0.01}
+    loose = {**precise, "percent_per_million_tokens": 0.9, "error_bound": 1.0}
+    other = {**loose, "model": "n"}
+    total = {"cli": "claude", "limit": "weekly", "model": "t", "percent_per_million_tokens": 0.4}
+
+    merged = plan_calibration._merge_rates([precise, total], [loose, other, {**total, "error_bound": math.inf}])
+
+    assert merged == [precise, total, other]
+    assert plan_calibration._merge_rates([loose], [precise]) == [precise]
 
 
 def test_the_cache_probe_starts_at_the_output_probes_last_edge() -> None:

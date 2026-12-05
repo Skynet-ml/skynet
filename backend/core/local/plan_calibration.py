@@ -1234,7 +1234,7 @@ def cli_rates(
 
     Returns:
         The rates, the fitted ratios, and ``True`` when every limit of every
-        measured model got a rate.
+        measured model got a rate with an error bound below 1.
     """
     edges = [
         ((item.model, limit), (item.model, limit, index), edge)
@@ -1248,7 +1248,7 @@ def cli_rates(
     complete = True
     for item in measured:
         entries = _rate_entries(cli, item, ratios)
-        complete = complete and len(entries) == len(item.limits)
+        complete = complete and sum(map(_bounded, entries)) == len(item.limits)
         rates += entries
     return rates, ratios, complete
 
@@ -1380,6 +1380,31 @@ def recover_stale(settings: Settings) -> bool:
     return True
 
 
+def _bounded(rate: Mapping[str, Any]) -> bool:
+    """Tell whether a rate's error bound excludes some true rates.
+
+    Args:
+        rate: A saved or new rate entry.
+
+    Returns:
+        ``True`` for a finite bound below 1, or no bound (a total rate).
+    """
+    bound = rate.get("error_bound")
+    return bound is None or (math.isfinite(bound) and bound < 1)
+
+
+def _rate_key(rate: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    """Return the ``(cli, limit, model)`` a rate entry belongs to.
+
+    Args:
+        rate: A saved or new rate entry.
+
+    Returns:
+        The key that a newer rate of the same pair replaces.
+    """
+    return rate.get("cli"), rate.get("limit"), rate.get("model")
+
+
 def _merge_rates(old: Sequence[Mapping[str, Any]], new: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Replace old rates with new ones of the same CLI, limit and model.
 
@@ -1388,11 +1413,13 @@ def _merge_rates(old: Sequence[Mapping[str, Any]], new: Sequence[Mapping[str, An
         new: The rates this calibration measured.
 
     Returns:
-        The merged rates; a pair without a new rate keeps its old one.
+        The merged rates; a pair without a new rate keeps its old one, and
+        so does a bounded old rate against a new one with no bound.
     """
-    keys = {(rate["cli"], rate["limit"], rate["model"]) for rate in new}
-    kept = [dict(rate) for rate in old if (rate.get("cli"), rate.get("limit"), rate.get("model")) not in keys]
-    return kept + [dict(rate) for rate in new]
+    keep = {_rate_key(rate) for rate in old if _bounded(rate)}
+    fresh = [dict(rate) for rate in new if _bounded(rate) or _rate_key(rate) not in keep]
+    keys = {_rate_key(rate) for rate in fresh}
+    return [dict(rate) for rate in old if _rate_key(rate) not in keys] + fresh
 
 
 class PlanCalibrator:
