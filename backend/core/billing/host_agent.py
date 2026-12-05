@@ -1036,12 +1036,14 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         stdout: Captured CLI output.
 
     Returns:
-        ``(text, usage, error)``. ``usage`` has ``prompt_tokens``,
-        ``completion_tokens`` and ``model_ms``; ``error`` is the CLI's own
-        failure message, or None.
+        ``(text, usage, error)``. ``usage`` has ``prompt_tokens`` (cache
+        tokens included), ``completion_tokens``, ``model_ms`` and the cache
+        split ``cache_read_tokens``, ``cache_write_5m_tokens`` and
+        ``cache_write_1h_tokens``; ``error`` is the CLI's own failure message,
+        or None.
     """
     text, error = "", None
-    prompt_tokens = completion_tokens = 0
+    prompt_tokens = completion_tokens = cache_read = write_5m = write_1h = 0
     model_ms: int | None = None
     documents = _json_documents(stdout)
     if cli == "codex":
@@ -1054,7 +1056,10 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
                 text = str(item.get("text") or "")
             elif kind == "turn.completed":
                 usage = event.get("usage") or {}
-                prompt_tokens += int(usage.get("input_tokens") or 0)
+                turn_input = int(usage.get("input_tokens") or 0)
+                prompt_tokens += turn_input
+                # input_tokens already counts the cached part; codex reports no cache writes.
+                cache_read += min(int(usage.get("cached_input_tokens") or 0), turn_input)
                 completion_tokens += int(usage.get("output_tokens") or 0)
                 error = None
             elif kind == "turn.failed":
@@ -1071,11 +1076,27 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         prompt_tokens = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0)
         prompt_tokens += int(usage.get("cache_creation_input_tokens") or 0)
         completion_tokens = int(usage.get("output_tokens") or 0)
+        cache_read = int(usage.get("cache_read_input_tokens") or 0)
+        creation = usage.get("cache_creation")
+        creation = creation if isinstance(creation, dict) else {}
+        write_5m = int(creation.get("ephemeral_5m_input_tokens") or 0)
+        write_1h = int(creation.get("ephemeral_1h_input_tokens") or 0)
+        if write_5m + write_1h == 0:
+            # As in cli_runners: the one total counts as 1-hour writes.
+            write_1h = int(usage.get("cache_creation_input_tokens") or 0)
         duration = result.get("duration_api_ms", result.get("duration_ms"))
         model_ms = int(duration) if isinstance(duration, int | float) else None
         if result.get("is_error") or result.get("subtype", "success") != "success":
             error = text or str(result.get("subtype") or "The CLI reported an error.")
-    return text, {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "model_ms": model_ms}, error
+    usage_body = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "model_ms": model_ms,
+        "cache_read_tokens": cache_read,
+        "cache_write_5m_tokens": write_5m,
+        "cache_write_1h_tokens": write_1h,
+    }
+    return text, usage_body, error
 
 
 def _recorded_cap(settings: Settings, cli: str) -> datetime | None:
@@ -1689,6 +1710,7 @@ def bind_host_agent(
             cli=trusted_cli,
             model=model,
             tokens=int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0),
+            usage=usage,
         )
         error = document.get("error") or {}
         status = 200

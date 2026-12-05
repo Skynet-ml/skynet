@@ -1024,3 +1024,4 @@ def test_served_call_reaches_the_plan_share_meter(tmp_path: Path, monkeypatch: p
     assert call["cli"] == "claude"
     assert call["model"] == MODEL
     assert call["tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]
+    assert call["usage"] == usage
