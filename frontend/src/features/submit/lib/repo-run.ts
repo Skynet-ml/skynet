@@ -12,7 +12,6 @@ import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
 import type { BlackboxEngineId, BlackboxRunRequest, BlackboxScorer, ModelConfig } from "@/shared/types/api";
 import type { HardeningJob, HardeningStatus } from "@/shared/types/hardening";
 import { prepareModelConfig } from "./model-config";
-import type { PlanShare } from "./plan-share";
 import { runModels, scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 import {
   envReplaceNames,
@@ -27,8 +26,6 @@ export interface RepoRunOptions {
   username: string;
   tokenSource: "managed" | "byok" | "subscription";
   maxCostCents: number | null;
-  /** A This Mac run's plan shares (`planSharesRequest`); null or absent for none. */
-  planShares?: PlanShare[] | null;
   /** The secrets saved on the account of the run's server, with their approved hosts; never values. */
   savedSecrets?: ReadonlyArray<{ id: string; name: string; allowed_hosts?: string[] }>;
   /** The command the run's ascent.toml names in `[metric] entry`, from the contract check; null for none. */
@@ -497,7 +494,6 @@ export function repoRunRequest(
     username,
     tokenSource,
     maxCostCents,
-    planShares = null,
     savedSecrets = [],
     metricCommand = null,
   }: RepoRunOptions,
@@ -615,7 +611,6 @@ export function repoRunRequest(
     token_source: tokenSource,
     is_private: meta.isPrivate,
     max_cost_cents: maxCostCents ?? undefined,
-    plan_shares: planShares,
   };
 }
 

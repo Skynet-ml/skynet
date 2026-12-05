@@ -173,35 +173,41 @@ export function restoreSavedLimit(saved: SavedLimit, { budget, patchSaved }: Lim
 }
 
 /**
- * The money "No limit" change a run's location needs, or null for none. A
- * This Mac run charges no managed spend, so it forces "No limit" and marks it
- * forced; a Remote run clears only a forced one, so the user's own choice stays.
- * The This Mac Budget step shows no limit card to fill a default, so a
- * cleared forced "No limit" with a limit that was never set gets the default
- * (`limit`). A limit the user cleared stays cleared.
+ * The "No limit" change a run's location needs, or null for none. A This Mac
+ * run bills the user's own plan, so it starts at "No limit" when it opens or
+ * moves to This Mac (`entered`), and marks it forced. The user can then set
+ * a limit at API value (SKY-1144). A Remote run clears only a forced
+ * "No limit", so the user's own choice stays. A cleared forced "No limit"
+ * with a limit that was never set gets the default (`limit`). A limit the
+ * user cleared stays cleared. A limit that a clone or the agent wrote
+ * (`chosen`) is a choice, so the This Mac default does not replace it.
  *
  * Args:
- *   planBudget: The run goes to this Mac and uses the CLI plan shares.
- *   uncapped: The setup's money "No limit".
+ *   localRun: The run goes to this Mac.
+ *   entered: The setup opened on This Mac, or just moved to it.
+ *   uncapped: The setup's "No limit".
  *   forced: The "No limit" was set for This Mac, not by the user.
  *   limit: The setup's spending limit, or null while it is unset.
  *   startingLimit: The default limit the limit card would fill.
  *   limitSeen: The limit had a value at some point since the page loaded.
+ *   chosen: A clone or the agent wrote the setup's limit (`chosenLimit`).
  *
  * Returns:
  *   The new "No limit" and forced flag, with the limit to write when one is
  *   needed, or null for no change.
  */
-export function planBudgetUncapped(
-  planBudget: boolean,
+export function localRunUncapped(
+  localRun: boolean,
+  entered: boolean,
   uncapped: boolean,
   forced: boolean,
   limit: number | null,
   startingLimit: number,
   limitSeen: boolean,
+  chosen = false,
 ): { uncapped: boolean; forced: boolean; limit?: number } | null {
-  if (planBudget && !uncapped) return { uncapped: true, forced: true };
-  if (!planBudget && forced) {
+  if (localRun) return entered && !uncapped && !chosen ? { uncapped: true, forced: true } : null;
+  if (forced) {
     return limit == null && !limitSeen
       ? { uncapped: false, forced: false, limit: startingLimit }
       : { uncapped: false, forced: false };
@@ -210,7 +216,22 @@ export function planBudgetUncapped(
 }
 
 /**
- * Keep the default `planBudgetUncapped` wrote in step with the default limit.
+ * The "No limit" a written limit carries. A limit from a clone or the agent
+ * caps the run, and null means "No limit". It is a choice, never forced, so
+ * it stays when the run moves between This Mac and Remote.
+ *
+ * Args:
+ *   cents: The written limit, or null for "No limit".
+ *
+ * Returns:
+ *   The setup's new "No limit" and forced flag.
+ */
+export function chosenLimit(cents: number | null): { uncapped: boolean; forced: false } {
+  return { uncapped: cents == null, forced: false };
+}
+
+/**
+ * Keep the default `localRunUncapped` wrote in step with the default limit.
  * The hosted floor can load after the switch to Remote, and the limit card
  * does not follow a limit it did not fill, so the written default follows it
  * here until the limit changes in any other way.
@@ -243,13 +264,17 @@ interface KnownBalance {
 
 /**
  * Pick the balance that funds the run: the hosted account's for a Web run,
- * the Mac's own wallet otherwise. Null while that balance is unknown.
+ * the Mac's own wallet otherwise. Null while that balance is unknown. A This
+ * Mac run (`localRun`) bills the user's own plan, so no balance funds it and
+ * nothing holds it for one (SKY-1144).
  */
 export function runBalance(
   runOn: "local" | "hosted",
   local: KnownBalance,
   shown: KnownBalance,
+  localRun = false,
 ): number | null {
+  if (localRun) return null;
   const funding = runOn === "hosted" ? shown : local;
   return funding.available ? funding.totalCents : null;
 }
