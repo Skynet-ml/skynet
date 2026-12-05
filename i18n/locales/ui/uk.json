@@ -3991,7 +3991,7 @@
   "planCalibration.models.label": "Моделі для калібрування",
   "planCalibration.models.default": "типова",
   "planCalibration.models.rate": "Мільйон токенів використовує {percent} ліміту плану.",
-  "planCalibration.models.rateBound": "Мільйон токенів використовує {percent} ліміту плану, з точністю ±{bound}.",
+  "planCalibration.models.rateBound": "Мільйон токенів використовує {percent} ліміту плану. Точність цієї оцінки ±{bound}.",
   "planCalibration.models.cost": "Калібрування витрачає на цю модель до {points} пунктів тижневого плану.",
   "planCalibration.models.none": "Не відкалібровано",
   "planCalibration.inProgressToast": "На цьому Mac триває калібрування плану. Почніть запуск, коли воно закінчиться.",

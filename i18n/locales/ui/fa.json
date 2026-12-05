@@ -3991,7 +3991,7 @@
   "planCalibration.models.label": "مدل‌ها برای کالیبراسیون",
   "planCalibration.models.default": "پیش‌فرض",
   "planCalibration.models.rate": "یک میلیون توکن {percent} از سقف طرح را مصرف می‌کند.",
-  "planCalibration.models.rateBound": "یک میلیون توکن {percent} از سقف طرح را مصرف می‌کند، با خطای ±{bound}.",
+  "planCalibration.models.rateBound": "یک میلیون توکن {percent} از سقف طرح را مصرف می‌کند. خطای این نرخ ±{bound} است.",
   "planCalibration.models.cost": "کالیبراسیون تا {points} امتیاز از طرح هفتگی را برای این مدل مصرف می‌کند.",
   "planCalibration.models.none": "کالیبره نشده",
   "planCalibration.inProgressToast": "یک کالیبره کردن طرح روی این Mac در حال اجراست. پس از پایان آن اجرا را شروع کنید.",

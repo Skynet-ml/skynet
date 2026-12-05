@@ -3991,7 +3991,7 @@
   "planCalibration.models.label": "Modelos a calibrar",
   "planCalibration.models.default": "padrão",
   "planCalibration.models.rate": "Um milhão de tokens usa {percent} do limite do plano.",
-  "planCalibration.models.rateBound": "Um milhão de tokens usa {percent} do limite do plano, dentro de ±{bound}.",
+  "planCalibration.models.rateBound": "Um milhão de tokens usa {percent} do limite do plano. Esta taxa tem precisão de ±{bound}.",
   "planCalibration.models.cost": "Uma calibração usa até {points} pontos do plano semanal neste modelo.",
   "planCalibration.models.none": "Não calibrado",
   "planCalibration.inProgressToast": "Há uma calibração do plano em curso neste Mac. Comece a execução quando ela terminar.",

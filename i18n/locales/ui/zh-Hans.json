@@ -3991,7 +3991,7 @@
   "planCalibration.models.label": "要校准的模型",
   "planCalibration.models.default": "默认",
   "planCalibration.models.rate": "一百万个 token 使用方案限额的 {percent}。",
-  "planCalibration.models.rateBound": "一百万个 token 使用方案限额的 {percent}，误差在 ±{bound} 以内。",
+  "planCalibration.models.rateBound": "一百万个 token 使用方案限额的 {percent}。该比率的误差在 ±{bound} 以内。",
   "planCalibration.models.cost": "一次校准在此模型上最多使用每周方案的 {points} 个点。",
   "planCalibration.models.none": "未校准",
   "planCalibration.inProgressToast": "此 Mac 上正在进行方案校准。请在它结束后开始运行。",

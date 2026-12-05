@@ -3991,7 +3991,7 @@
   "planCalibration.models.label": "보정할 모델",
   "planCalibration.models.default": "기본값",
   "planCalibration.models.rate": "토큰 100만 개가 플랜 한도의 {percent}를 사용합니다.",
-  "planCalibration.models.rateBound": "토큰 100만 개가 플랜 한도의 {percent}를 사용합니다(오차 ±{bound} 이내).",
+  "planCalibration.models.rateBound": "토큰 100만 개가 플랜 한도의 {percent}를 사용합니다. 이 비율의 오차는 ±{bound} 이내입니다.",
   "planCalibration.models.cost": "보정은 이 모델에서 주간 플랜을 최대 {points}포인트 사용합니다.",
   "planCalibration.models.none": "보정되지 않음",
   "planCalibration.inProgressToast": "이 Mac에서 플랜 보정이 진행 중입니다. 끝난 뒤 실행을 시작하세요.",

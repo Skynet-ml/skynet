@@ -3991,7 +3991,7 @@
   "planCalibration.models.label": "النماذج المراد معايرتها",
   "planCalibration.models.default": "افتراضي",
   "planCalibration.models.rate": "مليون رمز يستهلك {percent} من حد الخطة.",
-  "planCalibration.models.rateBound": "مليون رمز يستهلك {percent} من حد الخطة، ضمن ±{bound}.",
+  "planCalibration.models.rateBound": "مليون رمز يستهلك {percent} من حد الخطة. دقة هذا المعدل ±{bound}.",
   "planCalibration.models.cost": "تستهلك المعايرة حتى {points} نقاط من الخطة الأسبوعية على هذا النموذج.",
   "planCalibration.models.none": "غير معاير",
   "planCalibration.inProgressToast": "تعمل معايرة خطة على جهاز Mac هذا. ابدأ التشغيل بعد انتهائها.",

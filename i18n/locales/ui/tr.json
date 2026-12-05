@@ -3991,7 +3991,7 @@
   "planCalibration.models.label": "Kalibre edilecek modeller",
   "planCalibration.models.default": "varsayılan",
   "planCalibration.models.rate": "Bir milyon token plan sınırının {percent} kadarını kullanır.",
-  "planCalibration.models.rateBound": "Bir milyon token plan sınırının {percent} kadarını kullanır, ±{bound} içinde.",
+  "planCalibration.models.rateBound": "Bir milyon token plan sınırının {percent} kadarını kullanır. Bu oranın hata payı ±{bound}.",
   "planCalibration.models.cost": "Bir kalibrasyon bu modelde haftalık planın en fazla {points} puanını kullanır.",
   "planCalibration.models.none": "Kalibre edilmedi",
   "planCalibration.inProgressToast": "Bu Mac'te bir plan kalibrasyonu çalışıyor. Bittikten sonra çalıştırmayı başlatın.",

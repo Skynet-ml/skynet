@@ -10,12 +10,12 @@ them out of the OpenAPI schema.
   quiet mode cancels the active runs and stops the user's CLI sessions. Its
   ``models`` list adds ticked models to each CLI's default model.
 - ``POST /local/plan-calibration/cancel`` stops the calibration and opens the gate.
-
-A calibration runs only when the user starts it (SKY-1141).
 - ``GET /local/plan-calibration/sessions/{pid}/chat`` reads the chat of one
   CLI process that a start would stop. It takes only the pid, never a path.
 - ``POST /local/plan-calibration/sessions/{pid}/open`` opens the chat of one
   Claude process that a start would stop in the Claude app.
+
+A calibration runs only when the user starts it (SKY-1141).
 """
 
 from __future__ import annotations

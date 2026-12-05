@@ -3991,7 +3991,7 @@
   "planCalibration.models.label": "Модели для калибровки",
   "planCalibration.models.default": "по умолчанию",
   "planCalibration.models.rate": "Миллион токенов использует {percent} лимита плана.",
-  "planCalibration.models.rateBound": "Миллион токенов использует {percent} лимита плана, с точностью ±{bound}.",
+  "planCalibration.models.rateBound": "Миллион токенов использует {percent} лимита плана. Точность этой оценки ±{bound}.",
   "planCalibration.models.cost": "Калибровка тратит на эту модель до {points} пунктов недельного плана.",
   "planCalibration.models.none": "Не откалибрована",
   "planCalibration.inProgressToast": "На этом Mac идёт калибровка плана. Начните запуск, когда она закончится.",

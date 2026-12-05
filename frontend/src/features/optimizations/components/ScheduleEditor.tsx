@@ -63,21 +63,16 @@ export function ScheduleEditor({
   value,
   onChange,
   idPrefix,
-  noHourly = false,
 }: {
   value: ScheduleRule;
   onChange: (rule: ScheduleRule) => void;
   idPrefix: string;
-  /** Hide every hourly choice, for a schedule the server refuses to run hourly. */
-  noHourly?: boolean;
 }) {
   const locale = getActiveIntlLocale();
   const preset = presetOf(value, locale);
   const problem = scheduleProblem(value);
   const zones = useMemo(() => timeZoneOptions(value.timezone), [value.timezone]);
   const [customPicked, setCustomPicked] = useState(false);
-  const presets = noHourly ? PRESETS.filter((p) => p !== "hourly") : PRESETS;
-  const frequencies = noHourly ? FREQUENCIES.filter((f) => f !== "hourly") : FREQUENCIES;
 
   const set = (patch: Partial<ScheduleRule>) => onChange({ ...value, ...patch });
   const pickPreset = (next: SchedulePreset) => {
@@ -107,7 +102,7 @@ export function ScheduleEditor({
           size="sm"
           className="hidden w-full sm:grid"
           segmentClassName="px-1"
-          options={presets.map((p) => ({ value: p, label: msg(PRESET_KEYS[p]) }))}
+          options={PRESETS.map((p) => ({ value: p, label: msg(PRESET_KEYS[p]) }))}
         />
         <Select
           value={showCustom ? "custom" : preset}
@@ -120,7 +115,7 @@ export function ScheduleEditor({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {presets.map((p) => (
+            {PRESETS.map((p) => (
               <SelectItem key={p} value={p}>
                 {msg(PRESET_KEYS[p])}
               </SelectItem>
@@ -161,7 +156,7 @@ export function ScheduleEditor({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {frequencies.map((f) => (
+                  {FREQUENCIES.map((f) => (
                     <SelectItem key={f} value={f}>
                       {msg(UNIT_KEYS[f])}
                     </SelectItem>
