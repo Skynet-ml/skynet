@@ -8,8 +8,8 @@ calibration measures the rate on a quiet machine instead:
    processes that the calibrator did not start, and keeps a watchdog on
    them. The run submit, the CLI dispatcher and the host agent refuse new
    work with ``calibration.in_progress`` (:mod:`core.local.calibration_state`).
-2. For each signed-in CLI's default model, the calibrator makes real CLI
-   calls through the CLI dispatcher (SKY-1140):
+2. For each signed-in CLI's default model, and any extra model, the
+   calibrator makes real CLI calls through the CLI dispatcher (SKY-1140):
 
        plan percent = model scale * sum(kind ratio * tokens of that kind)
 
@@ -1471,8 +1471,12 @@ class PlanCalibrator:
             "would_stop": self.would_stop(),
         }
 
-    def start(self) -> None:
+    def start(self, models: Sequence[tuple[str, str]] = ()) -> None:
         """Close the gate and start a calibration in a background thread.
+
+        Args:
+            models: Extra ``(cli, model)`` pairs to measure after each CLI's
+                default model; a CLI that is not signed in is skipped.
 
         Raises:
             CalibrationBusyError: When a calibration already runs.
@@ -1493,7 +1497,7 @@ class PlanCalibrator:
                 write_state(path, state)
             self._cancel = threading.Event()
             self._thread = threading.Thread(
-                target=self._run, args=(run_id, self._cancel), name="plan-calibration", daemon=True
+                target=self._run, args=(run_id, self._cancel, tuple(models)), name="plan-calibration", daemon=True
             )
             self._thread.start()
 
@@ -1569,12 +1573,13 @@ class PlanCalibrator:
             except Exception:
                 logger.warning("Plan calibration: could not cancel run %s", run["id"], exc_info=True)
 
-    def _run(self, run_id: str, cancelled: threading.Event) -> None:
+    def _run(self, run_id: str, cancelled: threading.Event, extra: Sequence[tuple[str, str]] = ()) -> None:
         """Run quiet mode and the measurements, then release quiet mode in every case.
 
         Args:
             run_id: This calibration's id.
             cancelled: Set when the user cancels.
+            extra: Extra ``(cli, model)`` pairs after each CLI's default model.
         """
         status: str = FAILED
         rates: list[dict[str, Any]] = []
@@ -1587,8 +1592,8 @@ class PlanCalibrator:
                 if not pairs:
                     raise CalibrationCallError("no signed-in CLI to calibrate")
                 models: dict[str, list[str]] = {}
-                for cli, model in pairs:
-                    if model not in models.setdefault(cli, []):
+                for cli, model in [*pairs, *extra]:
+                    if any(cli == known for known, _ in pairs) and model not in models.setdefault(cli, []):
                         models[cli].append(model)
                 # The CLI probe takes seconds; a cancel in that time must
                 # leave every run alone.
