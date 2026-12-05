@@ -4,20 +4,12 @@ import { useRef, useState, type ReactNode } from "react";
 import { ClaudeCode } from "@lobehub/icons";
 
 import { cliLabel } from "@/features/local-runtime";
-import {
-  browserTimeZone,
-  defaultRule,
-  describeSchedule,
-  ScheduleEditor,
-  scheduleProblem,
-} from "@/features/optimizations/schedule";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import type { ScheduleRule } from "@/shared/types/continuous";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ChatText, Check, CheckCircle, CircleNotch, Clock, File, Info, PencilSimple, Warning, X } from "@/shared/ui/icons";
+import { ChatText, CheckCircle, CircleNotch, Clock, File, Info, Warning } from "@/shared/ui/icons";
 import { HarnessLogo } from "@/shared/ui/harness-logo";
 import { InfoRows } from "@/shared/ui/info-rows";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -27,7 +19,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import {
   cancelCalibration,
   openCliSession,
-  setCalibrationSchedule,
   startCalibration,
   usePlanCalibration,
 } from "../hooks/use-plan-calibration";
@@ -38,6 +29,8 @@ import {
   formatWhen,
   lastMeasuredAt,
   MODEL_LIMIT_PREFIX,
+  modelRate,
+  type CalibrationModel,
   type CalibrationRate,
   type CalibrationState,
   type CalibrationStatus,
@@ -204,6 +197,76 @@ function ProviderRates({ rates, locale }: { rates: readonly CalibrationRate[]; l
   );
 }
 
+const modelKey = (item: Pick<CalibrationModel, "cli" | "model">) => `${item.cli}:${item.model}`;
+
+/**
+ * The selectable models of each signed-in CLI with a tick each. The default
+ * model is always measured, so its tick is on and locked. A ticked model
+ * shows what a start may spend on it; a measured model shows its rate and
+ * error bound; any other model says it is not calibrated, with no guess.
+ */
+function ModelList({
+  state,
+  ticked,
+  onToggle,
+  locale,
+}: {
+  state: CalibrationState;
+  ticked: ReadonlySet<string>;
+  onToggle: (key: string) => void;
+  locale: string;
+}) {
+  if (state.models.length === 0) return null;
+  return (
+    <ul className="flex flex-col gap-1.5" aria-label={msg("planCalibration.models.label")}>
+      {state.models.map((item) => {
+        const key = modelKey(item);
+        const checked = item.default || ticked.has(key);
+        const rate = modelRate(state.rates, item.cli, item.model);
+        const id = `plan-calibration-model-${key}`;
+        return (
+          <li key={key} className="flex items-start gap-2 text-sm">
+            <input
+              id={id}
+              type="checkbox"
+              className="mt-1 size-4 shrink-0"
+              checked={checked}
+              disabled={item.default}
+              onChange={() => onToggle(key)}
+            />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <label htmlFor={id} className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-muted-foreground">{cliLabel(item.cli)}</span>
+                <bdi dir="ltr" className="min-w-0 truncate font-medium">{item.model}</bdi>
+                {item.default && (
+                  <span className="text-xs text-muted-foreground">{msg("planCalibration.models.default")}</span>
+                )}
+              </label>
+              {rate && (
+                <span className="text-xs text-muted-foreground">
+                  {rate.error_bound === undefined
+                    ? msg("planCalibration.models.rate", { percent: formatRatePercent(rate.percent_per_million_tokens, locale) })
+                    : msg("planCalibration.models.rateBound", {
+                      percent: formatRatePercent(rate.percent_per_million_tokens, locale),
+                      bound: formatRatePercent(rate.error_bound * 100, locale),
+                    })}
+                </span>
+              )}
+              {checked ? (
+                <span className="text-xs text-muted-foreground">
+                  {msg("planCalibration.models.cost", { points: state.max_points_per_model.toLocaleString(locale) })}
+                </span>
+              ) : (
+                !rate && <span className="text-xs text-muted-foreground">{msg("planCalibration.models.none")}</span>
+              )}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** What a start stops on this Mac: a card for each CLI process and a plain row for each Skynet run. */
 function StopList({ stops }: { stops: readonly CalibrationStop[] }) {
   if (stops.length === 0) {
@@ -235,28 +298,26 @@ export function PlanCalibrationView({
   onRefresh,
   onStart,
   onCancel,
-  onSchedule,
 }: {
   state: CalibrationState | null;
   failed: boolean;
   /** Reads the state again; null when the read fails. */
   onRefresh: () => Promise<CalibrationState | null>;
-  onStart: () => Promise<"started" | "busy" | "error">;
+  /** Starts a calibration of the default models and the ticked `models`. */
+  onStart: (models: Array<Pick<CalibrationModel, "cli" | "model">>) => Promise<"started" | "busy" | "error">;
   onCancel: () => Promise<boolean>;
-  onSchedule: (rule: ScheduleRule | null) => Promise<boolean>;
 }) {
   const locale = getActiveIntlLocale();
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
-  // The rule being edited; null while the schedule only shows.
-  const [editing, setEditing] = useState<ScheduleRule | null>(null);
+  // The ticked models besides the defaults, as `cli:model` keys.
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const running = state?.status === "running";
   const result = state ? RESULT_KEYS[state.status] : undefined;
   // A run that a restart stopped has no finish time, so the card shows when it started and no length.
   const lastTime = formatWhen(state?.finished_at ?? (running ? null : (state?.started_at ?? null)), locale);
   const startedTime = formatWhen(state?.started_at ?? null, locale);
-  const nextTime = formatWhen(state?.next_run_at ?? null, locale);
   const measuredOn = formatDate(lastMeasuredAt(state?.rates ?? []), locale);
   // While running there is no finish time, so the poll's re-render moves the elapsed time on.
   const took = formatDuration(state?.started_at ?? null, running ? null : (state?.finished_at ?? null), locale);
@@ -270,13 +331,20 @@ export function PlanCalibrationView({
     return ok;
   };
 
-  const saveSchedule = async (rule: ScheduleRule | null) => {
-    if (await act(() => onSchedule(rule), "planCalibration.schedule.failed")) setEditing(null);
-  };
+  const toggle = (key: string) =>
+    setTicked((old) => {
+      const next = new Set(old);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
 
   const start = () =>
     act(async () => {
-      const outcome = await onStart();
+      // A model that left the list since the tick is not sent.
+      const models = (state?.models ?? [])
+        .filter((item) => !item.default && ticked.has(modelKey(item)))
+        .map(({ cli, model }) => ({ cli, model }));
+      const outcome = await onStart(models);
       setConfirming(false);
       // Another start won the race: the poll shows that one running.
       return outcome !== "error";
@@ -284,7 +352,7 @@ export function PlanCalibrationView({
 
   // The card does not poll while idle, and a start stops every listed
   // session, so the confirm shows a list read on this press. A calibration
-  // that started since the last read (a scheduled one) gets no confirm.
+  // that started since the last read gets no confirm.
   const review = () =>
     act(async () => {
       const fresh = await onRefresh();
@@ -359,82 +427,11 @@ export function PlanCalibrationView({
 
       {state && !running && (
         <div className="flex flex-col gap-3 border-t border-border/60 pt-4">
+          <ModelList state={state} ticked={ticked} onToggle={toggle} locale={locale} />
           <StopList stops={state.would_stop} />
           <Button className="w-full" disabled={pending} onClick={() => void review()}>
             {msg("planCalibration.start")}
           </Button>
-        </div>
-      )}
-
-      {state && (
-        <div className="flex flex-col gap-2 border-t border-border/60 pt-4">
-          <div className="flex items-center gap-1.5">
-            <p className="text-sm font-medium">
-              {msg("planCalibration.schedule.label")}
-            </p>
-            <InfoTip label={msg("planCalibration.schedule.about")} className="max-w-64 text-center">
-              {msg("planCalibration.schedule.note")}
-            </InfoTip>
-            {editing === null && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="ms-auto"
-                    disabled={pending}
-                    onClick={() => setEditing(state.schedule ?? defaultRule(browserTimeZone()))}
-                    aria-label={msg("continuous_tab.schedule.edit")}
-                  >
-                    <PencilSimple className="size-4" aria-hidden />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{msg("continuous_tab.schedule.edit")}</TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-          {editing === null ? (
-            <>
-              <p className="text-sm text-muted-foreground">
-                {state.schedule ? describeSchedule(state.schedule) : msg("planCalibration.schedule.off")}
-              </p>
-              {state.schedule && nextTime && (
-                <p className="text-xs text-muted-foreground">{msg("planCalibration.schedule.next", { time: nextTime })}</p>
-              )}
-            </>
-          ) : (
-            <div className="space-y-4 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
-              <ScheduleEditor value={editing} onChange={setEditing} idPrefix="calibration-schedule" noHourly />
-              <div className="flex w-full max-w-xl flex-col gap-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    variant="outline"
-                    size="icon-sm"
-                    className="w-full"
-                    aria-label={msg("continuous_tab.schedule.cancel")}
-                    disabled={pending}
-                    onClick={() => setEditing(null)}
-                  >
-                    <X className="size-4" aria-hidden />
-                  </Button>
-                  <Button
-                    size="icon-sm"
-                    className="w-full"
-                    aria-label={msg("continuous_tab.schedule.save")}
-                    disabled={pending || scheduleProblem(editing) != null}
-                    onClick={() => void saveSchedule(editing)}
-                  >
-                    <Check className="size-4" aria-hidden />
-                  </Button>
-                </div>
-                {state.schedule && (
-                  <Button variant="ghost" size="sm" disabled={pending} onClick={() => void saveSchedule(null)}>
-                    {msg("planCalibration.schedule.turnOff")}
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -481,9 +478,8 @@ export function PlanCalibrationCard() {
       state={state}
       failed={failed}
       onRefresh={reload}
-      onStart={() => then(startCalibration())}
+      onStart={(models) => then(startCalibration(models))}
       onCancel={() => then(cancelCalibration())}
-      onSchedule={(rule) => then(setCalibrationSchedule(rule))}
     />
   );
 }

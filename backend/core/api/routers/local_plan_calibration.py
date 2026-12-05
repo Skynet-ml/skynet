@@ -1,16 +1,17 @@
-"""Let the Mac app run and schedule the pre-run plan calibration. [INTERNAL]
+"""Let the Mac app run the pre-run plan calibration. [INTERNAL]
 
 All routes exist only in local mode. Hosted deployments answer 404 and leave
 them out of the OpenAPI schema.
 
-- ``GET /local/plan-calibration`` shows the status, the saved rates, the
-  schedule and a live preview of what quiet mode would stop.
+- ``GET /local/plan-calibration`` shows the status, the saved rates and kind
+  ratios, the models a start can measure and a live preview of what quiet
+  mode would stop.
 - ``POST /local/plan-calibration/start`` needs ``{"confirm": true}``, because
-  quiet mode cancels the active runs and stops the user's CLI sessions.
+  quiet mode cancels the active runs and stops the user's CLI sessions. Its
+  ``models`` list adds ticked models to each CLI's default model.
 - ``POST /local/plan-calibration/cancel`` stops the calibration and opens the gate.
-- ``PUT /local/plan-calibration/schedule`` stores the repeat rule, the same rule
-  that scheduled optimization reruns use. Setting
-  it is the user's consent to the scheduled calibrations.
+
+A calibration runs only when the user starts it (SKY-1141).
 - ``GET /local/plan-calibration/sessions/{pid}/chat`` reads the chat of one
   CLI process that a start would stop. It takes only the pid, never a path.
 - ``POST /local/plan-calibration/sessions/{pid}/open`` opens the chat of one
@@ -24,18 +25,18 @@ from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from ...config import settings
 from ...constants import PAYLOAD_OVERVIEW_NAME
 from ...local.calibration_state import IN_PROGRESS_KEY
+from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_sessions import CliSessions
 from ...local.plan_calibration import (
     CalibrationBusyError,
     CalibrationDeps,
     PlanCalibrator,
 )
-from ...worker.continuous_schedule import ScheduleRule
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import parse_overview
 from ..errors import DomainError
@@ -47,35 +48,36 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 _ACTIVE_RUN_STATUSES = ("pending", "validating", "running")
 
 
-# The body of ``POST /local/plan-calibration/start``; ``confirm`` must be true.
-class StartCalibrationRequest(BaseModel):
-    confirm: Literal[True]
+# One ticked model: a CLI and a model slug from that CLI's catalog.
+class CalibrationModel(BaseModel):
+    cli: str
+    model: str
 
-
-# The body of ``PUT /local/plan-calibration/schedule``; ``null`` stops the schedule.
-class CalibrationScheduleRequest(BaseModel):
-    schedule: ScheduleRule | None
-
-    @field_validator("schedule")
+    @field_validator("model")
     @classmethod
-    def _at_most_daily(cls, rule: ScheduleRule | None) -> ScheduleRule | None:
-        """Refuse an hourly rule.
-
-        A Codex pair can take three hours, so an hourly rule would start quiet
-        mode again and again and spend the plan on calibration.
+    def _known_model(cls, model: str, info: ValidationInfo) -> str:
+        """Refuse a model that is not in the CLI's model catalog.
 
         Args:
-            rule: The requested rule, or ``None``.
+            model: The requested model slug.
+            info: The validation context with the already checked ``cli``.
 
         Returns:
-            The rule unchanged.
+            The model unchanged.
 
         Raises:
-            ValueError: The rule repeats every hour.
+            ValueError: The CLI or the model is unknown.
         """
-        if rule is not None and rule.frequency == "hourly":
-            raise ValueError("A calibration repeats at most once a day.")
-        return rule
+        if model not in CLI_MODELS.get(info.data.get("cli"), {}):
+            raise ValueError("Unknown CLI model.")
+        return model
+
+
+# The body of ``POST /local/plan-calibration/start``; ``confirm`` must be true.
+# ``models`` are the ticked models; each signed-in CLI's default model is always measured.
+class StartCalibrationRequest(BaseModel):
+    confirm: Literal[True]
+    models: list[CalibrationModel] = Field(default_factory=list)
 
 
 class JobStoreRuns:
@@ -147,13 +149,13 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
         calibrator: The app's calibrator.
 
     Returns:
-        A FastAPI ``APIRouter`` with the six ``/local/plan-calibration`` routes.
+        A FastAPI ``APIRouter`` with the five ``/local/plan-calibration`` routes.
     """
     router = APIRouter(dependencies=[Depends(require_local_mode)])
 
     @router.get("/local/plan-calibration", include_in_schema=False)
     def calibration_status(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Show the calibration status, rates, schedule and quiet-mode preview.
+        """Show the calibration status, rates, kind ratios, models and quiet-mode preview.
 
         Args:
             user: The signed-in local user.
@@ -166,10 +168,11 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
 
     @router.post("/local/plan-calibration/start", include_in_schema=False, status_code=202)
     def start_calibration(body: StartCalibrationRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Start a calibration after the user confirmed what quiet mode stops.
+        """Start a calibration of the ticked models after the user confirmed what quiet mode stops.
 
         Args:
-            body: ``{"confirm": true}``.
+            body: ``{"confirm": true, "models": [{"cli", "model"}]}``; an
+                unknown model fails validation with 422.
             user: The signed-in local user.
 
         Returns:
@@ -178,9 +181,9 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
         Raises:
             DomainError: 409 ``calibration.in_progress`` when one already runs.
         """
-        del body, user
+        del user
         try:
-            calibrator.start()
+            calibrator.start([(item.cli, item.model) for item in body.models])
         except CalibrationBusyError as error:
             raise DomainError(IN_PROGRESS_KEY, status=409) from error
         return calibrator.status()
@@ -197,21 +200,6 @@ def create_local_plan_calibration_router(*, calibrator: PlanCalibrator) -> APIRo
         """
         del user
         calibrator.cancel()
-        return calibrator.status()
-
-    @router.put("/local/plan-calibration/schedule", include_in_schema=False)
-    def set_calibration_schedule(body: CalibrationScheduleRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Store when a calibration repeats.
-
-        Args:
-            body: ``{"schedule": <the optimization rerun rule> | null}``.
-            user: The signed-in local user.
-
-        Returns:
-            The status document with the new ``next_run_at``.
-        """
-        del user
-        calibrator.set_schedule(body.schedule)
         return calibrator.status()
 
     @router.get("/local/plan-calibration/sessions/{pid}/chat", include_in_schema=False)

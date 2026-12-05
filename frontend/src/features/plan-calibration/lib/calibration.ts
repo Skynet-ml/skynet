@@ -1,5 +1,4 @@
 import type { MessageKey } from "@/shared/lib/messages";
-import type { ScheduleRule } from "@/shared/types/continuous";
 
 export type CalibrationStatus = "idle" | "running" | "done" | "inconclusive" | "failed";
 
@@ -11,6 +10,19 @@ export interface CalibrationRate {
   model: string;
   percent_per_million_tokens: number;
   measured_at: string;
+  /** How the rate was fitted; `kinds` fits each token kind's ratio. */
+  method?: string;
+  /** The relative error bound of the rate, as a fraction (0.1 is ±10%). */
+  error_bound?: number;
+  /** The plan percent points the calibration spent on this model. */
+  points_spent?: number;
+}
+
+/** A model the card lists; `default` is the CLI's default model, which every calibration measures. */
+export interface CalibrationModel {
+  cli: "codex" | "claude";
+  model: string;
+  default: boolean;
 }
 
 /** The chat of a CLI process a calibration stops, as its card shows it. */
@@ -63,10 +75,13 @@ export interface CalibrationState {
   status: CalibrationStatus;
   started_at: string | null;
   finished_at: string | null;
-  /** The repeat rule, the same rule that optimization reruns use; `null` is off. */
-  schedule: ScheduleRule | null;
-  next_run_at: string | null;
   rates: CalibrationRate[];
+  /** Each CLI's fitted ratio for each token kind. */
+  kind_ratios: Record<string, Record<string, number>>;
+  /** The selectable models of each signed-in CLI, the default first. */
+  models: CalibrationModel[];
+  /** The most plan percent points a calibration spends on one model. */
+  max_points_per_model: number;
   would_stop: CalibrationStop[];
 }
 
@@ -90,6 +105,12 @@ export function lastMeasuredAt(rates: readonly CalibrationRate[]): string | null
 /** Format a percent of a limit with up to two decimals, as `0.35%`. */
 export function formatRatePercent(value: number, locale: string): string {
   return new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 2 }).format(value / 100);
+}
+
+/** The rate to show for one model: its weekly rate, else its first; `null` when it has none. */
+export function modelRate(rates: readonly CalibrationRate[], cli: string, model: string): CalibrationRate | null {
+  const own = rates.filter((rate) => rate.cli === cli && rate.model === model);
+  return own.find((rate) => rate.limit === "weekly") ?? own[0] ?? null;
 }
 
 /** Format a backend ISO time as a date and time, or `null` when it does not parse. */
