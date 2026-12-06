@@ -19,8 +19,17 @@ registerHooks({
 });
 
 const { WIZARD_V2_STEPS, emptyRepoDraft, initialWizardV2State, wizardSteps } = await import("./wizard-v2.ts");
-const { decodeWizardSession, encodeWizardSession, offersLeftSetup, setupWorthKeeping } =
-  await import("./session-state.ts");
+const {
+  WIZARD_HARDENING_KEY,
+  WIZARD_SCREEN_KEY,
+  claimWizardView,
+  decodeWizardSession,
+  encodeWizardSession,
+  keepSessionValue,
+  offersLeftSetup,
+  readSessionValue,
+  setupWorthKeeping,
+} = await import("./session-state.ts");
 
 const STEPS = WIZARD_V2_STEPS as readonly string[];
 
@@ -380,4 +389,36 @@ test("the left setup is offered only when no clone or readable tab setup takes i
   assert.equal(offersLeftSetup({ ...base, tab: otherAccount }), true);
   assert.equal(offersLeftSetup({ ...base, leftReadable: false }), false);
   assert.equal(offersLeftSetup({ ...base, tab, leftReadable: false }), false);
+});
+
+test("a chat switch drops the last chat's hardening draft id and screen", () => {
+  const store = new Map<string, string>();
+  const sessionStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => void store.set(key, value),
+    removeItem: (key: string) => void store.delete(key),
+  };
+  const had = "window" in globalThis;
+  Object.assign(globalThis, { window: { sessionStorage } });
+  try {
+    claimWizardView("chat-a");
+    keepSessionValue(WIZARD_HARDENING_KEY, "draft-a");
+    keepSessionValue(WIZARD_SCREEN_KEY, "metric");
+    // A reload of chat A keeps its view.
+    claimWizardView("chat-a");
+    assert.equal(readSessionValue(WIZARD_HARDENING_KEY), "draft-a");
+    claimWizardView("chat-b");
+    assert.equal(readSessionValue(WIZARD_HARDENING_KEY), null);
+    assert.equal(readSessionValue(WIZARD_SCREEN_KEY), null);
+    // A new chat starts clean, and keeps its own view when it gets its id.
+    keepSessionValue(WIZARD_HARDENING_KEY, "draft-b");
+    claimWizardView(null);
+    assert.equal(readSessionValue(WIZARD_HARDENING_KEY), null);
+    keepSessionValue(WIZARD_HARDENING_KEY, "draft-new");
+    claimWizardView("chat-c", true);
+    claimWizardView("chat-c");
+    assert.equal(readSessionValue(WIZARD_HARDENING_KEY), "draft-new");
+  } finally {
+    if (!had) delete (globalThis as { window?: unknown }).window;
+  }
 });

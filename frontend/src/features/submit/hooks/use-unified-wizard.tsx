@@ -104,6 +104,7 @@ import {
   WIZARD_HARDENING_KEY,
   WIZARD_SESSION_KEY,
   WIZARD_VIEW_KEYS,
+  claimWizardView,
   readSessionValue,
 } from "../lib/session-state";
 import { scorerCallsModel } from "../lib/scorer-dependencies";
@@ -588,6 +589,15 @@ export function WizardV2Provider({
   );
   // The user or the agent changed the setup; automatic changes do not count.
   const editedRef = useRef(false);
+  // In the first render, before the screens read the view keys: another
+  // chat's hardening job and screen must not show, or launch, here.
+  useState(() => claimWizardView(conversationId));
+  const viewChatRef = useRef(conversationId);
+  useEffect(() => {
+    if (viewChatRef.current === conversationId) return;
+    claimWizardView(conversationId, viewChatRef.current === null);
+    viewChatRef.current = conversationId;
+  }, [conversationId]);
   const router = useRouter();
   const { data: session } = useSession();
   const guided = level === "guided";

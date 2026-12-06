@@ -40,7 +40,13 @@ after(() => dom.window.close());
 
 const ACCOUNT = "ada";
 const AGENT = "agent:turn";
-const FAST: ChatDraftTiming = { saveDelayMs: 20, saveRetryMs: 5, openRetryMs: 5, removeRetryMs: 5 };
+const FAST: ChatDraftTiming = {
+  saveDelayMs: 20,
+  saveRetryMs: 5,
+  openRetryMs: 5,
+  removeRetryMs: 5,
+  callTimeoutMs: 1000,
+};
 // Only a flush can send a save before this wait ends.
 const SLOW: ChatDraftTiming = { ...FAST, saveDelayMs: 60_000 };
 
@@ -67,12 +73,17 @@ class FakeServer {
     return { revision, changed, draft };
   }
   /** Write a draft as another writer (the agent) does. */
-  seed(chat: string, objective: string) {
-    const draft = chatDraftOf(ACCOUNT, named(initialWizardV2State(), objective));
+  seed(chat: string, objective: string, name?: string) {
+    const state = named(initialWizardV2State(), objective);
+    if (name !== undefined) state.meta = { ...state.meta, name };
+    const draft = chatDraftOf(ACCOUNT, state);
     this.rows.set(chat, { revision: this.row(chat).revision + 1, draft });
   }
   objective(chat: string) {
     return chatDraftState(ACCOUNT, this.row(chat).draft)?.task.objective;
+  }
+  name(chat: string) {
+    return chatDraftState(ACCOUNT, this.row(chat).draft)?.meta.name;
   }
   check(chat: string, writer: string) {
     const holder = this.holder.get(chat);
@@ -305,6 +316,55 @@ void test("a failed save tries again, and stops with a status until the next edi
   await page.edit("network back");
   await waitFor(() => server.objective("chat-a") === "network back", "next edit saved");
   await waitFor(() => !page.now.draft.saveFailed, "status cleared");
+  await page.unmount();
+});
+
+void test("a new edit after failed saves gets all its tries again", async () => {
+  const server = new FakeServer();
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  server.failPuts = SETUP_SAVE_TRIES;
+  await page.edit("network down");
+  await waitFor(() => page.now.draft.saveFailed, "save failed status");
+  // The next edit meets drops too, but fewer than a full set of tries.
+  server.tries = 0;
+  server.failPuts = SETUP_SAVE_TRIES - 1;
+  await page.edit("flaky network");
+  await waitFor(() => server.objective("chat-a") === "flaky network", "saved on the last try");
+  assert.equal(server.tries, SETUP_SAVE_TRIES);
+  assert.equal(page.now.draft.saveFailed, false);
+  await page.unmount();
+});
+
+void test("a closing page sends a body too large for keepalive as a normal request", async () => {
+  const server = new FakeServer();
+  const page = await mount(server, "chat-a", { timing: SLOW });
+  await waitFor(() => page.now.draft.synced, "synced");
+  const big = "x".repeat(60_000);
+  await page.edit(big);
+  await React.act(async () => {
+    window.dispatchEvent(new window.Event("pagehide"));
+  });
+  await waitFor(() => server.objective("chat-a") === big, "pagehide flush");
+  assert.equal(server.puts.at(-1)?.keepalive, false);
+  await page.unmount();
+});
+
+void test("an edit during an existing chat's slow first load keeps the chat's other fields", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "chat A setup", "chat A name");
+  server.failLock = true;
+  const page = await mount(server, "chat-a");
+  await settle(30);
+  assert.equal(page.now.draft.synced, false);
+  // The agent writes the objective while the near-blank page still loads.
+  await page.show({ chat: "chat-a", pulse: 1 });
+  server.failLock = false;
+  await waitFor(() => page.now.draft.synced, "synced");
+  assert.equal(page.now.state.task.objective, "pulse 1");
+  assert.equal(page.now.state.meta.name, "chat A name");
+  await waitFor(() => server.objective("chat-a") === "pulse 1", "edit saved");
+  assert.equal(server.name("chat-a"), "chat A name");
   await page.unmount();
 });
 

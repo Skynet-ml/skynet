@@ -662,6 +662,16 @@ export function ChatSetup({ launches, onLaunched }: { launches: number; onLaunch
     start?.();
     void submit();
   }, [launches, syncing, onLaunched, submit, start]);
+  // The chat's draft may still arrive, so "no setup yet" would be wrong until the load ends.
+  if (chat && !shown && syncing)
+    return (
+      <p
+        role="status"
+        className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground"
+      >
+        {msg("submit.setup_tab.loading")}
+      </p>
+    );
   if (!chat || !shown)
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">

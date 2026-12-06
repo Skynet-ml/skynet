@@ -3532,6 +3532,7 @@ export const setupDraftApi = {
     baseRevision: number,
     mark: SetupDraftSaveMark,
     keepalive = false,
+    signal?: AbortSignal,
   ) => {
     const params = new URLSearchParams({
       conversation_id: conversationId,
@@ -3544,20 +3545,25 @@ export const setupDraftApi = {
       method: "PUT",
       body: JSON.stringify(draft),
       keepalive,
+      signal,
     });
   },
-  delete: (conversationId: string, revision: number, writer: string) => {
+  delete: (conversationId: string, revision: number, writer: string, signal?: AbortSignal) => {
     const params = new URLSearchParams({
       conversation_id: conversationId,
       revision: String(revision),
       writer,
     });
-    return request<ServerSetupDraftSlot>(`/wizard/setup-draft?${params}`, { method: "DELETE" });
+    return request<ServerSetupDraftSlot>(`/wizard/setup-draft?${params}`, {
+      method: "DELETE",
+      signal,
+    });
   },
-  lock: (conversationId: string, writer: string, takeOver = false) =>
+  lock: (conversationId: string, writer: string, takeOver = false, signal?: AbortSignal) =>
     request<SetupDraftLock>("/wizard/setup-draft/lock", {
       method: "POST",
       body: JSON.stringify({ conversation_id: conversationId, writer, take_over: takeOver }),
+      signal,
     }),
 };
 

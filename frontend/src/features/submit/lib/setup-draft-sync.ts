@@ -17,13 +17,32 @@ export interface ChatDraftServer {
     baseRevision: number,
     mark: SetupDraftSaveMark,
     keepalive?: boolean,
+    signal?: AbortSignal,
   ) => Promise<ServerSetupDraftSlot>;
-  delete: (conversationId: string, revision: number, writer: string) => Promise<ServerSetupDraftSlot>;
-  lock: (conversationId: string, writer: string, takeOver?: boolean) => Promise<SetupDraftLock>;
+  delete: (
+    conversationId: string,
+    revision: number,
+    writer: string,
+    signal?: AbortSignal,
+  ) => Promise<ServerSetupDraftSlot>;
+  lock: (
+    conversationId: string,
+    writer: string,
+    takeOver?: boolean,
+    signal?: AbortSignal,
+  ) => Promise<SetupDraftLock>;
 }
 
 /** A change waits this long for the next one before it saves. */
 export const SETUP_DRAFT_SAVE_DELAY_MS = 1500;
+/**
+ * How long a draft call (read, save, delete, lease) may take before it fails.
+ * A hung call would otherwise hold the queue, so no later save, launch check
+ * or delete could run.
+ */
+export const SETUP_DRAFT_WRITE_TIMEOUT_MS = 10_000;
+// Browsers refuse a keepalive request body over 64 KiB; this leaves room for headers.
+const KEEPALIVE_MAX_BYTES = 48 * 1024;
 /** The page renews its edit lease this often while it is visible; the server lease lasts 30 s. */
 export const SETUP_LOCK_RENEW_MS = 10_000;
 
@@ -99,6 +118,64 @@ export function draftReadOnly(draft: {
 }
 
 /** The error code of a write from a page that does not hold the edit lease. */
+/**
+ * Whether a request body is small enough to send with keepalive.
+ *
+ * Args:
+ *   body: The JSON body.
+ *
+ * Returns:
+ *   True when its UTF-8 size is within the keepalive limit.
+ */
+export function fitsKeepalive(body: string): boolean {
+  return new TextEncoder().encode(body).length <= KEEPALIVE_MAX_BYTES;
+}
+
+/**
+ * Run a server call that fails and cancels itself after ``ms``, or when
+ * ``outer`` aborts.
+ *
+ * Args:
+ *   start: Starts the call with the signal it must honour.
+ *   ms: The time limit.
+ *   outer: The caller's own abort signal.
+ *
+ * Returns:
+ *   The call's result.
+ */
+function withTimeout<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  outer?: AbortSignal,
+): Promise<T> {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  outer?.addEventListener("abort", stop);
+  if (outer?.aborted) stop();
+  const call = start(controller.signal);
+  return new Promise<T>((resolve, reject) => {
+    // The timer rejects even when the call ignores the signal, so no caller waits for ever.
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("setup draft call timed out"));
+    }, ms);
+    const end = () => {
+      clearTimeout(timer);
+      outer?.removeEventListener("abort", stop);
+    };
+    call.then(
+      (value) => {
+        end();
+        resolve(value);
+      },
+      (err: unknown) => {
+        end();
+        reject(err);
+      },
+    );
+  });
+}
+
 export const SETUP_DRAFT_LOCKED_CODE = "wizard.setup_draft.locked";
 
 /**
@@ -214,11 +291,16 @@ export function lockView(lock: SetupDraftLock): LockView {
  * What the page shows after the chat's first load, and the state the server
  * holds from it. Automatic changes (default models, a saved limit) are not
  * edits: without an edit the server's draft wins, and no draft means no save.
+ * An edit made while the load ran (an agent pulse, a staged table) joins the
+ * server's draft field by field. Only a setup made before the chat existed
+ * (`clean` is null) saves over the server's draft whole.
  *
  * Args:
  *   server: The chat's draft, or null when it has none.
  *   edited: The user or the agent changed the setup before the load ended.
  *   local: The state on screen.
+ *   clean: The state on screen before the first edit, or null when the
+ *     setup began before the chat had an id.
  *
  * Returns:
  *   `load`: the state to show, or null to keep the screen. `saved`: the
@@ -228,9 +310,11 @@ export function openedDraft(
   server: WizardV2State | null,
   edited: boolean,
   local: WizardV2State,
+  clean: WizardV2State | null,
 ): { load: WizardV2State | null; saved: WizardV2State | null } {
-  if (edited) return { load: null, saved: server };
-  return { load: server, saved: server ?? local };
+  if (!edited) return { load: server, saved: server ?? local };
+  if (!server || !clean) return { load: null, saved: server };
+  return { load: keepUnsent(server, clean, local), saved: server };
 }
 
 /**
@@ -290,6 +374,7 @@ export class ChatDraftSync {
   private readonly account: string;
   readonly writer: string;
   private readonly removeRetryMs: number;
+  private readonly timeoutMs: number;
 
   /**
    * Args:
@@ -298,6 +383,7 @@ export class ChatDraftSync {
    *   account: The signed-in account.
    *   writer: This page's id; a new random id by default.
    *   removeRetryMs: The wait before a delete that met an agent's lease tries again.
+   *   timeoutMs: The time limit of each server call.
    */
   constructor(
     server: ChatDraftServer,
@@ -305,12 +391,18 @@ export class ChatDraftSync {
     account: string,
     writer: string = newPageWriter(),
     removeRetryMs: number = SETUP_REMOVE_RETRY_MS,
+    timeoutMs: number = SETUP_DRAFT_WRITE_TIMEOUT_MS,
   ) {
     this.server = server;
     this.conversationId = conversationId;
     this.account = account;
     this.writer = writer;
     this.removeRetryMs = removeRetryMs;
+    this.timeoutMs = timeoutMs;
+  }
+
+  private call<T>(start: (signal: AbortSignal) => Promise<T>, outer?: AbortSignal): Promise<T> {
+    return withTimeout(start, this.timeoutMs, outer);
   }
 
   /**
@@ -323,7 +415,7 @@ export class ChatDraftSync {
    *   The draft's state, or null when the chat has none.
    */
   async load(signal?: AbortSignal): Promise<WizardV2State | null> {
-    const slot = await this.server.get(this.conversationId, signal);
+    const slot = await this.call((s) => this.server.get(this.conversationId, s), signal);
     const state = chatDraftState(this.account, slot.draft);
     this.revision = slot.revision;
     this.sent = state;
@@ -357,12 +449,12 @@ export class ChatDraftSync {
     if (this.lock !== null && this.lock !== "edit") return "locked";
     this.seq += 1;
     try {
-      const slot = await this.server.put(
-        this.conversationId,
-        chatDraftOf(this.account, state),
-        this.revision,
-        { writer: this.writer, seq: this.seq },
-        keepalive,
+      const draft = chatDraftOf(this.account, state);
+      // A body too large for keepalive goes as a normal request, which the closing page may not outlive.
+      const outlivesPage = keepalive && fitsKeepalive(JSON.stringify(draft));
+      const mark = { writer: this.writer, seq: this.seq };
+      const slot = await this.call((s) =>
+        this.server.put(this.conversationId, draft, this.revision, mark, outlivesPage, s),
       );
       if (!slot.changed) {
         this.stale = true;
@@ -418,8 +510,10 @@ export class ChatDraftSync {
   private async deleteDraft(): Promise<boolean> {
     for (let tries = 1; ; tries++) {
       try {
-        this.revision = (await this.server.get(this.conversationId)).revision;
-        const slot = await this.server.delete(this.conversationId, this.revision, this.writer);
+        this.revision = (await this.call((s) => this.server.get(this.conversationId, s))).revision;
+        const slot = await this.call((s) =>
+          this.server.delete(this.conversationId, this.revision, this.writer, s),
+        );
         this.revision = slot.revision;
         this.sent = null;
         return slot.changed;
@@ -440,7 +534,9 @@ export class ChatDraftSync {
    *   Who may edit now.
    */
   async renew(takeOver = false): Promise<LockView> {
-    this.lock = lockView(await this.server.lock(this.conversationId, this.writer, takeOver));
+    this.lock = lockView(
+      await this.call((s) => this.server.lock(this.conversationId, this.writer, takeOver, s)),
+    );
     return this.lock;
   }
 }

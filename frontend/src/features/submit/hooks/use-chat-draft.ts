@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import {
   ChatDraftSync,
   SETUP_DRAFT_SAVE_DELAY_MS,
+  SETUP_DRAFT_WRITE_TIMEOUT_MS,
   SETUP_LOCK_RENEW_MS,
   SETUP_OPEN_RETRY_MS,
   SETUP_REMOVE_RETRY_MS,
@@ -24,6 +25,8 @@ export interface ChatDraftTiming {
   saveRetryMs: number;
   openRetryMs: number;
   removeRetryMs: number;
+  /** The time limit of each server call. */
+  callTimeoutMs: number;
 }
 
 const TIMING: ChatDraftTiming = {
@@ -31,6 +34,7 @@ const TIMING: ChatDraftTiming = {
   saveRetryMs: SETUP_SAVE_RETRY_MS,
   openRetryMs: SETUP_OPEN_RETRY_MS,
   removeRetryMs: SETUP_REMOVE_RETRY_MS,
+  callTimeoutMs: SETUP_DRAFT_WRITE_TIMEOUT_MS,
 };
 
 /** Whether a launch can submit the screen's setup now. */
@@ -92,11 +96,16 @@ export function useChatDraft({
   submittedRef,
   timing = TIMING,
 }: ChatDraftInput): ChatDraft {
-  const { saveDelayMs, saveRetryMs, openRetryMs, removeRetryMs } = timing;
+  const { saveDelayMs, saveRetryMs, openRetryMs, removeRetryMs, callTimeoutMs } = timing;
   const syncRef = useRef<ChatDraftSync | null>(null);
   const stateRef = useRef(state);
+  // The setup before its first edit: an edit made during the first load joins
+  // the chat's draft from it. A chat that got its id after the mount has none,
+  // so its setup saves over whole.
+  const cleanRef = useRef<WizardV2State | null>(conversationId === null ? null : state);
   useLayoutEffect(() => {
     stateRef.current = state;
+    if (!editedRef.current && cleanRef.current !== null) cleanRef.current = state;
   });
   // The state the server holds from this page; a change from it starts a save.
   const savedStateRef = useRef<WizardV2State | null>(null);
@@ -105,6 +114,8 @@ export function useChatDraft({
   const [conflict, setConflict] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const failuresRef = useRef(0);
+  // The state whose saves failed; a new edit starts the count again.
+  const failedStateRef = useRef<WizardV2State | null>(null);
   // A save that met a lease this page then got back, or that failed, runs again.
   const [saveTries, setSaveTries] = useState(0);
   const synced = syncedChat !== null && syncedChat === conversationId;
@@ -133,14 +144,26 @@ export function useChatDraft({
     setSaveFailed(false);
     failuresRef.current = 0;
     if (!conversationId) return;
-    const sync = new ChatDraftSync(server, conversationId, accountId, undefined, removeRetryMs);
+    const sync = new ChatDraftSync(
+      server,
+      conversationId,
+      accountId,
+      undefined,
+      removeRetryMs,
+      callTimeoutMs,
+    );
     syncRef.current = sync;
     const controller = new AbortController();
     void openChatDraft(sync, controller.signal, openRetryMs).then((opened) => {
       if (!opened || syncRef.current !== sync) return;
       setLock(opened.lock);
       // A setup the user or the agent made before the chat existed (a blank chat, a clone) saves over.
-      const { load, saved } = openedDraft(opened.server, editedRef.current, stateRef.current);
+      const { load, saved } = openedDraft(
+        opened.server,
+        editedRef.current,
+        stateRef.current,
+        cleanRef.current,
+      );
       savedStateRef.current = saved;
       if (load) loadDraft(load);
       setSyncedChat(conversationId);
@@ -154,7 +177,7 @@ export function useChatDraft({
       flush(sync, false);
       if (syncRef.current === sync) syncRef.current = null;
     };
-  }, [server, conversationId, accountId, loadDraft, flush, editedRef, openRetryMs, removeRetryMs]);
+  }, [server, conversationId, accountId, loadDraft, flush, editedRef, openRetryMs, removeRetryMs, callTimeoutMs]);
 
   // Read the newer draft, and keep the fields this page changed since its last save.
   const reloadDraft = useCallback(() => {
@@ -206,6 +229,7 @@ export function useChatDraft({
     if (!synced || !sync || lock !== "edit" || conflict) return;
     // Only an edit saves: a chat that is only viewed keeps no draft.
     if (!editedRef.current || submittedRef.current || state === savedStateRef.current) return;
+    if (state !== failedStateRef.current) failuresRef.current = 0;
     const failures = failuresRef.current;
     const delay = failures === 0 ? saveDelayMs : retryDelay(failures, saveRetryMs);
     const timer = window.setTimeout(() => {
@@ -222,6 +246,7 @@ export function useChatDraft({
         } else if (result === "failed") {
           // A network drop: try again, longer each time; then wait for the next edit.
           failuresRef.current += 1;
+          failedStateRef.current = state;
           if (failuresRef.current < SETUP_SAVE_TRIES) setSaveTries((tries) => tries + 1);
           else setSaveFailed(true);
         }

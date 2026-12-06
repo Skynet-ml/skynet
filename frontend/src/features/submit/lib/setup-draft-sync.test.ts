@@ -33,6 +33,7 @@ const {
   chatDraftOf,
   chatDraftState,
   draftReadOnly,
+  fitsKeepalive,
   keepUnsent,
   newPageWriter,
   openChatDraft,
@@ -282,7 +283,7 @@ test("without an edit the chat's draft wins over automatic changes made before t
   const loading = openChatDraft(sync, new AbortController().signal, 1);
   const withDefaults = { ...opened, optimizer: { ...opened.optimizer } };
   const result = await loading;
-  const decided = openedDraft(result!.server, false, withDefaults);
+  const decided = openedDraft(result!.server, false, withDefaults, withDefaults);
   assert.equal(decided.load?.task.objective, "chat A setup");
   assert.equal(decided.saved, decided.load);
   assert.equal(server.puts.length, 1, "the page wrote nothing over the chat's draft");
@@ -290,13 +291,28 @@ test("without an edit the chat's draft wins over automatic changes made before t
 
 test("a chat with no draft saves nothing until an edit", () => {
   const local = initialWizardV2State();
-  const viewed = openedDraft(null, false, local);
+  const viewed = openedDraft(null, false, local, local);
   assert.equal(viewed.load, null);
   assert.equal(viewed.saved, local, "the opened state counts as saved");
   // A setup the user made before the chat existed saves over.
-  assert.equal(openedDraft(null, true, local).saved, null);
+  assert.equal(openedDraft(null, true, local, null).saved, null);
   const server = named(local, "server");
-  assert.deepEqual(openedDraft(server, true, local), { load: null, saved: server });
+  assert.deepEqual(openedDraft(server, true, local, null), { load: null, saved: server });
+});
+
+test("an edit during an existing chat's first load joins its draft field by field", () => {
+  const clean = initialWizardV2State();
+  const server = named(clean, "the chat's setup");
+  server.optimizer = { ...server.optimizer, maxCostCents: 900 };
+  // The agent changed one field while the load ran; the rest of the page is still blank.
+  const local = { ...clean, meta: { ...clean.meta, name: "agent's name" } };
+  const { load, saved } = openedDraft(server, true, local, clean);
+  assert.equal(saved, server);
+  assert.equal(load?.task.objective, "the chat's setup");
+  assert.equal(load?.optimizer.maxCostCents, 900);
+  assert.equal(load?.meta.name, "agent's name");
+  // The chat had no draft: the edit saves as it is.
+  assert.deepEqual(openedDraft(null, true, local, clean), { load: null, saved: null });
 });
 
 test("the setup is read-only while it loads, while another client holds the lease, and on a conflict", () => {
@@ -335,4 +351,65 @@ test("a failed save waits longer each try, up to the cap", () => {
   assert.equal(retryDelay(1, 1000), 1000);
   assert.equal(retryDelay(3, 1000), 4000);
   assert.equal(retryDelay(20, 1000), 30_000);
+});
+
+test("only a body that fits the keepalive limit goes with keepalive", async () => {
+  assert.equal(fitsKeepalive("a".repeat(48 * 1024)), true);
+  assert.equal(fitsKeepalive("a".repeat(48 * 1024 + 1)), false);
+  // The limit counts UTF-8 bytes: 30 000 Hebrew letters are 60 000 bytes.
+  assert.equal(fitsKeepalive("א".repeat(30_000)), false);
+
+  const server = new FakeServer();
+  const keepalives: boolean[] = [];
+  const put = server.put;
+  server.put = async (chat, draft, base, mark, keepalive = false) => {
+    keepalives.push(keepalive);
+    return put(chat, draft, base, mark);
+  };
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT);
+  await sync.renew();
+  assert.equal(await sync.save(named(initialWizardV2State(), "small"), true), "saved");
+  assert.equal(await sync.save(named(initialWizardV2State(), "x".repeat(60_000)), true), "saved");
+  assert.equal(await sync.save(named(initialWizardV2State(), "normal"), false), "saved");
+  assert.deepEqual(keepalives, [true, false, false]);
+});
+
+test("a hung draft call times out, so it blocks no later call", async () => {
+  const server = new FakeServer();
+  const hang = <T,>(signal?: AbortSignal) =>
+    new Promise<T>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+  let hangPut = true;
+  let hangGet = 0;
+  let hangLock = 1;
+  let hangDelete = true;
+  const slow = {
+    get: (chat: string, signal?: AbortSignal) =>
+      hangGet-- > 0 ? hang<ServerSetupDraftSlot>(signal) : server.get(chat),
+    put: (
+      chat: string,
+      draft: ServerSetupDraft,
+      base: number,
+      mark: SetupDraftSaveMark,
+      keepalive?: boolean,
+      signal?: AbortSignal,
+    ) => (hangPut ? hang<ServerSetupDraftSlot>(signal) : server.put(chat, draft, base, mark)),
+    delete: (chat: string, revision: number, writer: string, signal?: AbortSignal) =>
+      hangDelete ? hang<ServerSetupDraftSlot>(signal) : server.delete(chat, revision, writer),
+    lock: (chat: string, writer: string, takeOver?: boolean, signal?: AbortSignal) =>
+      hangLock-- > 0 ? hang<SetupDraftLock>(signal) : server.lock(chat, writer, takeOver),
+  };
+  const sync = new ChatDraftSync(slow, "chat-1", ACCOUNT, "page-a", 1, 20);
+  // A hung lease call and a hung read: the open tries again and then loads.
+  hangGet = 1;
+  const opened = await openChatDraft(sync, new AbortController().signal, 1);
+  assert.equal(opened?.lock, "edit");
+
+  assert.equal(await sync.save(named(initialWizardV2State(), "hung")), "failed");
+  hangPut = false;
+  assert.equal(await sync.save(named(initialWizardV2State(), "next")), "saved");
+  hangGet = 1;
+  await assert.rejects(sync.reload(named(initialWizardV2State(), "next")));
+  assert.equal(await sync.remove(), false, "a hung delete fails");
+  hangDelete = false;
+  assert.equal(await sync.remove(), true);
 });
