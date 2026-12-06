@@ -16,7 +16,7 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
-import { beginPaneTabsSave, notePaneTabs } from "./pane-tabs-api";
+import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { parseStoredMedia } from "./stored-media";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -230,6 +230,7 @@ export async function loadConversation(
   // An unlinked Mac would send a web id to the local backend.
   if (source === "hosted" && !hostedRunsAvailable()) return { detail: null, missing: false };
   const path = `/agent/conversations/${encodeURIComponent(id)}`;
+  const mark = paneTabsLoadMark(conversationId);
   try {
     const res = await fetchWithAuthRetry(
       source === "hosted" ? apiUrl(path, "hosted") : `${apiBase()}${path}`,
@@ -238,7 +239,7 @@ export async function loadConversation(
     if (!res.ok) return { detail: null, missing: res.status === 404 };
     const raw = (await res.json()) as RawDetail;
     // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
-    notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs);
+    notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
     return {
       detail: { ...toSummary(raw, source), messages: raw.messages.map(toMessage) },
       missing: false,

@@ -75,16 +75,20 @@ test("toSummary reads a missing, null or malformed workspace as no workspace", (
   );
 });
 
-const { savePaneTabs } = await import("./conversation-api.ts");
-const { adoptPaneTabs, notePaneTabs, readPaneTabs, takeAdopted } = await import("./pane-tabs-api.ts");
+const { loadConversation, savePaneTabs } = await import("./conversation-api.ts");
+const { adoptPaneTabs, notePaneTabs, paneTabsLoadMark, readPaneTabs, takeAdopted } = await import(
+  "./pane-tabs-api.ts"
+);
 
 // Each PATCH waits until the test answers it, in any order.
-async function withHeldSaves(run: (answer: (ok: boolean) => void) => Promise<void>) {
+// `answer` answers the oldest held request, or the one at `which`; `body` replaces the row.
+type Answer = (ok: boolean, body?: unknown, which?: number) => void;
+async function withHeldSaves(run: (answer: Answer) => Promise<void>) {
   const realFetch = globalThis.fetch;
   const held: Array<(response: Response) => void> = [];
   globalThis.fetch = () => new Promise<Response>((resolve) => held.push(resolve));
-  const answer = (ok: boolean) =>
-    held.shift()?.(ok ? Response.json(ROW) : new Response("no", { status: 500 }));
+  const answer: Answer = (ok, body = ROW, which = 0) =>
+    held.splice(which, 1)[0]?.(ok ? Response.json(body) : new Response("no", { status: 500 }));
   try {
     await run(answer);
   } finally {
@@ -92,6 +96,11 @@ async function withHeldSaves(run: (answer: (ok: boolean) => void) => Promise<voi
   }
 }
 const OLD = { tabs: [], active: "library" };
+// A chat whose load, with no save around it, read `tabs`.
+const seed = (chatKey: string, tabs: unknown) =>
+  notePaneTabs(chatKey, tabs, paneTabsLoadMark(chatKey));
+// A conversation GET that reads `tabs`.
+const loaded = (tabs: unknown) => ({ ...ROW, messages: [], pane_tabs: tabs });
 const X = { tabs: [], active: "tasks" };
 const Y = { tabs: [], active: null };
 
@@ -103,7 +112,7 @@ test("savePaneTabs shows the tabs while the save runs and drops them if it fails
     assert.equal(await first, false);
     assert.equal(readPaneTabs().tabs.has("c-fail"), false);
 
-    notePaneTabs("c-fail", OLD);
+    seed("c-fail", OLD);
     const saved = savePaneTabs("c-fail", X);
     answer(true);
     assert.equal(await saved, true);
@@ -117,7 +126,7 @@ test("savePaneTabs shows the tabs while the save runs and drops them if it fails
 
 test("two saves that both fail leave the tabs the server holds", async () => {
   await withHeldSaves(async (answer) => {
-    notePaneTabs("c-two", OLD);
+    seed("c-two", OLD);
     const first = savePaneTabs("c-two", X);
     const second = savePaneTabs("c-two", Y);
     answer(false);
@@ -131,7 +140,7 @@ test("two saves that both fail leave the tabs the server holds", async () => {
 
 test("an older save that answers first falls back to the newer save that runs", async () => {
   await withHeldSaves(async (answer) => {
-    notePaneTabs("c-order", OLD);
+    seed("c-order", OLD);
     const first = savePaneTabs("c-order", X);
     const second = savePaneTabs("c-order", Y);
     answer(true);
@@ -145,14 +154,45 @@ test("an older save that answers first falls back to the newer save that runs", 
 
 test("a load during a save does not hide the tabs that the save then holds", async () => {
   await withHeldSaves(async (answer) => {
-    notePaneTabs("c-load", OLD);
+    seed("c-load", OLD);
     const save = savePaneTabs("c-load", X);
     // The GET of a return to the chat answers before the PATCH, with the old tabs.
-    notePaneTabs("c-load", OLD);
+    const load = loadConversation("c-load");
+    answer(true, loaded(OLD), 1);
+    await load;
     assert.deepEqual(readPaneTabs().tabs.get("c-load"), X);
     answer(true);
     assert.equal(await save, true);
     assert.deepEqual(readPaneTabs().tabs.get("c-load"), X);
+  });
+});
+
+test("a load that read before a save answers after it does not undo the save", async () => {
+  await withHeldSaves(async (answer) => {
+    // The load starts while the save runs.
+    seed("c-late", OLD);
+    const save = savePaneTabs("c-late", X);
+    const load = loadConversation("c-late");
+    answer(true);
+    assert.equal(await save, true);
+    answer(true, loaded(OLD));
+    await load;
+    assert.deepEqual(readPaneTabs().tabs.get("c-late"), X);
+
+    // The load starts before the save.
+    const early = loadConversation("c-late");
+    const next = savePaneTabs("c-late", Y);
+    answer(true, ROW, 1);
+    assert.equal(await next, true);
+    answer(true, loaded(X));
+    await early;
+    assert.deepEqual(readPaneTabs().tabs.get("c-late"), Y);
+
+    // A load with no save around it shows what the server holds.
+    const fresh = loadConversation("c-late");
+    answer(true, loaded(OLD));
+    await fresh;
+    assert.deepEqual(readPaneTabs().tabs.get("c-late"), OLD);
   });
 });
 
