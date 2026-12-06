@@ -16,6 +16,7 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
+import { notePaneTabs } from "./pane-tabs-api";
 import { parseStoredMedia } from "./stored-media";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -236,6 +237,8 @@ export async function loadConversation(
     );
     if (!res.ok) return { detail: null, missing: res.status === 404 };
     const raw = (await res.json()) as RawDetail;
+    // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
+    notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs);
     return {
       detail: { ...toSummary(raw, source), messages: raw.messages.map(toMessage) },
       missing: false,
