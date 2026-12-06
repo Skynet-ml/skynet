@@ -1623,8 +1623,9 @@ def _turn_home(cli: CliProvider, env: dict[str, str], turn: Path) -> CodexAuthPr
     id or e-mail. The returned proxy holds the real access token outside the
     turn and puts it on codex's model calls. A changed copy never goes back
     over the user's login. Claude Code gets an empty home whose ``Library``
-    links the real one, so it still finds its Keychain login. agy gets an
-    empty home with only a link to the real ``Library/Keychains``.
+    links the real one, so it still finds its Keychain login. agy already has
+    its home in the turn from :func:`isolated_cli`, with only a link to the
+    real ``Library/Keychains``.
 
     Args:
         cli: The CLI of the turn.
@@ -1638,6 +1639,8 @@ def _turn_home(cli: CliProvider, env: dict[str, str], turn: Path) -> CodexAuthPr
         HostAgentRequestError: When codex has no ChatGPT subscription login,
             or its access token has already expired.
     """
+    if cli == "antigravity":
+        return None
     home = turn / "home"
     home.mkdir()
     env["HOME"] = str(home)
@@ -1669,10 +1672,6 @@ def _turn_home(cli: CliProvider, env: dict[str, str], turn: Path) -> CodexAuthPr
         library = Path.home() / "Library"
         if library.is_dir():
             (home / "Library").symlink_to(library)
-    if cli == "antigravity":
-        # As in antigravity_home(): only the Keychains, so no other user agy state comes in.
-        (home / "Library").mkdir()
-        (home / "Library" / "Keychains").symlink_to(Path.home() / "Library" / "Keychains", target_is_directory=True)
     return None
 
 
@@ -1780,14 +1779,17 @@ def run_host_agent(
     try:
         _extract(archive, workdir)
         strip_agent_config(workdir)
-        # The isolation flags stop the CLI from loading project files, this one included.
+        # The isolation flags stop codex and claude from loading project files, this one included.
         instructions_file = INSTRUCTIONS_FILES.get(cli)
         instructions = _read_no_follow(workdir / instructions_file) if instructions_file else None
         if instructions:
             prompt = f"{instructions.decode('utf-8', errors='replace')}\n\n{prompt}"
         turn_tmp = turn / "tmp"
         turn_tmp.mkdir()
-        with isolated_cli(cli) as isolation, contextlib.ExitStack() as turn_services:
+        with (
+            isolated_cli(cli, antigravity_root=turn / "home") as isolation,
+            contextlib.ExitStack() as turn_services,
+        ):
             env = dict(isolation.env)
             # Each turn gets its own temp folder; the shared one holds other apps' files.
             # Claude Code ignores TMPDIR and uses /tmp/claude-<uid> unless CLAUDE_CODE_TMPDIR is set.

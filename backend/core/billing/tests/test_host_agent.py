@@ -459,7 +459,7 @@ def test_turn_edits_a_copy_with_stripped_keys(
     assert document["usage"]["model_ms"] > 0
 
 
-@pytest.mark.parametrize("cli", ["codex", "claude", "antigravity"])
+@pytest.mark.parametrize("cli", ["codex", "claude"])
 def test_turn_prompt_carries_the_instructions_file(
     cli: str, local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -472,9 +472,22 @@ def test_turn_prompt_carries_the_instructions_file(
 
     assert document["status"] == "ok", document
     prompt = json.loads((tmp_path / "record.json").read_text())["prompt"]
-    if cli == "antigravity":
-        prompt = json.loads(prompt)["message"]["content"]
     assert prompt == "Only edit solver.py.\n\n\nImprove solve()."
+
+
+def test_antigravity_prompt_gets_no_copy_of_the_instructions_file(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """agy reads ``AGENTS.md`` in its workspace itself, so the prompt does not repeat it."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
+    (guest / "AGENTS.md").write_text("Only edit solver.py.\n")
+    body = {"model": "", "prompt": "Improve solve().", "workspace_tar_b64": _workspace_tar(guest)}
+
+    document = run_host_agent(body, local, cli="antigravity", permission="workspace_only")
+
+    assert document["status"] == "ok", document
+    prompt = json.loads(json.loads((tmp_path / "record.json").read_text())["prompt"])["message"]["content"]
+    assert prompt == "Improve solve()."
 
 
 def test_usage_cap_reports_reset_and_records_the_limit(
@@ -2239,6 +2252,8 @@ def _agy_hook_event(workspace: Path, name: str, args: dict[str, Any]) -> str:
         (True, "edit_file", {"Path": "{ws}/notes.txt", "Target": "data/cases.jsonl", "Replacement": "x"}, None),
         (True, "edit_file", {"Path": "{ws}/data/cases.jsonl", "Edits": [{"Target": "a"}]}, "hidden"),
         (False, "read_file", {"Path": "{ws}/notes.txt"}, None),
+        # The hook leaves reads outside the copy to the turn's sandbox profile, which refuses them.
+        (False, "read_file", {"Path": "{home}/../outside.txt"}, None),
         (False, "read_file", {"Path": "{ws}/data/cases.jsonl"}, "hidden"),
         (False, "run_command", {"CommandLine": "echo hi"}, "tool"),
         (False, "search_web", {"query": "x"}, "tool"),

@@ -38,9 +38,11 @@ EXCLUDED_TOP_LEVEL = frozenset({".app", ".app-bridge", ".gemini", ".agent", "_ag
 # Project config the host CLIs load (settings, hooks, MCP servers, skills).
 # It never leaves the sandbox, so guest code cannot run on the Mac through it.
 AGENT_CONFIG_NAMES = frozenset({".claude", ".codex", ".factory", ".agents", ".mcp.json", "CLAUDE.local.md"})
-# The rendered system context of each CLI's turn. The host CLIs run with their own
-# project-file loading off, so the parent puts this file into the prompt instead.
-INSTRUCTIONS_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md", "antigravity": "AGENTS.md"}
+# The rendered system context of each CLI's turn. Codex and Claude Code run with
+# their project-file loading off, so the parent puts this file into the prompt
+# instead. agy has no flag that turns it off: it reads AGENTS.md (and GEMINI.md)
+# in the workspace itself, so its prompt gets no copy.
+INSTRUCTIONS_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md"}
 # Skill folders that an engine can write. They are agent
 # config, so they stay here, but the prompt points the proposer at them.
 SKILL_DIRECTORIES = (".claude/skills", ".agents/skills")

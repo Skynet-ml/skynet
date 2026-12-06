@@ -202,12 +202,16 @@ def _codex(root: Path, env: dict[str, str]) -> list[_Credential]:
 
 
 @contextlib.contextmanager
-def isolated_cli(cli: CliProvider, *, base_env: Mapping[str, str] | None = None) -> Iterator[CliIsolation]:
+def isolated_cli(
+    cli: CliProvider, *, base_env: Mapping[str, str] | None = None, antigravity_root: Path | None = None
+) -> Iterator[CliIsolation]:
     """Give one CLI call an environment and flags without the user's personal setup.
 
     Args:
         cli: The CLI that runs inside the block.
         base_env: The environment to start from; ``os.environ`` by default.
+        antigravity_root: For ``antigravity``, a new folder to make the home
+            in, which the caller removes; a temporary folder by default.
 
     Yields:
         The allow-listed environment and the flags to add to the
@@ -220,7 +224,7 @@ def isolated_cli(cli: CliProvider, *, base_env: Mapping[str, str] | None = None)
         raise ValueError(f"No isolated setup for CLI {cli!r}; only claude, codex and antigravity are supported")
     source = os.environ if base_env is None else base_env
     if cli == "antigravity":
-        with antigravity_home(source) as env:
+        with antigravity_home(source, antigravity_root) as env:
             yield CliIsolation(env=env, args=ANTIGRAVITY_ARGS)
         return
     env = cli_child_env(source)

@@ -166,7 +166,7 @@ def cli_binary(cli: CliProvider, settings: Settings) -> str:
 
 
 @contextlib.contextmanager
-def antigravity_home(source: Mapping[str, str]) -> Generator[dict[str, str]]:
+def antigravity_home(source: Mapping[str, str], home: Path | None = None) -> Generator[dict[str, str]]:
     """Give one agy call a temporary ``HOME`` without the user's agy setup.
 
     agy reads every user setting, rule (``GEMINI.md``), hook, plugin, skill
@@ -176,6 +176,8 @@ def antigravity_home(source: Mapping[str, str]) -> Generator[dict[str, str]]:
 
     Args:
         source: The environment to start from.
+        home: A new folder to make the home in; the caller removes it. When
+            None, the home is a temporary folder that the block removes.
 
     Yields:
         The allow-listed environment with ``HOME`` set to the temporary home.
@@ -184,15 +186,16 @@ def antigravity_home(source: Mapping[str, str]) -> Generator[dict[str, str]]:
     # XDG_* can move a tool's config out of HOME, so agy gets none of them.
     env = {key: value for key, value in cli_child_env(source).items() if not key.startswith("XDG_")}
     real_home = Path(env["HOME"]) if env.get("HOME") else Path.home()
-    root = Path(tempfile.mkdtemp(prefix="skynet-antigravity-home-"))
+    root = Path(tempfile.mkdtemp(prefix="skynet-antigravity-home-")) if home is None else home
     try:
-        (root / "Library").mkdir()
+        (root / "Library").mkdir(parents=True)
         (root / "Library" / "Keychains").symlink_to(real_home / "Library" / "Keychains", target_is_directory=True)
         env["HOME"] = str(root)
         yield env
     finally:
-        # rmtree removes the Keychains link itself, never the real keychains.
-        shutil.rmtree(root, ignore_errors=True)
+        if home is None:
+            # rmtree removes the Keychains link itself, never the real keychains.
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def _run(
