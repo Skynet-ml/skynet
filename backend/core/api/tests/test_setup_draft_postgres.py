@@ -304,11 +304,17 @@ def test_an_agent_save_and_a_lease_hold_on_a_new_chat_at_once_both_land(
 
 
 def test_the_ownership_check_keeps_the_chat_from_a_delete_until_the_write_ends(database: Engine) -> None:
-    """A chat that a draft write checked cannot be deleted before that write commits, so its insert never fails the FK."""
+    """A chat that a draft write checked cannot be deleted before that write commits, so its insert never fails the FK.
+
+    The lock is a key share, so a plain update of the chat, as the turn's
+    heartbeat or a title change writes, does not wait for the draft write.
+    """
     with Session(database) as session:
         setup_draft._own_chat(session, "alice", _CHAT)
         with database.connect() as other:
             other.execute(text("SET lock_timeout = '200ms'"))
+            other.execute(text("UPDATE agent_conversations SET title = 'renamed' WHERE id = :id"), {"id": _CHAT})
+            other.commit()
             with pytest.raises(OperationalError, match="lock timeout"):
                 other.execute(text("DELETE FROM agent_conversations WHERE id = :id"), {"id": _CHAT})
             other.rollback()
