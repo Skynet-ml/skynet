@@ -23,7 +23,7 @@ from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, load_only
@@ -120,6 +120,25 @@ class ConversationSummary(BaseModel):
     last_seen_at: datetime | None = Field(default=None, description="When the owner last read the chat.")
 
 
+class PaneTab(BaseModel):
+    """One open tab of the chat pane."""
+
+    id: str = Field(min_length=1, max_length=200)
+    # A free string: a kind this server does not know stays, so a newer client keeps its tabs.
+    kind: str = Field(min_length=1, max_length=32)
+    ref: str | None = Field(default=None, max_length=512)
+    pinned: bool = False
+    preview: bool = False
+
+
+class PaneTabs(BaseModel):
+    """The chat pane's open tabs and the active one, as the client last saved them."""
+
+    tabs: list[PaneTab] = Field(default_factory=list, max_length=50)
+    # Not checked against ``tabs``: a fixed tab of the pane can be active and is not in the list.
+    active: str | None = Field(default=None, max_length=200)
+
+
 class ConversationDetail(BaseModel):
     """Full conversation with ordered messages."""
 
@@ -131,6 +150,7 @@ class ConversationDetail(BaseModel):
     updated_at: datetime
     messages: list[ConversationMessage]
     workspace: ConversationWorkspace | None = None
+    pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
 
 
 class ConversationMessage(BaseModel):
@@ -166,6 +186,8 @@ class ConversationPatchRequest(BaseModel):
     pinned: bool | None = None
     # Explicit null unbinds the chat; an absent field keeps its binding.
     workspace: ConversationWorkspace | None = None
+    # Replaces the saved tabs; an explicit null clears them. A tab change is not chat activity.
+    pane_tabs: PaneTabs | None = None
 
 
 # Fork keeps every turn before the user turn with this 0-based number.
@@ -427,12 +449,13 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         req: ConversationPatchRequest,
         user: AuthenticatedUserDep,
     ) -> ConversationSummary:
-        """Patch ``title``, ``pinned`` and/or ``workspace`` on an owned conversation.
+        """Patch ``title``, ``pinned``, ``workspace`` and/or ``pane_tabs`` on an owned conversation.
 
         Args:
             conversation_id: UUID of the conversation to patch.
             req: Partial update body; at least one field must be supplied.
-                An explicit ``workspace: null`` unbinds the chat.
+                An explicit ``workspace: null`` unbinds the chat; an explicit
+                ``pane_tabs: null`` clears the saved tabs.
             user: Authenticated caller; must own the row.
 
         Returns:
@@ -443,7 +466,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 403 when the caller does not own the row, 400 when a local
                 folder binding is refused (see :func:`bind_workspace`).
         """
-        if req.title is None and req.pinned is None and "workspace" not in req.model_fields_set:
+        sent = req.model_fields_set
+        if req.title is None and req.pinned is None and not sent & {"workspace", "pane_tabs"}:
             raise DomainError("agent.conversation.patch_requires_field", status=422)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
@@ -457,11 +481,15 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.pinned = cast(Any, req.pinned)
             if "workspace" in req.model_fields_set:
                 bind_workspace(row, req.workspace)
-            now = datetime.now(UTC)
-            # A rename or pin is the user's own change: a read chat stays read.
-            if row.last_seen_at is not None and _utc(row.last_seen_at) >= _utc(row.updated_at):
-                row.last_seen_at = cast(Any, now)
-            row.updated_at = cast(Any, now)
+            if "pane_tabs" in sent:
+                row.pane_tabs = cast(Any, req.pane_tabs.model_dump() if req.pane_tabs is not None else None)
+            # Saving the open tabs alone does not move the chat up the list or mark it changed.
+            if req.title is not None or req.pinned is not None or "workspace" in sent:
+                now = datetime.now(UTC)
+                # A rename or pin is the user's own change: a read chat stays read.
+                if row.last_seen_at is not None and _utc(row.last_seen_at) >= _utc(row.updated_at):
+                    row.last_seen_at = cast(Any, now)
+                row.updated_at = cast(Any, now)
             session.commit()
             session.refresh(row)
             if "workspace" in req.model_fields_set:
@@ -749,7 +777,27 @@ def conversation_detail(
         updated_at=cast(datetime, row.updated_at),
         messages=messages,
         workspace=row_workspace(row),
+        pane_tabs=_pane_tabs(row),
     )
+
+
+def _pane_tabs(row: AgentConversationModel) -> PaneTabs | None:
+    """Read the chat's saved pane tabs.
+
+    Args:
+        row: The conversation.
+
+    Returns:
+        The saved tabs, or ``None`` when none are saved or the stored value no
+        longer fits the shape; a bad value must not break the chat's read.
+    """
+    if row.pane_tabs is None:
+        return None
+    try:
+        return PaneTabs.model_validate(row.pane_tabs)
+    except ValidationError:
+        logger.warning("conversation %s has unreadable pane_tabs", row.id)
+        return None
 
 
 def _media_ids(m: AgentMessageModel) -> list[str]:

@@ -21,6 +21,7 @@ import asyncio
 import base64
 import logging
 import re
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -111,6 +112,7 @@ from .chat_media import (
     media_copy_bytes,
 )
 from .connectors import connector_secret
+from .setup_draft import hold_agent_setup_lock, release_agent_setup_lock
 
 logger = logging.getLogger(__name__)
 # A suggestion has a larger prompt than a thinking label, and on a CLI engine a
@@ -123,6 +125,8 @@ _SUGGEST_TIMEOUT_SECONDS = 30.0
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 TITLE_MAX_CHARS = 40
+# The heartbeat renews the agent's setup lease; the margin covers one late beat.
+AGENT_SETUP_LEASE_SECONDS = ACTIVITY_BEAT_SECONDS + 30
 # Composer blocks for attached files and long pastes (frontend
 # ``shared/ui/agent/pasted-text.ts``); their bodies are not the user's words.
 _COMPOSER_BLOCK_RE = re.compile(
@@ -1284,6 +1288,36 @@ async def _wrap_with_persistence(
     pending_beat: datetime | None = None
     activity_lock = asyncio.Lock()
     beat_task: asyncio.Task[None] | None = None
+    # The agent's edit lease on the chat's setup (SKY-1148). Lease writes run in
+    # threads that a cancel does not stop, so this lock orders them, and a renew
+    # that starts after the release writes nothing.
+    lease_lock = threading.Lock()
+    lease_held = False
+    lease_closed = False
+
+    def _hold_lease_sync() -> None:
+        """Take or renew the agent's setup lease unless the turn released it."""
+        nonlocal lease_held
+        with lease_lock:
+            if lease_closed or conversation_id is None:
+                return
+            hold_agent_setup_lock(job_store.engine, conversation_id, AGENT_SETUP_LEASE_SECONDS)
+            lease_held = True
+
+    def _release_lease_sync() -> None:
+        """Release the agent's setup lease once; later renews write nothing."""
+        nonlocal lease_closed
+        with lease_lock:
+            lease_closed = True
+            if lease_held and conversation_id is not None:
+                release_agent_setup_lock(job_store.engine, conversation_id)
+
+    async def _hold_lease() -> None:
+        """Take or renew the agent's setup lease; never raise."""
+        try:
+            await asyncio.to_thread(_hold_lease_sync)
+        except Exception:
+            logger.exception("Failed to hold the agent's setup lease")
 
     async def _mark(state: str | None) -> None:
         """Store ``state`` as the chat's activity while this turn owns the row; never raise.
@@ -1316,12 +1350,19 @@ async def _wrap_with_persistence(
         while True:
             await asyncio.sleep(ACTIVITY_BEAT_SECONDS)
             await _mark(activity_state)
+            if lease_held:
+                await _hold_lease()
 
     async def _settle() -> None:
         """Stop the heartbeat and store the turn's end state; runs also when the stream is cancelled."""
         nonlocal tracking
         if beat_task is not None:
             beat_task.cancel()
+        if lease_held and not lease_closed:
+            try:
+                await _finish_in_thread(_release_lease_sync)
+            except Exception:
+                logger.exception("Failed to release the agent's setup lease")
         if not tracking:
             return
         tracking = False
@@ -1438,6 +1479,9 @@ async def _wrap_with_persistence(
                     payload["result"] = result
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
+                    patch = result.get("wizard_state") if isinstance(result, dict) else None
+                    if patch and isinstance(patch, dict) and not lease_held and job_store is not None:
+                        await _hold_lease()
             elif name == "done":
                 final_text = data.get("assistant_message")
                 content = final_text if isinstance(final_text, str) and final_text else "".join(assistant_buf)

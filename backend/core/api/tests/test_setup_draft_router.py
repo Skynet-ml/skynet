@@ -1,43 +1,98 @@
-"""Tests for the caller-scoped setup draft endpoints and the upload they keep."""
+"""Tests for the per-chat setup draft endpoints, their edit lease, and the upload they keep."""
 
 from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...i18n_en import ENGLISH_MESSAGES
-from ...storage.models import AgentStagedDatasetModel, Base, SetupDraftModel
+from ...storage.models import AgentConversationModel, AgentStagedDatasetModel, Base, SetupDraftModel
 from ...storage.usage import compute_user_storage, purge_expired_staged_datasets
 from ..auth import AuthenticatedUser, get_authenticated_user
-from ..routers.setup_draft import SETUP_DRAFT_KEPT_WRITERS, SETUP_DRAFT_MAX_BYTES, create_setup_draft_router
+from ..errors import DomainError
+from ..routers.setup_draft import (
+    AGENT_CLIENT_ID,
+    SETUP_DRAFT_KEPT_WRITERS,
+    SETUP_DRAFT_MAX_BYTES,
+    create_setup_draft_router,
+    hold_agent_setup_lock,
+    load_chat_setup_draft,
+    release_agent_setup_lock,
+    save_chat_setup_draft,
+)
 
 _PATH = "/wizard/setup-draft"
+_LOCK = "/wizard/setup-draft/lock"
+_CHAT = "chat-a"
+# Each test account's chats; the harness creates them.
+_CHATS = {"chat-a": "alice", "chat-b": "alice", "bob-chat": "bob"}
 # A left_at after every other draft the tests save.
 _LATER = 9_999_999_999_999
 
 
-def _harness(quota_bytes: int = 10**12) -> tuple[TestClient, Engine, dict[str, str]]:
-    """Build a setup draft client over an in-memory database.
+class _ChatClient(TestClient):
+    """A test client that names the caller's current chat on each draft call that names none."""
+
+    caller: dict[str, str]
+
+    def request(self, method: str, url: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        """Add the caller's chat as ``conversation_id`` to a draft call.
+
+        Args:
+            method: The HTTP method.
+            url: The path.
+            **kwargs: The other request arguments.
+
+        Returns:
+            The response.
+        """
+        if url == _PATH:
+            params = dict(kwargs.get("params") or {})
+            params.setdefault("conversation_id", self.caller["chat"])
+            kwargs["params"] = params
+        return super().request(method, url, **kwargs)
+
+
+def _enable_foreign_keys(dbapi_connection: Any, _record: object) -> None:
+    """Turn on SQLite FK checks, so a chat delete cascades to its draft as on Postgres.
+
+    Args:
+        dbapi_connection: The new DB-API connection.
+        _record: The pool record, unused.
+    """
+    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+
+def _harness(quota_bytes: int = 10**12) -> tuple[_ChatClient, Engine, dict[str, str]]:
+    """Build a setup draft client over an in-memory database with the test chats.
 
     Args:
         quota_bytes: The caller's storage budget.
 
     Returns:
-        The client, the engine, and a holder whose ``user`` names the caller.
+        The client, the engine, and a holder whose ``user`` names the caller
+        and whose ``chat`` names the chat that draft calls use.
     """
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    event.listen(engine, "connect", _enable_foreign_keys)
     Base.metadata.create_all(engine)
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        for chat_id, owner in _CHATS.items():
+            session.add(AgentConversationModel(id=chat_id, username=owner, title="", created_at=now, updated_at=now))
+        session.commit()
     app = FastAPI()
     job_store = SimpleNamespace(
         engine=engine,
@@ -45,11 +100,13 @@ def _harness(quota_bytes: int = 10**12) -> tuple[TestClient, Engine, dict[str, s
         compute_user_storage=lambda username: compute_user_storage(engine, username),
     )
     app.include_router(create_setup_draft_router(job_store=job_store))
-    caller = {"user": "alice"}
+    caller = {"user": "alice", "chat": _CHAT}
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
         username=caller["user"], role="user", groups=()
     )
-    return TestClient(app), engine, caller
+    client = _ChatClient(app)
+    client.caller = caller
+    return client, engine, caller
 
 
 def _draft(**overrides: object) -> dict[str, object]:
@@ -222,16 +279,210 @@ def test_a_stale_save_changes_nothing_whatever_its_clock() -> None:
 
 
 def test_draft_is_scoped_to_the_caller() -> None:
-    """Another account cannot read or delete the caller's draft."""
+    """Another account cannot read, save or delete a draft of the caller's chat."""
     client, _, caller = _harness()
     _put(client, _draft())
 
     caller["user"] = "bob"
-    assert _stored(client) is None
-    assert _delete(client, 0)["changed"] is True
+    assert client.get(_PATH).status_code == 404
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 1}).status_code == 404
+    assert client.delete(_PATH, params={"revision": 1}).status_code == 404
 
     caller["user"] = "alice"
     assert _stored(client) == _draft()
+
+
+def test_two_chats_of_one_account_keep_separate_drafts() -> None:
+    """Each chat has its own slot and revision; a save or delete in one leaves the other."""
+    client, engine, caller = _harness()
+    _put(client, _draft(values={"k": "chat a"}))
+    caller["chat"] = "chat-b"
+    assert client.get(_PATH).json()["revision"] == 0
+    _put(client, _draft(values={"k": "chat b"}))
+    _put(client, _draft(values={"k": "chat b 2"}), base=1)
+
+    caller["chat"] = "chat-a"
+    assert (_stored(client) or {}).get("values") == {"k": "chat a"}
+    assert _delete(client, 1)["changed"] is True
+
+    caller["chat"] = "chat-b"
+    assert ((_stored(client) or {}).get("values"), client.get(_PATH).json()["revision"]) == ({"k": "chat b 2"}, 2)
+    with Session(engine) as session:
+        assert session.query(SetupDraftModel).count() == 2
+
+
+def test_an_unknown_chat_is_not_found() -> None:
+    """A draft call for a chat that does not exist gets a 404 and stores nothing."""
+    client, engine, caller = _harness()
+    caller["chat"] = "missing"
+    assert client.get(_PATH).status_code == 404
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0}).status_code == 404
+    assert client.post(_LOCK, json={"conversation_id": "missing", "client_id": "page-a"}).status_code == 404
+    with Session(engine) as session:
+        assert session.query(SetupDraftModel).count() == 0
+
+
+def test_deleting_the_chat_deletes_its_draft() -> None:
+    """The draft's FK cascades, so a deleted chat leaves no draft behind."""
+    client, engine, _ = _harness()
+    _put(client, _draft())
+
+    with Session(engine) as session:
+        session.delete(session.get(AgentConversationModel, _CHAT))
+        session.commit()
+        assert session.query(SetupDraftModel).count() == 0
+
+
+def _lock(client: TestClient, client_id: str, *, take_over: bool = False, chat: str = _CHAT) -> dict[str, object]:
+    """Ask for the chat's edit lease and return the lease state.
+
+    Args:
+        client: The test client.
+        client_id: The asking page.
+        take_over: Whether to move another page's lease.
+        chat: The chat.
+
+    Returns:
+        The lease JSON.
+    """
+    body = {"conversation_id": chat, "client_id": client_id, "take_over": take_over}
+    resp = client.post(_LOCK, json=body)
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def _expire_lease(engine: Engine, chat: str = _CHAT) -> None:
+    """Move the chat's lease end into the past, as if its page closed.
+
+    Args:
+        engine: The test engine.
+        chat: The chat.
+    """
+    with Session(engine) as session:
+        row = session.get(SetupDraftModel, ("alice", chat))
+        assert row is not None
+        row.lock_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+
+def test_a_page_takes_and_renews_the_lease_and_another_page_cannot_write() -> None:
+    """The first page gets the lease; a second page's lock call, save and delete are refused while it lives."""
+    client, _, _ = _harness()
+
+    first = _lock(client, "page-a")
+    assert (first["held"], first["holder"], first["agent"]) == (True, "page-a", False)
+    assert _lock(client, "page-a")["held"] is True
+    assert client.get(_PATH).json() == {"revision": 0, "changed": False, "draft": None, "writer": None, "seq": None}
+    second = _lock(client, "page-b")
+    assert (second["held"], second["holder"]) == (False, "page-a")
+
+    refused = client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-b"})
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == ENGLISH_MESSAGES["wizard.setup_draft.locked"]
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0}).status_code == 409
+    assert client.delete(_PATH, params={"revision": 0, "client_id": "page-b"}).status_code == 409
+    saved = client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"})
+    assert saved.json()["changed"] is True
+
+
+def test_take_over_moves_the_lease_and_an_ended_lease_is_free() -> None:
+    """Take over moves a live lease to the new page; after a lease ends any page can write."""
+    client, engine, _ = _harness()
+    _lock(client, "page-a")
+
+    moved = _lock(client, "page-b", take_over=True)
+    assert (moved["held"], moved["holder"]) == (True, "page-b")
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"}).status_code == 409
+
+    _expire_lease(engine)
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"}).json()["changed"]
+    assert _lock(client, "page-c")["held"] is True
+
+
+def test_a_stale_save_from_the_lease_holder_still_changes_nothing() -> None:
+    """The lease does not replace the revision check."""
+    client, _, _ = _harness()
+    _lock(client, "page-a")
+    client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"})
+
+    stale = client.put(_PATH, json=_draft(values={"k": "stale"}), params={"base_revision": 0, "client_id": "page-a"})
+
+    assert (stale.status_code, stale.json()["changed"], stale.json()["revision"]) == (200, False, 1)
+
+
+def test_a_lock_call_on_a_chat_with_no_draft_keeps_the_slot_empty() -> None:
+    """The lease row reads as no draft, and the first save from revision 0 still lands."""
+    client, _, _ = _harness()
+    _lock(client, "page-a")
+
+    assert _stored(client) is None
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"}).json()["revision"] == 1
+
+
+def test_a_lock_body_with_a_bad_client_id_is_refused() -> None:
+    """A page id may not hold a ':', so no page can pose as the agent."""
+    client, _, _ = _harness()
+    body = {"conversation_id": _CHAT, "client_id": AGENT_CLIENT_ID}
+    assert client.post(_LOCK, json=body).status_code == 422
+
+
+def test_the_agent_lease_blocks_pages_until_the_turn_releases_it() -> None:
+    """An agent turn takes the lease from a page; no page can take it over; the release frees it."""
+    client, engine, _ = _harness()
+    _lock(client, "page-a")
+
+    hold_agent_setup_lock(engine, _CHAT, 60)
+
+    blocked = _lock(client, "page-a", take_over=True)
+    assert (blocked["held"], blocked["holder"], blocked["agent"]) == (False, AGENT_CLIENT_ID, True)
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"}).status_code == 409
+
+    release_agent_setup_lock(engine, _CHAT)
+    release_agent_setup_lock(engine, _CHAT)
+    assert _lock(client, "page-a")["held"] is True
+
+
+def test_the_agent_release_leaves_a_page_lease() -> None:
+    """A release after a page took the lease does not end the page's lease."""
+    client, engine, _ = _harness()
+    _lock(client, "page-a")
+
+    release_agent_setup_lock(engine, _CHAT)
+
+    assert _lock(client, "page-b")["holder"] == "page-a"
+
+
+def test_save_chat_setup_draft_raises_the_revision_and_reads_back() -> None:
+    """The agent's save lands with no base revision, so an open page's next save is stale."""
+    client, engine, _ = _harness()
+    _put(client, _draft())
+
+    with Session(engine) as session:
+        assert save_chat_setup_draft(session, "alice", _CHAT, _draft(values={"k": "agent"})) == 2
+        session.commit()
+    with Session(engine) as session:
+        loaded = load_chat_setup_draft(session, "alice", _CHAT)
+        assert load_chat_setup_draft(session, "alice", "chat-b") is None
+
+    assert loaded == {**_draft(values={"k": "agent"}), "revision": 2}
+    assert _put(client, _draft(values={"k": "page"}), base=1)["changed"] is False
+    assert (_stored(client) or {}).get("values") == {"k": "agent"}
+
+
+def test_save_chat_setup_draft_refuses_another_accounts_chat() -> None:
+    """The agent helper keeps drafts inside the chat owner's account."""
+    _, engine, _ = _harness()
+    with Session(engine) as session, pytest.raises(DomainError):
+        save_chat_setup_draft(session, "bob", _CHAT, _draft())
+
+
+def test_load_chat_setup_draft_reads_a_deleted_draft_as_none() -> None:
+    """A deleted mark holds no setup."""
+    client, engine, _ = _harness()
+    _put(client, _draft())
+    _delete(client, 1)
+    with Session(engine) as session:
+        assert load_chat_setup_draft(session, "alice", _CHAT) is None
 
 
 def test_delete_removes_the_draft_and_its_chat() -> None:
@@ -243,7 +494,7 @@ def test_delete_removes_the_draft_and_its_chat() -> None:
 
     assert client.get(_PATH).json() == {"revision": 2, "changed": False, "draft": None, "writer": None, "seq": None}
     with Session(engine) as session:
-        row = session.get(SetupDraftModel, "alice")
+        row = session.get(SetupDraftModel, ("alice", _CHAT))
         assert (row.deleted, row.draft_values, row.chat, row.revision) == (True, {}, None, 2)
 
 
@@ -363,12 +614,15 @@ def test_a_delete_keeps_the_saves_and_the_list_keeps_recent_pages() -> None:
     client.put(_PATH, json=_draft(), params={"base_revision": 1, "writer": "page-0", "seq": 4})
     _delete(client, 2)
     with Session(engine) as session:
-        assert session.get(SetupDraftModel, "alice").saves == [["page-0", 5, 2]]
+        row = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert row is not None
+        assert row.saves == [["page-0", 5, 2]]
 
     for n in range(1, SETUP_DRAFT_KEPT_WRITERS + 1):
         client.put(_PATH, json=_draft(), params={"base_revision": n + 2, "writer": f"page-{n}", "seq": 1})
     with Session(engine) as session:
-        row = session.get(SetupDraftModel, "alice")
+        row = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert row is not None
         saves, evicted = row.saves, row.evicted_revision
     assert len(saves) == SETUP_DRAFT_KEPT_WRITERS
     assert saves[0] == ["page-1", 1, 4]
@@ -446,6 +700,7 @@ def test_another_accounts_draft_does_not_keep_an_upload() -> None:
     client, engine, caller = _harness()
     _stage(engine, "alice-upload", username="alice")
     caller["user"] = "bob"
+    caller["chat"] = "bob-chat"
     _put(client, _draft(staged_dataset_id="alice-upload"))
 
     purge_expired_staged_datasets(engine, max_age_seconds=600)
