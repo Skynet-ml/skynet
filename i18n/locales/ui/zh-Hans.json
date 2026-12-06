@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "类别",
   "agent.tool.profile.kind.numeric": "数字",
   "agent.tool.profile.kind.freeform": "自由文本",
-  "submit.draft.title": "从上次的设置继续？",
-  "submit.draft.untitled": "未命名设置",
-  "submit.draft.progress": "第 {current} 步，共 {total} 步 · {step}",
-  "submit.draft.discard": "删除并重新开始",
-  "submit.draft.continue_setup": "继续设置",
   "localUsage.window.5h": "当前会话",
   "localUsage.window.7d": "本周",
   "localUsage.capped": "限额至 {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "另一个标签页正在编辑此设置。",
   "submit.setup_tab.take_over": "接管",
   "submit.setup_tab.agent_writing": "代理正在编写设置…",
+  "submit.setup_tab.loading": "正在加载此聊天的设置…",
   "submit.setup_tab.empty": "此对话还没有设置。",
   "submit.setup_tab.start": "开始设置"
 }

@@ -57,7 +57,6 @@
   "agent.tool.continue_to_next_screen.description": "O agente quer avançar a configuração para o ecrã seguinte, como o botão \"Continuar\".",
   "agent.tool.go_back_to_screen.title": "Voltar a um ecrã anterior",
   "agent.tool.go_back_to_screen.description": "O agente quer levá-lo de volta a um ecrã de configuração anterior para alterar algo nesse ecrã.",
-  "submit.draft.title": "Continuar a configuração anterior?",
   "shared.agent.working": "A trabalhar",
   "agent.composer.drop_files": "Largue os ficheiros para anexar",
   "settings.tab.code": "Código",

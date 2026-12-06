@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "Категории",
   "agent.tool.profile.kind.numeric": "Число",
   "agent.tool.profile.kind.freeform": "Свободный текст",
-  "submit.draft.title": "Продолжить с предыдущей настройки?",
-  "submit.draft.untitled": "Настройка без названия",
-  "submit.draft.progress": "Шаг {current} из {total} · {step}",
-  "submit.draft.discard": "Удалить и начать заново",
-  "submit.draft.continue_setup": "Продолжить настройку",
   "localUsage.window.5h": "Текущий сеанс",
   "localUsage.window.7d": "Эта неделя",
   "localUsage.capped": "Ограничено до {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "Другая вкладка редактирует эту настройку.",
   "submit.setup_tab.take_over": "Перехватить",
   "submit.setup_tab.agent_writing": "Агент пишет настройку…",
+  "submit.setup_tab.loading": "Загрузка настройки этого чата…",
   "submit.setup_tab.empty": "В этом чате ещё нет настройки.",
   "submit.setup_tab.start": "Начать настройку"
 }

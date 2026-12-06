@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "فئات",
   "agent.tool.profile.kind.numeric": "رقم",
   "agent.tool.profile.kind.freeform": "نص حر",
-  "submit.draft.title": "هل تريد المتابعة من إعدادك السابق؟",
-  "submit.draft.untitled": "إعداد بلا اسم",
-  "submit.draft.progress": "الخطوة {current} من {total} · {step}",
-  "submit.draft.discard": "حذف والبدء من جديد",
-  "submit.draft.continue_setup": "متابعة الإعداد",
   "localUsage.window.5h": "الجلسة الحالية",
   "localUsage.window.7d": "هذا الأسبوع",
   "localUsage.capped": "محدود حتى {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "علامة تبويب أخرى تحرر هذا الإعداد.",
   "submit.setup_tab.take_over": "تولَّ التحرير",
   "submit.setup_tab.agent_writing": "الوكيل يكتب الإعداد…",
+  "submit.setup_tab.loading": "جارٍ تحميل إعداد هذه المحادثة…",
   "submit.setup_tab.empty": "لا يوجد إعداد في هذه المحادثة بعد.",
   "submit.setup_tab.start": "بدء الإعداد"
 }

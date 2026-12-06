@@ -32,8 +32,53 @@ export const SETUP_LOCK_RENEW_MS = 10_000;
  */
 export type LockView = "edit" | "agent" | "other";
 
-/** What a save did. */
-export type SaveResult = "saved" | "conflict" | "locked" | "failed";
+/** What a save did. `closed`: the run started, so the chat keeps no draft. */
+export type SaveResult = "saved" | "conflict" | "locked" | "failed" | "closed";
+
+/** The first lock and load wait this long after a failure, doubled each time up to the cap. */
+export const SETUP_OPEN_RETRY_MS = 1000;
+export const SETUP_OPEN_RETRY_MAX_MS = 30_000;
+/** A delete that meets an agent turn's lease tries again this often, this many times. */
+export const SETUP_REMOVE_RETRY_MS = 5000;
+export const SETUP_REMOVE_TRIES = 60;
+
+/**
+ * Wait, or stop early when the signal aborts.
+ *
+ * Args:
+ *   ms: The time to wait.
+ *   signal: Ends the wait early.
+ */
+export function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+  });
+}
+
+/**
+ * Whether the page must not change the chat's setup now: the draft is still
+ * loading, another client holds the edit lease, or a newer draft waits.
+ *
+ * Args:
+ *   draft: The lease, the conflict flag and whether the draft is still loading.
+ *
+ * Returns:
+ *   True when edits would not save.
+ */
+export function draftReadOnly(draft: {
+  lock: LockView | null;
+  conflict: boolean;
+  syncing: boolean;
+}): boolean {
+  return draft.syncing || draft.conflict || (draft.lock !== null && draft.lock !== "edit");
+}
 
 /** The error code of a write from a page that does not hold the edit lease. */
 export const SETUP_DRAFT_LOCKED_CODE = "wizard.setup_draft.locked";
@@ -147,6 +192,58 @@ export function lockView(lock: SetupDraftLock): LockView {
   return lock.agent ? "agent" : "other";
 }
 
+/**
+ * What the page shows after the chat's first load, and the state the server
+ * holds from it. Automatic changes (default models, a saved limit) are not
+ * edits: without an edit the server's draft wins, and no draft means no save.
+ *
+ * Args:
+ *   server: The chat's draft, or null when it has none.
+ *   edited: The user or the agent changed the setup before the load ended.
+ *   local: The state on screen.
+ *
+ * Returns:
+ *   `load`: the state to show, or null to keep the screen. `saved`: the
+ *   state the server holds; a later state that differs from it saves.
+ */
+export function openedDraft(
+  server: WizardV2State | null,
+  edited: boolean,
+  local: WizardV2State,
+): { load: WizardV2State | null; saved: WizardV2State | null } {
+  if (edited) return { load: null, saved: server };
+  return { load: server, saved: server ?? local };
+}
+
+/**
+ * Take the edit lease and read the chat's draft. A failure waits and tries
+ * again, longer each time, until it works or the signal aborts.
+ *
+ * Args:
+ *   sync: The chat's draft sync.
+ *   signal: Stops the tries.
+ *   retryMs: The first wait after a failure.
+ *
+ * Returns:
+ *   The lease and the draft, or null when the signal aborted first.
+ */
+export async function openChatDraft(
+  sync: ChatDraftSync,
+  signal: AbortSignal,
+  retryMs = SETUP_OPEN_RETRY_MS,
+): Promise<{ lock: LockView; server: WizardV2State | null } | null> {
+  for (let wait = retryMs; !signal.aborted; wait = Math.min(wait * 2, SETUP_OPEN_RETRY_MAX_MS)) {
+    try {
+      const lock = await sync.renew();
+      const server = await sync.load(signal);
+      return signal.aborted ? null : { lock, server };
+    } catch {
+      await pause(wait, signal);
+    }
+  }
+  return null;
+}
+
 function errorCode(err: unknown): string | null {
   const code = (err as { code?: unknown } | null)?.code;
   return typeof code === "string" ? code : null;
@@ -165,6 +262,8 @@ export class ChatDraftSync {
   /** The server holds a newer draft than the page's last save built on. */
   stale = false;
   lock: LockView | null = null;
+  /** The run started: saves stop, and the draft goes. */
+  closed = false;
   private seq = 0;
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -172,6 +271,7 @@ export class ChatDraftSync {
   readonly conversationId: string;
   private readonly account: string;
   readonly writer: string;
+  private readonly removeRetryMs: number;
 
   /**
    * Args:
@@ -179,17 +279,20 @@ export class ChatDraftSync {
    *   conversationId: The chat.
    *   account: The signed-in account.
    *   writer: This page's id; a new random id by default.
+   *   removeRetryMs: The wait before a delete that met an agent's lease tries again.
    */
   constructor(
     server: ChatDraftServer,
     conversationId: string,
     account: string,
     writer: string = newPageWriter(),
+    removeRetryMs: number = SETUP_REMOVE_RETRY_MS,
   ) {
     this.server = server;
     this.conversationId = conversationId;
     this.account = account;
     this.writer = writer;
+    this.removeRetryMs = removeRetryMs;
   }
 
   /**
@@ -222,6 +325,9 @@ export class ChatDraftSync {
    *   What the save did.
    */
   save(state: WizardV2State): Promise<SaveResult> {
+    // A save timed after the run started must not bring the draft back. A
+    // save queued before remove() still runs, and remove() deletes after it.
+    if (this.closed) return Promise.resolve("closed");
     const run = this.queue.then(() => this.write(state));
     this.queue = run.catch(() => undefined);
     return run;
@@ -271,19 +377,34 @@ export class ChatDraftSync {
   }
 
   /**
-   * Delete the chat's draft, for example after the run started.
+   * Delete the chat's draft after the run started. The delete waits for the
+   * saves before it, and no save runs after it. An agent turn holds the
+   * edit lease until the turn ends, so a delete that meets it tries again.
+   * It deletes the newest draft, also one that the agent saved after this
+   * page's last read: the run started from the setup, so no copy stays.
    *
    * Returns:
-   *   True when the server deleted it.
+   *   True when the server deleted the draft.
    */
-  async remove(): Promise<boolean> {
-    try {
-      const slot = await this.server.delete(this.conversationId, this.revision, this.writer);
-      this.revision = slot.revision;
-      this.sent = null;
-      return slot.changed;
-    } catch {
-      return false;
+  remove(): Promise<boolean> {
+    this.closed = true;
+    const run = this.queue.then(() => this.deleteDraft());
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async deleteDraft(): Promise<boolean> {
+    for (let tries = 1; ; tries++) {
+      try {
+        this.revision = (await this.server.get(this.conversationId)).revision;
+        const slot = await this.server.delete(this.conversationId, this.revision, this.writer);
+        this.revision = slot.revision;
+        this.sent = null;
+        return slot.changed;
+      } catch (err) {
+        if (errorCode(err) !== SETUP_DRAFT_LOCKED_CODE || tries >= SETUP_REMOVE_TRIES) return false;
+        await pause(this.removeRetryMs);
+      }
     }
   }
 

@@ -4053,11 +4053,6 @@
   "agent.tool.profile.kind.categorical": "קטגוריות",
   "agent.tool.profile.kind.numeric": "מספר",
   "agent.tool.profile.kind.freeform": "טקסט חופשי",
-  "submit.draft.title": "להמשיך את ההגדרה האחרונה?",
-  "submit.draft.untitled": "הגדרה ללא שם",
-  "submit.draft.progress": "שלב {current} מתוך {total} · {step}",
-  "submit.draft.discard": "למחוק ולהתחיל מחדש",
-  "submit.draft.continue_setup": "להמשיך בהגדרה",
   "localUsage.window.5h": "הסשן הנוכחי",
   "localUsage.window.7d": "השבוע",
   "localUsage.capped": "מוגבל עד {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "לשונית אחרת עורכת את ההגדרה.",
   "submit.setup_tab.take_over": "השתלטות",
   "submit.setup_tab.agent_writing": "הסוכן כותב את ההגדרה…",
+  "submit.setup_tab.loading": "טוען את ההגדרה של הצ׳אט הזה…",
   "submit.setup_tab.empty": "לצ׳אט הזה אין עדיין הגדרה.",
   "submit.setup_tab.start": "התחלת הגדרה"
 }

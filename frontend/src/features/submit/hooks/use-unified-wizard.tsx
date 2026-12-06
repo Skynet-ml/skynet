@@ -111,6 +111,8 @@ import {
   ChatDraftSync,
   SETUP_DRAFT_SAVE_DELAY_MS,
   SETUP_LOCK_RENEW_MS,
+  openChatDraft,
+  openedDraft,
   type LockView,
 } from "../lib/setup-draft-sync";
 import { computeStepIssue, runBlockedReason as blockedReason } from "../lib/step-issue";
@@ -180,6 +182,8 @@ export interface SetupDraftStatus {
   agentWriting: boolean;
   /** Another tab or the agent saved a newer draft; saves wait for `reload`. */
   conflict: boolean;
+  /** The chat's draft has not loaded yet; the page tries again until it does. */
+  syncing: boolean;
   /** Read the newer draft and keep the fields the user changed since the last save. */
   reload: () => void;
   /** Move the edit lease from another tab to this one. */
@@ -580,7 +584,8 @@ export function WizardV2Provider({
   const [state, dispatch] = useReducer(reducer, undefined, () =>
     initialWizardV2State(level, readPref("optimizerMaxRuns")),
   );
-  const openedStateRef = useRef(state);
+  // The user or the agent changed the setup; automatic changes do not count.
+  const editedRef = useRef(false);
   const router = useRouter();
   const { data: session } = useSession();
   const guided = level === "guided";
@@ -1130,6 +1135,7 @@ export function WizardV2Provider({
     Promise.all([getOptimizationPayload(cloneFrom), getJob(cloneFrom).catch(() => null)])
       .then(([{ payload: stored }, job]) => {
         if (!mountedRef.current) return;
+        editedRef.current = true;
         const slices = cloneToSlices(stored as Record<string, unknown>, job?.name);
         patchTask(slices.task);
         patchInputs(slices.inputs);
@@ -1163,22 +1169,15 @@ export function WizardV2Provider({
     const sync = new ChatDraftSync(setupDraftApi, conversationId, accountId);
     syncRef.current = sync;
     const controller = new AbortController();
-    void (async () => {
-      try {
-        const held = await sync.renew();
-        const server = await sync.load(controller.signal);
-        if (syncRef.current !== sync) return;
-        setLock(held);
-        // A setup made before the chat existed (a blank chat, a clone) is the user's; it saves over.
-        if (stateRef.current === openedStateRef.current && server) {
-          savedStateRef.current = server;
-          loadDraft(server);
-        } else savedStateRef.current = server;
-        setSyncedChat(conversationId);
-      } catch {
-        /* the draft stays in memory; the next renew or reload tries again */
-      }
-    })();
+    void openChatDraft(sync, controller.signal).then((opened) => {
+      if (!opened || syncRef.current !== sync) return;
+      setLock(opened.lock);
+      // A setup the user or the agent made before the chat existed (a blank chat, a clone) saves over.
+      const { load, saved } = openedDraft(opened.server, editedRef.current, stateRef.current);
+      savedStateRef.current = saved;
+      if (load) loadDraft(load);
+      setSyncedChat(conversationId);
+    });
     return () => {
       controller.abort();
       if (syncRef.current === sync) syncRef.current = null;
@@ -1229,20 +1228,26 @@ export function WizardV2Provider({
     };
   }, [synced, renewLock]);
   const takeOver = useCallback(() => renewLock(true), [renewLock]);
+  // A save that met a lease this page then got back runs again.
+  const [saveTries, setSaveTries] = useState(0);
   useEffect(() => {
     const sync = syncRef.current;
     if (!synced || !sync || lock !== "edit" || conflict) return;
-    if (submittedRef.current || state === savedStateRef.current) return;
+    // Only an edit saves: a chat that is only viewed keeps no draft.
+    if (!editedRef.current || submittedRef.current || state === savedStateRef.current) return;
     const timer = window.setTimeout(() => {
       void sync.save(state).then((result) => {
         if (syncRef.current !== sync) return;
         if (result === "saved") savedStateRef.current = state;
         else if (result === "conflict") setConflict(true);
-        else if (result === "locked") setLock(sync.lock);
+        else if (result === "locked") {
+          if (sync.lock === "edit") setSaveTries((tries) => tries + 1);
+          else setLock(sync.lock);
+        }
       });
     }, SETUP_DRAFT_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [synced, lock, conflict, state]);
+  }, [synced, lock, conflict, state, saveTries]);
   // The agent can submit while the wizard is open; its unmount must then keep no draft.
   useEffect(() => {
     const agentSubmitted = () => {
@@ -1260,6 +1265,7 @@ export function WizardV2Provider({
   useEffect(() => {
     const adopt = (detail: unknown, fromSession = false) => {
       if (!detail || typeof detail !== "object") return;
+      editedRef.current = true;
       const d = detail as Record<string, unknown>;
       const picked = takeLibraryPick(d);
       if (picked) {
@@ -1304,6 +1310,7 @@ export function WizardV2Provider({
     const shared = wizardCtx?.state;
     const keys = wizardCtx?.agentPulseKeys ?? [];
     if (!shared || keys.length === 0) return;
+    editedRef.current = true;
     let rolesWritten = false;
     // Two repository writes can land in one pulse while `state` is still the
     // render's; the draft written first is the base for the second.
@@ -1520,9 +1527,46 @@ export function WizardV2Provider({
 
   const agentWritesDraft = lock === "agent" || (wizardCtx?.agentWritingFields?.length ?? 0) > 0;
   const draftStatus = useMemo<SetupDraftStatus>(
-    () => ({ lock, agentWriting: agentWritesDraft, conflict, reload: reloadDraft, takeOver }),
-    [lock, agentWritesDraft, conflict, reloadDraft, takeOver],
+    () => ({
+      lock,
+      agentWriting: agentWritesDraft,
+      conflict,
+      syncing: conversationId !== null && !synced,
+      reload: reloadDraft,
+      takeOver,
+    }),
+    [lock, agentWritesDraft, conflict, conversationId, synced, reloadDraft, takeOver],
   );
+
+  // The setup's own effects (default models, a saved limit) use the plain
+  // setters; only these, which the form and the agent call, count as edits.
+  const edits = useMemo(() => {
+    const edit =
+      <A extends unknown[]>(set: (...args: A) => void) =>
+      (...args: A) => {
+        editedRef.current = true;
+        set(...args);
+      };
+    return {
+      patchTask: edit(patchTask),
+      patchInputs: edit(patchInputs),
+      patchOptimizer: edit(patchOptimizer),
+      patchWorkspace: edit(patchWorkspace),
+      setWorkspaceFile: edit(setWorkspaceFile),
+      patchMeta: edit(patchMeta),
+      setMaxCostCents: edit(setMaxCostCents),
+      setBudgetUncapped: edit(chooseBudgetUncapped),
+    };
+  }, [
+    patchTask,
+    patchInputs,
+    patchOptimizer,
+    patchWorkspace,
+    setWorkspaceFile,
+    patchMeta,
+    setMaxCostCents,
+    chooseBudgetUncapped,
+  ]);
 
   const value: WizardV2Shell = {
     restored: draftLoaded,
@@ -1535,12 +1579,7 @@ export function WizardV2Provider({
     steps,
     canEnter,
     stepIssue,
-    patchTask,
-    patchInputs,
-    patchOptimizer,
-    patchWorkspace,
-    setWorkspaceFile,
-    patchMeta,
+    ...edits,
     resolvedOptimizer,
     optimizerCatalog: exposedCatalog,
     optimizerCatalogLoading,
@@ -1554,9 +1593,7 @@ export function WizardV2Provider({
     costSettled,
     tokenSource,
     maxCostCents,
-    setMaxCostCents,
     budgetUncapped,
-    setBudgetUncapped: chooseBudgetUncapped,
     balanceCents,
     localRun,
     guided,

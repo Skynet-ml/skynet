@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "カテゴリ",
   "agent.tool.profile.kind.numeric": "数値",
   "agent.tool.profile.kind.freeform": "自由テキスト",
-  "submit.draft.title": "前回の設定から続けますか？",
-  "submit.draft.untitled": "名前のない設定",
-  "submit.draft.progress": "ステップ {current}/{total} · {step}",
-  "submit.draft.discard": "削除して新しく始める",
-  "submit.draft.continue_setup": "設定を続ける",
   "localUsage.window.5h": "現在のセッション",
   "localUsage.window.7d": "今週",
   "localUsage.capped": "{time} まで制限中",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "別のタブがこのセットアップを編集しています。",
   "submit.setup_tab.take_over": "引き継ぐ",
   "submit.setup_tab.agent_writing": "エージェントがセットアップを書いています…",
+  "submit.setup_tab.loading": "このチャットのセットアップを読み込んでいます…",
   "submit.setup_tab.empty": "このチャットにはまだセットアップがありません。",
   "submit.setup_tab.start": "セットアップを開始"
 }

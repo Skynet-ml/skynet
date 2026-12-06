@@ -491,7 +491,6 @@ test("only a 404 marks a conversation as gone", async () => {
 
 function keepWith(
   setItem: (k: string, v: string) => void,
-  events: string[] = [],
   messages: unknown[] = [{ role: "user", content: "q" }],
   writeBefore: Record<string, Record<string, unknown>> = {},
 ) {
@@ -500,26 +499,18 @@ function keepWith(
     setupChatRef: { current: null }, kickedScreensRef: { current: new Set(["brief", "source"]) },
     kickoffTurnRef: { current: { screen: "source", from: 2, started: true } },
     setupMessagesRef: { current: messages }, SETUP_CHAT_KEY, encodeSetupChat,
-    storedKickedScreens, SETUP_CHAT_KEPT_EVENT: "chat-kept", setupChatLedger,
+    storedKickedScreens, setupChatLedger,
     writeBeforeRef: { current: writeBefore },
     window: {
       sessionStorage: {
         setItem: (k: string, v: string) => { setItem(k, v); stored.set(k, v); },
         removeItem: (k: string) => stored.delete(k),
       },
-      dispatchEvent: (e: Event) => events.push(e.type),
     },
   });
   keep("setup-1");
   return decodeSetupChat(stored.get(SETUP_CHAT_KEY) ?? null);
 }
-
-test("each kept chat copy signals the wizard to save, even when storage fails", () => {
-  const events: string[] = [];
-  keepWith(() => {}, events);
-  keepWith(() => { throw new Error("QuotaExceededError"); }, events);
-  assert.deepEqual(events, ["chat-kept", "chat-kept"]);
-});
 
 test("the tab's copy leaves out a screen whose kickoff still runs", () => {
   assert.deepEqual(keepWith(() => {}), {
@@ -538,14 +529,14 @@ test("a copy too large for storage keeps its id and started screens without mess
 test("the tab's copy keeps each turn's before-state, and a copy too large for storage drops it", () => {
   const messages = [{ role: "assistant", content: "", toolCalls: [{ id: "t1", name: "edit" }] }];
   const writeBefore = { t1: { run_code: "old" }, gone: { run_code: "x" } };
-  assert.deepEqual(keepWith(() => {}, [], messages, writeBefore)?.ledger, {
+  assert.deepEqual(keepWith(() => {}, messages, writeBefore)?.ledger, {
     t1: { run_code: "old" },
   });
   let calls = 0;
   const full = () => {
     if (calls++ === 0) throw new Error("QuotaExceededError");
   };
-  assert.equal(keepWith(full, [], messages, writeBefore)?.ledger, undefined);
+  assert.equal(keepWith(full, messages, writeBefore)?.ledger, undefined);
 });
 
 test("a copy that cannot be stored at all leaves no older copy", () => {
@@ -559,11 +550,10 @@ test("a restored setup with no chat copy sends no kickoff on its screen, now or 
   const keep = expression(panel, "keepSetupChat", {
     setupChatRef: { current: null }, kickedScreensRef: { current: new Set(start.kicked) },
     kickoffTurnRef: { current: null }, setupMessagesRef: { current: [] }, SETUP_CHAT_KEY, encodeSetupChat,
-    storedKickedScreens, SETUP_CHAT_KEPT_EVENT: "chat-kept", setupChatLedger,
+    storedKickedScreens, setupChatLedger,
     writeBeforeRef: { current: {} },
     window: {
       sessionStorage: { setItem: (k: string, v: string) => stored.set(k, v), removeItem: () => {} },
-      dispatchEvent: () => true,
     },
   });
   keep("setup-1");
@@ -591,6 +581,15 @@ test("the wizard keeps its setup on the server only, under the chat's id", () =>
   assert.match(text, /const chatId = runOn === "local" \? conversationId : null;/);
   assert.match(text, /const agentSubmitted = \(\) => \{\n\s+submittedRef\.current = true;/);
   assert.match(text, /window\.addEventListener\(SETUP_SUBMITTED_EVENT, agentSubmitted\);/);
+});
+
+test("the chat's IDE edits wait while the setup draft cannot save", () => {
+  const page = source("src/app/chat/page.tsx");
+  assert.match(page, /readOnly=\{draftReadOnly\(draft\)\}/);
+  const ide = source("src/features/submit/agentic-ide/AgenticIde.tsx");
+  assert.match(ide, /const locked = busy \|\| readOnly;/);
+  assert.match(ide, /readOnly=\{locked\}\n\s+onEdit=\{editFile\}/);
+  assert.equal((ide.match(/if \(locked\) return/g) ?? []).length, 3, "every IDE write checks the lock");
 });
 
 test("an agent submit signals the account before it leaves the page", () => {

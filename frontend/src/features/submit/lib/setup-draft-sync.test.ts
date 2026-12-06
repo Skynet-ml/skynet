@@ -27,8 +27,17 @@ registerHooks({
 
 const { initialWizardV2State } = await import("./wizard-v2.ts");
 const { WIZARD_SESSION_KEY } = await import("./session-state.ts");
-const { ChatDraftSync, SETUP_DRAFT_LOCKED_CODE, chatDraftOf, chatDraftState, keepUnsent, newPageWriter } =
-  await import("./setup-draft-sync.ts");
+const {
+  ChatDraftSync,
+  SETUP_DRAFT_LOCKED_CODE,
+  chatDraftOf,
+  chatDraftState,
+  draftReadOnly,
+  keepUnsent,
+  newPageWriter,
+  openChatDraft,
+  openedDraft,
+} = await import("./setup-draft-sync.ts");
 
 const ACCOUNT = "ada";
 const AGENT = "agent:turn";
@@ -191,10 +200,109 @@ test("keepUnsent keeps only the fields changed since the last save", () => {
   assert.deepEqual(keepUnsent(server, null, local), { ...local });
 });
 
-test("remove deletes the chat's draft at the known revision", async () => {
+test("remove deletes the chat's newest draft", async () => {
   const server = new FakeServer();
   const sync = new ChatDraftSync(server, "chat-1", ACCOUNT);
   await sync.save(initialWizardV2State());
   assert.equal(await sync.remove(), true);
   assert.equal(await new ChatDraftSync(server, "chat-1", ACCOUNT).load(), null);
+});
+
+test("a remove waits for the save in flight and deletes at the revision that save wrote", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  const saving = sync.save(initialWizardV2State());
+  const removing = sync.remove();
+  assert.equal(await saving, "saved");
+  assert.equal(await removing, true);
+  assert.equal(server.row("chat-1").draft, null);
+});
+
+test("a save that fires after the run started does not bring the draft back", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  await sync.save(initialWizardV2State());
+  const removing = sync.remove();
+  assert.equal(await sync.save(named(initialWizardV2State(), "late")), "closed");
+  assert.equal(await removing, true);
+  assert.equal(await new ChatDraftSync(server, "chat-1", ACCOUNT).load(), null);
+  assert.equal(server.puts.length, 1);
+});
+
+test("a remove that meets the agent's lease tries again and deletes the agent's newer draft", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a", 1);
+  await sync.save(initialWizardV2State());
+  server.holder.set("chat-1", AGENT);
+  await server.put("chat-1", chatDraftOf(ACCOUNT, named(initialWizardV2State(), "agent")), 1, {
+    writer: AGENT,
+    seq: 1,
+  });
+  const removing = sync.remove();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The agent's turn ends and frees the lease.
+  server.holder.delete("chat-1");
+  assert.equal(await removing, true);
+  assert.equal(await new ChatDraftSync(server, "chat-1", ACCOUNT).load(), null);
+});
+
+test("the first lock and load try again after a failure", async () => {
+  const server = new FakeServer();
+  await new ChatDraftSync(server, "chat-1", ACCOUNT).save(named(initialWizardV2State(), "kept"));
+  let failures = 2;
+  const flaky = {
+    ...server,
+    get: server.get,
+    put: server.put,
+    delete: server.delete,
+    lock: async (chat: string, writer: string, takeOver?: boolean) => {
+      if (failures-- > 0) throw new Error("offline");
+      return server.lock(chat, writer, takeOver);
+    },
+  };
+  const sync = new ChatDraftSync(flaky, "chat-1", ACCOUNT, "page-a");
+  const opened = await openChatDraft(sync, new AbortController().signal, 1);
+  assert.equal(opened?.lock, "edit");
+  assert.equal(opened?.server?.task.objective, "kept");
+
+  const stop = new AbortController();
+  failures = Infinity;
+  const pending = openChatDraft(new ChatDraftSync(flaky, "chat-2", ACCOUNT), stop.signal, 1);
+  stop.abort();
+  assert.equal(await pending, null);
+});
+
+test("without an edit the chat's draft wins over automatic changes made before the load", async () => {
+  const server = new FakeServer();
+  await new ChatDraftSync(server, "chat-1", ACCOUNT).save(named(initialWizardV2State(), "chat A setup"));
+  // The page opens chat A again; default models change the state before the load ends.
+  const opened = initialWizardV2State();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  const loading = openChatDraft(sync, new AbortController().signal, 1);
+  const withDefaults = { ...opened, optimizer: { ...opened.optimizer } };
+  const result = await loading;
+  const decided = openedDraft(result!.server, false, withDefaults);
+  assert.equal(decided.load?.task.objective, "chat A setup");
+  assert.equal(decided.saved, decided.load);
+  assert.equal(server.puts.length, 1, "the page wrote nothing over the chat's draft");
+});
+
+test("a chat with no draft saves nothing until an edit", () => {
+  const local = initialWizardV2State();
+  const viewed = openedDraft(null, false, local);
+  assert.equal(viewed.load, null);
+  assert.equal(viewed.saved, local, "the opened state counts as saved");
+  // A setup the user made before the chat existed saves over.
+  assert.equal(openedDraft(null, true, local).saved, null);
+  const server = named(local, "server");
+  assert.deepEqual(openedDraft(server, true, local), { load: null, saved: server });
+});
+
+test("the setup is read-only while it loads, while another client holds the lease, and on a conflict", () => {
+  assert.equal(draftReadOnly({ lock: null, conflict: false, syncing: false }), false);
+  assert.equal(draftReadOnly({ lock: "edit", conflict: false, syncing: false }), false);
+  assert.equal(draftReadOnly({ lock: null, conflict: false, syncing: true }), true);
+  assert.equal(draftReadOnly({ lock: "other", conflict: false, syncing: false }), true);
+  assert.equal(draftReadOnly({ lock: "agent", conflict: false, syncing: false }), true);
+  assert.equal(draftReadOnly({ lock: "edit", conflict: true, syncing: false }), true);
 });

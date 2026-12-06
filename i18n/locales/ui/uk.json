@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "Категорії",
   "agent.tool.profile.kind.numeric": "Число",
   "agent.tool.profile.kind.freeform": "Вільний текст",
-  "submit.draft.title": "Продовжити з попереднього налаштування?",
-  "submit.draft.untitled": "Налаштування без назви",
-  "submit.draft.progress": "Крок {current} з {total} · {step}",
-  "submit.draft.discard": "Видалити й почати заново",
-  "submit.draft.continue_setup": "Продовжити налаштування",
   "localUsage.window.5h": "Поточний сеанс",
   "localUsage.window.7d": "Цей тиждень",
   "localUsage.capped": "Обмежено до {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "Інша вкладка редагує це налаштування.",
   "submit.setup_tab.take_over": "Перехопити",
   "submit.setup_tab.agent_writing": "Агент пише налаштування…",
+  "submit.setup_tab.loading": "Завантаження налаштування цього чату…",
   "submit.setup_tab.empty": "У цьому чаті ще немає налаштування.",
   "submit.setup_tab.start": "Почати налаштування"
 }

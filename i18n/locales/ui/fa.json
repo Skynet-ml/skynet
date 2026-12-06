@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "دسته‌ها",
   "agent.tool.profile.kind.numeric": "عدد",
   "agent.tool.profile.kind.freeform": "متن آزاد",
-  "submit.draft.title": "از تنظیمات قبلی خود ادامه می‌دهید؟",
-  "submit.draft.untitled": "تنظیم بدون نام",
-  "submit.draft.progress": "مرحله {current} از {total} · {step}",
-  "submit.draft.discard": "حذف و شروع تازه",
-  "submit.draft.continue_setup": "ادامهٔ تنظیم",
   "localUsage.window.5h": "جلسه فعلی",
   "localUsage.window.7d": "این هفته",
   "localUsage.capped": "محدود تا {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "زبانه دیگری این تنظیمات را ویرایش می‌کند.",
   "submit.setup_tab.take_over": "در دست گرفتن",
   "submit.setup_tab.agent_writing": "عامل در حال نوشتن تنظیمات است…",
+  "submit.setup_tab.loading": "در حال بارگیری تنظیمات این گفتگو…",
   "submit.setup_tab.empty": "این گفتگو هنوز تنظیماتی ندارد.",
   "submit.setup_tab.start": "شروع تنظیمات"
 }

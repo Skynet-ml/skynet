@@ -4053,11 +4053,6 @@
   "agent.tool.profile.kind.categorical": "Categories",
   "agent.tool.profile.kind.numeric": "Number",
   "agent.tool.profile.kind.freeform": "Free text",
-  "submit.draft.title": "Continue your last setup?",
-  "submit.draft.untitled": "Untitled setup",
-  "submit.draft.progress": "Step {current} of {total} · {step}",
-  "submit.draft.discard": "Discard and start new",
-  "submit.draft.continue_setup": "Continue setup",
   "localUsage.window.5h": "Current session",
   "localUsage.window.7d": "This week",
   "localUsage.capped": "Capped until {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "Another tab is editing this setup.",
   "submit.setup_tab.take_over": "Take over",
   "submit.setup_tab.agent_writing": "The agent is writing the setup…",
+  "submit.setup_tab.loading": "Loading this chat’s setup…",
   "submit.setup_tab.empty": "This chat has no setup yet.",
   "submit.setup_tab.start": "Start setup"
 }

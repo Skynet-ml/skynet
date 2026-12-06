@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "Categorias",
   "agent.tool.profile.kind.numeric": "Número",
   "agent.tool.profile.kind.freeform": "Texto livre",
-  "submit.draft.title": "Continuar a configuração anterior?",
-  "submit.draft.untitled": "Configuração sem nome",
-  "submit.draft.progress": "Etapa {current} de {total} · {step}",
-  "submit.draft.discard": "Descartar e começar de novo",
-  "submit.draft.continue_setup": "Continuar configuração",
   "localUsage.window.5h": "Sessão atual",
   "localUsage.window.7d": "Esta semana",
   "localUsage.capped": "Limitado até {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "Outra aba está editando esta configuração.",
   "submit.setup_tab.take_over": "Assumir",
   "submit.setup_tab.agent_writing": "O agente está escrevendo a configuração…",
+  "submit.setup_tab.loading": "Carregando a configuração deste chat…",
   "submit.setup_tab.empty": "Este chat ainda não tem configuração.",
   "submit.setup_tab.start": "Iniciar configuração"
 }

@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "Kategoriler",
   "agent.tool.profile.kind.numeric": "Sayı",
   "agent.tool.profile.kind.freeform": "Serbest metin",
-  "submit.draft.title": "Önceki kurulumunuzdan devam edilsin mi?",
-  "submit.draft.untitled": "Adsız kurulum",
-  "submit.draft.progress": "Adım {current}/{total} · {step}",
-  "submit.draft.discard": "Sil ve yeniden başla",
-  "submit.draft.continue_setup": "Kuruluma devam et",
   "localUsage.window.5h": "Geçerli oturum",
   "localUsage.window.7d": "Bu hafta",
   "localUsage.capped": "{time} tarihine kadar sınırlı",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "Başka bir sekme bu kurulumu düzenliyor.",
   "submit.setup_tab.take_over": "Devral",
   "submit.setup_tab.agent_writing": "Ajan kurulumu yazıyor…",
+  "submit.setup_tab.loading": "Bu sohbetin kurulumu yükleniyor…",
   "submit.setup_tab.empty": "Bu sohbette henüz kurulum yok.",
   "submit.setup_tab.start": "Kurulumu başlat"
 }

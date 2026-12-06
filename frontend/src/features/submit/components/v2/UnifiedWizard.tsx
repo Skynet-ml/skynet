@@ -38,6 +38,7 @@ import {
   readSessionValue,
   reopenedPage,
 } from "../../lib/session-state";
+import { draftReadOnly } from "../../lib/setup-draft-sync";
 import { stepPages } from "../../lib/wizard-pages";
 import { WIZARD_V2_STEPS, type WizardStepId } from "../../lib/wizard-v2";
 import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
@@ -102,11 +103,12 @@ function arrowsBelongElsewhere(target: EventTarget | null): boolean {
 
 /**
  * The slim line above a chat's setup: the agent writes, another tab edits
- * (with Take over), a newer draft waits (with Reload), or the run starts.
+ * (with Take over), a newer draft waits (with Reload), the draft still
+ * loads, or the run starts.
  */
 function SetupDraftBar() {
   const w = useWizardV2Shell();
-  const { lock, agentWriting, conflict, reload, takeOver } = w.draft;
+  const { lock, agentWriting, conflict, syncing, reload, takeOver } = w.draft;
   const line =
     "flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-sm";
   if (w.submitPhase === "sending")
@@ -139,14 +141,19 @@ function SetupDraftBar() {
         {msg("submit.setup_tab.agent_writing")}
       </p>
     );
+  if (syncing)
+    return (
+      <p role="status" className={`${line} text-muted-foreground`}>
+        {msg("submit.setup_tab.loading")}
+      </p>
+    );
   return null;
 }
 
 function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const w = useWizardV2Shell();
-  // In a chat, the fields wait while the agent or another tab holds the setup.
-  const readOnly =
-    pane && (w.draft.lock === "other" || w.draft.lock === "agent" || w.draft.conflict);
+  // In a chat, the fields wait while the draft loads, the agent or another tab holds it, or a newer one waits.
+  const readOnly = pane && draftReadOnly(w.draft);
   const current = w.state.step;
   const index = WIZARD_STAGE[current];
   const { steps } = w;

@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "श्रेणियाँ",
   "agent.tool.profile.kind.numeric": "संख्या",
   "agent.tool.profile.kind.freeform": "मुक्त पाठ",
-  "submit.draft.title": "अपने पिछले सेटअप से आगे बढ़ें?",
-  "submit.draft.untitled": "बिना नाम का सेटअप",
-  "submit.draft.progress": "चरण {current} / {total} · {step}",
-  "submit.draft.discard": "हटाएँ और नया शुरू करें",
-  "submit.draft.continue_setup": "सेटअप जारी रखें",
   "localUsage.window.5h": "मौजूदा सेशन",
   "localUsage.window.7d": "इस सप्ताह",
   "localUsage.capped": "{time} तक सीमित",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "एक और टैब यह सेटअप संपादित कर रहा है।",
   "submit.setup_tab.take_over": "नियंत्रण लें",
   "submit.setup_tab.agent_writing": "एजेंट सेटअप लिख रहा है…",
+  "submit.setup_tab.loading": "इस चैट का सेटअप लोड हो रहा है…",
   "submit.setup_tab.empty": "इस चैट में अभी कोई सेटअप नहीं है।",
   "submit.setup_tab.start": "सेटअप शुरू करें"
 }

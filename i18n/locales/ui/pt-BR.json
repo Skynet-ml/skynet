@@ -189,7 +189,6 @@
   "agent.tool.github_repos.found": "{count} encontrados",
   "agent.tool.github_repos.none": "Nenhum encontrado",
   "agent.tool.github_repos.private": "Privado",
-  "submit.draft.title": "Continuar a configuração anterior?",
   "shared.agent.working": "Trabalhando",
   "agent.composer.drop_files": "Solte os arquivos para anexar",
   "settings.tab.code": "Código",

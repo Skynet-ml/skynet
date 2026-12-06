@@ -13,17 +13,27 @@ import {
 } from "@/features/agent-panel";
 import { openPaneTab } from "@/features/artifacts";
 import { AgenticIde } from "@/features/submit/agentic-ide/AgenticIde";
-import { ChatSetupProvider, useTaskRepoFiles, useWizardV2 } from "@/features/submit";
+import {
+  ChatSetupProvider,
+  draftReadOnly,
+  useTaskRepoFiles,
+  useWizardV2Shell,
+} from "@/features/submit";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 
 // Before the session is known there is no setup: the Changes tab stays empty.
 const NO_TEXTS: Readonly<Record<string, string>> = {};
 const noWrite = () => undefined;
+// The browser copy of a setup before SKY-1148 (per-chat server drafts); nothing reads it now.
+const OLD_DRAFT_KEY = "skynet.wizard.draft.v1";
 
-/** The chat's IDE over its setup draft: the Changes tab shows the draft's files and deletes. */
+/**
+ * The chat's IDE over its setup draft: the Changes tab shows the draft's files
+ * and deletes. Its edits wait, as the form's do, while the draft cannot save.
+ */
 function ChatSetupIde({ chat }: { chat: React.ReactNode }) {
-  const { state, setWorkspaceFile, patchWorkspace } = useWizardV2();
+  const { state, setWorkspaceFile, patchWorkspace, draft } = useWizardV2Shell();
   const busy = useWizardStateOptional()?.agentBusy ?? false;
   const repo = useTaskRepoFiles(state.task.repo);
   const deleted = state.workspace.deleted;
@@ -40,6 +50,7 @@ function ChatSetupIde({ chat }: { chat: React.ReactNode }) {
       texts={state.workspace.files}
       repo={repo}
       busy={busy}
+      readOnly={draftReadOnly(draft)}
       onWrite={setWorkspaceFile}
       deleted={deleted}
       onRestore={restore}
@@ -84,6 +95,12 @@ function ChatSetupHost({ chat }: { chat: React.ReactNode }) {
       pending: takeClone ? null : mount.pending,
     });
   }
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.removeItem(OLD_DRAFT_KEY);
+    } catch {}
+  }, []);
 
   const cloning = searchParams.has("clone");
   React.useEffect(() => {

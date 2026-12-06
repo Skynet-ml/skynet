@@ -7,4 +7,5 @@ export { optimizerLabel } from "./components/v2/OptimizerPicker";
 export { useNewOptimization } from "./hooks/use-new-optimization";
 export { ChatSetupProvider } from "./components/v2/UnifiedWizard";
 export { useTaskRepoFiles } from "./components/v2/MetricStep";
-export { useWizardV2 } from "./hooks/use-unified-wizard";
+export { useWizardV2, useWizardV2Shell } from "./hooks/use-unified-wizard";
+export { draftReadOnly } from "./lib/setup-draft-sync";

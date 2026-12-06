@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "Kategorien",
   "agent.tool.profile.kind.numeric": "Zahl",
   "agent.tool.profile.kind.freeform": "Freitext",
-  "submit.draft.title": "Mit der vorherigen Einrichtung fortfahren?",
-  "submit.draft.untitled": "Unbenannte Einrichtung",
-  "submit.draft.progress": "Schritt {current} von {total} · {step}",
-  "submit.draft.discard": "Verwerfen und neu beginnen",
-  "submit.draft.continue_setup": "Einrichtung fortsetzen",
   "localUsage.window.5h": "Aktuelle Sitzung",
   "localUsage.window.7d": "Diese Woche",
   "localUsage.capped": "Begrenzt bis {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "Ein anderer Tab bearbeitet dieses Setup.",
   "submit.setup_tab.take_over": "Übernehmen",
   "submit.setup_tab.agent_writing": "Der Agent schreibt das Setup…",
+  "submit.setup_tab.loading": "Das Setup dieses Chats wird geladen…",
   "submit.setup_tab.empty": "Dieser Chat hat noch kein Setup.",
   "submit.setup_tab.start": "Setup starten"
 }

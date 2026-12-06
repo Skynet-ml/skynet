@@ -3917,11 +3917,6 @@
   "agent.tool.profile.kind.categorical": "類別",
   "agent.tool.profile.kind.numeric": "數字",
   "agent.tool.profile.kind.freeform": "自由文字",
-  "submit.draft.title": "要唔要繼續上次嘅設定？",
-  "submit.draft.untitled": "未命名設定",
-  "submit.draft.progress": "第 {current} 步，共 {total} 步 · {step}",
-  "submit.draft.discard": "刪除並重新開始",
-  "submit.draft.continue_setup": "繼續設定",
   "localUsage.window.5h": "目前工作階段",
   "localUsage.window.7d": "今個星期",
   "localUsage.capped": "限額至 {time}",
@@ -4709,6 +4704,7 @@
   "submit.setup_tab.other_tab": "另一個分頁正在編輯呢個設定。",
   "submit.setup_tab.take_over": "接手",
   "submit.setup_tab.agent_writing": "代理正在寫設定…",
+  "submit.setup_tab.loading": "載入緊呢個對話嘅設定…",
   "submit.setup_tab.empty": "呢個對話仲未有設定。",
   "submit.setup_tab.start": "開始設定"
 }
