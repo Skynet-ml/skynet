@@ -186,11 +186,13 @@ const rowIds = (host: HTMLElement) =>
     e.dataset.job ? `job:${e.dataset.job}` : `run:${e.dataset.run}`,
   );
 
+const MENU_ITEMS = '[role="menuitem"], [role="menuitemradio"]';
+
 async function openMenu(trigger: HTMLElement) {
   await act(async () => {
     trigger.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
-  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((i) => i.textContent ?? "");
+  return [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)].map((i) => i.textContent ?? "");
 }
 
 async function closeMenu() {
@@ -200,7 +202,7 @@ async function closeMenu() {
 }
 
 async function chooseItem(label: string) {
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((i) => i.textContent === label);
+  const item = [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)].find((i) => i.textContent === label);
   assert.ok(item, `menu item ${label}`);
   await act(async () => item.click());
   await flush();
@@ -233,6 +235,10 @@ void it("always shows the Tasks tab as a fixed tab; with no chat it lists nothin
   const noChat = await mount(<PaneHost changes={<p>{CHANGES}</p>} />);
   assert.ok(tabButton(noChat.host));
   assert.equal(lists(), 0);
+  // A pane with no chat reads nothing, so it shows the empty state, not an endless loading line.
+  await act(async () => tabButton(noChat.host)!.click());
+  assert.equal(noChat.host.querySelector("[data-loading]"), null);
+  assert.equal(noChat.host.querySelector("[data-empty] p")?.textContent, msg("artifacts.jobs_tab.empty.none"));
   await noChat.unmount();
 });
 
@@ -324,6 +330,16 @@ void it("sorts from the header menu and saves the sort for this browser", async 
     msg("artifacts.jobs_tab.sort.oldest"),
     msg("artifacts.jobs_tab.sort.cost"),
   ]);
+  const checked = [...document.querySelectorAll<HTMLElement>("[data-sort]")].map((i) => [
+    i.getAttribute("role"),
+    i.getAttribute("aria-checked"),
+  ]);
+  assert.deepEqual(checked, [
+    ["menuitemradio", "true"],
+    ["menuitemradio", "false"],
+    ["menuitemradio", "false"],
+    ["menuitemradio", "false"],
+  ]);
   await chooseItem(msg("artifacts.jobs_tab.sort.oldest"));
   assert.deepEqual(rowIds(view.host), ["job:j-old", "run:r1", "job:j-new"]);
   assert.equal(window.localStorage.getItem(TASK_SORT_KEY), "oldest");
@@ -356,9 +372,15 @@ void it("shows one line and one action for a chat with no tasks and for an empty
   const ask = empty!.querySelectorAll("button");
   assert.equal(ask.length, 1);
   assert.equal(ask[0]!.textContent, msg("artifacts.jobs_tab.empty.ask"));
+  // A double click sends one paid agent turn.
+  await act(async () => {
+    ask[0]!.click();
+    ask[0]!.click();
+  });
   await act(async () => ask[0]!.click());
   assert.deepEqual(prompts, [msg("artifacts.jobs_tab.empty.ask_prompt")]);
   assert.equal(shown, 1);
+  assert.equal(ask[0]!.disabled, true);
 
   const library = [...view.host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
     b.textContent?.startsWith(msg("artifacts.library.tab")),
@@ -368,8 +390,13 @@ void it("shows one line and one action for a chat with no tasks and for an empty
   assert.equal(libraryEmpty?.querySelector("p")?.textContent, msg("artifacts.library.empty_all.text"));
   const build = libraryEmpty!.querySelectorAll("button");
   assert.equal(build.length, 1);
+  await act(async () => {
+    build[0]!.click();
+    build[0]!.click();
+  });
   await act(async () => build[0]!.click());
-  assert.deepEqual(prompts.at(-1), msg("artifacts.library.empty_all.ask_prompt"));
+  assert.deepEqual(prompts, [msg("artifacts.jobs_tab.empty.ask_prompt"), msg("artifacts.library.empty_all.ask_prompt")]);
+  assert.equal(build[0]!.disabled, true);
   await view.unmount();
 });
 

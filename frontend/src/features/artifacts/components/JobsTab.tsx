@@ -521,7 +521,13 @@ function TasksHeader({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {TASK_SORTS.map((s) => (
-            <DropdownMenuItem key={s} data-sort={s} onSelect={() => onSort(s)}>
+            <DropdownMenuItem
+              key={s}
+              data-sort={s}
+              role="menuitemradio"
+              aria-checked={s === sort}
+              onSelect={() => onSort(s)}
+            >
               <Check className={s === sort ? undefined : "invisible"} aria-hidden />
               {SORT_LABELS[s]()}
             </DropdownMenuItem>
@@ -533,11 +539,21 @@ function TasksHeader({
 }
 
 function EmptyState({ text, action, onAction }: { text: string; action: string; onAction?: () => void }) {
+  // The ask action sends a paid agent turn, so one empty state sends it once.
+  const [used, setUsed] = React.useState(false);
   return (
     <div data-empty className="flex flex-col items-start gap-2 p-1">
       <p className="text-sm text-muted-foreground">{text}</p>
       {onAction && (
-        <Button variant="outline" size="xs" onClick={onAction}>
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={used}
+          onClick={() => {
+            setUsed(true);
+            onAction();
+          }}
+        >
           {action}
         </Button>
       )}

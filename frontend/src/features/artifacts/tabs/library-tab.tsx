@@ -12,6 +12,35 @@ import type { TabProps, TabView } from "./registry";
 import { askAgent } from "./tasks-tab";
 
 /**
+ * Show the empty library line and its ask action.
+ *
+ * Args:
+ *   ask: The ask action, or undefined when the pane cannot reach the agent.
+ */
+function LibraryEmpty({ ask }: { ask?: () => void }) {
+  // The ask action sends a paid agent turn, so one empty state sends it once.
+  const [used, setUsed] = React.useState(false);
+  return (
+    <div data-empty className="flex flex-col items-start gap-2 p-4">
+      <p className="text-sm text-muted-foreground">{msg("artifacts.library.empty_all.text")}</p>
+      {ask && (
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={used}
+          onClick={() => {
+            setUsed(true);
+            ask();
+          }}
+        >
+          {msg("artifacts.library.empty_all.ask")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
  * The Library tab: the user's UI library and received shares, with a dot for a
  * new share (SKY-1057), and one line with one action when all are empty (SKY-1154).
  */
@@ -48,19 +77,10 @@ export const libraryTab: TabView = {
         </p>
       );
     }
-    if (none) {
-      const ask = askAgent(ctx, () => msg("artifacts.library.empty_all.ask_prompt"));
+    if (none)
       return (
-        <div data-empty className="flex flex-col items-start gap-2 p-4">
-          <p className="text-sm text-muted-foreground">{msg("artifacts.library.empty_all.text")}</p>
-          {ask && (
-            <Button variant="outline" size="xs" onClick={ask}>
-              {msg("artifacts.library.empty_all.ask")}
-            </Button>
-          )}
-        </div>
+        <LibraryEmpty ask={askAgent(ctx, () => msg("artifacts.library.empty_all.ask_prompt"))} />
       );
-    }
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <LibraryList

@@ -381,5 +381,6 @@ export function useArtifactJobs(
     };
   }, [chat, refresh, root]);
 
-  return { jobs, runs, running, dot, loaded, error, refresh };
+  // With no chat there is nothing to read, so the empty lists are final.
+  return { jobs, runs, running, dot, loaded: loaded || chat === null, error, refresh };
 }

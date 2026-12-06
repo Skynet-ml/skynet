@@ -16,12 +16,16 @@ import type { TabContext, TabProps, TabView } from "./registry";
  *   prompt: The prompt for the agent.
  *
  * Returns:
- *   The action, or undefined when the pane cannot reach the agent.
+ *   The action, or undefined when the pane cannot reach the agent. The action sends
+ *   once; a second call does nothing, so a double click sends one paid turn.
  */
 export function askAgent(ctx: TabContext, prompt: () => string): (() => void) | undefined {
   const send = ctx.onSendError;
   if (!send) return undefined;
+  let sent = false;
   return () => {
+    if (sent) return;
+    sent = true;
     send(prompt());
     ctx.onShowChat?.();
   };
