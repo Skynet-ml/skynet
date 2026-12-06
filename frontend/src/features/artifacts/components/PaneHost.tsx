@@ -361,6 +361,8 @@ export function PaneHost({
     dispatch({ type: "reset" });
     // The restore can run in this same commit, before the render that follows the reset.
     paneNow.current = { ...paneNow.current, tabs: [], selected: CHANGES_TAB };
+    // The old chat's selection must not clear the Setup or Data selection that the restore sets.
+    selectedBefore.current = CHANGES_TAB;
   }, [chatKey, adoptedChatKey, onAdopted, dispatch]);
 
   // A chat's saved tabs join the tabs that the agent opened before the load ended.

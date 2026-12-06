@@ -478,7 +478,8 @@ export function AgenticIde({
     key: chatKey,
     tabs: null,
   });
-  // A chat change drops the old chat's tabs, so a return reads the newest copy.
+  // A chat change drops the old chat's tabs. A return reads the store again: it holds the
+  // newest save, also one the server has not answered yet.
   if (savedTabs.key !== chatKey) setSavedTabs({ key: chatKey, tabs: null });
   else if (!savedTabs.tabs && chatKey && paneStore.tabs.has(chatKey))
     setSavedTabs({ key: chatKey, tabs: parsePaneTabs(paneStore.tabs.get(chatKey)) });
