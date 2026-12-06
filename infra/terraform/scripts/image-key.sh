@@ -15,8 +15,13 @@ IMAGE_KEY_BUILD_FLAGS=()
 IMAGE_KEY_BUILD_DRIVER=""
 
 # GNU stat takes -c; macOS (BSD) stat takes -f. Local deploys run on macOS.
+# %Mp keeps the setuid, setgid and sticky digit that GNU %a prints, so the
+# mode check rejects the same trees on both systems.
 _file_mode() {
-  stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1"
+  local mode
+  mode="$(stat -c %a -- "$1" 2>/dev/null)" && { printf '%s\n' "$mode"; return 0; }
+  mode="$(stat -f %Mp%Lp -- "$1")" || return 1
+  printf '%s\n' "${mode#0}"
 }
 
 _clear_image_inputs() {
