@@ -50,7 +50,8 @@ import { useSettingsModal } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { useConnectors } from "../hooks/use-connectors";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
-import { importFailure, ImportFailureNotice, type ImportFailure } from "./ConnectorImportDialog";
+import { ImportFailureNotice } from "./ConnectorImportDialog";
+import { importFailure, type ImportFailure } from "./import-failure";
 import { SearchInput } from "@/shared/ui/search-input";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 

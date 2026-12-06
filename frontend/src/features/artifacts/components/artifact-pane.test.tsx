@@ -2032,7 +2032,7 @@ const rows = (host: HTMLElement) =>
 const currentText = (host: HTMLElement) =>
   host.querySelector('[role="group"] [aria-current="true"]')?.textContent ?? "";
 const open = (request: Parameters<typeof openPaneTab>[0]) => act(async () => openPaneTab(request));
-const { dataTab } = await import("../tabs/data-tab");
+const { clickDatasetLink, dataTab } = await import("../tabs/data-tab");
 // The real Data body loads the datasets feature, which jsdom cannot run; these tests check tabs only.
 dataTab.Body = () => null;
 // Data tab refs must be dataset ids; the library read gives each its label.
@@ -2158,6 +2158,65 @@ void it("a chat change closes the old chat's tabs, saves nothing before the rest
     tabs: [tab("data", D9), tab("setup", null)],
     active: tabId("data", D9),
   });
+  respond = RESPOND;
+  await view.unmount();
+});
+
+void it("a /chat?dataset=<id> link opens its Data tab and leaves the URL", async () => {
+  respond = respondDatasets;
+  window.history.replaceState(null, "", `/chat?dataset=${D1}`);
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await flush();
+  assert.match(currentText(view.host), /Alpha/);
+  assert.equal(window.location.search, "");
+  respond = RESPOND;
+  await view.unmount();
+});
+
+void it("a /chat?dataset= link with anything but a dataset id opens nothing", async () => {
+  window.history.replaceState(null, "", "/chat?dataset=..%2F..%2Fx%3F");
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await flush();
+  assert.equal(rows(view.host).length, 0);
+  assert.equal(window.location.search, "");
+  await view.unmount();
+});
+
+void it("a plain click on a dataset link opens the tab in the pane; a modified click goes on", async () => {
+  respond = respondDatasets;
+  const click = (keys: { metaKey?: boolean; ctrlKey?: boolean } = {}) => {
+    let prevented = false;
+    const event = {
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      button: 0,
+      ...keys,
+      preventDefault: () => {
+        prevented = true;
+      },
+    } as unknown as React.MouseEvent;
+    return { event, prevented: () => prevented };
+  };
+
+  const alone = click();
+  await act(async () => clickDatasetLink(alone.event, D2));
+  assert.equal(alone.prevented(), false, "with no pane the link goes to the chat");
+
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  for (const keys of [{ metaKey: true }, { ctrlKey: true }]) {
+    const modified = click(keys);
+    await act(async () => clickDatasetLink(modified.event, D2));
+    assert.equal(modified.prevented(), false, "a new-tab click is left alone");
+  }
+  assert.equal(rows(view.host).length, 0);
+
+  const plain = click();
+  await act(async () => clickDatasetLink(plain.event, D2));
+  await flush();
+  assert.equal(plain.prevented(), true);
+  assert.match(currentText(view.host), /Beta/);
   respond = RESPOND;
   await view.unmount();
 });

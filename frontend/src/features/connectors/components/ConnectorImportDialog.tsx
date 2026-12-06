@@ -33,12 +33,10 @@ import {
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import {
-  ApiError,
   browseConnector,
   getConnectorPicker,
   getConnectors,
   importConnectorRef,
-  isStorageQuotaError,
   previewConnectorRef,
   type ConnectorEntry,
   type ConnectorProvider,
@@ -48,6 +46,7 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
+import { importFailure, type ImportFailure } from "./import-failure";
 import { useSettingsModal } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
@@ -126,44 +125,6 @@ function entryDetail(provider: ConnectorProvider, entry: ConnectorEntry) {
 }
 
 /**
- * Two-step picker for the browse-style connectors: walk the account's
- * buckets, repositories or spreadsheets down to one file, then glance at its
- * first rows, name it and import it. Everything goes through the caller's
- * linked account, so when none is linked the dialog hands off to Settings →
- * Connectors with this provider's form open.
- */
-// A failed import with one of these codes needs a new link, not a retry.
-const RECONNECT_CODES = new Set([
-  "connectors.expired",
-  "connectors.hf_expired",
-  "connectors.reconnect_required",
-]);
-
-/** An import failure shown in the dialog: its text, and whether a new link fixes it. */
-export interface ImportFailure {
-  message: string;
-  reconnect: boolean;
-}
-
-/**
- * Turn a failed import into the error the dialog shows.
- *
- * Args:
- *   err: The caught error.
- *   fallback: The text when the error has no user-facing message.
- *
- * Returns:
- *   The failure, or null for a storage-quota error (its own notice shows it).
- */
-export function importFailure(err: unknown, fallback: string): ImportFailure | null {
-  if (isStorageQuotaError(err)) return null;
-  return {
-    message: userErrorMessage(err, fallback),
-    reconnect: err instanceof ApiError && !!err.code && RECONNECT_CODES.has(err.code),
-  };
-}
-
-/**
  * The import error, in line above the dialog's buttons, with "Reconnect" when
  * the connector's link expired.
  *
@@ -193,6 +154,13 @@ export function ImportFailureNotice({
   );
 }
 
+/**
+ * Two-step picker for the browse-style connectors: walk the account's
+ * buckets, repositories or spreadsheets down to one file, then glance at its
+ * first rows, name it and import it. Everything goes through the caller's
+ * linked account, so when none is linked the dialog hands off to Settings →
+ * Connectors with this provider's form open.
+ */
 export function ConnectorImportDialog({
   provider,
   open,
