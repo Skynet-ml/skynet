@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -21,12 +22,17 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...i18n_en import ENGLISH_MESSAGES
-from ...storage.models import AgentConversationModel, AgentStagedDatasetModel, Base, SetupDraftModel
+from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
+    AgentStagedDatasetModel,
+    Base,
+    SetupDraftModel,
+)
 from ...storage.usage import StorageUsage, compute_user_storage, purge_expired_staged_datasets
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
-from ..routers import setup_draft as setup_draft_mod
 from ..routers.setup_draft import (
     AGENT_CLIENT_ID,
     SETUP_DRAFT_KEPT_WRITERS,
@@ -343,17 +349,20 @@ def test_an_unknown_chat_is_not_found() -> None:
         assert session.query(SetupDraftModel).count() == 0
 
 
-def test_a_chat_deleted_after_the_ownership_check_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lock or an agent save whose chat goes away after the check gets a 404, not a 500."""
-    client, engine, _ = _harness()
-    monkeypatch.setattr(setup_draft_mod, "_own_chat", lambda *_args: None)
+def test_an_agent_save_on_an_unknown_chat_keeps_the_callers_other_writes() -> None:
+    """The 404 rolls back nothing, so an unrelated row the caller added in the same session still commits."""
+    _, engine, _ = _harness()
+    now = datetime.now(UTC)
 
-    assert client.post(_LOCK, json={"conversation_id": "missing", "writer": "page-a"}).status_code == 404
-    with Session(engine) as session, pytest.raises(DomainError) as refused:
-        save_chat_setup_draft(session, "alice", "missing", _draft(), job_store=_store(engine))
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-c", username="alice", title="", created_at=now, updated_at=now))
+        with pytest.raises(DomainError) as refused:
+            save_chat_setup_draft(session, "alice", "missing", _draft(), job_store=_store(engine))
+        session.commit()
 
     assert (refused.value.code, refused.value.status_code) == ("agent.conversation.not_found", 404)
     with Session(engine) as session:
+        assert session.get(AgentConversationModel, "chat-c") is not None
         assert session.query(SetupDraftModel).count() == 0
 
 
@@ -1012,3 +1021,34 @@ async def test_a_cancel_during_the_first_hold_still_frees_the_lease(monkeypatch:
         await task
 
     assert _lease(engine) == (None, None)
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_stream_cancelled_by_its_task_group_still_frees_the_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disconnect cancels the stream's anyio scope at every await; the salvage write and the lease release still run.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    _, engine, _ = _harness()
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    tool_ended = anyio.Event()
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """End a setup write tool, then never end the turn."""
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "start_optimization", "input": {}}}
+        yield {"event": "tool_end", "data": {"id": "t1", "status": "ok", "result": {}}}
+        tool_ended.set()
+        await asyncio.Event().wait()
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(_run_turn, engine, _turn())
+        await tool_ended.wait()
+        assert _lease(engine)[0] == AGENT_CLIENT_ID
+        group.cancel_scope.cancel()
+
+    assert _lease(engine) == (None, None)
+    await asyncio.sleep(0.1)
+    assert _lease(engine) == (None, None)
+    with Session(engine) as session:
+        assert session.query(AgentMessageModel).filter_by(conversation_id=_CHAT, role="assistant").count() == 1

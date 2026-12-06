@@ -316,8 +316,27 @@ def _check_lock(row: SetupDraftModel | None, client_id: str | None) -> None:
         raise DomainError("wizard.setup_draft.locked", status=409)
 
 
+def _locked_chat(session: Session, conversation_id: str) -> AgentConversationModel | None:
+    """Read the chat under ``FOR KEY SHARE`` so it cannot be deleted until the session ends.
+
+    The draft row's foreign key needs the chat to exist when the row is
+    inserted; this lock blocks a delete of the chat but no other update of it.
+    SQLite ignores the lock.
+
+    Args:
+        session: Open ORM session.
+        conversation_id: The chat.
+
+    Returns:
+        The chat, or ``None`` when it does not exist.
+    """
+    # ``read`` is needed: ``key_share`` alone compiles to FOR NO KEY UPDATE,
+    # which blocks every plain update of the chat.
+    return session.get(AgentConversationModel, conversation_id, with_for_update={"read": True, "key_share": True})
+
+
 def _own_chat(session: Session, username: str, conversation_id: str) -> None:
-    """Refuse a chat the caller does not own.
+    """Refuse a chat the caller does not own, and keep it from a delete until the session ends.
 
     Args:
         session: Open ORM session.
@@ -328,7 +347,7 @@ def _own_chat(session: Session, username: str, conversation_id: str) -> None:
         DomainError: ``agent.conversation.not_found`` (404) when the chat is
             unknown or belongs to another account.
     """
-    chat = session.get(AgentConversationModel, conversation_id)
+    chat = _locked_chat(session, conversation_id)
     if chat is None or chat.username != username:
         raise DomainError("agent.conversation.not_found", status=404)
 
@@ -366,11 +385,7 @@ def _insert_empty_row(session: Session, username: str, conversation_id: str) -> 
     Args:
         session: Open ORM session.
         username: The chat's owner.
-        conversation_id: The chat.
-
-    Raises:
-        DomainError: ``agent.conversation.not_found`` (404) when the chat is
-            deleted after the caller checked it, so the row's foreign key fails.
+        conversation_id: The chat, which the caller locked with ``_locked_chat``.
     """
     insert = postgres_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     empty = _empty_row(username, conversation_id)
@@ -380,13 +395,7 @@ def _insert_empty_row(session: Session, username: str, conversation_id: str) -> 
         for column in SetupDraftModel.__table__.columns
         if (value := getattr(empty, column.key)) is not None
     }
-    try:
-        session.execute(insert(SetupDraftModel).values(values).on_conflict_do_nothing())
-    except IntegrityError:
-        # ON CONFLICT covers only the duplicate key; a chat deleted since the
-        # ownership check fails the foreign key instead.
-        session.rollback()
-        raise DomainError("agent.conversation.not_found", status=404) from None
+    session.execute(insert(SetupDraftModel).values(values).on_conflict_do_nothing())
 
 
 def _take_lease(
@@ -849,7 +858,7 @@ def hold_agent_setup_lock(engine: Engine, conversation_id: str, seconds: float) 
         Returns:
             The row, not yet committed, and whether the turn holds the lease.
         """
-        chat = session.get(AgentConversationModel, conversation_id)
+        chat = _locked_chat(session, conversation_id)
         if chat is None:
             return None, False
         return _take_lease(session, chat.username, conversation_id, AGENT_CLIENT_ID, seconds, take_over=True)
