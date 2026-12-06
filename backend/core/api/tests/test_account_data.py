@@ -278,35 +278,70 @@ def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
     assert all("secret_ciphertext" not in key for key in keys)
 
 
-def test_export_carries_the_saved_setup_draft_until_it_is_deleted(harness: SimpleNamespace) -> None:
-    """Export returns the account's saved setup and chat, and nothing once the draft is deleted.
+def _seed_setup_drafts(engine: Engine, username: str, *chats: str) -> None:
+    """Store one chat with one saved setup draft for each id in ``chats``.
+
+    Args:
+        engine: The test engine.
+        username: The owner.
+        *chats: The chat ids.
+    """
+    with Session(engine) as session:
+        for index, chat_id in enumerate(chats):
+            session.add(AgentConversationModel(id=chat_id, username=username, title="t"))
+            session.add(
+                SetupDraftModel(
+                    username=username,
+                    conversation_id=chat_id,
+                    left_at=1700000000000 + index,
+                    draft_values={"goal": f"goal of {chat_id}"},
+                    chat={"messages": [{"role": "user", "content": f"set up {chat_id}"}]},
+                    revision=3 + index,
+                    updated_at=datetime(2026, 1, 1 + index, tzinfo=UTC),
+                )
+            )
+        session.commit()
+
+
+def test_export_carries_each_chat_saved_setup_draft_until_it_is_deleted(harness: SimpleNamespace) -> None:
+    """Export lists the setup and chat of each chat's draft, and leaves a deleted draft out.
 
     Args:
         harness: The test client and its engine.
     """
-    assert harness.client.get("/account/export").json()["setup_draft"] is None
+    assert harness.client.get("/account/export").json()["setup_drafts"] == []
+    _seed_setup_drafts(harness.engine, _EMAIL, "chat-1", "chat-2")
+    _seed_setup_drafts(harness.engine, _OTHER, "chat-other")
+
+    drafts = harness.client.get("/account/export").json()["setup_drafts"]
+    assert [draft["conversation_id"] for draft in drafts] == ["chat-1", "chat-2"]
+    assert drafts[0]["values"] == {"goal": "goal of chat-1"}
+    assert drafts[0]["chat"]["messages"][0]["content"] == "set up chat-1"
+    assert (drafts[1]["left_at"], drafts[1]["revision"]) == (1700000000001, 4)
 
     with Session(harness.engine) as session:
-        session.add(
-            SetupDraftModel(
-                username=_EMAIL,
-                left_at=1700000000000,
-                draft_values={"goal": "summarize tickets"},
-                chat={"messages": [{"role": "user", "content": "help me set up"}]},
-                revision=3,
-            )
-        )
+        row = session.get(SetupDraftModel, (_EMAIL, "chat-1"))
+        assert row is not None
+        row.deleted = True
         session.commit()
-    draft = harness.client.get("/account/export").json()["setup_draft"]
-    assert draft["values"] == {"goal": "summarize tickets"}
-    assert draft["chat"]["messages"][0]["content"] == "help me set up"
-    assert draft["left_at"] == 1700000000000
-    assert draft["revision"] == 3
+    drafts = harness.client.get("/account/export").json()["setup_drafts"]
+    assert [draft["conversation_id"] for draft in drafts] == ["chat-2"]
 
+
+def test_delete_removes_every_setup_draft_of_the_account(harness: SimpleNamespace) -> None:
+    """Deletion removes the draft of each of the account's chats and keeps another account's.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    _seed_setup_drafts(harness.engine, _EMAIL, "chat-1", "chat-2")
+    _seed_setup_drafts(harness.engine, _OTHER, "chat-other")
+
+    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+
+    assert resp.status_code == 200
     with Session(harness.engine) as session:
-        session.get(SetupDraftModel, _EMAIL).deleted = True
-        session.commit()
-    assert harness.client.get("/account/export").json()["setup_draft"] is None
+        assert session.scalars(select(SetupDraftModel.conversation_id)).all() == ["chat-other"]
 
 
 def _seed_feedback_report(engine: Engine, username: str) -> None:

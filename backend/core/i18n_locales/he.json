@@ -224,6 +224,7 @@
     "agent.turn.not_found": "סבב הסוכן לא נמצא או שפג תוקפו.",
     "wizard.column_roles_not_object": "column_roles חייב להיות אובייקט.",
     "wizard.setup_draft.too_large": "טיוטת ההגדרה גדולה מדי לשמירה, גם בלי הצ'אט שלה.",
+    "wizard.setup_draft.locked": "חלון אחר עורך את ההגדרה הזו. כדי לערוך כאן, השתלטו על העריכה.",
     "wizard.invalid_role_values": "ערכי תפקיד לא תקינים (חייבים להיות אחד מ-{allowed}): {bad}",
     "wizard.field_must_be_list": "{field} חייב להיות רשימה.",
     "wizard.split_fractions_not_object": "split_fractions חייב להיות אובייקט עם המפתחות train/val/test.",

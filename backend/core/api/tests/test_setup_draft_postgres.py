@@ -1,4 +1,4 @@
-"""Race the setup draft revision check on a real PostgreSQL row lock.
+"""Race the setup draft revision check and edit lease on a real PostgreSQL row lock.
 
 Runs only against an explicitly disposable database named by
 ``APP_BUDGET_TEST_DB_URL``, the same one the budget race tests use; each test
@@ -10,17 +10,19 @@ from __future__ import annotations
 import contextlib
 import threading
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import cast
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, Table, create_engine, text
 from sqlalchemy.orm import Session
 
 from ...config import app_env
-from ...storage.models import SetupDraftModel
+from ...storage.models import AgentConversationModel, SetupDraftModel
 from ...storage.usage import StorageUsage
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import setup_draft
@@ -32,12 +34,14 @@ pytestmark = pytest.mark.skipif(
 )
 
 _PATH = "/wizard/setup-draft"
+_LOCK = "/wizard/setup-draft/lock"
+_CHAT = "chat-a"
 _BODY = {"left_at": 1, "values": {"k": "seed"}, "chat": None, "staged_dataset_id": None}
 
 
 @pytest.fixture
 def database() -> Iterator[Engine]:
-    """Give each race its own schema with only the setup draft table.
+    """Give each race its own schema with the chat and setup draft tables and one chat of ``alice``.
 
     Yields:
         An engine whose search path is the new schema.
@@ -48,7 +52,13 @@ def database() -> Iterator[Engine]:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
     engine = create_engine(TEST_DB_URL, connect_args={"options": f"-csearch_path={schema}"})
     try:
-        SetupDraftModel.metadata.create_all(engine, tables=[SetupDraftModel.__table__])
+        SetupDraftModel.metadata.create_all(
+            engine, tables=[cast(Table, AgentConversationModel.__table__), cast(Table, SetupDraftModel.__table__)]
+        )
+        now = datetime.now(UTC)
+        with Session(engine) as session:
+            session.add(AgentConversationModel(id=_CHAT, username="alice", title="", created_at=now, updated_at=now))
+            session.commit()
         yield engine
     finally:
         engine.dispose()
@@ -85,7 +95,10 @@ def test_two_calls_from_one_revision_cannot_both_change_the_slot(
 ) -> None:
     """Two calls that read the same revision at the same moment: one changes the slot, the other is stale."""
     app = _app(database)
-    assert TestClient(app).put(_PATH, json=_BODY, params={"base_revision": 0}).json()["revision"] == 1
+    assert (
+        TestClient(app).put(_PATH, json=_BODY, params={"base_revision": 0, "conversation_id": _CHAT}).json()["revision"]
+        == 1
+    )
     # Both calls wait here after their locked read; without the lock both pass the check.
     barrier = threading.Barrier(2, timeout=1)
 
@@ -114,16 +127,20 @@ def test_two_calls_from_one_revision_cannot_both_change_the_slot(
     def put() -> None:
         """Save from revision 1."""
         body = {**_BODY, "values": {"k": "first"}}
-        results["put"] = TestClient(app).put(_PATH, json=body, params={"base_revision": 1}).json()
+        results["put"] = (
+            TestClient(app).put(_PATH, json=body, params={"base_revision": 1, "conversation_id": _CHAT}).json()
+        )
 
     def other() -> None:
         """Save or delete from revision 1."""
         client = TestClient(app)
         if second == "put":
             body = {**_BODY, "values": {"k": "second"}}
-            results["other"] = client.put(_PATH, json=body, params={"base_revision": 1}).json()
+            results["other"] = client.put(
+                _PATH, json=body, params={"base_revision": 1, "conversation_id": _CHAT}
+            ).json()
         else:
-            results["other"] = client.delete(_PATH, params={"revision": 1}).json()
+            results["other"] = client.delete(_PATH, params={"revision": 1, "conversation_id": _CHAT}).json()
 
     threads = [threading.Thread(target=put), threading.Thread(target=other)]
     for thread in threads:
@@ -133,4 +150,38 @@ def test_two_calls_from_one_revision_cannot_both_change_the_slot(
 
     assert sorted([results["put"]["changed"], results["other"]["changed"]]) == [False, True]
     with Session(database) as session:
-        assert session.get(SetupDraftModel, "alice").revision == 2
+        row = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert row is not None
+        assert row.revision == 2
+
+
+def test_two_pages_that_lock_a_new_chat_at_once_get_one_lease(database: Engine) -> None:
+    """Two first lock calls race the row insert; the retry gives the lease to one page only."""
+    app = _app(database)
+    barrier = threading.Barrier(2, timeout=5)
+    results: dict[str, dict] = {}
+
+    def lock(client_id: str) -> None:
+        """Ask for the lease once both threads are ready.
+
+        Args:
+            client_id: The page.
+        """
+        client = TestClient(app)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait()
+        results[client_id] = client.post(_LOCK, json={"conversation_id": _CHAT, "client_id": client_id}).json()
+
+    threads = [threading.Thread(target=lock, args=(page,)) for page in ("page-a", "page-b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(result["held"] for result in results.values()) == [False, True]
+    holders = {result["holder"] for result in results.values()}
+    assert len(holders) == 1
+    with Session(database) as session:
+        row = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert row is not None
+        assert row.lock_client_id in holders

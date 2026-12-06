@@ -26,7 +26,7 @@ import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from pydantic import SecretStr
-from sqlalchemy import Engine, create_engine, inspect, make_url, text
+from sqlalchemy import Connection, Engine, create_engine, inspect, make_url, text
 from sqlalchemy.orm import Session
 
 from alembic import command
@@ -294,3 +294,109 @@ def test_store_boot_upgrades_before_create_all(fresh_pg: Engine, monkeypatch: py
     store = remote.RemoteDBJobStore(fresh_pg.url.render_as_string(hide_password=False))
     store.engine.dispose()
     assert calls == ["upgrade", "create_all", "stamp"]
+
+
+# The schema state just before setup drafts moved to one per chat (SKY-1148).
+_PRE_CHAT_DRAFTS = "a7c4e2f9b1d3"
+_CHAT_DRAFTS = "c3e8f1a4d7b2"
+
+
+def _add_chat(conn: Connection, chat_id: str, username: str, updated: str, *, archived: bool = False) -> None:
+    """Insert one chat row with raw SQL.
+
+    Args:
+        conn: An open connection.
+        chat_id: The chat id.
+        username: The owner.
+        updated: The chat's ``updated_at`` as an ISO time.
+        archived: Whether the chat is archived.
+    """
+    conn.execute(
+        text(
+            "INSERT INTO agent_conversations (id, username, title, created_at, updated_at, archived_at) "
+            "VALUES (:id, :user, 't', :at, :at, CASE WHEN :archived THEN CAST(:at AS timestamptz) END)"
+        ),
+        {"id": chat_id, "user": username, "at": updated, "archived": archived},
+    )
+
+
+def _add_draft(
+    conn: Connection, username: str, goal: str, updated: str, *, deleted: bool = False, chat_id: str | None = None
+) -> None:
+    """Insert one setup draft row with raw SQL; ``chat_id`` is set only after the upgrade.
+
+    Args:
+        conn: An open connection.
+        username: The owner.
+        goal: A value that tells the drafts apart.
+        updated: The draft's ``updated_at`` as an ISO time.
+        deleted: Whether the row is only a delete mark.
+        chat_id: The chat, for the per-chat schema.
+    """
+    columns = "username, left_at, draft_values, revision, deleted, updated_at"
+    values = ":user, 1, CAST(:values AS jsonb), 1, :deleted, :at"
+    if chat_id is not None:
+        columns, values = f"{columns}, conversation_id", f"{values}, :chat"
+    conn.execute(
+        text(f"INSERT INTO setup_drafts ({columns}) VALUES ({values})"),
+        {"user": username, "values": f'{{"goal": "{goal}"}}', "deleted": deleted, "at": updated, "chat": chat_id},
+    )
+
+
+@_needs_pg
+def test_setup_drafts_move_to_each_users_newest_chat_and_back(fresh_pg: Engine) -> None:
+    """The upgrade keys each draft by its owner's newest live chat; the downgrade keeps one draft per user.
+
+    Args:
+        fresh_pg: The wiped test database.
+    """
+    _replay_to(fresh_pg, _PRE_CHAT_DRAFTS)
+    with fresh_pg.begin() as conn:
+        _add_chat(conn, "alice-old", "alice", "2026-01-01T00:00:00Z")
+        _add_chat(conn, "alice-new", "alice", "2026-02-01T00:00:00Z")
+        _add_chat(conn, "alice-archived", "alice", "2026-03-01T00:00:00Z", archived=True)
+        _add_draft(conn, "alice", "alice setup", "2026-01-15T00:00:00Z")
+        _add_draft(conn, "bob", "bob setup", "2026-01-15T00:00:00Z")
+        _add_draft(conn, "carol", "", "2026-01-15T00:00:00Z", deleted=True)
+
+    _replay_to(fresh_pg, _CHAT_DRAFTS)
+
+    with fresh_pg.begin() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT d.username, d.conversation_id, c.username FROM setup_drafts d JOIN agent_conversations c "
+                "ON c.id = d.conversation_id ORDER BY d.username"
+            )
+        ).all()
+        assert [(user, chat if user == "alice" else owner) for user, chat, owner in rows] == [
+            ("alice", "alice-new"),
+            ("bob", "bob"),
+        ]
+        assert conn.execute(text("SELECT count(*) FROM agent_conversations WHERE username = 'carol'")).scalar() == 0
+        assert conn.execute(text("SELECT title FROM agent_conversations WHERE username = 'bob'")).scalar() == ""
+        _add_draft(conn, "alice", "alice later", "2026-02-15T00:00:00Z", chat_id="alice-archived")
+        _add_draft(conn, "alice", "", "2026-03-15T00:00:00Z", deleted=True, chat_id="alice-old")
+        conn.execute(text('UPDATE agent_conversations SET pane_tabs = \'{"tabs": [], "active": null}\''))
+    columns = {column["name"] for column in inspect(fresh_pg).get_columns("setup_drafts")}
+    assert {"conversation_id", "lock_client_id", "lock_expires_at"} <= columns
+    assert inspect(fresh_pg).get_pk_constraint("setup_drafts")["constrained_columns"] == [
+        "username",
+        "conversation_id",
+    ]
+
+    with fresh_pg.begin() as conn:
+        conn.execute(text("DELETE FROM agent_conversations WHERE id = 'alice-new'"))
+        assert conn.execute(text("SELECT count(*) FROM setup_drafts WHERE conversation_id = 'alice-new'")).scalar() == 0
+
+    cfg = Config(str(_BACKEND_DIR / "alembic.ini"))
+    cfg.attributes["configure_logger"] = False
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("REMOTE_DB_URL", fresh_pg.url.render_as_string(hide_password=False))
+        mp.setattr(settings, "step_log_shards", {})
+        command.downgrade(cfg, _PRE_CHAT_DRAFTS)
+
+    with fresh_pg.begin() as conn:
+        drafts = conn.execute(text("SELECT username, draft_values->>'goal' FROM setup_drafts ORDER BY username")).all()
+    assert [tuple(row) for row in drafts] == [("alice", "alice later"), ("bob", "bob setup")]
+    assert "pane_tabs" not in {column["name"] for column in inspect(fresh_pg).get_columns("agent_conversations")}
+    assert inspect(fresh_pg).get_pk_constraint("setup_drafts")["constrained_columns"] == ["username"]
