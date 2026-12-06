@@ -1126,6 +1126,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "आपके पास इस डेटासेट की पहुँच नहीं है।",
   "agent.tool.chat_tab.error.artifact_not_found": "यह आर्टिफ़ैक्ट आपके वर्कस्पेस में नहीं है।",
   "agent.tool.chat_tab.error.clone_not_found": "कॉपी करने के लिए रन नहीं मिला।",
+  "agent.tool.chat_tab.error.storage_full": "आपका स्टोरेज भरा है, इसलिए सेटअप सेव नहीं हुआ।",
+  "agent.tool.chat_tab.error.setup_too_large": "सेटअप सेव करने के लिए बहुत बड़ा है।",
   "agent.tool.chat_tab.error.no_setup": "इस चैट में अभी कोई सेटअप नहीं है।",
   "agent.tool.chat_tab.error.setup_incomplete": "सेटअप में कमी है: {fields}",
   "agent.tool.list_settings.title": "सेटिंग्स सूची",

@@ -1137,6 +1137,8 @@ const CHAT_TAB_ERRORS: Record<string, () => string> = {
   dataset_not_found: () => msg("agent.tool.chat_tab.error.dataset_not_found"),
   artifact_not_found: () => msg("agent.tool.chat_tab.error.artifact_not_found"),
   clone_not_found: () => msg("agent.tool.chat_tab.error.clone_not_found"),
+  storage_full: () => msg("agent.tool.chat_tab.error.storage_full"),
+  setup_too_large: () => msg("agent.tool.chat_tab.error.setup_too_large"),
   no_setup: () => msg("agent.tool.chat_tab.error.no_setup"),
 };
 

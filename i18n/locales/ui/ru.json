@@ -1126,6 +1126,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "У вас нет доступа к этому набору данных.",
   "agent.tool.chat_tab.error.artifact_not_found": "Этого артефакта нет в вашем рабочем пространстве.",
   "agent.tool.chat_tab.error.clone_not_found": "Запуск для копирования не найден.",
+  "agent.tool.chat_tab.error.storage_full": "Хранилище заполнено, поэтому настройка не сохранена.",
+  "agent.tool.chat_tab.error.setup_too_large": "Настройка слишком велика для сохранения.",
   "agent.tool.chat_tab.error.no_setup": "В этом чате ещё нет настройки.",
   "agent.tool.chat_tab.error.setup_incomplete": "В настройке не хватает: {fields}",
   "agent.tool.list_settings.title": "Список настроек",

@@ -2,20 +2,28 @@
 
 A mini app mounts the router with stand-ins for the chat, dataset, artifact,
 run and setup draft stores, so each route runs in process with no database.
-The pure tests cover the clone mapping and the launch check.
+The pure tests cover the clone mapping and the launch check. The last tests
+run the real setup draft write on an in-memory SQLite database.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from ...storage.artifacts import ArtifactNotFoundError
+from ...storage.models import AgentConversationModel, Base, SetupDraftModel
+from ...storage.usage import compute_user_storage
 from ..errors import DomainError
 from ..routers import agent_tabs
 from ..routers.agent_tabs import (
@@ -26,6 +34,7 @@ from ..routers.agent_tabs import (
     create_agent_tabs_router,
     draft_wizard_state,
     initial_wizard_state,
+    lock_setup_draft_row,
     missing_launch_fields,
     setup_draft_payload,
 )
@@ -105,7 +114,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
     data = _Stores()
 
     def load_job(_store: Any, optimization_id: str, _user: Any) -> dict[str, Any]:
-        """Return a stored run, or 404 like the real access check."""
+        """Return a stored run, or 404 like the real access check; Postgres refuses a NUL."""
+        if "\x00" in optimization_id:
+            raise ValueError("A string literal cannot contain NUL (0x00) characters.")
         if optimization_id not in data.runs:
             raise DomainError("optimization.not_found", status=404)
         return data.runs[optimization_id]
@@ -271,6 +282,34 @@ def test_start_refuses_a_run_the_user_cannot_read(client: TestClient, stores: _S
     assert stores.drafts == {}
 
 
+def test_start_refuses_a_clone_id_with_a_nul(client: TestClient, stores: _Stores) -> None:
+    """A NUL in the run id is an unknown run, not a database error."""
+    response = client.post("/agent/optimization/start", json={"conversation_id": _CHAT, "clone_from": "bad\x00id"})
+    assert response.status_code == 200
+    assert response.json() == {"status": "error", "code": "clone_not_found"}
+    assert stores.drafts == {}
+
+
+@pytest.mark.parametrize(
+    ("domain_code", "status", "code"),
+    [("user.storage.quota_exceeded", 409, "storage_full"), ("wizard.setup_draft.too_large", 413, "setup_too_large")],
+)
+def test_start_answers_a_write_refusal_as_a_result(
+    client: TestClient, stores: _Stores, monkeypatch: pytest.MonkeyPatch, domain_code: str, status: int, code: str
+) -> None:
+    """A full storage budget or a setup too large to store is a refusal the agent reads, not an HTTP error."""
+
+    def refused(*_args: Any, **_kwargs: Any) -> int:
+        """Fail as the real writer does."""
+        raise DomainError(domain_code, status=status)
+
+    monkeypatch.setattr(agent_tabs.setup_draft, "save_chat_setup_draft", refused)
+    response = client.post("/agent/optimization/start", json={"conversation_id": _CHAT})
+    assert response.status_code == 200
+    assert response.json() == {"status": "error", "code": code}
+    assert stores.drafts == {}
+
+
 def test_launch_names_the_missing_fields_then_queues(client: TestClient, stores: _Stores) -> None:
     """Launch needs a complete draft; it only queues the Setup tab's launch."""
     launch = {"conversation_id": _CHAT}
@@ -344,3 +383,157 @@ def test_draft_wizard_state_reads_only_a_valid_session_value() -> None:
     assert draft_wizard_state({"values": {WIZARD_SESSION_KEY: "not json"}}) is None
     assert draft_wizard_state({"values": {WIZARD_SESSION_KEY: "[1]"}}) is None
     assert draft_wizard_state(setup_draft_payload("Alice", {"step": "task"}, None)) == {"step": "task"}
+
+
+def _enable_foreign_keys(dbapi_connection: Any, _record: object) -> None:
+    """Turn on SQLite FK checks, so the draft row needs its chat as on Postgres.
+
+    Args:
+        dbapi_connection: The new DB-API connection.
+        _record: The pool record, unused.
+    """
+    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+
+def _sqlite_store(quota_bytes: int = 10**12) -> SimpleNamespace:
+    """Build a job store on an in-memory database with alice's chat, bob's chat and one stored run.
+
+    Args:
+        quota_bytes: The owner's storage budget.
+
+    Returns:
+        The store: its ``engine``, ``get_job`` and the storage budget reads.
+    """
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    event.listen(engine, "connect", _enable_foreign_keys)
+    Base.metadata.create_all(engine)
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        for chat_id, owner in ((_CHAT, "alice"), ("chat-bob", "bob")):
+            session.add(AgentConversationModel(id=chat_id, username=owner, title="", created_at=now, updated_at=now))
+        session.commit()
+    runs = {"run-1": {"username": "alice", "payload": _STORED_RUN, "payload_overview": {"name": "Shown name"}}}
+    return SimpleNamespace(
+        engine=engine,
+        get_job=lambda optimization_id: runs[optimization_id],
+        get_effective_user_storage_quota=lambda _username: quota_bytes,
+        compute_user_storage=lambda username: compute_user_storage(engine, username),
+    )
+
+
+def _sqlite_client(store: SimpleNamespace) -> TestClient:
+    """Mount the router on the store with auth bypassed.
+
+    Args:
+        store: The SQLite-backed job store.
+
+    Returns:
+        A test client for the router.
+    """
+    app = FastAPI()
+    app.include_router(create_agent_tabs_router(job_store=store))
+    bypass_auth(app)
+    return TestClient(app)
+
+
+def _stored_row(engine: Engine) -> SetupDraftModel | None:
+    """Read alice's draft row for the test chat.
+
+    Args:
+        engine: The test engine.
+
+    Returns:
+        The row, or ``None`` when there is none.
+    """
+    with Session(engine) as session:
+        row = session.get(SetupDraftModel, ("alice", _CHAT))
+        if row is not None:
+            session.expunge(row)
+        return row
+
+
+def test_lock_takes_the_chat_lock_before_the_draft_row() -> None:
+    """The chat lock comes first, as in the chat delete, and a chat with no draft gets a row to lock."""
+    store = _sqlite_store()
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        """Keep each SQL statement in order."""
+        statements.append(" ".join(statement.split()))
+
+    event.listen(store.engine, "before_cursor_execute", record)
+    with Session(store.engine) as session:
+        lock_setup_draft_row(session, "alice", _CHAT)
+        session.commit()
+    touched = [
+        "chat"
+        if "FROM agent_conversations" in sql
+        else "insert"
+        if sql.startswith("INSERT INTO setup_drafts")
+        else "row"
+        for sql in statements
+        if "agent_conversations" in sql or "setup_drafts" in sql
+    ]
+    assert touched == ["chat", "insert", "row"]
+    row = _stored_row(store.engine)
+    assert row is not None
+    assert row.deleted is True
+    assert row.revision == 0
+
+
+@pytest.mark.parametrize("chat", ["chat-gone", "chat-bob"])
+def test_lock_refuses_a_chat_that_is_gone_or_not_the_callers(chat: str) -> None:
+    """A deleted chat or another account's chat gets no draft row."""
+    store = _sqlite_store()
+    with Session(store.engine) as session, pytest.raises(DomainError) as raised:
+        lock_setup_draft_row(session, "alice", chat)
+    assert raised.value.code == "agent.conversation.not_found"
+
+
+def test_start_clone_and_launch_write_the_real_draft() -> None:
+    """Start writes revision 1, a clone writes revision 2 and keeps the chat, and launch reads it."""
+    store = _sqlite_store()
+    client = _sqlite_client(store)
+    start = {"conversation_id": _CHAT}
+    assert client.post("/agent/optimization/start", json=start).json()["status"] == "queued"
+    row = _stored_row(store.engine)
+    assert row is not None
+    assert (row.revision, row.deleted, row.chat) == (1, False, None)
+    assert draft_wizard_state({"values": row.draft_values}) == initial_wizard_state()
+    assert client.post("/agent/optimization/launch", json=start).json()["code"] == "setup_incomplete"
+
+    with Session(store.engine) as session:
+        stored = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert stored is not None
+        stored.chat = {"id": "setup-1", "kicked": ["task"], "messages": []}
+        session.commit()
+    cloned = client.post("/agent/optimization/start", json={**start, "clone_from": "run-1"})
+    assert cloned.json()["tab"]["kind"] == "setup"
+    row = _stored_row(store.engine)
+    assert row is not None
+    assert row.revision == 2
+    assert row.chat == {"id": "setup-1", "kicked": ["task"], "messages": []}
+    state = draft_wizard_state({"values": row.draft_values})
+    assert state is not None
+    assert state["meta"]["name"] == "Shown name"
+    assert "fake-key" not in json.dumps(row.draft_values)
+
+    # A start with no clone keeps the setup in progress.
+    client.post("/agent/optimization/start", json=start)
+    row = _stored_row(store.engine)
+    assert row is not None
+    assert row.revision == 2
+    assert client.post("/agent/optimization/launch", json=start).json() == {"status": "queued", "action": "launch"}
+
+
+def test_start_on_a_full_storage_budget_stores_nothing() -> None:
+    """The real quota check refuses the write, and the chat keeps no draft."""
+    store = _sqlite_store(quota_bytes=0)
+    client = _sqlite_client(store)
+    response = client.post("/agent/optimization/start", json={"conversation_id": _CHAT})
+    assert response.status_code == 200
+    assert response.json() == {"status": "error", "code": "storage_full"}
+    # The shared SQLite connection of the usage read can keep the lock's empty
+    # row; that row reads as no draft, as on Postgres where it rolls back.
+    row = _stored_row(store.engine)
+    assert row is None or (row.deleted, row.revision) == (True, 0)

@@ -1126,6 +1126,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "No tienes acceso a este conjunto de datos.",
   "agent.tool.chat_tab.error.artifact_not_found": "Este artefacto no está en tu espacio de trabajo.",
   "agent.tool.chat_tab.error.clone_not_found": "No se encontró la ejecución que se va a copiar.",
+  "agent.tool.chat_tab.error.storage_full": "Tu almacenamiento está lleno, así que la configuración no se guardó.",
+  "agent.tool.chat_tab.error.setup_too_large": "La configuración es demasiado grande para guardarla.",
   "agent.tool.chat_tab.error.no_setup": "Este chat aún no tiene configuración.",
   "agent.tool.chat_tab.error.setup_incomplete": "A la configuración le falta: {fields}",
   "agent.tool.list_settings.title": "Lista de ajustes",

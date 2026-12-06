@@ -654,6 +654,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "אין לך גישה למאגר הנתונים הזה.",
   "agent.tool.chat_tab.error.artifact_not_found": "התוצר הזה לא נמצא בסביבת העבודה שלך.",
   "agent.tool.chat_tab.error.clone_not_found": "ההרצה להעתקה לא נמצאה.",
+  "agent.tool.chat_tab.error.storage_full": "האחסון שלך מלא, ולכן ההגדרה לא נשמרה.",
+  "agent.tool.chat_tab.error.setup_too_large": "ההגדרה גדולה מדי לשמירה.",
   "agent.tool.chat_tab.error.no_setup": "לצ'אט הזה עוד אין הגדרה.",
   "agent.tool.chat_tab.error.setup_incomplete": "חסר בהגדרה: {fields}",
   "agent.tool.list_settings.title": "רשימת הגדרות",

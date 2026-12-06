@@ -1126,6 +1126,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "У вас немає доступу до цього набору даних.",
   "agent.tool.chat_tab.error.artifact_not_found": "Цього артефакту немає у вашому робочому просторі.",
   "agent.tool.chat_tab.error.clone_not_found": "Запуск для копіювання не знайдено.",
+  "agent.tool.chat_tab.error.storage_full": "Сховище заповнене, тому налаштування не збережено.",
+  "agent.tool.chat_tab.error.setup_too_large": "Налаштування завелике для збереження.",
   "agent.tool.chat_tab.error.no_setup": "У цьому чаті ще немає налаштування.",
   "agent.tool.chat_tab.error.setup_incomplete": "У налаштуванні бракує: {fields}",
   "agent.tool.list_settings.title": "Список налаштувань",

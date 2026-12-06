@@ -682,6 +682,8 @@ void describe("tool result cards", () => {
     const messages = {
       "agent.tool.chat_tab.error.setup_incomplete": "Missing: {fields}",
       "agent.tool.chat_tab.error.dataset_not_found": "No access",
+      "agent.tool.chat_tab.error.storage_full": "Storage full",
+      "agent.tool.chat_tab.error.setup_too_large": "Setup too large",
     };
     const tab = { kind: "data", ref: "ds-1", preview: false };
     const queued = withMessages(messages, () =>
@@ -703,6 +705,15 @@ void describe("tool result cards", () => {
       ),
     );
     assert.match(refused, />No access</);
+    for (const [code, text] of [
+      ["storage_full", "Storage full"],
+      ["setup_too_large", "Setup too large"],
+    ]) {
+      const write = withMessages(messages, () =>
+        renderOpen(<ChatTabCard call={call("start_optimization", { status: "error", code })} />),
+      );
+      assert.match(write, new RegExp(`>${text}<`));
+    }
   });
 
   void it("a registry kind with more than 24 names shows 24 and a more row", () => {

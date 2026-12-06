@@ -50,6 +50,12 @@ _OPTIMIZER_CHOICES = ("auto", "gepa", "best_of_n", "autoresearch", "shinka_evolv
 # The clone drops these proposer knobs: no run reads them now (SKY-1034, SKY-1105).
 _DROPPED_PROPOSER_KEYS = ("host_cli_auto", "max_tool_calls", "max_no_eval_seconds", "max_candidates_per_iter")
 _DEFAULT_METRIC_TIMEOUT_SECONDS = 60
+# The setup draft write's refusals, by the code the agent reads.
+_START_REFUSALS = {
+    "agent.conversation.not_found": "chat_not_found",
+    "user.storage.quota_exceeded": "storage_full",
+    "wizard.setup_draft.too_large": "setup_too_large",
+}
 
 
 # The body of ``POST /agent/tabs/open``.
@@ -497,15 +503,23 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
 def lock_setup_draft_row(session: Session, username: str, conversation_id: str) -> None:
     """Lock the chat's draft row until the session commits, so a page save waits for this write.
 
-    A chat with no draft row yet has nothing to lock: a page's first save at
-    the same moment can still race this tool's first write.
+    The chat lock comes first, as in every setup draft write and in the chat
+    delete: the other order can deadlock with a delete. The empty row insert
+    gives a chat with no draft yet a row to lock, so a page's first save at
+    the same moment waits too.
 
     Args:
         session: Open ORM session; its commit frees the lock.
         username: The chat's owner.
         conversation_id: The chat.
+
+    Raises:
+        DomainError: ``agent.conversation.not_found`` (404) when the chat is
+            gone or belongs to another account.
     """
-    session.get(SetupDraftModel, (username, conversation_id), with_for_update=True)
+    setup_draft._own_chat(session, username, conversation_id)
+    setup_draft._insert_empty_row(session, username, conversation_id)
+    session.get(SetupDraftModel, (username, conversation_id), with_for_update=True, populate_existing=True)
 
 
 def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
@@ -579,6 +593,8 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
             The wizard state, or ``None`` when the run is unknown, not the
             caller's to read, or has no stored payload.
         """
+        if not is_storable(optimization_id):
+            return None
         try:
             job_data = load_job_for_user(job_store, optimization_id, user)
         except DomainError:
@@ -637,7 +653,8 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         Returns:
             ``{"status": "queued", "tab": {"kind": "setup", ...}}``, or
             ``{"status": "error", "code": ...}`` for a chat or a run the
-            caller cannot read.
+            caller cannot read, a full storage budget, or a setup too large
+            to store.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return _error("chat_not_found")
@@ -649,25 +666,27 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         # One locked transaction reads and writes the draft, so a page save
         # in between cannot be lost under this write.
         with Session(job_store.engine) as session:
-            lock_setup_draft_row(session, user.username, req.conversation_id)
-            previous = setup_draft.load_chat_setup_draft(session, user.username, req.conversation_id)
-            if cloned is not None:
-                state = cloned
-            elif draft_wizard_state(previous) is None:
-                state = initial_wizard_state()
-            else:
-                # The chat's setup in progress stays as it is.
-                return _queued_tab("setup")
-            draft = setup_draft_payload(user.username, state, previous)
             try:
+                lock_setup_draft_row(session, user.username, req.conversation_id)
+                previous = setup_draft.load_chat_setup_draft(session, user.username, req.conversation_id)
+                if cloned is not None:
+                    state = cloned
+                elif draft_wizard_state(previous) is None:
+                    state = initial_wizard_state()
+                else:
+                    # The chat's setup in progress stays as it is.
+                    return _queued_tab("setup")
+                draft = setup_draft_payload(user.username, state, previous)
                 setup_draft.save_chat_setup_draft(
                     session, user.username, req.conversation_id, draft, job_store=job_store
                 )
             except DomainError as exc:
-                # The chat was deleted after the ownership check.
-                if exc.code != "agent.conversation.not_found":
+                # A chat deleted after the ownership check, a full storage
+                # budget or a setup too large to store.
+                code = _START_REFUSALS.get(exc.code)
+                if code is None:
                     raise
-                return _error("chat_not_found")
+                return _error(code)
             session.commit()
         return _queued_tab("setup")
 

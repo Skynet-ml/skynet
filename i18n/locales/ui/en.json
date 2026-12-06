@@ -803,6 +803,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "You have no access to this dataset.",
   "agent.tool.chat_tab.error.artifact_not_found": "This artifact is not in your workspace.",
   "agent.tool.chat_tab.error.clone_not_found": "The run to copy was not found.",
+  "agent.tool.chat_tab.error.storage_full": "Your storage is full, so the setup was not saved.",
+  "agent.tool.chat_tab.error.setup_too_large": "The setup is too large to save.",
   "agent.tool.chat_tab.error.no_setup": "This chat has no setup yet.",
   "agent.tool.chat_tab.error.setup_incomplete": "The setup is missing: {fields}",
   "agent.tool.list_settings.title": "Settings list",

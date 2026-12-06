@@ -1126,6 +1126,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "このデータセットへのアクセス権がありません。",
   "agent.tool.chat_tab.error.artifact_not_found": "このアーティファクトはワークスペースにありません。",
   "agent.tool.chat_tab.error.clone_not_found": "コピーする実行が見つかりません。",
+  "agent.tool.chat_tab.error.storage_full": "ストレージがいっぱいのため、セットアップは保存されませんでした。",
+  "agent.tool.chat_tab.error.setup_too_large": "セットアップが大きすぎて保存できません。",
   "agent.tool.chat_tab.error.no_setup": "このチャットにはまだセットアップがありません。",
   "agent.tool.chat_tab.error.setup_incomplete": "セットアップに不足している項目: {fields}",
   "agent.tool.list_settings.title": "設定一覧",

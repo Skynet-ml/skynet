@@ -1474,6 +1474,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "你冇權限存取呢個數據集。",
   "agent.tool.chat_tab.error.artifact_not_found": "呢個工件唔喺你嘅工作區。",
   "agent.tool.chat_tab.error.clone_not_found": "搵唔到要複製嘅執行。",
+  "agent.tool.chat_tab.error.storage_full": "你嘅儲存空間已滿，所以設定冇儲存到。",
+  "agent.tool.chat_tab.error.setup_too_large": "設定太大，儲存唔到。",
   "agent.tool.chat_tab.error.no_setup": "呢個對話仲未有設定。",
   "agent.tool.chat_tab.error.setup_incomplete": "設定缺少：{fields}",
   "agent.tool.list_settings.title": "設定列表",

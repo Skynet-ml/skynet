@@ -1126,6 +1126,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "Vous n'avez pas accès à ce jeu de données.",
   "agent.tool.chat_tab.error.artifact_not_found": "Cet artefact n'est pas dans votre espace de travail.",
   "agent.tool.chat_tab.error.clone_not_found": "L'exécution à copier est introuvable.",
+  "agent.tool.chat_tab.error.storage_full": "Votre stockage est plein : la configuration n'a pas été enregistrée.",
+  "agent.tool.chat_tab.error.setup_too_large": "La configuration est trop volumineuse pour être enregistrée.",
   "agent.tool.chat_tab.error.no_setup": "Cette discussion n'a pas encore de configuration.",
   "agent.tool.chat_tab.error.setup_incomplete": "Il manque à la configuration : {fields}",
   "agent.tool.list_settings.title": "Liste des paramètres",

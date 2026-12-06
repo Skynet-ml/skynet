@@ -1126,6 +1126,8 @@
   "agent.tool.chat_tab.error.dataset_not_found": "ليس لديك وصول إلى مجموعة البيانات هذه.",
   "agent.tool.chat_tab.error.artifact_not_found": "هذا العنصر ليس في مساحة عملك.",
   "agent.tool.chat_tab.error.clone_not_found": "لم يُعثر على التشغيل المطلوب نسخه.",
+  "agent.tool.chat_tab.error.storage_full": "مساحة التخزين لديك ممتلئة، لذلك لم يُحفظ الإعداد.",
+  "agent.tool.chat_tab.error.setup_too_large": "الإعداد أكبر من أن يُحفظ.",
   "agent.tool.chat_tab.error.no_setup": "لا يوجد إعداد في هذه المحادثة بعد.",
   "agent.tool.chat_tab.error.setup_incomplete": "ينقص الإعداد: {fields}",
   "agent.tool.list_settings.title": "قائمة الإعدادات",
